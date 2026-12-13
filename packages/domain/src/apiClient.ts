@@ -1,0 +1,1122 @@
+import type {
+  ApiErrorResponse,
+  AssetHandle,
+  AssetKind,
+  Blake3Hash,
+  BreakReason,
+  CancelRunResponse,
+  DataPredicate,
+  EdgeKind,
+  FlowEdge,
+  FlowGraph,
+  FlowId,
+  FlowNode,
+  FlowSummary,
+  FlowValue,
+  GitSnapshot,
+  LogStream,
+  LoopPolicy,
+  NodeExecutionSnapshot,
+  NodeKind,
+  NodePosition,
+  NodeRunStatus,
+  PortDataType,
+  PortDirection,
+  PortSpec,
+  QuotaStatus,
+  RunDetailsResponse,
+  RunEvent,
+  RunId,
+  RunStatus,
+  RunSummary,
+  StartRunResponse,
+  TokenUsage,
+  ValidationError,
+  Value,
+} from '@prometheon/contracts';
+import type { WebSocketConnectionState } from './runTelemetryStore';
+
+export interface RunEventHandlers {
+  readonly onEvent: (event: RunEvent) => void;
+  readonly onStateChange?: (state: WebSocketConnectionState) => void;
+}
+
+export interface FlowApiClient {
+  listFlows(): Promise<FlowSummary[]>;
+  getFlow(id: FlowId): Promise<FlowGraph>;
+  saveFlow(graph: FlowGraph): Promise<FlowGraph>;
+  startRun(flowId: FlowId): Promise<StartRunResponse>;
+  getRun(runId: RunId): Promise<RunDetailsResponse>;
+  cancelRun(runId: RunId): Promise<CancelRunResponse>;
+  assetUrl(hash: Blake3Hash): string;
+  fetchAssetText(hash: Blake3Hash): Promise<string>;
+  connectRunEvents(runId: RunId, handlers: RunEventHandlers): () => void;
+}
+
+export class FlowApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly validationErrors: readonly ValidationError[];
+
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    validationErrors: readonly ValidationError[] = [],
+  ) {
+    super(message);
+    this.name = 'FlowApiError';
+    this.status = status;
+    this.code = code;
+    this.validationErrors = validationErrors;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function expectRecord(value: unknown, field: string): Record<string, unknown> {
+  if (!isRecord(value)) {
+    throw new Error(`Expected object for ${field}`);
+  }
+  return value;
+}
+
+function expectArray(value: unknown, field: string): unknown[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`Expected array for ${field}`);
+  }
+  return value;
+}
+
+function expectString(value: unknown, field: string): string {
+  if (typeof value !== 'string') {
+    throw new Error(`Expected string for ${field}`);
+  }
+  return value;
+}
+
+function expectNumber(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new Error(`Expected finite number for ${field}`);
+  }
+  return value;
+}
+
+function expectBoolean(value: unknown, field: string): boolean {
+  if (typeof value !== 'boolean') {
+    throw new Error(`Expected boolean for ${field}`);
+  }
+  return value;
+}
+
+function expectNullableString(value: unknown, field: string): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  return expectString(value, field);
+}
+
+function expectNullableNumber(value: unknown, field: string): number | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  return expectNumber(value, field);
+}
+
+function expectStringArray(value: unknown, field: string): string[] {
+  return expectArray(value, field).map((item, idx) =>
+    expectString(item, `${field}[${String(idx)}]`),
+  );
+}
+
+function parseJsonValue(value: unknown, field: string): Value {
+  if (
+    value === null ||
+    typeof value === 'boolean' ||
+    typeof value === 'string'
+  ) {
+    return value;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new Error(`Expected finite number for ${field}`);
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item, idx) =>
+      parseJsonValue(item, `${field}[${String(idx)}]`),
+    );
+  }
+  if (isRecord(value)) {
+    const out: Record<string, Value> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry !== undefined) {
+        out[key] = parseJsonValue(entry, `${field}.${key}`);
+      }
+    }
+    return out;
+  }
+  throw new Error(`Expected JSON value for ${field}`);
+}
+
+function parseAssetKind(value: unknown, field: string): AssetKind {
+  switch (value) {
+    case 'Text':
+    case 'Code':
+    case 'Image':
+    case 'Video':
+    case 'Model3d':
+    case 'Log':
+    case 'Binary':
+      return value;
+    default:
+      throw new Error(`Invalid AssetKind for ${field}`);
+  }
+}
+
+function parseEdgeKind(value: unknown, field: string): EdgeKind {
+  switch (value) {
+    case 'Forward':
+    case 'LoopBack':
+      return value;
+    default:
+      throw new Error(`Invalid EdgeKind for ${field}`);
+  }
+}
+
+function parseLogStream(value: unknown, field: string): LogStream {
+  switch (value) {
+    case 'Stdout':
+    case 'Stderr':
+    case 'System':
+      return value;
+    default:
+      throw new Error(`Invalid LogStream for ${field}`);
+  }
+}
+
+function parseNodeRunStatus(value: unknown, field: string): NodeRunStatus {
+  switch (value) {
+    case 'Pending':
+    case 'Running':
+    case 'Succeeded':
+    case 'Skipped':
+    case 'Failed':
+    case 'Cancelled':
+    case 'RolledBack':
+      return value;
+    default:
+      throw new Error(`Invalid NodeRunStatus for ${field}`);
+  }
+}
+
+function parsePortDataType(value: unknown, field: string): PortDataType {
+  switch (value) {
+    case 'Text':
+    case 'Json':
+    case 'Asset':
+    case 'Workspace':
+    case 'Any':
+      return value;
+    default:
+      throw new Error(`Invalid PortDataType for ${field}`);
+  }
+}
+
+function parsePortDirection(value: unknown, field: string): PortDirection {
+  switch (value) {
+    case 'Input':
+    case 'Output':
+      return value;
+    default:
+      throw new Error(`Invalid PortDirection for ${field}`);
+  }
+}
+
+function parseRunStatus(value: unknown, field: string): RunStatus {
+  switch (value) {
+    case 'Queued':
+    case 'Running':
+    case 'Succeeded':
+    case 'Failed':
+    case 'Cancelled':
+      return value;
+    default:
+      throw new Error(`Invalid RunStatus for ${field}`);
+  }
+}
+
+function parseTokenUsage(value: unknown, field: string): TokenUsage {
+  const rec = expectRecord(value, field);
+  return {
+    input_tokens: expectNumber(rec.input_tokens, `${field}.input_tokens`),
+    output_tokens: expectNumber(rec.output_tokens, `${field}.output_tokens`),
+  };
+}
+
+function parseQuotaStatus(value: unknown, field: string): QuotaStatus {
+  if (value === 'Healthy') {
+    return 'Healthy';
+  }
+  const rec = expectRecord(value, field);
+  if (Object.hasOwn(rec, 'Warning')) {
+    const payload = expectRecord(rec.Warning, `${field}.Warning`);
+    return {
+      Warning: {
+        message: expectString(payload.message, `${field}.Warning.message`),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'Exhausted')) {
+    const payload = expectRecord(rec.Exhausted, `${field}.Exhausted`);
+    return {
+      Exhausted: {
+        provider: expectString(payload.provider, `${field}.Exhausted.provider`),
+        reset_unix_ms: expectNullableNumber(
+          payload.reset_unix_ms,
+          `${field}.Exhausted.reset_unix_ms`,
+        ),
+      },
+    };
+  }
+  throw new Error(`Invalid QuotaStatus for ${field}`);
+}
+
+function parseBreakReason(value: unknown, field: string): BreakReason {
+  if (
+    value === 'MaxIterationsReached' ||
+    value === 'TimeoutReached' ||
+    value === 'LoopTokenBudgetReached' ||
+    value === 'RunTokenBudgetReached'
+  ) {
+    return value;
+  }
+  const rec = expectRecord(value, field);
+  if (Object.hasOwn(rec, 'DataConditionMet')) {
+    const payload = expectRecord(
+      rec.DataConditionMet,
+      `${field}.DataConditionMet`,
+    );
+    return {
+      DataConditionMet: {
+        predicate_index: expectNumber(
+          payload.predicate_index,
+          `${field}.DataConditionMet.predicate_index`,
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'QuotaTriggered')) {
+    const payload = expectRecord(rec.QuotaTriggered, `${field}.QuotaTriggered`);
+    return {
+      QuotaTriggered: {
+        status: parseQuotaStatus(
+          payload.status,
+          `${field}.QuotaTriggered.status`,
+        ),
+      },
+    };
+  }
+  throw new Error(`Invalid BreakReason for ${field}`);
+}
+
+function parseAssetHandle(value: unknown, field: string): AssetHandle {
+  const rec = expectRecord(value, field);
+  return {
+    hash: expectString(rec.hash, `${field}.hash`),
+    kind: parseAssetKind(rec.kind, `${field}.kind`),
+    mime: expectString(rec.mime, `${field}.mime`),
+    size_bytes: expectNumber(rec.size_bytes, `${field}.size_bytes`),
+    filename: expectString(rec.filename, `${field}.filename`),
+    producer_node: expectString(rec.producer_node, `${field}.producer_node`),
+  };
+}
+
+function parseGitSnapshot(value: unknown, field: string): GitSnapshot {
+  const rec = expectRecord(value, field);
+  return {
+    repo_root: expectString(rec.repo_root, `${field}.repo_root`),
+    commit_sha: expectString(rec.commit_sha, `${field}.commit_sha`),
+    hidden_ref: expectString(rec.hidden_ref, `${field}.hidden_ref`),
+    diff_asset:
+      rec.diff_asset === undefined || rec.diff_asset === null
+        ? null
+        : parseAssetHandle(rec.diff_asset, `${field}.diff_asset`),
+  };
+}
+
+function parseFlowValue(value: unknown, field: string): FlowValue {
+  if (value === 'Skip') {
+    return 'Skip';
+  }
+  const rec = expectRecord(value, field);
+  if (Object.hasOwn(rec, 'Text')) {
+    return { Text: expectString(rec.Text, `${field}.Text`) };
+  }
+  if (Object.hasOwn(rec, 'Json')) {
+    return { Json: parseJsonValue(rec.Json, `${field}.Json`) };
+  }
+  if (Object.hasOwn(rec, 'Asset')) {
+    return { Asset: parseAssetHandle(rec.Asset, `${field}.Asset`) };
+  }
+  if (Object.hasOwn(rec, 'Workspace')) {
+    return { Workspace: parseGitSnapshot(rec.Workspace, `${field}.Workspace`) };
+  }
+  throw new Error(`Invalid FlowValue for ${field}`);
+}
+
+function parseDataPredicate(value: unknown, field: string): DataPredicate {
+  const rec = expectRecord(value, field);
+  if (Object.hasOwn(rec, 'Equals')) {
+    const payload = expectRecord(rec.Equals, `${field}.Equals`);
+    return {
+      Equals: {
+        port: expectString(payload.port, `${field}.Equals.port`),
+        expected: parseJsonValue(payload.expected, `${field}.Equals.expected`),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'JsonPointerTruthy')) {
+    const payload = expectRecord(
+      rec.JsonPointerTruthy,
+      `${field}.JsonPointerTruthy`,
+    );
+    return {
+      JsonPointerTruthy: {
+        port: expectString(payload.port, `${field}.JsonPointerTruthy.port`),
+        pointer: expectString(
+          payload.pointer,
+          `${field}.JsonPointerTruthy.pointer`,
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'NumberAtLeast')) {
+    const payload = expectRecord(rec.NumberAtLeast, `${field}.NumberAtLeast`);
+    return {
+      NumberAtLeast: {
+        port: expectString(payload.port, `${field}.NumberAtLeast.port`),
+        pointer: expectString(
+          payload.pointer,
+          `${field}.NumberAtLeast.pointer`,
+        ),
+        min: expectNumber(payload.min, `${field}.NumberAtLeast.min`),
+      },
+    };
+  }
+  throw new Error(`Invalid DataPredicate for ${field}`);
+}
+
+function parseLoopPolicy(value: unknown, field: string): LoopPolicy {
+  const rec = expectRecord(value, field);
+  return {
+    max_iterations: expectNumber(rec.max_iterations, `${field}.max_iterations`),
+    max_duration_ms: expectNullableNumber(
+      rec.max_duration_ms,
+      `${field}.max_duration_ms`,
+    ),
+    max_loop_tokens: expectNullableNumber(
+      rec.max_loop_tokens,
+      `${field}.max_loop_tokens`,
+    ),
+    max_run_tokens: expectNullableNumber(
+      rec.max_run_tokens,
+      `${field}.max_run_tokens`,
+    ),
+    break_on_quota_warning: expectBoolean(
+      rec.break_on_quota_warning,
+      `${field}.break_on_quota_warning`,
+    ),
+    until_data: expectArray(rec.until_data, `${field}.until_data`).map(
+      (item, idx) =>
+        parseDataPredicate(item, `${field}.until_data[${String(idx)}]`),
+    ),
+  };
+}
+
+function parseNodeKind(value: unknown, field: string): NodeKind {
+  const rec = expectRecord(value, field);
+  if (Object.hasOwn(rec, 'Input')) {
+    const payload = expectRecord(rec.Input, `${field}.Input`);
+    return {
+      Input: {
+        value: parseFlowValue(payload.value, `${field}.Input.value`),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'Harness')) {
+    const payload = expectRecord(rec.Harness, `${field}.Harness`);
+    return {
+      Harness: {
+        cli_bin: expectString(payload.cli_bin, `${field}.Harness.cli_bin`),
+        args_template: expectStringArray(
+          payload.args_template,
+          `${field}.Harness.args_template`,
+        ),
+        prompt_template: expectString(
+          payload.prompt_template,
+          `${field}.Harness.prompt_template`,
+        ),
+        output_globs: expectStringArray(
+          payload.output_globs,
+          `${field}.Harness.output_globs`,
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'LoopController')) {
+    const payload = expectRecord(rec.LoopController, `${field}.LoopController`);
+    return {
+      LoopController: {
+        policy: parseLoopPolicy(payload.policy, `${field}.LoopController.policy`),
+      },
+    };
+  }
+  throw new Error(`Invalid NodeKind for ${field}`);
+}
+
+function parsePortSpec(value: unknown, field: string): PortSpec {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec.id, `${field}.id`),
+    label: expectString(rec.label, `${field}.label`),
+    data_type: parsePortDataType(rec.data_type, `${field}.data_type`),
+    required: expectBoolean(rec.required, `${field}.required`),
+    is_loop_feedback: expectBoolean(
+      rec.is_loop_feedback,
+      `${field}.is_loop_feedback`,
+    ),
+  };
+}
+
+function parseNodePosition(value: unknown, field: string): NodePosition {
+  const rec = expectRecord(value, field);
+  return {
+    x: expectNumber(rec.x, `${field}.x`),
+    y: expectNumber(rec.y, `${field}.y`),
+  };
+}
+
+function parseFlowNode(value: unknown, field: string): FlowNode {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec.id, `${field}.id`),
+    label: expectString(rec.label, `${field}.label`),
+    position: parseNodePosition(rec.position, `${field}.position`),
+    kind: parseNodeKind(rec.kind, `${field}.kind`),
+    inputs: expectArray(rec.inputs, `${field}.inputs`).map((item, idx) =>
+      parsePortSpec(item, `${field}.inputs[${String(idx)}]`),
+    ),
+    outputs: expectArray(rec.outputs, `${field}.outputs`).map((item, idx) =>
+      parsePortSpec(item, `${field}.outputs[${String(idx)}]`),
+    ),
+  };
+}
+
+function parseFlowEdge(value: unknown, field: string): FlowEdge {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec.id, `${field}.id`),
+    source_node: expectString(rec.source_node, `${field}.source_node`),
+    source_port: expectString(rec.source_port, `${field}.source_port`),
+    target_node: expectString(rec.target_node, `${field}.target_node`),
+    target_port: expectString(rec.target_port, `${field}.target_port`),
+    kind: parseEdgeKind(rec.kind, `${field}.kind`),
+  };
+}
+
+function parseFlowGraph(value: unknown, field: string): FlowGraph {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec.id, `${field}.id`),
+    name: expectString(rec.name, `${field}.name`),
+    description: expectString(rec.description, `${field}.description`),
+    nodes: expectArray(rec.nodes, `${field}.nodes`).map((item, idx) =>
+      parseFlowNode(item, `${field}.nodes[${String(idx)}]`),
+    ),
+    edges: expectArray(rec.edges, `${field}.edges`).map((item, idx) =>
+      parseFlowEdge(item, `${field}.edges[${String(idx)}]`),
+    ),
+  };
+}
+
+function parseFlowSummary(value: unknown, field: string): FlowSummary {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec.id, `${field}.id`),
+    name: expectString(rec.name, `${field}.name`),
+    description: expectString(rec.description, `${field}.description`),
+    node_count: expectNumber(rec.node_count, `${field}.node_count`),
+    edge_count: expectNumber(rec.edge_count, `${field}.edge_count`),
+    updated_at_ms: expectNumber(rec.updated_at_ms, `${field}.updated_at_ms`),
+  };
+}
+
+function parseValidationError(value: unknown, field: string): ValidationError {
+  const rec = expectRecord(value, field);
+  if (Object.hasOwn(rec, 'DuplicateNodeId')) {
+    const payload = expectRecord(
+      rec.DuplicateNodeId,
+      `${field}.DuplicateNodeId`,
+    );
+    return {
+      DuplicateNodeId: {
+        node_id: expectString(
+          payload.node_id,
+          `${field}.DuplicateNodeId.node_id`,
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'DuplicateEdgeId')) {
+    const payload = expectRecord(
+      rec.DuplicateEdgeId,
+      `${field}.DuplicateEdgeId`,
+    );
+    return {
+      DuplicateEdgeId: {
+        edge_id: expectString(
+          payload.edge_id,
+          `${field}.DuplicateEdgeId.edge_id`,
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'MissingNode')) {
+    const payload = expectRecord(rec.MissingNode, `${field}.MissingNode`);
+    return {
+      MissingNode: {
+        edge_id: expectString(payload.edge_id, `${field}.MissingNode.edge_id`),
+        node_id: expectString(payload.node_id, `${field}.MissingNode.node_id`),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'MissingPort')) {
+    const payload = expectRecord(rec.MissingPort, `${field}.MissingPort`);
+    return {
+      MissingPort: {
+        edge_id: expectString(payload.edge_id, `${field}.MissingPort.edge_id`),
+        node_id: expectString(payload.node_id, `${field}.MissingPort.node_id`),
+        port_id: expectString(payload.port_id, `${field}.MissingPort.port_id`),
+        direction: parsePortDirection(
+          payload.direction,
+          `${field}.MissingPort.direction`,
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'IncompatiblePortTypes')) {
+    const payload = expectRecord(
+      rec.IncompatiblePortTypes,
+      `${field}.IncompatiblePortTypes`,
+    );
+    return {
+      IncompatiblePortTypes: {
+        edge_id: expectString(
+          payload.edge_id,
+          `${field}.IncompatiblePortTypes.edge_id`,
+        ),
+        source_type: parsePortDataType(
+          payload.source_type,
+          `${field}.IncompatiblePortTypes.source_type`,
+        ),
+        target_type: parsePortDataType(
+          payload.target_type,
+          `${field}.IncompatiblePortTypes.target_type`,
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'InvalidLoopBackTarget')) {
+    const payload = expectRecord(
+      rec.InvalidLoopBackTarget,
+      `${field}.InvalidLoopBackTarget`,
+    );
+    return {
+      InvalidLoopBackTarget: {
+        edge_id: expectString(
+          payload.edge_id,
+          `${field}.InvalidLoopBackTarget.edge_id`,
+        ),
+        target_node: expectString(
+          payload.target_node,
+          `${field}.InvalidLoopBackTarget.target_node`,
+        ),
+        target_port: expectString(
+          payload.target_port,
+          `${field}.InvalidLoopBackTarget.target_port`,
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'UnguardedCycle')) {
+    const payload = expectRecord(rec.UnguardedCycle, `${field}.UnguardedCycle`);
+    return {
+      UnguardedCycle: {
+        nodes: expectStringArray(payload.nodes, `${field}.UnguardedCycle.nodes`),
+      },
+    };
+  }
+  throw new Error(`Invalid ValidationError for ${field}`);
+}
+
+function tryParseApiErrorResponse(value: unknown): ApiErrorResponse | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  if (typeof value.code !== 'string' || typeof value.message !== 'string') {
+    return null;
+  }
+  const rawErrors = value.validation_errors;
+  if (rawErrors === undefined) {
+    return {
+      code: value.code,
+      message: value.message,
+      validation_errors: [],
+    };
+  }
+  if (!Array.isArray(rawErrors)) {
+    return null;
+  }
+  try {
+    const validationErrors = rawErrors.map((item, idx) =>
+      parseValidationError(item, `validation_errors[${String(idx)}]`),
+    );
+    return {
+      code: value.code,
+      message: value.message,
+      validation_errors: validationErrors,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function parseStartRunResponse(value: unknown): StartRunResponse {
+  const rec = expectRecord(value, 'StartRunResponse');
+  return {
+    run_id: expectString(rec.run_id, 'StartRunResponse.run_id'),
+    flow_id: expectString(rec.flow_id, 'StartRunResponse.flow_id'),
+    status: parseRunStatus(rec.status, 'StartRunResponse.status'),
+  };
+}
+
+function parseCancelRunResponse(value: unknown): CancelRunResponse {
+  const rec = expectRecord(value, 'CancelRunResponse');
+  return {
+    run_id: expectString(rec.run_id, 'CancelRunResponse.run_id'),
+    cancelled: expectBoolean(rec.cancelled, 'CancelRunResponse.cancelled'),
+  };
+}
+
+function parseRunSummary(value: unknown, field: string): RunSummary {
+  const rec = expectRecord(value, field);
+  return {
+    run_id: expectString(rec.run_id, `${field}.run_id`),
+    flow_id: expectString(rec.flow_id, `${field}.flow_id`),
+    status: parseRunStatus(rec.status, `${field}.status`),
+    started_at_ms: expectNumber(rec.started_at_ms, `${field}.started_at_ms`),
+    finished_at_ms: expectNullableNumber(
+      rec.finished_at_ms,
+      `${field}.finished_at_ms`,
+    ),
+    total_tokens: parseTokenUsage(rec.total_tokens, `${field}.total_tokens`),
+  };
+}
+
+function parseNodeExecutionSnapshot(
+  value: unknown,
+  field: string,
+): NodeExecutionSnapshot {
+  const rec = expectRecord(value, field);
+  const rawOutputs = expectRecord(rec.outputs, `${field}.outputs`);
+  const outputs: Record<string, FlowValue> = {};
+  for (const [portId, rawVal] of Object.entries(rawOutputs)) {
+    if (rawVal !== undefined) {
+      outputs[portId] = parseFlowValue(rawVal, `${field}.outputs.${portId}`);
+    }
+  }
+  return {
+    node_id: expectString(rec.node_id, `${field}.node_id`),
+    status: parseNodeRunStatus(rec.status, `${field}.status`),
+    iteration: expectNumber(rec.iteration, `${field}.iteration`),
+    token_usage: parseTokenUsage(rec.token_usage, `${field}.token_usage`),
+    quota_status: parseQuotaStatus(rec.quota_status, `${field}.quota_status`),
+    break_reason:
+      rec.break_reason === undefined || rec.break_reason === null
+        ? null
+        : parseBreakReason(rec.break_reason, `${field}.break_reason`),
+    outputs,
+    log_asset:
+      rec.log_asset === undefined || rec.log_asset === null
+        ? null
+        : parseAssetHandle(rec.log_asset, `${field}.log_asset`),
+    error: expectNullableString(rec.error, `${field}.error`),
+  };
+}
+
+function parseRunDetailsResponse(value: unknown): RunDetailsResponse {
+  const rec = expectRecord(value, 'RunDetailsResponse');
+  return {
+    summary: parseRunSummary(rec.summary, 'RunDetailsResponse.summary'),
+    nodes: expectArray(rec.nodes, 'RunDetailsResponse.nodes').map((item, idx) =>
+      parseNodeExecutionSnapshot(
+        item,
+        `RunDetailsResponse.nodes[${String(idx)}]`,
+      ),
+    ),
+  };
+}
+
+export function parseRunEvent(value: unknown): RunEvent {
+  const rec = expectRecord(value, 'RunEvent');
+  if (Object.hasOwn(rec, 'RunStateChanged')) {
+    const payload = expectRecord(
+      rec.RunStateChanged,
+      'RunEvent.RunStateChanged',
+    );
+    return {
+      RunStateChanged: {
+        run_id: expectString(payload.run_id, 'RunStateChanged.run_id'),
+        status: parseRunStatus(payload.status, 'RunStateChanged.status'),
+        timestamp_unix_ms: expectNumber(
+          payload.timestamp_unix_ms,
+          'RunStateChanged.timestamp_unix_ms',
+        ),
+        error: expectNullableString(payload.error, 'RunStateChanged.error'),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'NodeStateChanged')) {
+    const payload = expectRecord(
+      rec.NodeStateChanged,
+      'RunEvent.NodeStateChanged',
+    );
+    return {
+      NodeStateChanged: {
+        run_id: expectString(payload.run_id, 'NodeStateChanged.run_id'),
+        node_id: expectString(payload.node_id, 'NodeStateChanged.node_id'),
+        status: parseNodeRunStatus(payload.status, 'NodeStateChanged.status'),
+        iteration: expectNumber(payload.iteration, 'NodeStateChanged.iteration'),
+        timestamp_unix_ms: expectNumber(
+          payload.timestamp_unix_ms,
+          'NodeStateChanged.timestamp_unix_ms',
+        ),
+        error: expectNullableString(payload.error, 'NodeStateChanged.error'),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'NodeTelemetry')) {
+    const payload = expectRecord(rec.NodeTelemetry, 'RunEvent.NodeTelemetry');
+    return {
+      NodeTelemetry: {
+        run_id: expectString(payload.run_id, 'NodeTelemetry.run_id'),
+        node_id: expectString(payload.node_id, 'NodeTelemetry.node_id'),
+        iteration: expectNumber(payload.iteration, 'NodeTelemetry.iteration'),
+        token_usage: parseTokenUsage(
+          payload.token_usage,
+          'NodeTelemetry.token_usage',
+        ),
+        run_tokens: parseTokenUsage(
+          payload.run_tokens,
+          'NodeTelemetry.run_tokens',
+        ),
+        quota_status: parseQuotaStatus(
+          payload.quota_status,
+          'NodeTelemetry.quota_status',
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'NodeLogChunk')) {
+    const payload = expectRecord(rec.NodeLogChunk, 'RunEvent.NodeLogChunk');
+    return {
+      NodeLogChunk: {
+        run_id: expectString(payload.run_id, 'NodeLogChunk.run_id'),
+        node_id: expectString(payload.node_id, 'NodeLogChunk.node_id'),
+        stream: parseLogStream(payload.stream, 'NodeLogChunk.stream'),
+        text: expectString(payload.text, 'NodeLogChunk.text'),
+        timestamp_unix_ms: expectNumber(
+          payload.timestamp_unix_ms,
+          'NodeLogChunk.timestamp_unix_ms',
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'NodeOutputProduced')) {
+    const payload = expectRecord(
+      rec.NodeOutputProduced,
+      'RunEvent.NodeOutputProduced',
+    );
+    return {
+      NodeOutputProduced: {
+        run_id: expectString(payload.run_id, 'NodeOutputProduced.run_id'),
+        node_id: expectString(payload.node_id, 'NodeOutputProduced.node_id'),
+        port_id: expectString(payload.port_id, 'NodeOutputProduced.port_id'),
+        value: parseFlowValue(payload.value, 'NodeOutputProduced.value'),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'LoopBreakTriggered')) {
+    const payload = expectRecord(
+      rec.LoopBreakTriggered,
+      'RunEvent.LoopBreakTriggered',
+    );
+    return {
+      LoopBreakTriggered: {
+        run_id: expectString(payload.run_id, 'LoopBreakTriggered.run_id'),
+        node_id: expectString(payload.node_id, 'LoopBreakTriggered.node_id'),
+        iteration: expectNumber(
+          payload.iteration,
+          'LoopBreakTriggered.iteration',
+        ),
+        reason: parseBreakReason(payload.reason, 'LoopBreakTriggered.reason'),
+        rolled_back_to_ref: expectNullableString(
+          payload.rolled_back_to_ref,
+          'LoopBreakTriggered.rolled_back_to_ref',
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'NodeLogSealed')) {
+    const payload = expectRecord(rec.NodeLogSealed, 'RunEvent.NodeLogSealed');
+    return {
+      NodeLogSealed: {
+        run_id: expectString(payload.run_id, 'NodeLogSealed.run_id'),
+        node_id: expectString(payload.node_id, 'NodeLogSealed.node_id'),
+        log_asset: parseAssetHandle(
+          payload.log_asset,
+          'NodeLogSealed.log_asset',
+        ),
+      },
+    };
+  }
+  throw new Error('Invalid RunEvent payload');
+}
+
+function normalizeBaseUrl(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/, '');
+}
+
+function toWebSocketBaseUrl(normalizedBaseUrl: string): string {
+  if (normalizedBaseUrl.startsWith('https://')) {
+    return `wss://${normalizedBaseUrl.slice('https://'.length)}`;
+  }
+  if (normalizedBaseUrl.startsWith('http://')) {
+    return `ws://${normalizedBaseUrl.slice('http://'.length)}`;
+  }
+  if (
+    normalizedBaseUrl.startsWith('ws://') ||
+    normalizedBaseUrl.startsWith('wss://')
+  ) {
+    return normalizedBaseUrl;
+  }
+  if (typeof window !== 'undefined' && window.location.host.length > 0) {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const prefix =
+      normalizedBaseUrl.length === 0
+        ? ''
+        : normalizedBaseUrl.startsWith('/')
+          ? normalizedBaseUrl
+          : `/${normalizedBaseUrl}`;
+    return `${protocol}//${window.location.host}${prefix}`;
+  }
+  return `ws://127.0.0.1${normalizedBaseUrl.startsWith('/') || normalizedBaseUrl.length === 0 ? normalizedBaseUrl : `/${normalizedBaseUrl}`}`;
+}
+
+async function throwForErrorResponse(response: Response): Promise<never> {
+  const status = response.status;
+  const fallbackMessage = response.statusText || `HTTP ${String(status)}`;
+  let rawText = '';
+  try {
+    rawText = await response.text();
+  } catch {
+    throw new FlowApiError(status, 'http_error', fallbackMessage, []);
+  }
+
+  if (rawText.trim().length > 0) {
+    try {
+      const parsedJson: unknown = JSON.parse(rawText);
+      const apiError = tryParseApiErrorResponse(parsedJson);
+      if (apiError !== null) {
+        throw new FlowApiError(
+          status,
+          apiError.code,
+          apiError.message,
+          apiError.validation_errors,
+        );
+      }
+    } catch (err: unknown) {
+      if (err instanceof FlowApiError) {
+        throw err;
+      }
+    }
+    throw new FlowApiError(status, 'http_error', rawText, []);
+  }
+
+  throw new FlowApiError(status, 'http_error', fallbackMessage, []);
+}
+
+async function fetchJson<T>(
+  url: string,
+  init: RequestInit,
+  parser: (raw: unknown) => T,
+): Promise<T> {
+  const response = await fetch(url, init);
+  if (!response.ok) {
+    return throwForErrorResponse(response);
+  }
+  const text = await response.text();
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parser(parsed);
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : 'Failed to parse JSON response';
+    throw new FlowApiError(response.status, 'invalid_response', message, []);
+  }
+}
+
+export function createFlowApiClient(baseUrl: string): FlowApiClient {
+  const normalizedBase = normalizeBaseUrl(baseUrl);
+  const wsBase = toWebSocketBaseUrl(normalizedBase);
+
+  const assetUrl = (hash: Blake3Hash): string =>
+    `${normalizedBase}/api/assets/${encodeURIComponent(hash)}`;
+
+  return {
+    listFlows(): Promise<FlowSummary[]> {
+      return fetchJson(
+        `${normalizedBase}/api/flows`,
+        { method: 'GET' },
+        (raw) =>
+          expectArray(raw, 'FlowSummary[]').map((item, idx) =>
+            parseFlowSummary(item, `FlowSummary[${String(idx)}]`),
+          ),
+      );
+    },
+
+    getFlow(id: FlowId): Promise<FlowGraph> {
+      return fetchJson(
+        `${normalizedBase}/api/flows/${encodeURIComponent(id)}`,
+        { method: 'GET' },
+        (raw) => parseFlowGraph(raw, 'FlowGraph'),
+      );
+    },
+
+    saveFlow(graph: FlowGraph): Promise<FlowGraph> {
+      return fetchJson(
+        `${normalizedBase}/api/flows/${encodeURIComponent(graph.id)}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(graph),
+        },
+        (raw) => parseFlowGraph(raw, 'FlowGraph'),
+      );
+    },
+
+    startRun(flowId: FlowId): Promise<StartRunResponse> {
+      return fetchJson(
+        `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/runs`,
+        { method: 'POST' },
+        parseStartRunResponse,
+      );
+    },
+
+    getRun(runId: RunId): Promise<RunDetailsResponse> {
+      return fetchJson(
+        `${normalizedBase}/api/runs/${encodeURIComponent(runId)}`,
+        { method: 'GET' },
+        parseRunDetailsResponse,
+      );
+    },
+
+    cancelRun(runId: RunId): Promise<CancelRunResponse> {
+      return fetchJson(
+        `${normalizedBase}/api/runs/${encodeURIComponent(runId)}/cancel`,
+        { method: 'POST' },
+        parseCancelRunResponse,
+      );
+    },
+
+    assetUrl,
+
+    async fetchAssetText(hash: Blake3Hash): Promise<string> {
+      const response = await fetch(assetUrl(hash), { method: 'GET' });
+      if (!response.ok) {
+        return throwForErrorResponse(response);
+      }
+      return response.text();
+    },
+
+    connectRunEvents(runId: RunId, handlers: RunEventHandlers): () => void {
+      const wsUrl = `${wsBase}/api/runs/${encodeURIComponent(runId)}/events`;
+      let closedByCaller = false;
+      let disconnectedNotified = false;
+
+      const notifyState = (next: WebSocketConnectionState): void => {
+        if (next === 'disconnected') {
+          if (disconnectedNotified) {
+            return;
+          }
+          disconnectedNotified = true;
+        }
+        handlers.onStateChange?.(next);
+      };
+
+      notifyState('connecting');
+      const socket = new WebSocket(wsUrl);
+
+      socket.addEventListener('open', (): void => {
+        if (!closedByCaller) {
+          notifyState('connected');
+        }
+      });
+
+      socket.addEventListener('message', (messageEvent: MessageEvent): void => {
+        if (closedByCaller) {
+          return;
+        }
+        const rawData: unknown = messageEvent.data;
+        if (typeof rawData !== 'string') {
+          return;
+        }
+        try {
+          const parsed: unknown = JSON.parse(rawData);
+          const event = parseRunEvent(parsed);
+          handlers.onEvent(event);
+        } catch {
+          notifyState('error');
+        }
+      });
+
+      socket.addEventListener('error', (): void => {
+        if (!closedByCaller) {
+          notifyState('error');
+        }
+      });
+
+      socket.addEventListener('close', (): void => {
+        notifyState('disconnected');
+      });
+
+      return (): void => {
+        if (closedByCaller) {
+          return;
+        }
+        closedByCaller = true;
+        if (
+          socket.readyState === WebSocket.OPEN ||
+          socket.readyState === WebSocket.CONNECTING
+        ) {
+          socket.close();
+        }
+        notifyState('disconnected');
+      };
+    },
+  };
+}
