@@ -3,7 +3,9 @@ import type { ReactElement } from 'react';
 import { createDefaultPortsForKind } from '@prometheon/contracts';
 import type {
   AssetKind,
+  FlowInputMediaKind,
   FlowNode,
+  FlowNodeUiMeta,
   FlowValue,
   NodeCardProps,
   NodeConfigEditorProps,
@@ -13,30 +15,47 @@ import type {
   NodePosition,
   PortSchema,
 } from '@prometheon/contracts';
-import { Badge, Button } from '@prometheon/ui';
+import { Badge } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import {
   Ban,
   Braces,
+  Code2,
   FileText,
+  Film,
   GitBranch,
+  Image,
   Inbox,
   Package,
 } from 'lucide-react';
+import { joinClassNames } from './classNames';
 import { parseContractJson } from './jsonValue';
 import { NodeCardShell } from './NodeCardShell';
 
 const INPUT_ACCENT_CLASS: string =
   'border-sky-500/40 bg-sky-500/15 text-sky-300';
 
-type EditableInputMode = 'Text' | 'Json' | 'Workspace' | 'Asset';
-type InputModeTag = EditableInputMode | 'Skip';
+type InputModeTag = 'Text' | 'Json' | 'Workspace' | 'Asset' | 'Skip';
 
-const EDITABLE_INPUT_MODES: readonly EditableInputMode[] = [
-  'Text',
-  'Json',
+const INPUT_MEDIA_KINDS: readonly FlowInputMediaKind[] = [
   'Workspace',
-  'Asset',
+  'Text',
+  'Code',
+  'Image',
+  'Video',
+];
+
+const IMAGE_MIME_PRESETS: readonly string[] = [
+  'image/png',
+  'image/webp',
+  'image/jpeg',
+  'image/svg+xml',
+];
+
+const VIDEO_MIME_PRESETS: readonly string[] = [
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
 ];
 
 const ASSET_KINDS: readonly AssetKind[] = [
@@ -81,6 +100,79 @@ function getInputModeTag(value: FlowValue): InputModeTag {
     return 'Asset';
   }
   return value satisfies never;
+}
+
+function inferInputMediaKind(node: FlowNode): FlowInputMediaKind {
+  const explicit = node.ui_meta?.input_media_kind;
+  if (explicit !== undefined && explicit !== null) {
+    return explicit;
+  }
+  if (!('Input' in node.kind)) {
+    return 'Text';
+  }
+  const value = node.kind.Input.value;
+  if (value === 'Skip') {
+    return 'Text';
+  }
+  if ('Workspace' in value) {
+    return 'Workspace';
+  }
+  if ('Asset' in value) {
+    if (value.Asset.kind === 'Video') {
+      return 'Video';
+    }
+    if (value.Asset.kind === 'Code') {
+      return 'Code';
+    }
+    return 'Image';
+  }
+  if ('Text' in value || 'Json' in value) {
+    return 'Text';
+  }
+  return value satisfies never;
+}
+
+function getMediaBadgeTone(mediaKind: FlowInputMediaKind): BadgeTone {
+  switch (mediaKind) {
+    case 'Workspace':
+      return 'warning';
+    case 'Text':
+      return 'info';
+    case 'Code':
+      return 'accent';
+    case 'Image':
+    case 'Video':
+      return 'success';
+    default:
+      return mediaKind satisfies never;
+  }
+}
+
+function renderMediaIcon(mediaKind: FlowInputMediaKind): ReactElement {
+  switch (mediaKind) {
+    case 'Workspace':
+      return (
+        <GitBranch className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+      );
+    case 'Text':
+      return (
+        <FileText className="h-3.5 w-3.5 shrink-0 text-sky-400" aria-hidden="true" />
+      );
+    case 'Code':
+      return (
+        <Code2 className="h-3.5 w-3.5 shrink-0 text-violet-400" aria-hidden="true" />
+      );
+    case 'Image':
+      return (
+        <Image className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+      );
+    case 'Video':
+      return (
+        <Film className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+      );
+    default:
+      return mediaKind satisfies never;
+  }
 }
 
 function summarizeFlowValue(value: FlowValue): ValueSummary {
@@ -132,16 +224,20 @@ function summarizeFlowValue(value: FlowValue): ValueSummary {
 
   if ('Asset' in value) {
     const filename = value.Asset.filename.trim();
+    const mime = value.Asset.mime.trim();
     const hashPrefix = value.Asset.hash.trim().slice(0, 12);
-    const secondary =
-      hashPrefix.length > 0
-        ? `${value.Asset.kind} · ${hashPrefix}`
-        : `${value.Asset.kind} · unhashed`;
+    const metaParts: string[] = [value.Asset.kind];
+    if (mime.length > 0) {
+      metaParts.push(mime);
+    }
+    if (hashPrefix.length > 0) {
+      metaParts.push(hashPrefix);
+    }
     return {
       mode: 'Asset',
       tone: 'success',
       primary: filename.length > 0 ? filename : '(unnamed asset)',
-      secondary,
+      secondary: metaParts.join(' · '),
     };
   }
 
@@ -159,7 +255,7 @@ function renderModeIcon(mode: InputModeTag): ReactElement {
     case 'Asset':
       return <Package className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />;
     case 'Skip':
-      return <Ban className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />;
+      return <Ban className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />;
     default:
       return mode satisfies never;
   }
@@ -187,16 +283,16 @@ function formatJsonDraft(value: FlowValue): string {
   return '{}';
 }
 
-function createDefaultValueForMode(
-  mode: EditableInputMode,
+function createDefaultValueForMediaKind(
+  mediaKind: FlowInputMediaKind,
   nodeId: NodeId,
+  existingValue?: FlowValue,
 ): FlowValue {
-  switch (mode) {
-    case 'Text':
-      return { Text: 'Describe your task...' };
-    case 'Json':
-      return { Json: {} };
+  switch (mediaKind) {
     case 'Workspace':
+      if (existingValue !== undefined && existingValue !== 'Skip' && 'Workspace' in existingValue) {
+        return existingValue;
+      }
       return {
         Workspace: {
           repo_root: '',
@@ -205,19 +301,40 @@ function createDefaultValueForMode(
           diff_asset: null,
         },
       };
-    case 'Asset':
+    case 'Text':
+      if (existingValue !== undefined && existingValue !== 'Skip' && 'Text' in existingValue) {
+        return existingValue;
+      }
+      return { Text: 'Describe your task...' };
+    case 'Code':
+      if (existingValue !== undefined && existingValue !== 'Skip' && 'Text' in existingValue) {
+        return existingValue;
+      }
+      return { Text: '// Paste code snippet or module path...' };
+    case 'Image':
       return {
         Asset: {
           hash: '',
-          kind: 'Text',
-          mime: 'text/plain',
+          kind: 'Image',
+          mime: 'image/png',
           size_bytes: 0,
-          filename: 'artifact.txt',
+          filename: 'reference.png',
+          producer_node: nodeId,
+        },
+      };
+    case 'Video':
+      return {
+        Asset: {
+          hash: '',
+          kind: 'Video',
+          mime: 'video/mp4',
+          size_bytes: 0,
+          filename: 'clip.mp4',
           producer_node: nodeId,
         },
       };
     default:
-      return mode satisfies never;
+      return mediaKind satisfies never;
   }
 }
 
@@ -245,6 +362,9 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
   }
 
   const summary = summarizeFlowValue(node.kind.Input.value);
+  const mediaKind = inferInputMediaKind(node);
+  const mediaTone = getMediaBadgeTone(mediaKind);
+  const showSeparateModePill = summary.mode !== mediaKind;
 
   return (
     <NodeCardShell
@@ -260,15 +380,26 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
       outputs={ports.outputs}
     >
       <div className="space-y-1.5">
-        <div className="flex items-center gap-1.5">
-          {renderModeIcon(summary.mode)}
-          <Badge tone={summary.tone} testId={`input-value-mode-${node.id}`}>
-            {summary.mode}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {summary.mode === 'Json' || summary.mode === 'Skip'
+            ? renderModeIcon(summary.mode)
+            : renderMediaIcon(mediaKind)}
+          <Badge tone={mediaTone} testId="input-node-media-badge">
+            {mediaKind}
           </Badge>
+          {showSeparateModePill ? (
+            <Badge tone={summary.tone} testId={`input-value-mode-${node.id}`}>
+              {summary.mode}
+            </Badge>
+          ) : (
+            <span className="sr-only" data-testid={`input-value-mode-${node.id}`}>
+              {summary.mode}
+            </span>
+          )}
         </div>
         <p
           data-testid={`input-preview-${node.id}`}
-          className="line-clamp-2 break-words font-mono text-[11px] leading-4 text-slate-300"
+          className="line-clamp-2 break-words font-mono text-[11px] leading-4 text-zinc-300"
           title={summary.primary}
         >
           {summary.primary}
@@ -276,7 +407,7 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
         {summary.secondary !== undefined ? (
           <p
             data-testid={`input-preview-meta-${node.id}`}
-            className="truncate font-mono text-[10px] text-slate-400"
+            className="truncate font-mono text-[10px] text-zinc-400"
             title={summary.secondary}
           >
             {summary.secondary}
@@ -337,58 +468,73 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
   }
 
   const currentValue = inputKind.value;
-  const currentMode = getInputModeTag(currentValue);
+  const currentMediaKind = inferInputMediaKind(node);
 
-  function emitValueUpdate(nextValue: FlowValue): void {
+  function emitValueUpdate(
+    nextValue: FlowValue,
+    nextMediaKind: FlowInputMediaKind = currentMediaKind,
+  ): void {
     const nextKind: NodeKind = { Input: { value: nextValue } };
     const nextPorts = createDefaultPortsForKind(nextKind);
+    const nextUiMeta: FlowNodeUiMeta = {
+      ...(node.ui_meta ?? {}),
+      input_media_kind: nextMediaKind,
+    };
     onChange({
       ...node,
       kind: nextKind,
       inputs: nextPorts.inputs,
       outputs: nextPorts.outputs,
+      ui_meta: nextUiMeta,
     });
   }
 
-  function handleModeSelect(mode: EditableInputMode): void {
-    if (mode === currentMode) {
+  function handleMediaKindSelect(mediaKind: FlowInputMediaKind): void {
+    if (mediaKind === currentMediaKind && getInputModeTag(currentValue) !== 'Skip') {
       return;
     }
-    const nextValue = createDefaultValueForMode(mode, node.id);
-    if (mode === 'Json') {
-      setJsonDraft(formatJsonDraft(nextValue));
-      setJsonError(null);
-    }
-    emitValueUpdate(nextValue);
+    const nextValue = createDefaultValueForMediaKind(
+      mediaKind,
+      node.id,
+      currentValue,
+    );
+    setJsonError(null);
+    emitValueUpdate(nextValue, mediaKind);
   }
 
   function renderValueEditor(value: FlowValue): ReactElement {
     if (value === 'Skip') {
       return (
-        <p className="rounded-md border border-slate-800 bg-slate-900/70 px-3 py-2 text-xs text-slate-400">
-          This input is set to Skip. Select a mode above to emit a typed value.
+        <p className="rounded-md border border-zinc-800 bg-[#0e0e11] px-3 py-2 text-xs text-zinc-400">
+          This input is set to Skip. Select a media type above to emit a typed
+          value.
         </p>
       );
     }
 
     if ('Text' in value) {
+      const isCode = currentMediaKind === 'Code';
       return (
         <div className="space-y-1.5">
           <label
             htmlFor={`input-text-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+            className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
           >
-            Text Content
+            {isCode ? 'Code Snippet' : 'Text Brief'}
           </label>
           <textarea
             id={`input-text-${node.id}`}
-            rows={4}
+            rows={isCode ? 6 : 4}
             value={value.Text}
             onChange={(event) => {
-              emitValueUpdate({ Text: event.target.value });
+              emitValueUpdate({ Text: event.target.value }, currentMediaKind);
             }}
-            placeholder="Describe your task..."
-            className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+            placeholder={
+              isCode
+                ? '// Paste code snippet or module reference...'
+                : 'Describe your task...'
+            }
+            className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
           />
         </div>
       );
@@ -399,7 +545,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         <div className="space-y-1.5">
           <label
             htmlFor={`input-json-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+            className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
           >
             JSON Payload
           </label>
@@ -419,7 +565,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               }
             }}
             placeholder='{"key": "value"}'
-            className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+            className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
           />
           {jsonError !== null ? (
             <p
@@ -441,7 +587,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           <div className="space-y-1">
             <label
               htmlFor={`input-workspace-repo-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+              className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
             >
               Local Repo Path
             </label>
@@ -450,21 +596,50 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               type="text"
               value={workspace.repo_root}
               onChange={(event) => {
-                emitValueUpdate({
-                  Workspace: {
-                    ...workspace,
-                    repo_root: event.target.value,
+                emitValueUpdate(
+                  {
+                    Workspace: {
+                      ...workspace,
+                      repo_root: event.target.value,
+                    },
                   },
-                });
+                  'Workspace',
+                );
               }}
               placeholder="/path/to/local/repo"
-              className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+              className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+            />
+          </div>
+          <div className="space-y-1">
+            <label
+              htmlFor={`input-workspace-ref-${node.id}`}
+              className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+            >
+              Branch / Git Ref
+            </label>
+            <input
+              id={`input-workspace-ref-${node.id}`}
+              type="text"
+              value={workspace.hidden_ref}
+              onChange={(event) => {
+                emitValueUpdate(
+                  {
+                    Workspace: {
+                      ...workspace,
+                      hidden_ref: event.target.value,
+                    },
+                  },
+                  'Workspace',
+                );
+              }}
+              placeholder="main"
+              className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
             />
           </div>
           <div className="space-y-1">
             <label
               htmlFor={`input-workspace-sha-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+              className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
             >
               Base Commit SHA
             </label>
@@ -473,38 +648,18 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               type="text"
               value={workspace.commit_sha}
               onChange={(event) => {
-                emitValueUpdate({
-                  Workspace: {
-                    ...workspace,
-                    commit_sha: event.target.value,
+                emitValueUpdate(
+                  {
+                    Workspace: {
+                      ...workspace,
+                      commit_sha: event.target.value,
+                    },
                   },
-                });
+                  'Workspace',
+                );
               }}
               placeholder="HEAD"
-              className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
-            />
-          </div>
-          <div className="space-y-1">
-            <label
-              htmlFor={`input-workspace-ref-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
-            >
-              Git Ref
-            </label>
-            <input
-              id={`input-workspace-ref-${node.id}`}
-              type="text"
-              value={workspace.hidden_ref}
-              onChange={(event) => {
-                emitValueUpdate({
-                  Workspace: {
-                    ...workspace,
-                    hidden_ref: event.target.value,
-                  },
-                });
-              }}
-              placeholder="HEAD"
-              className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+              className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
             />
           </div>
         </div>
@@ -513,36 +668,102 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
 
     if ('Asset' in value) {
       const asset = value.Asset;
+      const mimeSuggestions =
+        currentMediaKind === 'Video' ? VIDEO_MIME_PRESETS : IMAGE_MIME_PRESETS;
       return (
         <div className="space-y-3">
           <div className="space-y-1">
             <label
               htmlFor={`input-asset-filename-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+              className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
             >
-              Filename
+              {currentMediaKind === 'Video'
+                ? 'Video Filename'
+                : currentMediaKind === 'Image'
+                  ? 'Image Filename'
+                  : 'Filename'}
             </label>
             <input
               id={`input-asset-filename-${node.id}`}
               type="text"
               value={asset.filename}
               onChange={(event) => {
-                emitValueUpdate({
-                  Asset: {
-                    ...asset,
-                    filename: event.target.value,
+                emitValueUpdate(
+                  {
+                    Asset: {
+                      ...asset,
+                      filename: event.target.value,
+                    },
                   },
-                });
+                  currentMediaKind,
+                );
               }}
-              placeholder="artifact.txt"
-              className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+              placeholder={
+                currentMediaKind === 'Video' ? 'clip.mp4' : 'reference.png'
+              }
+              className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
             />
+          </div>
+          <div className="space-y-1.5">
+            <label
+              htmlFor={`input-asset-mime-${node.id}`}
+              className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+            >
+              MIME Type
+            </label>
+            <input
+              id={`input-asset-mime-${node.id}`}
+              type="text"
+              value={asset.mime}
+              onChange={(event) => {
+                emitValueUpdate(
+                  {
+                    Asset: {
+                      ...asset,
+                      mime: event.target.value,
+                    },
+                  },
+                  currentMediaKind,
+                );
+              }}
+              placeholder={
+                currentMediaKind === 'Video' ? 'video/mp4' : 'image/png'
+              }
+              className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+            />
+            <div className="flex flex-wrap gap-1">
+              {mimeSuggestions.map((mime) => (
+                <button
+                  key={mime}
+                  type="button"
+                  onClick={() => {
+                    emitValueUpdate(
+                      {
+                        Asset: {
+                          ...asset,
+                          mime,
+                        },
+                      },
+                      currentMediaKind,
+                    );
+                  }}
+                  className={joinClassNames(
+                    'rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors',
+                    asset.mime === mime
+                      ? 'border-zinc-500 bg-zinc-800 text-zinc-100'
+                      : 'border-zinc-800 bg-[#0e0e11] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200',
+                  )}
+                >
+                  {mime}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div className="space-y-1">
               <label
                 htmlFor={`input-asset-kind-${node.id}`}
-                className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+                className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
               >
                 Asset Kind
               </label>
@@ -552,15 +773,22 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                 onChange={(event) => {
                   const nextAssetKind = parseAssetKind(event.target.value);
                   if (nextAssetKind !== null) {
-                    emitValueUpdate({
-                      Asset: {
-                        ...asset,
-                        kind: nextAssetKind,
+                    emitValueUpdate(
+                      {
+                        Asset: {
+                          ...asset,
+                          kind: nextAssetKind,
+                        },
                       },
-                    });
+                      nextAssetKind === 'Video'
+                        ? 'Video'
+                        : nextAssetKind === 'Image'
+                          ? 'Image'
+                          : currentMediaKind,
+                    );
                   }
                 }}
-                className="w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+                className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 focus:outline-none"
               >
                 {ASSET_KINDS.map((kindOption) => (
                   <option key={kindOption} value={kindOption}>
@@ -572,7 +800,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             <div className="space-y-1">
               <label
                 htmlFor={`input-asset-size-${node.id}`}
-                className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+                className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
               >
                 Size (bytes)
               </label>
@@ -586,44 +814,24 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                   const parsed = Number.parseInt(event.target.value, 10);
                   const nextSize =
                     Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-                  emitValueUpdate({
-                    Asset: {
-                      ...asset,
-                      size_bytes: nextSize,
+                  emitValueUpdate(
+                    {
+                      Asset: {
+                        ...asset,
+                        size_bytes: nextSize,
+                      },
                     },
-                  });
+                    currentMediaKind,
+                  );
                 }}
-                className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+                className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-zinc-500 focus:outline-none"
               />
             </div>
           </div>
           <div className="space-y-1">
             <label
-              htmlFor={`input-asset-mime-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
-            >
-              MIME Type
-            </label>
-            <input
-              id={`input-asset-mime-${node.id}`}
-              type="text"
-              value={asset.mime}
-              onChange={(event) => {
-                emitValueUpdate({
-                  Asset: {
-                    ...asset,
-                    mime: event.target.value,
-                  },
-                });
-              }}
-              placeholder="text/plain"
-              className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
-            />
-          </div>
-          <div className="space-y-1">
-            <label
               htmlFor={`input-asset-hash-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+              className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
             >
               BLAKE3 Hash
             </label>
@@ -632,15 +840,18 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               type="text"
               value={asset.hash}
               onChange={(event) => {
-                emitValueUpdate({
-                  Asset: {
-                    ...asset,
-                    hash: event.target.value,
+                emitValueUpdate(
+                  {
+                    Asset: {
+                      ...asset,
+                      hash: event.target.value,
+                    },
                   },
-                });
+                  currentMediaKind,
+                );
               }}
               placeholder="blake3 hex digest"
-              className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+              className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
             />
           </div>
         </div>
@@ -655,7 +866,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       <div className="space-y-1">
         <label
           htmlFor={`input-label-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+          className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
         >
           Node Label
         </label>
@@ -669,28 +880,38 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               label: event.target.value,
             });
           }}
-          className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+          className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 focus:outline-none"
         />
       </div>
 
       <div className="space-y-1.5">
-        <span className="block text-[11px] font-medium uppercase tracking-wider text-slate-400">
-          Input Value Mode
+        <span className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+          Input Media Type
         </span>
-        <div className="grid grid-cols-4 gap-1.5">
-          {EDITABLE_INPUT_MODES.map((mode) => (
-            <Button
-              key={mode}
-              size="sm"
-              variant={currentMode === mode ? 'primary' : 'secondary'}
-              onClick={() => {
-                handleModeSelect(mode);
-              }}
-              testId={`input-mode-${mode}`}
-            >
-              {mode}
-            </Button>
-          ))}
+        <div className="flex flex-wrap gap-1.5">
+          {INPUT_MEDIA_KINDS.map((mediaKind) => {
+            const isSelected = currentMediaKind === mediaKind;
+            return (
+              <button
+                key={mediaKind}
+                type="button"
+                data-testid={`input-media-kind-${mediaKind}`}
+                aria-pressed={isSelected}
+                onClick={() => {
+                  handleMediaKindSelect(mediaKind);
+                }}
+                className={joinClassNames(
+                  'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
+                  isSelected
+                    ? 'border-zinc-400 bg-zinc-800 text-zinc-100'
+                    : 'border-zinc-800 bg-[#121215] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200',
+                )}
+              >
+                {renderMediaIcon(mediaKind)}
+                <span>{mediaKind}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -702,7 +923,8 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
 export const inputNodePlugin: NodePlugin = {
   kind: 'Input',
   displayName: 'Input',
-  description: 'Supplies typed text, JSON, workspace snapshot, or asset inputs.',
+  description:
+    'Supplies typed workspace, text, code, image, or video inputs.',
   accentClass: INPUT_ACCENT_CLASS,
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = {

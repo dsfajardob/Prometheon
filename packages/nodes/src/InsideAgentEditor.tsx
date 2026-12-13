@@ -1,8 +1,12 @@
 import type { ReactElement } from 'react';
 import type {
+  AgentConfigFileDocument,
+  AgentId,
   AgentProfile,
   CreateAgentProfileRequest,
   DetectedProvider,
+  ExecuteHarnessCommandRequest,
+  ExecuteHarnessCommandResponse,
   ProjectId,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
@@ -25,6 +29,13 @@ export interface InsideAgentEditorProps {
   ) => void | Promise<void>;
   readonly onCancel: () => void;
   readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
+  readonly onExecuteHarnessCommand?:
+    | ((
+        agentId: AgentId,
+        req: ExecuteHarnessCommandRequest,
+      ) => Promise<ExecuteHarnessCommandResponse>)
+    | undefined;
+  readonly configDocument?: AgentConfigFileDocument | null | undefined;
   readonly availableFallbackModels?: readonly string[] | undefined;
   readonly librarySkills?: readonly AgentNamedItem[] | undefined;
   readonly mcpServers?: readonly AgentNamedItem[] | undefined;
@@ -46,6 +57,8 @@ export function InsideAgentEditor(
     onSubmit,
     onCancel,
     onDelete,
+    onExecuteHarnessCommand,
+    configDocument,
     availableFallbackModels,
     librarySkills,
     mcpServers,
@@ -74,6 +87,8 @@ export function InsideAgentEditor(
           onSubmit={onSubmit}
           onCancel={onCancel}
           onDelete={onDelete}
+          onExecuteHarnessCommand={onExecuteHarnessCommand}
+          configDocument={configDocument}
           availableFallbackModels={availableFallbackModels}
           librarySkills={librarySkills}
           mcpServers={mcpServers}

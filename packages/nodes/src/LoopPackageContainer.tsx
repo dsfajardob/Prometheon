@@ -270,6 +270,30 @@ export function LoopPackageContainer(
   const policy =
     'LoopController' in node.kind ? node.kind.LoopController.policy : null;
   const stepCount = sanitizeStepCount(packagedStepCount);
+  const loopMemberIds = node.ui_meta?.loop_member_ids ?? [];
+  const loopMemberCount = loopMemberIds.length;
+
+  const activeBreakGuards: string[] = [];
+  if (policy !== null) {
+    activeBreakGuards.push(`${String(policy.max_iterations)} rounds`);
+    if (policy.max_duration_ms !== null && policy.max_duration_ms !== undefined) {
+      activeBreakGuards.push('timeout');
+    }
+    if (
+      (policy.max_loop_tokens !== null && policy.max_loop_tokens !== undefined) ||
+      (policy.max_run_tokens !== null && policy.max_run_tokens !== undefined)
+    ) {
+      activeBreakGuards.push('token cap');
+    }
+    if (policy.until_data.length > 0) {
+      activeBreakGuards.push(
+        `${String(policy.until_data.length)} predicate${policy.until_data.length === 1 ? '' : 's'}`,
+      );
+    }
+    if (policy.break_on_quota_warning) {
+      activeBreakGuards.push('quota');
+    }
+  }
 
   const borderClass = selected
     ? 'border-violet-400/80 ring-2 ring-violet-400/25'
@@ -333,16 +357,24 @@ export function LoopPackageContainer(
             >
               <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
-            <span className="truncate text-sm font-semibold leading-5 tracking-tight text-slate-100">
+            <span className="truncate text-sm font-semibold leading-5 tracking-tight text-zinc-100">
               {node.label}
             </span>
-            <Badge tone="accent">Loop Package</Badge>
+            <Badge tone="accent">Loop</Badge>
             <Badge
               tone={stepCount > 0 ? 'info' : 'neutral'}
               testId={`loop-step-count-${node.id}`}
             >
               {formatPackagedStepLabel(stepCount)}
             </Badge>
+            {loopMemberCount > 0 ? (
+              <Badge
+                tone="neutral"
+                testId={`loop-member-count-${node.id}`}
+              >
+                {`${String(loopMemberCount)} ${loopMemberCount === 1 ? 'agent' : 'agents'} in loop`}
+              </Badge>
+            ) : null}
           </div>
 
           {/* Center/Right: Iteration progress, runtime telemetry, and + Add Step */}
@@ -485,6 +517,14 @@ export function LoopPackageContainer(
                 className="max-w-[200px] truncate rounded border border-slate-800 bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] leading-4 text-slate-400"
               >
                 {formatPredicateSummary(firstPredicate)}
+              </span>
+            ) : null}
+            {activeBreakGuards.length > 0 ? (
+              <span
+                data-testid={`loop-guards-summary-${node.id}`}
+                className="text-[10px] text-zinc-400"
+              >
+                {`Guards: ${activeBreakGuards.join(' · ')}`}
               </span>
             ) : null}
           </div>
