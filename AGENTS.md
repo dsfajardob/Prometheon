@@ -1,9 +1,16 @@
 # AGENTS.md — Project Architecture & Agent Operating Manual
 
 ## 1. Product Scope
-Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`claude`, `codex`, `agy`, `pi`, `hermes`) and coded agents.
-- **Core Concept:** Everything is a **Flow** (state-guarded directed graph supporting bounded cycles). Nodes represent Harness Agents, Coded Agents, pure Code transforms, Routers/Loop Controllers, or Inputs (text, images, files). Edges pass strictly typed values and produce **Assets** (text, code, diffs, images, `.glb`/`.gltf` 3D models, videos, logs).
-- **Bounded Cycles:** Flows may contain cycles via explicit `LoopBack` edges. Every cycle MUST declare a `LoopPolicy` that breaks deterministically on **ExecutionContext** signals: **data predicates**, **iteration caps (`NonZeroU32`)**, **wall-clock timeouts**, **token budgets**, or **CLI subscription quota warnings/exhaustion**.
+Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, `claude`, `codex`, `pi`, `opencode`, `hermes`) and declarative role/user agents.
+- **Core Concept:** Everything executes as a **Flow** (state-guarded directed graph supporting bounded cycles and personalized **Turns**).
+  - **Three Core Flow Nodes (`[Input, Agent, Loop]`):**
+    - **`Input`:** Feeds workspace repositories or media/context (`Workspace`, `Text`, `Code`, `Image`, `Video`).
+    - **`Agent`:** Binds to any pre-configured CLI harness or config-backed agent, belongs to an execution **Turn**, visibly displays its typed **Output** (`Any`, `Code`, `Asset`, `Cards` Kanban placeholder, `Verdict`, `Text`, `Data`), and connects via **Output Handoff** or **Conversation (Talk-Line)** edges.
+    - **`Loop`:** Packages agents in a bounded iterative cycle via explicit `LoopBack` edges.
+- **Class-per-Harness + Config-Backed Agents:**
+  - Every CLI harness (`AntigravityHarness` / `agy` including Nano Banana asset generation, `ClaudeCodeHarness` / `claude`, `CodexHarness` / `codex`, `PiHarness` / `pi`, `OpenCodeHarness` / `opencode`, `HermesHarness` / `hermes`) MUST be a concrete struct/class implementing the shared `CliHarnessBackend` interface so each harness owns its CLI flags, capabilities, and personalized commands (`/status`, `/usage`, `/compact`, `/nano-banana`, etc.).
+  - User-created and role preset agents (Devs, Artist, PM, QA, Architect, Researcher, Writer) MUST be declarative JSON config files (`{FLOW_DATA_DIR}/agents/<id>.json`) pointing to one of the concrete harness classes while specifying prompts, output contracts, tool permissions, capabilities, fallbacks, and budgets.
+- **Bounded Cycles:** Every cycle MUST declare a `LoopPolicy` that breaks deterministically on **ExecutionContext** signals: **data predicates**, **iteration caps (`NonZeroU32`)**, **wall-clock timeouts**, **token budgets**, or **CLI subscription quota warnings/exhaustion**.
 - **Target Platforms:** **macOS** (primary), **Windows**, **Linux**, and modern **Desktop Web Browsers**.
 
 ---
@@ -38,7 +45,8 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`claude
    - Rust engine/contract crates enforce `#![forbid(unsafe_code)]` and `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::wildcard_enum_match_arm)]`.
    - TypeScript enforces `strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true`, `isolatedDeclarations: true`, exhaustive `satisfies never` switches, and **zero `any` or unsafe `as` casts**.
 2. **Interfaces & Traits First:**
-   - Define boundaries in `crates/flow-contracts` (`HarnessAdapter`, `AssetStore`, `WorktreeDriver`, `NodeExecutor`, `LoopPolicy`) and `packages/contracts` (`NodePlugin`, `InspectorPlugin`, `PortSchema`) before writing implementations.
+   - Define boundaries in `crates/flow-contracts` (`CliHarnessBackend`, `HarnessAdapter`, `AssetStore`, `WorktreeDriver`, `NodeExecutor`, `LoopPolicy`) and `packages/contracts` (`NodePlugin`, `InspectorPlugin`, `PortSchema`) before writing implementations.
+   - Evolve existing Specta wire structs non-destructively using `#[serde(default, skip_serializing_if = "Option::is_none")] pub field: Option<T>` so generated TypeScript types stay backward-compatible under `exactOptionalPropertyTypes: true`.
 3. **Functional Core, Imperative Shell:**
    - Graph SCC cycle validation, port typechecking, `evaluate_loop_break()`, topological scheduling decisions, and stream parsers MUST be **pure functions** over immutable data.
    - Isolate all mutable I/O (PTYs, `git` CLI, SQLite, filesystem, WebSockets) in thin boundary adapters.
@@ -55,18 +63,18 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`claude
 ├── CLAUDE.md                 # Contains "@AGENTS.md"
 ├── tsconfig.base.json        # TypeScript 7 (Go native compiler) strict config
 ├── crates/
-│   ├── flow-contracts/       # Branded IDs, FlowValue, LoopPolicy, traits + specta
+│   ├── flow-contracts/       # Branded IDs, FlowValue, LoopPolicy, CliHarnessBackend + specta
 │   ├── flow-engine/          # Pure functional graph typechecker, SCC loop & DAG scheduler
-│   ├── flow-harnesses/       # ACP, headless JSON, PTY adapters + token/quota parsers
+│   ├── flow-harnesses/       # Concrete CLI harness classes, adapters + token/quota parsers
 │   ├── flow-git-cas/         # Git worktree driver (iter_N refs) + BLAKE3/reflink CAS
-│   ├── flow-daemon/          # Axum HTTP/WS server & SQLite persistence
+│   ├── flow-daemon/          # Axum HTTP/WS server, SQLite WAL & agents/<id>.json config store
 │   └── flow-tauri/           # Thin Tauri v2 desktop wrapper booting flow-daemon
 ├── packages/
 │   ├── contracts/            # specta-generated TS types + UI plugin interfaces
-│   ├── domain/               # Pure TS graph port validator & Zustand selectors
-│   ├── ui/                   # Reusable stateless UI primitives
-│   ├── canvas/               # React Flow graph shell (lightweight cards + loop edges)
-│   ├── nodes/                # Isolated node plugins (harness, code, loop-guard, input)
+│   ├── domain/               # Harness classes, flow templates, port validator & Zustand stores
+│   ├── ui/                   # Reusable stateless UI primitives & folder picker modal
+│   ├── canvas/               # Home, 9-view Sessions, Flows directory/turn-graph & Workspaces
+│   ├── nodes/                # [Input, Agent, Loop] node plugins + AgentCard & InsideAgentEditor
 │   └── inspectors/           # Lazy-loaded terminal, 3D, video, and diff drawers
 └── tests/
     └── fixtures/             # Deterministic fake CLI scripts (tokens, 429 quotas, assets)
@@ -74,15 +82,38 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`claude
 
 ---
 
-## 6. Pragmatic Testing Strategy
-- **Core Behavior & Breakers:** Test trait contracts, graph port typechecking, parallel fan-out, cyclic loop termination (data predicate, max iterations, timeout, token limit, and quota exhaustion rollback), worktree isolation, and CAS integrity.
-- **Fake CLI Harnesses Only:** **NEVER** call real paid CLIs in automated tests. Use deterministic scripts in `tests/fixtures/` emitting realistic JSON token usage and simulated quota signals.
+## 6. UI & UX Design Principles (Sober, Minimalist, User-Centric)
+1. **Sober Matte Carbon Palette:**
+   - Ground every screen in deep matte carbon (`#0b0b0d` canvas background, `#121215` elevated panels/cards, `border-zinc-800` hairlines, `text-zinc-100` primary copy, `text-zinc-400` secondary metadata).
+   - Reserve saturated color strictly for semantic signals: emerald (`Valid` / `Succeeded`), sky (`Output` forward handoff), soft violet (`Conversation` talk-line), amber (`LoopBack` / `Needs you` / `Nano Banana`), and rose (`Failed` / `Quota Exhausted`). Avoid decorative gradients or visual noise.
+2. **User Mental Models Over Engine Jargon:**
+   - Never expose raw scheduler terminology (`Parallel Fan-Out`, `Bounded Loop`, `LoopController`, `SCC`) as primary UI labels.
+   - Speak in clear workflow terms:
+     - **Home:** `Needs you` (human-in-the-loop gates), `Continue` (active/resumable runs), `The last 30 days` (health & usage), and `Projects` (native folder-picker backed).
+     - **Sessions:** Personalized user-authored **Turns** (with `None`, `Optional`, or `Required` outputs) across 9 focused views (`Summary`, `Turn`, `Board`, `Plan`, `Graph`, `Usage`, `Assets`, `Timeline`, `Replay` — never `Retrospective`).
+     - **Flows:** Show **Created Flows** at the beginning (`+ New Flow`) and **Templates** at the end (`Software Factory`, etc.), opening into a turn-aware `[Input, Agent, Loop]` graph.
+3. **Visible Capabilities, Commands & Outputs:**
+   - Every Agent page MUST surface its backing CLI harness class, interactive personalized commands (`/status`, `/usage`, etc.), and—for non-raw agents—its declarative config JSON (`agents/<id>.json`).
+   - Every Agent node on a flow graph MUST visibly display its assigned **Turn** and declared **Output Type** (`code`, `asset`, `any`, `cards · placeholder`, `verdict`, `text`, `data`).
+4. **Progressive Disclosure & Native Ergonomics:**
+   - Keep node cards lightweight on the canvas; mount heavy editors, logs, config JSON previews, and media viewers lazily on demand. Always provide browsable host folder pickers rather than forcing users to type raw filesystem paths.
+
+---
+
+## 7. Pragmatic Testing Strategy
+- **Core Behavior & Breakers:** Test trait contracts, concrete harness classes & personalized commands, declarative agent config files, graph port typechecking, parallel fan-out, cyclic loop termination (data predicate, max iterations, timeout, token limit, and quota exhaustion rollback), worktree isolation, and CAS integrity.
+- **Fake CLI Harnesses Only:** **NEVER** call real paid CLIs in automated tests. Use deterministic scripts in `tests/fixtures/` emitting realistic JSON token usage and simulated quota signals, and always pass `Stdio::null()` + bounded timeouts when probing CLI binaries so tests never hang on interactive TTY prompts.
 - **No Test Bloat:** Do not write redundant permutation tests or test guarantees already enforced by Rust/TypeScript 7 types.
 - **Single Viewport Baseline:** Run UI tests only against a `1440x900` desktop viewport; skip mobile/multi-resolution matrices.
 
 ---
 
-## 7. Branching & Parallel Multi-Agent Workflow
+## 8. Branching & Parallel Multi-Agent Way of Work
+
+### Role Split & Quota Discipline
+- **Orchestrator & Reviewer (Carbon / High-Reasoning Model):** Owns architectural synthesis, `crates/flow-contracts` + `specta` design, backward-compatibility audits against existing test suites, worktree merge integration, and final UX/code review.
+- **Parallel Implementers (Neon / Fast Coding Subagents):** Fan out across non-overlapping crate or `packages/*` slices in isolated git worktrees. Use parallel subagents aggressively where slices are independent, keep every slice anchored on shared interfaces, and terminate subagents promptly once merged.
+- **95% Subscription Quota Guard:** Monitor rolling CLI/model usage windows continuously. If usage reaches **95%**, pause new agent waves until the quota window refreshes, then resume cleanly from committed checkpoints.
 
 ### Branch Hierarchy
 1. `main` — Protected trunk. **Agents MUST NEVER commit or push directly to `main`.**
@@ -90,13 +121,14 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`claude
 3. `agent/<feature-name>/<task-slug>` — **Parallel Agent Sub-Branches** when multiple agents collaborate on one feature.
 
 ### Parallel Agent Protocol
-1. **Commit Contracts First:** Commit shared Rust traits and `specta` exports on `feat/<feature-name>` before branching parallel agents.
-2. **One Git Worktree per Agent:**
+1. **Audit Existing Tests & Commit Contracts First:** Check existing integration/UI tests for strict assertions before modifying shared schemas, then commit shared Rust traits and regenerated `specta` bindings (`packages/contracts/src/bindings.ts`) on `feat/<feature-name>` before branching worktrees.
+2. **One Git Worktree per Agent (Sandbox-Friendly Layout):**
    ```bash
-   git worktree add ../wt-<feature-name>-<task-slug> -b agent/<feature-name>/<task-slug> feat/<feature-name>
+   git worktree add .worktrees/wt-<feature-name>-<task-slug> -b agent/<feature-name>/<task-slug> feat/<feature-name>
    ```
-   Modify only your assigned crate or `packages/*` slice and use an isolated `--data-dir`.
-3. **Integrate Back to Feature Branch:** Pass checks locally, rebase onto `feat/<feature-name>`, merge into `feat/<feature-name>`, and remove the agent worktree.
+   - Modify **only** your assigned crate or `packages/<slice>/src` files so sibling worktrees merge conflict-free.
+   - **Offline Worktree Verification:** Inside `.worktrees/*`, do **not** run `pnpm` (which triggers store/tarball network checks in sandboxed environments) or symlink root `node_modules`. Instead, link per-package `packages/<pkg>/node_modules` dependencies to the root workspace and invoke `./node_modules/.bin/tsc`, `./node_modules/.bin/oxlint`, `./node_modules/.bin/vitest`, and `~/.cargo/bin/cargo` directly. Clean temporary `node_modules` / `dist` links before committing the worktree.
+3. **Integrate Back to Feature Branch:** Pass compile, lint, and unit tests inside the worktree, commit on `agent/<feature-name>/<task-slug>`, merge `--no-ff` into `feat/<feature-name>`, and remove the worktree and sub-branch immediately.
 
 ### Mandatory Pre-Main Verification Gate
 Stop on `feat/<feature-name>` and present all five results before requesting human merge approval to `main`:

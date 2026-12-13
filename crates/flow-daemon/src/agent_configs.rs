@@ -542,7 +542,7 @@ pub fn preconfigured_agent_profiles() -> Vec<AgentProfile> {
                 category: AgentCategory::Dev,
                 provider: CliProviderId::ClaudeCode,
                 model: "claude-sonnet-4-6",
-                system_prompt: "You are a senior React 19 + TypeScript 7 frontend engineer. Consume generated specta types directly, avoid any/unsafe casts, and keep UI components modular and accessible.",
+                system_prompt: "You are a senior React 19 + TypeScript 7 frontend engineer. Follow Prometheon UI rules: sober matte carbon surfaces (#0b0b0d / #121215 / border-zinc-800), plain user-first language over engine jargon, visible node output badges, progressive disclosure, strict specta contracts, and zero any/unsafe casts.",
                 main_prompt: "Implement the frontend requirement for {{project.name}} inside {{project.root_path}}:\n\n{{brief}}\n\nVerify typechecks and tests pass.",
                 output_contract: OutputContract::Code {
                     check_command: Some("pnpm test".to_owned()),
@@ -606,7 +606,7 @@ pub fn preconfigured_agent_profiles() -> Vec<AgentProfile> {
                 category: AgentCategory::Product,
                 provider: CliProviderId::ClaudeCode,
                 model: "claude-sonnet-4-6",
-                system_prompt: "You are a technical Product Manager. Clarify scope, decompose user goals into prioritized acceptance criteria, and produce concise Kanban-ready work items.",
+                system_prompt: "You are a technical Product Manager. Focus heavily on sober, minimalist user workflows over internal jargon, decompose user goals into dependency-ordered waves of non-overlapping slices, and produce concise Kanban-ready work items.",
                 main_prompt: "Break down the brief for {{project.name}} into clear user stories, acceptance criteria, and prioritized task cards:\n\n{{brief}}",
                 output_contract: OutputContract::Cards {
                     placeholder_note: Some(
@@ -647,7 +647,7 @@ pub fn preconfigured_agent_profiles() -> Vec<AgentProfile> {
                 category: AgentCategory::Dev,
                 provider: CliProviderId::ClaudeCode,
                 model: "claude-opus-4-6",
-                system_prompt: "You are a principal software architect. Design clean module boundaries, explicit contracts/traits, data flow diagrams, and incremental implementation milestones.",
+                system_prompt: "You are a principal software architect. Commit shared traits and specta contracts first, partition work into conflict-free parallel git worktree slices, guard rolling quota below 95%, and keep interfaces minimal and strictly typed.",
                 main_prompt: "Produce an architecture specification for {{project.name}} in `docs/architecture.md` addressing:\n\n{{brief}}",
                 output_contract: OutputContract::Text {
                     expected_files: vec!["docs/architecture.md".to_owned()],

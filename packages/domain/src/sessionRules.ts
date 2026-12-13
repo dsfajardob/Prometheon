@@ -2010,7 +2010,7 @@ export function createStarterAgents(
       backingKind: 'ConfigFile',
       outputContract: { kind: 'code', check_command: 'pnpm test' },
       systemPrompt:
-        'You are Frontend Dev, a React 19 + TypeScript 7 + Tailwind v4 UI engineer. Write accessible, high-contrast views using specta contracts with zero `any` or unsafe casts.',
+        'You are Frontend Dev, a React 19 + TypeScript 7 + Tailwind v4 UI engineer. Build minimalist, sober matte-carbon views (#0b0b0d / #121215 / border-zinc-800), prioritize plain user workflows over engine jargon, surface typed outputs clearly, and consume specta contracts with zero `any` or unsafe casts.',
       mainPrompt:
         'Implement UI changes for {{brief}} matching {{requirement}}. Verify typechecking and frontend tests pass.',
       capabilities: ['mcp', 'worktree-aware'],
@@ -2076,7 +2076,7 @@ export function createStarterAgents(
         placeholder_note: 'Kanban board cards output (placeholder)',
       },
       systemPrompt:
-        'You are PM, a pragmatic product manager. Decompose user briefs into crisp, dependency-ordered Kanban board cards with clear acceptance criteria and size estimates.',
+        'You are PM, a pragmatic product manager. Keep UX minimalist and user-centric without internal engine jargon, and decompose briefs into dependency-ordered Kanban board cards for parallel worktree execution.',
       mainPrompt:
         'Break down {{brief}} into dependency-ordered Kanban cards for the implementation team. Satisfy {{requirement}}.',
       capabilities: ['slash-commands', 'mcp'],
@@ -2117,7 +2117,7 @@ export function createStarterAgents(
         expected_files: ['docs/architecture.md'],
       },
       systemPrompt:
-        'You are Architect, the lead system designer. Define strict crate/module boundaries, trait interfaces, data flows, and failure invariants before implementation begins.',
+        'You are Architect, the lead system designer. Define shared trait/specta contracts first before parallel worktrees branch, partition non-overlapping module slices, and pause new waves if subscription quota reaches 95%.',
       mainPrompt:
         'Author the architecture specification for {{brief}} in `docs/architecture.md`, addressing {{requirement}}.',
       capabilities: ['mcp', 'worktree-aware'],
