@@ -11,6 +11,12 @@ export type { NodeCardShellProps } from './NodeCardShell';
 export { LoopPackageContainer } from './LoopPackageContainer';
 export type { LoopPackageContainerProps } from './LoopPackageContainer';
 
+export { TurnGroupContainer } from './TurnGroupContainer';
+export type {
+  TurnGroupContainerProps,
+  TurnGroupTone,
+} from './TurnGroupContainer';
+
 export { startNodePlugin } from './startNodePlugin';
 export { endNodePlugin } from './endNodePlugin';
 export { inputNodePlugin } from './inputNodePlugin';
