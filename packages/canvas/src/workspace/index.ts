@@ -9,3 +9,19 @@ export type { InstructionTabProps } from './InstructionTab';
 
 export { FoldersTab } from './FoldersTab';
 export type { FoldersTabProps } from './FoldersTab';
+
+export { BaseFlowCanvas, buildBaseFlowTopology } from './BaseFlowCanvas';
+export type {
+  BaseFlowCanvasNode,
+  BaseFlowCanvasProps,
+  BaseFlowTopology,
+} from './BaseFlowCanvas';
+
+export { FlowsTab } from './FlowsTab';
+export type { FlowsTabProps } from './FlowsTab';
+
+export { AgentsTab } from './AgentsTab';
+export type { AgentScopeFilter, AgentsTabProps } from './AgentsTab';
+
+export { ProjectWorkspaceView } from './ProjectWorkspaceView';
+export type { ProjectWorkspaceViewProps } from './ProjectWorkspaceView';
