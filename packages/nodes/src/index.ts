@@ -26,3 +26,29 @@ export const STARTER_NODE_PLUGINS: readonly NodePlugin[] = [
   harnessNodePlugin,
   loopControllerNodePlugin,
 ];
+
+export { AgentCard } from './AgentCard';
+export type { AgentCardProps } from './AgentCard';
+
+export { AGENT_PROMPT_VARIABLES, AgentProfileForm } from './AgentProfileForm';
+export type {
+  AgentFormValues,
+  AgentProfileFormProps,
+  AgentScopeChoice,
+} from './AgentProfileForm';
+
+export { BaseFlowSlotNode, BaseFlowTerminalNode } from './BaseFlowSlotNode';
+export type {
+  BaseFlowSlotFlowNode,
+  BaseFlowSlotNodeData,
+  BaseFlowTerminalFlowNode,
+  BaseFlowTerminalKind,
+  BaseFlowTerminalNodeData,
+} from './BaseFlowSlotNode';
+
+export {
+  getDefaultProviderDisplayName,
+  getOutputKindBadgeStyle,
+  isAgentCliMissing,
+} from './agentHelpers';
+export type { OutputKindBadgeStyle } from './agentHelpers';
