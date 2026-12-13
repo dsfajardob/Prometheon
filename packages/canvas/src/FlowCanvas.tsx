@@ -1,0 +1,333 @@
+import { memo, useCallback, useMemo } from 'react';
+import type { ComponentType, ReactElement } from 'react';
+import { getNodeKindTag } from '@prometheon/contracts';
+import type {
+  EdgeKind,
+  FlowEdge,
+  FlowNode,
+  PluginRegistry,
+} from '@prometheon/contracts';
+import {
+  selectNodeRuntime,
+  useFlowGraphStore,
+  useRunTelemetryStore,
+} from '@prometheon/domain';
+import type { ConnectEdgeResult } from '@prometheon/domain';
+import {
+  Background,
+  BackgroundVariant,
+  Controls,
+  MarkerType,
+  MiniMap,
+  ReactFlow,
+  ReactFlowProvider,
+} from '@xyflow/react';
+import type {
+  Connection,
+  Edge,
+  Node,
+  NodeProps,
+  NodeTypes,
+  OnEdgesChange,
+  OnNodesChange,
+} from '@xyflow/react';
+
+export type PrometheonNodeData = {
+  readonly flowNode: FlowNode;
+  readonly registry: PluginRegistry;
+};
+
+export type PrometheonFlowNode = Node<PrometheonNodeData, 'prometheon'>;
+
+export interface FlowCanvasProps {
+  readonly registry: PluginRegistry;
+  readonly edgeMode: EdgeKind;
+}
+
+const PRO_OPTIONS = { hideAttribution: true } as const;
+
+const PrometheonCanvasNode: ComponentType<NodeProps<PrometheonFlowNode>> = memo(
+  function PrometheonCanvasNodeInner(
+    props: NodeProps<PrometheonFlowNode>,
+  ): ReactElement {
+    const { data, selected } = props;
+    const runtime = useRunTelemetryStore(selectNodeRuntime(data.flowNode.id));
+    const plugin = data.registry.getNodePlugin(data.flowNode.kind);
+    const CardComponent = plugin.CardComponent;
+
+    return (
+      <CardComponent
+        node={data.flowNode}
+        selected={selected}
+        runtime={runtime}
+      />
+    );
+  },
+);
+
+const NODE_TYPES: NodeTypes = {
+  prometheon: PrometheonCanvasNode,
+};
+
+export function toReactFlowEdge(edge: FlowEdge): Edge {
+  switch (edge.kind) {
+    case 'Forward':
+      return {
+        id: edge.id,
+        source: edge.source_node,
+        sourceHandle: edge.source_port,
+        target: edge.target_node,
+        targetHandle: edge.target_port,
+        animated: false,
+        className: 'prometheon-edge-forward',
+        style: {
+          stroke: '#38bdf8',
+          strokeWidth: 2,
+        },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: '#38bdf8',
+          width: 16,
+          height: 16,
+        },
+        data: { edgeKind: 'Forward' },
+      };
+    case 'LoopBack':
+      return {
+        id: edge.id,
+        source: edge.source_node,
+        sourceHandle: edge.source_port,
+        target: edge.target_node,
+        targetHandle: edge.target_port,
+        animated: true,
+        className: 'prometheon-edge-loopback',
+        style: {
+          stroke: '#f59e0b',
+          strokeWidth: 2,
+          strokeDasharray: '6 4',
+        },
+        label: 'LoopBack',
+        labelStyle: {
+          fill: '#fcd34d',
+          fontSize: 10,
+          fontWeight: 600,
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        },
+        labelBgStyle: {
+          fill: '#0f172a',
+          fillOpacity: 0.92,
+          stroke: '#f59e0b',
+          strokeWidth: 1,
+        },
+        labelBgPadding: [6, 3],
+        labelBgBorderRadius: 4,
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: '#f59e0b',
+          width: 16,
+          height: 16,
+        },
+        data: { edgeKind: 'LoopBack' },
+      };
+    default:
+      return edge.kind satisfies never;
+  }
+}
+
+export function resolveConnectionEdgeKind(
+  nodes: readonly FlowNode[],
+  connection: Connection,
+  edgeMode: EdgeKind,
+): EdgeKind {
+  if (edgeMode === 'LoopBack') {
+    return 'LoopBack';
+  }
+  const targetNode = nodes.find((node) => node.id === connection.target);
+  if (targetNode === undefined) {
+    return 'Forward';
+  }
+  const targetPortId = connection.targetHandle ?? targetNode.inputs[0]?.id;
+  if (targetPortId === undefined) {
+    return 'Forward';
+  }
+  const targetPort = targetNode.inputs.find((port) => port.id === targetPortId);
+  if (targetPort !== undefined && targetPort.is_loop_feedback) {
+    return 'LoopBack';
+  }
+  return 'Forward';
+}
+
+export function handleCanvasConnection(
+  connection: Connection,
+  edgeMode: EdgeKind,
+): ConnectEdgeResult | null {
+  const state = useFlowGraphStore.getState();
+  const sourceNode = state.nodes.find((node) => node.id === connection.source);
+  const targetNode = state.nodes.find((node) => node.id === connection.target);
+  const sourcePort = connection.sourceHandle ?? sourceNode?.outputs[0]?.id;
+  const targetPort = connection.targetHandle ?? targetNode?.inputs[0]?.id;
+
+  if (
+    connection.source.length === 0 ||
+    connection.target.length === 0 ||
+    sourcePort === undefined ||
+    targetPort === undefined
+  ) {
+    return null;
+  }
+
+  const kind = resolveConnectionEdgeKind(state.nodes, connection, edgeMode);
+  return state.connectEdge({
+    sourceNode: connection.source,
+    sourcePort,
+    targetNode: connection.target,
+    targetPort,
+    kind,
+  });
+}
+
+function getMiniMapNodeColor(node: Node): string {
+  const flowNode = useFlowGraphStore
+    .getState()
+    .nodes.find((entry) => entry.id === node.id);
+  if (flowNode === undefined) {
+    return '#64748b';
+  }
+  const kindTag = getNodeKindTag(flowNode.kind);
+  switch (kindTag) {
+    case 'Input':
+      return '#38bdf8';
+    case 'Harness':
+      return '#22d3ee';
+    case 'LoopController':
+      return '#f59e0b';
+    default:
+      return kindTag satisfies never;
+  }
+}
+
+function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
+  const { registry, edgeMode } = props;
+
+  // CRITICAL DECOUPLED STATE (SPEC-001 Section 3.5):
+  // FlowCanvas subscribes strictly to useFlowGraphStore and NEVER to useRunTelemetryStore.
+  const nodes = useFlowGraphStore((state) => state.nodes);
+  const edges = useFlowGraphStore((state) => state.edges);
+  const selectedNodeId = useFlowGraphStore((state) => state.selectedNodeId);
+  const updateNodePosition = useFlowGraphStore(
+    (state) => state.updateNodePosition,
+  );
+  const removeNode = useFlowGraphStore((state) => state.removeNode);
+  const removeEdge = useFlowGraphStore((state) => state.removeEdge);
+  const selectNode = useFlowGraphStore((state) => state.selectNode);
+
+  const rfNodes = useMemo<PrometheonFlowNode[]>(
+    () =>
+      nodes.map((flowNode) => ({
+        id: flowNode.id,
+        type: 'prometheon',
+        position: { x: flowNode.position.x, y: flowNode.position.y },
+        selected: flowNode.id === selectedNodeId,
+        data: {
+          flowNode,
+          registry,
+        },
+      })),
+    [nodes, selectedNodeId, registry],
+  );
+
+  const rfEdges = useMemo<Edge[]>(
+    () => edges.map((edge) => toReactFlowEdge(edge)),
+    [edges],
+  );
+
+  const onNodesChange = useCallback<OnNodesChange<PrometheonFlowNode>>(
+    (changes) => {
+      for (const change of changes) {
+        if (change.type === 'position' && change.position !== undefined) {
+          updateNodePosition(change.id, {
+            x: change.position.x,
+            y: change.position.y,
+          });
+        } else if (change.type === 'remove') {
+          removeNode(change.id);
+        }
+      }
+    },
+    [updateNodePosition, removeNode],
+  );
+
+  const onEdgesChange = useCallback<OnEdgesChange>(
+    (changes) => {
+      for (const change of changes) {
+        if (change.type === 'remove') {
+          removeEdge(change.id);
+        }
+      }
+    },
+    [removeEdge],
+  );
+
+  const onConnect = useCallback(
+    (connection: Connection): void => {
+      handleCanvasConnection(connection, edgeMode);
+    },
+    [edgeMode],
+  );
+
+  const onNodeClick = useCallback(
+    (_event: unknown, node: PrometheonFlowNode): void => {
+      selectNode(node.id);
+    },
+    [selectNode],
+  );
+
+  const onPaneClick = useCallback((): void => {
+    selectNode(null);
+  }, [selectNode]);
+
+  return (
+    <div
+      data-testid="flow-canvas"
+      data-edge-mode={edgeMode}
+      className="relative h-full w-full bg-slate-950"
+    >
+      <ReactFlow<PrometheonFlowNode>
+        nodes={rfNodes}
+        edges={rfEdges}
+        nodeTypes={NODE_TYPES}
+        onNodesChange={onNodesChange}
+        onEdgesChange={onEdgesChange}
+        onConnect={onConnect}
+        onNodeClick={onNodeClick}
+        onPaneClick={onPaneClick}
+        colorMode="dark"
+        fitView
+        deleteKeyCode={['Backspace', 'Delete']}
+        proOptions={PRO_OPTIONS}
+      >
+        <Background
+          variant={BackgroundVariant.Dots}
+          gap={20}
+          size={1.2}
+          color="#1e293b"
+        />
+        <Controls showInteractive={false} />
+        <MiniMap
+          pannable
+          zoomable
+          nodeColor={getMiniMapNodeColor}
+          maskColor="rgba(2, 6, 23, 0.72)"
+        />
+      </ReactFlow>
+    </div>
+  );
+}
+
+export function FlowCanvas(props: FlowCanvasProps): ReactElement {
+  return (
+    <ReactFlowProvider>
+      <FlowCanvasInner registry={props.registry} edgeMode={props.edgeMode} />
+    </ReactFlowProvider>
+  );
+}
