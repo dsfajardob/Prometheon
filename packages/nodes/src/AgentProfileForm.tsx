@@ -254,7 +254,7 @@ function getOutputKindDescription(kind: OutputKind): string {
     case 'Asset':
       return 'Produces binary or media deliverables (images, 3D models, videos, audio).';
     case 'Cards':
-      return 'Emits structured PM task cards (Kanban board output placeholder).';
+      return 'Emits structured Kanban board task cards.';
     default:
       return kind satisfies never;
   }
@@ -639,7 +639,7 @@ function buildOutputContract(values: AgentFormValues): OutputContract {
     case 'Cards':
       return {
         kind: 'cards',
-        placeholder_note: 'Kanban board cards output (placeholder)',
+        placeholder_note: 'Structured Kanban board cards output',
       };
     default:
       return values.outputKind satisfies never;
@@ -2925,11 +2925,11 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         {values.outputKind === 'Cards' ? (
           <div
             role="note"
-            data-testid="cards-placeholder-notice"
+            data-testid="cards-output-notice"
             className="rounded-lg border border-orange-500/30 bg-orange-950/25 px-3 py-2 text-xs text-orange-200"
           >
-            Kanban Cards placeholder — this PM output contract will materialize
-            board cards once Kanban card output execution is wired.
+            Structured Kanban Cards — this output contract materializes typed
+            board cards in the Session Board view.
           </div>
         ) : null}
       </section>

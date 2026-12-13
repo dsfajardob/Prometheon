@@ -275,9 +275,7 @@ function parseGateRole(raw: string): FlowGateRole | null {
 
 function formatNodeOutputKindLabel(kind: OutputKind): string {
   const style = getOutputKindBadgeStyle(kind);
-  return kind === 'Cards'
-    ? 'Output: Cards (Placeholder)'
-    : `Output: ${style.label}`;
+  return `Output: ${style.label}`;
 }
 
 function truncatePrompt(prompt: string, maxLength: number): string {
@@ -862,7 +860,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           >
             {ALL_OUTPUT_KINDS.map((kind) => (
               <option key={kind} value={kind}>
-                {kind === 'Cards' ? 'Cards (Placeholder)' : kind}
+                {kind}
               </option>
             ))}
           </select>

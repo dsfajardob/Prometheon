@@ -1,9 +1,8 @@
 import type { ReactElement } from 'react';
-import { CANONICAL_PORTS, createDefaultPortsForKind } from '@prometheon/contracts';
+import { createDefaultPortsForKind } from '@prometheon/contracts';
 import type {
   FlowNode,
   NodeCardProps,
-  NodeConfigEditorProps,
   NodeId,
   NodeKind,
   NodePlugin,
@@ -21,7 +20,7 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
   return (
     <div
       data-testid={`node-card-${node.id}`}
-      title="Visual flow completion placeholder — click to check flow"
+      title="Visual flow termination — derived from the final turn"
       className={joinClassNames(
         'relative inline-flex items-center gap-2 rounded-full border border-dashed px-3.5 py-1.5 text-xs font-medium shadow-md backdrop-blur-xs transition-all',
         selected
@@ -32,8 +31,9 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
       <Handle
         type="target"
         position={Position.Left}
-        id={CANONICAL_PORTS.END_IN}
-        className="!h-2.5 !w-2.5 !border-2 !border-zinc-950 !bg-emerald-400 transition-transform hover:scale-125"
+        id="visual-end-in"
+        isConnectable={false}
+        className="!pointer-events-none !h-2 !w-2 !border-0 !bg-emerald-400/70"
       />
       <Square
         className={joinClassNames(
@@ -47,39 +47,11 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
   );
 }
 
-function EndNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
-  const { node, onChange } = props;
-
-  return (
-    <div className="space-y-2">
-      <label
-        htmlFor={`end-label-${node.id}`}
-        className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
-      >
-        End Label
-      </label>
-      <input
-        id={`end-label-${node.id}`}
-        data-testid={`end-node-label-input-${node.id}`}
-        type="text"
-        value={node.label}
-        onChange={(event) => {
-          onChange({
-            ...node,
-            label: event.target.value,
-          });
-        }}
-        placeholder="End"
-        className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
-      />
-    </div>
-  );
-}
-
 export const endNodePlugin: NodePlugin = {
   kind: 'End',
   displayName: 'End',
-  description: 'Terminal anchor marking flow completion.',
+  description:
+    'Non-executable visual termination anchor derived from the final turn.',
   accentClass: 'border-emerald-500/40',
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = { End: {} };
@@ -93,16 +65,14 @@ export const endNodePlugin: NodePlugin = {
       outputs: ports.outputs,
     };
   },
-  getPorts(node: FlowNode): {
+  getPorts(): {
     readonly inputs: readonly PortSchema[];
     readonly outputs: readonly PortSchema[];
   } {
-    const defaults = createDefaultPortsForKind(node.kind);
     return {
-      inputs: node.inputs.length > 0 ? node.inputs : defaults.inputs,
-      outputs: node.outputs.length > 0 ? node.outputs : defaults.outputs,
+      inputs: [],
+      outputs: [],
     };
   },
   CardComponent: EndNodeCard,
-  ConfigEditorComponent: EndNodeConfigEditor,
 };
