@@ -10,6 +10,7 @@
 
 pub mod coordinator;
 pub mod loop_eval;
+pub mod project_rules;
 pub mod validator;
 
 pub use coordinator::{
@@ -17,4 +18,11 @@ pub use coordinator::{
     RunExecutionReport,
 };
 pub use loop_eval::evaluate_loop_break;
+pub use project_rules::{
+    CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation,
+    SUPPORTED_PROMPT_VARIABLES, build_single_agent_flow_graph, compose_system_prompt,
+    estimate_token_count, evaluate_flow_binding, is_effectively_empty_instruction,
+    is_safe_relative_path, render_agent_main_prompt, validate_agent_profile_fields,
+    validate_asset_output_subdir,
+};
 pub use validator::validate_flow;
