@@ -4,6 +4,9 @@ export type { DedicatedFlowGraphViewProps } from './DedicatedFlowGraphView';
 export { FlowConfigModal } from './FlowConfigModal';
 export type { FlowConfigModalProps } from './FlowConfigModal';
 
+export { FlowImportModal } from './FlowImportModal';
+export type { FlowImportModalProps } from './FlowImportModal';
+
 export { FlowConfirmModal } from './FlowConfirmModal';
 export type {
   FlowConfirmAction,

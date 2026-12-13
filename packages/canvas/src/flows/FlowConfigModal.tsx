@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { FlowConfigFileDocument, FlowGraph } from '@prometheon/contracts';
 import { turnRoundFlowEngine } from '@prometheon/domain';
 import { Badge, Button } from '@prometheon/ui';
-import { Check, Copy, FileCode2, X } from 'lucide-react';
+import { Check, Copy, Download, FileCode2, X } from 'lucide-react';
 
 export interface FlowConfigModalProps {
   readonly isOpen: boolean;
@@ -16,11 +16,21 @@ export function FlowConfigModal(
 ): ReactElement | null {
   const { isOpen, graph, onClose } = props;
   const [copied, setCopied] = useState<boolean>(false);
+  const [exportedFlowKey, setExportedFlowKey] = useState<string | null>(null);
 
   const configDocument = useMemo<FlowConfigFileDocument>(
     () => turnRoundFlowEngine.buildConfigFileDocument(graph),
     [graph],
   );
+
+  const currentExportKey = `${configDocument.flow_id}:${configDocument.raw_json}`;
+  const exported = isOpen && exportedFlowKey === currentExportKey;
+
+  const handleClose = useCallback((): void => {
+    setCopied(false);
+    setExportedFlowKey(null);
+    onClose();
+  }, [onClose]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -29,14 +39,14 @@ export function FlowConfigModal(
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        onClose();
+        handleClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return (): void => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen, onClose]);
+  }, [isOpen, handleClose]);
 
   if (!isOpen) {
     return null;
@@ -55,6 +65,28 @@ export function FlowConfigModal(
         }, 1500);
       });
     }
+  };
+
+  const handleExportJson = (): void => {
+    if (
+      typeof URL !== 'undefined' &&
+      typeof URL.createObjectURL === 'function'
+    ) {
+      const blob = new Blob([configDocument.raw_json], {
+        type: 'application/json',
+      });
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = `${configDocument.flow_id}.json`;
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      if (typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(objectUrl);
+      }
+    }
+    setExportedFlowKey(currentExportKey);
   };
 
   return (
@@ -87,6 +119,20 @@ export function FlowConfigModal(
 
           <div className="flex shrink-0 items-center gap-2">
             <Badge tone="neutral">{configDocument.engine_class}</Badge>
+            {exported ? (
+              <Badge tone="success" testId="flow-config-exported-badge">
+                Exported
+              </Badge>
+            ) : null}
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleExportJson}
+              testId="flow-config-export-json"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Export .json</span>
+            </Button>
             <Button
               variant="secondary"
               size="sm"
@@ -104,7 +150,7 @@ export function FlowConfigModal(
               type="button"
               aria-label="Close config JSON modal"
               data-testid="flow-config-close"
-              onClick={onClose}
+              onClick={handleClose}
               className="rounded-md p-1 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
             >
               <X className="h-4 w-4" aria-hidden="true" />
