@@ -9,6 +9,7 @@
 
 pub mod db;
 pub mod error;
+pub mod projects_db;
 pub mod routes;
 pub mod run_manager;
 
@@ -23,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use db::{DaemonDb, PersistingAssetStore};
 pub use error::DaemonError;
+pub use projects_db::ProjectsDbError;
 pub use routes::{AppState, build_router};
 pub use run_manager::{DaemonEventSink, LogCoalesceBuffer, RunManager, RunSubscription};
 
