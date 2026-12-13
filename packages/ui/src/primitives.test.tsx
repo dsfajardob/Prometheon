@@ -1,0 +1,362 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  Badge,
+  Button,
+  DrawerShell,
+  ErrorBanner,
+  NodeStatusBadge,
+  Panel,
+  PortPill,
+  QuotaStatusBadge,
+  RunStatusBadge,
+  TokenChip,
+} from './index';
+import type {
+  UiNodeStatus,
+  UiPortDataType,
+  UiRunStatus,
+} from './index';
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
+  it('runs against the 1440x900 desktop viewport baseline', () => {
+    expect(window.innerWidth).toBe(1440);
+    expect(window.innerHeight).toBe(900);
+  });
+
+  it('renders Button with click handler and respects disabled state', () => {
+    const onRun = vi.fn<() => void>();
+    const onDisabledClick = vi.fn<() => void>();
+
+    render(
+      <div>
+        <Button
+          variant="primary"
+          size="md"
+          onClick={onRun}
+          ariaLabel="Run flow"
+          testId="run-btn"
+        >
+          Run Flow
+        </Button>
+        <Button
+          variant="danger"
+          size="sm"
+          disabled
+          onClick={onDisabledClick}
+          testId="cancel-btn"
+        >
+          Cancel
+        </Button>
+      </div>,
+    );
+
+    const runButton = screen.getByTestId('run-btn');
+    expect(runButton instanceof HTMLButtonElement).toBe(true);
+    if (runButton instanceof HTMLButtonElement) {
+      expect(runButton.type).toBe('button');
+      expect(runButton.disabled).toBe(false);
+    }
+    expect(runButton.getAttribute('aria-label')).toBe('Run flow');
+    fireEvent.click(runButton);
+    expect(onRun).toHaveBeenCalledTimes(1);
+
+    const cancelButton = screen.getByTestId('cancel-btn');
+    expect(cancelButton instanceof HTMLButtonElement).toBe(true);
+    if (cancelButton instanceof HTMLButtonElement) {
+      expect(cancelButton.disabled).toBe(true);
+    }
+    fireEvent.click(cancelButton);
+    expect(onDisabledClick).toHaveBeenCalledTimes(0);
+  });
+
+  it('renders Badge tones cleanly', () => {
+    render(
+      <Badge tone="accent" testId="accent-badge">
+        Loop Guard
+      </Badge>,
+    );
+
+    const badge = screen.getByTestId('accent-badge');
+    expect(badge.textContent).toBe('Loop Guard');
+    expect(badge.className).toContain('text-violet-300');
+  });
+
+  it('renders all NodeStatusBadge states including RolledBack, Skipped, and Running', () => {
+    const statuses: readonly UiNodeStatus[] = [
+      'Pending',
+      'Running',
+      'Succeeded',
+      'Skipped',
+      'Failed',
+      'Cancelled',
+      'RolledBack',
+    ];
+
+    render(
+      <div>
+        {statuses.map((status) => (
+          <NodeStatusBadge
+            key={status}
+            status={status}
+            testId={`node-status-${status}`}
+          />
+        ))}
+      </div>,
+    );
+
+    const running = screen.getByTestId('node-status-Running');
+    expect(running.textContent).toBe('Running');
+    expect(running.className).toContain('text-cyan-300');
+
+    const skipped = screen.getByTestId('node-status-Skipped');
+    expect(skipped.textContent).toBe('Skipped');
+    expect(skipped.className).toContain('text-slate-300');
+
+    const rolledBack = screen.getByTestId('node-status-RolledBack');
+    expect(rolledBack.textContent).toBe('Rolled Back');
+    expect(rolledBack.className).toContain('text-amber-300');
+
+    const succeeded = screen.getByTestId('node-status-Succeeded');
+    expect(succeeded.textContent).toBe('Succeeded');
+    expect(succeeded.className).toContain('text-emerald-300');
+
+    const failed = screen.getByTestId('node-status-Failed');
+    expect(failed.textContent).toBe('Failed');
+    expect(failed.className).toContain('text-rose-300');
+  });
+
+  it('renders all RunStatusBadge states', () => {
+    const statuses: readonly UiRunStatus[] = [
+      'Queued',
+      'Running',
+      'Succeeded',
+      'Failed',
+      'Cancelled',
+    ];
+
+    render(
+      <div>
+        {statuses.map((status) => (
+          <RunStatusBadge
+            key={status}
+            status={status}
+            testId={`run-status-${status}`}
+          />
+        ))}
+      </div>,
+    );
+
+    expect(screen.getByTestId('run-status-Queued').textContent).toBe('Queued');
+    expect(screen.getByTestId('run-status-Running').className).toContain(
+      'text-cyan-300',
+    );
+    expect(screen.getByTestId('run-status-Succeeded').className).toContain(
+      'text-emerald-300',
+    );
+    expect(screen.getByTestId('run-status-Failed').className).toContain(
+      'text-rose-300',
+    );
+    expect(screen.getByTestId('run-status-Cancelled').textContent).toBe(
+      'Cancelled',
+    );
+  });
+
+  it('renders QuotaStatusBadge for Healthy, Warning, and Exhausted with optional detail', () => {
+    render(
+      <div>
+        <QuotaStatusBadge kind="Healthy" testId="quota-healthy" />
+        <QuotaStatusBadge
+          kind="Warning"
+          detail="85% window used"
+          testId="quota-warning"
+        />
+        <QuotaStatusBadge
+          kind="Exhausted"
+          detail="codex 429"
+          testId="quota-exhausted"
+        />
+      </div>,
+    );
+
+    const healthy = screen.getByTestId('quota-healthy');
+    expect(healthy.textContent).toContain('Quota Healthy');
+    expect(healthy.className).toContain('text-emerald-300');
+
+    const warning = screen.getByTestId('quota-warning');
+    expect(warning.textContent).toContain('Quota Warning');
+    expect(warning.textContent).toContain('85% window used');
+    expect(warning.className).toContain('text-amber-300');
+
+    const exhausted = screen.getByTestId('quota-exhausted');
+    expect(exhausted.textContent).toContain('Quota Exhausted');
+    expect(exhausted.textContent).toContain('codex 429');
+    expect(exhausted.className).toContain('text-rose-300');
+  });
+
+  it('formats input, output, and total token sum in TokenChip', () => {
+    render(
+      <div>
+        <TokenChip
+          inputTokens={1250}
+          outputTokens={350}
+          testId="token-full"
+        />
+        <TokenChip
+          inputTokens={1250}
+          outputTokens={350}
+          compact
+          testId="token-compact"
+        />
+      </div>,
+    );
+
+    const fullChip = screen.getByTestId('token-full');
+    expect(fullChip.className).toContain('font-mono');
+    expect(fullChip.className).toContain('tabular-nums');
+    expect(fullChip.textContent).toContain('1,250 in');
+    expect(fullChip.textContent).toContain('350 out');
+    expect(fullChip.textContent).toContain('1,600 tok');
+
+    const compactChip = screen.getByTestId('token-compact');
+    expect(compactChip.textContent).toBe('1,600 tok');
+    expect(compactChip.getAttribute('title')).toBe(
+      'Input: 1,250 | Output: 350 | Total: 1,600',
+    );
+  });
+
+  it('renders PortPill for all 5 data types and highlights loop feedback ports', () => {
+    const dataTypes: readonly UiPortDataType[] = [
+      'Text',
+      'Json',
+      'Asset',
+      'Workspace',
+      'Any',
+    ];
+
+    const { container } = render(
+      <div>
+        {dataTypes.map((dataType) => (
+          <PortPill
+            key={dataType}
+            label={`Port ${dataType}`}
+            dataType={dataType}
+            direction="Input"
+          />
+        ))}
+        <PortPill
+          label="Loop Feedback"
+          dataType="Any"
+          direction="Input"
+          isLoopFeedback
+        />
+        <PortPill
+          label="Result Out"
+          dataType="Json"
+          direction="Output"
+        />
+      </div>,
+    );
+
+    for (const dataType of dataTypes) {
+      const matches = container.querySelectorAll(
+        `[data-port-type="${dataType}"]`,
+      );
+      expect(matches.length).toBeGreaterThanOrEqual(1);
+      expect(container.textContent).toContain(`Port ${dataType}`);
+    }
+
+    const loopPort = container.querySelector('[data-loop-feedback="true"]');
+    expect(loopPort).not.toBeNull();
+    if (loopPort !== null) {
+      expect(loopPort.textContent).toContain('Loop Feedback');
+      expect(loopPort.textContent).toContain('Loop');
+      expect(loopPort.className).toContain('border-amber-500/50');
+    }
+
+    const outputPort = container.querySelector('[data-direction="Output"]');
+    expect(outputPort).not.toBeNull();
+    if (outputPort !== null) {
+      expect(outputPort.className).toContain('flex-row-reverse');
+    }
+  });
+
+  it('renders DrawerShell and triggers onClose when close button is clicked', () => {
+    const onClose = vi.fn<() => void>();
+
+    render(
+      <DrawerShell
+        title="Harness Inspector"
+        subtitle="node_coder_1"
+        onClose={onClose}
+        headerActions={<Badge tone="info">iter 2</Badge>}
+        testId="inspector-drawer"
+      >
+        <div>Live terminal telemetry</div>
+      </DrawerShell>,
+    );
+
+    const drawer = screen.getByTestId('inspector-drawer');
+    expect(drawer.className).toContain('w-[480px]');
+    expect(drawer.className).toContain('max-w-[45vw]');
+    expect(drawer.textContent).toContain('Harness Inspector');
+    expect(drawer.textContent).toContain('node_coder_1');
+    expect(drawer.textContent).toContain('iter 2');
+    expect(drawer.textContent).toContain('Live terminal telemetry');
+
+    const closeButton = screen.getByRole('button', { name: 'Close drawer' });
+    fireEvent.click(closeButton);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders ErrorBanner when messages exist, invokes onDismiss, and returns null when empty', () => {
+    const { container: emptyContainer } = render(
+      <ErrorBanner messages={[]} testId="empty-banner" />,
+    );
+    expect(emptyContainer.firstChild).toBeNull();
+    expect(screen.queryByTestId('empty-banner')).toBeNull();
+
+    const onDismiss = vi.fn<() => void>();
+    render(
+      <ErrorBanner
+        title="Graph Validation Failed"
+        messages={[
+          'Unguarded cycle detected between node_a and node_b',
+          'Incompatible port types: Text -> Workspace',
+        ]}
+        onDismiss={onDismiss}
+        testId="error-banner"
+      />,
+    );
+
+    const banner = screen.getByTestId('error-banner');
+    expect(banner.getAttribute('role')).toBe('alert');
+    expect(banner.textContent).toContain('Graph Validation Failed');
+    expect(banner.textContent).toContain(
+      'Unguarded cycle detected between node_a and node_b',
+    );
+    expect(banner.textContent).toContain(
+      'Incompatible port types: Text -> Workspace',
+    );
+
+    const dismissButton = screen.getByRole('button', { name: 'Dismiss error' });
+    fireEvent.click(dismissButton);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders Panel with optional title and children', () => {
+    render(
+      <Panel title="Loop Policy" testId="policy-panel">
+        <span>Max iterations: 5</span>
+      </Panel>,
+    );
+
+    const panel = screen.getByTestId('policy-panel');
+    expect(panel.textContent).toContain('Loop Policy');
+    expect(panel.textContent).toContain('Max iterations: 5');
+  });
+});
