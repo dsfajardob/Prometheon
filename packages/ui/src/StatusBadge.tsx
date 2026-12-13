@@ -1,23 +1,12 @@
 import type { ReactElement } from 'react';
+import type { NodeRunStatus, RunStatus } from '@prometheon/contracts';
 import { Badge } from './Badge';
 import type { BadgeTone } from './Badge';
 import { joinClassNames } from './classNames';
 
-export type UiRunStatus =
-  | 'Queued'
-  | 'Running'
-  | 'Succeeded'
-  | 'Failed'
-  | 'Cancelled';
+export type UiRunStatus = RunStatus;
 
-export type UiNodeStatus =
-  | 'Pending'
-  | 'Running'
-  | 'Succeeded'
-  | 'Skipped'
-  | 'Failed'
-  | 'Cancelled'
-  | 'RolledBack';
+export type UiNodeStatus = NodeRunStatus;
 
 export type UiQuotaKind = 'Healthy' | 'Warning' | 'Exhausted';
 

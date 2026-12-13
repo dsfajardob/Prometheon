@@ -60,7 +60,14 @@ export function createParallelFanOutFlow(repoPath?: string): FlowGraph {
     {
       Harness: {
         cli_bin: 'fake-harness',
-        args_template: ['--edit', 'branch-a.txt', '--tokens', '120,45'],
+        args_template: [
+          '--edit',
+          'branch-a.txt',
+          '--tokens-in',
+          '120',
+          '--tokens-out',
+          '45',
+        ],
         prompt_template:
           'Apply branch A edits in an isolated git worktree and report JSON status.',
         output_globs: ['branch-a.txt'],
@@ -75,7 +82,14 @@ export function createParallelFanOutFlow(repoPath?: string): FlowGraph {
     {
       Harness: {
         cli_bin: 'fake-harness',
-        args_template: ['--edit', 'branch-b.txt', '--tokens', '140,60'],
+        args_template: [
+          '--edit',
+          'branch-b.txt',
+          '--tokens-in',
+          '140',
+          '--tokens-out',
+          '60',
+        ],
         prompt_template:
           'Apply branch B edits in an isolated git worktree and report JSON status.',
         output_globs: ['branch-b.txt'],
@@ -154,7 +168,16 @@ export function createBoundedLoopFlow(repoPath?: string): FlowGraph {
     {
       Harness: {
         cli_bin: 'fake-harness',
-        args_template: ['--edit', 'solution.txt', '--pass-on-iter', '3'],
+        args_template: [
+          '--edit',
+          'solution.txt',
+          '--pass-on-iteration',
+          '2',
+          '--tokens-in',
+          '80',
+          '--tokens-out',
+          '35',
+        ],
         prompt_template:
           'Iterate on fixes until tests_passed is true in the JSON result output.',
         output_globs: ['solution.txt'],
@@ -169,7 +192,14 @@ export function createBoundedLoopFlow(repoPath?: string): FlowGraph {
     {
       Harness: {
         cli_bin: 'fake-harness',
-        args_template: ['--summary'],
+        args_template: [
+          '--prompt',
+          '{{prompt}}',
+          '--tokens-in',
+          '40',
+          '--tokens-out',
+          '20',
+        ],
         prompt_template: 'Summarize final loop exit status and artifacts.',
         output_globs: [],
       },

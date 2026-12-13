@@ -17,11 +17,6 @@ export const STARTER_INSPECTOR_PLUGINS: readonly InspectorPlugin[] = [
   nodeInspectorPlugin,
 ];
 
-export { NodeInspectorDrawer, formatBreakReason } from './NodeInspectorDrawer';
-
-export { XtermLogViewer, formatLogChunkForXterm } from './XtermLogViewer';
-export type { XtermLogViewerProps } from './XtermLogViewer';
-
 export {
   AssetAndDiffPanel,
   extractAssetHandles,

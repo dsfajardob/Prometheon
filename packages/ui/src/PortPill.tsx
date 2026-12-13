@@ -1,12 +1,13 @@
 import type { ReactElement } from 'react';
+import type { PortDataType, PortDirection } from '@prometheon/contracts';
 import { joinClassNames } from './classNames';
 
-export type UiPortDataType = 'Text' | 'Json' | 'Asset' | 'Workspace' | 'Any';
+export type UiPortDataType = PortDataType;
 
 export interface PortPillProps {
   readonly label: string;
   readonly dataType: UiPortDataType;
-  readonly direction: 'Input' | 'Output';
+  readonly direction: PortDirection;
   readonly isLoopFeedback?: boolean;
   readonly className?: string;
 }

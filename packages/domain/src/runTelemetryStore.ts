@@ -183,8 +183,10 @@ function computeRunEventPatch(
       ...prev,
       iteration: payload.iteration,
       tokenUsage: {
-        input_tokens: payload.token_usage.input_tokens,
-        output_tokens: payload.token_usage.output_tokens,
+        input_tokens:
+          prev.tokenUsage.input_tokens + payload.token_usage.input_tokens,
+        output_tokens:
+          prev.tokenUsage.output_tokens + payload.token_usage.output_tokens,
       },
       quotaStatus: payload.quota_status,
     };

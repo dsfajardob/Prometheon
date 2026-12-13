@@ -1,6 +1,9 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
-import { createDefaultPortsForKind } from '@prometheon/contracts';
+import {
+  CANONICAL_PORTS,
+  createDefaultPortsForKind,
+} from '@prometheon/contracts';
 import type {
   DataPredicate,
   FlowNode,
@@ -628,7 +631,7 @@ function LoopControllerNodeConfigEditor(
   function handleAddPredicate(): void {
     const nextPredicate: DataPredicate = {
       JsonPointerTruthy: {
-        port: 'result',
+        port: CANONICAL_PORTS.HARNESS_OUT_RESULT,
         pointer: '/tests_passed',
       },
     };
@@ -865,7 +868,7 @@ export const loopControllerNodePlugin: NodePlugin = {
       until_data: [
         {
           JsonPointerTruthy: {
-            port: 'result',
+            port: CANONICAL_PORTS.HARNESS_OUT_RESULT,
             pointer: '/tests_passed',
           },
         },

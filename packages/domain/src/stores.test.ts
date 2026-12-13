@@ -300,6 +300,40 @@ describe('useRunTelemetryStore', () => {
     }
   });
 
+  it('accumulates per-node token usage across multiple loop iterations', () => {
+    const runId = 'run-loop-tokens';
+    const nodeId = 'harness-loop-body';
+    useRunTelemetryStore.getState().beginRun(runId);
+
+    useRunTelemetryStore.getState().applyRunEvent({
+      NodeTelemetry: {
+        run_id: runId,
+        node_id: nodeId,
+        iteration: 1,
+        token_usage: { input_tokens: 100, output_tokens: 40 },
+        run_tokens: { input_tokens: 100, output_tokens: 40 },
+        quota_status: 'Healthy',
+      },
+    });
+    useRunTelemetryStore.getState().applyRunEvent({
+      NodeTelemetry: {
+        run_id: runId,
+        node_id: nodeId,
+        iteration: 2,
+        token_usage: { input_tokens: 150, output_tokens: 60 },
+        run_tokens: { input_tokens: 250, output_tokens: 100 },
+        quota_status: 'Healthy',
+      },
+    });
+
+    const runtime = selectNodeRuntime(nodeId)(useRunTelemetryStore.getState());
+    expect(runtime?.iteration).toBe(2);
+    expect(runtime?.tokenUsage).toEqual({
+      input_tokens: 250,
+      output_tokens: 100,
+    });
+  });
+
   it('caps per-node log buffers to prevent unbounded memory growth', () => {
     const runId = 'run-logs';
     const nodeId = 'harness-a';

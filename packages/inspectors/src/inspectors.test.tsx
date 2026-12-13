@@ -16,16 +16,18 @@ import type {
   NodeRuntimeState,
 } from '@prometheon/contracts';
 import {
-  NodeInspectorDrawer,
   STARTER_INSPECTOR_PLUGINS,
   extractAssetHandles,
   extractWorkspaceSnapshots,
-  formatBreakReason,
   formatBytes,
-  formatLogChunkForXterm,
   nodeInspectorPlugin,
   summarizeUnifiedDiff,
 } from './index';
+import {
+  NodeInspectorDrawer,
+  formatBreakReason,
+  formatLogChunkForXterm,
+} from './drawer';
 
 afterEach(() => {
   cleanup();
