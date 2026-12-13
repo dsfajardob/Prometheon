@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
-import type { FlowId, FlowSummary } from '@prometheon/contracts';
+import type { FlowId, FlowSummary, Project, ProjectId } from '@prometheon/contracts';
 import {
   APP_PAGES,
+  useAgentRosterStore,
   useNavigationStore,
+  useProjectStore,
   useRunTelemetryStore,
 } from '@prometheon/domain';
 import type { AppPage, ProjectEntry } from '@prometheon/domain';
@@ -15,7 +17,9 @@ import {
   Eye,
   Folder,
   FolderGit2,
+  FolderPlus,
   GitBranch,
+  HardDrive,
   Home,
   LayoutDashboard,
   PanelLeftClose,
@@ -26,6 +30,7 @@ import {
   Workflow,
   X,
 } from 'lucide-react';
+import { getPrimaryFolder, sortProjectsByRecency } from './workspace/shared';
 
 export interface AppSidebarProps {
   readonly savedFlows: readonly FlowSummary[];
@@ -34,6 +39,8 @@ export interface AppSidebarProps {
   readonly onSelectFlow: (flowId: FlowId) => void;
   readonly onCreateNewFlowForProject: (project: ProjectEntry) => void;
   readonly onApplyProjectRepo: (project: ProjectEntry) => void;
+  readonly onSelectWorkspaceProject?: (projectId: ProjectId | null) => void;
+  readonly onOpenAgentLibrary?: () => void;
 }
 
 interface NavPageMeta {
@@ -118,6 +125,8 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
     onSelectFlow,
     onCreateNewFlowForProject,
     onApplyProjectRepo,
+    onSelectWorkspaceProject,
+    onOpenAgentLibrary,
   } = props;
 
   const activePage = useNavigationStore((state) => state.activePage);
@@ -126,6 +135,41 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   );
   const projects = useNavigationStore((state) => state.projects);
   const activeProjectId = useNavigationStore((state) => state.activeProjectId);
+
+  const workspaceProjects = useProjectStore((state) => state.projects);
+  const activeWorkspaceProjectId = useProjectStore(
+    (state) => state.activeProjectId,
+  );
+  const allAgents = useAgentRosterStore((state) => state.agents);
+
+  const sortedWorkspaceProjects = useMemo<readonly Project[]>(
+    () => sortProjectsByRecency(workspaceProjects),
+    [workspaceProjects],
+  );
+
+  const globalAgentCount = useMemo<number>(
+    () =>
+      allAgents.filter(
+        (agent) => agent.project_id === undefined || agent.project_id === null,
+      ).length,
+    [allAgents],
+  );
+
+  const handleOpenWorkspaceProject = (projectId: ProjectId | null): void => {
+    if (onSelectWorkspaceProject !== undefined) {
+      onSelectWorkspaceProject(projectId);
+      return;
+    }
+    useNavigationStore.getState().setActivePage('home');
+  };
+
+  const handleOpenGlobalAgentLibrary = (): void => {
+    if (onOpenAgentLibrary !== undefined) {
+      onOpenAgentLibrary();
+      return;
+    }
+    useNavigationStore.getState().setActivePage('agents');
+  };
 
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isAddingProject, setIsAddingProject] = useState<boolean>(false);
@@ -294,6 +338,173 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
           );
         })}
       </nav>
+
+      {/* Folder-Backed Project Switcher & Global Agent Library Shortcut */}
+      <section
+        data-testid="workspace-project-switcher"
+        aria-label="Folder-backed project switcher"
+        className={
+          sidebarCollapsed
+            ? 'shrink-0 border-t border-slate-800/80 p-2'
+            : 'shrink-0 space-y-2 border-t border-slate-800/80 px-2.5 py-2.5'
+        }
+      >
+        {sidebarCollapsed ? (
+          <button
+            type="button"
+            data-testid="sidebar-global-agent-library"
+            aria-label="Global Agent Library"
+            title="Global Agent Library"
+            onClick={handleOpenGlobalAgentLibrary}
+            className={
+              activePage === 'agents'
+                ? 'flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-cyan-500/50 bg-cyan-500/15 text-cyan-200 transition-colors'
+                : 'flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-transparent text-slate-400 transition-colors hover:border-slate-800 hover:bg-slate-900 hover:text-slate-100'
+            }
+          >
+            <Bot className="h-4 w-4" aria-hidden="true" />
+          </button>
+        ) : (
+          <>
+            <div className="flex items-center justify-between px-0.5">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                WORKSPACES
+              </span>
+              <button
+                type="button"
+                data-testid="sidebar-all-workspaces-button"
+                title="Open Folder / All Project Workspaces"
+                onClick={(): void => {
+                  handleOpenWorkspaceProject(null);
+                }}
+                className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-slate-300 transition-colors hover:border-cyan-500/50 hover:bg-slate-800 hover:text-cyan-200"
+              >
+                <FolderPlus className="h-2.5 w-2.5" aria-hidden="true" />
+                <span>Open</span>
+              </button>
+            </div>
+
+            {sortedWorkspaceProjects.length === 0 ? (
+              <button
+                type="button"
+                data-testid="sidebar-open-folder-button"
+                onClick={(): void => {
+                  handleOpenWorkspaceProject(null);
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-dashed border-slate-800 bg-slate-900/40 px-2.5 py-2 text-left text-[11px] text-slate-400 transition-colors hover:border-cyan-500/40 hover:bg-slate-900/80 hover:text-slate-200"
+              >
+                <FolderPlus
+                  className="h-3.5 w-3.5 shrink-0 text-cyan-400"
+                  aria-hidden="true"
+                />
+                <span className="truncate">Open Folder / New Project</span>
+              </button>
+            ) : (
+              <div className="prometheon-sidebar-scroll max-h-40 space-y-1 overflow-y-auto pr-0.5">
+                {sortedWorkspaceProjects.map((workspaceProject) => {
+                  const primaryFolder = getPrimaryFolder(workspaceProject);
+                  const gitBranch = primaryFolder?.git_branch ?? null;
+                  const hasGitBranch =
+                    gitBranch !== null && gitBranch.trim().length > 0;
+                  const isWorkspaceActive =
+                    activePage === 'home' &&
+                    activeWorkspaceProjectId === workspaceProject.id;
+
+                  return (
+                    <button
+                      key={workspaceProject.id}
+                      type="button"
+                      data-testid={`workspace-switcher-item-${workspaceProject.id}`}
+                      data-active={isWorkspaceActive ? 'true' : 'false'}
+                      onClick={(): void => {
+                        handleOpenWorkspaceProject(workspaceProject.id);
+                      }}
+                      className={
+                        isWorkspaceActive
+                          ? 'flex w-full cursor-pointer flex-col gap-1 rounded-lg border border-cyan-500/45 bg-cyan-950/25 px-2 py-1.5 text-left transition-colors'
+                          : 'flex w-full cursor-pointer flex-col gap-1 rounded-lg border border-slate-800/80 bg-slate-900/50 px-2 py-1.5 text-left transition-colors hover:border-slate-700 hover:bg-slate-900'
+                      }
+                    >
+                      <div className="flex min-w-0 items-center justify-between gap-1.5">
+                        <span className="inline-flex min-w-0 items-center gap-1.5">
+                          <FolderGit2
+                            className={
+                              isWorkspaceActive
+                                ? 'h-3.5 w-3.5 shrink-0 text-cyan-300'
+                                : 'h-3.5 w-3.5 shrink-0 text-slate-400'
+                            }
+                            aria-hidden="true"
+                          />
+                          <span className="truncate text-xs font-medium text-slate-100">
+                            {workspaceProject.name}
+                          </span>
+                        </span>
+
+                        <span
+                          data-testid={`workspace-switcher-git-${workspaceProject.id}`}
+                          className={
+                            hasGitBranch
+                              ? 'inline-flex shrink-0 items-center gap-1 rounded border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[9px] font-medium text-sky-200'
+                              : 'inline-flex shrink-0 items-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 font-mono text-[9px] font-medium text-slate-400'
+                          }
+                        >
+                          {hasGitBranch ? (
+                            <>
+                              <GitBranch
+                                className="h-2.5 w-2.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span className="max-w-[72px] truncate">
+                                {gitBranch}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <HardDrive
+                                className="h-2.5 w-2.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>Non-Git</span>
+                            </>
+                          )}
+                        </span>
+                      </div>
+
+                      <span
+                        data-testid={`workspace-switcher-root-${workspaceProject.id}`}
+                        title={workspaceProject.root_path}
+                        className="block max-w-full truncate rounded border border-slate-800 bg-slate-950/90 px-1.5 py-0.5 font-mono text-[10px] text-cyan-200/90"
+                      >
+                        {workspaceProject.root_path}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <button
+              type="button"
+              data-testid="sidebar-global-agent-library"
+              onClick={handleOpenGlobalAgentLibrary}
+              className={
+                activePage === 'agents'
+                  ? 'flex h-8 w-full cursor-pointer items-center gap-2 rounded-md border border-cyan-500/45 bg-cyan-500/15 px-2 text-xs font-semibold text-cyan-200 transition-colors'
+                  : 'flex h-8 w-full cursor-pointer items-center gap-2 rounded-md border border-slate-800 bg-slate-900/70 px-2 text-xs font-medium text-slate-300 transition-colors hover:border-cyan-500/40 hover:bg-slate-900 hover:text-cyan-200'
+              }
+            >
+              <Bot className="h-3.5 w-3.5 shrink-0 text-cyan-300" aria-hidden="true" />
+              <span className="truncate">Global Agent Library</span>
+              <span
+                data-testid="sidebar-global-agent-count"
+                className="ml-auto rounded-full border border-slate-700 bg-slate-950/80 px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-slate-300"
+              >
+                {String(globalAgentCount)}
+              </span>
+            </button>
+          </>
+        )}
+      </section>
 
       {/* Projects Browser */}
       <section

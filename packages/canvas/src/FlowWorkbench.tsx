@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  AgentProfile,
+  DetectedProvider,
   EdgeKind,
   FlowId,
   FlowNode,
@@ -9,22 +11,30 @@ import type {
   NodeKindTag,
   NodePosition,
   PluginRegistry,
+  Project,
+  ProjectId,
   RunEvent,
+  RunSingleAgentFlowRequest,
+  StartRunResponse,
 } from '@prometheon/contracts';
 import {
   FlowApiError,
   createBoundedLoopFlow,
   createFlowApiClient,
   createParallelFanOutFlow,
+  createSpec002ApiClient,
   formatValidationError,
   selectActiveProject,
+  useAgentRosterStore,
   useFlowGraphStore,
   useNavigationStore,
+  useProjectStore,
   useRunTelemetryStore,
 } from '@prometheon/domain';
 import type {
   FlowApiClient,
   ProjectEntry,
+  Spec002ApiClient,
   WebSocketConnectionState,
 } from '@prometheon/domain';
 import { ErrorBanner } from '@prometheon/ui';
@@ -39,6 +49,7 @@ import { createDefaultPluginRegistry } from './registry';
 export interface FlowWorkbenchProps {
   readonly apiBaseUrl?: string;
   readonly apiClient?: FlowApiClient;
+  readonly spec002Client?: Spec002ApiClient;
   readonly registry?: PluginRegistry;
 }
 
@@ -97,7 +108,7 @@ function allocateNodePosition(existingCount: number): NodePosition {
 }
 
 export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
-  const { apiBaseUrl, apiClient, registry } = props;
+  const { apiBaseUrl, apiClient, spec002Client, registry } = props;
 
   const resolvedApiBaseUrl = useMemo<string>(
     () => apiBaseUrl ?? resolveApiBaseUrl(),
@@ -109,6 +120,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [apiClient, resolvedApiBaseUrl],
   );
 
+  const resolvedSpec002Client = useMemo<Spec002ApiClient>(
+    () => spec002Client ?? createSpec002ApiClient(resolvedApiBaseUrl),
+    [spec002Client, resolvedApiBaseUrl],
+  );
+
   const resolvedRegistry = useMemo<PluginRegistry>(
     () => registry ?? createDefaultPluginRegistry(),
     [registry],
@@ -117,6 +133,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const activePage = useNavigationStore((state) => state.activePage);
   const activeProject = useNavigationStore(selectActiveProject);
   const setActivePage = useNavigationStore((state) => state.setActivePage);
+  const activeBackendProjectId = useProjectStore(
+    (state) => state.activeProjectId,
+  );
 
   const flowId = useFlowGraphStore((state) => state.flowId);
   const nodes = useFlowGraphStore((state) => state.nodes);
@@ -143,6 +162,10 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const [apiErrors, setApiErrors] = useState<readonly string[]>([]);
 
   const unsubscribeStreamRef = useRef<(() => void) | null>(null);
+  const lastWorkspaceLoadRef = useRef<{
+    readonly client: Spec002ApiClient;
+    readonly projectId: ProjectId;
+  } | null>(null);
 
   const disconnectRunStream = useCallback((): void => {
     const activeUnsub = unsubscribeStreamRef.current;
@@ -151,6 +174,34 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       activeUnsub();
     }
   }, []);
+
+  const attachRunStream = useCallback(
+    (started: StartRunResponse): void => {
+      disconnectRunStream();
+      const telemetry = useRunTelemetryStore.getState();
+      telemetry.beginRun(started.run_id);
+      if (started.status !== 'Queued') {
+        telemetry.applyRunEvent({
+          RunStateChanged: {
+            run_id: started.run_id,
+            status: started.status,
+            timestamp_unix_ms: Date.now(),
+            error: null,
+          },
+        });
+      }
+      const unsubscribe = resolvedApiClient.connectRunEvents(started.run_id, {
+        onEvent: (event: RunEvent): void => {
+          useRunTelemetryStore.getState().applyRunEvent(event);
+        },
+        onStateChange: (wsState: WebSocketConnectionState): void => {
+          useRunTelemetryStore.getState().setWsState(wsState);
+        },
+      });
+      unsubscribeStreamRef.current = unsubscribe;
+    },
+    [disconnectRunStream, resolvedApiClient],
+  );
 
   useEffect(() => {
     return (): void => {
@@ -174,6 +225,129 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       cancelled = true;
     };
   }, [resolvedApiClient]);
+
+  useEffect(() => {
+    let projectsBootError: string | null = null;
+    const silentProjectsClient: Spec002ApiClient = {
+      ...resolvedSpec002Client,
+      listProjects: async (): Promise<Project[]> => {
+        try {
+          return await resolvedSpec002Client.listProjects();
+        } catch (err: unknown) {
+          projectsBootError =
+            err instanceof Error
+              ? err.message
+              : 'An unexpected error occurred.';
+          throw err;
+        }
+      },
+    };
+
+    void useProjectStore
+      .getState()
+      .loadProjects(silentProjectsClient)
+      .then(() => {
+        if (
+          projectsBootError !== null &&
+          useProjectStore.getState().errorMessage === projectsBootError &&
+          Object.keys(useProjectStore.getState().fieldErrors).length === 0
+        ) {
+          useProjectStore.getState().clearErrors();
+        }
+      })
+      .catch((): void => {
+        // Silent on initial boot if daemon is offline.
+      });
+
+    let providersBootError: string | null = null;
+    let agentsBootError: string | null = null;
+    const silentAgentsClient: Spec002ApiClient = {
+      ...resolvedSpec002Client,
+      getProviders: async (refresh?: boolean): Promise<DetectedProvider[]> => {
+        try {
+          return await resolvedSpec002Client.getProviders(refresh);
+        } catch (err: unknown) {
+          providersBootError =
+            err instanceof Error
+              ? err.message
+              : 'An unexpected error occurred.';
+          throw err;
+        }
+      },
+      listAgents: async (projectId?: ProjectId): Promise<AgentProfile[]> => {
+        try {
+          return await resolvedSpec002Client.listAgents(projectId);
+        } catch (err: unknown) {
+          agentsBootError =
+            err instanceof Error
+              ? err.message
+              : 'An unexpected error occurred.';
+          throw err;
+        }
+      },
+    };
+
+    void Promise.all([
+      useAgentRosterStore.getState().loadProviders(silentAgentsClient),
+      useAgentRosterStore.getState().loadAgents(silentAgentsClient),
+    ])
+      .then(() => {
+        const currentError = useAgentRosterStore.getState().errorMessage;
+        if (
+          currentError !== null &&
+          (currentError === providersBootError ||
+            currentError === agentsBootError) &&
+          Object.keys(useAgentRosterStore.getState().fieldErrors).length === 0
+        ) {
+          useAgentRosterStore.getState().clearErrors();
+        }
+      })
+      .catch((): void => {
+        // Silent on initial boot if daemon is offline.
+      });
+  }, [resolvedSpec002Client]);
+
+  useEffect(() => {
+    if (activeBackendProjectId === null) {
+      const previous = lastWorkspaceLoadRef.current;
+      lastWorkspaceLoadRef.current = null;
+      if (previous !== null) {
+        void useAgentRosterStore
+          .getState()
+          .loadAgents(resolvedSpec002Client)
+          .catch((): void => {
+            // Silent fallback if daemon is unavailable.
+          });
+      }
+      return;
+    }
+
+    const alreadyLoaded =
+      lastWorkspaceLoadRef.current !== null &&
+      lastWorkspaceLoadRef.current.client === resolvedSpec002Client &&
+      lastWorkspaceLoadRef.current.projectId === activeBackendProjectId;
+    if (alreadyLoaded) {
+      return;
+    }
+
+    lastWorkspaceLoadRef.current = {
+      client: resolvedSpec002Client,
+      projectId: activeBackendProjectId,
+    };
+
+    void useProjectStore
+      .getState()
+      .loadProjectWorkspace(resolvedSpec002Client, activeBackendProjectId)
+      .catch((): void => {
+        // Store surfaces workspace errors inline.
+      });
+    void useAgentRosterStore
+      .getState()
+      .loadAgents(resolvedSpec002Client, activeBackendProjectId)
+      .catch((): void => {
+        // Store surfaces roster errors inline.
+      });
+  }, [activeBackendProjectId, resolvedSpec002Client]);
 
   const handleRefreshSavedFlows = useCallback((): void => {
     void resolvedApiClient
@@ -276,6 +450,58 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     setActivePage('flows');
   }, [setActivePage]);
 
+  const handleOpenWatch = useCallback((): void => {
+    setActivePage('watch');
+  }, [setActivePage]);
+
+  const handleOpenAgentLibrary = useCallback((): void => {
+    setActivePage('agents');
+  }, [setActivePage]);
+
+  const handleSelectWorkspaceProject = useCallback(
+    (projectId: ProjectId | null): void => {
+      if (projectId === null) {
+        lastWorkspaceLoadRef.current = null;
+        void useProjectStore
+          .getState()
+          .selectProject(resolvedSpec002Client, null);
+        void useAgentRosterStore
+          .getState()
+          .loadAgents(resolvedSpec002Client);
+        setActivePage('home');
+        return;
+      }
+
+      lastWorkspaceLoadRef.current = {
+        client: resolvedSpec002Client,
+        projectId,
+      };
+      setActivePage('home');
+      void useProjectStore
+        .getState()
+        .selectProject(resolvedSpec002Client, projectId);
+      void useAgentRosterStore
+        .getState()
+        .loadAgents(resolvedSpec002Client, projectId);
+    },
+    [resolvedSpec002Client, setActivePage],
+  );
+
+  const handleRunSingleAgentFlow = useCallback(
+    async (
+      projectId: ProjectId,
+      req: RunSingleAgentFlowRequest,
+    ): Promise<StartRunResponse> => {
+      const started = await resolvedSpec002Client.runSingleAgentFlow(
+        projectId,
+        req,
+      );
+      attachRunStream(started);
+      return started;
+    },
+    [attachRunStream, resolvedSpec002Client],
+  );
+
   const handleAddNodeKind = useCallback(
     (kind: NodeKindTag): void => {
       const currentNodes = useFlowGraphStore.getState().nodes;
@@ -336,17 +562,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     void resolvedApiClient
       .startRun(graphState.flowId)
       .then((started) => {
-        const telemetry = useRunTelemetryStore.getState();
-        telemetry.beginRun(started.run_id);
-        const unsubscribe = resolvedApiClient.connectRunEvents(started.run_id, {
-          onEvent: (event: RunEvent): void => {
-            useRunTelemetryStore.getState().applyRunEvent(event);
-          },
-          onStateChange: (wsState: WebSocketConnectionState): void => {
-            useRunTelemetryStore.getState().setWsState(wsState);
-          },
-        });
-        unsubscribeStreamRef.current = unsubscribe;
+        attachRunStream(started);
       })
       .catch((err: unknown) => {
         setApiErrors(formatApiErrorMessages(err, 'Failed to start flow run.'));
@@ -354,7 +570,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       .finally(() => {
         setIsStartingRun(false);
       });
-  }, [disconnectRunStream, resolvedApiClient]);
+  }, [attachRunStream, disconnectRunStream, resolvedApiClient]);
 
   const handleCancel = useCallback((): void => {
     const activeRunId = useRunTelemetryStore.getState().activeRunId;
@@ -443,6 +659,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         onSelectFlow={handleSelectSavedFlow}
         onCreateNewFlowForProject={handleCreateNewFlowForProject}
         onApplyProjectRepo={handleApplyProjectRepo}
+        onSelectWorkspaceProject={handleSelectWorkspaceProject}
+        onOpenAgentLibrary={handleOpenAgentLibrary}
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -500,9 +718,13 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             activePage={activePage}
             activeProject={activeProject}
             savedFlows={savedFlows}
+            spec002Client={resolvedSpec002Client}
             onOpenFlows={handleOpenFlows}
+            onOpenWatch={handleOpenWatch}
             onLoadTemplate={handleWorkspaceLoadTemplate}
             onSelectFlow={handleSelectSavedFlow}
+            onSelectWorkspaceProject={handleSelectWorkspaceProject}
+            onRunSingleAgentFlow={handleRunSingleAgentFlow}
           />
         )}
       </div>

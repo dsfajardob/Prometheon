@@ -34,3 +34,28 @@ export type { LazyInspectorHostProps } from './LazyInspectorHost';
 
 export { createDefaultPluginRegistry } from './registry';
 export { resolveApiBaseUrl } from './origin';
+
+export {
+  AgentsTab,
+  BaseFlowCanvas,
+  FlowsTab,
+  FoldersTab,
+  InstructionTab,
+  ProjectHomePage,
+  ProjectWorkspaceView,
+  SpecsTab,
+  buildBaseFlowTopology,
+} from './workspace';
+export type {
+  AgentScopeFilter,
+  AgentsTabProps,
+  BaseFlowCanvasNode,
+  BaseFlowCanvasProps,
+  BaseFlowTopology,
+  FlowsTabProps,
+  FoldersTabProps,
+  InstructionTabProps,
+  ProjectHomePageProps,
+  ProjectWorkspaceViewProps,
+  SpecsTabProps,
+} from './workspace';

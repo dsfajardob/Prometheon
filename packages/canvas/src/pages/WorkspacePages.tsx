@@ -1,10 +1,40 @@
+import { useState } from 'react';
 import type { ReactElement } from 'react';
-import type { FlowId, FlowSummary } from '@prometheon/contracts';
+import type {
+  AgentId,
+  AgentProfile,
+  CopySpecToProjectResponse,
+  CreateAgentProfileRequest,
+  CreateProjectRequest,
+  CreateProjectSpecRequest,
+  FlowId,
+  FlowSummary,
+  FlowTemplateId,
+  Project,
+  ProjectFlowView,
+  ProjectId,
+  ProjectSpecDetail,
+  RunId,
+  RunSingleAgentFlowRequest,
+  SpecId,
+  StartRunResponse,
+  UpdateAgentProfileRequest,
+  UpdateProjectRequest,
+  UpdateProjectSpecRequest,
+} from '@prometheon/contracts';
 import {
   formatBreakReason,
+  selectActiveProjectRecord,
+  useAgentRosterStore,
+  useProjectStore,
   useRunTelemetryStore,
 } from '@prometheon/domain';
-import type { AppPage, ProjectEntry } from '@prometheon/domain';
+import type {
+  AppPage,
+  ProjectEntry,
+  ProjectWorkspaceTab,
+  Spec002ApiClient,
+} from '@prometheon/domain';
 import {
   Badge,
   Button,
@@ -17,250 +47,361 @@ import {
   Activity,
   ArrowRight,
   BookOpen,
-  Bot,
   Boxes,
-  Cpu,
   Eye,
   FolderGit2,
   GitBranch,
-  Home,
   Layers,
   LayoutDashboard,
   Repeat,
-  ShieldCheck,
   Terminal,
   Workflow,
 } from 'lucide-react';
+import {
+  AgentsTab,
+  ProjectHomePage,
+  ProjectWorkspaceView,
+} from '../workspace';
 
 export interface WorkspacePagesProps {
   readonly activePage: Exclude<AppPage, 'flows'>;
   readonly activeProject: ProjectEntry | undefined;
   readonly savedFlows: readonly FlowSummary[];
+  readonly spec002Client: Spec002ApiClient;
   readonly onOpenFlows: () => void;
+  readonly onOpenWatch: () => void;
   readonly onLoadTemplate: (template: 'parallel' | 'loop') => void;
   readonly onSelectFlow: (flowId: FlowId) => void;
+  readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
+  readonly onRunSingleAgentFlow: (
+    projectId: ProjectId,
+    req: RunSingleAgentFlowRequest,
+  ) => Promise<StartRunResponse>;
 }
-
-interface HarnessCatalogEntry {
-  readonly id: string;
-  readonly name: string;
-  readonly transport: string;
-  readonly description: string;
-}
-
-const HOST_CLI_HARNESSES: readonly HarnessCatalogEntry[] = [
-  {
-    id: 'claude',
-    name: 'claude',
-    transport: 'Headless JSON / PTY',
-    description:
-      'Inherits local Claude CLI login, terminal environment, and OS keychain.',
-  },
-  {
-    id: 'codex',
-    name: 'codex',
-    transport: 'Headless JSON / PTY',
-    description:
-      'Executes Codex CLI directly inside isolated per-branch git worktrees.',
-  },
-  {
-    id: 'agy',
-    name: 'agy',
-    transport: 'ACP / PTY',
-    description:
-      'Agent Client Protocol & PTY harness with structured telemetry capture.',
-  },
-  {
-    id: 'pi',
-    name: 'pi',
-    transport: 'PTY / Stream',
-    description:
-      'Local CLI coding agent inheriting active host shell subscriptions.',
-  },
-  {
-    id: 'hermes',
-    name: 'hermes',
-    transport: 'ACP / PTY',
-    description:
-      'Local host orchestration CLI with deterministic worktree snapshots.',
-  },
-];
 
 function HomePage(props: {
   readonly activeProject: ProjectEntry | undefined;
   readonly savedFlows: readonly FlowSummary[];
+  readonly spec002Client: Spec002ApiClient;
   readonly onOpenFlows: () => void;
+  readonly onOpenWatch: () => void;
   readonly onLoadTemplate: (template: 'parallel' | 'loop') => void;
   readonly onSelectFlow: (flowId: FlowId) => void;
+  readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
+  readonly onRunSingleAgentFlow: (
+    projectId: ProjectId,
+    req: RunSingleAgentFlowRequest,
+  ) => Promise<StartRunResponse>;
 }): ReactElement {
   const {
     activeProject,
     savedFlows,
+    spec002Client,
     onOpenFlows,
+    onOpenWatch,
     onLoadTemplate,
     onSelectFlow,
+    onSelectWorkspaceProject,
+    onRunSingleAgentFlow,
   } = props;
 
+  const projects = useProjectStore((state) => state.projects);
+  const activeBackendProjectId = useProjectStore(
+    (state) => state.activeProjectId,
+  );
+  const activeBackendProject = useProjectStore(selectActiveProjectRecord);
+  const activeTab = useProjectStore((state) => state.activeTab);
+  const specs = useProjectStore((state) => state.specs);
+  const activeSpecDetail = useProjectStore((state) => state.activeSpecDetail);
+  const includeArchivedSpecs = useProjectStore(
+    (state) => state.includeArchivedSpecs,
+  );
+  const projectFlows = useProjectStore((state) => state.projectFlows);
+  const loadingProjects = useProjectStore((state) => state.loadingProjects);
+  const loadingWorkspace = useProjectStore((state) => state.loadingWorkspace);
+  const projectErrorMessage = useProjectStore((state) => state.errorMessage);
+  const projectFieldErrors = useProjectStore((state) => state.fieldErrors);
+
+  const agents = useAgentRosterStore((state) => state.agents);
+  const providers = useAgentRosterStore((state) => state.providers);
+  const loadingProviders = useAgentRosterStore(
+    (state) => state.loadingProviders,
+  );
+  const loadingAgents = useAgentRosterStore((state) => state.loadingAgents);
+  const agentErrorMessage = useAgentRosterStore((state) => state.errorMessage);
+  const agentFieldErrors = useAgentRosterStore((state) => state.fieldErrors);
+
+  const [savingProject, setSavingProject] = useState<boolean>(false);
+
+  const handleSelectTab = (tab: ProjectWorkspaceTab): void => {
+    useProjectStore.getState().clearErrors();
+    useAgentRosterStore.getState().clearErrors();
+    useProjectStore.getState().setActiveTab(tab);
+  };
+
+  const handleCreateProject = (
+    req: CreateProjectRequest,
+  ): Promise<Project | null> =>
+    useProjectStore.getState().createProject(spec002Client, req);
+
+  const handleDeleteProject = (projectId: ProjectId): Promise<boolean> =>
+    useProjectStore.getState().deleteProject(spec002Client, projectId);
+
+  const handleClearProjectErrors = (): void => {
+    useProjectStore.getState().clearErrors();
+  };
+
+  const handleClearAgentErrors = (): void => {
+    useAgentRosterStore.getState().clearErrors();
+  };
+
+  const handleRefreshProviders = (): Promise<readonly unknown[]> =>
+    useAgentRosterStore.getState().loadProviders(spec002Client, true);
+
+  const handleCreateAgent = (
+    req: CreateAgentProfileRequest,
+  ): Promise<AgentProfile | null> =>
+    useAgentRosterStore.getState().createAgent(spec002Client, req);
+
+  const handleUpdateAgent = (
+    id: AgentId,
+    req: UpdateAgentProfileRequest,
+  ): Promise<AgentProfile | null> =>
+    useAgentRosterStore.getState().updateAgent(spec002Client, id, req);
+
+  const handleDuplicateAgent = (
+    agent: AgentProfile,
+  ): Promise<AgentProfile | null> =>
+    useAgentRosterStore.getState().duplicateAgent(spec002Client, agent);
+
+  const handleDeleteAgent = (id: AgentId): Promise<boolean> =>
+    useAgentRosterStore.getState().deleteAgent(spec002Client, id);
+
+  if (activeBackendProject !== null) {
+    const projectId = activeBackendProject.id;
+
+    const handleAssignFlowSlot = (
+      flowTemplateId: FlowTemplateId,
+      _slotKey: string,
+      _agentId: AgentId | null,
+      nextAssignments: Record<string, AgentId>,
+    ): Promise<ProjectFlowView | null> =>
+      useProjectStore
+        .getState()
+        .updateFlowBinding(
+          spec002Client,
+          projectId,
+          flowTemplateId,
+          nextAssignments,
+        );
+
+    const handleRunSingleAgent = (
+      req: RunSingleAgentFlowRequest,
+    ): Promise<StartRunResponse> => onRunSingleAgentFlow(projectId, req);
+
+    const handleOpenRun = (_runId: RunId): void => {
+      onOpenWatch();
+    };
+
+    const handleToggleIncludeArchivedSpecs = (include: boolean): Promise<void> =>
+      useProjectStore
+        .getState()
+        .setIncludeArchivedSpecs(spec002Client, include);
+
+    const handleSelectSpec = (
+      specId: SpecId,
+    ): Promise<ProjectSpecDetail | null> =>
+      useProjectStore.getState().selectSpec(spec002Client, specId);
+
+    const handleCreateSpec = (
+      req: CreateProjectSpecRequest,
+    ): Promise<ProjectSpecDetail | null> =>
+      useProjectStore.getState().createSpec(spec002Client, projectId, req);
+
+    const handleUpdateSpec = (
+      specId: SpecId,
+      req: UpdateProjectSpecRequest,
+    ): Promise<ProjectSpecDetail | null> =>
+      useProjectStore.getState().updateSpec(spec002Client, specId, req);
+
+    const handleCopySpecToProject = (
+      specId: SpecId,
+      version?: number,
+    ): Promise<CopySpecToProjectResponse | null> =>
+      useProjectStore
+        .getState()
+        .copySpecToProject(spec002Client, specId, version);
+
+    const handleSaveInstruction = async (
+      coreInstruction: string,
+    ): Promise<Project | null> => {
+      setSavingProject(true);
+      try {
+        return await useProjectStore
+          .getState()
+          .updateProject(spec002Client, projectId, {
+            core_instruction: coreInstruction,
+          });
+      } finally {
+        setSavingProject(false);
+      }
+    };
+
+    const handleUpdateFolders = async (
+      req: UpdateProjectRequest,
+    ): Promise<Project | null> => {
+      setSavingProject(true);
+      try {
+        return await useProjectStore
+          .getState()
+          .updateProject(spec002Client, projectId, req);
+      } finally {
+        setSavingProject(false);
+      }
+    };
+
+    return (
+      <div
+        data-testid="page-home"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-950"
+      >
+        <ProjectWorkspaceView
+          project={activeBackendProject}
+          activeTab={activeTab}
+          onSelectTab={handleSelectTab}
+          onBackToProjects={(): void => {
+            onSelectWorkspaceProject(null);
+          }}
+          projectFlows={projectFlows}
+          agents={agents}
+          providers={providers}
+          specs={specs}
+          activeSpecDetail={activeSpecDetail}
+          includeArchivedSpecs={includeArchivedSpecs}
+          loadingWorkspace={loadingWorkspace}
+          loadingProviders={loadingProviders}
+          loadingAgents={loadingAgents}
+          savingProject={savingProject}
+          projectErrorMessage={projectErrorMessage}
+          projectFieldErrors={projectFieldErrors}
+          agentErrorMessage={agentErrorMessage}
+          agentFieldErrors={agentFieldErrors}
+          onClearProjectErrors={handleClearProjectErrors}
+          onClearAgentErrors={handleClearAgentErrors}
+          onAssignFlowSlot={handleAssignFlowSlot}
+          onRunSingleAgentFlow={handleRunSingleAgent}
+          onOpenRun={handleOpenRun}
+          onRefreshProviders={(): Promise<void> =>
+            handleRefreshProviders().then((): void => undefined)
+          }
+          onCreateAgent={handleCreateAgent}
+          onUpdateAgent={handleUpdateAgent}
+          onDuplicateAgent={handleDuplicateAgent}
+          onDeleteAgent={handleDeleteAgent}
+          onToggleIncludeArchivedSpecs={handleToggleIncludeArchivedSpecs}
+          onSelectSpec={handleSelectSpec}
+          onCreateSpec={handleCreateSpec}
+          onUpdateSpec={handleUpdateSpec}
+          onCopySpecToProject={handleCopySpecToProject}
+          onSaveInstruction={handleSaveInstruction}
+          onUpdateFolders={handleUpdateFolders}
+        />
+      </div>
+    );
+  }
+
   return (
-    <main
+    <div
       data-testid="page-home"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-slate-950 p-8"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-950"
     >
-      <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-6">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <span
+      <ProjectHomePage
+        projects={projects}
+        activeProjectId={activeBackendProjectId}
+        loading={loadingProjects}
+        errorMessage={projectErrorMessage}
+        fieldErrors={projectFieldErrors}
+        onOpenProject={onSelectWorkspaceProject}
+        onCreateProject={handleCreateProject}
+        onDeleteProject={handleDeleteProject}
+        onClearErrors={handleClearProjectErrors}
+      />
+
+      <footer
+        data-testid="home-quick-actions"
+        className="shrink-0 border-t border-slate-800/80 bg-slate-900/75 px-8 py-3"
+      >
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-slate-400">
+            <span className="inline-flex items-center gap-1.5 font-medium text-slate-300">
+              <FolderGit2
+                className="h-3.5 w-3.5 text-cyan-400"
                 aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
+              />
+              <span>{activeProject?.name ?? 'Current Workspace'}</span>
+            </span>
+            <code className="max-w-xs truncate rounded border border-slate-800 bg-slate-950 px-1.5 py-0.5 font-mono text-[11px] text-cyan-300/90">
+              {activeProject?.repoPath ?? '.'}
+            </code>
+            {savedFlows.slice(0, 3).map((flow) => (
+              <button
+                key={flow.id}
+                type="button"
+                data-testid={`home-open-flow-${flow.id}`}
+                onClick={(): void => {
+                  onSelectFlow(flow.id);
+                }}
+                className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-700 bg-slate-950/90 px-2 py-0.5 text-[11px] text-slate-300 transition-colors hover:border-cyan-500/50 hover:text-cyan-200"
               >
-                <Home className="h-4 w-4" />
-              </span>
-              <h1 className="text-xl font-semibold tracking-tight text-slate-100">
-                Prometheon Workbench
-              </h1>
-            </div>
-            <p className="max-w-2xl text-sm text-slate-400">
-              Orchestrate host-native CLI LLM harnesses and bounded cyclic
-              execution graphs across isolated git worktrees.
-            </p>
+                <GitBranch className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                <span className="max-w-[140px] truncate">{flow.name}</span>
+              </button>
+            ))}
           </div>
 
-          <Badge tone="success" testId="home-zero-credential-pill">
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Host-Native · Zero Stored Credentials</span>
-          </Badge>
-        </header>
-
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-          <Panel
-            title="Active Project"
-            className="lg:col-span-2"
-            testId="home-active-project"
-          >
-            <div className="flex items-start gap-3">
-              <span
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={(): void => {
+                onLoadTemplate('parallel');
+              }}
+              testId="home-template-parallel"
+            >
+              <GitBranch
+                className="h-3.5 w-3.5 text-sky-400"
                 aria-hidden="true"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-cyan-500/35 bg-cyan-500/10 text-cyan-300"
-              >
-                <FolderGit2 className="h-5 w-5" />
-              </span>
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-sm font-semibold text-slate-100">
-                    {activeProject?.name ?? 'Current Workspace'}
-                  </h2>
-                  {activeProject?.isDefault === true ? (
-                    <Badge tone="neutral">Default</Badge>
-                  ) : (
-                    <Badge tone="info">Local Repo</Badge>
-                  )}
-                </div>
-                <p className="truncate font-mono text-xs text-cyan-300/90">
-                  {activeProject?.repoPath ?? '.'}
-                </p>
-                {activeProject !== undefined &&
-                activeProject.description.length > 0 ? (
-                  <p className="text-xs text-slate-400">
-                    {activeProject.description}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-          </Panel>
-
-          <Panel title="Quick Actions" testId="home-quick-actions">
-            <div className="flex flex-col gap-2">
-              <Button
-                variant="primary"
-                onClick={onOpenFlows}
-                testId="home-open-flows"
-                className="w-full justify-between"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <Workflow className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Open Flow Editor</span>
-                </span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={(): void => {
-                  onLoadTemplate('parallel');
-                }}
-                testId="home-template-parallel"
-                className="w-full justify-start"
-              >
-                <GitBranch
-                  className="h-3.5 w-3.5 text-sky-400"
-                  aria-hidden="true"
-                />
-                <span>New Parallel Fan-Out</span>
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={(): void => {
-                  onLoadTemplate('loop');
-                }}
-                testId="home-template-loop"
-                className="w-full justify-start"
-              >
-                <Repeat
-                  className="h-3.5 w-3.5 text-violet-400"
-                  aria-hidden="true"
-                />
-                <span>New Bounded Loop</span>
-              </Button>
-            </div>
-          </Panel>
+              />
+              <span>Parallel Fan-Out</span>
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={(): void => {
+                onLoadTemplate('loop');
+              }}
+              testId="home-template-loop"
+            >
+              <Repeat
+                className="h-3.5 w-3.5 text-violet-400"
+                aria-hidden="true"
+              />
+              <span>Bounded Loop</span>
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={onOpenFlows}
+              testId="home-open-flows"
+            >
+              <Workflow className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Flow Editor</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          </div>
         </div>
-
-        <Panel title="Recent Saved Flows" testId="home-recent-flows">
-          {savedFlows.length === 0 ? (
-            <div className="flex items-center justify-between gap-4 py-2">
-              <p className="text-xs text-slate-400">
-                No saved flows loaded from the daemon yet. Open the Flow Editor
-                to save your first graph.
-              </p>
-              <Button variant="secondary" size="sm" onClick={onOpenFlows}>
-                Open Flows
-              </Button>
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-800/80">
-              {savedFlows.map((flow) => (
-                <div
-                  key={flow.id}
-                  className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate text-xs font-semibold text-slate-100">
-                      {flow.name}
-                    </div>
-                    <div className="truncate text-[11px] text-slate-400">
-                      {flow.description.length > 0
-                        ? flow.description
-                        : `${String(flow.node_count)} nodes · ${String(flow.edge_count)} edges`}
-                    </div>
-                  </div>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={(): void => {
-                      onSelectFlow(flow.id);
-                    }}
-                    testId={`home-open-flow-${flow.id}`}
-                  >
-                    <span>Open</span>
-                    <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
-        </Panel>
-      </div>
-    </main>
+      </footer>
+    </div>
   );
 }
 
@@ -363,9 +504,18 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
   const runStatus = useRunTelemetryStore((state) => state.runStatus);
   const totalTokens = useRunTelemetryStore((state) => state.totalTokens);
   const nodesById = useRunTelemetryStore((state) => state.nodesById);
+  const logsByNodeId = useRunTelemetryStore((state) => state.logsByNodeId);
   const wsState = useRunTelemetryStore((state) => state.wsState);
 
   const nodeSnapshots = Object.values(nodesById);
+  const logEntries = Object.entries(logsByNodeId).flatMap(([nodeId, lines]) =>
+    lines.map((line, index) => ({
+      key: `${nodeId}-${String(line.timestampUnixMs)}-${String(index)}`,
+      nodeId,
+      stream: line.stream,
+      text: line.text,
+    })),
+  );
 
   return (
     <main
@@ -476,14 +626,41 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                 </div>
               )}
             </Panel>
+
+            {logEntries.length > 0 ? (
+              <Panel title="Live Stream Logs" testId="watch-live-logs">
+                <div className="max-h-64 space-y-1 overflow-y-auto rounded-md border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-slate-200">
+                  {logEntries.map((entry) => (
+                    <div key={entry.key} className="flex items-start gap-2">
+                      <Terminal
+                        className="mt-0.5 h-3 w-3 shrink-0 text-cyan-400"
+                        aria-hidden="true"
+                      />
+                      <span className="shrink-0 text-slate-500">
+                        {`[${entry.nodeId}]`}
+                      </span>
+                      <span
+                        className={
+                          entry.stream === 'Stderr'
+                            ? 'text-amber-300'
+                            : 'text-slate-200'
+                        }
+                      >
+                        {entry.text}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </Panel>
+            ) : null}
           </div>
         ) : (
           <Panel title="Multi-Run Watch Stream" testId="watch-idle-placeholder">
             <div className="flex flex-col items-start gap-3 py-2">
               <p className="text-xs leading-relaxed text-slate-400">
-                No run is currently active. Start a flow from the Flows editor
-                to monitor live status, token usage, and per-node loop
-                iterations here. Multi-run fleet monitoring is coming soon.
+                No run is currently active. Start a flow from a Project
+                Workspace or the Flows editor to monitor live status, token
+                usage, logs, and per-node loop iterations here.
               </p>
               <Button variant="secondary" size="sm" onClick={props.onOpenFlows}>
                 <span>Go to Flows</span>
@@ -497,93 +674,65 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
   );
 }
 
-function AgentsPage(props: { readonly onOpenFlows: () => void }): ReactElement {
+function AgentsPage(props: {
+  readonly spec002Client: Spec002ApiClient;
+}): ReactElement {
+  const { spec002Client } = props;
+
+  const agents = useAgentRosterStore((state) => state.agents);
+  const providers = useAgentRosterStore((state) => state.providers);
+  const loadingProviders = useAgentRosterStore(
+    (state) => state.loadingProviders,
+  );
+  const loadingAgents = useAgentRosterStore((state) => state.loadingAgents);
+  const errorMessage = useAgentRosterStore((state) => state.errorMessage);
+  const fieldErrors = useAgentRosterStore((state) => state.fieldErrors);
+
   return (
-    <main
+    <div
       data-testid="page-agents"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-slate-950 p-8"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-950"
     >
-      <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-6">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2.5">
-              <span
-                aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
-              >
-                <Bot className="h-4 w-4" />
-              </span>
-              <h1 className="text-xl font-semibold tracking-tight text-slate-100">
-                Agents &amp; Harnesses
-              </h1>
-              <Badge tone="accent">Coming Soon</Badge>
-            </div>
-            <p className="max-w-2xl text-sm text-slate-400">
-              CLI LLM harnesses execute directly as your local OS user,
-              inheriting active terminal sessions, SSH agents, and OS keyrings —
-              zero API keys or secrets are ever stored in Prometheon.
-            </p>
-          </div>
-          <Button variant="secondary" onClick={props.onOpenFlows}>
-            <span>Configure in Flows</span>
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-        </header>
-
-        <Panel title="Supported Host-Native CLI Harnesses">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-            {HOST_CLI_HARNESSES.map((harness) => (
-              <div
-                key={harness.id}
-                className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-cyan-300">
-                    <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{harness.name}</span>
-                  </span>
-                  <Badge tone="neutral">{harness.transport}</Badge>
-                </div>
-                <p className="text-[11px] leading-relaxed text-slate-400">
-                  {harness.description}
-                </p>
-              </div>
-            ))}
-          </div>
-        </Panel>
-
-        <Panel title="Coded Agent Workers (Upcoming)">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-slate-100">
-                  <Cpu className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-                  <span>Bun TypeScript Worker</span>
-                </span>
-                <Badge tone="accent">Coming Soon</Badge>
-              </div>
-              <p className="text-[11px] leading-relaxed text-slate-400">
-                Local JSON-RPC TypeScript worker processes for custom transforms
-                and deterministic verification steps.
-              </p>
-            </div>
-            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-slate-100">
-                  <Cpu className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                  <span>uv Python Worker</span>
-                </span>
-                <Badge tone="accent">Coming Soon</Badge>
-              </div>
-              <p className="text-[11px] leading-relaxed text-slate-400">
-                Isolated local Python JSON-RPC workers managed via uv without
-                containers or cloud credential proxies.
-              </p>
-            </div>
-          </div>
-        </Panel>
-      </div>
-    </main>
+      <AgentsTab
+        projectId={null}
+        agents={agents}
+        providers={providers}
+        loadingProviders={loadingProviders}
+        loadingAgents={loadingAgents}
+        errorMessage={errorMessage}
+        fieldErrors={fieldErrors}
+        onRefreshProviders={(): Promise<void> =>
+          useAgentRosterStore
+            .getState()
+            .loadProviders(spec002Client, true)
+            .then((): void => undefined)
+        }
+        onCreateAgent={(
+          req: CreateAgentProfileRequest,
+        ): Promise<AgentProfile | null> =>
+          useAgentRosterStore.getState().createAgent(spec002Client, req)
+        }
+        onUpdateAgent={(
+          id: AgentId,
+          req: UpdateAgentProfileRequest,
+        ): Promise<AgentProfile | null> =>
+          useAgentRosterStore.getState().updateAgent(spec002Client, id, req)
+        }
+        onDuplicateAgent={(
+          agent: AgentProfile,
+        ): Promise<AgentProfile | null> =>
+          useAgentRosterStore
+            .getState()
+            .duplicateAgent(spec002Client, agent, null)
+        }
+        onDeleteAgent={(id: AgentId): Promise<boolean> =>
+          useAgentRosterStore.getState().deleteAgent(spec002Client, id)
+        }
+        onClearErrors={(): void => {
+          useAgentRosterStore.getState().clearErrors();
+        }}
+      />
+    </div>
   );
 }
 
@@ -720,9 +869,13 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
     activePage,
     activeProject,
     savedFlows,
+    spec002Client,
     onOpenFlows,
+    onOpenWatch,
     onLoadTemplate,
     onSelectFlow,
+    onSelectWorkspaceProject,
+    onRunSingleAgentFlow,
   } = props;
 
   switch (activePage) {
@@ -731,9 +884,13 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
         <HomePage
           activeProject={activeProject}
           savedFlows={savedFlows}
+          spec002Client={spec002Client}
           onOpenFlows={onOpenFlows}
+          onOpenWatch={onOpenWatch}
           onLoadTemplate={onLoadTemplate}
           onSelectFlow={onSelectFlow}
+          onSelectWorkspaceProject={onSelectWorkspaceProject}
+          onRunSingleAgentFlow={onRunSingleAgentFlow}
         />
       );
     case 'dashboard':
@@ -741,7 +898,7 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
     case 'watch':
       return <WatchPage onOpenFlows={onOpenFlows} />;
     case 'agents':
-      return <AgentsPage onOpenFlows={onOpenFlows} />;
+      return <AgentsPage spec002Client={spec002Client} />;
     case 'library':
       return <LibraryPage onLoadTemplate={onLoadTemplate} />;
     default:
