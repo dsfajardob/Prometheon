@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Prometheon</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b1120;
+        --surface: #111c33;
+        --border: #1e293b;
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --accent: #f59e0b;
+        --ok: #22c55e;
+        --code-bg: #0f172a;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: radial-gradient(circle at top, #172554 0%, var(--bg) 55%);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+
+      main {
+        width: min(640px, 100%);
+        padding: 32px;
+        border-radius: 16px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        box-shadow: 0 24px 64px rgba(2, 6, 23, 0.55);
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 12px;
+      }
+
+      .dot {
+        width: 12px;
+        height: 12px;
+        border-radius: 999px;
+        background: var(--accent);
+        box-shadow: 0 0 12px var(--accent);
+      }
+
+      .dot.ok {
+        background: var(--ok);
+        box-shadow: 0 0 12px var(--ok);
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 1.5rem;
+        letter-spacing: -0.02em;
+      }
+
+      p {
+        margin: 12px 0;
+        line-height: 1.6;
+        color: var(--muted);
+      }
+
+      .status-box {
+        margin: 20px 0;
+        padding: 14px 16px;
+        border-radius: 10px;
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.875rem;
+        color: var(--text);
+        word-break: break-all;
+      }
+
+      code {
+        padding: 2px 6px;
+        border-radius: 6px;
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+        color: #f8fafc;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.875em;
+      }
+
+      pre {
+        margin: 12px 0 0;
+        padding: 14px 16px;
+        border-radius: 10px;
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+        overflow-x: auto;
+        color: #cbd5e1;
+        font-size: 0.85rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="brand">
+        <span id="status-dot" class="dot" aria-hidden="true"></span>
+        <h1>Prometheon Desktop Shell</h1>
+      </div>
+      <p id="status-message">
+        Initializing local orchestration daemon connection&hellip;
+      </p>
+      <div id="daemon-info" class="status-box">
+        Checking <code>window.__PROMETHEON_DAEMON_ORIGIN__</code>&hellip;
+      </div>
+      <p id="build-hint">
+        Static canvas assets were not found yet. Build the frontend bundle or
+        launch the Vite dev server to load the full Flow Workbench:
+      </p>
+      <pre><code>pnpm run build   # builds packages/canvas/dist for flow-daemon
+pnpm run dev     # runs Vite dev server at http://127.0.0.1:5173</code></pre>
+    </main>
+
+    <script>
+      (async function bootstrapPrometheonShell() {
+        const dot = document.getElementById("status-dot");
+        const message = document.getElementById("status-message");
+        const info = document.getElementById("daemon-info");
+
+        const rawOrigin = window.__PROMETHEON_DAEMON_ORIGIN__;
+        const daemonOrigin =
+          typeof rawOrigin === "string"
+            ? rawOrigin.trim().replace(/\/+$/, "")
+            : "";
+
+        if (!daemonOrigin) {
+          message.textContent =
+            "Fallback web shell loaded without an injected daemon origin.";
+          info.textContent =
+            "Start Prometheon via `cargo run -p flow-tauri` or build the frontend with `pnpm run build`.";
+          return;
+        }
+
+        info.textContent = "Embedded flow-daemon origin: " + daemonOrigin;
+
+        try {
+          if (window.location.origin !== daemonOrigin) {
+            const uiProbe = await fetch(daemonOrigin + "/", { method: "GET" });
+            const contentType = uiProbe.headers.get("content-type") || "";
+            if (uiProbe.ok && contentType.includes("text/html")) {
+              message.textContent =
+                "Connected to flow-daemon UI. Redirecting\u2026";
+              window.location.replace(daemonOrigin + "/");
+              return;
+            }
+          }
+
+          const health = await fetch(daemonOrigin + "/api/health");
+          if (health.ok) {
+            dot.classList.add("ok");
+            message.textContent =
+              "Embedded flow-daemon is running and healthy, but static frontend assets are not built yet.";
+            return;
+          }
+
+          message.textContent =
+            "Daemon responded with HTTP " + health.status + ".";
+        } catch (err) {
+          message.textContent =
+            "Unable to reach embedded flow-daemon at " +
+            daemonOrigin +
+            " (" +
+            String(err) +
+            ").";
+        }
+      })();
+    </script>
+  </body>
+</html>

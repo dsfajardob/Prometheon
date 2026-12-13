@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 #![deny(
     clippy::unwrap_used,
@@ -6,5 +7,5 @@
 )]
 
 fn main() {
-    println!("flow-tauri placeholder (Phase C)");
+    flow_tauri::run();
 }
