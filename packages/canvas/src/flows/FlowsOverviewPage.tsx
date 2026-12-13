@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  FlowConfigFile,
   FlowGraph,
   FlowId,
   FlowRoundDef,
@@ -20,12 +21,15 @@ import {
   Plus,
   Sparkles,
   Trash2,
+  Upload,
 } from 'lucide-react';
+import { FlowConfigModal } from './FlowConfigModal';
 import { FlowConfirmModal } from './FlowConfirmModal';
 import type {
   FlowConfirmAction,
   FlowConfirmTargetKind,
 } from './FlowConfirmModal';
+import { FlowImportModal } from './FlowImportModal';
 import { MiniFlowGraphPreview } from './MiniFlowGraphPreview';
 
 export interface FlowsOverviewPageProps {
@@ -48,6 +52,13 @@ export interface FlowsOverviewPageProps {
     template: FlowGraph,
   ) => void | Promise<void>;
   readonly onDeleteTemplate: (templateId: FlowId) => void | Promise<void>;
+  readonly onImportFlow?:
+    | ((
+        config: FlowConfigFile,
+        graph: FlowGraph,
+        asTemplate: boolean,
+      ) => void | Promise<void>)
+    | undefined;
 }
 
 interface CreatedFlowCardItem {
@@ -118,12 +129,17 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     onUseTemplate,
     onDuplicateTemplate,
     onDeleteTemplate,
+    onImportFlow,
   } = props;
 
   const [confirmState, setConfirmState] = useState<PendingConfirmState>({
     open: false,
   });
   const [isConfirmPending, setIsConfirmPending] = useState<boolean>(false);
+  const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
+  const [exportModalGraph, setExportModalGraph] = useState<FlowGraph | null>(
+    null,
+  );
 
   const activeFlowId = activeFlowGraph.id;
   const activeFlowIsTemplate = activeFlowGraph.ui_meta?.is_template === true;
@@ -296,15 +312,29 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
               </Badge>
             </div>
 
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={onCreateNewFlow}
-              testId="flows-create-new"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>+ New Flow</span>
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={(): void => {
+                  setIsImportModalOpen(true);
+                }}
+                testId="flows-import-json-button"
+              >
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Import JSON</span>
+              </Button>
+
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={onCreateNewFlow}
+                testId="flows-create-new"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>+ New Flow</span>
+              </Button>
+            </div>
           </div>
 
           {createdItems.length === 0 ? (
@@ -402,6 +432,22 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                         <Copy className="h-3 w-3" aria-hidden="true" />
                         <span>Duplicate</span>
                       </Button>
+
+                      {item.graph !== null ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={(): void => {
+                            if (item.graph !== null) {
+                              setExportModalGraph(item.graph);
+                            }
+                          }}
+                          testId={`export-created-flow-${item.id}`}
+                        >
+                          <FileCode2 className="h-3 w-3" aria-hidden="true" />
+                          <span>Export JSON</span>
+                        </Button>
+                      ) : null}
 
                       <Button
                         variant="ghost"
@@ -538,7 +584,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                         {`${String(tpl.nodes.length)} nodes · ${String(tpl.edges.length)} edges`}
                       </span>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <Button
                           variant="primary"
                           size="sm"
@@ -548,6 +594,17 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                           testId={`use-flow-template-${tpl.id}`}
                         >
                           <span>Use Template</span>
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={(): void => {
+                            setExportModalGraph(tpl);
+                          }}
+                          testId={`export-flow-template-${tpl.id}`}
+                        >
+                          <FileCode2 className="h-3 w-3" aria-hidden="true" />
+                          <span>Export JSON</span>
                         </Button>
                         <Button
                           variant="ghost"
@@ -606,6 +663,22 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
         }}
         onConfirm={(): void => {
           void handleConfirmAccept();
+        }}
+      />
+
+      <FlowImportModal
+        isOpen={isImportModalOpen}
+        onClose={(): void => {
+          setIsImportModalOpen(false);
+        }}
+        onImportValidatedFlow={onImportFlow}
+      />
+
+      <FlowConfigModal
+        isOpen={exportModalGraph !== null}
+        graph={exportModalGraph ?? activeFlowGraph}
+        onClose={(): void => {
+          setExportModalGraph(null);
         }}
       />
     </div>

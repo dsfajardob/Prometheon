@@ -1,6 +1,6 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import { getNodeKindTag } from '@prometheon/contracts';
+import { getNodeKindTag, isPortCompatible } from '@prometheon/contracts';
 import type {
   AgentProfile,
   EdgeInteraction,
@@ -9,6 +9,7 @@ import type {
   FlowNode,
   FlowTurnDef,
   OutputKind,
+  PortSpec,
 } from '@prometheon/contracts';
 import {
   createStarterAgents,
@@ -174,12 +175,18 @@ export function FlowGraphListView(
     (state) => state.quickConnectNewAgent,
   );
   const removeNode = useFlowGraphStore((state) => state.removeNode);
+  const connectEdge = useFlowGraphStore((state) => state.connectEdge);
   const updateEdgeModeAndInteraction = useFlowGraphStore(
     (state) => state.updateEdgeModeAndInteraction,
   );
   const removeEdge = useFlowGraphStore((state) => state.removeEdge);
   const autoLayoutGraph = useFlowGraphStore((state) => state.autoLayoutGraph);
   const storeAgents = useAgentRosterStore((state) => state.agents);
+
+  const [manualSourceId, setManualSourceId] = useState<string>('');
+  const [manualTargetId, setManualTargetId] = useState<string>('');
+  const [manualMode, setManualMode] =
+    useState<EdgeModeOptionValue>('OutputHandoff');
 
   const orderedTurns = useMemo<readonly FlowTurnDef[]>(() => {
     const turns = flowUiMeta?.turns ?? [];
@@ -199,6 +206,93 @@ export function FlowGraphListView(
       rosterAgents[0] ?? storeAgents[0] ?? createStarterAgents()[0] ?? undefined,
     [rosterAgents, storeAgents],
   );
+
+  const connectableSourceNodes = useMemo<readonly FlowNode[]>(
+    () =>
+      nodes.filter((node) => !('End' in node.kind) && node.outputs.length > 0),
+    [nodes],
+  );
+
+  const connectableTargetNodes = useMemo<readonly FlowNode[]>(
+    () =>
+      nodes.filter((node) => !('End' in node.kind) && node.inputs.length > 0),
+    [nodes],
+  );
+
+  const effectiveSourceId = connectableSourceNodes.some(
+    (node) => node.id === manualSourceId,
+  )
+    ? manualSourceId
+    : (connectableSourceNodes[0]?.id ?? '');
+
+  const effectiveTargetId = connectableTargetNodes.some(
+    (node) => node.id === manualTargetId,
+  )
+    ? manualTargetId
+    : (connectableTargetNodes.find((node) => node.id !== effectiveSourceId)
+        ?.id ??
+      connectableTargetNodes[0]?.id ??
+      '');
+
+  const handleCreateManualConnection = (): void => {
+    const sourceNode = connectableSourceNodes.find(
+      (node) => node.id === effectiveSourceId,
+    );
+    const targetNode = connectableTargetNodes.find(
+      (node) => node.id === effectiveTargetId,
+    );
+    if (sourceNode === undefined || targetNode === undefined) {
+      return;
+    }
+
+    let chosenSourcePort: PortSpec | undefined;
+    let chosenTargetPort: PortSpec | undefined;
+
+    if (manualMode === 'LoopBack') {
+      chosenTargetPort =
+        targetNode.inputs.find((port) => port.is_loop_feedback) ??
+        targetNode.inputs[0];
+      chosenSourcePort =
+        sourceNode.outputs.find((port) => port.id === 'result') ??
+        sourceNode.outputs.find(
+          (port) =>
+            chosenTargetPort !== undefined &&
+            isPortCompatible(port.data_type, chosenTargetPort.data_type),
+        ) ??
+        sourceNode.outputs[0];
+    } else {
+      for (const sourcePort of sourceNode.outputs) {
+        const compatibleTarget = targetNode.inputs.find(
+          (targetPort) =>
+            !targetPort.is_loop_feedback &&
+            isPortCompatible(sourcePort.data_type, targetPort.data_type),
+        );
+        if (compatibleTarget !== undefined) {
+          chosenSourcePort = sourcePort;
+          chosenTargetPort = compatibleTarget;
+          break;
+        }
+      }
+      chosenSourcePort ??= sourceNode.outputs[0];
+      chosenTargetPort ??= targetNode.inputs[0];
+    }
+
+    if (chosenSourcePort === undefined || chosenTargetPort === undefined) {
+      return;
+    }
+
+    const args = getEdgeModeUpdateArgs(manualMode);
+    connectEdge({
+      sourceNode: sourceNode.id,
+      sourcePort: chosenSourcePort.id,
+      targetNode: targetNode.id,
+      targetPort: chosenTargetPort.id,
+      kind: args.kind,
+      ...(args.interaction !== undefined
+        ? { interaction: args.interaction }
+        : {}),
+    });
+  };
 
   return (
     <div
@@ -322,8 +416,9 @@ export function FlowGraphListView(
                   const kindBadge = getNodeKindBadgeInfo(node);
                   const outputKind = resolveNodeOutputKind(node);
                   const outputStyle = getOutputKindBadgeStyle(outputKind);
-                  const isStartOrEnd = 'Start' in node.kind || 'End' in node.kind;
+                  const isStart = 'Start' in node.kind;
                   const isEnd = 'End' in node.kind;
+                  const isStartOrEnd = isStart || isEnd;
                   const isSelected = selectedNodeId === node.id;
                   const matchesActiveTurn =
                     activeTurnFilter !== null &&
@@ -371,26 +466,42 @@ export function FlowGraphListView(
                         </span>
                       </td>
                       <td className="px-4 py-2.5">
-                        <select
-                          aria-label={`Turn for ${node.label}`}
-                          data-testid={`flow-list-node-turn-${node.id}`}
-                          value={node.ui_meta?.turn_id ?? ''}
-                          onChange={(event): void => {
-                            const nextTurnId = event.currentTarget.value;
-                            assignNodeToTurn(
-                              node.id,
-                              nextTurnId.length > 0 ? nextTurnId : null,
-                            );
-                          }}
-                          className="h-7 rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
-                        >
-                          <option value="">Unassigned</option>
-                          {orderedTurns.map((turn) => (
-                            <option key={turn.id} value={turn.id}>
-                              {turn.title}
-                            </option>
-                          ))}
-                        </select>
+                        {isStart ? (
+                          <span
+                            data-testid={`flow-list-node-turn-readonly-${node.id}`}
+                            className="text-xs text-zinc-400"
+                          >
+                            Entry anchor
+                          </span>
+                        ) : isEnd ? (
+                          <span
+                            data-testid={`flow-list-node-turn-readonly-${node.id}`}
+                            className="text-xs text-zinc-400"
+                          >
+                            Visual termination · Final turn
+                          </span>
+                        ) : (
+                          <select
+                            aria-label={`Turn for ${node.label}`}
+                            data-testid={`flow-list-node-turn-${node.id}`}
+                            value={node.ui_meta?.turn_id ?? ''}
+                            onChange={(event): void => {
+                              const nextTurnId = event.currentTarget.value;
+                              assignNodeToTurn(
+                                node.id,
+                                nextTurnId.length > 0 ? nextTurnId : null,
+                              );
+                            }}
+                            className="h-7 rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
+                          >
+                            <option value="">Unassigned</option>
+                            {orderedTurns.map((turn) => (
+                              <option key={turn.id} value={turn.id}>
+                                {turn.title}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </td>
                       <td className="px-4 py-2.5 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
@@ -432,10 +543,79 @@ export function FlowGraphListView(
 
         {/* Connections Table */}
         <section className="overflow-hidden rounded-xl border border-zinc-800 bg-[#121215]">
-          <div className="border-b border-zinc-800 px-4 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 px-4 py-2.5">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
               Connections
             </h3>
+
+            {connectableSourceNodes.length > 0 &&
+            connectableTargetNodes.length > 0 ? (
+              <div
+                data-testid="flow-list-manual-connect"
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                <select
+                  aria-label="Source node for manual connection"
+                  data-testid="flow-list-connect-source"
+                  value={effectiveSourceId}
+                  onChange={(event): void => {
+                    setManualSourceId(event.currentTarget.value);
+                  }}
+                  className="h-7 rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
+                >
+                  {connectableSourceNodes.map((node) => (
+                    <option key={node.id} value={node.id}>
+                      {node.label}
+                    </option>
+                  ))}
+                </select>
+                <ArrowRight
+                  className="h-3 w-3 shrink-0 text-zinc-500"
+                  aria-hidden="true"
+                />
+                <select
+                  aria-label="Target node for manual connection"
+                  data-testid="flow-list-connect-target"
+                  value={effectiveTargetId}
+                  onChange={(event): void => {
+                    setManualTargetId(event.currentTarget.value);
+                  }}
+                  className="h-7 rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
+                >
+                  {connectableTargetNodes.map((node) => (
+                    <option key={node.id} value={node.id}>
+                      {node.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Mode for manual connection"
+                  data-testid="flow-list-connect-mode"
+                  value={manualMode}
+                  onChange={(event): void => {
+                    const raw = event.currentTarget.value;
+                    if (isEdgeModeOptionValue(raw)) {
+                      setManualMode(raw);
+                    }
+                  }}
+                  className="h-7 rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
+                >
+                  <option value="OutputHandoff">Output handoff</option>
+                  <option value="Conversation">Talk line</option>
+                  <option value="NextRound">Next round</option>
+                  <option value="LoopBack">Loop back</option>
+                </select>
+                <button
+                  type="button"
+                  data-testid="flow-list-connect-submit"
+                  onClick={handleCreateManualConnection}
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-zinc-700 bg-[#0b0b0d] px-2.5 text-[11px] font-medium text-zinc-100 transition-colors hover:border-zinc-500 hover:bg-zinc-800"
+                >
+                  <Plus className="h-3 w-3 text-sky-400" aria-hidden="true" />
+                  <span>Connect</span>
+                </button>
+              </div>
+            ) : null}
           </div>
           {edges.length === 0 ? (
             <div className="px-4 py-6 text-center text-xs text-zinc-500">

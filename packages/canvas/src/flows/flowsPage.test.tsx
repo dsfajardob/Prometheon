@@ -9,25 +9,31 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
+  AgentConfigFile,
   AgentConfigFileDocument,
   AgentId,
   AgentProfile,
   CancelRunResponse,
   ExecuteHarnessCommandRequest,
   ExecuteHarnessCommandResponse,
+  FlowConfigFile,
   FlowGraph,
+  FlowId,
   FlowSummary,
   HarnessClassDescriptor,
   RunDetailsResponse,
   StartRunResponse,
 } from '@prometheon/contracts';
 import {
+  Spec002ApiError,
   buildAgentConfigFileDocument,
   createParallelFanOutFlow,
   createStarterAgents,
+  defaultDefinitionRegistry,
   getHarnessClass,
   listBuiltInFlowGraphTemplates,
   listCliHarnessClasses,
+  parseFlowConfigFile,
   turnRoundFlowEngine,
   useAgentRosterStore,
   useFlowGraphStore,
@@ -114,6 +120,22 @@ interface MockHarnessClientResult {
       ) => Promise<ExecuteHarnessCommandResponse>
     >
   >;
+  readonly importFlowConfigMock: ReturnType<
+    typeof vi.fn<
+      (config: FlowConfigFile, asTemplate?: boolean) => Promise<FlowGraph>
+    >
+  >;
+  readonly exportFlowConfigMock: ReturnType<
+    typeof vi.fn<
+      (flowId: FlowId, isTemplate?: boolean) => Promise<FlowConfigFile>
+    >
+  >;
+  readonly importAgentConfigMock: ReturnType<
+    typeof vi.fn<(config: AgentConfigFile) => Promise<AgentProfile>>
+  >;
+  readonly exportAgentConfigMock: ReturnType<
+    typeof vi.fn<(agentId: AgentId) => Promise<AgentConfigFile>>
+  >;
 }
 
 function createMockHarnessClient(
@@ -139,6 +161,59 @@ function createMockHarnessClient(
       return getHarnessClass(provider).executeOfflineCommand(agentId, req);
     });
 
+  const importFlowConfigMock = vi
+    .fn<
+      (config: FlowConfigFile, asTemplate?: boolean) => Promise<FlowGraph>
+    >()
+    .mockImplementation(async (config, asTemplate) => {
+      const resolvedConfig: FlowConfigFile =
+        asTemplate !== undefined && asTemplate !== config.is_template
+          ? { ...config, is_template: asTemplate }
+          : config;
+      return turnRoundFlowEngine.compileConfigToGraph(resolvedConfig);
+    });
+
+  const exportFlowConfigMock = vi
+    .fn<
+      (flowId: FlowId, isTemplate?: boolean) => Promise<FlowConfigFile>
+    >()
+    .mockImplementation(async (flowId, isTemplate) => {
+      const templates = listBuiltInFlowGraphTemplates();
+      const matched = templates.find((tpl) => tpl.id === flowId);
+      if (matched !== undefined) {
+        return turnRoundFlowEngine.extractConfigFile(matched, {
+          isTemplate: isTemplate ?? true,
+        });
+      }
+      throw new Error(`Unknown flow ${flowId}`);
+    });
+
+  const importAgentConfigMock = vi
+    .fn<(config: AgentConfigFile) => Promise<AgentProfile>>()
+    .mockImplementation(async (config) => {
+      const result = defaultDefinitionRegistry.registerAgentJson(
+        JSON.stringify(config),
+      );
+      if (!result.ok) {
+        throw new Error(result.errors.join('; '));
+      }
+      return result.profile;
+    });
+
+  const exportAgentConfigMock = vi
+    .fn<(agentId: AgentId) => Promise<AgentConfigFile>>()
+    .mockImplementation(async (agentId) => {
+      const target = starterAgents.find((agent) => agent.id === agentId);
+      if (target === undefined) {
+        throw new Error(`Unknown agent ${agentId}`);
+      }
+      const doc = buildAgentConfigFileDocument(target);
+      if (doc.config === null || doc.config === undefined) {
+        throw new Error(`Agent ${agentId} has no exportable config`);
+      }
+      return doc.config;
+    });
+
   const client: HarnessConfigApiClient = {
     listHarnesses: vi
       .fn<() => Promise<HarnessClassDescriptor[]>>()
@@ -159,12 +234,20 @@ function createMockHarnessClient(
     listFlowGraphTemplates: vi
       .fn<() => Promise<FlowGraph[]>>()
       .mockResolvedValue([...listBuiltInFlowGraphTemplates()]),
+    importFlowConfig: importFlowConfigMock,
+    exportFlowConfig: exportFlowConfigMock,
+    importAgentConfig: importAgentConfigMock,
+    exportAgentConfig: exportAgentConfigMock,
   };
 
   return {
     client,
     seedDefaultAgentsMock,
     executeAgentCommandMock,
+    importFlowConfigMock,
+    exportFlowConfigMock,
+    importAgentConfigMock,
+    exportAgentConfigMock,
   };
 }
 
@@ -188,6 +271,7 @@ function createMockDataTransfer(): MockDataTransfer {
 }
 
 beforeEach(() => {
+  defaultDefinitionRegistry.reset();
   useNavigationStore.getState().resetNavigation();
   useFlowGraphStore.getState().loadFlow(createParallelFanOutFlow());
   useRunTelemetryStore.getState().reset();
@@ -252,23 +336,23 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     ).toBeTruthy();
     expect(
       within(templatesSection).getByTestId(
-        'mini-graph-preview-tpl-software-factory',
+        'mini-graph-preview-tpl_software_factory',
       ),
     ).toBeTruthy();
     expect(
       within(templatesSection).getByTestId(
-        'flow-template-card-tpl-software-factory',
+        'flow-template-card-tpl_software_factory',
       ).textContent,
     ).toContain('Software Factory');
     expect(
       within(templatesSection).getByTestId(
-        'flow-template-card-tpl-nano-banana-studio',
+        'flow-template-card-tpl_nano_banana_studio',
       ).textContent,
     ).toContain('Nano Banana Asset Studio');
 
     // Confirmation Pop-up: Duplicate Template (Cancel aborts, Confirm duplicates)
     fireEvent.click(
-      screen.getByTestId('duplicate-flow-template-tpl-software-factory'),
+      screen.getByTestId('duplicate-flow-template-tpl_software_factory'),
     );
     const dupTplModal = screen.getByTestId('flow-confirm-modal');
     expect(dupTplModal.textContent).toContain('Duplicate template?');
@@ -277,7 +361,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(screen.getByTestId('flows-templates-count').textContent).toBe('4');
 
     fireEvent.click(
-      screen.getByTestId('duplicate-flow-template-tpl-software-factory'),
+      screen.getByTestId('duplicate-flow-template-tpl_software_factory'),
     );
     fireEvent.click(screen.getByTestId('flow-confirm-accept'));
     await waitFor(() => {
@@ -287,7 +371,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     // Confirmation Pop-up: Delete Template (Cancel aborts, Confirm deletes)
     fireEvent.click(
-      screen.getByTestId('delete-flow-template-tpl-direct-cli-harness'),
+      screen.getByTestId('delete-flow-template-tpl_direct_cli_harness'),
     );
     expect(screen.getByTestId('flow-confirm-modal').textContent).toContain(
       'Delete template?',
@@ -296,13 +380,13 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(screen.getByTestId('flows-templates-count').textContent).toBe('5');
 
     fireEvent.click(
-      screen.getByTestId('delete-flow-template-tpl-direct-cli-harness'),
+      screen.getByTestId('delete-flow-template-tpl_direct_cli_harness'),
     );
     fireEvent.click(screen.getByTestId('flow-confirm-accept'));
     await waitFor(() => {
       expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();
       expect(
-        screen.queryByTestId('flow-template-card-tpl-direct-cli-harness'),
+        screen.queryByTestId('flow-template-card-tpl_direct_cli_harness'),
       ).toBeNull();
       expect(screen.getByTestId('flows-templates-count').textContent).toBe('4');
     });
@@ -370,7 +454,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     // Instantiate Software Factory -> transitions to DedicatedFlowGraphView
     fireEvent.click(
-      screen.getByTestId('use-flow-template-tpl-software-factory'),
+      screen.getByTestId('use-flow-template-tpl_software_factory'),
     );
 
     expect(screen.queryByTestId('flows-overview-page')).toBeNull();
@@ -681,11 +765,11 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
         .textContent,
     ).toBe('Nano Banana');
 
-    // PM with Cards · Placeholder badge
+    // PM with Cards badge
     expect(
       within(agentsPage).getByTestId('agent-output-badge-agt_starter_pm')
         .textContent,
-    ).toBe('Cards · Placeholder');
+    ).toBe('Cards');
 
     // QA
     expect(
@@ -740,7 +824,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     });
 
     fireEvent.click(
-      screen.getByTestId('use-flow-template-tpl-software-factory'),
+      screen.getByTestId('use-flow-template-tpl_software_factory'),
     );
     expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
 
@@ -925,7 +1009,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     });
 
     fireEvent.click(
-      screen.getByTestId('use-flow-template-tpl-software-factory'),
+      screen.getByTestId('use-flow-template-tpl_software_factory'),
     );
     expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
 
@@ -1024,5 +1108,481 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
         .getByTestId('flow-turn-pill-turn_1_spec')
         .getAttribute('aria-pressed'),
     ).toBe('true');
+  });
+
+  it('7) enforces strict visual-only End node UI and topology invariants across palette, quick-bar, List view, and connectEdge', async () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockFlow = createMockFlowClient();
+    const mockHarness = createMockHarnessClient(starterAgents);
+
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockFlow}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+    });
+
+    fireEvent.click(
+      screen.getByTestId('use-flow-template-tpl_software_factory'),
+    );
+    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+
+    // 1. Software Factory has 0 graph edges touching node-end
+    const initialEdges = useFlowGraphStore.getState().edges;
+    expect(
+      initialEdges.some(
+        (edge) =>
+          edge.source_node === 'node-end' || edge.target_node === 'node-end',
+      ),
+    ).toBe(false);
+
+    // 2. palette-add-start and palette-add-end are absent from FlowGraphPaletteSidebar
+    const paletteSidebar = screen.getByTestId('flow-graph-palette-sidebar');
+    expect(within(paletteSidebar).queryByTestId('palette-add-start')).toBeNull();
+    expect(within(paletteSidebar).queryByTestId('palette-add-end')).toBeNull();
+    expect(within(paletteSidebar).getByTestId('palette-add-input')).toBeTruthy();
+    expect(within(paletteSidebar).getByTestId('palette-add-harness')).toBeTruthy();
+    expect(within(paletteSidebar).getByTestId('palette-add-loop')).toBeTruthy();
+
+    // 3. flow-node-quick-bar never mounts for Start or End even if selected directly
+    act(() => {
+      useFlowGraphStore.getState().selectNode('node-end');
+    });
+    expect(screen.queryByTestId('flow-node-quick-bar')).toBeNull();
+    act(() => {
+      useFlowGraphStore.getState().selectNode('node-start');
+    });
+    expect(screen.queryByTestId('flow-node-quick-bar')).toBeNull();
+    act(() => {
+      useFlowGraphStore.getState().selectNode(null);
+    });
+
+    // 4. Attempting connectEdge onto node-end fails with InvalidEndConnection
+    act(() => {
+      const connectResult = useFlowGraphStore.getState().connectEdge({
+        sourceNode: 'agent-qa',
+        sourcePort: 'text',
+        targetNode: 'node-end',
+        targetPort: 'in',
+        kind: 'Forward',
+      });
+      expect(connectResult.ok).toBe(false);
+      expect(
+        connectResult.errors.some((err) => 'InvalidEndConnection' in err),
+      ).toBe(true);
+    });
+    expect(
+      useFlowGraphStore
+        .getState()
+        .edges.some(
+          (edge) =>
+            edge.source_node === 'node-end' || edge.target_node === 'node-end',
+        ),
+    ).toBe(false);
+
+    // Clear error banner before checking List view
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss error' }));
+
+    // 5. FlowGraphListView renders Start/End read-only without turn dropdowns and excludes End from connection selectors
+    fireEvent.click(screen.getByTestId('flow-view-mode-list'));
+    const listView = screen.getByTestId('flow-graph-list-view');
+
+    expect(
+      within(listView).queryByTestId('flow-list-node-turn-node-start'),
+    ).toBeNull();
+    expect(
+      within(listView).queryByTestId('flow-list-node-turn-node-end'),
+    ).toBeNull();
+    expect(
+      within(listView).queryByTestId('flow-list-remove-node-node-start'),
+    ).toBeNull();
+    expect(
+      within(listView).queryByTestId('flow-list-remove-node-node-end'),
+    ).toBeNull();
+    expect(
+      within(listView).queryByTestId('flow-list-connect-next-node-end'),
+    ).toBeNull();
+
+    expect(
+      within(listView).getByTestId('flow-list-node-row-node-start').textContent,
+    ).toContain('Entry anchor');
+    expect(
+      within(listView).getByTestId('flow-list-node-row-node-end').textContent,
+    ).toContain('Visual termination · Final turn');
+
+    const sourceSelect = within(listView).getByTestId(
+      'flow-list-connect-source',
+    );
+    const targetSelect = within(listView).getByTestId(
+      'flow-list-connect-target',
+    );
+    const sourceValues = Array.from(sourceSelect.querySelectorAll('option')).map(
+      (opt) => opt.value,
+    );
+    const targetValues = Array.from(targetSelect.querySelectorAll('option')).map(
+      (opt) => opt.value,
+    );
+    expect(sourceValues).not.toContain('node-end');
+    expect(targetValues).not.toContain('node-end');
+  });
+
+  it('8) supports zero-code-change Flow JSON Import & Export with End-edge, credential, and daemon validation rejections', async () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockFlow = createMockFlowClient();
+    const mockHarness = createMockHarnessClient(starterAgents);
+
+    const { container } = render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockFlow}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+    });
+
+    // Export JSON directly from a template card in FlowsOverviewPage
+    fireEvent.click(
+      screen.getByTestId('export-flow-template-tpl_software_factory'),
+    );
+    const tplExportModal = screen.getByTestId('flow-config-json-modal');
+    const tplRawJson = within(tplExportModal).getByTestId(
+      'flow-config-json-content',
+    ).textContent;
+    const parsedTplConfig: FlowConfigFile = parseFlowConfigFile(
+      JSON.parse(tplRawJson ?? '{}'),
+    );
+    expect(parsedTplConfig.flow_id).toBe('tpl_software_factory');
+    expect(parsedTplConfig.is_template).toBe(true);
+    fireEvent.click(within(tplExportModal).getByTestId('flow-config-export-json'));
+    expect(
+      within(tplExportModal).getByTestId('flow-config-exported-badge')
+        .textContent,
+    ).toBe('Exported');
+    fireEvent.click(within(tplExportModal).getByTestId('flow-config-close'));
+
+    const validConfig: FlowConfigFile = {
+      schema_version: 1,
+      flow_id: 'flw_custom_review_factory',
+      name: 'Custom Review Factory',
+      description: 'Imported 2-turn Architect and QA flow.',
+      is_template: false,
+      template_badge: null,
+      engine_class: 'TurnRoundFlowEngine',
+      start_node: {
+        node_id: 'node-start',
+        label: 'Start',
+        position: { x: 40, y: 240 },
+      },
+      end_node: {
+        node_id: 'node-end',
+        label: 'End',
+        position: { x: 1180, y: 240 },
+      },
+      rounds: [
+        {
+          id: 'round_1',
+          order_index: 1,
+          short_label: 'R1',
+          title: 'Review Pass',
+          turn_ids: ['turn_1_arch', 'turn_2_qa'],
+          auto_advance: true,
+        },
+      ],
+      turns: [
+        {
+          id: 'turn_1_arch',
+          order_index: 1,
+          title: '1 Architecture',
+          description: 'Review system architecture',
+        },
+        {
+          id: 'turn_2_qa',
+          order_index: 2,
+          title: '2 QA Verification',
+          description: 'Verify constraints and tests',
+        },
+      ],
+      inputs: [
+        {
+          node_id: 'input-workspace',
+          label: 'Workspace',
+          media_kind: 'Workspace',
+          value: {
+            Workspace: {
+              repo_root: '.',
+              commit_sha: 'HEAD',
+              hidden_ref: 'HEAD',
+              diff_asset: null,
+            },
+          },
+          turn_id: 'turn_1_arch',
+          position: { x: 260, y: 220 },
+        },
+      ],
+      agents: [
+        {
+          node_id: 'agent-architect',
+          label: 'Architect',
+          agent_id: 'agt_starter_architect',
+          agent_name: 'Architect',
+          agent_role: 'System Architect',
+          cli_bin: 'claude',
+          args_template: ['--prompt', '{{prompt}}'],
+          prompt_template: 'Audit module boundaries.',
+          output_kind: 'Text',
+          turn_id: 'turn_1_arch',
+          round_id: 'round_1',
+          parent_loop_id: null,
+          gate_role: null,
+          consult_agent_names: null,
+          output_globs: ['docs/arch.md'],
+          position: { x: 580, y: 220 },
+        },
+        {
+          node_id: 'agent-qa',
+          label: 'QA',
+          agent_id: 'agt_starter_qa',
+          agent_name: 'QA',
+          agent_role: 'Quality Assurance',
+          cli_bin: 'claude',
+          args_template: ['--prompt', '{{prompt}}'],
+          prompt_template: 'Verify architecture and emit verdict.',
+          output_kind: 'Verdict',
+          turn_id: 'turn_2_qa',
+          round_id: 'round_1',
+          parent_loop_id: null,
+          gate_role: null,
+          consult_agent_names: null,
+          output_globs: ['qa.json'],
+          position: { x: 900, y: 220 },
+        },
+      ],
+      loops: [],
+      connections: [
+        {
+          id: 'edge-ws-arch',
+          from_node: 'input-workspace',
+          from_port: 'out',
+          to_node: 'agent-architect',
+          to_port: 'workspace',
+          kind: 'Forward',
+          interaction: 'OutputHandoff',
+        },
+        {
+          id: 'edge-ws-qa',
+          from_node: 'input-workspace',
+          from_port: 'out',
+          to_node: 'agent-qa',
+          to_port: 'workspace',
+          kind: 'Forward',
+          interaction: 'OutputHandoff',
+        },
+        {
+          id: 'edge-arch-qa',
+          from_node: 'agent-architect',
+          from_port: 'text',
+          to_node: 'agent-qa',
+          to_port: 'prompt',
+          kind: 'Forward',
+          interaction: 'OutputHandoff',
+        },
+      ],
+    };
+
+    const invalidEndConfig: FlowConfigFile = {
+      ...validConfig,
+      connections: [
+        ...validConfig.connections,
+        {
+          id: 'edge-bad-end',
+          from_node: 'agent-qa',
+          from_port: 'text',
+          to_node: 'node-end',
+          to_port: 'in',
+          kind: 'Forward',
+          interaction: 'OutputHandoff',
+        },
+      ],
+    };
+
+    const secretConfig: FlowConfigFile = {
+      ...validConfig,
+      agents: validConfig.agents.map((agent, index) =>
+        index === 0
+          ? {
+              ...agent,
+              prompt_template: 'Use sk-ant-api03-secret12345 to authenticate.',
+            }
+          : agent,
+      ),
+    };
+
+    // Open Import JSON modal
+    fireEvent.click(screen.getByTestId('flows-import-json-button'));
+    const importModal = screen.getByTestId('flow-import-json-modal');
+    expect(importModal).toBeTruthy();
+
+    // 1. Reject invalid flow JSON containing an edge to node-end
+    fireEvent.change(
+      within(importModal).getByTestId('flow-import-json-textarea'),
+      { target: { value: JSON.stringify(invalidEndConfig, null, 2) } },
+    );
+    fireEvent.click(within(importModal).getByTestId('flow-import-submit'));
+
+    const endErrorBanner = within(importModal).getByTestId(
+      'flow-import-error-banner',
+    );
+    expect(endErrorBanner.textContent).toContain('node-end');
+    expect(endErrorBanner.textContent).toContain('End');
+    expect(screen.getByTestId('flow-import-json-modal')).toBeTruthy();
+
+    // 2. Reject flow JSON containing an embedded sk-ant-* credential
+    fireEvent.change(
+      within(importModal).getByTestId('flow-import-json-textarea'),
+      { target: { value: JSON.stringify(secretConfig, null, 2) } },
+    );
+    fireEvent.click(within(importModal).getByTestId('flow-import-submit'));
+
+    const secretErrorBanner = within(importModal).getByTestId(
+      'flow-import-error-banner',
+    );
+    expect(secretErrorBanner.textContent).toContain('sk-ant-');
+    expect(screen.getByTestId('flow-import-json-modal')).toBeTruthy();
+
+    // 3. Surface daemon 422 Spec002ApiError if daemon rejects
+    mockHarness.importFlowConfigMock.mockRejectedValueOnce(
+      new Spec002ApiError(422, 'Daemon flow validation rejected', [
+        {
+          field: 'connections',
+          code: 'invalid',
+          message: 'Server rejected imported config',
+        },
+      ]),
+    );
+    const validRawJson = JSON.stringify(validConfig, null, 2);
+    fireEvent.change(
+      within(importModal).getByTestId('flow-import-json-textarea'),
+      { target: { value: validRawJson } },
+    );
+    fireEvent.click(within(importModal).getByTestId('flow-import-submit'));
+
+    await waitFor(() => {
+      const daemonBanner = within(importModal).getByTestId(
+        'flow-import-error-banner',
+      );
+      expect(daemonBanner.textContent).toContain(
+        'Daemon flow validation rejected',
+      );
+      expect(daemonBanner.textContent).toContain(
+        'Server rejected imported config',
+      );
+    });
+    expect(screen.getByTestId('flow-import-json-modal')).toBeTruthy();
+
+    // 4. Upload valid FlowConfigFile JSON via file input -> opens DedicatedFlowGraphView with Valid status
+    const jsonFile = new File([validRawJson], 'flw_custom_review_factory.json', {
+      type: 'application/json',
+    });
+    fireEvent.change(
+      within(importModal).getByTestId('flow-import-file-input'),
+      { target: { files: [jsonFile] } },
+    );
+    await waitFor(() => {
+      const textareaEl = within(importModal).getByTestId(
+        'flow-import-json-textarea',
+      );
+      expect(
+        textareaEl instanceof HTMLTextAreaElement ? textareaEl.value : '',
+      ).toContain('flw_custom_review_factory');
+    });
+
+    fireEvent.click(within(importModal).getByTestId('flow-import-submit'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('flow-import-json-modal')).toBeNull();
+    });
+
+    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+    const importedState = useFlowGraphStore.getState();
+    expect(importedState.flowId).toBe('flw_custom_review_factory');
+    expect(importedState.name).toBe('Custom Review Factory');
+    expect(importedState.validationErrors).toHaveLength(0);
+    expect(screen.getByTestId('toolbar-validation-status').textContent).toBe(
+      'Valid',
+    );
+    expect(mockHarness.importFlowConfigMock).toHaveBeenCalledWith(
+      expect.objectContaining({ flow_id: 'flw_custom_review_factory' }),
+      false,
+    );
+
+    // 5. FlowConfigModal exports lossless JSON with zero node-end connections
+    fireEvent.click(screen.getByTestId('toggle-flow-config-modal'));
+    const exportedModal = screen.getByTestId('flow-config-json-modal');
+    const exportedJsonText = within(exportedModal).getByTestId(
+      'flow-config-json-content',
+    ).textContent;
+    const exportedParsed: FlowConfigFile = parseFlowConfigFile(
+      JSON.parse(exportedJsonText ?? '{}'),
+    );
+    expect(exportedParsed.flow_id).toBe('flw_custom_review_factory');
+    expect(exportedParsed.turns).toHaveLength(2);
+    expect(exportedParsed.agents).toHaveLength(2);
+    expect(exportedParsed.inputs).toHaveLength(1);
+    expect(exportedParsed.connections).toHaveLength(3);
+    expect(
+      exportedParsed.connections.some(
+        (conn) => conn.from_node === 'node-end' || conn.to_node === 'node-end',
+      ),
+    ).toBe(false);
+
+    fireEvent.click(within(exportedModal).getByTestId('flow-config-export-json'));
+    expect(
+      within(exportedModal).getByTestId('flow-config-exported-badge')
+        .textContent,
+    ).toBe('Exported');
+    fireEvent.click(within(exportedModal).getByTestId('flow-config-close'));
+
+    // 6. Navigate back to FlowsOverviewPage -> created card & Export JSON button appear; also import as template
+    fireEvent.click(screen.getByTestId('back-to-flows-directory'));
+    expect(
+      screen.getByTestId('created-flow-card-flw_custom_review_factory'),
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId('export-created-flow-flw_custom_review_factory'),
+    ).toBeTruthy();
+
+    const templateImportConfig: FlowConfigFile = {
+      ...validConfig,
+      flow_id: 'flw_imported_tpl_review',
+      name: 'Imported Review Template',
+    };
+    fireEvent.click(screen.getByTestId('flows-import-json-button'));
+    const tplImportModal = screen.getByTestId('flow-import-json-modal');
+    fireEvent.change(
+      within(tplImportModal).getByTestId('flow-import-json-textarea'),
+      { target: { value: JSON.stringify(templateImportConfig, null, 2) } },
+    );
+    fireEvent.click(
+      within(tplImportModal).getByTestId('flow-import-as-template'),
+    );
+    fireEvent.click(within(tplImportModal).getByTestId('flow-import-submit'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('flow-import-json-modal')).toBeNull();
+    });
+    expect(screen.getByTestId('flows-overview-page')).toBeTruthy();
+    expect(
+      screen.getByTestId('flow-template-card-flw_imported_tpl_review'),
+    ).toBeTruthy();
+    expect(container.querySelector('input[type="password"]')).toBeNull();
   });
 });

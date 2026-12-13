@@ -13,11 +13,9 @@ import {
   Diamond,
   FileInput,
   GripVertical,
-  Play,
   Plus,
   Repeat,
   Search,
-  Square,
 } from 'lucide-react';
 
 export const FLOW_PALETTE_MIME_TYPE: string = 'application/prometheon-flow-palette';
@@ -49,20 +47,6 @@ interface PaletteNodeOption {
 }
 
 const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
-  {
-    kind: 'Start',
-    label: '▷ Start',
-    subtitle: 'Entry anchor',
-    testId: 'palette-add-start',
-    icon: <Play className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />,
-  },
-  {
-    kind: 'End',
-    label: '□ End',
-    subtitle: 'Terminal anchor',
-    testId: 'palette-add-end',
-    icon: <Square className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />,
-  },
   {
     kind: 'Input',
     label: 'Input',

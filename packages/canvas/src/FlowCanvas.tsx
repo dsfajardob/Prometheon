@@ -22,6 +22,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   createStarterAgents,
+  deriveEndTerminationTurnId,
   detectLoopExecutionGroups,
   getLoopParentMap,
   selectNodeRuntime,
@@ -740,6 +741,11 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     [currentGraph],
   );
 
+  const endTerminationTurnId = useMemo<string | null>(
+    () => deriveEndTerminationTurnId(currentGraph),
+    [currentGraph],
+  );
+
   const orderedTurns = useMemo<readonly FlowTurnDef[]>(() => {
     const turns = flowUiMeta?.turns ?? [];
     return [...turns].sort((a, b) => a.order_index - b.order_index);
@@ -1137,7 +1143,12 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     const startNode = nodes.find((node) => 'Start' in node.kind);
     const endNode = nodes.find((node) => 'End' in node.kind);
     const initialTurnContainer = turnContainers[0];
-    const terminalTurnContainer = turnContainers[turnContainers.length - 1];
+    const finalTurnContainer =
+      (endTerminationTurnId !== null
+        ? turnContainers.find(
+            (container) => container.turn.id === endTerminationTurnId,
+          )
+        : undefined) ?? turnContainers[turnContainers.length - 1];
 
     if (
       startNode !== undefined &&
@@ -1168,17 +1179,13 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       });
     }
 
-    if (
-      endNode !== undefined &&
-      terminalTurnContainer !== undefined &&
-      !edges.some((edge) => edge.target_node === endNode.id)
-    ) {
+    if (endNode !== undefined && finalTurnContainer !== undefined) {
       mappedEdges.push({
         id: '__visual_turn_to_end__',
-        source: `${TURN_BG_PREFIX}${terminalTurnContainer.turn.id}`,
+        source: `${TURN_BG_PREFIX}${finalTurnContainer.turn.id}`,
         sourceHandle: 'turn-exit',
         target: endNode.id,
-        targetHandle: 'in',
+        targetHandle: 'visual-end-in',
         type: 'smoothstep',
         selectable: false,
         deletable: false,
@@ -1202,6 +1209,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     edges,
     nodes,
     turnContainers,
+    endTerminationTurnId,
     hideTalkLines,
     internalLoopEdgeIds,
     selectedEdgeId,
@@ -2057,7 +2065,10 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       ) : null}
 
       {/* Floating Selected Node Quick-Actions Bar */}
-      {selectedFlowNode !== null && selectedEdge === null ? (
+      {selectedFlowNode !== null &&
+      selectedEdge === null &&
+      !('Start' in selectedFlowNode.kind) &&
+      !('End' in selectedFlowNode.kind) ? (
         <div
           data-testid="flow-node-quick-bar"
           className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-zinc-700/90 bg-[#121215]/95 px-3 py-2 shadow-2xl backdrop-blur-md"
@@ -2066,24 +2077,22 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             {selectedFlowNode.label}
           </span>
 
-          {!('End' in selectedFlowNode.kind) ? (
-            <button
-              type="button"
-              data-testid="node-quick-connect-agent"
-              onClick={(): void => {
-                useFlowGraphStore
-                  .getState()
-                  .quickConnectNewAgent(
-                    selectedFlowNode.id,
-                    availableAgents[0],
-                  );
-              }}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-zinc-700 bg-[#0b0b0d] px-2.5 text-[11px] font-medium text-zinc-100 transition-colors hover:border-sky-500/50 hover:bg-zinc-900"
-            >
-              <Plus className="h-3 w-3 text-sky-400" aria-hidden="true" />
-              <span>Add connected agent</span>
-            </button>
-          ) : null}
+          <button
+            type="button"
+            data-testid="node-quick-connect-agent"
+            onClick={(): void => {
+              useFlowGraphStore
+                .getState()
+                .quickConnectNewAgent(
+                  selectedFlowNode.id,
+                  availableAgents[0],
+                );
+            }}
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-zinc-700 bg-[#0b0b0d] px-2.5 text-[11px] font-medium text-zinc-100 transition-colors hover:border-sky-500/50 hover:bg-zinc-900"
+          >
+            <Plus className="h-3 w-3 text-sky-400" aria-hidden="true" />
+            <span>Add connected agent</span>
+          </button>
 
           <select
             aria-label={`Quick turn for ${selectedFlowNode.label}`}
@@ -2108,20 +2117,17 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             ))}
           </select>
 
-          {!('Start' in selectedFlowNode.kind) &&
-          !('End' in selectedFlowNode.kind) ? (
-            <button
-              type="button"
-              data-testid="node-quick-delete"
-              onClick={(): void => {
-                removeNode(selectedFlowNode.id);
-              }}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 text-[11px] font-medium text-rose-300 transition-colors hover:border-rose-500/40 hover:bg-rose-500/15"
-            >
-              <Trash2 className="h-3 w-3" aria-hidden="true" />
-              <span>Delete node</span>
-            </button>
-          ) : null}
+          <button
+            type="button"
+            data-testid="node-quick-delete"
+            onClick={(): void => {
+              removeNode(selectedFlowNode.id);
+            }}
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 text-[11px] font-medium text-rose-300 transition-colors hover:border-rose-500/40 hover:bg-rose-500/15"
+          >
+            <Trash2 className="h-3 w-3" aria-hidden="true" />
+            <span>Delete node</span>
+          </button>
         </div>
       ) : null}
 
