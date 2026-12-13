@@ -33,6 +33,7 @@ use flow_harnesses::build_cli_invocation_args;
 use serde::Deserialize;
 
 use crate::{
+    agent_configs::{delete_agent_config_file_on_disk, sync_agent_config_file_on_disk},
     error::Spec002ApiError,
     folder_probe::{
         atomic_write_spec_to_project, inspect_folder, inspect_folder_for_field,
@@ -1134,6 +1135,11 @@ async fn create_agent(
     };
 
     let created = state.db.create_agent(&profile).await?;
+    sync_agent_config_file_on_disk(&state.data_dir, &created)
+        .await
+        .map_err(|err| {
+            Spec002ApiError::internal(format!("Failed to write agent config file: {err}"))
+        })?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -1198,6 +1204,12 @@ async fn update_agent(
         )));
     };
 
+    sync_agent_config_file_on_disk(&state.data_dir, &saved)
+        .await
+        .map_err(|err| {
+            Spec002ApiError::internal(format!("Failed to write agent config file: {err}"))
+        })?;
+
     Ok(Json(saved))
 }
 
@@ -1245,6 +1257,12 @@ async fn delete_agent(
             "Agent '{agent_id}' not found"
         )));
     }
+
+    delete_agent_config_file_on_disk(&state.data_dir, &agent_id)
+        .await
+        .map_err(|err| {
+            Spec002ApiError::internal(format!("Failed to delete agent config file: {err}"))
+        })?;
 
     Ok(StatusCode::NO_CONTENT)
 }
