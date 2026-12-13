@@ -1,9 +1,10 @@
 import { FLOW_TEMPLATE_SINGLE_AGENT } from '@prometheon/contracts';
 import type {
+  AgentCategory,
   AgentId,
   AgentProfile,
   AgentRuntimeConfig,
-  ApiErrorEnvelope,
+  AgentUiMetadata,
   BaseFlowKind,
   CatalogModel,
   CliProviderId,
@@ -14,7 +15,6 @@ import type {
   CreateProjectSpecRequest,
   DetectedProvider,
   EffortLevel,
-  FieldValidationError,
   FlowRoleSlot,
   FlowTemplate,
   FlowTemplateId,
@@ -22,7 +22,7 @@ import type {
   InvocationBudgets,
   LinkedFolder,
   OutputContract,
-  OutputKind,
+  PlanQuotaWindow,
   Project,
   ProjectFlowBinding,
   ProjectFlowView,
@@ -43,24 +43,25 @@ import type {
   UpdateProjectSpecRequest,
   Value,
 } from '@prometheon/contracts';
+import {
+  expectArray,
+  expectBoolean,
+  expectNullableNumber,
+  expectNullableString,
+  expectNumber,
+  expectRecord,
+  expectString,
+  expectStringArray,
+  fetchJson,
+  fetchVoid,
+  isRecord,
+  normalizeBaseUrl,
+  parseFieldValidationError,
+  parseNullableOutputKind,
+  Spec002ApiError,
+} from './wireHelpers';
 
-export class Spec002ApiError extends Error {
-  readonly status: number;
-  readonly detail: string;
-  readonly fields: readonly FieldValidationError[];
-
-  constructor(
-    status: number,
-    detail: string,
-    fields: readonly FieldValidationError[] = [],
-  ) {
-    super(detail);
-    this.name = 'Spec002ApiError';
-    this.status = status;
-    this.detail = detail;
-    this.fields = fields;
-  }
-}
+export { Spec002ApiError };
 
 export interface Spec002ApiClient {
   getProviders(refresh?: boolean): Promise<DetectedProvider[]>;
@@ -105,65 +106,6 @@ export interface Spec002ApiClient {
     req: UpdateAgentProfileRequest,
   ): Promise<AgentProfile>;
   deleteAgent(id: AgentId): Promise<void>;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function expectRecord(value: unknown, field: string): Record<string, unknown> {
-  if (!isRecord(value)) {
-    throw new Error(`Expected object for ${field}`);
-  }
-  return value;
-}
-
-function expectArray(value: unknown, field: string): unknown[] {
-  if (!Array.isArray(value)) {
-    throw new Error(`Expected array for ${field}`);
-  }
-  return value;
-}
-
-function expectString(value: unknown, field: string): string {
-  if (typeof value !== 'string') {
-    throw new Error(`Expected string for ${field}`);
-  }
-  return value;
-}
-
-function expectNumber(value: unknown, field: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new Error(`Expected finite number for ${field}`);
-  }
-  return value;
-}
-
-function expectBoolean(value: unknown, field: string): boolean {
-  if (typeof value !== 'boolean') {
-    throw new Error(`Expected boolean for ${field}`);
-  }
-  return value;
-}
-
-function expectNullableString(value: unknown, field: string): string | null {
-  if (value === undefined || value === null) {
-    return null;
-  }
-  return expectString(value, field);
-}
-
-function expectNullableNumber(value: unknown, field: string): number | null {
-  if (value === undefined || value === null) {
-    return null;
-  }
-  return expectNumber(value, field);
-}
-
-function expectStringArray(value: unknown, field: string): string[] {
-  return expectArray(value, field).map((item, idx) =>
-    expectString(item, `${field}[${String(idx)}]`),
-  );
 }
 
 function parseJsonValue(value: unknown, field: string): Value {
@@ -269,29 +211,6 @@ function parseBaseFlowKind(value: unknown, field: string): BaseFlowKind {
     default:
       throw new Error(`Invalid BaseFlowKind for ${field}`);
   }
-}
-
-function parseOutputKind(value: unknown, field: string): OutputKind {
-  switch (value) {
-    case 'Text':
-    case 'Code':
-    case 'Data':
-    case 'Verdict':
-    case 'Asset':
-      return value;
-    default:
-      throw new Error(`Invalid OutputKind for ${field}`);
-  }
-}
-
-function parseNullableOutputKind(
-  value: unknown,
-  field: string,
-): OutputKind | null {
-  if (value === undefined || value === null) {
-    return null;
-  }
-  return parseOutputKind(value, field);
 }
 
 function parseRunStatus(value: unknown, field: string): RunStatus {
@@ -491,18 +410,6 @@ function parseFlowTemplate(value: unknown, field: string): FlowTemplate {
   };
 }
 
-function parseFieldValidationError(
-  value: unknown,
-  field: string,
-): FieldValidationError {
-  const rec = expectRecord(value, field);
-  return {
-    field: expectString(rec['field'], `${field}.field`),
-    code: expectString(rec['code'], `${field}.code`),
-    message: expectString(rec['message'], `${field}.message`),
-  };
-}
-
 function parseProjectFlowBinding(
   value: unknown,
   field: string,
@@ -685,8 +592,69 @@ function parseInvocationBudgets(
   };
 }
 
+function parseAgentCategory(value: unknown, field: string): AgentCategory {
+  switch (value) {
+    case 'None':
+    case 'Cli':
+    case 'Dev':
+    case 'Artist':
+    case 'Product':
+    case 'Qa':
+    case 'Research':
+    case 'Writer':
+      return value;
+    default:
+      throw new Error(`Invalid AgentCategory for ${field}`);
+  }
+}
+
+function parsePlanQuotaWindow(
+  value: unknown,
+  field: string,
+): PlanQuotaWindow {
+  const rec = expectRecord(value, field);
+  return {
+    label: expectString(rec['label'], `${field}.label`),
+    used_percent: expectNumber(rec['used_percent'], `${field}.used_percent`),
+    reset_note: expectString(rec['reset_note'], `${field}.reset_note`),
+  };
+}
+
+function parseAgentUiMetadata(
+  value: unknown,
+  field: string,
+): AgentUiMetadata {
+  const rec = expectRecord(value, field);
+  return {
+    category: parseAgentCategory(rec['category'], `${field}.category`),
+    archived: expectBoolean(rec['archived'], `${field}.archived`),
+    icon_glyph: expectNullableString(rec['icon_glyph'], `${field}.icon_glyph`),
+    icon_color: expectNullableString(rec['icon_color'], `${field}.icon_color`),
+    brain_write: expectBoolean(rec['brain_write'], `${field}.brain_write`),
+    stop_on_repeat: expectBoolean(
+      rec['stop_on_repeat'],
+      `${field}.stop_on_repeat`,
+    ),
+    fallback_models: expectStringArray(
+      rec['fallback_models'],
+      `${field}.fallback_models`,
+    ),
+    fallback_when_judging: expectBoolean(
+      rec['fallback_when_judging'],
+      `${field}.fallback_when_judging`,
+    ),
+    quota_windows: expectArray(
+      rec['quota_windows'],
+      `${field}.quota_windows`,
+    ).map((item, idx) =>
+      parsePlanQuotaWindow(item, `${field}.quota_windows[${String(idx)}]`),
+    ),
+  };
+}
+
 function parseAgentProfile(value: unknown, field: string): AgentProfile {
   const rec = expectRecord(value, field);
+  const rawUiMeta = rec['ui_meta'];
   return {
     id: expectString(rec['id'], `${field}.id`),
     project_id: expectNullableString(rec['project_id'], `${field}.project_id`),
@@ -702,6 +670,10 @@ function parseAgentProfile(value: unknown, field: string): AgentProfile {
       `${field}.output_contract`,
     ),
     budgets: parseInvocationBudgets(rec['budgets'], `${field}.budgets`),
+    ui_meta:
+      rawUiMeta === undefined || rawUiMeta === null
+        ? null
+        : parseAgentUiMetadata(rawUiMeta, `${field}.ui_meta`),
     created_at_utc_ms: expectNumber(
       rec['created_at_utc_ms'],
       `${field}.created_at_utc_ms`,
@@ -711,103 +683,6 @@ function parseAgentProfile(value: unknown, field: string): AgentProfile {
       `${field}.updated_at_utc_ms`,
     ),
   };
-}
-
-function tryParseApiErrorEnvelope(value: unknown): ApiErrorEnvelope | null {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const rawStatus = value['status'];
-  const rawDetail = value['detail'];
-  if (
-    typeof rawStatus !== 'number' ||
-    !Number.isFinite(rawStatus) ||
-    typeof rawDetail !== 'string'
-  ) {
-    return null;
-  }
-  const rawFields = value['fields'];
-  if (rawFields === undefined) {
-    return {
-      status: rawStatus,
-      detail: rawDetail,
-      fields: [],
-    };
-  }
-  if (!Array.isArray(rawFields)) {
-    return null;
-  }
-  try {
-    const fields = rawFields.map((item, idx) =>
-      parseFieldValidationError(item, `fields[${String(idx)}]`),
-    );
-    return {
-      status: rawStatus,
-      detail: rawDetail,
-      fields,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function normalizeBaseUrl(baseUrl: string): string {
-  return baseUrl.replace(/\/+$/, '');
-}
-
-async function throwForErrorResponse(response: Response): Promise<never> {
-  const status = response.status;
-  const fallbackMessage = response.statusText || `HTTP ${String(status)}`;
-  let rawText = '';
-  try {
-    rawText = await response.text();
-  } catch {
-    throw new Spec002ApiError(status, fallbackMessage, []);
-  }
-
-  if (rawText.trim().length > 0) {
-    try {
-      const parsedJson: unknown = JSON.parse(rawText);
-      const envelope = tryParseApiErrorEnvelope(parsedJson);
-      if (envelope !== null) {
-        throw new Spec002ApiError(status, envelope.detail, envelope.fields);
-      }
-    } catch (err: unknown) {
-      if (err instanceof Spec002ApiError) {
-        throw err;
-      }
-    }
-    throw new Spec002ApiError(status, rawText, []);
-  }
-
-  throw new Spec002ApiError(status, fallbackMessage, []);
-}
-
-async function fetchJson<T>(
-  url: string,
-  init: RequestInit,
-  parser: (raw: unknown) => T,
-): Promise<T> {
-  const response = await fetch(url, init);
-  if (!response.ok) {
-    return throwForErrorResponse(response);
-  }
-  const text = await response.text();
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return parser(parsed);
-  } catch (err: unknown) {
-    const detail =
-      err instanceof Error ? err.message : 'Failed to parse JSON response';
-    throw new Spec002ApiError(response.status, detail, []);
-  }
-}
-
-async function fetchVoid(url: string, init: RequestInit): Promise<void> {
-  const response = await fetch(url, init);
-  if (!response.ok) {
-    return throwForErrorResponse(response);
-  }
 }
 
 export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
