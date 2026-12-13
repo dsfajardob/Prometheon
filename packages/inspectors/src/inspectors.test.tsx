@@ -1,0 +1,508 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDefaultPortsForKind } from '@prometheon/contracts';
+import type {
+  AssetHandle,
+  FlowNode,
+  GitSnapshot,
+  LogLineEntry,
+  NodeKind,
+  NodeRuntimeState,
+} from '@prometheon/contracts';
+import {
+  STARTER_INSPECTOR_PLUGINS,
+  extractAssetHandles,
+  extractWorkspaceSnapshots,
+  formatBytes,
+  nodeInspectorPlugin,
+  summarizeUnifiedDiff,
+} from './index';
+import {
+  NodeInspectorDrawer,
+  formatBreakReason,
+  formatLogChunkForXterm,
+} from './drawer';
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function makeHarnessNode(id: string, label: string): FlowNode {
+  const kind: NodeKind = {
+    Harness: {
+      cli_bin: 'codex',
+      args_template: ['exec', '--json'],
+      prompt_template: 'Fix failing unit tests in crates/flow-engine.',
+      output_globs: ['target/test-report.txt'],
+    },
+  };
+  const ports = createDefaultPortsForKind(kind);
+  return {
+    id,
+    label,
+    position: { x: 240, y: 120 },
+    kind,
+    inputs: ports.inputs,
+    outputs: ports.outputs,
+  };
+}
+
+describe('@prometheon/inspectors (1440x900 desktop baseline)', () => {
+  it('runs against the 1440x900 desktop viewport baseline', () => {
+    expect(window.innerWidth).toBe(1440);
+    expect(window.innerHeight).toBe(900);
+  });
+
+  it('resolves NodeInspectorDrawer lazily via nodeInspectorPlugin.loadComponent()', async () => {
+    expect(nodeInspectorPlugin.id).toBe('prometheon-node-inspector');
+    expect(nodeInspectorPlugin.label).toBe('Node Inspector');
+    expect(STARTER_INSPECTOR_PLUGINS).toContain(nodeInspectorPlugin);
+
+    const sampleNode = makeHarnessNode('node_coder', 'Codex Agent');
+    expect(nodeInspectorPlugin.supports(sampleNode)).toBe(true);
+
+    const loadedModule = await nodeInspectorPlugin.loadComponent();
+    expect(loadedModule.default).toBe(NodeInspectorDrawer);
+  });
+
+  it('extracts workspace snapshots, deduplicates CAS assets, and formats byte sizes', () => {
+    expect(extractWorkspaceSnapshots(undefined)).toEqual([]);
+    expect(extractAssetHandles(undefined)).toEqual([]);
+
+    expect(formatBytes(0)).toBe('0 B');
+    expect(formatBytes(-10)).toBe('0 B');
+    expect(formatBytes(512)).toBe('512 B');
+    expect(formatBytes(1024)).toBe('1.0 KB');
+    expect(formatBytes(1536)).toBe('1.5 KB');
+    expect(formatBytes(1_048_576)).toBe('1.0 MB');
+    expect(formatBytes(1_073_741_824)).toBe('1.0 GB');
+
+    const diffAsset: AssetHandle = {
+      hash: 'aaaa1111bbbb2222cccc3333dddd4444',
+      kind: 'Code',
+      mime: 'text/x-diff',
+      size_bytes: 2048,
+      filename: 'iter_2.patch',
+      producer_node: 'node_coder',
+    };
+
+    const outputAsset: AssetHandle = {
+      hash: 'eeee5555ffff6666aaaa7777bbbb8888',
+      kind: 'Text',
+      mime: 'text/plain',
+      size_bytes: 640,
+      filename: 'report.txt',
+      producer_node: 'node_coder',
+    };
+
+    const logAsset: AssetHandle = {
+      hash: '99990000111122223333444455556666',
+      kind: 'Log',
+      mime: 'text/plain',
+      size_bytes: 4096,
+      filename: 'node_coder.log',
+      producer_node: 'node_coder',
+    };
+
+    const snapshot: GitSnapshot = {
+      repo_root: '/workspace/prometheon',
+      commit_sha: 'f00ba123456789abcdef0123456789abcdef0123',
+      hidden_ref: 'refs/flows/run_42/node_coder/iter_2',
+      diff_asset: diffAsset,
+    };
+
+    const runtime: NodeRuntimeState = {
+      nodeId: 'node_coder',
+      status: 'Succeeded',
+      iteration: 2,
+      tokenUsage: { input_tokens: 1500, output_tokens: 450 },
+      quotaStatus: 'Healthy',
+      breakReason: null,
+      outputs: {
+        workspace: { Workspace: snapshot },
+        asset: { Asset: outputAsset },
+        text: { Text: 'completed' },
+        skipped: 'Skip',
+      },
+      logAsset,
+      error: null,
+    };
+
+    const snapshots = extractWorkspaceSnapshots(runtime);
+    expect(snapshots).toHaveLength(1);
+    const firstSnapshot = snapshots[0];
+    expect(firstSnapshot).toBeDefined();
+    if (firstSnapshot !== undefined) {
+      expect(firstSnapshot.portId).toBe('workspace');
+      expect(firstSnapshot.snapshot.hidden_ref).toBe(
+        'refs/flows/run_42/node_coder/iter_2',
+      );
+    }
+
+    const assets = extractAssetHandles(runtime);
+    expect(assets).toHaveLength(3);
+    expect(assets.map((entry) => entry.source)).toEqual([
+      'workspace:workspace:diff',
+      'output:asset',
+      'runtime:log',
+    ]);
+    expect(assets.map((entry) => entry.handle.hash)).toEqual([
+      diffAsset.hash,
+      outputAsset.hash,
+      logAsset.hash,
+    ]);
+  });
+
+  it('formats xterm ANSI log chunks, break reasons, and unified diff stats', () => {
+    const stdoutChunk = formatLogChunkForXterm({
+      stream: 'Stdout',
+      text: 'running tests',
+      timestampUnixMs: 1_700_000_000_000,
+    });
+    expect(stdoutChunk).toBe('running tests\n');
+
+    const stderrChunk = formatLogChunkForXterm({
+      stream: 'Stderr',
+      text: '429 rate limited\n',
+      timestampUnixMs: 1_700_000_000_100,
+    });
+    expect(stderrChunk).toBe('\x1b[31m429 rate limited\n\x1b[0m');
+
+    const systemChunk = formatLogChunkForXterm({
+      stream: 'System',
+      text: 'rolling back worktree',
+      timestampUnixMs: 1_700_000_000_200,
+    });
+    expect(systemChunk).toBe('\x1b[36mrolling back worktree\n\x1b[0m');
+
+    expect(formatBreakReason('MaxIterationsReached')).toBe(
+      'Max iterations reached',
+    );
+    expect(formatBreakReason({ DataConditionMet: { predicate_index: 1 } })).toBe(
+      'Data condition #1 met',
+    );
+    expect(
+      formatBreakReason({
+        QuotaTriggered: {
+          status: { Exhausted: { provider: 'codex', reset_unix_ms: null } },
+        },
+      }),
+    ).toBe('Quota triggered (Exhausted: codex)');
+
+    const stat = summarizeUnifiedDiff(
+      [
+        'diff --git a/src/lib.rs b/src/lib.rs',
+        '--- a/src/lib.rs',
+        '+++ b/src/lib.rs',
+        '@@ -1,3 +1,4 @@',
+        ' pub fn add(a: i32, b: i32) -> i32 {',
+        '-    a - b',
+        '+    a + b',
+        '+    // fixed addition',
+        ' }',
+      ].join('\n'),
+    );
+    expect(stat).toEqual({
+      filesChanged: 1,
+      insertions: 2,
+      deletions: 1,
+    });
+  });
+
+  it('renders telemetry, live logs, Git snapshot diff fetch, CAS asset links, and details', async () => {
+    const apiBaseUrl = 'http://127.0.0.1:4310';
+    const diffHash = '1111aaaa2222bbbb3333cccc4444dddd';
+    const reportHash = '5555eeee6666ffff7777aaaa8888bbbb';
+    const logHash = '9999cccc0000dddd1111eeee2222ffff';
+
+    const sampleDiff = [
+      'diff --git a/crates/flow-engine/src/scheduler.rs b/crates/flow-engine/src/scheduler.rs',
+      '--- a/crates/flow-engine/src/scheduler.rs',
+      '+++ b/crates/flow-engine/src/scheduler.rs',
+      '@@ -10,3 +10,4 @@',
+      ' fn evaluate() {',
+      '-    old_call();',
+      '+    new_call();',
+      '+    record_snapshot();',
+      ' }',
+    ].join('\n');
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation((input) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        if (url === `${apiBaseUrl}/api/assets/${diffHash}`) {
+          return Promise.resolve(
+            new Response(sampleDiff, {
+              status: 200,
+              headers: { 'Content-Type': 'text/x-diff' },
+            }),
+          );
+        }
+        if (url === `${apiBaseUrl}/api/assets/${reportHash}`) {
+          return Promise.resolve(
+            new Response('All 12 unit tests passed.\n', {
+              status: 200,
+              headers: { 'Content-Type': 'text/plain' },
+            }),
+          );
+        }
+        return Promise.resolve(new Response('Not Found', { status: 404 }));
+      });
+
+    const node = makeHarnessNode('node_coder', 'Codex Harness');
+    const diffAsset: AssetHandle = {
+      hash: diffHash,
+      kind: 'Code',
+      mime: 'text/x-diff',
+      size_bytes: sampleDiff.length,
+      filename: 'iter_3.diff',
+      producer_node: node.id,
+    };
+    const reportAsset: AssetHandle = {
+      hash: reportHash,
+      kind: 'Text',
+      mime: 'text/plain',
+      size_bytes: 26,
+      filename: 'test-report.txt',
+      producer_node: node.id,
+    };
+    const logAsset: AssetHandle = {
+      hash: logHash,
+      kind: 'Log',
+      mime: 'text/plain',
+      size_bytes: 1536,
+      filename: 'node_coder.log',
+      producer_node: node.id,
+    };
+
+    const runtime: NodeRuntimeState = {
+      nodeId: node.id,
+      status: 'RolledBack',
+      iteration: 3,
+      tokenUsage: { input_tokens: 2400, output_tokens: 600 },
+      quotaStatus: {
+        Exhausted: {
+          provider: 'codex',
+          reset_unix_ms: 1_700_000_000_000,
+        },
+      },
+      breakReason: {
+        QuotaTriggered: {
+          status: {
+            Exhausted: {
+              provider: 'codex',
+              reset_unix_ms: 1_700_000_000_000,
+            },
+          },
+        },
+      },
+      outputs: {
+        workspace: {
+          Workspace: {
+            repo_root: '/repo/prometheon',
+            commit_sha: 'abcdef1234567890abcdef1234567890abcdef12',
+            hidden_ref: 'refs/flows/run_99/node_coder/iter_3',
+            diff_asset: diffAsset,
+          },
+        },
+        asset: {
+          Asset: reportAsset,
+        },
+      },
+      logAsset,
+      error: 'CLI harness exited with HTTP 429 subscription quota exhausted',
+    };
+
+    const initialLogs: readonly LogLineEntry[] = [
+      {
+        stream: 'Stdout',
+        text: 'Running cargo test --workspace',
+        timestampUnixMs: 1_700_000_000_000,
+      },
+      {
+        stream: 'Stderr',
+        text: 'HTTP 429 quota exhausted for codex',
+        timestampUnixMs: 1_700_000_000_500,
+      },
+    ];
+
+    const onClose = vi.fn<() => void>();
+
+    const { rerender } = render(
+      <NodeInspectorDrawer
+        node={node}
+        runtime={runtime}
+        logs={initialLogs}
+        apiBaseUrl={apiBaseUrl}
+        onClose={onClose}
+      />,
+    );
+
+    // 1. Default tab: Logs & Telemetry
+    expect(screen.getByTestId('inspector-node-status').textContent).toContain(
+      'Rolled Back',
+    );
+    expect(screen.getByTestId('inspector-iteration').textContent).toContain(
+      'Iteration 3',
+    );
+    expect(screen.getByTestId('inspector-token-chip').textContent).toContain(
+      '2,400 in',
+    );
+    expect(screen.getByTestId('inspector-token-chip').textContent).toContain(
+      '600 out',
+    );
+    expect(screen.getByTestId('inspector-token-chip').textContent).toContain(
+      '3,000 tok',
+    );
+    expect(screen.getByTestId('inspector-quota-status').textContent).toContain(
+      'Quota Exhausted',
+    );
+    expect(screen.getByTestId('inspector-quota-status').textContent).toContain(
+      'codex',
+    );
+    expect(screen.getByTestId('inspector-break-reason').textContent).toContain(
+      'Quota triggered (Exhausted: codex',
+    );
+    expect(screen.getByTestId('inspector-error-banner').textContent).toContain(
+      'HTTP 429 subscription quota exhausted',
+    );
+
+    // Live streamed logs present (Stdout + Stderr)
+    const logViewer = screen.getByTestId('inspector-xterm-logs');
+    expect(logViewer.textContent).toContain('Running cargo test --workspace');
+    expect(logViewer.textContent).toContain(
+      'HTTP 429 quota exhausted for codex',
+    );
+
+    // Incremental log chunk update appends new chunk
+    const updatedLogs: readonly LogLineEntry[] = [
+      ...initialLogs,
+      {
+        stream: 'System',
+        text: 'Rolled back to refs/flows/run_99/node_coder/iter_2',
+        timestampUnixMs: 1_700_000_000_900,
+      },
+    ];
+    rerender(
+      <NodeInspectorDrawer
+        node={node}
+        runtime={runtime}
+        logs={updatedLogs}
+        apiBaseUrl={apiBaseUrl}
+        onClose={onClose}
+      />,
+    );
+    expect(screen.getByTestId('inspector-xterm-logs').textContent).toContain(
+      'Rolled back to refs/flows/run_99/node_coder/iter_2',
+    );
+
+    // 2. Switch to Diffs & Assets tab
+    expect(screen.getByTestId('inspector-assets-count').textContent).toBe('4');
+    fireEvent.click(screen.getByTestId('inspector-tab-assets'));
+
+    const snapshotCard = screen.getByTestId('workspace-snapshot-workspace');
+    expect(snapshotCard.textContent).toContain(
+      'refs/flows/run_99/node_coder/iter_3',
+    );
+    expect(snapshotCard.textContent).toContain('/repo/prometheon');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('diff-stat-workspace').textContent).toContain(
+        '1 file',
+      );
+      expect(screen.getByTestId('diff-stat-workspace').textContent).toContain(
+        '+2',
+      );
+      expect(screen.getByTestId('diff-stat-workspace').textContent).toContain(
+        '-1',
+      );
+      expect(
+        screen.getByTestId('diff-preview-workspace').textContent,
+      ).toContain('+    record_snapshot();');
+    });
+
+    const calledUrls = fetchSpy.mock.calls.map(([arg]) =>
+      typeof arg === 'string'
+        ? arg
+        : arg instanceof URL
+          ? arg.toString()
+          : arg.url,
+    );
+    expect(calledUrls).toContain(`${apiBaseUrl}/api/assets/${diffHash}`);
+
+    // Verify CAS asset download links for all produced AssetHandles
+    expect(
+      screen.getByTestId(`asset-download-${diffHash}`).getAttribute('href'),
+    ).toBe(`${apiBaseUrl}/api/assets/${diffHash}`);
+    expect(
+      screen.getByTestId(`asset-download-${reportHash}`).getAttribute('href'),
+    ).toBe(`${apiBaseUrl}/api/assets/${reportHash}`);
+    expect(
+      screen.getByTestId(`asset-download-${logHash}`).getAttribute('href'),
+    ).toBe(`${apiBaseUrl}/api/assets/${logHash}`);
+
+    // Inline text preview toggle fetches and displays text asset content
+    fireEvent.click(screen.getByTestId(`asset-preview-btn-${reportHash}`));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId(`asset-preview-${reportHash}`).textContent,
+      ).toContain('All 12 unit tests passed.');
+    });
+
+    // 3. Switch to Details tab
+    fireEvent.click(screen.getByTestId('inspector-tab-details'));
+    expect(screen.getByTestId('inspector-node-metadata').textContent).toContain(
+      'node_coder',
+    );
+    expect(screen.getByTestId('inspector-kind-metadata').textContent).toContain(
+      'codex',
+    );
+    expect(screen.getByTestId('inspector-raw-outputs').textContent).toContain(
+      'refs/flows/run_99/node_coder/iter_3',
+    );
+
+    // 4. Switching selected node resets live logs cleanly to the new node
+    fireEvent.click(screen.getByTestId('inspector-tab-logs'));
+    const secondNode = makeHarnessNode('node_reviewer', 'Claude Reviewer');
+    const secondLogs: readonly LogLineEntry[] = [
+      {
+        stream: 'Stdout',
+        text: 'Reviewing diff for node_reviewer',
+        timestampUnixMs: 1_700_000_002_000,
+      },
+    ];
+    rerender(
+      <NodeInspectorDrawer
+        node={secondNode}
+        runtime={undefined}
+        logs={secondLogs}
+        apiBaseUrl={apiBaseUrl}
+        onClose={onClose}
+      />,
+    );
+    const secondLogViewer = screen.getByTestId('inspector-xterm-logs');
+    expect(secondLogViewer.textContent).toContain(
+      'Reviewing diff for node_reviewer',
+    );
+    expect(secondLogViewer.textContent).not.toContain(
+      'Running cargo test --workspace',
+    );
+
+    // 5. Close button invokes onClose
+    fireEvent.click(screen.getByRole('button', { name: 'Close drawer' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

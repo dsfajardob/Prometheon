@@ -1,0 +1,29 @@
+{
+  "name": "@prometheon/inspectors",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./drawer": {
+      "types": "./src/drawer.ts",
+      "default": "./src/drawer.ts"
+    }
+  },
+  "dependencies": {
+    "@prometheon/contracts": "workspace:*",
+    "@prometheon/ui": "workspace:*",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^5.5.0",
+    "lucide-react": "^1.91.0",
+    "react": "^19.3.1"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.3",
+    "vitest": "^5.1.2"
+  }
+}

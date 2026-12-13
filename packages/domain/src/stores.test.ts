@@ -1,0 +1,435 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  CANONICAL_PORTS,
+  createDefaultPortsForKind,
+} from '@prometheon/contracts';
+import type {
+  ApiErrorResponse,
+  AssetHandle,
+  FlowGraph,
+  FlowNode,
+  NodeId,
+  NodeKind,
+  RunEvent,
+} from '@prometheon/contracts';
+import { createFlowApiClient, FlowApiError, parseRunEvent } from './apiClient';
+import { useFlowGraphStore } from './flowGraphStore';
+import {
+  MAX_LOG_LINES_PER_NODE,
+  selectActiveRunSummary,
+  selectNodeLogs,
+  selectNodeRollbackRef,
+  selectNodeRuntime,
+  useRunTelemetryStore,
+} from './runTelemetryStore';
+import { createBoundedLoopFlow } from './templates';
+
+function makeNode(id: NodeId, label: string, kind: NodeKind): FlowNode {
+  const ports = createDefaultPortsForKind(kind);
+  return {
+    id,
+    label,
+    position: { x: 100, y: 100 },
+    kind,
+    inputs: ports.inputs,
+    outputs: ports.outputs,
+  };
+}
+
+describe('useFlowGraphStore', () => {
+  beforeEach(() => {
+    useFlowGraphStore.getState().loadFlow(createBoundedLoopFlow('/tmp/repo'));
+  });
+
+  it('rejects invalid Text -> Workspace edge and populates lastConnectionError', () => {
+    const textInput = makeNode('prompt-in', 'Prompt Input', {
+      Input: { value: { Text: 'Write unit tests' } },
+    });
+    const harness = makeNode('worker-1', 'Worker', {
+      Harness: {
+        cli_bin: 'fake-harness',
+        args_template: [],
+        prompt_template: 'run',
+        output_globs: [],
+      },
+    });
+    const baseFlow: FlowGraph = {
+      id: 'flow-store-typecheck',
+      name: 'Store Typecheck',
+      description: '',
+      nodes: [textInput, harness],
+      edges: [],
+    };
+
+    const store = useFlowGraphStore.getState();
+    store.loadFlow(baseFlow);
+
+    const result = useFlowGraphStore.getState().connectEdge({
+      sourceNode: textInput.id,
+      sourcePort: CANONICAL_PORTS.INPUT_OUT,
+      targetNode: harness.id,
+      targetPort: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
+      kind: 'Forward',
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.errors.length).toBe(1);
+    expect(useFlowGraphStore.getState().edges.length).toBe(0);
+    expect(useFlowGraphStore.getState().lastConnectionError).toContain(
+      'Text output to Workspace input',
+    );
+    expect(useFlowGraphStore.getState().isDirty).toBe(false);
+
+    useFlowGraphStore.getState().clearConnectionError();
+    expect(useFlowGraphStore.getState().lastConnectionError).toBeNull();
+  });
+
+  it('rejects unguarded Forward cycle edges on connectEdge without mutating edges', () => {
+    const harnessA = makeNode('harness-a', 'Harness A', {
+      Harness: {
+        cli_bin: 'fake-harness',
+        args_template: [],
+        prompt_template: 'step A',
+        output_globs: [],
+      },
+    });
+    const harnessB = makeNode('harness-b', 'Harness B', {
+      Harness: {
+        cli_bin: 'fake-harness',
+        args_template: [],
+        prompt_template: 'step B',
+        output_globs: [],
+      },
+    });
+
+    useFlowGraphStore.getState().loadFlow({
+      id: 'flow-cycle-guard',
+      name: 'Cycle Guard',
+      description: '',
+      nodes: [harnessA, harnessB],
+      edges: [],
+    });
+
+    const first = useFlowGraphStore.getState().connectEdge({
+      sourceNode: harnessA.id,
+      sourcePort: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+      targetNode: harnessB.id,
+      targetPort: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+      kind: 'Forward',
+    });
+    expect(first.ok).toBe(true);
+    expect(useFlowGraphStore.getState().edges.length).toBe(1);
+    expect(useFlowGraphStore.getState().isDirty).toBe(true);
+
+    const second = useFlowGraphStore.getState().connectEdge({
+      sourceNode: harnessB.id,
+      sourcePort: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+      targetNode: harnessA.id,
+      targetPort: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+      kind: 'Forward',
+    });
+    expect(second.ok).toBe(false);
+    expect(second.errors).toEqual([
+      { UnguardedCycle: { nodes: ['harness-a', 'harness-b'] } },
+    ]);
+    expect(useFlowGraphStore.getState().edges.length).toBe(1);
+    expect(useFlowGraphStore.getState().lastConnectionError).toContain(
+      'Unguarded cycle detected',
+    );
+  });
+});
+
+describe('useRunTelemetryStore', () => {
+  beforeEach(() => {
+    useRunTelemetryStore.getState().reset();
+    useFlowGraphStore.getState().loadFlow(createBoundedLoopFlow('/tmp/repo'));
+  });
+
+  it('processes all 7 RunEvent variants without touching useFlowGraphStore', () => {
+    let flowStoreUpdates = 0;
+    const unsubscribe = useFlowGraphStore.subscribe(() => {
+      flowStoreUpdates += 1;
+    });
+
+    const runId = 'run-42';
+    const nodeId = 'harness-loop-body';
+    const sealedLogAsset: AssetHandle = {
+      hash: 'blake3-abc123',
+      kind: 'Log',
+      mime: 'text/plain',
+      size_bytes: 512,
+      filename: 'harness-loop-body.log',
+      producer_node: nodeId,
+    };
+
+    try {
+      useRunTelemetryStore.getState().beginRun(runId);
+
+      const events: readonly RunEvent[] = [
+        {
+          RunStateChanged: {
+            run_id: runId,
+            status: 'Running',
+            timestamp_unix_ms: 1_700_000_000_000,
+            error: null,
+          },
+        },
+        {
+          NodeStateChanged: {
+            run_id: runId,
+            node_id: nodeId,
+            status: 'Running',
+            iteration: 1,
+            timestamp_unix_ms: 1_700_000_000_100,
+            error: null,
+          },
+        },
+        {
+          NodeTelemetry: {
+            run_id: runId,
+            node_id: nodeId,
+            iteration: 1,
+            token_usage: { input_tokens: 250, output_tokens: 90 },
+            run_tokens: { input_tokens: 250, output_tokens: 90 },
+            quota_status: { Warning: { message: 'Approaching 5h quota' } },
+          },
+        },
+        {
+          NodeLogChunk: {
+            run_id: runId,
+            node_id: nodeId,
+            stream: 'Stdout',
+            text: 'Running test suite...\n',
+            timestamp_unix_ms: 1_700_000_000_200,
+          },
+        },
+        {
+          NodeOutputProduced: {
+            run_id: runId,
+            node_id: nodeId,
+            port_id: CANONICAL_PORTS.HARNESS_OUT_RESULT,
+            value: { Json: { tests_passed: false, failing: 2 } },
+          },
+        },
+        {
+          LoopBreakTriggered: {
+            run_id: runId,
+            node_id: nodeId,
+            iteration: 2,
+            reason: {
+              QuotaTriggered: {
+                status: {
+                  Exhausted: {
+                    provider: 'claude',
+                    reset_unix_ms: 1_700_003_600_000,
+                  },
+                },
+              },
+            },
+            rolled_back_to_ref: 'refs/flows/run-42/harness-loop-body/iter_1',
+          },
+        },
+        {
+          NodeLogSealed: {
+            run_id: runId,
+            node_id: nodeId,
+            log_asset: sealedLogAsset,
+          },
+        },
+      ];
+
+      for (const event of events) {
+        useRunTelemetryStore.getState().applyRunEvent(event);
+      }
+
+      const state = useRunTelemetryStore.getState();
+      const summary = selectActiveRunSummary(state);
+      expect(summary).toEqual({
+        runId,
+        status: 'Running',
+        totalTokens: { input_tokens: 250, output_tokens: 90 },
+      });
+
+      const runtime = selectNodeRuntime(nodeId)(state);
+      expect(runtime).toBeDefined();
+      if (runtime !== undefined) {
+        expect(runtime.status).toBe('RolledBack');
+        expect(runtime.iteration).toBe(2);
+        expect(runtime.tokenUsage).toEqual({
+          input_tokens: 250,
+          output_tokens: 90,
+        });
+        expect(runtime.quotaStatus).toEqual({
+          Exhausted: {
+            provider: 'claude',
+            reset_unix_ms: 1_700_003_600_000,
+          },
+        });
+        expect(runtime.breakReason).toEqual({
+          QuotaTriggered: {
+            status: {
+              Exhausted: {
+                provider: 'claude',
+                reset_unix_ms: 1_700_003_600_000,
+              },
+            },
+          },
+        });
+        expect(runtime.outputs[CANONICAL_PORTS.HARNESS_OUT_RESULT]).toEqual({
+          Json: { tests_passed: false, failing: 2 },
+        });
+        expect(runtime.logAsset).toEqual(sealedLogAsset);
+      }
+
+      expect(selectNodeRollbackRef(nodeId)(state)).toBe(
+        'refs/flows/run-42/harness-loop-body/iter_1',
+      );
+
+      const logs = selectNodeLogs(nodeId)(state);
+      expect(logs.length).toBe(2);
+      expect(logs[0]?.stream).toBe('Stdout');
+      expect(logs[0]?.text).toBe('Running test suite...\n');
+      expect(logs[1]?.stream).toBe('System');
+      expect(logs[1]?.text).toContain(
+        'refs/flows/run-42/harness-loop-body/iter_1',
+      );
+
+      expect(flowStoreUpdates).toBe(0);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('accumulates per-node token usage across multiple loop iterations', () => {
+    const runId = 'run-loop-tokens';
+    const nodeId = 'harness-loop-body';
+    useRunTelemetryStore.getState().beginRun(runId);
+
+    useRunTelemetryStore.getState().applyRunEvent({
+      NodeTelemetry: {
+        run_id: runId,
+        node_id: nodeId,
+        iteration: 1,
+        token_usage: { input_tokens: 100, output_tokens: 40 },
+        run_tokens: { input_tokens: 100, output_tokens: 40 },
+        quota_status: 'Healthy',
+      },
+    });
+    useRunTelemetryStore.getState().applyRunEvent({
+      NodeTelemetry: {
+        run_id: runId,
+        node_id: nodeId,
+        iteration: 2,
+        token_usage: { input_tokens: 150, output_tokens: 60 },
+        run_tokens: { input_tokens: 250, output_tokens: 100 },
+        quota_status: 'Healthy',
+      },
+    });
+
+    const runtime = selectNodeRuntime(nodeId)(useRunTelemetryStore.getState());
+    expect(runtime?.iteration).toBe(2);
+    expect(runtime?.tokenUsage).toEqual({
+      input_tokens: 250,
+      output_tokens: 100,
+    });
+  });
+
+  it('caps per-node log buffers to prevent unbounded memory growth', () => {
+    const runId = 'run-logs';
+    const nodeId = 'harness-a';
+    useRunTelemetryStore.getState().beginRun(runId);
+
+    const totalEntries = MAX_LOG_LINES_PER_NODE + 25;
+    for (let i = 0; i < totalEntries; i += 1) {
+      useRunTelemetryStore.getState().applyRunEvent({
+        NodeLogChunk: {
+          run_id: runId,
+          node_id: nodeId,
+          stream: 'Stdout',
+          text: `line-${String(i)}`,
+          timestamp_unix_ms: 1_700_000_000_000 + i,
+        },
+      });
+    }
+
+    const logs = selectNodeLogs(nodeId)(useRunTelemetryStore.getState());
+    expect(logs.length).toBe(MAX_LOG_LINES_PER_NODE);
+    expect(logs[0]?.text).toBe('line-25');
+    expect(logs[logs.length - 1]?.text).toBe(`line-${String(totalEntries - 1)}`);
+  });
+});
+
+describe('FlowApiClient', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('throws typed FlowApiError with validationErrors on 422 saveFlow response', async () => {
+    const errorPayload: ApiErrorResponse = {
+      code: 'validation_failed',
+      message: 'Graph contains incompatible port types',
+      validation_errors: [
+        {
+          IncompatiblePortTypes: {
+            edge_id: 'bad-edge',
+            source_type: 'Text',
+            target_type: 'Workspace',
+          },
+        },
+      ],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      (): Promise<Response> =>
+        Promise.resolve(
+          new Response(JSON.stringify(errorPayload), {
+            status: 422,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        ),
+    );
+
+    const client = createFlowApiClient('http://127.0.0.1:4321/');
+    expect(client.assetUrl('abc123')).toBe(
+      'http://127.0.0.1:4321/api/assets/abc123',
+    );
+
+    let caught: unknown = null;
+    try {
+      await client.saveFlow(createBoundedLoopFlow('/tmp/repo'));
+    } catch (err: unknown) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(FlowApiError);
+    if (caught instanceof FlowApiError) {
+      expect(caught.status).toBe(422);
+      expect(caught.code).toBe('validation_failed');
+      expect(caught.validationErrors).toEqual(errorPayload.validation_errors);
+    }
+  });
+
+  it('runtime-validates RunEvent payloads without unsafe casts', () => {
+    const parsed = parseRunEvent({
+      NodeTelemetry: {
+        run_id: 'run-1',
+        node_id: 'node-1',
+        iteration: 1,
+        token_usage: { input_tokens: 10, output_tokens: 20 },
+        run_tokens: { input_tokens: 10, output_tokens: 20 },
+        quota_status: 'Healthy',
+      },
+    });
+    expect(parsed).toEqual({
+      NodeTelemetry: {
+        run_id: 'run-1',
+        node_id: 'node-1',
+        iteration: 1,
+        token_usage: { input_tokens: 10, output_tokens: 20 },
+        run_tokens: { input_tokens: 10, output_tokens: 20 },
+        quota_status: 'Healthy',
+      },
+    });
+  });
+});
