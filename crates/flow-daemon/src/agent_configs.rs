@@ -1051,7 +1051,7 @@ mod tests {
                     let dx = (node_a.position.x - node_b.position.x).abs();
                     let dy = (node_a.position.y - node_b.position.y).abs();
                     assert!(
-                        dx >= 200.0 || dy >= 120.0,
+                        dx >= 240.0 || dy >= 150.0,
                         "template '{}' has colliding nodes '{}' ({:?}) and '{}' ({:?})",
                         template.id,
                         node_a.id,

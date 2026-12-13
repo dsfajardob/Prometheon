@@ -1688,6 +1688,11 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     return map;
   }, [nodes]);
 
+  const hasVisualEndEdge = useMemo<boolean>(
+    () => rfEdges.some((edge) => edge.id === '__visual_turn_to_end__'),
+    [rfEdges],
+  );
+
   return (
     <div
       ref={canvasContainerRef}
@@ -1696,6 +1701,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       data-edge-interaction={edgeInteraction ?? 'OutputHandoff'}
       data-hide-talk-lines={hideTalkLines ? 'true' : 'false'}
       data-heat-mode={heatMode}
+      data-visual-end-edge-id={hasVisualEndEdge ? '__visual_turn_to_end__' : ''}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
       onDoubleClick={handleCanvasDoubleClick}
