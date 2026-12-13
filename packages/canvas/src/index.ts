@@ -35,6 +35,9 @@ export type { LazyInspectorHostProps } from './LazyInspectorHost';
 export { createDefaultPluginRegistry } from './registry';
 export { resolveApiBaseUrl } from './origin';
 
+export { HomeOverviewPage } from './home';
+export type { HomeOverviewPageProps } from './home';
+
 export {
   AgentsTab,
   BaseFlowCanvas,
@@ -47,7 +50,9 @@ export {
   buildBaseFlowTopology,
 } from './workspace';
 export type {
+  AgentCategoryFilter,
   AgentScopeFilter,
+  AgentViewMode,
   AgentsTabProps,
   BaseFlowCanvasNode,
   BaseFlowCanvasProps,

@@ -21,7 +21,12 @@ export { FlowsTab } from './FlowsTab';
 export type { FlowsTabProps } from './FlowsTab';
 
 export { AgentsTab } from './AgentsTab';
-export type { AgentScopeFilter, AgentsTabProps } from './AgentsTab';
+export type {
+  AgentCategoryFilter,
+  AgentScopeFilter,
+  AgentViewMode,
+  AgentsTabProps,
+} from './AgentsTab';
 
 export { ProjectWorkspaceView } from './ProjectWorkspaceView';
 export type { ProjectWorkspaceViewProps } from './ProjectWorkspaceView';

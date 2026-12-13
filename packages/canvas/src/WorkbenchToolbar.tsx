@@ -26,7 +26,6 @@ export interface WorkbenchToolbarProps {
   readonly isCancellingRun: boolean;
   readonly isLoadingFlow: boolean;
   readonly onChangeEdgeMode: (mode: EdgeKind) => void;
-  readonly onLoadTemplate: (template: 'parallel-fanout' | 'bounded-loop') => void;
   readonly onSelectSavedFlow: (flowId: FlowId) => void;
   readonly onRefreshSavedFlows: () => void;
   readonly onAddNodeKind: (kind: NodeKindTag) => void;
@@ -97,7 +96,7 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
         <span>{isCancellingRun ? 'Cancelling...' : 'Cancel'}</span>
       </Button>
 
-      <div className="h-4 w-px bg-slate-800" aria-hidden="true" />
+      <div className="h-4 w-px bg-zinc-800" aria-hidden="true" />
 
       {runStatus !== null ? (
         <RunStatusBadge status={runStatus} testId="toolbar-run-status" />
@@ -125,7 +124,6 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
     isCancellingRun,
     isLoadingFlow,
     onChangeEdgeMode,
-    onLoadTemplate,
     onSelectSavedFlow,
     onRefreshSavedFlows,
     onAddNodeKind,
@@ -160,23 +158,23 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
   return (
     <header
       data-testid="workbench-toolbar"
-      className="shrink-0 border-b border-slate-800 bg-slate-900/95 text-slate-100"
+      className="shrink-0 border-b border-zinc-800/90 bg-[#121215] text-zinc-100"
     >
-      <div className="flex h-12 items-center justify-between gap-3 border-b border-slate-800/80 px-3">
+      <div className="flex h-12 items-center justify-between gap-3 border-b border-zinc-800/80 px-3">
         <div className="flex min-w-0 items-center gap-2.5">
           <div className="flex shrink-0 items-center gap-1.5">
             <span
               aria-hidden="true"
-              className="flex h-7 w-7 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
+              className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-700 bg-[#0b0b0d] text-zinc-200"
             >
               <Flame className="h-4 w-4" />
             </span>
-            <span className="text-sm font-semibold tracking-tight text-slate-100">
+            <span className="text-sm font-semibold tracking-tight text-zinc-100">
               Prometheon
             </span>
           </div>
 
-          <div className="h-4 w-px bg-slate-800" aria-hidden="true" />
+          <div className="h-4 w-px bg-zinc-800" aria-hidden="true" />
 
           <input
             type="text"
@@ -187,7 +185,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               setMetadata(event.target.value, description);
             }}
             placeholder="Untitled flow"
-            className="h-7 w-48 rounded-md border border-slate-700 bg-slate-950 px-2.5 text-xs font-medium text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+            className="h-7 w-48 rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 text-xs font-medium text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
           />
 
           {isDirty ? (
@@ -196,34 +194,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
             </Badge>
           ) : null}
 
-          <div className="h-4 w-px bg-slate-800" aria-hidden="true" />
-
-          <div
-            role="group"
-            aria-label="Flow templates"
-            className="flex items-center gap-1.5"
-          >
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={(): void => {
-                onLoadTemplate('parallel-fanout');
-              }}
-              testId="template-parallel-fanout"
-            >
-              Parallel Fan-Out
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={(): void => {
-                onLoadTemplate('bounded-loop');
-              }}
-              testId="template-bounded-loop"
-            >
-              Bounded Loop
-            </Button>
-          </div>
+          <div className="h-4 w-px bg-zinc-800" aria-hidden="true" />
 
           <div className="flex items-center gap-1">
             <select
@@ -237,7 +208,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                   onSelectSavedFlow(selectedId);
                 }
               }}
-              className="h-7 max-w-[180px] rounded-md border border-slate-700 bg-slate-950 px-2 text-xs text-slate-200 focus:border-cyan-400 focus:outline-none disabled:opacity-50"
+              className="h-7 max-w-[180px] rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 text-xs text-zinc-200 focus:border-zinc-500 focus:outline-none disabled:opacity-50"
             >
               <option value="">
                 {savedFlows.length === 0
@@ -286,9 +257,9 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
         </div>
       </div>
 
-      <div className="flex h-10 items-center justify-between gap-3 bg-slate-950/70 px-3">
+      <div className="flex h-10 items-center justify-between gap-3 bg-[#0b0b0d] px-3">
         <div className="flex items-center gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
             Nodes
           </span>
           <div
@@ -304,7 +275,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               }}
               testId="palette-add-input"
             >
-              <Plus className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+              <Plus className="h-3.5 w-3.5 text-zinc-300" aria-hidden="true" />
               <span>Input</span>
             </Button>
             <Button
@@ -315,7 +286,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               }}
               testId="palette-add-harness"
             >
-              <Plus className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+              <Plus className="h-3.5 w-3.5 text-zinc-300" aria-hidden="true" />
               <span>Harness</span>
             </Button>
             <Button
@@ -331,15 +302,15 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
             </Button>
           </div>
 
-          <div className="h-4 w-px bg-slate-800" aria-hidden="true" />
+          <div className="h-4 w-px bg-zinc-800" aria-hidden="true" />
 
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
             Edge Mode
           </span>
           <div
             role="group"
             aria-label="Edge mode"
-            className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900/90 p-0.5"
+            className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#121215] p-0.5"
           >
             <button
               type="button"
@@ -350,8 +321,8 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               }}
               className={
                 edgeMode === 'Forward'
-                  ? 'inline-flex items-center gap-1 rounded bg-sky-500/20 px-2 py-0.5 text-xs font-semibold text-sky-200 transition-colors'
-                  : 'inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium text-slate-400 transition-colors hover:text-slate-200'
+                  ? 'inline-flex items-center gap-1 rounded bg-zinc-800 px-2 py-0.5 text-xs font-semibold text-zinc-100 transition-colors'
+                  : 'inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-200'
               }
             >
               <ArrowRight className="h-3 w-3" aria-hidden="true" />
@@ -367,7 +338,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               className={
                 edgeMode === 'LoopBack'
                   ? 'inline-flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-xs font-semibold text-amber-200 transition-colors'
-                  : 'inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium text-slate-400 transition-colors hover:text-slate-200'
+                  : 'inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-200'
               }
             >
               <Repeat className="h-3 w-3" aria-hidden="true" />
@@ -379,7 +350,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
         <div className="flex items-center gap-2.5">
           <span
             data-testid="toolbar-graph-counts"
-            className="font-mono text-[11px] text-slate-400"
+            className="font-mono text-[11px] text-zinc-400"
           >
             {`${String(nodeCount)} ${nodeCount === 1 ? 'node' : 'nodes'} · ${String(edgeCount)} ${edgeCount === 1 ? 'edge' : 'edges'}`}
           </span>

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type {
+  BrowseDirectoryResponse,
   FolderAccessMode,
   LinkedFolderInput,
   Project,
@@ -12,6 +13,7 @@ import {
   Button,
   ErrorBanner,
   FieldErrorText,
+  FolderPickerModal,
   NativeSelect,
   Panel,
 } from '@prometheon/ui';
@@ -48,6 +50,15 @@ export interface FoldersTabProps {
     req: UpdateProjectRequest,
   ) => Promise<Project | null | void>;
   readonly onClearErrors?: (() => void) | undefined;
+  readonly onBrowseDirectory?:
+    | ((
+        path?: string,
+        includeHidden?: boolean,
+      ) => Promise<BrowseDirectoryResponse>)
+    | undefined;
+  readonly onCreateDirectory?:
+    | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
+    | undefined;
 }
 
 const FOLDER_ACCESS_OPTIONS: readonly NativeSelectOption[] = [
@@ -98,6 +109,8 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     fieldErrors,
     onUpdateFolders,
     onClearErrors,
+    onBrowseDirectory,
+    onCreateDirectory,
   } = props;
 
   const subdirSourceKey = `${project.id}\u0000${project.asset_output_subdir}`;
@@ -121,6 +134,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
   const [newDescription, setNewDescription] = useState<string>('');
   const [addingFolder, setAddingFolder] = useState<boolean>(false);
   const [removingFolderId, setRemovingFolderId] = useState<string | null>(null);
+  const [isFolderPickerOpen, setIsFolderPickerOpen] = useState<boolean>(false);
 
   const [localErrorMessage, setLocalErrorMessage] = useState<string | null>(
     null,
@@ -329,22 +343,46 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     subdirDraft,
   );
 
+  const browseHandler = useMemo(
+    () =>
+      onBrowseDirectory ??
+      ((): Promise<BrowseDirectoryResponse> =>
+        Promise.reject(
+          new Error(
+            'Unable to reach the local daemon to browse folders. Start the daemon or enter a folder path directly.',
+          ),
+        )),
+    [onBrowseDirectory],
+  );
+
+  const createFolderHandler = useMemo(
+    () =>
+      onCreateDirectory !== undefined
+        ? (
+            parentPath: string,
+            folderName: string,
+          ): Promise<BrowseDirectoryResponse> =>
+            onCreateDirectory(parentPath, folderName)
+        : undefined,
+    [onCreateDirectory],
+  );
+
   return (
     <section
       data-testid="folders-tab"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-slate-950 p-6"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-[#0b0b0d] p-6 text-zinc-100"
     >
       <div className="mx-auto max-w-5xl space-y-5">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-4">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800/80 pb-4">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2">
               <span
                 aria-hidden="true"
-                className="flex h-7 w-7 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-[#121215] text-zinc-300"
               >
                 <FolderGit2 className="h-4 w-4" />
               </span>
-              <h2 className="text-lg font-semibold tracking-tight text-slate-100">
+              <h2 className="text-lg font-semibold tracking-tight text-zinc-100">
                 Workspace Folders &amp; Deliverable Sink
               </h2>
             </div>
@@ -371,16 +409,16 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
           testId="primary-folder-panel"
         >
           <div className="space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-cyan-500/30 bg-slate-950/75 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-zinc-800 bg-[#0b0b0d] p-4">
               <div className="min-w-0 flex-1 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <Folder
-                    className="h-4 w-4 shrink-0 text-cyan-400"
+                    className="h-4 w-4 shrink-0 text-zinc-400"
                     aria-hidden="true"
                   />
                   <span
                     data-testid="primary-root-path"
-                    className="font-mono text-xs font-semibold text-cyan-200 break-all"
+                    className="font-mono text-xs font-semibold text-zinc-200 break-all"
                   >
                     {project.root_path}
                   </span>
@@ -626,27 +664,42 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                     *
                   </span>
                 </label>
-                <input
-                  id="link-folder-path"
-                  name="path"
-                  type="text"
-                  required
-                  value={newPath}
-                  disabled={isBusy}
-                  onChange={(event: ChangeEvent<HTMLInputElement>): void => {
-                    setNewPath(event.currentTarget.value);
-                    clearLocalFieldError('path');
-                  }}
-                  placeholder="/Users/you/shared-reference"
-                  aria-invalid={linkPathError !== undefined}
-                  {...(linkPathError !== undefined
-                    ? { 'aria-describedby': 'link-folder-path-error' }
-                    : {})}
-                  className={buildInputClassName(
-                    linkPathError !== undefined,
-                    'font-mono text-xs',
-                  )}
-                />
+                <div className="flex items-center gap-2">
+                  <input
+                    id="link-folder-path"
+                    name="path"
+                    type="text"
+                    required
+                    value={newPath}
+                    disabled={isBusy}
+                    onChange={(event: ChangeEvent<HTMLInputElement>): void => {
+                      setNewPath(event.currentTarget.value);
+                      clearLocalFieldError('path');
+                    }}
+                    placeholder="/Users/you/shared-reference"
+                    aria-invalid={linkPathError !== undefined}
+                    {...(linkPathError !== undefined
+                      ? { 'aria-describedby': 'link-folder-path-error' }
+                      : {})}
+                    className={buildInputClassName(
+                      linkPathError !== undefined,
+                      'font-mono text-xs',
+                    )}
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="md"
+                    disabled={isBusy}
+                    testId="link-folder-browse-button"
+                    onClick={(): void => {
+                      setIsFolderPickerOpen(true);
+                    }}
+                    className="shrink-0"
+                  >
+                    Browse...
+                  </Button>
+                </div>
                 <FieldErrorText
                   id="link-folder-path-error"
                   message={linkPathError}
@@ -758,6 +811,29 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
           </form>
         </Panel>
       </div>
+
+      <FolderPickerModal
+        isOpen={isFolderPickerOpen}
+        title="Select Linked Folder"
+        initialPath={
+          newPath.trim().length > 0 ? newPath.trim() : project.root_path
+        }
+        requireWritable={newAccess === 'ReadWrite'}
+        onBrowse={browseHandler}
+        onCreateFolder={createFolderHandler}
+        onSelect={(selectedPath, suggestedName): void => {
+          setNewPath(selectedPath);
+          clearLocalFieldError('path');
+          if (newLabel.trim().length === 0 && suggestedName.trim().length > 0) {
+            setNewLabel(suggestedName);
+            clearLocalFieldError('label');
+          }
+          setIsFolderPickerOpen(false);
+        }}
+        onClose={(): void => {
+          setIsFolderPickerOpen(false);
+        }}
+      />
     </section>
   );
 }

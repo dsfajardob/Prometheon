@@ -13,38 +13,38 @@ body,
   width: 100%;
   margin: 0;
   padding: 0;
-  background-color: #020617;
-  color: #f1f5f9;
+  background-color: #0b0b0d;
+  color: #f4f4f5;
   color-scheme: dark;
 }
 
 .react-flow {
-  background-color: #020617;
+  background-color: #0b0b0d;
 }
 
 .react-flow__controls {
-  border: 1px solid #1e293b;
+  border: 1px solid #27272a;
   border-radius: 0.5rem;
   overflow: hidden;
-  box-shadow: 0 10px 25px -5px rgba(2, 6, 23, 0.7);
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.7);
 }
 
 .react-flow__controls-button {
-  background-color: #0f172a;
-  border-bottom-color: #1e293b;
-  color: #cbd5e1;
-  fill: #cbd5e1;
+  background-color: #121215;
+  border-bottom-color: #27272a;
+  color: #d4d4d8;
+  fill: #d4d4d8;
 }
 
 .react-flow__controls-button:hover {
-  background-color: #1e293b;
-  color: #f8fafc;
-  fill: #f8fafc;
+  background-color: #1f1f24;
+  color: #f4f4f5;
+  fill: #f4f4f5;
 }
 
 .react-flow__minimap {
-  background-color: #0f172a;
-  border: 1px solid #1e293b;
+  background-color: #121215;
+  border: 1px solid #27272a;
   border-radius: 0.5rem;
   overflow: hidden;
 }
@@ -115,7 +115,7 @@ body,
 /* Subtle dark scrollbar for Sidebar Projects Browser and Workspace Pages */
 .prometheon-sidebar-scroll {
   scrollbar-width: thin;
-  scrollbar-color: rgba(51, 65, 85, 0.8) transparent;
+  scrollbar-color: rgba(63, 63, 70, 0.8) transparent;
 }
 
 .prometheon-sidebar-scroll::-webkit-scrollbar {
@@ -128,10 +128,10 @@ body,
 }
 
 .prometheon-sidebar-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(51, 65, 85, 0.75);
+  background-color: rgba(63, 63, 70, 0.75);
   border-radius: 9999px;
 }
 
 .prometheon-sidebar-scroll::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(71, 85, 105, 0.95);
+  background-color: rgba(82, 82, 91, 0.95);
 }
