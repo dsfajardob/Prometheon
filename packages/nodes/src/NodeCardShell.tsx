@@ -74,10 +74,68 @@ function getHandleColorClass(
     case 'Workspace':
       return '!bg-amber-400';
     case 'Any':
-      return '!bg-slate-400';
+      return '!bg-zinc-400';
     default:
       return dataType satisfies never;
   }
+}
+
+function renderInputPortRow(port: PortSpec): ReactElement {
+  return (
+    <div
+      key={port.id}
+      data-testid={`port-row-in-${port.id}`}
+      className="relative flex items-center justify-start py-0.5 pl-2.5 pr-1"
+    >
+      <Handle
+        type="target"
+        position={Position.Left}
+        id={port.id}
+        className={joinClassNames(
+          '!h-2.5 !w-2.5 !border-2 !border-zinc-950 transition-transform hover:scale-125',
+          getHandleColorClass(port.data_type, port.is_loop_feedback),
+        )}
+      />
+      <div className="min-w-0 truncate">
+        <PortPill
+          label={port.label}
+          dataType={port.data_type}
+          direction="Input"
+          isLoopFeedback={port.is_loop_feedback}
+          className="max-w-full"
+        />
+      </div>
+    </div>
+  );
+}
+
+function renderOutputPortRow(port: PortSpec): ReactElement {
+  return (
+    <div
+      key={port.id}
+      data-testid={`port-row-out-${port.id}`}
+      className="relative flex items-center justify-end py-0.5 pl-1 pr-2.5"
+    >
+      <div className="min-w-0 truncate">
+        <PortPill
+          label={port.label}
+          dataType={port.data_type}
+          direction="Output"
+          isLoopFeedback={port.is_loop_feedback}
+          className="max-w-full"
+        />
+      </div>
+      <Handle
+        type="source"
+        position={Position.Right}
+        id={port.id}
+        className={joinClassNames(
+          '!h-2.5 !w-2.5 !border-2 !border-zinc-950 transition-transform hover:scale-125',
+          getHandleColorClass(port.data_type, port.is_loop_feedback),
+        )}
+      />
+    </div>
+  );
 }
 
 export function NodeCardShell(props: NodeCardShellProps): ReactElement {
@@ -98,7 +156,7 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
   } = props;
 
   const borderClass = selected
-    ? 'border-zinc-300 ring-2 ring-zinc-300/25'
+    ? 'border-zinc-200 ring-2 ring-zinc-200/20 shadow-[0_12px_32px_rgba(0,0,0,0.6)]'
     : runtime !== undefined
       ? getStatusBorderClass(runtime.status)
       : 'border-zinc-800 hover:border-zinc-700';
@@ -113,17 +171,20 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
       ? runtime.error.trim()
       : '';
 
+  const hasInputs = inputs.length > 0;
+  const hasOutputs = outputs.length > 0;
+
   return (
     <div
       data-node-id={nodeId}
       data-selected={selected ? 'true' : 'false'}
       data-testid={testId ?? `node-card-${nodeId}`}
       className={joinClassNames(
-        'min-w-[270px] max-w-[320px] rounded-xl border bg-[#121215] text-zinc-100 shadow-lg transition-colors',
+        'w-[280px] rounded-xl border bg-[#121215]/95 text-zinc-100 shadow-[0_10px_28px_rgba(0,0,0,0.45)] backdrop-blur-xs transition-all',
         borderClass,
       )}
     >
-      <header className="flex items-start justify-between gap-2 border-b border-zinc-800/90 px-3 py-2.5">
+      <header className="flex items-start justify-between gap-2 border-b border-zinc-800/90 px-3 py-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <span
             aria-hidden="true"
@@ -135,7 +196,7 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
             {icon}
           </span>
           <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-semibold leading-5 tracking-tight text-slate-100">
+            <div className="truncate text-sm font-semibold leading-5 tracking-tight text-zinc-100">
               {title}
             </div>
             <div className="mt-0.5 flex items-center gap-1.5">
@@ -153,12 +214,12 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
         ) : null}
       </header>
 
-      <div className="px-3 py-2.5 text-xs text-slate-300">{children}</div>
+      <div className="px-3 py-2 text-xs text-zinc-300">{children}</div>
 
       {runtime !== undefined ? (
         <div
           data-testid={`node-telemetry-${nodeId}`}
-          className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 bg-slate-950/50 px-3 py-2"
+          className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/80 bg-[#0d0d10]/90 px-3 py-1.5"
         >
           <Badge tone="neutral" testId={`node-iteration-${nodeId}`}>
             <span className="font-mono tabular-nums">
@@ -202,68 +263,22 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
         </div>
       ) : null}
 
-      {inputs.length > 0 || outputs.length > 0 ? (
-        <div className="space-y-1.5 border-t border-slate-800/80 py-2">
-          {inputs.length > 0 ? (
-            <div className="space-y-1">
-              {inputs.map((port) => (
-                <div
-                  key={port.id}
-                  data-testid={`port-row-in-${port.id}`}
-                  className="relative flex items-center justify-start px-3 py-0.5"
-                >
-                  <Handle
-                    type="target"
-                    position={Position.Left}
-                    id={port.id}
-                    className={joinClassNames(
-                      '!h-2.5 !w-2.5 !border-2 !border-slate-950',
-                      getHandleColorClass(
-                        port.data_type,
-                        port.is_loop_feedback,
-                      ),
-                    )}
-                  />
-                  <PortPill
-                    label={port.label}
-                    dataType={port.data_type}
-                    direction="Input"
-                    isLoopFeedback={port.is_loop_feedback}
-                  />
-                </div>
-              ))}
-            </div>
-          ) : null}
-          {outputs.length > 0 ? (
-            <div className="space-y-1">
-              {outputs.map((port) => (
-                <div
-                  key={port.id}
-                  data-testid={`port-row-out-${port.id}`}
-                  className="relative flex items-center justify-end px-3 py-0.5"
-                >
-                  <PortPill
-                    label={port.label}
-                    dataType={port.data_type}
-                    direction="Output"
-                    isLoopFeedback={port.is_loop_feedback}
-                  />
-                  <Handle
-                    type="source"
-                    position={Position.Right}
-                    id={port.id}
-                    className={joinClassNames(
-                      '!h-2.5 !w-2.5 !border-2 !border-slate-950',
-                      getHandleColorClass(
-                        port.data_type,
-                        port.is_loop_feedback,
-                      ),
-                    )}
-                  />
-                </div>
-              ))}
-            </div>
-          ) : null}
+      {hasInputs && hasOutputs ? (
+        <div className="grid grid-cols-2 gap-x-1 border-t border-zinc-800/80 bg-[#0d0d10]/90 py-1.5">
+          <div className="min-w-0 space-y-0.5">
+            {inputs.map(renderInputPortRow)}
+          </div>
+          <div className="min-w-0 space-y-0.5">
+            {outputs.map(renderOutputPortRow)}
+          </div>
+        </div>
+      ) : hasInputs ? (
+        <div className="space-y-0.5 border-t border-zinc-800/80 bg-[#0d0d10]/90 py-1.5">
+          {inputs.map(renderInputPortRow)}
+        </div>
+      ) : hasOutputs ? (
+        <div className="space-y-0.5 border-t border-zinc-800/80 bg-[#0d0d10]/90 py-1.5">
+          {outputs.map(renderOutputPortRow)}
         </div>
       ) : null}
     </div>

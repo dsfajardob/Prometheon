@@ -1017,4 +1017,73 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     });
     expect(onChange.mock.calls[1]?.[0]?.ui_meta?.gate_role).toBeNull();
   });
+
+  it('TurnGroupContainer supports interactive selection, + Agent button without triggering select, and inline rename commit/cancel', () => {
+    const turn: FlowTurnDef = {
+      id: 'turn-build',
+      order_index: 2,
+      title: 'Implementation',
+      description: 'Build turn',
+    };
+    const onSelectTurn = vi.fn<(turnId: string) => void>();
+    const onAddAgentToTurn = vi.fn<(turnId: string) => void>();
+    const onRenameTurn = vi.fn<(turnId: string, nextTitle: string) => void>();
+
+    render(
+      <TurnGroupContainer
+        turn={turn}
+        tone="violet"
+        width={340}
+        height={240}
+        memberCount={1}
+        consultAgentNames={['QA Reviewer']}
+        onSelectTurn={onSelectTurn}
+        onAddAgentToTurn={onAddAgentToTurn}
+        onRenameTurn={onRenameTurn}
+      />,
+    );
+
+    const container = screen.getByTestId('turn-group-container-turn-build');
+    expect(container.className).toContain('pointer-events-none');
+    const dragHeader = container.querySelector('.turn-group-drag-handle');
+    expect(dragHeader).not.toBeNull();
+    expect(dragHeader?.className).toContain('pointer-events-auto');
+    expect(
+      screen.getByTestId('turn-group-consults-turn-build').className,
+    ).toContain('pointer-events-auto');
+
+    // Clicking the header calls onSelectTurn
+    fireEvent.click(screen.getByTestId('turn-group-subtitle-turn-build'));
+    expect(onSelectTurn).toHaveBeenCalledTimes(1);
+    expect(onSelectTurn).toHaveBeenCalledWith('turn-build');
+
+    // Clicking + Agent calls onAddAgentToTurn without triggering onSelectTurn
+    fireEvent.click(screen.getByTestId('turn-group-add-agent-turn-build'));
+    expect(onAddAgentToTurn).toHaveBeenCalledTimes(1);
+    expect(onAddAgentToTurn).toHaveBeenCalledWith('turn-build');
+    expect(onSelectTurn).toHaveBeenCalledTimes(1);
+
+    // Inline rename: Escape cancels without calling onRenameTurn
+    fireEvent.click(screen.getByTestId('turn-group-rename-btn-turn-build'));
+    expect(onSelectTurn).toHaveBeenCalledTimes(1);
+    const cancelInput = screen.getByTestId(
+      'turn-group-rename-input-turn-build',
+    );
+    expect(cancelInput).toBeInstanceOf(HTMLInputElement);
+    fireEvent.change(cancelInput, { target: { value: 'Discarded Title' } });
+    fireEvent.keyDown(cancelInput, { key: 'Escape' });
+    expect(onRenameTurn).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('turn-group-rename-input-turn-build')).toBeNull();
+
+    // Inline rename: Enter commits trimmed non-empty title
+    fireEvent.click(screen.getByTestId('turn-group-rename-btn-turn-build'));
+    const commitInput = screen.getByTestId(
+      'turn-group-rename-input-turn-build',
+    );
+    fireEvent.change(commitInput, { target: { value: '  Backend Build  ' } });
+    fireEvent.keyDown(commitInput, { key: 'Enter' });
+    expect(onRenameTurn).toHaveBeenCalledTimes(1);
+    expect(onRenameTurn).toHaveBeenCalledWith('turn-build', 'Backend Build');
+    expect(screen.queryByTestId('turn-group-rename-input-turn-build')).toBeNull();
+  });
 });

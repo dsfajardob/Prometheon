@@ -315,6 +315,37 @@ function stringArraysEqual(
   return left.every((value, index) => value === right[index]);
 }
 
+function getAgentRoleAccentClass(node: FlowNode): string {
+  const combined = `${node.ui_meta?.agent_role ?? ''} ${node.label}`.toLowerCase();
+  if (/\bpm\b/.test(combined) || combined.includes('product')) {
+    return 'border-violet-500/35 bg-violet-500/12 text-violet-300';
+  }
+  if (
+    /\bqa\b/.test(combined) ||
+    combined.includes('review') ||
+    combined.includes('test')
+  ) {
+    return 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300';
+  }
+  if (
+    /\bart\b/.test(combined) ||
+    combined.includes('artist') ||
+    combined.includes('banana') ||
+    combined.includes('design')
+  ) {
+    return 'border-amber-500/35 bg-amber-500/12 text-amber-300';
+  }
+  if (
+    combined.includes('backend') ||
+    combined.includes('frontend') ||
+    /\bdev\b/.test(combined) ||
+    combined.includes('engineer')
+  ) {
+    return 'border-sky-500/35 bg-sky-500/12 text-sky-300';
+  }
+  return HARNESS_ACCENT_CLASS;
+}
+
 interface GateVariantCardProps {
   readonly node: FlowNode;
   readonly gateRole: FlowGateRole;
@@ -354,7 +385,7 @@ function renderGateHandles(
             position={isInput ? Position.Left : Position.Right}
             id={port.id}
             className={joinClassNames(
-              '!pointer-events-auto !h-2.5 !w-2.5 !border !border-zinc-950',
+              '!pointer-events-auto !h-2.5 !w-2.5 !border-2 !border-zinc-950 transition-transform hover:scale-125',
               port.is_loop_feedback ? '!bg-amber-400' : '!bg-zinc-400',
             )}
           />
@@ -385,8 +416,8 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
       const displayLabel =
         node.label.trim().length > 0 ? node.label : 'select cards · auto';
       surfaceClass = selected
-        ? 'min-w-[190px] max-w-[240px] rounded-xl border border-zinc-400 bg-[#16161b]/95 px-4 py-2.5 shadow-lg ring-2 ring-zinc-300/20'
-        : 'min-w-[190px] max-w-[240px] rounded-xl border border-zinc-700/80 bg-[#121215]/95 px-4 py-2.5 shadow-md hover:border-zinc-600';
+        ? 'min-w-[190px] max-w-[240px] rounded-xl border border-zinc-200 bg-[#16161b]/95 px-4 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.6)] ring-2 ring-zinc-200/20 backdrop-blur-xs'
+        : 'min-w-[190px] max-w-[240px] rounded-xl border border-zinc-800 bg-[#121215]/95 px-4 py-2.5 shadow-[0_10px_28px_rgba(0,0,0,0.45)] backdrop-blur-xs hover:border-zinc-700';
       gateContent = (
         <div className="flex flex-col items-center gap-1.5 text-center">
           <div className="flex items-center gap-2">
@@ -414,8 +445,8 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
       const displayLabel =
         node.label.trim().length > 0 ? node.label : 'Router';
       surfaceClass = selected
-        ? 'min-w-[175px] max-w-[230px] rounded-lg border border-emerald-400/75 bg-[#141818] px-3.5 py-2 shadow-lg ring-2 ring-emerald-400/20'
-        : 'min-w-[175px] max-w-[230px] rounded-lg border border-zinc-700/80 bg-[#141418] px-3.5 py-2 shadow-md hover:border-zinc-600';
+        ? 'min-w-[175px] max-w-[230px] rounded-lg border border-emerald-400/75 bg-[#121816]/95 px-3.5 py-2 shadow-[0_12px_32px_rgba(0,0,0,0.6)] ring-2 ring-emerald-400/20 backdrop-blur-xs'
+        : 'min-w-[175px] max-w-[230px] rounded-lg border border-zinc-800 bg-[#121215]/95 px-3.5 py-2 shadow-[0_10px_28px_rgba(0,0,0,0.45)] backdrop-blur-xs hover:border-zinc-700';
       gateContent = (
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
@@ -445,8 +476,8 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
       const displayLabel =
         node.label.trim().length > 0 ? node.label : 'You · auto';
       surfaceClass = selected
-        ? 'min-w-[195px] max-w-[245px] rounded-xl border border-amber-400/75 bg-[#201912]/95 px-3.5 py-2.5 shadow-lg ring-2 ring-amber-400/20'
-        : 'min-w-[195px] max-w-[245px] rounded-xl border border-amber-500/35 bg-[#1b1610]/95 px-3.5 py-2.5 shadow-md hover:border-amber-400/55';
+        ? 'min-w-[195px] max-w-[245px] rounded-xl border border-amber-400/75 bg-[#1e1812]/95 px-3.5 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.6)] ring-2 ring-amber-400/20 backdrop-blur-xs'
+        : 'min-w-[195px] max-w-[245px] rounded-xl border border-amber-500/35 bg-[#17130f]/95 px-3.5 py-2.5 shadow-[0_10px_28px_rgba(0,0,0,0.45)] backdrop-blur-xs hover:border-amber-400/55';
       gateContent = (
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
@@ -578,7 +609,7 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
       title={node.label}
       kindLabel="Agent"
       kindBadgeTone="info"
-      accentClass={HARNESS_ACCENT_CLASS}
+      accentClass={getAgentRoleAccentClass(node)}
       icon={<Terminal className="h-3.5 w-3.5" aria-hidden="true" />}
       selected={selected}
       runtime={runtime}
@@ -628,7 +659,10 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
         <p
           data-testid={`harness-prompt-preview-${node.id}`}
           title={harness.prompt_template}
-          className="line-clamp-2 break-words text-[11px] leading-4 text-zinc-400"
+          className={joinClassNames(
+            'break-words text-[11px] leading-4 text-zinc-400',
+            selected ? 'line-clamp-3' : 'line-clamp-1',
+          )}
         >
           {truncatePrompt(harness.prompt_template, 110)}
         </p>
