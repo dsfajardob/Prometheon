@@ -34,6 +34,6 @@
     "max_turns": 12,
     "max_consults": 4
   },
-  "icon_glyph": "server",
+  "icon_glyph": "BE",
   "icon_color": "#22c55e"
 }

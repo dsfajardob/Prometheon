@@ -3,29 +3,375 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(__dirname, '..');
+const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(scriptDir, '..');
 const defsRoot = path.join(repoRoot, 'definitions');
 const outPath = path.join(repoRoot, 'packages', 'domain', 'src', 'generatedDefinitions.ts');
 
-function readDirJsonMap(subdir) {
+const MIN_NODE_GAP_X = 240;
+const MIN_NODE_GAP_Y = 150;
+const UPPERCASE_ASCII_MONOGRAM_RE = /^[A-Z0-9]{1,3}$/;
+
+function isNonNullObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readDirJsonEntries(subdir, errors) {
   const dir = path.join(defsRoot, subdir);
   if (!fs.existsSync(dir)) {
+    errors.push(`Missing definitions directory: definitions/${subdir}`);
     return [];
   }
   const files = fs
     .readdirSync(dir)
     .filter((f) => f.endsWith('.json'))
     .sort();
-  return files.map((file) => ({
-    fileName: `${subdir}/${file}`,
-    rawJson: fs.readFileSync(path.join(dir, file), 'utf8'),
-  }));
+  const entries = [];
+  for (const file of files) {
+    const fileName = `${subdir}/${file}`;
+    const rawJson = fs.readFileSync(path.join(dir, file), 'utf8');
+    try {
+      const data = JSON.parse(rawJson);
+      if (!isNonNullObject(data)) {
+        errors.push(`${fileName}: root value must be a JSON object`);
+        continue;
+      }
+      entries.push({ fileName, rawJson, data });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      errors.push(`${fileName}: invalid JSON (${msg})`);
+    }
+  }
+  return entries;
 }
 
-const agentDefs = readDirJsonMap('agents');
-const flowDefs = readDirJsonMap('flows');
-const sessionDefs = readDirJsonMap('sessions');
+function validateAgents(agentEntries, errors) {
+  const knownAgentIds = new Set();
+  for (const { fileName, data } of agentEntries) {
+    if (data.schema_version !== 1) {
+      errors.push(`${fileName}: schema_version must be 1 (got ${String(data.schema_version)})`);
+    }
+    if (typeof data.agent_id !== 'string' || data.agent_id.trim().length === 0) {
+      errors.push(`${fileName}: agent_id must be a non-empty string`);
+    } else if (knownAgentIds.has(data.agent_id)) {
+      errors.push(`${fileName}: duplicate agent_id '${data.agent_id}'`);
+    } else {
+      knownAgentIds.add(data.agent_id);
+    }
+    if (typeof data.icon_glyph !== 'string' || !UPPERCASE_ASCII_MONOGRAM_RE.test(data.icon_glyph)) {
+      errors.push(
+        `${fileName}: icon_glyph must be 1-3 uppercase ASCII alphanumeric characters (got ${JSON.stringify(data.icon_glyph)})`,
+      );
+    }
+  }
+  return knownAgentIds;
+}
+
+function hasValidPosition(node) {
+  return (
+    isNonNullObject(node) &&
+    isNonNullObject(node.position) &&
+    typeof node.position.x === 'number' &&
+    Number.isFinite(node.position.x) &&
+    typeof node.position.y === 'number' &&
+    Number.isFinite(node.position.y)
+  );
+}
+
+function validateFlows(flowEntries, knownAgentIds, errors) {
+  const knownFlowById = new Map();
+
+  for (const { fileName, data } of flowEntries) {
+    if (data.schema_version !== 1) {
+      errors.push(`${fileName}: schema_version must be 1 (got ${String(data.schema_version)})`);
+    }
+    if (typeof data.flow_id !== 'string' || data.flow_id.trim().length === 0) {
+      errors.push(`${fileName}: flow_id must be a non-empty string`);
+    } else if (knownFlowById.has(data.flow_id)) {
+      errors.push(`${fileName}: duplicate flow_id '${data.flow_id}'`);
+    } else {
+      knownFlowById.set(data.flow_id, data);
+    }
+
+    const rounds = Array.isArray(data.rounds) ? data.rounds : [];
+    const turns = Array.isArray(data.turns) ? data.turns : [];
+    const inputs = Array.isArray(data.inputs) ? data.inputs : [];
+    const agents = Array.isArray(data.agents) ? data.agents : [];
+    const loops = Array.isArray(data.loops) ? data.loops : [];
+    const connections = Array.isArray(data.connections) ? data.connections : [];
+
+    if (!Array.isArray(data.rounds)) errors.push(`${fileName}: rounds must be an array`);
+    if (!Array.isArray(data.turns)) errors.push(`${fileName}: turns must be an array`);
+    if (!Array.isArray(data.inputs)) errors.push(`${fileName}: inputs must be an array`);
+    if (!Array.isArray(data.agents)) errors.push(`${fileName}: agents must be an array`);
+    if (!Array.isArray(data.loops)) errors.push(`${fileName}: loops must be an array`);
+    if (!Array.isArray(data.connections)) errors.push(`${fileName}: connections must be an array`);
+
+    const turnIds = new Set();
+    for (const turn of turns) {
+      if (isNonNullObject(turn) && typeof turn.id === 'string' && turn.id.length > 0) {
+        turnIds.add(turn.id);
+      } else {
+        errors.push(`${fileName}: turn missing valid string id`);
+      }
+    }
+
+    const roundIds = new Set();
+    for (const round of rounds) {
+      if (isNonNullObject(round) && typeof round.id === 'string' && round.id.length > 0) {
+        roundIds.add(round.id);
+        if (Array.isArray(round.turn_ids)) {
+          for (const turnId of round.turn_ids) {
+            if (!turnIds.has(turnId)) {
+              errors.push(`${fileName}: round '${round.id}' references unknown turn_id '${String(turnId)}'`);
+            }
+          }
+        } else {
+          errors.push(`${fileName}: round '${round.id}' turn_ids must be an array`);
+        }
+      } else {
+        errors.push(`${fileName}: round missing valid string id`);
+      }
+    }
+
+    const loopIds = new Set();
+    for (const loop of loops) {
+      if (isNonNullObject(loop) && typeof loop.node_id === 'string' && loop.node_id.length > 0) {
+        loopIds.add(loop.node_id);
+      } else {
+        errors.push(`${fileName}: loop missing valid node_id`);
+      }
+    }
+
+    const agentNodeIds = new Set();
+    for (const agent of agents) {
+      if (isNonNullObject(agent) && typeof agent.node_id === 'string' && agent.node_id.length > 0) {
+        agentNodeIds.add(agent.node_id);
+      } else {
+        errors.push(`${fileName}: agent missing valid node_id`);
+      }
+    }
+
+    const allNodeIds = new Set();
+    const startNode = isNonNullObject(data.start_node) ? data.start_node : null;
+    const endNode = isNonNullObject(data.end_node) ? data.end_node : null;
+
+    if (!startNode || typeof startNode.node_id !== 'string' || !hasValidPosition(startNode)) {
+      errors.push(`${fileName}: start_node must have a valid node_id and numeric position`);
+    } else {
+      allNodeIds.add(startNode.node_id);
+    }
+
+    if (!endNode || typeof endNode.node_id !== 'string' || !hasValidPosition(endNode)) {
+      errors.push(`${fileName}: end_node must have a valid node_id and numeric position`);
+    } else if (allNodeIds.has(endNode.node_id)) {
+      errors.push(`${fileName}: duplicate node_id '${endNode.node_id}'`);
+    } else {
+      allNodeIds.add(endNode.node_id);
+    }
+
+    for (const groupNode of [...inputs, ...agents, ...loops]) {
+      if (isNonNullObject(groupNode) && typeof groupNode.node_id === 'string') {
+        if (allNodeIds.has(groupNode.node_id)) {
+          errors.push(`${fileName}: duplicate node_id '${groupNode.node_id}'`);
+        } else {
+          allNodeIds.add(groupNode.node_id);
+        }
+      }
+    }
+
+    for (const input of inputs) {
+      if (!isNonNullObject(input)) continue;
+      if (input.turn_id !== null && input.turn_id !== undefined && !turnIds.has(input.turn_id)) {
+        errors.push(`${fileName}: input '${String(input.node_id)}' references unknown turn_id '${String(input.turn_id)}'`);
+      }
+      if (!hasValidPosition(input)) {
+        errors.push(`${fileName}: input '${String(input.node_id)}' missing numeric position`);
+      }
+    }
+
+    for (const agent of agents) {
+      if (!isNonNullObject(agent)) continue;
+      if (agent.turn_id !== null && agent.turn_id !== undefined && !turnIds.has(agent.turn_id)) {
+        errors.push(`${fileName}: agent '${String(agent.node_id)}' references unknown turn_id '${String(agent.turn_id)}'`);
+      }
+      if (agent.round_id !== null && agent.round_id !== undefined && !roundIds.has(agent.round_id)) {
+        errors.push(`${fileName}: agent '${String(agent.node_id)}' references unknown round_id '${String(agent.round_id)}'`);
+      }
+      if (agent.parent_loop_id !== null && agent.parent_loop_id !== undefined && !loopIds.has(agent.parent_loop_id)) {
+        errors.push(
+          `${fileName}: agent '${String(agent.node_id)}' references unknown parent_loop_id '${String(agent.parent_loop_id)}'`,
+        );
+      }
+      if (agent.agent_id !== null && agent.agent_id !== undefined && !knownAgentIds.has(agent.agent_id)) {
+        errors.push(`${fileName}: agent '${String(agent.node_id)}' references unknown agent_id '${String(agent.agent_id)}'`);
+      }
+      if (!hasValidPosition(agent)) {
+        errors.push(`${fileName}: agent '${String(agent.node_id)}' missing numeric position`);
+      }
+    }
+
+    const agentByNodeId = new Map(
+      agents
+        .filter((a) => isNonNullObject(a) && typeof a.node_id === 'string')
+        .map((a) => [a.node_id, a]),
+    );
+    const loopByNodeId = new Map(
+      loops
+        .filter((l) => isNonNullObject(l) && typeof l.node_id === 'string')
+        .map((l) => [l.node_id, l]),
+    );
+
+    for (const agent of agents) {
+      if (!isNonNullObject(agent)) continue;
+      if (agent.parent_loop_id !== null && agent.parent_loop_id !== undefined) {
+        const parentLoop = loopByNodeId.get(agent.parent_loop_id);
+        if (parentLoop && Array.isArray(parentLoop.member_node_ids) && !parentLoop.member_node_ids.includes(agent.node_id)) {
+          errors.push(
+            `${fileName}: agent '${String(agent.node_id)}' declares parent_loop_id '${String(agent.parent_loop_id)}' but is missing from its member_node_ids`,
+          );
+        }
+      }
+    }
+
+    for (const loop of loops) {
+      if (!isNonNullObject(loop)) continue;
+      if (loop.turn_id !== null && loop.turn_id !== undefined && !turnIds.has(loop.turn_id)) {
+        errors.push(`${fileName}: loop '${String(loop.node_id)}' references unknown turn_id '${String(loop.turn_id)}'`);
+      }
+      if (loop.round_id !== null && loop.round_id !== undefined && !roundIds.has(loop.round_id)) {
+        errors.push(`${fileName}: loop '${String(loop.node_id)}' references unknown round_id '${String(loop.round_id)}'`);
+      }
+      if (!Array.isArray(loop.member_node_ids)) {
+        errors.push(`${fileName}: loop '${String(loop.node_id)}' member_node_ids must be an array`);
+      } else {
+        for (const memberId of loop.member_node_ids) {
+          if (!agentNodeIds.has(memberId)) {
+            errors.push(
+              `${fileName}: loop '${String(loop.node_id)}' member_node_ids references unknown agent '${String(memberId)}'`,
+            );
+          } else {
+            const memberAgent = agentByNodeId.get(memberId);
+            if (memberAgent && memberAgent.parent_loop_id !== loop.node_id) {
+              errors.push(
+                `${fileName}: loop '${String(loop.node_id)}' includes '${String(memberId)}' whose parent_loop_id is '${String(memberAgent.parent_loop_id)}'`,
+              );
+            }
+          }
+        }
+      }
+    }
+
+    const endNodeId = endNode && typeof endNode.node_id === 'string' ? endNode.node_id : null;
+    for (const conn of connections) {
+      if (!isNonNullObject(conn)) continue;
+      if (endNodeId !== null && (conn.from_node === endNodeId || conn.to_node === endNodeId)) {
+        errors.push(
+          `${fileName}: connection '${String(conn.id)}' must not reference visual-only end_node '${endNodeId}'`,
+        );
+      }
+      if (!allNodeIds.has(conn.from_node)) {
+        errors.push(`${fileName}: connection '${String(conn.id)}' references unknown from_node '${String(conn.from_node)}'`);
+      }
+      if (!allNodeIds.has(conn.to_node)) {
+        errors.push(`${fileName}: connection '${String(conn.id)}' references unknown to_node '${String(conn.to_node)}'`);
+      }
+    }
+
+    const nonLoopNodes = [startNode, endNode, ...inputs, ...agents].filter(hasValidPosition);
+    for (let i = 0; i < nonLoopNodes.length; i += 1) {
+      const a = nonLoopNodes[i];
+      for (let j = i + 1; j < nonLoopNodes.length; j += 1) {
+        const b = nonLoopNodes[j];
+        const dx = Math.abs(a.position.x - b.position.x);
+        const dy = Math.abs(a.position.y - b.position.y);
+        if (dx < MIN_NODE_GAP_X && dy < MIN_NODE_GAP_Y) {
+          errors.push(
+            `${fileName}: colliding nodes '${String(a.node_id)}' (${String(a.position.x)}, ${String(a.position.y)}) and '${String(b.node_id)}' (${String(b.position.x)}, ${String(b.position.y)}) — require dx >= ${String(MIN_NODE_GAP_X)} || dy >= ${String(MIN_NODE_GAP_Y)}`,
+          );
+        }
+      }
+    }
+  }
+
+  return knownFlowById;
+}
+
+function validateSessions(sessionEntries, knownAgentIds, knownFlowById, errors) {
+  const seenTemplateIds = new Set();
+
+  for (const { fileName, data } of sessionEntries) {
+    if (data.schema_version !== 1) {
+      errors.push(`${fileName}: schema_version must be 1 (got ${String(data.schema_version)})`);
+    }
+    if (typeof data.template_id !== 'string' || data.template_id.trim().length === 0) {
+      errors.push(`${fileName}: template_id must be a non-empty string`);
+    } else if (seenTemplateIds.has(data.template_id)) {
+      errors.push(`${fileName}: duplicate template_id '${data.template_id}'`);
+    } else {
+      seenTemplateIds.add(data.template_id);
+    }
+
+    const flow = typeof data.flow_id === 'string' ? knownFlowById.get(data.flow_id) : undefined;
+    if (!flow) {
+      errors.push(`${fileName}: flow_id '${String(data.flow_id)}' does not match any definitions/flows/*.json flow_id`);
+    }
+
+    if (!Array.isArray(data.turns)) {
+      errors.push(`${fileName}: turns must be an array`);
+      continue;
+    }
+
+    const flowLoops = flow && Array.isArray(flow.loops) ? flow.loops : [];
+    for (const turn of data.turns) {
+      if (!isNonNullObject(turn)) continue;
+      if (!Array.isArray(turn.agent_ids)) {
+        errors.push(`${fileName}: turn '${String(turn.id)}' agent_ids must be an array`);
+      } else {
+        for (const agentId of turn.agent_ids) {
+          if (!knownAgentIds.has(agentId)) {
+            errors.push(`${fileName}: turn '${String(turn.id)}' references unknown agent_id '${String(agentId)}'`);
+          }
+        }
+      }
+      if (turn.loop_label !== null && turn.loop_label !== undefined && flow) {
+        const matchesLoop = flowLoops.some(
+          (l) => isNonNullObject(l) && (l.label === turn.loop_label || l.node_id === turn.loop_label),
+        );
+        if (!matchesLoop) {
+          errors.push(
+            `${fileName}: turn '${String(turn.id)}' loop_label '${String(turn.loop_label)}' not found in flow '${String(data.flow_id)}'`,
+          );
+        }
+      }
+    }
+  }
+}
+
+function toBundledEntries(entries) {
+  return entries.map(({ fileName, rawJson }) => ({ fileName, rawJson }));
+}
+
+const errors = [];
+const agentEntries = readDirJsonEntries('agents', errors);
+const flowEntries = readDirJsonEntries('flows', errors);
+const sessionEntries = readDirJsonEntries('sessions', errors);
+
+const knownAgentIds = validateAgents(agentEntries, errors);
+const knownFlowById = validateFlows(flowEntries, knownAgentIds, errors);
+validateSessions(sessionEntries, knownAgentIds, knownFlowById, errors);
+
+if (errors.length > 0) {
+  console.error('Definition validation failed:');
+  for (const err of errors) {
+    console.error(`  - ${err}`);
+  }
+  process.exit(1);
+}
+
+const agentDefs = toBundledEntries(agentEntries);
+const flowDefs = toBundledEntries(flowEntries);
+const sessionDefs = toBundledEntries(sessionEntries);
 
 const lines = [
   '// Auto-synced from definitions/{agents,flows,sessions}/*.json via scripts/sync-definitions.mjs.',

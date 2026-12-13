@@ -33,6 +33,6 @@
     "max_turns": 12,
     "max_consults": 3
   },
-  "icon_glyph": "compass",
+  "icon_glyph": "PI",
   "icon_color": "#a855f7"
 }

@@ -34,6 +34,6 @@
     "max_turns": 12,
     "max_consults": 3
   },
-  "icon_glyph": "cpu",
+  "icon_glyph": "CX",
   "icon_color": "#10b981"
 }
