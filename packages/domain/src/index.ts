@@ -14,3 +14,6 @@ export * from './projectStore';
 export * from './agentRosterStore';
 export * from './sessionRules';
 export * from './sessionStore';
+export * from './harnessClasses';
+export * from './flowTemplatesLibrary';
+export * from './harnessApiClient';

@@ -140,7 +140,7 @@ function parseJsonValue(value: unknown, field: string): Value {
   throw new Error(`Expected JSON value for ${field}`);
 }
 
-function parseCliProviderId(value: unknown, field: string): CliProviderId {
+export function parseCliProviderId(value: unknown, field: string): CliProviderId {
   switch (value) {
     case 'ClaudeCode':
     case 'Codex':
@@ -166,7 +166,7 @@ function parseEffortLevel(value: unknown, field: string): EffortLevel {
   }
 }
 
-function parseNullableEffortLevel(
+export function parseNullableEffortLevel(
   value: unknown,
   field: string,
 ): EffortLevel | null {
@@ -479,7 +479,7 @@ function parseStartRunResponse(value: unknown, field: string): StartRunResponse 
   };
 }
 
-function parseToolPermissions(value: unknown, field: string): ToolPermissions {
+export function parseToolPermissions(value: unknown, field: string): ToolPermissions {
   const rec = expectRecord(value, field);
   return {
     read: expectBoolean(rec['read'], `${field}.read`),
@@ -535,7 +535,7 @@ function parseAgentRuntimeConfig(
   }
 }
 
-function parseOutputContract(value: unknown, field: string): OutputContract {
+export function parseOutputContract(value: unknown, field: string): OutputContract {
   const rec = expectRecord(value, field);
   const kind = expectString(rec['kind'], `${field}.kind`);
   switch (kind) {
@@ -588,7 +588,7 @@ function parseOutputContract(value: unknown, field: string): OutputContract {
   }
 }
 
-function parseInvocationBudgets(
+export function parseInvocationBudgets(
   value: unknown,
   field: string,
 ): InvocationBudgets {
@@ -603,7 +603,7 @@ function parseInvocationBudgets(
   };
 }
 
-function parseAgentCategory(value: unknown, field: string): AgentCategory {
+export function parseAgentCategory(value: unknown, field: string): AgentCategory {
   switch (value) {
     case 'None':
     case 'Cli':
@@ -631,13 +631,10 @@ function parsePlanQuotaWindow(
   };
 }
 
-function parseNullableAgentBackingKind(
+export function parseAgentBackingKind(
   value: unknown,
   field: string,
-): AgentBackingKind | null {
-  if (value === undefined || value === null) {
-    return null;
-  }
+): AgentBackingKind {
   if (typeof value !== 'string') {
     throw new Error(`Invalid AgentBackingKind for ${field}`);
   }
@@ -648,6 +645,16 @@ function parseNullableAgentBackingKind(
     default:
       throw new Error(`Invalid AgentBackingKind for ${field}`);
   }
+}
+
+export function parseNullableAgentBackingKind(
+  value: unknown,
+  field: string,
+): AgentBackingKind | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  return parseAgentBackingKind(value, field);
 }
 
 function parseAgentUiMetadata(
@@ -698,7 +705,7 @@ function parseAgentUiMetadata(
   };
 }
 
-function parseAgentProfile(value: unknown, field: string): AgentProfile {
+export function parseAgentProfile(value: unknown, field: string): AgentProfile {
   const rec = expectRecord(value, field);
   const rawUiMeta = rec['ui_meta'];
   return {
