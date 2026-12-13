@@ -2,14 +2,15 @@
 
 ## 1. Product Scope
 Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, `claude`, `codex`, `pi`, `opencode`, `hermes`) and declarative role/user agents.
-- **Core Concept:** Everything executes as a **Flow** (state-guarded directed graph supporting bounded cycles and personalized **Turns**).
-  - **Three Core Flow Nodes (`[Input, Agent, Loop]`):**
+- **Core Concept:** Everything executes as a **Flow** (state-guarded directed graph supporting bounded cycles, **Rounds**, and personalized **Turns**, always anchored by `Start` and `End` nodes).
+  - **Flow Nodes (`[Start, Input, Agent, Loop, End]`):**
+    - **`Start` / `End`:** Explicit entry (`▷ Start`) and terminal (`□ End`) anchors present on every flow graph.
     - **`Input`:** Feeds workspace repositories or media/context (`Workspace`, `Text`, `Code`, `Image`, `Video`).
-    - **`Agent`:** Binds to any pre-configured CLI harness or config-backed agent, belongs to an execution **Turn**, visibly displays its typed **Output** (`Any`, `Code`, `Asset`, `Cards` Kanban placeholder, `Verdict`, `Text`, `Data`), and connects via **Output Handoff** or **Conversation (Talk-Line)** edges.
+    - **`Agent`:** Binds to any pre-configured CLI harness or config-backed agent (or `AutoDecision` / `LoopRouter` / `HumanReview` gate), belongs to a visual **Turn** container, visibly displays its typed **Output** (`Any`, `Code`, `Asset`, `Cards` Kanban placeholder, `Verdict`, `Text`, `Data`), and connects via **Output Handoff**, **Conversation (Talk-Line)**, or **Next Round** edges.
     - **`Loop`:** Packages agents in a bounded iterative cycle via explicit `LoopBack` edges.
-- **Class-per-Harness + Config-Backed Agents:**
-  - Every CLI harness (`AntigravityHarness` / `agy` including Nano Banana asset generation, `ClaudeCodeHarness` / `claude`, `CodexHarness` / `codex`, `PiHarness` / `pi`, `OpenCodeHarness` / `opencode`, `HermesHarness` / `hermes`) MUST be a concrete struct/class implementing the shared `CliHarnessBackend` interface so each harness owns its CLI flags, capabilities, and personalized commands (`/status`, `/usage`, `/compact`, `/nano-banana`, etc.).
-  - User-created and role preset agents (Devs, Artist, PM, QA, Architect, Researcher, Writer) MUST be declarative JSON config files (`{FLOW_DATA_DIR}/agents/<id>.json`) pointing to one of the concrete harness classes while specifying prompts, output contracts, tool permissions, capabilities, fallbacks, and budgets.
+- **Pure Code Classes vs. Declarative Config Definitions (Agents & Flows):**
+  - **Harnesses & Agents:** Every CLI harness (`AntigravityHarness` / `agy` including Nano Banana asset generation, `ClaudeCodeHarness` / `claude`, `CodexHarness` / `codex`, `PiHarness` / `pi`, `OpenCodeHarness` / `opencode`, `HermesHarness` / `hermes`) MUST be a concrete struct/class implementing `CliHarnessBackend`, while user/preset agents are declarative JSON config files (`{FLOW_DATA_DIR}/agents/<id>.json`) pointing to those harness classes.
+  - **Flow Engine & Flow Definitions:** Core flow compilation, `Start`/`End` invariants, turn/round grouping, and cycle execution MUST live in pure code classes (`TurnRoundFlowEngine` implementing `FlowEngineBackend`), while Created Flows (`{FLOW_DATA_DIR}/flows/<id>.json`) and Templates (`{FLOW_DATA_DIR}/flow-templates/<id>.json`) are declarative `FlowConfigFile` JSON definitions describing how `Start`, `End`, rounds, turns, inputs, agents, loops, and connections are wired.
 - **Bounded Cycles:** Every cycle MUST declare a `LoopPolicy` that breaks deterministically on **ExecutionContext** signals: **data predicates**, **iteration caps (`NonZeroU32`)**, **wall-clock timeouts**, **token budgets**, or **CLI subscription quota warnings/exhaustion**.
 - **Target Platforms:** **macOS** (primary), **Windows**, **Linux**, and modern **Desktop Web Browsers**.
 
@@ -91,7 +92,7 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
    - Speak in clear workflow terms:
      - **Home:** `Needs you` (human-in-the-loop gates), `Continue` (active/resumable runs), `The last 30 days` (health & usage), and `Projects` (native folder-picker backed).
      - **Sessions:** Personalized user-authored **Turns** (with `None`, `Optional`, or `Required` outputs) across 9 focused views (`Summary`, `Turn`, `Board`, `Plan`, `Graph`, `Usage`, `Assets`, `Timeline`, `Replay` — never `Retrospective`).
-     - **Flows:** Show **Created Flows** at the beginning (`+ New Flow`) and **Templates** at the end (`Software Factory`, etc.), opening into a turn-aware `[Input, Agent, Loop]` graph.
+     - **Flows:** Keep the **Flows Directory Page** strictly focused on **Created Flows** (at the beginning, `+ New Flow`) and **Templates** (at the end) with miniature graph previews and confirmation modals on every `Duplicate` and `Delete` action; open the **Dedicated Flow Graph View** as a separate screen featuring an upper Turn & Round timeline, a left drag-and-drop Agents & Nodes palette, `▷ Start` and `□ End` nodes, and visual Turn containers framing the graph.
 3. **Visible Capabilities, Commands & Outputs:**
    - Every Agent page MUST surface its backing CLI harness class, interactive personalized commands (`/status`, `/usage`, etc.), and—for non-raw agents—its declarative config JSON (`agents/<id>.json`).
    - Every Agent node on a flow graph MUST visibly display its assigned **Turn** and declared **Output Type** (`code`, `asset`, `any`, `cards · placeholder`, `verdict`, `text`, `data`).
