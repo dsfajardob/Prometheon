@@ -45,6 +45,26 @@ function parseArgs(argv) {
       ? parseSignedInt(process.env.FAKE_CLI_EXIT_CODE, 0)
       : null;
 
+  /** @type {{
+    provider: string;
+    showVersion: boolean;
+    fakeVersion: string | null;
+    versionToStderr: boolean;
+    sleepMs: number | null;
+    exitCode: number | null;
+    model: string | null;
+    effort: string | null;
+    systemPrompt: string | null;
+    prompt: string | null;
+    positionals: string[];
+    subcommand: string | null;
+    deliverable: string;
+    deliverableContent: string | null;
+    noDeliverable: boolean;
+    tokensIn: number;
+    tokensOut: number;
+    quotaExhausted: boolean;
+  }} */
   const opts = {
     provider: process.env.FAKE_CLI_PROVIDER || inferProviderFromArgv1() || 'claude',
     showVersion: false,
