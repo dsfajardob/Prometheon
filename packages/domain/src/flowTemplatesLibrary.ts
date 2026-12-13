@@ -64,19 +64,19 @@ export function createSoftwareFactoryConfigDefinition(
     start_node: {
       node_id: 'node-start',
       label: 'Start',
-      position: { x: 40, y: 260 },
+      position: { x: 40, y: 300 },
     },
     end_node: {
       node_id: 'node-end',
       label: 'End',
-      position: { x: 3940, y: 340 },
+      position: { x: 4140, y: 360 },
     },
     rounds: [
       {
         id: 'round_1',
         order_index: 1,
         short_label: 'R1',
-        title: 'Round 1',
+        title: 'Spec & Planning',
         turn_ids: ['turn_1_spec', 'turn_2_plan'],
         auto_advance: true,
       },
@@ -84,16 +84,16 @@ export function createSoftwareFactoryConfigDefinition(
         id: 'round_2',
         order_index: 2,
         short_label: 'R2',
-        title: 'Round 2',
-        turn_ids: ['turn_3_impl'],
+        title: 'Implementation & Review',
+        turn_ids: ['turn_3_impl', 'turn_4_assets'],
         auto_advance: true,
       },
       {
         id: 'round_3',
         order_index: 3,
         short_label: 'R3',
-        title: 'Round 3',
-        turn_ids: ['turn_3_impl', 'turn_4_assets', 'turn_5_ship'],
+        title: 'Integration',
+        turn_ids: ['turn_5_ship'],
         auto_advance: true,
       },
     ],
@@ -135,8 +135,8 @@ export function createSoftwareFactoryConfigDefinition(
         label: 'Workspace',
         media_kind: 'Workspace',
         value: makeWorkspaceValue(resolvedRepoPath),
-        turn_id: null,
-        position: { x: 220, y: 140 },
+        turn_id: 'turn_1_spec',
+        position: { x: 260, y: 140 },
       },
       {
         node_id: 'input-brief',
@@ -145,8 +145,8 @@ export function createSoftwareFactoryConfigDefinition(
         value: {
           Text: 'Build the requested feature end-to-end with verified tests, visual polish, and concise operator docs.',
         },
-        turn_id: null,
-        position: { x: 220, y: 380 },
+        turn_id: 'turn_1_spec',
+        position: { x: 260, y: 420 },
       },
     ],
     agents: [
@@ -166,7 +166,7 @@ export function createSoftwareFactoryConfigDefinition(
         parent_loop_id: null,
         gate_role: null,
         consult_agent_names: ['Backend Dev', 'Frontend Dev'],
-        position: { x: 600, y: 140 },
+        position: { x: 640, y: 140 },
       },
       {
         node_id: 'agent-pm-spec',
@@ -184,7 +184,7 @@ export function createSoftwareFactoryConfigDefinition(
         parent_loop_id: null,
         gate_role: null,
         consult_agent_names: null,
-        position: { x: 600, y: 420 },
+        position: { x: 640, y: 440 },
       },
       {
         node_id: 'agent-pm',
@@ -202,7 +202,7 @@ export function createSoftwareFactoryConfigDefinition(
         parent_loop_id: null,
         gate_role: null,
         consult_agent_names: ['Architect', 'Backend Dev', 'Frontend Dev'],
-        position: { x: 1060, y: 260 },
+        position: { x: 1120, y: 280 },
       },
       {
         node_id: 'gate-select-cards',
@@ -220,7 +220,7 @@ export function createSoftwareFactoryConfigDefinition(
         parent_loop_id: null,
         gate_role: 'AutoDecision',
         consult_agent_names: null,
-        position: { x: 1480, y: 320 },
+        position: { x: 1560, y: 340 },
       },
       {
         node_id: 'agent-backend-dev',
@@ -234,11 +234,11 @@ export function createSoftwareFactoryConfigDefinition(
           'Implement backend contracts, domain logic, and persistence in an isolated git worktree.',
         output_kind: 'Code',
         turn_id: 'turn_3_impl',
-        round_id: 'round_3',
+        round_id: 'round_2',
         parent_loop_id: 'dev-loop',
         gate_role: null,
         consult_agent_names: ['Architect', 'PM'],
-        position: { x: 1900, y: 140 },
+        position: { x: 2020, y: 160 },
       },
       {
         node_id: 'agent-frontend-dev',
@@ -252,11 +252,11 @@ export function createSoftwareFactoryConfigDefinition(
           'Implement frontend views and wire them cleanly to Backend Dev contracts.',
         output_kind: 'Code',
         turn_id: 'turn_3_impl',
-        round_id: 'round_3',
+        round_id: 'round_2',
         parent_loop_id: 'dev-loop',
         gate_role: null,
         consult_agent_names: null,
-        position: { x: 1900, y: 420 },
+        position: { x: 2020, y: 460 },
       },
       {
         node_id: 'agent-qa',
@@ -270,11 +270,11 @@ export function createSoftwareFactoryConfigDefinition(
           'Run workspace tests and linters; emit JSON verdict with /tests_passed.',
         output_kind: 'Verdict',
         turn_id: 'turn_3_impl',
-        round_id: 'round_3',
+        round_id: 'round_2',
         parent_loop_id: 'dev-loop',
         gate_role: null,
         consult_agent_names: null,
-        position: { x: 2260, y: 280 },
+        position: { x: 2400, y: 300 },
       },
       {
         node_id: 'agent-review-gate',
@@ -288,11 +288,11 @@ export function createSoftwareFactoryConfigDefinition(
           'Verify visual polish and diff quality before human sign-off.',
         output_kind: 'Verdict',
         turn_id: 'turn_4_assets',
-        round_id: 'round_3',
+        round_id: 'round_2',
         parent_loop_id: null,
         gate_role: 'HumanReview',
         consult_agent_names: null,
-        position: { x: 2800, y: 320 },
+        position: { x: 2980, y: 340 },
       },
       {
         node_id: 'agent-writer',
@@ -310,7 +310,7 @@ export function createSoftwareFactoryConfigDefinition(
         parent_loop_id: null,
         gate_role: null,
         consult_agent_names: null,
-        position: { x: 3200, y: 260 },
+        position: { x: 3400, y: 280 },
       },
       {
         node_id: 'gate-approve-fixes',
@@ -328,7 +328,7 @@ export function createSoftwareFactoryConfigDefinition(
         parent_loop_id: null,
         gate_role: 'AutoDecision',
         consult_agent_names: null,
-        position: { x: 3620, y: 320 },
+        position: { x: 3820, y: 340 },
       },
     ],
     loops: [
@@ -336,35 +336,17 @@ export function createSoftwareFactoryConfigDefinition(
         node_id: 'dev-loop',
         label: 'dev-loop',
         turn_id: 'turn_3_impl',
-        round_id: 'round_3',
+        round_id: 'round_2',
         member_node_ids: [
           'agent-backend-dev',
           'agent-frontend-dev',
           'agent-qa',
         ],
         policy: createDefaultVerdictLoopPolicy(5),
-        position: { x: 1840, y: 200 },
+        position: { x: 1960, y: 120 },
       },
     ],
     connections: [
-      {
-        id: 'edge-sf-start-arch',
-        from_node: 'node-start',
-        from_port: CANONICAL_PORTS.START_OUT,
-        to_node: 'agent-architect',
-        to_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      },
-      {
-        id: 'edge-sf-start-pm-spec',
-        from_node: 'node-start',
-        from_port: CANONICAL_PORTS.START_OUT,
-        to_node: 'agent-pm-spec',
-        to_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      },
       {
         id: 'edge-sf-ws-arch',
         from_node: 'input-workspace',
@@ -595,12 +577,12 @@ export function createNanoBananaStudioConfigDefinition(
     start_node: {
       node_id: 'node-start',
       label: 'Start',
-      position: { x: 40, y: 260 },
+      position: { x: 40, y: 300 },
     },
     end_node: {
       node_id: 'node-end',
       label: 'End',
-      position: { x: 2440, y: 340 },
+      position: { x: 2540, y: 340 },
     },
     rounds: [
       {
@@ -638,8 +620,8 @@ export function createNanoBananaStudioConfigDefinition(
         label: 'Workspace',
         media_kind: 'Workspace',
         value: makeWorkspaceValue(resolvedRepoPath),
-        turn_id: null,
-        position: { x: 220, y: 140 },
+        turn_id: 'turn_1_brief',
+        position: { x: 260, y: 140 },
       },
       {
         node_id: 'input-reference-image',
@@ -655,8 +637,8 @@ export function createNanoBananaStudioConfigDefinition(
             producer_node: 'input-reference-image',
           },
         },
-        turn_id: null,
-        position: { x: 220, y: 380 },
+        turn_id: 'turn_1_brief',
+        position: { x: 260, y: 420 },
       },
     ],
     agents: [
@@ -676,7 +658,7 @@ export function createNanoBananaStudioConfigDefinition(
         parent_loop_id: null,
         gate_role: null,
         consult_agent_names: ['Nano Banana Artist'],
-        position: { x: 600, y: 260 },
+        position: { x: 640, y: 280 },
       },
       {
         node_id: 'agent-artist',
@@ -694,7 +676,7 @@ export function createNanoBananaStudioConfigDefinition(
         parent_loop_id: 'asset-loop',
         gate_role: null,
         consult_agent_names: null,
-        position: { x: 1120, y: 260 },
+        position: { x: 1200, y: 260 },
       },
       {
         node_id: 'agent-qa',
@@ -712,7 +694,7 @@ export function createNanoBananaStudioConfigDefinition(
         parent_loop_id: 'asset-loop',
         gate_role: null,
         consult_agent_names: null,
-        position: { x: 1480, y: 260 },
+        position: { x: 1580, y: 260 },
       },
       {
         node_id: 'agent-frontend-dev',
@@ -730,7 +712,7 @@ export function createNanoBananaStudioConfigDefinition(
         parent_loop_id: null,
         gate_role: null,
         consult_agent_names: null,
-        position: { x: 2020, y: 260 },
+        position: { x: 2140, y: 260 },
       },
     ],
     loops: [
@@ -741,19 +723,10 @@ export function createNanoBananaStudioConfigDefinition(
         round_id: 'round_1',
         member_node_ids: ['agent-artist', 'agent-qa'],
         policy: createDefaultVerdictLoopPolicy(4),
-        position: { x: 1060, y: 200 },
+        position: { x: 1140, y: 140 },
       },
     ],
     connections: [
-      {
-        id: 'edge-nb-start-pm',
-        from_node: 'node-start',
-        from_port: CANONICAL_PORTS.START_OUT,
-        to_node: 'agent-pm',
-        to_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      },
       {
         id: 'edge-nb-ws-pm',
         from_node: 'input-workspace',
@@ -885,12 +858,12 @@ export function createCodeVerificationLoopConfigDefinition(
     start_node: {
       node_id: 'node-start',
       label: 'Start',
-      position: { x: 40, y: 260 },
+      position: { x: 40, y: 300 },
     },
     end_node: {
       node_id: 'node-end',
       label: 'End',
-      position: { x: 2440, y: 340 },
+      position: { x: 2540, y: 340 },
     },
     rounds: [
       {
@@ -928,8 +901,8 @@ export function createCodeVerificationLoopConfigDefinition(
         label: 'Workspace',
         media_kind: 'Workspace',
         value: makeWorkspaceValue(resolvedRepoPath),
-        turn_id: null,
-        position: { x: 220, y: 140 },
+        turn_id: 'turn_1_design',
+        position: { x: 260, y: 140 },
       },
       {
         node_id: 'input-code-snippet',
@@ -938,8 +911,8 @@ export function createCodeVerificationLoopConfigDefinition(
         value: {
           Text: 'pub fn evaluate_loop_break(ctx: &ExecutionContext) -> Option<BreakReason> {\n  None\n}',
         },
-        turn_id: null,
-        position: { x: 220, y: 380 },
+        turn_id: 'turn_1_design',
+        position: { x: 260, y: 420 },
       },
     ],
     agents: [
@@ -959,7 +932,7 @@ export function createCodeVerificationLoopConfigDefinition(
         parent_loop_id: null,
         gate_role: null,
         consult_agent_names: ['Backend Dev'],
-        position: { x: 600, y: 260 },
+        position: { x: 640, y: 280 },
       },
       {
         node_id: 'agent-backend-dev',
@@ -977,7 +950,7 @@ export function createCodeVerificationLoopConfigDefinition(
         parent_loop_id: 'verify-loop',
         gate_role: null,
         consult_agent_names: null,
-        position: { x: 1120, y: 260 },
+        position: { x: 1200, y: 260 },
       },
       {
         node_id: 'agent-qa',
@@ -995,7 +968,7 @@ export function createCodeVerificationLoopConfigDefinition(
         parent_loop_id: 'verify-loop',
         gate_role: null,
         consult_agent_names: null,
-        position: { x: 1480, y: 260 },
+        position: { x: 1580, y: 260 },
       },
       {
         node_id: 'agent-writer',
@@ -1013,7 +986,7 @@ export function createCodeVerificationLoopConfigDefinition(
         parent_loop_id: null,
         gate_role: null,
         consult_agent_names: null,
-        position: { x: 2020, y: 260 },
+        position: { x: 2140, y: 260 },
       },
     ],
     loops: [
@@ -1024,19 +997,10 @@ export function createCodeVerificationLoopConfigDefinition(
         round_id: 'round_1',
         member_node_ids: ['agent-backend-dev', 'agent-qa'],
         policy: createDefaultVerdictLoopPolicy(5),
-        position: { x: 1060, y: 200 },
+        position: { x: 1140, y: 140 },
       },
     ],
     connections: [
-      {
-        id: 'edge-cv-start-arch',
-        from_node: 'node-start',
-        from_port: CANONICAL_PORTS.START_OUT,
-        to_node: 'agent-architect',
-        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      },
       {
         id: 'edge-cv-ws-arch',
         from_node: 'input-workspace',
@@ -1158,12 +1122,12 @@ export function createDirectCliHarnessConfigDefinition(
     start_node: {
       node_id: 'node-start',
       label: 'Start',
-      position: { x: 40, y: 260 },
+      position: { x: 40, y: 300 },
     },
     end_node: {
       node_id: 'node-end',
       label: 'End',
-      position: { x: 1020, y: 340 },
+      position: { x: 1040, y: 340 },
     },
     rounds: [
       {
@@ -1190,8 +1154,8 @@ export function createDirectCliHarnessConfigDefinition(
         label: 'Workspace',
         media_kind: 'Workspace',
         value: makeWorkspaceValue(resolvedRepoPath),
-        turn_id: null,
-        position: { x: 220, y: 140 },
+        turn_id: 'turn_1_exec',
+        position: { x: 260, y: 140 },
       },
       {
         node_id: 'input-prompt',
@@ -1200,8 +1164,8 @@ export function createDirectCliHarnessConfigDefinition(
         value: {
           Text: 'Inspect the repository and execute the requested task directly.',
         },
-        turn_id: null,
-        position: { x: 220, y: 380 },
+        turn_id: 'turn_1_exec',
+        position: { x: 260, y: 420 },
       },
     ],
     agents: [
@@ -1220,20 +1184,11 @@ export function createDirectCliHarnessConfigDefinition(
         parent_loop_id: null,
         gate_role: null,
         consult_agent_names: null,
-        position: { x: 600, y: 260 },
+        position: { x: 640, y: 280 },
       },
     ],
     loops: [],
     connections: [
-      {
-        id: 'edge-cli-start-agy',
-        from_node: 'node-start',
-        from_port: CANONICAL_PORTS.START_OUT,
-        to_node: 'agent-antigravity',
-        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      },
       {
         id: 'edge-cli-ws-agy',
         from_node: 'input-workspace',
@@ -1377,20 +1332,20 @@ export function createBlankTurnAwareFlow(name?: string): FlowGraph {
     start_node: {
       node_id: 'node-start',
       label: 'Start',
-      position: { x: 40, y: 260 },
+      position: { x: 40, y: 280 },
     },
     end_node: {
       node_id: 'node-end',
       label: 'End',
-      position: { x: 680, y: 260 },
+      position: { x: 640, y: 280 },
     },
     rounds: [
       {
         id: 'round_1',
         order_index: 1,
         short_label: 'R1',
-        title: 'Round 1',
-        turn_ids: ['turn_1_spec', 'turn_2_impl'],
+        title: 'Round 1 · Initial Pass',
+        turn_ids: ['turn_1_spec'],
         auto_advance: true,
       },
     ],
@@ -1399,13 +1354,7 @@ export function createBlankTurnAwareFlow(name?: string): FlowGraph {
         id: 'turn_1_spec',
         order_index: 1,
         title: '1 Spec',
-        description: 'Gather workspace inputs and plan execution',
-      },
-      {
-        id: 'turn_2_impl',
-        order_index: 2,
-        title: '2 Implementation',
-        description: 'Run agents and produce deliverables',
+        description: 'Initial turn — add inputs or agents here',
       },
     ],
     inputs: [
@@ -1415,7 +1364,7 @@ export function createBlankTurnAwareFlow(name?: string): FlowGraph {
         media_kind: 'Workspace',
         value: makeWorkspaceValue('.'),
         turn_id: 'turn_1_spec',
-        position: { x: 260, y: 200 },
+        position: { x: 260, y: 220 },
       },
     ],
     agents: [],

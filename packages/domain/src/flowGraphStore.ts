@@ -58,6 +58,13 @@ export interface NodePositionUpdate {
   readonly position: NodePosition;
 }
 
+export interface FlowRoundPatch {
+  readonly title?: string | undefined;
+  readonly short_label?: string | undefined;
+  readonly turn_ids?: readonly string[] | undefined;
+  readonly auto_advance?: boolean | undefined;
+}
+
 export interface FlowGraphStoreState {
   readonly flowId: FlowId;
   readonly name: string;
@@ -77,7 +84,11 @@ export interface FlowGraphStoreState {
   readonly assignNodeToTurn: (nodeId: NodeId, turnId: string | null) => void;
   readonly moveTurnNodes: (turnId: string, dx: number, dy: number) => void;
   readonly autoLayoutGraph: () => void;
-  readonly addFlowRound: (title?: string) => FlowRoundDef;
+  readonly addFlowRound: (
+    title?: string,
+    turnIds?: readonly string[],
+  ) => FlowRoundDef;
+  readonly updateFlowRound: (roundId: string, patch: FlowRoundPatch) => void;
   readonly removeFlowRound: (roundId: string) => void;
   readonly setActiveFlowRound: (roundId: string | null) => void;
   readonly ensureStartAndEndNodes: () => void;
@@ -406,6 +417,28 @@ function buildFlowGraph(fields: {
   return base;
 }
 
+function resolveSortedValidTurnIds(
+  turns: readonly FlowTurnDef[],
+  candidateTurnIds: readonly string[],
+): string[] {
+  const orderByTurnId = new Map<string, number>();
+  for (const turn of turns) {
+    orderByTurnId.set(turn.id, turn.order_index);
+  }
+  const uniqueValid: string[] = [];
+  const seen = new Set<string>();
+  for (const id of candidateTurnIds) {
+    if (orderByTurnId.has(id) && !seen.has(id)) {
+      seen.add(id);
+      uniqueValid.push(id);
+    }
+  }
+  uniqueValid.sort(
+    (a, b) => (orderByTurnId.get(a) ?? 0) - (orderByTurnId.get(b) ?? 0),
+  );
+  return uniqueValid;
+}
+
 function generateEdgeId(
   existingEdges: readonly FlowEdge[],
   params: ConnectEdgeParams,
@@ -698,8 +731,9 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       });
     },
 
-    addFlowRound(title?: string): FlowRoundDef {
+    addFlowRound(title?: string, turnIds?: readonly string[]): FlowRoundDef {
       const state = get();
+      const existingTurns = state.flowUiMeta?.turns ?? [];
       const existingRounds = state.flowUiMeta?.rounds ?? [];
       let maxOrder = 0;
       for (const round of existingRounds) {
@@ -718,6 +752,10 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         suffix += 1;
       }
       const trimmedTitle = title?.trim() ?? '';
+      const resolvedTurnIds =
+        turnIds !== undefined && turnIds.length > 0
+          ? resolveSortedValidTurnIds(existingTurns, turnIds)
+          : [];
       const newRound: FlowRoundDef = {
         id: candidateId,
         order_index: nextOrder,
@@ -726,7 +764,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           trimmedTitle.length > 0
             ? trimmedTitle
             : `Round ${String(nextOrder)}`,
-        turn_ids: [],
+        turn_ids: resolvedTurnIds,
         auto_advance: true,
       };
       const baseMeta = cloneFlowUiMeta(state.flowUiMeta) ?? {
@@ -748,6 +786,69 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         isDirty: true,
       });
       return newRound;
+    },
+
+    updateFlowRound(roundId: string, patch: FlowRoundPatch): void {
+      set((state) => {
+        if (state.flowUiMeta === null) {
+          return state;
+        }
+        const existingRounds = state.flowUiMeta.rounds ?? [];
+        const target = existingRounds.find((round) => round.id === roundId);
+        if (target === undefined) {
+          return state;
+        }
+
+        const nextTitle =
+          patch.title !== undefined && patch.title.trim().length > 0
+            ? patch.title.trim()
+            : target.title;
+        const nextShortLabel =
+          patch.short_label !== undefined &&
+          patch.short_label.trim().length > 0
+            ? patch.short_label.trim()
+            : target.short_label;
+        const nextTurnIds =
+          patch.turn_ids !== undefined
+            ? resolveSortedValidTurnIds(state.flowUiMeta.turns, patch.turn_ids)
+            : [...target.turn_ids];
+        const nextAutoAdvance =
+          patch.auto_advance !== undefined
+            ? patch.auto_advance
+            : target.auto_advance;
+
+        const turnIdsUnchanged =
+          nextTurnIds.length === target.turn_ids.length &&
+          nextTurnIds.every((id, idx) => id === target.turn_ids[idx]);
+        if (
+          nextTitle === target.title &&
+          nextShortLabel === target.short_label &&
+          nextAutoAdvance === target.auto_advance &&
+          turnIdsUnchanged
+        ) {
+          return state;
+        }
+
+        const nextRounds = existingRounds.map((round) =>
+          round.id === roundId
+            ? {
+                ...round,
+                title: nextTitle,
+                short_label: nextShortLabel,
+                turn_ids: nextTurnIds,
+                auto_advance: nextAutoAdvance,
+              }
+            : round,
+        );
+
+        return {
+          flowUiMeta: {
+            ...state.flowUiMeta,
+            rounds: nextRounds,
+          },
+          isDirty: true,
+        };
+      });
     },
 
     removeFlowRound(roundId: string): void {

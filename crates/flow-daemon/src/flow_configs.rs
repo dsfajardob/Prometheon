@@ -27,7 +27,7 @@ use crate::{
 pub const FLOWS_SUBDIR: &str = "flows";
 pub const FLOW_TEMPLATES_SUBDIR: &str = "flow-templates";
 const FLOW_TEMPLATES_SEEDED_MARKER: &str = ".seeded";
-const FLOW_TEMPLATES_LAYOUT_V2_MARKER: &str = ".layout-v2";
+const FLOW_TEMPLATES_LAYOUT_V3_MARKER: &str = ".layout-v3";
 
 const CANONICAL_TEMPLATE_ORDER: [&str; 4] = [
     "tpl_software_factory",
@@ -191,11 +191,11 @@ pub async fn load_flow_config_document(
 }
 
 /// Seeds `{data_dir}/flow-templates/*.json` once when `.seeded` is absent, and migrates
-/// existing template files once when `.layout-v2` is absent without restoring deleted templates.
+/// existing template files once when `.layout-v3` is absent without restoring deleted templates.
 pub async fn ensure_flow_templates_seeded(data_dir: &Path) -> Result<(), DaemonError> {
     let templates_dir = data_dir.join(FLOW_TEMPLATES_SUBDIR);
     let marker_path = templates_dir.join(FLOW_TEMPLATES_SEEDED_MARKER);
-    let layout_v2_path = templates_dir.join(FLOW_TEMPLATES_LAYOUT_V2_MARKER);
+    let layout_v3_path = templates_dir.join(FLOW_TEMPLATES_LAYOUT_V3_MARKER);
     let engine = TurnRoundFlowEngine;
 
     if !marker_path.exists() {
@@ -208,11 +208,11 @@ pub async fn ensure_flow_templates_seeded(data_dir: &Path) -> Result<(), DaemonE
         }
 
         atomic_write_text(&marker_path, "seeded\n").await?;
-        atomic_write_text(&layout_v2_path, "layout-v2\n").await?;
+        atomic_write_text(&layout_v3_path, "layout-v3\n").await?;
         return Ok(());
     }
 
-    if !layout_v2_path.exists() {
+    if !layout_v3_path.exists() {
         for template in preconfigured_flow_graph_templates() {
             let path = flow_template_config_path(data_dir, &template.id);
             if path.exists() {
@@ -221,7 +221,7 @@ pub async fn ensure_flow_templates_seeded(data_dir: &Path) -> Result<(), DaemonE
                 atomic_write_text(&path, &format!("{pretty}\n")).await?;
             }
         }
-        atomic_write_text(&layout_v2_path, "layout-v2\n").await?;
+        atomic_write_text(&layout_v3_path, "layout-v3\n").await?;
     }
 
     Ok(())
@@ -489,7 +489,7 @@ mod tests {
         let templates = list_flow_template_graphs(tmp.path()).await?;
         assert_eq!(templates.len(), 4);
         assert!(tmp.path().join(FLOW_TEMPLATES_SUBDIR).join(FLOW_TEMPLATES_SEEDED_MARKER).exists());
-        assert!(tmp.path().join(FLOW_TEMPLATES_SUBDIR).join(FLOW_TEMPLATES_LAYOUT_V2_MARKER).exists());
+        assert!(tmp.path().join(FLOW_TEMPLATES_SUBDIR).join(FLOW_TEMPLATES_LAYOUT_V3_MARKER).exists());
 
         delete_flow_template_on_disk(tmp.path(), &FlowId::from("tpl_direct_cli_harness")).await?;
         let remaining = list_flow_template_graphs(tmp.path()).await?;
@@ -504,7 +504,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn layout_v2_migration_refreshes_existing_templates_without_restoring_deleted()
+    async fn layout_v3_migration_refreshes_existing_templates_without_restoring_deleted()
     -> Result<(), Box<dyn std::error::Error>> {
         let tmp = TempDir::new()?;
         let templates_dir = tmp.path().join(FLOW_TEMPLATES_SUBDIR);
@@ -535,7 +535,7 @@ mod tests {
                 .iter()
                 .any(|t| t.id.as_str() == "tpl_direct_cli_harness")
         );
-        assert!(templates_dir.join(FLOW_TEMPLATES_LAYOUT_V2_MARKER).exists());
+        assert!(templates_dir.join(FLOW_TEMPLATES_LAYOUT_V3_MARKER).exists());
 
         let sf = migrated
             .iter()

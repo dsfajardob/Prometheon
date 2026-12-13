@@ -141,11 +141,11 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     expect(turn4.consultAgentNames).toEqual([]);
     expect(turn5.consultAgentNames).toEqual([]);
 
-    // Footer height adds 36px when consultAgentNames.length > 0
-    expect(turn4.height).toBe(64 + 112 + 32);
-    expect(turn2.height).toBe(64 + 224 + 32 + 36);
-    expect(turn5.height).toBe(64 + 224 + 32);
-    expect(turn2.height - turn5.height).toBe(36);
+    // Footer height adds 40px when consultAgentNames.length > 0
+    expect(turn4.height).toBe(72 + 112 + 40);
+    expect(turn2.height).toBe(72 + 224 + 40 + 40);
+    expect(turn5.height).toBe(72 + 224 + 40);
+    expect(turn2.height - turn5.height).toBe(40);
 
     for (let i = 0; i < containers.length; i += 1) {
       for (let j = i + 1; j < containers.length; j += 1) {
@@ -266,9 +266,7 @@ describe('Declarative built-in FlowConfigFile templates and blank flows', () => 
       expect(def.engine_class).toBe('TurnRoundFlowEngine');
       expect(def.rounds.length).toBeGreaterThanOrEqual(1);
       expect(def.turns.length).toBeGreaterThanOrEqual(1);
-      expect(
-        def.connections.some((c) => c.from_node === def.start_node.node_id),
-      ).toBe(true);
+      expect(def.start_node.node_id).toBe('node-start');
       expect(
         def.connections.some((c) => c.to_node === def.end_node.node_id),
       ).toBe(true);
@@ -282,11 +280,15 @@ describe('Declarative built-in FlowConfigFile templates and blank flows', () => 
       'R2',
       'R3',
     ]);
-    expect(sfGraph.ui_meta?.rounds?.[2]?.turn_ids).toEqual([
+    expect(sfGraph.ui_meta?.rounds?.[0]?.turn_ids).toEqual([
+      'turn_1_spec',
+      'turn_2_plan',
+    ]);
+    expect(sfGraph.ui_meta?.rounds?.[1]?.turn_ids).toEqual([
       'turn_3_impl',
       'turn_4_assets',
-      'turn_5_ship',
     ]);
+    expect(sfGraph.ui_meta?.rounds?.[2]?.turn_ids).toEqual(['turn_5_ship']);
     expect(sfGraph.ui_meta?.rounds?.[2]?.auto_advance).toBe(true);
     expect(
       sfGraph.edges.some((e) => e.interaction === 'NextRound'),
@@ -296,10 +298,7 @@ describe('Declarative built-in FlowConfigFile templates and blank flows', () => 
     expect(blank.name).toBe('My Blank Flow');
     expect(blank.nodes.some((n) => 'Start' in n.kind)).toBe(true);
     expect(blank.nodes.some((n) => 'End' in n.kind)).toBe(true);
-    expect(blank.ui_meta?.turns.map((t) => t.title)).toEqual([
-      '1 Spec',
-      '2 Implementation',
-    ]);
+    expect(blank.ui_meta?.turns.map((t) => t.title)).toEqual(['1 Spec']);
     expect(blank.ui_meta?.rounds?.map((r) => r.short_label)).toEqual(['R1']);
     expect(validateFlowGraph(blank)).toEqual([]);
 
@@ -336,6 +335,44 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
       'round_1',
     );
 
+    // Add a second turn and test addFlowRound(title, turnIds) + updateFlowRound + empty turn container
+    const addedTurn = useFlowGraphStore
+      .getState()
+      .addFlowTurn('2 Build', 'Build deliverables');
+    const containersWithEmpty = turnRoundFlowEngine.computeTurnGroupContainers(
+      useFlowGraphStore.getState().toFlowGraph(),
+    );
+    expect(containersWithEmpty).toHaveLength(2);
+    const emptyContainer = containersWithEmpty[1]!;
+    expect(emptyContainer.turn.id).toBe(addedTurn.id);
+    expect(emptyContainer.width).toBe(280);
+    expect(emptyContainer.height).toBe(200);
+    expect(emptyContainer.memberNodeIds).toEqual([]);
+    expect(emptyContainer.x).toBeGreaterThanOrEqual(
+      containersWithEmpty[0]!.x + containersWithEmpty[0]!.width + 100,
+    );
+
+    const customRound = useFlowGraphStore
+      .getState()
+      .addFlowRound('Build Pass', [addedTurn.id, 'nonexistent_turn', 'turn_1_spec']);
+    expect(customRound.turn_ids).toEqual(['turn_1_spec', addedTurn.id]);
+
+    useFlowGraphStore.getState().updateFlowRound(customRound.id, {
+      title: '  Updated Build Pass  ',
+      short_label: 'R-B',
+      turn_ids: [addedTurn.id],
+      auto_advance: false,
+    });
+    const updatedRound = useFlowGraphStore
+      .getState()
+      .flowUiMeta?.rounds?.find((r) => r.id === customRound.id);
+    expect(updatedRound?.title).toBe('Updated Build Pass');
+    expect(updatedRound?.short_label).toBe('R-B');
+    expect(updatedRound?.turn_ids).toEqual([addedTurn.id]);
+    expect(updatedRound?.auto_advance).toBe(false);
+
+    useFlowGraphStore.getState().removeFlowRound(customRound.id);
+    useFlowGraphStore.getState().removeFlowTurn(addedTurn.id);
     useFlowGraphStore.getState().removeFlowRound(r2.id);
     expect(useFlowGraphStore.getState().flowUiMeta?.rounds).toHaveLength(1);
 

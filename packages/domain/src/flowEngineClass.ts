@@ -91,10 +91,19 @@ const TURN_CONTAINER_TONES: readonly TurnContainerTone[] = [
   'sky',
 ];
 
-const CONTAINER_PADDING_X = 36;
-const CONTAINER_HEADER_HEIGHT = 64;
-const CONTAINER_PADDING_BOTTOM = 32;
-const CONTAINER_FOOTER_CONSULT_HEIGHT = 36;
+const CONTAINER_PADDING_X = 44;
+const CONTAINER_HEADER_HEIGHT = 72;
+const CONTAINER_PADDING_BOTTOM = 40;
+const CONTAINER_FOOTER_CONSULT_HEIGHT = 40;
+const EMPTY_TURN_WIDTH = 280;
+const EMPTY_TURN_HEIGHT = 200;
+const EMPTY_TURN_GAP_X = 100;
+const EMPTY_TURN_DEFAULT_X = 240;
+const EMPTY_TURN_DEFAULT_Y = 180;
+const EMPTY_TURN_MIN_CLEARANCE_X = 36;
+const LOOP_CONTAINER_MARGIN_X = 8;
+const LOOP_CONTAINER_MARGIN_TOP = 8;
+const LOOP_CONTAINER_MARGIN_BOTTOM = 12;
 const ENDPOINT_WIDTH = 128;
 const ENDPOINT_HEIGHT = 48;
 const INPUT_CARD_WIDTH = 280;
@@ -109,13 +118,14 @@ const CARD_OVERLAP_TOLERANCE_PX = 16;
 const LAYOUT_GRID_PX = 20;
 const LAYOUT_MID_Y = 280;
 const LAYOUT_MIN_TOP_Y = 140;
+const LAYOUT_LOOP_MIN_TOP_Y = 100;
 const LAYOUT_COL_GAP_X = 72;
 const LAYOUT_TURN_GAP_X = 140;
 const LAYOUT_CORRIDOR_GAP_X = 100;
 const LAYOUT_LOOP_INNER_OFFSET_X = 60;
-const LAYOUT_LOOP_HEADER_OFFSET_Y = 40;
-const LAYOUT_LOOP_HEADER_CLEARANCE = 112;
-const LAYOUT_VERTICAL_GAP_Y = 56;
+const LAYOUT_LOOP_INNER_GAP_X = 80;
+const LAYOUT_LOOP_HEADER_CLEARANCE = 120;
+const LAYOUT_VERTICAL_GAP_Y = 64;
 const LAYOUT_INPUT_GAP_Y = 48;
 
 let duplicateCounter = 0;
@@ -478,16 +488,28 @@ function buildLoopBlockLayout(
     group.memberNodeIds,
     forwardEdges,
   );
-  const memberAbsPositions = new Map<NodeId, { readonly x: number; readonly y: number }>();
+  if (memberCols.length === 0) {
+    return {
+      memberOffsets: new Map(),
+      loopHeaderOffsetY: 0,
+      width: LOOP_PACKAGE_MIN_WIDTH,
+      height: LOOP_PACKAGE_MIN_HEIGHT,
+      topOffsetFromMinMemberY: 0,
+    };
+  }
 
-  let innerX = LAYOUT_LOOP_INNER_OFFSET_X;
-  let minMemberY = Number.POSITIVE_INFINITY;
-  let maxMemberX = Number.NEGATIVE_INFINITY;
-  let maxMemberBottom = Number.NEGATIVE_INFINITY;
+  interface ColumnMetric {
+    readonly col: readonly NodeId[];
+    readonly maxCardWidth: number;
+    readonly totalHeight: number;
+  }
+
+  const colMetrics: ColumnMetric[] = [];
+  let maxTotalHeight = 0;
 
   for (const col of memberCols) {
+    let maxCardWidth = 0;
     const heights: number[] = [];
-    let maxColWidth = ESTIMATED_NODE_CARD_WIDTH;
     for (const id of col) {
       const node = nodeMap.get(id);
       if (node === undefined) {
@@ -495,20 +517,34 @@ function buildLoopBlockLayout(
       }
       const dims = getNodeCardDimensions(node);
       heights.push(dims.height);
-      if (dims.width > maxColWidth) {
-        maxColWidth = dims.width;
+      if (dims.width > maxCardWidth) {
+        maxCardWidth = dims.width;
       }
     }
-
     const totalHeight =
       heights.reduce((sum, h) => sum + h, 0) +
       LAYOUT_VERTICAL_GAP_Y * Math.max(0, heights.length - 1);
+    if (totalHeight > maxTotalHeight) {
+      maxTotalHeight = totalHeight;
+    }
+    colMetrics.push({ col, maxCardWidth, totalHeight });
+  }
+
+  const memberAbsPositions = new Map<NodeId, { readonly x: number; readonly y: number }>();
+  const blockMidY = LAYOUT_MIN_TOP_Y + maxTotalHeight / 2;
+
+  let innerX = LAYOUT_LOOP_INNER_OFFSET_X;
+  let minMemberY = Number.POSITIVE_INFINITY;
+  let maxMemberX = Number.NEGATIVE_INFINITY;
+  let maxMemberBottom = Number.NEGATIVE_INFINITY;
+
+  for (const metric of colMetrics) {
     let currentY = Math.max(
       LAYOUT_MIN_TOP_Y,
-      snapLayoutGrid(LAYOUT_MID_Y - totalHeight / 2),
+      snapLayoutGrid(blockMidY - metric.totalHeight / 2),
     );
 
-    for (const id of col) {
+    for (const id of metric.col) {
       const node = nodeMap.get(id);
       if (node === undefined) {
         continue;
@@ -529,7 +565,9 @@ function buildLoopBlockLayout(
       );
     }
 
-    innerX = snapLayoutGrid(innerX + maxColWidth + 50);
+    innerX = ceilLayoutGrid(
+      innerX + metric.maxCardWidth + LAYOUT_LOOP_INNER_GAP_X,
+    );
   }
 
   if (minMemberY === Number.POSITIVE_INFINITY) {
@@ -543,7 +581,7 @@ function buildLoopBlockLayout(
   }
 
   const groupTop = minMemberY - LAYOUT_LOOP_HEADER_CLEARANCE;
-  const groupLeft = LAYOUT_LOOP_INNER_OFFSET_X - LOOP_PACKAGE_PADDING_X;
+  const groupLeft = 0;
   const groupRight = Math.max(
     groupLeft + LOOP_PACKAGE_MIN_WIDTH,
     maxMemberX + ESTIMATED_NODE_CARD_WIDTH + LOOP_PACKAGE_PADDING_X,
@@ -563,11 +601,32 @@ function buildLoopBlockLayout(
 
   return {
     memberOffsets,
-    loopHeaderOffsetY: minMemberY - LAYOUT_LOOP_HEADER_OFFSET_Y - groupTop,
+    loopHeaderOffsetY: 0,
     width: groupRight - groupLeft,
     height: groupBottom - groupTop,
     topOffsetFromMinMemberY: minMemberY - groupTop,
   };
+}
+
+function placeVerticalStackCentered(
+  items: readonly { readonly id: NodeId; readonly height: number }[],
+  x: number,
+  gapY: number,
+  minTopY: number,
+  centerY: number,
+  positions: Map<NodeId, { readonly x: number; readonly y: number }>,
+): void {
+  if (items.length === 0) {
+    return;
+  }
+  const totalHeight =
+    items.reduce((sum, item) => sum + item.height, 0) +
+    gapY * Math.max(0, items.length - 1);
+  let y = Math.max(minTopY, snapLayoutGrid(centerY - totalHeight / 2));
+  for (const item of items) {
+    positions.set(item.id, { x: snapLayoutGrid(x), y });
+    y = ceilLayoutGrid(y + item.height + gapY);
+  }
 }
 
 function placeVerticalStack(
@@ -577,17 +636,7 @@ function placeVerticalStack(
   minTopY: number,
   positions: Map<NodeId, { readonly x: number; readonly y: number }>,
 ): void {
-  if (items.length === 0) {
-    return;
-  }
-  const totalHeight =
-    items.reduce((sum, item) => sum + item.height, 0) +
-    gapY * Math.max(0, items.length - 1);
-  let y = Math.max(minTopY, snapLayoutGrid(LAYOUT_MID_Y - totalHeight / 2));
-  for (const item of items) {
-    positions.set(item.id, { x: snapLayoutGrid(x), y });
-    y = ceilLayoutGrid(y + item.height + gapY);
-  }
+  placeVerticalStackCentered(items, x, gapY, minTopY, LAYOUT_MID_Y, positions);
 }
 
 function layoutColumnsHorizontally(
@@ -661,9 +710,7 @@ function layoutColumnsHorizontally(
       LAYOUT_VERTICAL_GAP_Y * Math.max(0, colItems.length - 1);
 
     const containsLoop = colItems.some((item) => item.kind === 'loop');
-    const minTopY = containsLoop
-      ? Math.max(20, LAYOUT_MIN_TOP_Y - LAYOUT_LOOP_HEADER_CLEARANCE)
-      : LAYOUT_MIN_TOP_Y;
+    const minTopY = containsLoop ? LAYOUT_LOOP_MIN_TOP_Y : LAYOUT_MIN_TOP_Y;
 
     let currentY = Math.max(
       minTopY,
@@ -676,7 +723,7 @@ function layoutColumnsHorizontally(
         const loopLeft = colX;
         const loopTop = currentY;
         positions.set(item.id, {
-          x: snapLayoutGrid(loopLeft + LAYOUT_LOOP_INNER_OFFSET_X),
+          x: snapLayoutGrid(loopLeft),
           y: snapLayoutGrid(loopTop + loopBlock.loopHeaderOffsetY),
         });
         for (const [memberId, offset] of loopBlock.memberOffsets.entries()) {
@@ -866,10 +913,10 @@ export function autoLayoutFlowGraph(graph: FlowGraph): FlowGraph {
 
   const positions = new Map<NodeId, { readonly x: number; readonly y: number }>();
 
-  // 1. Start nodes at x = 40
-  if (startNodes.length > 0) {
+  // 1. Pre-turn Input nodes (turn_id === null) at x = 40
+  if (preTurnInputNodes.length > 0) {
     placeVerticalStack(
-      startNodes.map((n) => ({
+      preTurnInputNodes.map((n) => ({
         id: n.id,
         height: getNodeCardDimensions(n).height,
       })),
@@ -880,30 +927,16 @@ export function autoLayoutFlowGraph(graph: FlowGraph): FlowGraph {
     );
   }
 
-  // 2. Pre-turn Input nodes at x = 220
-  if (preTurnInputNodes.length > 0) {
-    placeVerticalStack(
-      preTurnInputNodes.map((n) => ({
-        id: n.id,
-        height: getNodeCardDimensions(n).height,
-      })),
-      220,
-      LAYOUT_INPUT_GAP_Y,
-      LAYOUT_MIN_TOP_Y,
-      positions,
-    );
-  }
-
   let cursorX: number;
   if (preTurnInputNodes.length > 0) {
-    cursorX = 600;
+    cursorX = startNodes.length > 0 ? 620 : 400;
   } else if (startNodes.length > 0) {
-    cursorX = 280;
+    cursorX = 260;
   } else {
-    cursorX = 40;
+    cursorX = 80;
   }
 
-  // 3a. Any unassigned middle nodes with no upstream turn (e.g. turnless flows)
+  // 2a. Any unassigned middle nodes with no upstream turn (e.g. turnless flows)
   if (preTurnMiddleIds.length > 0) {
     const cols = computeTopologicalSubColumns(preTurnMiddleIds, forwardEdges);
     const maxRight = layoutColumnsHorizontally(
@@ -918,7 +951,7 @@ export function autoLayoutFlowGraph(graph: FlowGraph): FlowGraph {
     cursorX = snapLayoutGrid(maxRight + LAYOUT_CORRIDOR_GAP_X);
   }
 
-  // 3b. Ordered turns + post-turn corridors
+  // 2b. Ordered turns + post-turn corridors
   for (let i = 0; i < sortedTurns.length; i += 1) {
     const turn = sortedTurns[i];
     if (turn === undefined) {
@@ -936,7 +969,13 @@ export function autoLayoutFlowGraph(graph: FlowGraph): FlowGraph {
         forwardEdges,
         positions,
       );
-      const turnRightBorder = maxContentRight + CONTAINER_PADDING_X;
+      const hasPackagedLoop = members.some((memberId) => {
+        const group = loopGroupByControllerId.get(memberId);
+        return group !== undefined && group.memberNodeIds.length > 0;
+      });
+      const loopRightExtra = hasPackagedLoop ? LOOP_CONTAINER_MARGIN_X : 0;
+      const turnRightBorder =
+        maxContentRight + loopRightExtra + CONTAINER_PADDING_X;
 
       const corridorIds = corridorAfterTurn.get(i) ?? [];
       if (corridorIds.length > 0) {
@@ -961,15 +1000,27 @@ export function autoLayoutFlowGraph(graph: FlowGraph): FlowGraph {
         cursorX = snapLayoutGrid(turnRightBorder + LAYOUT_TURN_GAP_X);
       }
     } else {
+      const isInitialEmptyTurn =
+        i === 0 &&
+        preTurnInputNodes.length === 0 &&
+        preTurnMiddleIds.length === 0;
+      const emptyLeft = isInitialEmptyTurn
+        ? EMPTY_TURN_DEFAULT_X
+        : cursorX - CONTAINER_PADDING_X;
+      const emptyRight = emptyLeft + EMPTY_TURN_WIDTH;
+
       const corridorIds = corridorAfterTurn.get(i) ?? [];
       if (corridorIds.length > 0) {
         const corridorCols = computeTopologicalSubColumns(
           corridorIds,
           forwardEdges,
         );
+        const corridorStart = snapLayoutGrid(
+          emptyRight + LAYOUT_CORRIDOR_GAP_X,
+        );
         const corridorRight = layoutColumnsHorizontally(
           corridorCols,
-          cursorX,
+          corridorStart,
           LAYOUT_CORRIDOR_GAP_X,
           nodeMap,
           loopGroupByControllerId,
@@ -977,15 +1028,87 @@ export function autoLayoutFlowGraph(graph: FlowGraph): FlowGraph {
           positions,
         );
         cursorX = snapLayoutGrid(corridorRight + LAYOUT_TURN_GAP_X);
+      } else {
+        cursorX = snapLayoutGrid(emptyRight + LAYOUT_TURN_GAP_X);
       }
     }
   }
 
-  // 4. End nodes rightmost
+  const intermediateGraph: FlowGraph = {
+    ...graph,
+    nodes: graph.nodes.map((node) => {
+      const pos = positions.get(node.id);
+      return pos !== undefined ? { ...node, position: pos } : node;
+    }),
+  };
+  const turnContainers = computeTurnGroupContainersInternal(intermediateGraph);
+
+  // 3. Start nodes anchored snugly to Initial Turn (or first middle column)
+  if (startNodes.length > 0) {
+    let startX = 40;
+    let startCenterY = LAYOUT_MID_Y;
+
+    const firstTurn = turnContainers[0];
+    if (firstTurn !== undefined) {
+      startX = snapLayoutGrid(firstTurn.x - 180);
+      startCenterY = firstTurn.y + firstTurn.height / 2;
+    } else if (preTurnMiddleIds.length > 0) {
+      let minMiddleX = Number.POSITIVE_INFINITY;
+      let minMiddleY = Number.POSITIVE_INFINITY;
+      let maxMiddleBottom = Number.NEGATIVE_INFINITY;
+      for (const id of preTurnMiddleIds) {
+        const node = nodeMap.get(id);
+        const pos = positions.get(id);
+        if (node === undefined || pos === undefined) {
+          continue;
+        }
+        const dims = getNodeCardDimensions(node);
+        if (pos.x < minMiddleX) {
+          minMiddleX = pos.x;
+        }
+        if (pos.y < minMiddleY) {
+          minMiddleY = pos.y;
+        }
+        if (pos.y + dims.height > maxMiddleBottom) {
+          maxMiddleBottom = pos.y + dims.height;
+        }
+      }
+      if (minMiddleX !== Number.POSITIVE_INFINITY) {
+        startX = snapLayoutGrid(minMiddleX - 180);
+        startCenterY = (minMiddleY + maxMiddleBottom) / 2;
+      }
+    }
+
+    const minStartX =
+      preTurnInputNodes.length > 0
+        ? snapLayoutGrid(40 + INPUT_CARD_WIDTH + 60)
+        : 20;
+    startX = Math.max(minStartX, startX);
+
+    placeVerticalStackCentered(
+      startNodes.map((n) => ({
+        id: n.id,
+        height: getNodeCardDimensions(n).height,
+      })),
+      startX,
+      LAYOUT_INPUT_GAP_Y,
+      20,
+      startCenterY,
+      positions,
+    );
+  }
+
+  // 4. End nodes anchored snugly to rightmost Turn / gate
   if (endNodes.length > 0) {
     let maxRightSoFar = 0;
+    for (const container of turnContainers) {
+      const right = container.x + container.width;
+      if (right > maxRightSoFar) {
+        maxRightSoFar = right;
+      }
+    }
     for (const node of graph.nodes) {
-      if ('End' in node.kind) {
+      if ('Start' in node.kind || 'End' in node.kind) {
         continue;
       }
       const pos = positions.get(node.id);
@@ -997,8 +1120,7 @@ export function autoLayoutFlowGraph(graph: FlowGraph): FlowGraph {
         : undefined;
       if (loopGroup !== undefined && loopGroup.memberNodeIds.length > 0) {
         const block = buildLoopBlockLayout(loopGroup, nodeMap, forwardEdges);
-        const loopLeft = pos.x - LAYOUT_LOOP_INNER_OFFSET_X;
-        const right = loopLeft + block.width;
+        const right = pos.x + block.width;
         if (right > maxRightSoFar) {
           maxRightSoFar = right;
         }
@@ -1010,18 +1132,29 @@ export function autoLayoutFlowGraph(graph: FlowGraph): FlowGraph {
         }
       }
     }
+
+    const populatedContainers = turnContainers.filter(
+      (container) => container.memberNodeIds.length > 0,
+    );
+    const anchorTurn =
+      populatedContainers[populatedContainers.length - 1] ??
+      turnContainers[turnContainers.length - 1];
+    const endCenterY =
+      anchorTurn !== undefined
+        ? anchorTurn.y + anchorTurn.height / 2
+        : LAYOUT_MID_Y;
+
     const endX =
-      maxRightSoFar > 0
-        ? snapLayoutGrid(maxRightSoFar + LAYOUT_CORRIDOR_GAP_X)
-        : 40;
-    placeVerticalStack(
+      maxRightSoFar > 0 ? snapLayoutGrid(maxRightSoFar + 60) : 40;
+    placeVerticalStackCentered(
       endNodes.map((n) => ({
         id: n.id,
         height: getNodeCardDimensions(n).height,
       })),
       endX,
       LAYOUT_INPUT_GAP_Y,
-      LAYOUT_MIN_TOP_Y,
+      20,
+      endCenterY,
       positions,
     );
   }
@@ -1041,6 +1174,194 @@ export function autoLayoutFlowGraph(graph: FlowGraph): FlowGraph {
     ...graph,
     nodes: nextNodes,
   };
+}
+
+function computeTurnGroupContainersInternal(
+  graph: FlowGraph,
+): readonly TurnContainerLayout[] {
+  const turns = graph.ui_meta?.turns ?? [];
+  if (turns.length === 0) {
+    return [];
+  }
+
+  const loopGroups = detectLoopExecutionGroups(graph.nodes, graph.edges);
+  const loopGroupByControllerId = new Map<NodeId, LoopExecutionGroup>(
+    loopGroups.map((group) => [group.loopNodeId, group] as const),
+  );
+  const nodeMap = new Map<NodeId, FlowNode>(
+    graph.nodes.map((node) => [node.id, node] as const),
+  );
+  const loopParentByMemberId = new Map<NodeId, LoopExecutionGroup>();
+  for (const group of loopGroups) {
+    if (group.memberNodeIds.length === 0) {
+      continue;
+    }
+    for (const memberId of group.memberNodeIds) {
+      loopParentByMemberId.set(memberId, group);
+    }
+  }
+
+  const sortedTurns = [...turns].sort(
+    (a, b) => a.order_index - b.order_index,
+  );
+  const slots: (TurnContainerLayout | null)[] = sortedTurns.map(() => null);
+
+  for (let index = 0; index < sortedTurns.length; index += 1) {
+    const turn = sortedTurns[index];
+    if (turn === undefined) {
+      continue;
+    }
+
+    const memberNodes = graph.nodes.filter(
+      (node) => node.ui_meta?.turn_id === turn.id,
+    );
+    if (memberNodes.length === 0) {
+      continue;
+    }
+
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxRight = Number.NEGATIVE_INFINITY;
+    let maxBottom = Number.NEGATIVE_INFINITY;
+
+    const consultAgentNames: string[] = [];
+    const seenConsultNames = new Set<string>();
+
+    for (const node of memberNodes) {
+      const directLoopGroup = 'LoopController' in node.kind
+        ? loopGroupByControllerId.get(node.id)
+        : undefined;
+      const parentLoopGroup = loopParentByMemberId.get(node.id);
+      const parentLoopTurnId =
+        parentLoopGroup !== undefined
+          ? (nodeMap.get(parentLoopGroup.loopNodeId)?.ui_meta?.turn_id ?? null)
+          : null;
+      const enclosedLoopGroup =
+        directLoopGroup !== undefined && directLoopGroup.memberNodeIds.length > 0
+          ? directLoopGroup
+          : parentLoopGroup !== undefined && parentLoopTurnId === turn.id
+            ? parentLoopGroup
+            : undefined;
+
+      let left: number;
+      let top: number;
+      let right: number;
+      let bottom: number;
+
+      if (enclosedLoopGroup !== undefined) {
+        left = enclosedLoopGroup.bounds.x - LOOP_CONTAINER_MARGIN_X;
+        top = enclosedLoopGroup.bounds.y - LOOP_CONTAINER_MARGIN_TOP;
+        right =
+          enclosedLoopGroup.bounds.x +
+          enclosedLoopGroup.bounds.width +
+          LOOP_CONTAINER_MARGIN_X;
+        bottom =
+          enclosedLoopGroup.bounds.y +
+          enclosedLoopGroup.bounds.height +
+          LOOP_CONTAINER_MARGIN_BOTTOM;
+      } else {
+        const dims = getNodeCardDimensions(node);
+        left = node.position.x;
+        top = node.position.y;
+        right = left + dims.width;
+        bottom = top + dims.height;
+      }
+
+      if (left < minX) {
+        minX = left;
+      }
+      if (top < minY) {
+        minY = top;
+      }
+      if (right > maxRight) {
+        maxRight = right;
+      }
+      if (bottom > maxBottom) {
+        maxBottom = bottom;
+      }
+
+      const nodeConsults = node.ui_meta?.consult_agent_names ?? [];
+      for (const agentName of nodeConsults) {
+        const trimmed = agentName.trim();
+        if (trimmed.length > 0 && !seenConsultNames.has(trimmed)) {
+          seenConsultNames.add(trimmed);
+          consultAgentNames.push(trimmed);
+        }
+      }
+    }
+
+    const footerHeight =
+      consultAgentNames.length > 0 ? CONTAINER_FOOTER_CONSULT_HEIGHT : 0;
+    const tone =
+      TURN_CONTAINER_TONES[index % TURN_CONTAINER_TONES.length] ?? 'slate';
+
+    slots[index] = {
+      turn: { ...turn },
+      tone,
+      x: minX - CONTAINER_PADDING_X,
+      y: minY - CONTAINER_HEADER_HEIGHT,
+      width: maxRight - minX + CONTAINER_PADDING_X * 2,
+      height:
+        maxBottom -
+        minY +
+        CONTAINER_HEADER_HEIGHT +
+        CONTAINER_PADDING_BOTTOM +
+        footerHeight,
+      memberNodeIds: memberNodes.map((node) => node.id),
+      consultAgentNames,
+    };
+  }
+
+  for (let index = 0; index < sortedTurns.length; index += 1) {
+    if (slots[index] !== null) {
+      continue;
+    }
+    const turn = sortedTurns[index];
+    if (turn === undefined) {
+      continue;
+    }
+
+    const prevLayout = index > 0 ? slots[index - 1] ?? undefined : undefined;
+    const preferredX =
+      prevLayout !== undefined
+        ? prevLayout.x + prevLayout.width + EMPTY_TURN_GAP_X
+        : EMPTY_TURN_DEFAULT_X;
+    const preferredY =
+      prevLayout !== undefined ? prevLayout.y : EMPTY_TURN_DEFAULT_Y;
+
+    const occupied = slots
+      .filter((slot): slot is TurnContainerLayout => slot !== null)
+      .map((slot) => ({ x: slot.x, right: slot.x + slot.width }))
+      .sort((a, b) => a.x - b.x);
+
+    let candidateX = preferredX;
+    for (const interval of occupied) {
+      if (
+        candidateX - EMPTY_TURN_MIN_CLEARANCE_X < interval.right &&
+        candidateX + EMPTY_TURN_WIDTH + EMPTY_TURN_MIN_CLEARANCE_X > interval.x
+      ) {
+        candidateX = Math.max(
+          candidateX,
+          interval.right + EMPTY_TURN_GAP_X,
+        );
+      }
+    }
+
+    const tone =
+      TURN_CONTAINER_TONES[index % TURN_CONTAINER_TONES.length] ?? 'slate';
+    slots[index] = {
+      turn: { ...turn },
+      tone,
+      x: candidateX,
+      y: preferredY,
+      width: EMPTY_TURN_WIDTH,
+      height: EMPTY_TURN_HEIGHT,
+      memberNodeIds: [],
+      consultAgentNames: [],
+    };
+  }
+
+  return slots.filter((slot): slot is TurnContainerLayout => slot !== null);
 }
 
 function resolveFlowConfigPath(flowId: string, isTemplate: boolean): string {
@@ -1439,110 +1760,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
   }
 
   computeTurnGroupContainers(graph: FlowGraph): readonly TurnContainerLayout[] {
-    const turns = graph.ui_meta?.turns ?? [];
-    if (turns.length === 0) {
-      return [];
-    }
-
-    const loopGroups = detectLoopExecutionGroups(graph.nodes, graph.edges);
-    const loopGroupByControllerId = new Map<NodeId, LoopExecutionGroup>(
-      loopGroups.map((group) => [group.loopNodeId, group] as const),
-    );
-
-    const sortedTurns = [...turns].sort(
-      (a, b) => a.order_index - b.order_index,
-    );
-    const layouts: TurnContainerLayout[] = [];
-
-    for (let index = 0; index < sortedTurns.length; index += 1) {
-      const turn = sortedTurns[index];
-      if (turn === undefined) {
-        continue;
-      }
-
-      const memberNodes = graph.nodes.filter(
-        (node) => node.ui_meta?.turn_id === turn.id,
-      );
-      if (memberNodes.length === 0) {
-        continue;
-      }
-
-      let minX = Number.POSITIVE_INFINITY;
-      let minY = Number.POSITIVE_INFINITY;
-      let maxRight = Number.NEGATIVE_INFINITY;
-      let maxBottom = Number.NEGATIVE_INFINITY;
-
-      const consultAgentNames: string[] = [];
-      const seenConsultNames = new Set<string>();
-
-      for (const node of memberNodes) {
-        const loopGroup = 'LoopController' in node.kind
-          ? loopGroupByControllerId.get(node.id)
-          : undefined;
-        let left: number;
-        let top: number;
-        let right: number;
-        let bottom: number;
-
-        if (loopGroup !== undefined && loopGroup.memberNodeIds.length > 0) {
-          left = loopGroup.bounds.x;
-          top = loopGroup.bounds.y;
-          right = loopGroup.bounds.x + loopGroup.bounds.width;
-          bottom = loopGroup.bounds.y + loopGroup.bounds.height;
-        } else {
-          const dims = getNodeCardDimensions(node);
-          left = node.position.x;
-          top = node.position.y;
-          right = left + dims.width;
-          bottom = top + dims.height;
-        }
-
-        if (left < minX) {
-          minX = left;
-        }
-        if (top < minY) {
-          minY = top;
-        }
-        if (right > maxRight) {
-          maxRight = right;
-        }
-        if (bottom > maxBottom) {
-          maxBottom = bottom;
-        }
-
-        const nodeConsults = node.ui_meta?.consult_agent_names ?? [];
-        for (const agentName of nodeConsults) {
-          const trimmed = agentName.trim();
-          if (trimmed.length > 0 && !seenConsultNames.has(trimmed)) {
-            seenConsultNames.add(trimmed);
-            consultAgentNames.push(trimmed);
-          }
-        }
-      }
-
-      const footerHeight =
-        consultAgentNames.length > 0 ? CONTAINER_FOOTER_CONSULT_HEIGHT : 0;
-      const tone =
-        TURN_CONTAINER_TONES[index % TURN_CONTAINER_TONES.length] ?? 'slate';
-
-      layouts.push({
-        turn: { ...turn },
-        tone,
-        x: minX - CONTAINER_PADDING_X,
-        y: minY - CONTAINER_HEADER_HEIGHT,
-        width: maxRight - minX + CONTAINER_PADDING_X * 2,
-        height:
-          maxBottom -
-          minY +
-          CONTAINER_HEADER_HEIGHT +
-          CONTAINER_PADDING_BOTTOM +
-          footerHeight,
-        memberNodeIds: memberNodes.map((node) => node.id),
-        consultAgentNames,
-      });
-    }
-
-    return layouts;
+    return computeTurnGroupContainersInternal(graph);
   }
 
   hasNodeCardOverlap(graph: FlowGraph): boolean {
