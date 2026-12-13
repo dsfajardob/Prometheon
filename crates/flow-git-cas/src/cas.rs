@@ -1,0 +1,359 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use async_trait::async_trait;
+use flow_contracts::{
+    AssetHandle, AssetKind, AssetStore, Blake3Hash, ContractError, ContractResult, NodeId,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tracing::debug;
+
+const STREAM_BUFFER_BYTES: usize = 64 * 1024;
+static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Pure validation helper ensuring a `Blake3Hash` is exactly 64 lowercase ASCII hex characters.
+///
+/// Rejecting any other characters or lengths prevents path traversal when constructing CAS paths.
+pub fn validate_blake3_hash(hash: &Blake3Hash) -> ContractResult<&str> {
+    let raw = hash.as_str();
+    if raw.len() == 64 && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        Ok(raw)
+    } else {
+        Err(ContractError::InvalidInput(format!(
+            "invalid BLAKE3 hash: expected 64 lowercase ASCII hex characters (got length {})",
+            raw.len()
+        )))
+    }
+}
+
+/// Pure helper computing the relative sharded path `{h[0..2]}/{h[2..4]}/{hash}` for a validated hash.
+fn sharded_blob_path(blobs_dir: &Path, hash: &Blake3Hash) -> ContractResult<PathBuf> {
+    let valid = validate_blake3_hash(hash)?;
+    let prefix_a = valid
+        .get(0..2)
+        .ok_or_else(|| ContractError::InvalidInput("BLAKE3 hash too short".to_owned()))?;
+    let prefix_b = valid
+        .get(2..4)
+        .ok_or_else(|| ContractError::InvalidInput("BLAKE3 hash too short".to_owned()))?;
+    Ok(blobs_dir.join(prefix_a).join(prefix_b).join(valid))
+}
+
+/// Pure helper extracting a safe fallback filename from a source path.
+fn extract_filename(path: &Path) -> String {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| "blob".to_owned(), str::to_owned)
+}
+
+/// Filesystem-backed Content-Addressed Storage (CAS) using BLAKE3 digests and CoW materialization.
+#[derive(Clone, Debug)]
+pub struct FsAssetStore {
+    root_dir: PathBuf,
+}
+
+impl FsAssetStore {
+    /// Creates a new `FsAssetStore` rooted at `{data_dir}/cas`.
+    ///
+    /// Blobs are stored under `{data_dir}/cas/blobs/{h[0..2]}/{h[2..4]}/{hash}` and temporary
+    /// staging files under `{data_dir}/cas/tmp/`.
+    #[must_use]
+    pub fn new(data_dir: impl AsRef<Path>) -> Self {
+        Self {
+            root_dir: data_dir.as_ref().join("cas"),
+        }
+    }
+
+    /// Returns the CAS root directory (`{data_dir}/cas`).
+    #[must_use]
+    pub fn root_dir(&self) -> &Path {
+        &self.root_dir
+    }
+
+    fn blobs_dir(&self) -> PathBuf {
+        self.root_dir.join("blobs")
+    }
+
+    fn tmp_dir(&self) -> PathBuf {
+        self.root_dir.join("tmp")
+    }
+
+    fn next_staging_path(&self) -> PathBuf {
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0_u128, |d| d.as_nanos());
+        let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+        self.tmp_dir()
+            .join(format!("stage-{pid}-{nanos}-{seq}.tmp"))
+    }
+
+    async fn install_staging_blob(
+        &self,
+        staging_path: &Path,
+        hash: &Blake3Hash,
+    ) -> ContractResult<()> {
+        let final_path = sharded_blob_path(&self.blobs_dir(), hash)?;
+
+        if tokio::fs::try_exists(&final_path).await? {
+            cleanup_file_force(staging_path).await;
+            return Ok(());
+        }
+
+        if let Err(err) = set_blob_readonly(staging_path).await {
+            cleanup_file_force(staging_path).await;
+            return Err(err);
+        }
+
+        if let Some(parent) = final_path.parent()
+            && let Err(err) = tokio::fs::create_dir_all(parent).await
+        {
+            cleanup_file_force(staging_path).await;
+            return Err(ContractError::Io(err));
+        }
+
+        match tokio::fs::rename(staging_path, &final_path).await {
+            Ok(()) => {
+                debug!(hash = %hash, path = %final_path.display(), "installed immutable CAS blob");
+                Ok(())
+            }
+            Err(err) => {
+                let already_present = err.kind() == std::io::ErrorKind::AlreadyExists
+                    || tokio::fs::try_exists(&final_path).await.unwrap_or(false);
+                cleanup_file_force(staging_path).await;
+                if already_present {
+                    Ok(())
+                } else {
+                    Err(ContractError::Io(err))
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn set_blob_readonly(path: &Path) -> ContractResult<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let perms = std::fs::Permissions::from_mode(0o444);
+    tokio::fs::set_permissions(path, perms).await?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn set_blob_readonly(path: &Path) -> ContractResult<()> {
+    let mut perms = tokio::fs::metadata(path).await?.permissions();
+    perms.set_readonly(true);
+    tokio::fs::set_permissions(path, perms).await?;
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn set_file_writable(path: &Path) -> ContractResult<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let perms = std::fs::Permissions::from_mode(0o644);
+    tokio::fs::set_permissions(path, perms).await?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn set_file_writable(path: &Path) -> ContractResult<()> {
+    let mut perms = tokio::fs::metadata(path).await?.permissions();
+    perms.set_readonly(false);
+    tokio::fs::set_permissions(path, perms).await?;
+    Ok(())
+}
+
+async fn cleanup_file_force(path: &Path) {
+    if let Ok(meta) = tokio::fs::symlink_metadata(path).await {
+        if !meta.file_type().is_symlink() {
+            let _ = set_file_writable(path).await;
+        }
+        let _ = tokio::fs::remove_file(path).await;
+    }
+}
+
+#[async_trait]
+impl AssetStore for FsAssetStore {
+    async fn put_file(
+        &self,
+        path: &Path,
+        kind: AssetKind,
+        mime: &str,
+        producer: &NodeId,
+    ) -> ContractResult<AssetHandle> {
+        let mut source = tokio::fs::File::open(path).await?;
+        tokio::fs::create_dir_all(self.tmp_dir()).await?;
+
+        let staging_path = self.next_staging_path();
+        let mut staging = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging_path)
+            .await?;
+
+        let mut hasher = blake3::Hasher::new();
+        let mut buf = vec![0_u8; STREAM_BUFFER_BYTES];
+        let mut size_bytes: u64 = 0;
+
+        let stream_result: ContractResult<()> = async {
+            loop {
+                let bytes_read = source.read(&mut buf).await?;
+                if bytes_read == 0 {
+                    break;
+                }
+                let chunk = buf
+                    .get(..bytes_read)
+                    .ok_or_else(|| ContractError::Cas("read length exceeded buffer".to_owned()))?;
+                hasher.update(chunk);
+                staging.write_all(chunk).await?;
+                let delta = u64::try_from(bytes_read)
+                    .map_err(|e| ContractError::Cas(format!("size conversion overflow: {e}")))?;
+                size_bytes = size_bytes.saturating_add(delta);
+            }
+            staging.flush().await?;
+            staging.sync_all().await?;
+            Ok(())
+        }
+        .await;
+
+        drop(staging);
+
+        if let Err(err) = stream_result {
+            cleanup_file_force(&staging_path).await;
+            return Err(err);
+        }
+
+        let hash = Blake3Hash::new(hasher.finalize().to_hex().to_string());
+        self.install_staging_blob(&staging_path, &hash).await?;
+
+        Ok(AssetHandle {
+            hash,
+            kind,
+            mime: mime.to_owned(),
+            size_bytes,
+            filename: extract_filename(path),
+            producer_node: producer.clone(),
+        })
+    }
+
+    async fn put_bytes(
+        &self,
+        bytes: &[u8],
+        filename: &str,
+        kind: AssetKind,
+        mime: &str,
+        producer: &NodeId,
+    ) -> ContractResult<AssetHandle> {
+        let hash = Blake3Hash::new(blake3::hash(bytes).to_hex().to_string());
+        let size_bytes = u64::try_from(bytes.len())
+            .map_err(|e| ContractError::Cas(format!("size conversion overflow: {e}")))?;
+        let final_path = sharded_blob_path(&self.blobs_dir(), &hash)?;
+
+        if !tokio::fs::try_exists(&final_path).await? {
+            tokio::fs::create_dir_all(self.tmp_dir()).await?;
+            let staging_path = self.next_staging_path();
+            let mut staging = tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&staging_path)
+                .await?;
+
+            let write_result: ContractResult<()> = async {
+                staging.write_all(bytes).await?;
+                staging.flush().await?;
+                staging.sync_all().await?;
+                Ok(())
+            }
+            .await;
+
+            drop(staging);
+
+            if let Err(err) = write_result {
+                cleanup_file_force(&staging_path).await;
+                return Err(err);
+            }
+
+            self.install_staging_blob(&staging_path, &hash).await?;
+        }
+
+        let clean_name = if filename.is_empty() {
+            "blob".to_owned()
+        } else {
+            filename.to_owned()
+        };
+
+        Ok(AssetHandle {
+            hash,
+            kind,
+            mime: mime.to_owned(),
+            size_bytes,
+            filename: clean_name,
+            producer_node: producer.clone(),
+        })
+    }
+
+    async fn open_read(&self, hash: &Blake3Hash) -> ContractResult<tokio::fs::File> {
+        let valid = validate_blake3_hash(hash)?;
+        let path = sharded_blob_path(&self.blobs_dir(), hash)?;
+        tokio::fs::File::open(&path).await.map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                ContractError::Cas(format!("asset blob not found: {valid}"))
+            } else {
+                ContractError::Io(err)
+            }
+        })
+    }
+
+    fn blob_path(&self, hash: &Blake3Hash) -> ContractResult<PathBuf> {
+        let valid = validate_blake3_hash(hash)?;
+        let path = sharded_blob_path(&self.blobs_dir(), hash)?;
+        if !path.is_file() {
+            return Err(ContractError::Cas(format!(
+                "asset blob not found: {valid}"
+            )));
+        }
+        Ok(path)
+    }
+
+    async fn materialize(&self, hash: &Blake3Hash, dest_path: &Path) -> ContractResult<()> {
+        let valid = validate_blake3_hash(hash)?;
+        let blob = sharded_blob_path(&self.blobs_dir(), hash)?;
+        let meta = tokio::fs::metadata(&blob).await.map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                ContractError::Cas(format!("asset blob not found: {valid}"))
+            } else {
+                ContractError::Io(err)
+            }
+        })?;
+        if !meta.is_file() {
+            return Err(ContractError::Cas(format!(
+                "asset blob path is not a regular file: {valid}"
+            )));
+        }
+
+        if let Some(parent) = dest_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+
+        if let Ok(existing_meta) = tokio::fs::symlink_metadata(dest_path).await {
+            if !existing_meta.file_type().is_symlink() {
+                set_file_writable(dest_path).await?;
+            }
+            tokio::fs::remove_file(dest_path).await?;
+        }
+
+        let src = blob;
+        let dst = dest_path.to_path_buf();
+        tokio::task::spawn_blocking(move || reflink_copy::reflink_or_copy(&src, &dst))
+            .await
+            .map_err(|err| ContractError::Cas(format!("materialize join error: {err}")))??;
+
+        set_file_writable(dest_path).await?;
+        Ok(())
+    }
+}

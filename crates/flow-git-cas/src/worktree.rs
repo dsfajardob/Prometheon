@@ -1,0 +1,688 @@
+use std::{
+    collections::{BTreeMap, HashMap},
+    ffi::{OsStr, OsString},
+    fmt,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+};
+
+use async_trait::async_trait;
+use flow_contracts::{
+    AssetKind, AssetStore, ContractError, ContractResult, GitSnapshot, NodeId, RunId,
+    WorktreeDriver,
+};
+use sqlx::SqlitePool;
+use tokio::{process::Command, sync::Mutex};
+use tracing::{debug, warn};
+
+use crate::leases::{
+    WorktreeLease, delete_lease, delete_lease_by_id, get_lease, init_worktree_leases_schema,
+    lease_id_for, list_all_leases, list_expired_leases, now_unix_ms, upsert_lease,
+};
+
+/// Default worktree lease time-to-live (1 hour in milliseconds).
+pub const DEFAULT_LEASE_TTL_MS: u64 = 3_600_000;
+
+const MAX_CLEAN_SEGMENT_LEN: usize = 64;
+const MAX_FALLBACK_PREFIX_LEN: usize = 32;
+
+/// Git environment variables that must be cleared when invoking `git -C <path>` so parent
+/// git hooks or enclosing worktrees never hijack the target repository.
+const ISOLATED_GIT_ENV_KEYS: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+];
+
+/// Pure helper sanitizing an arbitrary identifier into a single safe filesystem path segment.
+///
+/// Clean ASCII identifiers (`[A-Za-z0-9._-]`, not starting/ending with `.` and without `..`) are
+/// preserved verbatim for readability. Any unsafe or oversized identifier is deterministically
+/// rewritten with a 12-hex-character BLAKE3 suffix to guarantee collision resistance and prevent
+/// path traversal.
+#[must_use]
+pub fn sanitize_path_segment(raw: &str) -> String {
+    let is_clean = !raw.is_empty()
+        && raw.len() <= MAX_CLEAN_SEGMENT_LEN
+        && !raw.starts_with('.')
+        && !raw.ends_with('.')
+        && !raw.contains("..")
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+
+    if is_clean {
+        return raw.to_owned();
+    }
+
+    let digest = blake3::hash(raw.as_bytes()).to_hex();
+    let suffix = digest.as_str().get(0..12).unwrap_or("000000000000");
+
+    let mut prefix = String::with_capacity(MAX_FALLBACK_PREFIX_LEN);
+    for ch in raw.chars() {
+        if prefix.len() >= MAX_FALLBACK_PREFIX_LEN {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+            prefix.push(ch);
+        } else {
+            prefix.push('_');
+        }
+    }
+
+    let trimmed = prefix.trim_matches('_');
+    if trimmed.is_empty() {
+        format!("id_{suffix}")
+    } else {
+        format!("{trimmed}_{suffix}")
+    }
+}
+
+/// Pure validator for hidden Git references (e.g., `refs/flows/{run_id}/{node_id}/iter_{n}`).
+///
+/// Rejects local branch references (`refs/heads/*`), flag-like strings, and malformed ref names.
+pub fn validate_hidden_ref(hidden_ref: &str) -> ContractResult<()> {
+    if !hidden_ref.starts_with("refs/") {
+        return Err(ContractError::InvalidInput(format!(
+            "hidden ref must start with 'refs/': {hidden_ref}"
+        )));
+    }
+    if hidden_ref.starts_with("refs/heads/") {
+        return Err(ContractError::InvalidInput(format!(
+            "hidden ref must not target a local branch under 'refs/heads/': {hidden_ref}"
+        )));
+    }
+    if hidden_ref.contains("..")
+        || hidden_ref.contains("@{")
+        || hidden_ref.contains("//")
+        || hidden_ref.ends_with('/')
+        || hidden_ref.ends_with('.')
+        || hidden_ref.ends_with(".lock")
+        || hidden_ref.bytes().any(|b| {
+            b <= 0x20
+                || b == 0x7f
+                || matches!(b, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
+        })
+    {
+        return Err(ContractError::InvalidInput(format!(
+            "invalid Git hidden ref name: {hidden_ref}"
+        )));
+    }
+
+    let mut segment_count: usize = 0;
+    for segment in hidden_ref.split('/') {
+        if segment.is_empty() || segment.starts_with('.') {
+            return Err(ContractError::InvalidInput(format!(
+                "invalid segment in Git hidden ref: {hidden_ref}"
+            )));
+        }
+        segment_count = segment_count.saturating_add(1);
+    }
+
+    if segment_count < 3 {
+        return Err(ContractError::InvalidInput(format!(
+            "hidden ref must include a namespace under 'refs/': {hidden_ref}"
+        )));
+    }
+
+    Ok(())
+}
+
+/// Pure helper extracting the producer `NodeId` from a canonical hidden ref of the form
+/// `refs/flows/{run_id}/{node_id}/iter_{n}`. Falls back to `NodeId::from("git-checkpoint")`.
+#[must_use]
+pub fn parse_producer_node_from_ref(hidden_ref: &str) -> NodeId {
+    let mut parts = hidden_ref.split('/');
+    let prefix_refs = parts.next();
+    let prefix_flows = parts.next();
+    let run_segment = parts.next();
+    let node_segment = parts.next();
+    let iter_segment = parts.next();
+
+    if prefix_refs == Some("refs")
+        && prefix_flows == Some("flows")
+        && let Some(run_id) = run_segment
+        && !run_id.is_empty()
+        && let Some(node_id) = node_segment
+        && !node_id.is_empty()
+        && let Some(iter) = iter_segment
+        && !iter.is_empty()
+    {
+        NodeId::from(node_id)
+    } else {
+        NodeId::from("git-checkpoint")
+    }
+}
+
+/// Pure helper resolving the base revision passed to `git worktree add --detach`.
+fn resolve_base_ref(commit_sha: &str) -> ContractResult<&str> {
+    let trimmed = commit_sha.trim();
+    if trimmed.is_empty() {
+        return Ok("HEAD");
+    }
+    if trimmed.starts_with('-') || trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err(ContractError::InvalidInput(format!(
+            "invalid base commit_sha: {trimmed}"
+        )));
+    }
+    Ok(trimmed)
+}
+
+/// Pure helper combining `git diff --cached --stat` and `git diff --cached` outputs.
+fn combine_diff_output(stat_bytes: &[u8], patch_bytes: &[u8]) -> Option<Vec<u8>> {
+    let stat_empty = stat_bytes.iter().all(u8::is_ascii_whitespace);
+    let patch_empty = patch_bytes.iter().all(u8::is_ascii_whitespace);
+
+    match (stat_empty, patch_empty) {
+        (true, true) => None,
+        (false, true) => Some(stat_bytes.to_vec()),
+        (true, false) => Some(patch_bytes.to_vec()),
+        (false, false) => {
+            let mut combined = Vec::with_capacity(stat_bytes.len() + patch_bytes.len() + 2);
+            combined.extend_from_slice(stat_bytes);
+            if combined.ends_with(b"\n\n") {
+                // Already separated by a blank line.
+            } else if combined.ends_with(b"\n") {
+                combined.push(b'\n');
+            } else {
+                combined.extend_from_slice(b"\n\n");
+            }
+            combined.extend_from_slice(patch_bytes);
+            Some(combined)
+        }
+    }
+}
+
+struct GitOutput {
+    stdout: Vec<u8>,
+}
+
+async fn run_git<I, S>(cwd: &Path, args: I) -> ContractResult<GitOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let arg_list: Vec<OsString> = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_os_string())
+        .collect();
+
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(cwd);
+    for arg in &arg_list {
+        cmd.arg(arg);
+    }
+    cmd.stdin(Stdio::null());
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    for key in ISOLATED_GIT_ENV_KEYS {
+        cmd.env_remove(key);
+    }
+
+    let output = cmd.output().await.map_err(|err| {
+        ContractError::Git(format!(
+            "failed to spawn git in '{}': {err}",
+            cwd.display()
+        ))
+    })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let rendered_args: Vec<String> = arg_list
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        return Err(ContractError::Git(format!(
+            "git -C {} {} failed (status {:?}): stderr='{}' stdout='{}'",
+            cwd.display(),
+            rendered_args.join(" "),
+            output.status.code(),
+            stderr.trim(),
+            stdout.trim()
+        )));
+    }
+
+    Ok(GitOutput {
+        stdout: output.stdout,
+    })
+}
+
+async fn run_git_stdout_trimmed<I, S>(cwd: &Path, args: I) -> ContractResult<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let out = run_git(cwd, args).await?;
+    let text = String::from_utf8(out.stdout)
+        .map_err(|err| ContractError::Git(format!("non-UTF-8 git output: {err}")))?;
+    Ok(text.trim().to_owned())
+}
+
+async fn resolve_repo_root(worktree: &Path) -> ContractResult<PathBuf> {
+    let raw_common = run_git_stdout_trimmed(worktree, ["rev-parse", "--git-common-dir"]).await?;
+    let common_path = PathBuf::from(&raw_common);
+    let abs_common = if common_path.is_absolute() {
+        common_path
+    } else {
+        worktree.join(common_path)
+    };
+
+    let canonical_common = tokio::fs::canonicalize(&abs_common).await.map_err(|err| {
+        ContractError::Git(format!(
+            "failed to canonicalize git common dir '{}': {err}",
+            abs_common.display()
+        ))
+    })?;
+
+    if canonical_common.file_name().is_some_and(|name| name == ".git") {
+        canonical_common
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| {
+                ContractError::Git(format!(
+                    "git common dir '{}' has no parent directory",
+                    canonical_common.display()
+                ))
+            })
+    } else {
+        Ok(canonical_common)
+    }
+}
+
+async fn is_valid_worktree_for_repo(worktree_path: &Path, expected_repo_root: &Path) -> bool {
+    if !tokio::fs::try_exists(worktree_path).await.unwrap_or(false) {
+        return false;
+    }
+
+    let Ok(inside) = run_git_stdout_trimmed(worktree_path, ["rev-parse", "--is-inside-work-tree"]).await else {
+        return false;
+    };
+    if inside != "true" {
+        return false;
+    }
+
+    match resolve_repo_root(worktree_path).await {
+        Ok(resolved_root) => resolved_root == expected_repo_root,
+        Err(_) => false,
+    }
+}
+
+/// Host-native Git worktree driver with per-repository locking, crash-safe SQLite lease tracking,
+/// and detached hidden-ref checkpoints (`refs/flows/{run_id}/{node_id}/iter_{n}`).
+pub struct GitWorktreeDriver {
+    data_dir: PathBuf,
+    pool: SqlitePool,
+    asset_store: Arc<dyn AssetStore>,
+    lease_ttl_ms: u64,
+    repo_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+}
+
+impl fmt::Debug for GitWorktreeDriver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GitWorktreeDriver")
+            .field("data_dir", &self.data_dir)
+            .field("lease_ttl_ms", &self.lease_ttl_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GitWorktreeDriver {
+    /// Creates a new `GitWorktreeDriver` storing isolated checkouts under `{data_dir}/worktrees/`.
+    #[must_use]
+    pub fn new(
+        data_dir: PathBuf,
+        pool: SqlitePool,
+        asset_store: Arc<dyn AssetStore>,
+    ) -> Self {
+        Self {
+            data_dir,
+            pool,
+            asset_store,
+            lease_ttl_ms: DEFAULT_LEASE_TTL_MS,
+            repo_locks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Configures the lease TTL in milliseconds.
+    #[must_use]
+    pub const fn with_lease_ttl_ms(mut self, ttl_ms: u64) -> Self {
+        self.lease_ttl_ms = ttl_ms;
+        self
+    }
+
+    /// Ensures the `worktree_leases` SQLite table exists.
+    pub async fn init_schema(&self) -> ContractResult<()> {
+        init_worktree_leases_schema(&self.pool).await
+    }
+
+    /// Computes the isolated worktree checkout path for `(run_id, node_id)`.
+    #[must_use]
+    pub fn worktree_path_for(&self, run_id: &RunId, node_id: &NodeId) -> PathBuf {
+        let safe_run = sanitize_path_segment(run_id.as_str());
+        let safe_node = sanitize_path_segment(node_id.as_str());
+        self.data_dir
+            .join("worktrees")
+            .join(safe_run)
+            .join(safe_node)
+    }
+
+    async fn repo_lock(&self, canonical_repo_root: &Path) -> Arc<Mutex<()>> {
+        let mut locks = self.repo_locks.lock().await;
+        if let Some(existing) = locks.get(canonical_repo_root) {
+            return Arc::clone(existing);
+        }
+        let created = Arc::new(Mutex::new(()));
+        locks.insert(canonical_repo_root.to_path_buf(), Arc::clone(&created));
+        created
+    }
+
+    fn ttl_ms_i64(&self) -> i64 {
+        i64::try_from(self.lease_ttl_ms).unwrap_or(i64::MAX)
+    }
+
+    async fn force_remove_worktree_locked(
+        repo_root: Option<&Path>,
+        worktree_path: &Path,
+        remove_empty_parent: bool,
+    ) {
+        if let Some(root) = repo_root
+            && tokio::fs::try_exists(root).await.unwrap_or(false)
+        {
+            let args: [OsString; 4] = [
+                OsString::from("worktree"),
+                OsString::from("remove"),
+                OsString::from("--force"),
+                worktree_path.as_os_str().to_os_string(),
+            ];
+            if let Err(err) = run_git(root, &args).await {
+                debug!(
+                    repo_root = %root.display(),
+                    worktree = %worktree_path.display(),
+                    error = %err,
+                    "git worktree remove returned non-zero (continuing cleanup)"
+                );
+            }
+        }
+
+        if tokio::fs::try_exists(worktree_path).await.unwrap_or(false)
+            && let Err(err) = tokio::fs::remove_dir_all(worktree_path).await
+        {
+            warn!(
+                worktree = %worktree_path.display(),
+                error = %err,
+                "failed to remove leftover worktree directory"
+            );
+        }
+
+        if let Some(root) = repo_root
+            && tokio::fs::try_exists(root).await.unwrap_or(false)
+            && let Err(err) = run_git(root, ["worktree", "prune"]).await
+        {
+            warn!(
+                repo_root = %root.display(),
+                error = %err,
+                "git worktree prune returned non-zero"
+            );
+        }
+
+        if remove_empty_parent && let Some(parent) = worktree_path.parent() {
+            let _ = tokio::fs::remove_dir(parent).await;
+        }
+    }
+}
+
+#[async_trait]
+impl WorktreeDriver for GitWorktreeDriver {
+    async fn acquire(
+        &self,
+        run_id: &RunId,
+        node_id: &NodeId,
+        base: &GitSnapshot,
+        exclusive_handoff: bool,
+    ) -> ContractResult<PathBuf> {
+        let repo_root = tokio::fs::canonicalize(&base.repo_root)
+            .await
+            .map_err(|err| {
+                ContractError::Git(format!(
+                    "failed to canonicalize repo_root '{}': {err}",
+                    base.repo_root.display()
+                ))
+            })?;
+        let base_ref = resolve_base_ref(&base.commit_sha)?;
+        let worktree_path = self.worktree_path_for(run_id, node_id);
+
+        let repo_lock = self.repo_lock(&repo_root).await;
+        let _guard = repo_lock.lock().await;
+
+        let now_ms = now_unix_ms();
+        let expires_at_ms = now_ms.saturating_add(self.ttl_ms_i64());
+
+        if exclusive_handoff && is_valid_worktree_for_repo(&worktree_path, &repo_root).await {
+            let existing = get_lease(&self.pool, run_id, node_id).await?;
+            let (id, created_at_ms) = match existing {
+                Some(prev) => (prev.id, prev.created_at_ms),
+                None => (lease_id_for(run_id, node_id), now_ms),
+            };
+            let refreshed = WorktreeLease {
+                id,
+                run_id: run_id.clone(),
+                node_id: node_id.clone(),
+                repo_root,
+                worktree_path: worktree_path.clone(),
+                pid: i64::from(std::process::id()),
+                created_at_ms,
+                expires_at_ms,
+            };
+            upsert_lease(&self.pool, &refreshed).await?;
+            debug!(
+                run_id = %run_id,
+                node_id = %node_id,
+                worktree = %worktree_path.display(),
+                "reused existing worktree via exclusive handoff"
+            );
+            return Ok(worktree_path);
+        }
+
+        if let Some(parent) = worktree_path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+
+        // Persist the lease row BEFORE invoking `git worktree add` for crash safety.
+        let lease = WorktreeLease {
+            id: lease_id_for(run_id, node_id),
+            run_id: run_id.clone(),
+            node_id: node_id.clone(),
+            repo_root: repo_root.clone(),
+            worktree_path: worktree_path.clone(),
+            pid: i64::from(std::process::id()),
+            created_at_ms: now_ms,
+            expires_at_ms,
+        };
+        upsert_lease(&self.pool, &lease).await?;
+
+        if tokio::fs::try_exists(&worktree_path).await.unwrap_or(false) {
+            Self::force_remove_worktree_locked(Some(&repo_root), &worktree_path, false).await;
+        } else if let Err(err) = run_git(&repo_root, ["worktree", "prune"]).await {
+            debug!(
+                repo_root = %repo_root.display(),
+                error = %err,
+                "pre-acquire git worktree prune returned non-zero"
+            );
+        }
+
+        let add_args: [OsString; 5] = [
+            OsString::from("worktree"),
+            OsString::from("add"),
+            OsString::from("--detach"),
+            worktree_path.as_os_str().to_os_string(),
+            OsString::from(base_ref),
+        ];
+
+        if let Err(err) = run_git(&repo_root, &add_args).await {
+            let _ = delete_lease(&self.pool, run_id, node_id).await;
+            if tokio::fs::try_exists(&worktree_path).await.unwrap_or(false) {
+                let _ = tokio::fs::remove_dir_all(&worktree_path).await;
+            }
+            return Err(err);
+        }
+
+        debug!(
+            run_id = %run_id,
+            node_id = %node_id,
+            repo_root = %repo_root.display(),
+            worktree = %worktree_path.display(),
+            base_ref,
+            "acquired isolated detached worktree"
+        );
+        Ok(worktree_path)
+    }
+
+    async fn checkpoint(&self, worktree: &Path, hidden_ref: &str) -> ContractResult<GitSnapshot> {
+        validate_hidden_ref(hidden_ref)?;
+        let repo_root = resolve_repo_root(worktree).await?;
+
+        run_git(worktree, ["add", "-A"]).await?;
+
+        let stat_out = run_git(worktree, ["diff", "--cached", "--stat"]).await?;
+        let patch_out = run_git(worktree, ["diff", "--cached"]).await?;
+
+        let diff_asset = if let Some(combined) =
+            combine_diff_output(&stat_out.stdout, &patch_out.stdout)
+        {
+            let producer = parse_producer_node_from_ref(hidden_ref);
+            let handle = self
+                .asset_store
+                .put_bytes(
+                    &combined,
+                    "diff.patch",
+                    AssetKind::Text,
+                    "text/x-diff",
+                    &producer,
+                )
+                .await?;
+            Some(handle)
+        } else {
+            None
+        };
+
+        let commit_msg = format!("flow checkpoint {hidden_ref}");
+        run_git(
+            worktree,
+            [
+                "-c",
+                "user.name=Prometheon",
+                "-c",
+                "user.email=prometheon@local",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--no-verify",
+                "--allow-empty",
+                "-m",
+                &commit_msg,
+            ],
+        )
+        .await?;
+
+        let commit_sha = run_git_stdout_trimmed(worktree, ["rev-parse", "HEAD"]).await?;
+
+        {
+            let repo_lock = self.repo_lock(&repo_root).await;
+            let _guard = repo_lock.lock().await;
+            run_git(worktree, ["update-ref", hidden_ref, &commit_sha]).await?;
+        }
+
+        debug!(
+            repo_root = %repo_root.display(),
+            worktree = %worktree.display(),
+            hidden_ref,
+            commit_sha,
+            has_diff = diff_asset.is_some(),
+            "checkpointed detached worktree snapshot"
+        );
+
+        Ok(GitSnapshot {
+            repo_root,
+            commit_sha,
+            hidden_ref: hidden_ref.to_owned(),
+            diff_asset,
+        })
+    }
+
+    async fn rollback(&self, worktree: &Path, hidden_ref: &str) -> ContractResult<()> {
+        validate_hidden_ref(hidden_ref)?;
+        run_git(worktree, ["reset", "--hard", hidden_ref]).await?;
+        run_git(worktree, ["clean", "-fd"]).await?;
+        debug!(
+            worktree = %worktree.display(),
+            hidden_ref,
+            "rolled back worktree to hidden ref"
+        );
+        Ok(())
+    }
+
+    async fn release(&self, run_id: &RunId, node_id: &NodeId) -> ContractResult<()> {
+        let lease = get_lease(&self.pool, run_id, node_id).await?;
+        let worktree_path = lease.as_ref().map_or_else(
+            || self.worktree_path_for(run_id, node_id),
+            |entry| entry.worktree_path.clone(),
+        );
+
+        let raw_repo_root = match lease.as_ref() {
+            Some(entry) => Some(entry.repo_root.clone()),
+            None if tokio::fs::try_exists(&worktree_path).await.unwrap_or(false) => {
+                resolve_repo_root(&worktree_path).await.ok()
+            }
+            None => None,
+        };
+
+        if let Some(root) = raw_repo_root {
+            let lock_key = tokio::fs::canonicalize(&root).await.unwrap_or(root);
+            let repo_lock = self.repo_lock(&lock_key).await;
+            let _guard = repo_lock.lock().await;
+            Self::force_remove_worktree_locked(Some(&lock_key), &worktree_path, true).await;
+        } else {
+            Self::force_remove_worktree_locked(None, &worktree_path, true).await;
+        }
+
+        delete_lease(&self.pool, run_id, node_id).await?;
+        Ok(())
+    }
+
+    async fn prune_expired_leases(&self) -> ContractResult<()> {
+        let now_ms = now_unix_ms();
+        let expired = list_expired_leases(&self.pool, now_ms).await?;
+        let all_leases = list_all_leases(&self.pool).await?;
+
+        let mut to_prune: BTreeMap<String, WorktreeLease> = BTreeMap::new();
+        for lease in expired {
+            to_prune.insert(lease.id.clone(), lease);
+        }
+        for lease in all_leases {
+            if !to_prune.contains_key(&lease.id)
+                && !tokio::fs::try_exists(&lease.worktree_path)
+                    .await
+                    .unwrap_or(false)
+            {
+                to_prune.insert(lease.id.clone(), lease);
+            }
+        }
+
+        for lease in to_prune.into_values() {
+            let lock_key = tokio::fs::canonicalize(&lease.repo_root)
+                .await
+                .unwrap_or_else(|_| lease.repo_root.clone());
+            let repo_lock = self.repo_lock(&lock_key).await;
+            let _guard = repo_lock.lock().await;
+
+            Self::force_remove_worktree_locked(Some(&lock_key), &lease.worktree_path, true).await;
+            delete_lease_by_id(&self.pool, &lease.id).await?;
+        }
+
+        Ok(())
+    }
+}
