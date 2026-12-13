@@ -18,7 +18,7 @@
     "node_id": "node-end",
     "label": "End",
     "position": {
-      "x": 2540,
+      "x": 2640,
       "y": 340
     }
   },
@@ -71,7 +71,7 @@
       },
       "turn_id": "turn_1_design",
       "position": {
-        "x": 260,
+        "x": 360,
         "y": 140
       }
     },
@@ -84,7 +84,7 @@
       },
       "turn_id": "turn_1_design",
       "position": {
-        "x": 260,
+        "x": 360,
         "y": 420
       }
     }
@@ -114,7 +114,7 @@
         "docs/architecture.md"
       ],
       "position": {
-        "x": 640,
+        "x": 740,
         "y": 280
       }
     },
@@ -140,7 +140,7 @@
         "crates/**/*.rs"
       ],
       "position": {
-        "x": 1200,
+        "x": 1300,
         "y": 260
       }
     },
@@ -166,7 +166,7 @@
         "qa-verdict.json"
       ],
       "position": {
-        "x": 1580,
+        "x": 1680,
         "y": 260
       }
     },
@@ -192,7 +192,7 @@
         "docs/guide.md"
       ],
       "position": {
-        "x": 2140,
+        "x": 2240,
         "y": 260
       }
     }
@@ -223,7 +223,7 @@
         ]
       },
       "position": {
-        "x": 1140,
+        "x": 1240,
         "y": 140
       }
     }

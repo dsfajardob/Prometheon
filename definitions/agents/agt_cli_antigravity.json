@@ -32,6 +32,6 @@
     "max_turns": 12,
     "max_consults": 3
   },
-  "icon_glyph": "sparkles",
+  "icon_glyph": "AG",
   "icon_color": "#38bdf8"
 }
