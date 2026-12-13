@@ -5,4 +5,16 @@
     clippy::wildcard_enum_match_arm
 )]
 
-//! Flow graph validator and cyclic execution engine (Phase B1).
+//! Flow graph validator, pure loop-breaker evaluator, and actor-driven async
+//! cyclic execution engine.
+
+pub mod coordinator;
+pub mod loop_eval;
+pub mod validator;
+
+pub use coordinator::{
+    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
+    RunExecutionReport,
+};
+pub use loop_eval::evaluate_loop_break;
+pub use validator::validate_flow;
