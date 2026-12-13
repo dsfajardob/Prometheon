@@ -1,0 +1,220 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import type { BrowseDirectoryResponse } from '@prometheon/contracts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FolderPickerModal } from './index';
+
+afterEach(() => {
+  cleanup();
+});
+
+function makeBrowseFixture(path: string): BrowseDirectoryResponse {
+  if (path === '/Users/dev') {
+    return {
+      current_path: '/Users/dev',
+      parent_path: '/Users',
+      is_writable_on_disk: true,
+      git_branch: null,
+      shortcuts: [
+        { label: 'Home', path: '/Users/dev' },
+        { label: 'Workspace', path: '/Users/dev/Workspace' },
+      ],
+      entries: [
+        {
+          name: 'Workspace',
+          path: '/Users/dev/Workspace',
+          is_writable_on_disk: true,
+          git_branch: null,
+          is_hidden: false,
+        },
+        {
+          name: 'ReadOnlyArchive',
+          path: '/Users/dev/ReadOnlyArchive',
+          is_writable_on_disk: false,
+          git_branch: 'main',
+          is_hidden: false,
+        },
+      ],
+    };
+  }
+
+  if (path === '/Users/dev/Workspace') {
+    return {
+      current_path: '/Users/dev/Workspace',
+      parent_path: '/Users/dev',
+      is_writable_on_disk: true,
+      git_branch: null,
+      shortcuts: [
+        { label: 'Home', path: '/Users/dev' },
+        { label: 'Workspace', path: '/Users/dev/Workspace' },
+      ],
+      entries: [
+        {
+          name: 'Prometheon',
+          path: '/Users/dev/Workspace/Prometheon',
+          is_writable_on_disk: true,
+          git_branch: 'feat/agents-ui',
+          is_hidden: false,
+        },
+      ],
+    };
+  }
+
+  return {
+    current_path: path,
+    parent_path: '/Users',
+    is_writable_on_disk: true,
+    git_branch: null,
+    shortcuts: [{ label: 'Home', path: '/Users/dev' }],
+    entries: [],
+  };
+}
+
+describe('FolderPickerModal (1440x900 desktop baseline)', () => {
+  it('navigates shortcuts, breadcrumbs, up button, filters, hidden toggle, and confirms selection', async () => {
+    const onBrowse = vi.fn<
+      (
+        path?: string,
+        includeHidden?: boolean,
+      ) => Promise<BrowseDirectoryResponse>
+    >(async (path) => makeBrowseFixture(path ?? '/Users/dev'));
+    const onSelect = vi.fn<(selectedPath: string, suggestedName: string) => void>();
+    const onClose = vi.fn<() => void>();
+
+    render(
+      <FolderPickerModal
+        isOpen
+        title="Pick Project Folder"
+        initialPath="/Users/dev"
+        requireWritable
+        onBrowse={onBrowse}
+        onSelect={onSelect}
+        onClose={onClose}
+      />,
+    );
+
+    const dialog = await screen.findByTestId('folder-picker-modal');
+    expect(dialog.getAttribute('role')).toBe('dialog');
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+
+    await screen.findByTestId('folder-picker-enter-Workspace');
+
+    // Selecting read-only folder shows warning and disables confirm when requireWritable=true
+    fireEvent.click(screen.getByText('ReadOnlyArchive'));
+    expect(
+      screen.getByTestId('folder-picker-writable-warning').textContent,
+    ).toContain('read-only');
+    const confirmBtn = screen.getByTestId('folder-picker-confirm');
+    expect(confirmBtn instanceof HTMLButtonElement).toBe(true);
+    if (confirmBtn instanceof HTMLButtonElement) {
+      expect(confirmBtn.disabled).toBe(true);
+    }
+
+    // Enter Workspace via chevron button
+    fireEvent.click(screen.getByTestId('folder-picker-enter-Workspace'));
+    await screen.findByTestId('folder-picker-enter-Prometheon');
+    expect(screen.getByText('feat/agents-ui')).toBeDefined();
+
+    // Filter folders
+    fireEvent.change(screen.getByTestId('folder-picker-filter'), {
+      target: { value: 'nomatch' },
+    });
+    expect(screen.getByText('No matching folders')).toBeDefined();
+
+    fireEvent.change(screen.getByTestId('folder-picker-filter'), {
+      target: { value: 'prom' },
+    });
+    expect(screen.getByText('Prometheon')).toBeDefined();
+
+    // Toggle Show hidden -> re-browses with includeHidden=true
+    fireEvent.click(screen.getByTestId('folder-picker-show-hidden'));
+    await waitFor(() => {
+      expect(onBrowse).toHaveBeenCalledWith('/Users/dev/Workspace', true);
+    });
+
+    // Click row to select Prometheon and confirm
+    fireEvent.click(screen.getByText('Prometheon'));
+    fireEvent.click(screen.getByTestId('folder-picker-confirm'));
+    expect(onSelect).toHaveBeenCalledWith(
+      '/Users/dev/Workspace/Prometheon',
+      'Prometheon',
+    );
+  });
+
+  it('supports Up button, direct path input, and creating a new folder', async () => {
+    const onBrowse = vi.fn<
+      (
+        path?: string,
+        includeHidden?: boolean,
+      ) => Promise<BrowseDirectoryResponse>
+    >(async (path) => makeBrowseFixture(path ?? '/Users/dev/Workspace'));
+    const onCreateFolder = vi.fn<
+      (parentPath: string, name: string) => Promise<BrowseDirectoryResponse>
+    >(async (parentPath, name) => ({
+      current_path: parentPath,
+      parent_path: '/Users/dev',
+      is_writable_on_disk: true,
+      git_branch: null,
+      shortcuts: [{ label: 'Home', path: '/Users/dev' }],
+      entries: [
+        {
+          name,
+          path: `${parentPath}/${name}`,
+          is_writable_on_disk: true,
+          git_branch: null,
+          is_hidden: false,
+        },
+      ],
+    }));
+
+    render(
+      <FolderPickerModal
+        isOpen
+        initialPath="/Users/dev/Workspace"
+        onBrowse={onBrowse}
+        onCreateFolder={onCreateFolder}
+        onSelect={vi.fn<(p: string, n: string) => void>()}
+        onClose={vi.fn<() => void>()}
+      />,
+    );
+
+    await screen.findByTestId('folder-picker-enter-Prometheon');
+
+    // Create new folder
+    fireEvent.click(screen.getByTestId('folder-picker-new-folder-toggle'));
+    fireEvent.change(screen.getByTestId('folder-picker-new-folder-input'), {
+      target: { value: 'NewApp' },
+    });
+    fireEvent.click(screen.getByTestId('folder-picker-create-folder'));
+
+    await waitFor(() => {
+      expect(onCreateFolder).toHaveBeenCalledWith(
+        '/Users/dev/Workspace',
+        'NewApp',
+      );
+    });
+    await screen.findByTestId('folder-picker-enter-NewApp');
+
+    // Up button navigates to parent_path
+    fireEvent.click(screen.getByTestId('folder-picker-up'));
+    await waitFor(() => {
+      expect(onBrowse).toHaveBeenCalledWith('/Users/dev', false);
+    });
+
+    // Direct path input
+    const pathInput = screen.getByTestId('folder-picker-path-input');
+    fireEvent.change(pathInput, { target: { value: '/Users/dev/Workspace' } });
+    const goForm = pathInput.closest('form');
+    if (goForm !== null) {
+      fireEvent.submit(goForm);
+    }
+    await waitFor(() => {
+      expect(onBrowse).toHaveBeenCalledWith('/Users/dev/Workspace', false);
+    });
+  });
+});

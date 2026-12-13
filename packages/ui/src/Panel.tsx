@@ -15,13 +15,13 @@ export function Panel(props: PanelProps): ReactElement {
     <section
       data-testid={testId}
       className={joinClassNames(
-        'rounded-lg border border-slate-800 bg-slate-900/75 text-slate-100',
+        'rounded-xl border border-zinc-800/90 bg-[#121215] text-zinc-100',
         className,
       )}
     >
       {title !== undefined && title.length > 0 ? (
-        <header className="border-b border-slate-800/90 px-3 py-2">
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+        <header className="border-b border-zinc-800/90 px-3 py-2">
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
             {title}
           </h3>
         </header>

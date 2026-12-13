@@ -20,13 +20,13 @@ export interface ButtonProps {
 function getVariantClasses(variant: ButtonVariant): string {
   switch (variant) {
     case 'primary':
-      return 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200 hover:border-cyan-400 hover:bg-cyan-500/25 active:bg-cyan-500/30';
+      return 'border-zinc-200 bg-zinc-100 text-zinc-950 hover:bg-white active:bg-zinc-200 font-medium';
     case 'secondary':
-      return 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-600 hover:bg-slate-800 active:bg-slate-800/80';
+      return 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:bg-zinc-800 active:bg-zinc-800/80';
     case 'danger':
-      return 'border-rose-500/50 bg-rose-500/15 text-rose-200 hover:border-rose-400 hover:bg-rose-500/25 active:bg-rose-500/30';
+      return 'border-rose-500/40 bg-rose-500/10 text-rose-300 hover:border-rose-500/70 hover:bg-rose-500/20 active:bg-rose-500/25';
     case 'ghost':
-      return 'border-transparent bg-transparent text-slate-300 hover:bg-slate-800/70 hover:text-slate-100 active:bg-slate-800';
+      return 'border-transparent bg-transparent text-zinc-300 hover:bg-zinc-800/80 hover:text-zinc-100 active:bg-zinc-800';
     default:
       return variant satisfies never;
   }
@@ -63,7 +63,7 @@ export function Button(props: ButtonProps): ReactElement {
       disabled={disabled}
       data-testid={testId}
       className={joinClassNames(
-        'inline-flex items-center justify-center gap-1.5 rounded-md border font-medium select-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 focus-visible:ring-offset-1 focus-visible:ring-offset-slate-950 disabled:cursor-not-allowed disabled:opacity-45',
+        'inline-flex items-center justify-center gap-1.5 rounded-lg border font-medium select-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0b0b0d] disabled:cursor-not-allowed disabled:opacity-45',
         getVariantClasses(variant),
         getSizeClasses(size),
         className,

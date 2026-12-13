@@ -5,14 +5,18 @@ import {
   ALL_OUTPUT_KINDS,
 } from '@prometheon/contracts';
 import type {
+  AgentCategory,
   AgentId,
   AgentProfile,
+  AgentRuntimeConfig,
+  AgentUiMetadata,
   CliProviderId,
   CreateAgentProfileRequest,
   DetectedProvider,
   EffortLevel,
   OutputContract,
   OutputKind,
+  PlanQuotaWindow,
   ProjectId,
   ToolPermissions,
   UpdateAgentProfileRequest,
@@ -27,28 +31,81 @@ import {
   PromptTextarea,
 } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
-import { ShieldCheck } from 'lucide-react';
 import {
+  Archive,
+  FlaskConical,
+  History,
+  Plus,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  TriangleAlert,
+  X,
+} from 'lucide-react';
+import {
+  AGENT_BUILDER_PRESETS,
+  AGENT_CATEGORIES_META,
+  AGENT_ICON_COLORS,
+  AGENT_ICON_GLYPHS,
+  createDefaultAgentUiMetadata,
+  getAgentCategoryMeta,
+  getAgentIconColorMeta,
   getAllProviderEntries,
   getCatalogModelsForProvider,
   getSupportedEffortsForModel,
   isSafeRelativePath,
+  parseCliProviderId,
   parseDelimitedList,
+  parseEffortLevel,
+  resolveProviderDisplayName,
 } from './agentHelpers';
+import type { AgentBuilderPreset } from './agentHelpers';
 import { joinClassNames } from './classNames';
 
 export const AGENT_PROMPT_VARIABLES: readonly string[] = [
   '{{brief}}',
   '{{requirement}}',
+  '{{card.title}}',
+  '{{card.brief}}',
+  '{{card.acceptance_criteria}}',
   '{{project.name}}',
   '{{project.root_path}}',
   '{{iteration}}',
   '{{max_iterations}}',
+  '{{artifacts.<name>}}',
+  '{{workspace_path}}',
 ];
 
 const CUSTOM_MODEL_SENTINEL = '__custom__';
-const DEFAULT_TIMEOUT_SECS = 300;
+const DEFAULT_TIMEOUT_SECS = 1800;
 const STRICT_NON_NEG_INT_RE = /^\d+$/;
+
+const DEFAULT_FALLBACK_SUGGESTIONS: readonly string[] = [
+  'Gemini 4 Neon (Medium) (plan)',
+  'Claude Haiku 5.5 (plan)',
+  'GPT-6.2-Sol (plan)',
+  'qwen3.5-4b-agentic-coder-v4-mlx (local)',
+];
+
+const CUSTOM_FRAMEWORK_OPTIONS: readonly NativeSelectOption[] = [
+  { value: 'Python', label: 'Python' },
+  { value: 'LangGraph', label: 'LangGraph' },
+  { value: 'ADK', label: 'ADK' },
+  { value: 'CrewAI', label: 'CrewAI' },
+];
+
+const SAMPLE_PROMPT_VARIABLES: Readonly<Record<string, string>> = {
+  '{{brief}}': 'Implement user authentication flow with unit tests',
+  '{{requirement}}': 'Support local CLI sessions with zero stored credentials',
+  '{{card.title}}': 'Auth Middleware',
+  '{{card.brief}}': 'Add session verification middleware and integration tests',
+  '{{card.acceptance_criteria}}': 'All workspace tests pass with zero warnings',
+  '{{project.name}}': 'Prometheon',
+  '{{project.root_path}}': '/workspace/prometheon',
+  '{{iteration}}': '1',
+  '{{max_iterations}}': '5',
+  '{{workspace_path}}': '/workspace/prometheon',
+};
 
 const KNOWN_INLINE_ERROR_FIELDS: ReadonlySet<string> = new Set([
   'name',
@@ -56,6 +113,7 @@ const KNOWN_INLINE_ERROR_FIELDS: ReadonlySet<string> = new Set([
   'runtime.provider',
   'runtime.model',
   'runtime.effort',
+  'runtime.source_path',
   'runtime.system_prompt',
   'runtime.main_prompt',
   'output_contract.expected_files',
@@ -68,10 +126,35 @@ const KNOWN_INLINE_ERROR_FIELDS: ReadonlySet<string> = new Set([
 
 export type AgentScopeChoice = 'global' | 'project';
 
+export interface AgentVersionSnapshot {
+  readonly version: number;
+  readonly updated_at_utc_ms: number;
+  readonly note?: string | undefined;
+}
+
+export interface AgentNamedItem {
+  readonly id: string;
+  readonly name: string;
+}
+
 export interface AgentFormValues {
   readonly scope: AgentScopeChoice;
   readonly name: string;
   readonly role: string;
+  readonly agentKind: 'cli_harness' | 'custom_program';
+  readonly customSourcePath: string;
+  readonly customRecognizedFramework: string;
+  readonly customEnabled: boolean;
+  readonly customApprovedHash: string | null;
+  readonly category: AgentCategory;
+  readonly archived: boolean;
+  readonly iconGlyph: string;
+  readonly iconColor: string;
+  readonly brainWrite: boolean;
+  readonly stopOnRepeat: boolean;
+  readonly fallbackModels: readonly string[];
+  readonly fallbackWhenJudging: boolean;
+  readonly quotaWindows: readonly PlanQuotaWindow[];
   readonly provider: CliProviderId | '';
   readonly isCustomModel: boolean;
   readonly catalogModelId: string;
@@ -98,37 +181,17 @@ export interface AgentProfileFormProps {
   readonly existingAgents: readonly AgentProfile[];
   readonly serverErrors?: Readonly<Record<string, string>> | undefined;
   readonly submitting?: boolean | undefined;
+  readonly layout?: 'drawer' | 'page' | undefined;
   readonly onSubmit: (
     payload: CreateAgentProfileRequest | UpdateAgentProfileRequest,
   ) => void | Promise<void>;
   readonly onCancel: () => void;
+  readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
+  readonly availableFallbackModels?: readonly string[] | undefined;
+  readonly librarySkills?: readonly AgentNamedItem[] | undefined;
+  readonly mcpServers?: readonly AgentNamedItem[] | undefined;
+  readonly versions?: readonly AgentVersionSnapshot[] | undefined;
   readonly className?: string | undefined;
-}
-
-function parseCliProviderId(raw: string): CliProviderId | '' {
-  switch (raw) {
-    case 'ClaudeCode':
-    case 'Codex':
-    case 'Antigravity':
-    case 'Pi':
-    case 'Hermes':
-    case 'OpenCode':
-      return raw;
-    default:
-      return '';
-  }
-}
-
-function parseEffortLevel(raw: string): EffortLevel | null {
-  switch (raw) {
-    case 'Low':
-    case 'Medium':
-    case 'High':
-    case 'Max':
-      return raw;
-    default:
-      return null;
-  }
 }
 
 function parseOutputKind(raw: string): OutputKind {
@@ -161,7 +224,7 @@ function getOutputKindDescription(kind: OutputKind): string {
     case 'Text':
       return 'Produces markdown or text documents (e.g. specs, reports, summaries).';
     case 'Code':
-      return 'Edits project source code in-place and can optionally verify with a check command.';
+      return "Commits on the card's branch";
     case 'Data':
       return 'Produces structured JSON data for downstream planning or routing steps.';
     case 'Verdict':
@@ -183,6 +246,15 @@ function createDefaultTools(): ToolPermissions {
   };
 }
 
+function renderSamplePrompt(template: string): string {
+  let rendered = template;
+  for (const [variable, sample] of Object.entries(SAMPLE_PROMPT_VARIABLES)) {
+    rendered = rendered.split(variable).join(sample);
+  }
+  rendered = rendered.replace(/\{\{artifacts\.([^}]+)\}\}/g, 'artifacts/$1');
+  return rendered;
+}
+
 function createInitialFormValues(
   initialAgent: AgentProfile | null | undefined,
   projectId: ProjectId | null | undefined,
@@ -194,6 +266,8 @@ function createInitialFormValues(
     projectId !== undefined &&
     projectId !== null &&
     projectId.trim().length > 0;
+
+  const defaultUi = createDefaultAgentUiMetadata();
 
   if (initialAgent === undefined || initialAgent === null) {
     const initialProvider: CliProviderId | '' =
@@ -207,6 +281,20 @@ function createInitialFormValues(
       scope: hasProjectContext ? 'project' : 'global',
       name: '',
       role: '',
+      agentKind: 'cli_harness',
+      customSourcePath: '',
+      customRecognizedFramework: 'Python',
+      customEnabled: false,
+      customApprovedHash: null,
+      category: defaultUi.category,
+      archived: defaultUi.archived,
+      iconGlyph: '*',
+      iconColor: 'rose',
+      brainWrite: defaultUi.brain_write,
+      stopOnRepeat: defaultUi.stop_on_repeat,
+      fallbackModels: [...defaultUi.fallback_models],
+      fallbackWhenJudging: defaultUi.fallback_when_judging,
+      quotaWindows: [...defaultUi.quota_windows],
       provider: initialProvider,
       isCustomModel: firstModel === undefined,
       catalogModelId: firstModel !== undefined ? firstModel.id : '',
@@ -227,6 +315,11 @@ function createInitialFormValues(
     };
   }
 
+  let agentKind: 'cli_harness' | 'custom_program' = 'cli_harness';
+  let customSourcePath = '';
+  let customRecognizedFramework = 'Python';
+  let customEnabled = false;
+  let customApprovedHash: string | null = null;
   let provider: CliProviderId | '' =
     firstInstalled !== undefined ? firstInstalled.id : '';
   let isCustomModel = false;
@@ -240,6 +333,7 @@ function createInitialFormValues(
   const runtime = initialAgent.runtime;
   switch (runtime.runtime_kind) {
     case 'cli_harness': {
+      agentKind = 'cli_harness';
       provider = runtime.provider;
       const models = getCatalogModelsForProvider(providers, runtime.provider);
       const matchedCatalog = models.find((item) => item.id === runtime.model);
@@ -265,6 +359,11 @@ function createInitialFormValues(
       break;
     }
     case 'custom_program': {
+      agentKind = 'custom_program';
+      customSourcePath = runtime.source_path;
+      customRecognizedFramework = runtime.recognized_framework ?? 'Python';
+      customEnabled = runtime.enabled;
+      customApprovedHash = runtime.approved_hash ?? null;
       const firstModel =
         provider !== ''
           ? getCatalogModelsForProvider(providers, provider)[0]
@@ -317,10 +416,26 @@ function createInitialFormValues(
       ? 'project'
       : 'global';
 
+  const uiMeta = initialAgent.ui_meta ?? defaultUi;
+
   return {
     scope: initialScope,
     name: initialAgent.name,
     role: initialAgent.role,
+    agentKind,
+    customSourcePath,
+    customRecognizedFramework,
+    customEnabled,
+    customApprovedHash,
+    category: uiMeta.category,
+    archived: uiMeta.archived,
+    iconGlyph: uiMeta.icon_glyph ?? '*',
+    iconColor: uiMeta.icon_color ?? 'rose',
+    brainWrite: uiMeta.brain_write,
+    stopOnRepeat: uiMeta.stop_on_repeat,
+    fallbackModels: [...uiMeta.fallback_models],
+    fallbackWhenJudging: uiMeta.fallback_when_judging,
+    quotaWindows: [...uiMeta.quota_windows],
     provider,
     isCustomModel,
     catalogModelId,
@@ -387,38 +502,44 @@ function validateFormValues(
     errors['role'] = 'Agent role is required.';
   }
 
-  if (values.provider === '') {
-    errors['runtime.provider'] = 'Select an installed CLI provider.';
-  } else {
-    const detected = providers.find((item) => item.id === values.provider);
-    if (detected === undefined || !detected.installed) {
-      errors['runtime.provider'] =
-        'Selected CLI provider is not installed on this machine.';
-    }
-  }
-
-  const trimmedModel = getEffectiveModel(values).trim();
-  if (trimmedModel.length === 0) {
-    errors['runtime.model'] = 'Model name is required.';
-  } else if (values.provider !== '') {
-    const supportedEfforts = getSupportedEffortsForModel(
-      providers,
-      values.provider,
-      trimmedModel,
-    );
-    if (supportedEfforts !== null) {
-      if (supportedEfforts.length === 0) {
-        if (values.effort !== null) {
-          errors['runtime.effort'] =
-            `Model "${trimmedModel}" does not support effort levels.`;
-        }
-      } else if (
-        values.effort !== null &&
-        !supportedEfforts.includes(values.effort)
-      ) {
-        errors['runtime.effort'] =
-          `Model "${trimmedModel}" does not support effort "${values.effort}". Supported: ${supportedEfforts.join(', ')}.`;
+  if (values.agentKind === 'cli_harness') {
+    if (values.provider === '') {
+      errors['runtime.provider'] = 'Select an installed CLI provider.';
+    } else {
+      const detected = providers.find((item) => item.id === values.provider);
+      if (detected === undefined || !detected.installed) {
+        errors['runtime.provider'] =
+          'Selected CLI provider is not installed on this machine.';
       }
+    }
+
+    const trimmedModel = getEffectiveModel(values).trim();
+    if (trimmedModel.length === 0) {
+      errors['runtime.model'] = 'Model name is required.';
+    } else if (values.provider !== '') {
+      const supportedEfforts = getSupportedEffortsForModel(
+        providers,
+        values.provider,
+        trimmedModel,
+      );
+      if (supportedEfforts !== null) {
+        if (supportedEfforts.length === 0) {
+          if (values.effort !== null) {
+            errors['runtime.effort'] =
+              `Model "${trimmedModel}" does not support effort levels.`;
+          }
+        } else if (
+          values.effort !== null &&
+          !supportedEfforts.includes(values.effort)
+        ) {
+          errors['runtime.effort'] =
+            `Model "${trimmedModel}" does not support effort "${values.effort}". Supported: ${supportedEfforts.join(', ')}.`;
+        }
+      }
+    }
+  } else {
+    if (values.customSourcePath.trim().length === 0) {
+      errors['runtime.source_path'] = 'Source file path is required.';
     }
   }
 
@@ -488,16 +609,49 @@ function buildOutputContract(values: AgentFormValues): OutputContract {
   }
 }
 
+function buildRuntimePayload(
+  values: AgentFormValues,
+  effectiveEffort: EffortLevel | null,
+): AgentRuntimeConfig {
+  if (values.agentKind === 'custom_program') {
+    const trimmedFramework = values.customRecognizedFramework.trim();
+    return {
+      runtime_kind: 'custom_program',
+      source_path: values.customSourcePath.trim(),
+      approved_hash: values.customApprovedHash,
+      recognized_framework:
+        trimmedFramework.length > 0 ? trimmedFramework : null,
+      enabled: values.customEnabled,
+    };
+  }
+
+  if (values.provider === '') {
+    throw new Error('CLI provider must be selected before submitting.');
+  }
+
+  return {
+    runtime_kind: 'cli_harness',
+    provider: values.provider,
+    model: getEffectiveModel(values).trim(),
+    effort: effectiveEffort,
+    system_prompt: values.systemPrompt,
+    main_prompt: values.mainPrompt,
+    tools: {
+      read: values.tools.read,
+      edit: values.tools.edit,
+      shell: values.tools.shell,
+      web: values.tools.web,
+      library_item_ids: [...values.tools.library_item_ids],
+    },
+  };
+}
+
 function buildSubmissionPayload(
   values: AgentFormValues,
   isEditing: boolean,
   effectiveProjectId: ProjectId | null,
   effectiveEffort: EffortLevel | null,
 ): CreateAgentProfileRequest | UpdateAgentProfileRequest {
-  if (values.provider === '') {
-    throw new Error('CLI provider must be selected before submitting.');
-  }
-
   const parsedTimeout =
     parseStrictNonNegInt(values.timeoutSecsText) ?? DEFAULT_TIMEOUT_SECS;
   const parsedMaxTurns =
@@ -509,31 +663,30 @@ function buildSubmissionPayload(
       ? parseStrictNonNegInt(values.maxConsultsText)
       : null;
 
+  const uiMeta: AgentUiMetadata = {
+    category: values.category,
+    archived: values.archived,
+    icon_glyph: values.iconGlyph.trim().length > 0 ? values.iconGlyph : null,
+    icon_color: values.iconColor.trim().length > 0 ? values.iconColor : null,
+    brain_write: values.brainWrite,
+    stop_on_repeat: values.stopOnRepeat,
+    fallback_models: [...values.fallbackModels],
+    fallback_when_judging: values.fallbackWhenJudging,
+    quota_windows: [...values.quotaWindows],
+  };
+
   const shared: UpdateAgentProfileRequest = {
     name: values.name.trim(),
     role: values.role.trim(),
     avatar_cas_hash: values.avatarCasHash,
-    runtime: {
-      runtime_kind: 'cli_harness',
-      provider: values.provider,
-      model: getEffectiveModel(values).trim(),
-      effort: effectiveEffort,
-      system_prompt: values.systemPrompt,
-      main_prompt: values.mainPrompt,
-      tools: {
-        read: values.tools.read,
-        edit: values.tools.edit,
-        shell: values.tools.shell,
-        web: values.tools.web,
-        library_item_ids: [...values.tools.library_item_ids],
-      },
-    },
+    runtime: buildRuntimePayload(values, effectiveEffort),
     output_contract: buildOutputContract(values),
     budgets: {
       timeout_secs: parsedTimeout,
       max_turns: parsedMaxTurns,
       max_consults: parsedMaxConsults,
     },
+    ui_meta: uiMeta,
   };
 
   if (isEditing) {
@@ -555,12 +708,19 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     existingAgents,
     serverErrors,
     submitting = false,
+    layout = 'drawer',
     onSubmit,
     onCancel,
+    onDelete,
+    availableFallbackModels,
+    librarySkills = [],
+    mcpServers = [],
+    versions = [],
     className,
   } = props;
 
   const isEditing = initialAgent !== undefined && initialAgent !== null;
+  const isPageLayout = layout === 'page';
   const hasProjectContext =
     projectId !== undefined &&
     projectId !== null &&
@@ -578,11 +738,29 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   );
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
 
+  // Rich editor UI state
+  const [isPicturePickerOpen, setIsPicturePickerOpen] = useState<boolean>(false);
+  const [isAddingFallback, setIsAddingFallback] = useState<boolean>(false);
+  const [customFallbackInput, setCustomFallbackInput] = useState<string>('');
+  const [isPromptLabOpen, setIsPromptLabOpen] = useState<boolean>(false);
+  const [isBuilderOpen, setIsBuilderOpen] = useState<boolean>(false);
+  const [isVersionsOpen, setIsVersionsOpen] = useState<boolean>(false);
+  const [testResult, setTestResult] = useState<{
+    readonly ok: boolean;
+    readonly summary: string;
+  } | null>(null);
+
   if (lastTrackedKey !== trackedKey) {
     setLastTrackedKey(trackedKey);
     setHadProvidersOnInit(providers.length > 0);
     setValues(createInitialFormValues(initialAgent, projectId, providers));
     setLocalErrors({});
+    setIsPicturePickerOpen(false);
+    setIsAddingFallback(false);
+    setIsPromptLabOpen(false);
+    setIsBuilderOpen(false);
+    setIsVersionsOpen(false);
+    setTestResult(null);
   } else if (!hadProvidersOnInit && providers.length > 0) {
     setHadProvidersOnInit(true);
     if (isEditing && values.provider !== '' && values.isCustomModel) {
@@ -863,6 +1041,92 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     }));
   }
 
+  function handleAddFallbackModel(modelLabel: string): void {
+    const trimmed = modelLabel.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    setValues((prev) => {
+      if (prev.fallbackModels.includes(trimmed)) {
+        return prev;
+      }
+      return {
+        ...prev,
+        fallbackModels: [...prev.fallbackModels, trimmed],
+      };
+    });
+  }
+
+  function handleRemoveFallbackModel(modelLabel: string): void {
+    setValues((prev) => ({
+      ...prev,
+      fallbackModels: prev.fallbackModels.filter((item) => item !== modelLabel),
+    }));
+  }
+
+  function handleApplyBuilderPreset(preset: AgentBuilderPreset): void {
+    setValues((prev) => ({
+      ...prev,
+      name: prev.name.trim().length === 0 ? preset.name : prev.name,
+      role: preset.role,
+      category: preset.category,
+      iconGlyph: preset.iconGlyph,
+      iconColor: preset.iconColor,
+      systemPrompt: preset.systemPrompt,
+      mainPrompt: preset.mainPrompt,
+      outputKind: preset.outputKind,
+      tools: {
+        ...prev.tools,
+        read: preset.tools.read,
+        edit: preset.tools.edit,
+        shell: preset.tools.shell,
+        web: preset.tools.web,
+      },
+    }));
+    setIsBuilderOpen(false);
+    clearLocalErrors(['name', 'role']);
+  }
+
+  function handleRunDryTest(): void {
+    const normalizedValues: AgentFormValues = {
+      ...values,
+      effort: resolvedEffortValue,
+    };
+    const errs = validateFormValues(
+      normalizedValues,
+      effectiveProjectId,
+      providers,
+      existingAgents,
+      isEditing ? initialAgent.id : undefined,
+    );
+    const errMessages = Object.values(errs);
+    if (errMessages.length > 0) {
+      setLocalErrors(errs);
+      setTestResult({
+        ok: false,
+        summary: `Dry-run check failed (${String(errMessages.length)} issue${errMessages.length === 1 ? '' : 's'}): ${errMessages[0] ?? 'Check highlighted fields.'}`,
+      });
+      return;
+    }
+    if (values.agentKind === 'custom_program' && !values.customEnabled) {
+      setTestResult({
+        ok: false,
+        summary:
+          'Custom source file is not enabled yet. Check "I have read this code, enable" to run it.',
+      });
+      return;
+    }
+
+    const runtimeLabel =
+      values.agentKind === 'cli_harness' && values.provider !== ''
+        ? `${resolveProviderDisplayName(providers, values.provider)} · ${getEffectiveModel(values).trim()}`
+        : `Custom (${values.customRecognizedFramework})`;
+    setTestResult({
+      ok: true,
+      summary: `Ready to run via ${runtimeLabel} · Output: ${values.outputKind}`,
+    });
+  }
+
   function handleFormSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     if (submitting) {
@@ -905,6 +1169,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const providerError = getFieldError('runtime.provider');
   const modelError = getFieldError('runtime.model');
   const effortError = getFieldError('runtime.effort');
+  const sourcePathError = getFieldError('runtime.source_path');
   const expectedFilesError = getFieldError('output_contract.expected_files');
   const checkCommandError = getFieldError('output_contract.check_command');
   const acceptedMimesError = getFieldError('output_contract.accepted_mimes');
@@ -913,15 +1178,343 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const maxConsultsError = getFieldError('budgets.max_consults');
 
   const inputBaseClass =
-    'h-9 w-full rounded-md border bg-slate-900 px-3 text-sm text-slate-100 placeholder:text-slate-500 transition-colors focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/25 disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-950/70 disabled:text-slate-500';
+    'h-9 w-full rounded-lg border bg-[#0e0e11] px-3 text-sm text-zinc-100 placeholder:text-zinc-500 transition-colors focus:border-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-400/20 disabled:cursor-not-allowed disabled:border-zinc-800 disabled:bg-zinc-950/70 disabled:text-zinc-500';
+
+  const selectedCategoryMeta = getAgentCategoryMeta(values.category);
+  const iconColorMeta = getAgentIconColorMeta(values.iconColor);
+  const providerDisplayName =
+    values.provider !== ''
+      ? resolveProviderDisplayName(providers, values.provider)
+      : 'Selected Provider';
+
+  const quotaWindowsToRender: readonly PlanQuotaWindow[] =
+    values.quotaWindows.length > 0
+      ? values.quotaWindows
+      : [
+          { label: '5 hours', used_percent: 0, reset_note: 'Healthy' },
+          { label: 'Week', used_percent: 0, reset_note: 'Healthy' },
+        ];
+
+  const fallbackSuggestions: readonly string[] = Array.from(
+    new Set([
+      ...(availableFallbackModels ?? []),
+      ...DEFAULT_FALLBACK_SUGGESTIONS,
+    ]),
+  ).filter((candidate) => !values.fallbackModels.includes(candidate));
+
+  const promptsAreEmpty =
+    values.systemPrompt.trim() === '' && values.mainPrompt.trim() === '';
+
+  const displayHeading =
+    values.name.trim().length > 0
+      ? values.name.trim()
+      : isEditing
+        ? initialAgent.name
+        : 'New Agent';
 
   return (
     <form
       noValidate
       onSubmit={handleFormSubmit}
       data-testid="agent-profile-form"
-      className={joinClassNames('flex flex-col gap-5 text-slate-100', className)}
+      data-layout={layout}
+      className={joinClassNames('flex flex-col gap-6 text-zinc-100', className)}
     >
+      {/* Top Action Bar for InsideAgentEditor / page layout */}
+      {isPageLayout ? (
+        <header className="flex flex-col gap-3 border-b border-zinc-800/80 pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <h1 className="truncate text-lg font-semibold tracking-tight text-zinc-100">
+                {displayHeading}
+              </h1>
+              {values.archived ? (
+                <Badge tone="neutral" testId="agent-archived-badge">
+                  Archived
+                </Badge>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                testId="agent-editor-versions-btn"
+                onClick={(): void => {
+                  setIsVersionsOpen((prev) => !prev);
+                  setIsBuilderOpen(false);
+                }}
+              >
+                <History className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Versions</span>
+              </Button>
+
+              <Button
+                type="button"
+                variant={isPromptLabOpen ? 'secondary' : 'ghost'}
+                size="sm"
+                testId="agent-editor-prompt-lab-btn"
+                onClick={(): void => {
+                  setIsPromptLabOpen((prev) => !prev);
+                }}
+              >
+                <FlaskConical
+                  className="h-3.5 w-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>Prompt lab</span>
+              </Button>
+
+              <Button
+                type="button"
+                variant={isBuilderOpen ? 'secondary' : 'ghost'}
+                size="sm"
+                testId="agent-editor-builder-btn"
+                onClick={(): void => {
+                  setIsBuilderOpen((prev) => !prev);
+                  setIsVersionsOpen(false);
+                }}
+              >
+                <Sparkles
+                  className="h-3.5 w-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>Builder</span>
+              </Button>
+
+              <Button
+                type="button"
+                variant={values.archived ? 'secondary' : 'ghost'}
+                size="sm"
+                ariaLabel={values.archived ? 'Unarchive agent' : 'Archive agent'}
+                title={values.archived ? 'Unarchive' : 'Archive'}
+                testId="agent-editor-archive-btn"
+                onClick={(): void => {
+                  setValues((prev) => ({ ...prev, archived: !prev.archived }));
+                }}
+              >
+                <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="sr-only">
+                  {values.archived ? 'Unarchive' : 'Archive'}
+                </span>
+              </Button>
+
+              {isEditing && onDelete !== undefined ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  testId="agent-editor-delete-btn"
+                  className="text-rose-400 hover:bg-rose-500/10 hover:text-rose-300"
+                  onClick={(): void => {
+                    onDelete(initialAgent);
+                  }}
+                >
+                  <Trash2
+                    className="h-3.5 w-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>Delete</span>
+                </Button>
+              ) : null}
+
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                testId="agent-editor-test-btn"
+                onClick={handleRunDryTest}
+              >
+                <FlaskConical
+                  className="h-3.5 w-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>Test</span>
+              </Button>
+
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={submitting}
+                onClick={onCancel}
+                testId="agent-form-cancel"
+              >
+                Cancel
+              </Button>
+
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                disabled={submitting}
+                testId="agent-form-submit"
+              >
+                {submitting ? 'Saving...' : 'Save'}
+              </Button>
+            </div>
+          </div>
+
+          {/* Versions Popover */}
+          {isVersionsOpen ? (
+            <div
+              data-testid="agent-versions-popover"
+              className="rounded-xl border border-zinc-800 bg-[#121215] p-3 text-xs text-zinc-300"
+            >
+              <div className="mb-2 flex items-center justify-between">
+                <span className="font-medium text-zinc-200">
+                  Profile Versions
+                </span>
+                <button
+                  type="button"
+                  onClick={(): void => {
+                    setIsVersionsOpen(false);
+                  }}
+                  className="text-zinc-500 hover:text-zinc-200"
+                >
+                  Close
+                </button>
+              </div>
+              {versions.length > 0 ? (
+                <ul className="space-y-1">
+                  {versions.map((ver) => (
+                    <li
+                      key={ver.version}
+                      className="flex items-center justify-between rounded-lg bg-[#0e0e11] px-2.5 py-1.5"
+                    >
+                      <span className="font-mono text-zinc-200">
+                        {`v${String(ver.version)}`}
+                        {ver.note !== undefined ? ` — ${ver.note}` : ''}
+                      </span>
+                      <span className="text-[11px] text-zinc-500">
+                        {new Date(ver.updated_at_utc_ms).toLocaleDateString()}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-zinc-500">
+                  {isEditing
+                    ? `Current version · updated ${new Date(initialAgent.updated_at_utc_ms).toLocaleString()}`
+                    : 'Unsaved draft — version history starts after first save.'}
+                </p>
+              )}
+            </div>
+          ) : null}
+
+          {/* Builder Presets Popover */}
+          {isBuilderOpen ? (
+            <div
+              data-testid="agent-builder-popover"
+              className="rounded-xl border border-zinc-800 bg-[#121215] p-3"
+            >
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-xs font-medium text-zinc-200">
+                  Role Templates (Builder)
+                </span>
+                <button
+                  type="button"
+                  onClick={(): void => {
+                    setIsBuilderOpen(false);
+                  }}
+                  className="text-xs text-zinc-500 hover:text-zinc-200"
+                >
+                  Close
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {AGENT_BUILDER_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`agent-builder-preset-${preset.id}`}
+                    onClick={(): void => {
+                      handleApplyBuilderPreset(preset);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#0e0e11] px-2.5 py-1.5 text-xs text-zinc-200 transition-colors hover:border-zinc-600 hover:bg-zinc-800"
+                  >
+                    <span className="font-mono">{preset.iconGlyph}</span>
+                    <span>{preset.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {/* Prompt Lab Live Preview */}
+          {isPromptLabOpen ? (
+            <div
+              data-testid="agent-prompt-lab-panel"
+              className="space-y-2 rounded-xl border border-zinc-800 bg-[#121215] p-3.5 text-xs"
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-zinc-200">
+                  Prompt Lab — Live Preview (with sample variables)
+                </span>
+                <button
+                  type="button"
+                  onClick={(): void => {
+                    setIsPromptLabOpen(false);
+                  }}
+                  className="text-zinc-500 hover:text-zinc-200"
+                >
+                  Close
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-lg border border-zinc-800/80 bg-[#0b0b0d] p-2.5">
+                  <p className="mb-1 text-[11px] font-medium text-zinc-400">
+                    System prompt
+                  </p>
+                  <pre className="whitespace-pre-wrap font-mono text-[11px] text-zinc-200">
+                    {values.systemPrompt.trim().length > 0
+                      ? renderSamplePrompt(values.systemPrompt)
+                      : '(CLI built-in default)'}
+                  </pre>
+                </div>
+                <div className="rounded-lg border border-zinc-800/80 bg-[#0b0b0d] p-2.5">
+                  <p className="mb-1 text-[11px] font-medium text-zinc-400">
+                    Main prompt
+                  </p>
+                  <pre className="whitespace-pre-wrap font-mono text-[11px] text-zinc-200">
+                    {values.mainPrompt.trim().length > 0
+                      ? renderSamplePrompt(values.mainPrompt)
+                      : '(Task brief passed directly to CLI)'}
+                  </pre>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Dry-run Test Banner */}
+          {testResult !== null ? (
+            <div
+              role="status"
+              data-testid="agent-editor-test-banner"
+              className={joinClassNames(
+                'flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs',
+                testResult.ok
+                  ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                  : 'border-amber-500/40 bg-amber-500/10 text-amber-200',
+              )}
+            >
+              <span>{testResult.summary}</span>
+              <button
+                type="button"
+                aria-label="Dismiss test result"
+                onClick={(): void => {
+                  setTestResult(null);
+                }}
+                className="text-current opacity-70 hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
+        </header>
+      ) : null}
+
       {unmatchedServerErrors.length > 0 ? (
         <ErrorBanner
           title="Could not save agent profile"
@@ -933,7 +1526,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       {/* Scope Selection */}
       {!isEditing && hasProjectContext ? (
         <fieldset className="flex flex-col gap-1.5">
-          <legend className="text-xs font-medium text-slate-200">
+          <legend className="text-xs font-medium text-zinc-200">
             Agent Scope
           </legend>
           <div
@@ -945,8 +1538,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
               className={joinClassNames(
                 'flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors',
                 values.scope === 'global'
-                  ? 'border-cyan-500/60 bg-cyan-500/10 text-cyan-200'
-                  : 'border-slate-800 bg-slate-900/90 text-slate-300 hover:border-slate-700',
+                  ? 'border-zinc-500 bg-zinc-800/80 text-zinc-100'
+                  : 'border-zinc-800 bg-[#121215] text-zinc-300 hover:border-zinc-700',
               )}
             >
               <input
@@ -959,7 +1552,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                   setValues((prev) => ({ ...prev, scope: 'global' }));
                   clearLocalErrors(['name']);
                 }}
-                className="accent-cyan-400"
+                className="accent-zinc-200"
               />
               <span>Global Library</span>
             </label>
@@ -968,8 +1561,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
               className={joinClassNames(
                 'flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors',
                 values.scope === 'project'
-                  ? 'border-cyan-500/60 bg-cyan-500/10 text-cyan-200'
-                  : 'border-slate-800 bg-slate-900/90 text-slate-300 hover:border-slate-700',
+                  ? 'border-zinc-500 bg-zinc-800/80 text-zinc-100'
+                  : 'border-zinc-800 bg-[#121215] text-zinc-300 hover:border-zinc-700',
               )}
             >
               <input
@@ -982,15 +1575,15 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                   setValues((prev) => ({ ...prev, scope: 'project' }));
                   clearLocalErrors(['name']);
                 }}
-                className="accent-cyan-400"
+                className="accent-zinc-200"
               />
               <span>This Project</span>
             </label>
           </div>
         </fieldset>
       ) : (
-        <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
-          <span className="text-xs text-slate-400">Scope</span>
+        <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-[#121215] px-3 py-2">
+          <span className="text-xs text-zinc-400">Scope</span>
           <Badge tone={effectiveProjectId !== null ? 'info' : 'neutral'}>
             {effectiveProjectId !== null ? 'This Project' : 'Global Library'}
           </Badge>
@@ -998,186 +1591,635 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       )}
 
       {/* Identity Section */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div className="flex flex-col gap-1">
-          <label
-            htmlFor="agent-name"
-            className="flex items-center gap-1 text-xs font-medium text-slate-200"
-          >
-            <span>Name</span>
-            <span aria-hidden="true" className="text-rose-400">
-              *
-            </span>
-          </label>
-          <input
-            id="agent-name"
-            name="name"
-            type="text"
-            required
-            disabled={submitting}
-            value={values.name}
-            placeholder="e.g. Backend Dev"
-            aria-invalid={nameError !== undefined}
-            {...(nameError !== undefined
-              ? { 'aria-describedby': 'agent-name-error' }
-              : { 'aria-describedby': 'agent-name-hint' })}
-            onChange={(event): void => {
-              const nextName = event.currentTarget.value;
-              setValues((prev) => ({ ...prev, name: nextName }));
-              clearLocalErrors(['name']);
-            }}
-            className={joinClassNames(
-              inputBaseClass,
-              nameError !== undefined
-                ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25'
-                : 'border-slate-700 hover:border-slate-600',
-            )}
-          />
-          <p id="agent-name-hint" className="text-[11px] leading-4 text-slate-400">
-            Unique handle for <code className="font-mono text-slate-300">ask_agent</code>{' '}
-            consultation (case-insensitive).
-          </p>
-          <FieldErrorText id="agent-name-error" message={nameError} />
+      <section className="space-y-4">
+        <div className="border-b border-zinc-800/80 pb-2">
+          <h2 className="text-xs font-medium text-zinc-400">Identity</h2>
         </div>
 
-        <div className="flex flex-col gap-1">
-          <label
-            htmlFor="agent-role"
-            className="flex items-center gap-1 text-xs font-medium text-slate-200"
-          >
-            <span>Role</span>
-            <span aria-hidden="true" className="text-rose-400">
-              *
-            </span>
-          </label>
-          <input
-            id="agent-role"
-            name="role"
-            type="text"
-            required
-            disabled={submitting}
-            value={values.role}
-            placeholder="e.g. Rust Systems Engineer"
-            aria-invalid={roleError !== undefined}
-            {...(roleError !== undefined
-              ? { 'aria-describedby': 'agent-role-error' }
-              : {})}
-            onChange={(event): void => {
-              const nextRole = event.currentTarget.value;
-              setValues((prev) => ({ ...prev, role: nextRole }));
-              clearLocalErrors(['role']);
-            }}
-            className={joinClassNames(
-              inputBaseClass,
-              roleError !== undefined
-                ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25'
-                : 'border-slate-700 hover:border-slate-600',
-            )}
-          />
-          <p className="text-[11px] leading-4 text-slate-400">
-            Short role badge displayed on Agent Cards and flow slots.
-          </p>
-          <FieldErrorText id="agent-role-error" message={roleError} />
-        </div>
-      </div>
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
+          {/* Square Icon Preview + Choose picture */}
+          <div className="flex shrink-0 flex-col items-center gap-2">
+            <div
+              data-testid="agent-identity-icon-preview"
+              className={joinClassNames(
+                'flex h-14 w-14 items-center justify-center rounded-xl border font-mono text-xl font-semibold select-none',
+                iconColorMeta.boxClassName,
+              )}
+            >
+              <span>{values.iconGlyph || '*'}</span>
+            </div>
 
-      {/* CLI Runtime Section (Zero Credentials; CustomProgram hidden in SPEC-002) */}
-      <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-950/50 p-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-            CLI Harness Runtime
-          </h3>
-          <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300/90">
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Zero credentials stored</span>
-          </span>
-        </div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              testId="agent-choose-picture-btn"
+              onClick={(): void => {
+                setIsPicturePickerOpen((prev) => !prev);
+              }}
+            >
+              Choose picture
+            </Button>
 
-        <NativeSelect
-          id="agent-provider"
-          name="runtime.provider"
-          label="CLI Provider"
-          required
-          disabled={submitting}
-          value={values.provider}
-          placeholder="Select an installed CLI provider"
-          options={providerOptions}
-          hint="Inherits active host CLI login — no API keys stored."
-          error={providerError}
-          onChange={handleProviderChange}
-        />
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="flex flex-col gap-2">
-            <NativeSelect
-              id="agent-model"
-              name="runtime.model"
-              label="Model"
-              required
-              disabled={submitting || values.provider === ''}
-              value={modelSelectValue}
-              options={modelOptions}
-              error={values.isCustomModel ? undefined : modelError}
-              onChange={handleModelSelectChange}
-            />
-
-            {values.isCustomModel ? (
-              <div className="flex flex-col gap-1">
-                <label
-                  htmlFor="agent-custom-model"
-                  className="text-xs font-medium text-slate-200"
-                >
-                  Custom Model Name
-                </label>
-                <input
-                  id="agent-custom-model"
-                  name="runtime.custom_model"
-                  type="text"
-                  required
-                  disabled={submitting}
-                  value={values.customModel}
-                  placeholder="e.g. claude-experimental-v2"
-                  aria-invalid={modelError !== undefined}
-                  {...(modelError !== undefined
-                    ? { 'aria-describedby': 'agent-custom-model-error' }
-                    : {})}
-                  onChange={handleCustomModelChange}
-                  className={joinClassNames(
-                    inputBaseClass,
-                    'font-mono text-xs',
-                    modelError !== undefined
-                      ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25'
-                      : 'border-slate-700 hover:border-slate-600',
-                  )}
-                />
-                <FieldErrorText
-                  id="agent-custom-model-error"
-                  message={modelError}
-                />
+            {isPicturePickerOpen ? (
+              <div
+                data-testid="agent-picture-picker"
+                className="w-52 space-y-2.5 rounded-xl border border-zinc-800 bg-[#121215] p-3"
+              >
+                <div>
+                  <p className="mb-1.5 text-[11px] text-zinc-400">Glyph</p>
+                  <div className="grid grid-cols-4 gap-1">
+                    {AGENT_ICON_GLYPHS.map((glyph) => (
+                      <button
+                        key={glyph}
+                        type="button"
+                        data-testid={`agent-glyph-${glyph}`}
+                        onClick={(): void => {
+                          setValues((prev) => ({ ...prev, iconGlyph: glyph }));
+                        }}
+                        className={joinClassNames(
+                          'flex h-8 items-center justify-center rounded-md border font-mono text-xs transition-colors',
+                          values.iconGlyph === glyph
+                            ? 'border-zinc-400 bg-zinc-800 text-zinc-100'
+                            : 'border-zinc-800 bg-[#0b0b0d] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200',
+                        )}
+                      >
+                        {glyph}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <p className="mb-1.5 text-[11px] text-zinc-400">Accent</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {AGENT_ICON_COLORS.map((color) => (
+                      <button
+                        key={color.id}
+                        type="button"
+                        aria-label={`Icon color ${color.label}`}
+                        data-testid={`agent-icon-color-${color.id}`}
+                        onClick={(): void => {
+                          setValues((prev) => ({
+                            ...prev,
+                            iconColor: color.id,
+                          }));
+                        }}
+                        className={joinClassNames(
+                          'h-5 w-5 rounded-full border transition-transform',
+                          color.swatchClassName,
+                          values.iconColor === color.id
+                            ? 'scale-110 border-white ring-2 ring-zinc-400/40'
+                            : 'border-zinc-700 opacity-75 hover:opacity-100',
+                        )}
+                      />
+                    ))}
+                  </div>
+                </div>
               </div>
             ) : null}
           </div>
 
-          <NativeSelect
-            id="agent-effort"
-            name="runtime.effort"
-            label="Effort"
-            disabled={submitting || effortNotSupportedByCatalog}
-            value={resolvedEffortValue ?? ''}
-            options={effortOptions}
-            hint={effortHint}
-            error={effortError}
-            onChange={handleEffortChange}
-          />
+          {/* Name, Role, Kind, Category */}
+          <div className="min-w-0 flex-1 space-y-4">
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="agent-name"
+                className="flex items-center gap-1 text-xs font-medium text-zinc-200"
+              >
+                <span>Name</span>
+                <span aria-hidden="true" className="text-rose-400">
+                  *
+                </span>
+              </label>
+              <input
+                id="agent-name"
+                name="name"
+                type="text"
+                required
+                disabled={submitting}
+                value={values.name}
+                placeholder="e.g. Backend Dev"
+                aria-invalid={nameError !== undefined}
+                {...(nameError !== undefined
+                  ? { 'aria-describedby': 'agent-name-error' }
+                  : { 'aria-describedby': 'agent-name-hint' })}
+                onChange={(event): void => {
+                  const nextName = event.currentTarget.value;
+                  setValues((prev) => ({ ...prev, name: nextName }));
+                  clearLocalErrors(['name']);
+                }}
+                className={joinClassNames(
+                  inputBaseClass,
+                  nameError !== undefined
+                    ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25'
+                    : 'border-zinc-800 hover:border-zinc-700',
+                )}
+              />
+              <p
+                id="agent-name-hint"
+                className="text-[11px] leading-4 text-zinc-400"
+              >
+                Unique in the library. Other agents address this agent by this
+                name.
+              </p>
+              <FieldErrorText id="agent-name-error" message={nameError} />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="agent-role"
+                className="flex items-center gap-1 text-xs font-medium text-zinc-200"
+              >
+                <span>Role description</span>
+                <span aria-hidden="true" className="text-rose-400">
+                  *
+                </span>
+              </label>
+              <input
+                id="agent-role"
+                name="role"
+                type="text"
+                required
+                disabled={submitting}
+                value={values.role}
+                placeholder="e.g. Rust Systems Engineer"
+                aria-invalid={roleError !== undefined}
+                {...(roleError !== undefined
+                  ? { 'aria-describedby': 'agent-role-error' }
+                  : {})}
+                onChange={(event): void => {
+                  const nextRole = event.currentTarget.value;
+                  setValues((prev) => ({ ...prev, role: nextRole }));
+                  clearLocalErrors(['role']);
+                }}
+                className={joinClassNames(
+                  inputBaseClass,
+                  roleError !== undefined
+                    ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25'
+                    : 'border-zinc-800 hover:border-zinc-700',
+                )}
+              />
+              <p className="text-[11px] leading-4 text-zinc-400">
+                Shown on the node and in the team roster given to other agents.
+              </p>
+              <FieldErrorText id="agent-role-error" message={roleError} />
+            </div>
+
+            {/* Agent Kind Toggle (CLI Harness vs Custom Program (Source File)) */}
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium text-zinc-200">
+                Agent Kind
+              </span>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  data-testid="agent-kind-cli-harness"
+                  disabled={submitting}
+                  onClick={(): void => {
+                    setValues((prev) => ({ ...prev, agentKind: 'cli_harness' }));
+                    clearLocalErrors(['runtime.source_path']);
+                  }}
+                  className={joinClassNames(
+                    'rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
+                    values.agentKind === 'cli_harness'
+                      ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
+                      : 'border-zinc-800 bg-[#121215] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200',
+                  )}
+                >
+                  CLI Harness
+                </button>
+                <button
+                  type="button"
+                  data-testid="agent-kind-custom-program"
+                  disabled={submitting}
+                  onClick={(): void => {
+                    setValues((prev) => ({
+                      ...prev,
+                      agentKind: 'custom_program',
+                    }));
+                    clearLocalErrors([
+                      'runtime.provider',
+                      'runtime.model',
+                      'runtime.effort',
+                    ]);
+                  }}
+                  className={joinClassNames(
+                    'rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
+                    values.agentKind === 'custom_program'
+                      ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
+                      : 'border-zinc-800 bg-[#121215] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200',
+                  )}
+                >
+                  Custom Program (Source File)
+                </button>
+              </div>
+            </div>
+
+            {/* Category Pill Bar */}
+            <div className="flex flex-col gap-2">
+              <span className="text-xs font-medium text-zinc-200">
+                Category
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {AGENT_CATEGORIES_META.map((meta) => {
+                  const isActive = values.category === meta.id;
+                  return (
+                    <button
+                      key={meta.id}
+                      type="button"
+                      disabled={submitting}
+                      data-testid={`agent-category-pill-${meta.id}`}
+                      aria-pressed={isActive}
+                      onClick={(): void => {
+                        setValues((prev) => ({ ...prev, category: meta.id }));
+                      }}
+                      className={joinClassNames(
+                        'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                        isActive
+                          ? 'border-sky-500/50 bg-sky-500/15 text-sky-200'
+                          : 'border-zinc-800 bg-[#121215] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200',
+                      )}
+                    >
+                      <span>{meta.displayBadge}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="space-y-0.5 text-[11px] leading-4 text-zinc-400">
+                <p>{selectedCategoryMeta.description}</p>
+                <p>Groups the agent in the library and the flow editor palette.</p>
+              </div>
+            </div>
+          </div>
         </div>
-      </div>
+      </section>
+
+      {/* Runtime / Model Section */}
+      {values.agentKind === 'cli_harness' ? (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 pb-2">
+            <h2 className="text-xs font-medium text-zinc-400">Model</h2>
+            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400/90">
+              <ShieldCheck
+                className="h-3.5 w-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span>Zero credentials stored</span>
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <NativeSelect
+              id="agent-provider"
+              name="runtime.provider"
+              label="Provider"
+              required
+              disabled={submitting}
+              value={values.provider}
+              placeholder="Select an installed CLI provider"
+              options={providerOptions}
+              hint="Inherits active host CLI login — no API keys stored."
+              error={providerError}
+              onChange={handleProviderChange}
+            />
+
+            <div className="flex flex-col gap-2">
+              <NativeSelect
+                id="agent-model"
+                name="runtime.model"
+                label="Model"
+                required
+                disabled={submitting || values.provider === ''}
+                value={modelSelectValue}
+                options={modelOptions}
+                error={values.isCustomModel ? undefined : modelError}
+                onChange={handleModelSelectChange}
+              />
+
+              {values.isCustomModel ? (
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="agent-custom-model"
+                    className="text-xs font-medium text-zinc-200"
+                  >
+                    Custom Model Name
+                  </label>
+                  <input
+                    id="agent-custom-model"
+                    name="runtime.custom_model"
+                    type="text"
+                    required
+                    disabled={submitting}
+                    value={values.customModel}
+                    placeholder="e.g. claude-experimental-v2"
+                    aria-invalid={modelError !== undefined}
+                    {...(modelError !== undefined
+                      ? { 'aria-describedby': 'agent-custom-model-error' }
+                      : {})}
+                    onChange={handleCustomModelChange}
+                    className={joinClassNames(
+                      inputBaseClass,
+                      'font-mono text-xs',
+                      modelError !== undefined
+                        ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25'
+                        : 'border-zinc-800 hover:border-zinc-700',
+                    )}
+                  />
+                  <FieldErrorText
+                    id="agent-custom-model-error"
+                    message={modelError}
+                  />
+                </div>
+              ) : null}
+            </div>
+
+            <NativeSelect
+              id="agent-effort"
+              name="runtime.effort"
+              label="Effort"
+              disabled={submitting || effortNotSupportedByCatalog}
+              value={resolvedEffortValue ?? ''}
+              options={effortOptions}
+              hint={effortHint}
+              error={effortError}
+              onChange={handleEffortChange}
+            />
+          </div>
+
+          {/* Plan Quota Window Card */}
+          <div
+            data-testid="agent-plan-quota-card"
+            className="space-y-3 rounded-xl border border-zinc-800/90 bg-[#121215] p-3.5"
+          >
+            <p className="text-xs font-medium text-zinc-300">
+              {`Plan of ${providerDisplayName}`}
+            </p>
+            <div className="space-y-2.5">
+              {quotaWindowsToRender.map((win, idx) => {
+                const clamped = Math.max(0, Math.min(100, win.used_percent));
+                const rounded = Math.round(clamped);
+                const isCritical = clamped >= 95;
+                return (
+                  <div key={`${win.label}-${String(idx)}`} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-zinc-400">{win.label}</span>
+                      <span
+                        className={joinClassNames(
+                          'inline-flex items-center gap-1 font-mono tabular-nums',
+                          isCritical ? 'font-medium text-rose-400' : 'text-zinc-400',
+                        )}
+                      >
+                        <span>{`${String(rounded)}%`}</span>
+                        {isCritical ? (
+                          <TriangleAlert
+                            className="h-3.5 w-3.5 shrink-0 text-rose-400"
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                      <div
+                        style={{ width: `${String(clamped)}%` }}
+                        className={joinClassNames(
+                          'h-full rounded-full transition-all',
+                          isCritical ? 'bg-rose-500' : 'bg-zinc-500',
+                        )}
+                      />
+                    </div>
+                    {win.reset_note.trim().length > 0 ? (
+                      <p className="text-[11px] text-zinc-500">
+                        {win.reset_note}
+                      </p>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* If it runs out fallback selector */}
+          <div data-testid="agent-fallback-section" className="space-y-2.5">
+            <p className="text-xs font-medium text-zinc-200">If it runs out</p>
+
+            {values.fallbackModels.length === 0 ? (
+              <p className="text-xs text-zinc-400">
+                Nothing is chosen. When its model cannot be used, the agent stops
+                and goes on when it is back.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {values.fallbackModels.map((fallbackModel, idx) => (
+                  <span
+                    key={fallbackModel}
+                    data-testid={`agent-fallback-selected-${String(idx)}`}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-800/90 px-2.5 py-1 text-xs text-zinc-200"
+                  >
+                    <span>{fallbackModel}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove fallback ${fallbackModel}`}
+                      onClick={(): void => {
+                        handleRemoveFallbackModel(fallbackModel);
+                      }}
+                      className="rounded-full text-zinc-400 hover:text-zinc-100"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {fallbackSuggestions.map((candidate) => (
+                <button
+                  key={candidate}
+                  type="button"
+                  disabled={submitting}
+                  onClick={(): void => {
+                    handleAddFallbackModel(candidate);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-[#121215] px-2.5 py-1 text-xs text-zinc-300 transition-colors hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+                >
+                  <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{candidate}</span>
+                </button>
+              ))}
+
+              <button
+                type="button"
+                disabled={submitting}
+                data-testid="agent-fallback-add-btn"
+                onClick={(): void => {
+                  setIsAddingFallback((prev) => !prev);
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-dashed border-zinc-700 bg-transparent px-2.5 py-1 text-xs text-zinc-400 transition-colors hover:border-zinc-500 hover:text-zinc-200"
+              >
+                <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>Add a model</span>
+              </button>
+            </div>
+
+            {isAddingFallback ? (
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  data-testid="agent-fallback-custom-input"
+                  aria-label="Custom fallback model"
+                  value={customFallbackInput}
+                  onChange={(event): void => {
+                    setCustomFallbackInput(event.currentTarget.value);
+                  }}
+                  placeholder="e.g. claude-haiku-4-5"
+                  className="h-8 min-w-0 flex-1 rounded-lg border border-zinc-800 bg-[#0e0e11] px-2.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  testId="agent-fallback-custom-submit"
+                  disabled={customFallbackInput.trim().length === 0}
+                  onClick={(): void => {
+                    handleAddFallbackModel(customFallbackInput);
+                    setCustomFallbackInput('');
+                    setIsAddingFallback(false);
+                  }}
+                >
+                  Add
+                </Button>
+              </div>
+            ) : null}
+
+            <label
+              htmlFor="agent-fallback-when-judging"
+              className="flex cursor-pointer items-center gap-2 pt-1 text-xs text-zinc-300"
+            >
+              <input
+                id="agent-fallback-when-judging"
+                type="checkbox"
+                disabled={submitting}
+                checked={values.fallbackWhenJudging}
+                onChange={(event): void => {
+                  const checked = event.currentTarget.checked;
+                  setValues((prev) => ({
+                    ...prev,
+                    fallbackWhenJudging: checked,
+                  }));
+                }}
+                className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900 accent-zinc-200"
+              />
+              <span className="underline decoration-dotted underline-offset-4">
+                Also when it judges
+              </span>
+              <span className="text-zinc-500">
+                Otherwise it waits for its own model whenever it gives a verdict
+              </span>
+            </label>
+          </div>
+        </section>
+      ) : (
+        <section className="space-y-4">
+          <div className="border-b border-zinc-800/80 pb-2">
+            <h2 className="text-xs font-medium text-zinc-400">
+              Custom Source Runtime
+            </h2>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="agent-custom-source-path"
+                className="text-xs font-medium text-zinc-200"
+              >
+                Source File Path
+              </label>
+              <input
+                id="agent-custom-source-path"
+                name="runtime.source_path"
+                type="text"
+                disabled={submitting}
+                value={values.customSourcePath}
+                placeholder="agents/custom_worker.py"
+                aria-invalid={sourcePathError !== undefined}
+                onChange={(event): void => {
+                  const nextPath = event.currentTarget.value;
+                  setValues((prev) => ({
+                    ...prev,
+                    customSourcePath: nextPath,
+                  }));
+                  clearLocalErrors(['runtime.source_path']);
+                }}
+                className={joinClassNames(
+                  inputBaseClass,
+                  'font-mono text-xs',
+                  sourcePathError !== undefined
+                    ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25'
+                    : 'border-zinc-800 hover:border-zinc-700',
+                )}
+              />
+              <FieldErrorText
+                id="agent-custom-source-path-error"
+                message={sourcePathError}
+              />
+            </div>
+
+            <NativeSelect
+              id="agent-custom-framework"
+              name="runtime.recognized_framework"
+              label="Recognized Framework"
+              disabled={submitting}
+              value={values.customRecognizedFramework}
+              options={CUSTOM_FRAMEWORK_OPTIONS}
+              onChange={(nextFramework): void => {
+                setValues((prev) => ({
+                  ...prev,
+                  customRecognizedFramework: nextFramework,
+                }));
+              }}
+            />
+          </div>
+
+          <label
+            htmlFor="agent-custom-enabled"
+            className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-800 bg-[#121215] px-3 py-2 text-xs text-zinc-200"
+          >
+            <input
+              id="agent-custom-enabled"
+              type="checkbox"
+              disabled={submitting}
+              checked={values.customEnabled}
+              onChange={(event): void => {
+                const checked = event.currentTarget.checked;
+                setValues((prev) => ({ ...prev, customEnabled: checked }));
+              }}
+              className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900 accent-zinc-200"
+            />
+            <span>I have read this code, enable</span>
+          </label>
+        </section>
+      )}
 
       {/* Prompts Section */}
-      <div className="space-y-4">
+      <section className="space-y-4">
+        <div className="border-b border-zinc-800/80 pb-2">
+          <h2 className="text-xs font-medium text-zinc-400">Prompts</h2>
+        </div>
+
+        {promptsAreEmpty ? (
+          <div
+            data-testid="agent-empty-prompts-notice"
+            className="rounded-lg border border-sky-500/25 bg-sky-950/20 px-3 py-2 text-xs text-zinc-300"
+          >
+            Empty prompts keep this CLI&apos;s native built-in behavior without
+            overriding its system prompt.
+          </div>
+        ) : null}
+
         <PromptTextarea
           id="agent-system-prompt"
           name="runtime.system_prompt"
-          label="System Prompt"
+          label="System prompt"
           rows={4}
           showMetrics
           disabled={submitting}
@@ -1193,71 +2235,210 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         <PromptTextarea
           id="agent-main-prompt"
           name="runtime.main_prompt"
-          label="Main Prompt"
+          label="Main prompt"
           rows={5}
           showMetrics
           disabled={submitting}
           value={values.mainPrompt}
           variables={AGENT_PROMPT_VARIABLES}
-          placeholder="Execute the task described in {{brief}} inside {{project.root_path}}..."
-          hint="Click a template variable chip to insert it at the cursor."
+          placeholder="Execute the task described in {{brief}} inside {{workspace_path}}..."
+          hint="The template of every run. Click a variable chip to insert it at the cursor."
           error={getFieldError('runtime.main_prompt')}
           onChange={(nextValue): void => {
             setValues((prev) => ({ ...prev, mainPrompt: nextValue }));
             clearLocalErrors(['runtime.main_prompt']);
           }}
         />
-      </div>
+      </section>
 
-      {/* Tool Permissions */}
-      <fieldset className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/50 p-3.5">
-        <legend className="px-1 text-xs font-semibold uppercase tracking-wider text-slate-300">
-          Tool Permissions
-        </legend>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {(
-            [
-              { key: 'read', label: 'Read', id: 'agent-tool-read' },
-              { key: 'edit', label: 'Edit', id: 'agent-tool-edit' },
-              { key: 'shell', label: 'Shell', id: 'agent-tool-shell' },
-              { key: 'web', label: 'Web', id: 'agent-tool-web' },
-            ] as const
-          ).map((item) => {
-            const checked = values.tools[item.key];
-            return (
-              <label
-                key={item.key}
-                htmlFor={item.id}
-                className={joinClassNames(
-                  'flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors',
-                  checked
-                    ? 'border-cyan-500/50 bg-cyan-500/10 text-cyan-200'
-                    : 'border-slate-800 bg-slate-900/90 text-slate-300 hover:border-slate-700',
-                )}
-              >
-                <input
-                  id={item.id}
-                  type="checkbox"
-                  disabled={submitting}
-                  checked={checked}
-                  onChange={(event): void => {
-                    handleToolToggle(item.key, event.currentTarget.checked);
-                  }}
-                  className="accent-cyan-400"
-                />
-                <span>{item.label}</span>
-              </label>
-            );
-          })}
+      {/* Skills and tools Section */}
+      <section className="space-y-4">
+        <div className="border-b border-zinc-800/80 pb-2">
+          <h2 className="text-xs font-medium text-zinc-400">
+            Skills and tools
+          </h2>
         </div>
-      </fieldset>
 
-      {/* Output Contract */}
-      <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/50 p-3.5">
+        <div className="space-y-1.5">
+          <p className="text-xs font-medium text-zinc-200">Skills</p>
+          {librarySkills.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {librarySkills.map((skill) => {
+                const selected = values.tools.library_item_ids.includes(
+                  skill.id,
+                );
+                return (
+                  <button
+                    key={skill.id}
+                    type="button"
+                    disabled={submitting}
+                    onClick={(): void => {
+                      setValues((prev) => ({
+                        ...prev,
+                        tools: {
+                          ...prev.tools,
+                          library_item_ids: selected
+                            ? prev.tools.library_item_ids.filter(
+                                (id) => id !== skill.id,
+                              )
+                            : [...prev.tools.library_item_ids, skill.id],
+                        },
+                      }));
+                    }}
+                    className={joinClassNames(
+                      'rounded-full border px-2.5 py-1 text-xs transition-colors',
+                      selected
+                        ? 'border-zinc-400 bg-zinc-800 text-zinc-100'
+                        : 'border-zinc-800 bg-[#121215] text-zinc-400 hover:border-zinc-700',
+                    )}
+                  >
+                    {skill.name}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="text-xs text-zinc-500">
+              No skills in the library yet.
+            </p>
+          )}
+        </div>
+
+        <fieldset className="space-y-2.5">
+          <legend className="text-xs font-medium text-zinc-200">
+            Permissions
+          </legend>
+          <div className="flex flex-col gap-2">
+            {(
+              [
+                {
+                  key: 'read',
+                  label: 'Read',
+                  description: 'Read and search files',
+                  id: 'agent-tool-read',
+                },
+                {
+                  key: 'edit',
+                  label: 'Edit',
+                  description: 'Create and change files',
+                  id: 'agent-tool-edit',
+                },
+                {
+                  key: 'shell',
+                  label: 'Shell',
+                  description: 'Run commands',
+                  id: 'agent-tool-shell',
+                },
+                {
+                  key: 'web',
+                  label: 'Web',
+                  description: 'Search and fetch from the web',
+                  id: 'agent-tool-web',
+                },
+              ] as const
+            ).map((item) => {
+              const checked = values.tools[item.key];
+              return (
+                <label
+                  key={item.key}
+                  htmlFor={item.id}
+                  className="flex cursor-pointer items-center gap-2.5 text-xs text-zinc-200"
+                >
+                  <input
+                    id={item.id}
+                    type="checkbox"
+                    disabled={submitting}
+                    checked={checked}
+                    onChange={(event): void => {
+                      handleToolToggle(item.key, event.currentTarget.checked);
+                    }}
+                    className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900 accent-zinc-200"
+                  />
+                  <span className="font-medium text-zinc-100">
+                    {item.label}
+                  </span>
+                  <span className="text-zinc-400">{item.description}</span>
+                </label>
+              );
+            })}
+          </div>
+
+          {values.tools.shell ? (
+            <div
+              role="note"
+              data-testid="agent-shell-warning"
+              className="mt-2 flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-950/35 px-3 py-2.5 text-xs leading-relaxed text-amber-200"
+            >
+              <TriangleAlert
+                className="mt-0.5 h-4 w-4 shrink-0 text-amber-400"
+                aria-hidden="true"
+              />
+              <span>
+                With Shell this agent can run any command you can, with your
+                permissions. It is not in a sandbox on any CLI: commands can
+                read, change or delete files anywhere on this machine, also in
+                folders linked as read only.
+              </span>
+            </div>
+          ) : null}
+        </fieldset>
+
+        {/* Project Brain */}
+        <div className="space-y-1.5">
+          <p className="text-xs font-medium text-zinc-200">Project Brain</p>
+          <label
+            htmlFor="agent-brain-write"
+            className="flex cursor-pointer items-center gap-2.5 text-xs"
+          >
+            <input
+              id="agent-brain-write"
+              type="checkbox"
+              disabled={submitting}
+              checked={values.brainWrite}
+              onChange={(event): void => {
+                const checked = event.currentTarget.checked;
+                setValues((prev) => ({ ...prev, brainWrite: checked }));
+              }}
+              className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900 accent-zinc-200"
+            />
+            <span className="font-medium text-zinc-200 underline decoration-dotted underline-offset-4">
+              May write to the Brain
+            </span>
+            <span className="text-zinc-500">
+              A flow, a project or a session can say otherwise
+            </span>
+          </label>
+        </div>
+
+        {/* MCP servers */}
+        <div className="space-y-1.5">
+          <p className="text-xs font-medium text-zinc-200">MCP servers</p>
+          {mcpServers.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {mcpServers.map((server) => (
+                <Badge key={server.id} tone="neutral">
+                  {server.name}
+                </Badge>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-zinc-500">
+              No MCP servers registered yet.
+            </p>
+          )}
+        </div>
+      </section>
+
+      {/* Output Section */}
+      <section className="space-y-3">
+        <div className="border-b border-zinc-800/80 pb-2">
+          <h2 className="text-xs font-medium text-zinc-400">Output</h2>
+        </div>
+
         <NativeSelect
           id="agent-output-kind"
           name="output_contract.kind"
-          label="Output Contract"
+          label="Output type"
           disabled={submitting}
           value={values.outputKind}
           options={outputKindOptions}
@@ -1279,7 +2460,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           <div className="flex flex-col gap-1">
             <label
               htmlFor="agent-expected-files"
-              className="text-xs font-medium text-slate-200"
+              className="text-xs font-medium text-zinc-200"
             >
               Expected Files (optional)
             </label>
@@ -1303,15 +2484,15 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                 clearLocalErrors(['output_contract.expected_files']);
               }}
               className={joinClassNames(
-                'w-full resize-y rounded-md border bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-500 transition-colors focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/25 disabled:cursor-not-allowed disabled:opacity-50',
+                'w-full resize-y rounded-lg border bg-[#0e0e11] px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 transition-colors focus:border-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-400/20 disabled:cursor-not-allowed disabled:opacity-50',
                 expectedFilesError !== undefined
                   ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25'
-                  : 'border-slate-700 hover:border-slate-600',
+                  : 'border-zinc-800 hover:border-zinc-700',
               )}
             />
-            <p className="text-[11px] leading-4 text-slate-400">
+            <p className="text-[11px] leading-4 text-zinc-400">
               Comma or newline-separated safe relative paths (no{' '}
-              <code className="font-mono text-slate-300">..</code> or absolute
+              <code className="font-mono text-zinc-300">..</code> or absolute
               paths).
             </p>
             <FieldErrorText
@@ -1325,7 +2506,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           <div className="flex flex-col gap-1">
             <label
               htmlFor="agent-check-command"
-              className="text-xs font-medium text-slate-200"
+              className="text-xs font-medium text-zinc-200"
             >
               Check Command (optional)
             </label>
@@ -1353,7 +2534,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                 'font-mono text-xs',
                 checkCommandError !== undefined
                   ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25'
-                  : 'border-slate-700 hover:border-slate-600',
+                  : 'border-zinc-800 hover:border-zinc-700',
               )}
             />
             <FieldErrorText
@@ -1367,7 +2548,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           <div className="flex flex-col gap-1">
             <label
               htmlFor="agent-accepted-mimes"
-              className="text-xs font-medium text-slate-200"
+              className="text-xs font-medium text-zinc-200"
             >
               Accepted MIME Types (optional)
             </label>
@@ -1395,10 +2576,10 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                 'font-mono text-xs',
                 acceptedMimesError !== undefined
                   ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25'
-                  : 'border-slate-700 hover:border-slate-600',
+                  : 'border-zinc-800 hover:border-zinc-700',
               )}
             />
-            <p className="text-[11px] leading-4 text-slate-400">
+            <p className="text-[11px] leading-4 text-zinc-400">
               Comma-separated MIME types accepted from this agent.
             </p>
             <FieldErrorText
@@ -1407,19 +2588,19 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
             />
           </div>
         ) : null}
-      </div>
+      </section>
 
-      {/* Invocation Budgets */}
-      <fieldset className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/50 p-3.5">
-        <legend className="px-1 text-xs font-semibold uppercase tracking-wider text-slate-300">
-          Invocation Budgets
-        </legend>
+      {/* Limits & Loop guard Section */}
+      <fieldset className="space-y-4">
+        <div className="border-b border-zinc-800/80 pb-2">
+          <legend className="text-xs font-medium text-zinc-400">Limits</legend>
+        </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="flex flex-col gap-1">
             <label
               htmlFor="agent-timeout-secs"
-              className="text-xs font-medium text-slate-200"
+              className="text-xs font-medium text-zinc-200"
             >
               Timeout (seconds)
             </label>
@@ -1449,7 +2630,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                 'font-mono tabular-nums',
                 timeoutError !== undefined
                   ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25'
-                  : 'border-slate-700 hover:border-slate-600',
+                  : 'border-zinc-800 hover:border-zinc-700',
               )}
             />
             <FieldErrorText
@@ -1461,9 +2642,9 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           <div className="flex flex-col gap-1">
             <label
               htmlFor="agent-max-turns"
-              className="text-xs font-medium text-slate-200"
+              className="text-xs font-medium text-zinc-200"
             >
-              Max Turns (optional)
+              Max agent turns
             </label>
             <input
               id="agent-max-turns"
@@ -1491,7 +2672,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                 'font-mono tabular-nums',
                 maxTurnsError !== undefined
                   ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25'
-                  : 'border-slate-700 hover:border-slate-600',
+                  : 'border-zinc-800 hover:border-zinc-700',
               )}
             />
             <FieldErrorText
@@ -1503,9 +2684,9 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           <div className="flex flex-col gap-1">
             <label
               htmlFor="agent-max-consults"
-              className="text-xs font-medium text-slate-200"
+              className="text-xs font-medium text-zinc-200"
             >
-              Max Consults (optional)
+              Max consults per run
             </label>
             <input
               id="agent-max-consults"
@@ -1533,7 +2714,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                 'font-mono tabular-nums',
                 maxConsultsError !== undefined
                   ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25'
-                  : 'border-slate-700 hover:border-slate-600',
+                  : 'border-zinc-800 hover:border-zinc-700',
               )}
             />
             <FieldErrorText
@@ -1542,32 +2723,65 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
             />
           </div>
         </div>
+
+        {/* Loop guard */}
+        <div className="space-y-1.5 pt-1">
+          <p className="text-xs font-medium text-zinc-200">Loop guard</p>
+          <label
+            htmlFor="agent-stop-on-repeat"
+            className="flex cursor-pointer items-start gap-2.5 text-xs"
+          >
+            <input
+              id="agent-stop-on-repeat"
+              data-testid="agent-stop-on-repeat"
+              type="checkbox"
+              disabled={submitting}
+              checked={values.stopOnRepeat}
+              onChange={(event): void => {
+                const checked = event.currentTarget.checked;
+                setValues((prev) => ({ ...prev, stopOnRepeat: checked }));
+              }}
+              className="mt-0.5 h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900 accent-zinc-200"
+            />
+            <span className="leading-relaxed">
+              <span className="font-medium text-zinc-200 underline decoration-dotted underline-offset-4">
+                Stop it when it repeats itself
+              </span>{' '}
+              <span className="text-zinc-500">
+                The same calls with the same results, and nothing written,
+                answered or delivered between
+              </span>
+            </span>
+          </label>
+        </div>
       </fieldset>
 
-      {/* Form Footer Actions */}
-      <div className="flex items-center justify-end gap-2 border-t border-slate-800 pt-4">
-        <Button
-          type="button"
-          variant="secondary"
-          disabled={submitting}
-          onClick={onCancel}
-          testId="agent-form-cancel"
-        >
-          Cancel
-        </Button>
-        <Button
-          type="submit"
-          variant="primary"
-          disabled={submitting}
-          testId="agent-form-submit"
-        >
-          {submitting
-            ? 'Saving...'
-            : isEditing
-              ? 'Save Changes'
-              : 'Create Agent'}
-        </Button>
-      </div>
+      {/* Form Footer Actions (in drawer layout; page layout puts Save/Cancel in Top Action Bar) */}
+      {!isPageLayout ? (
+        <div className="flex items-center justify-end gap-2 border-t border-zinc-800 pt-4">
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={submitting}
+            onClick={onCancel}
+            testId="agent-form-cancel"
+          >
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={submitting}
+            testId="agent-form-submit"
+          >
+            {submitting
+              ? 'Saving...'
+              : isEditing
+                ? 'Save Changes'
+                : 'Create Agent'}
+          </Button>
+        </div>
+      ) : null}
     </form>
   );
 }

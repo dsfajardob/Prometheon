@@ -33,9 +33,14 @@ export type { AgentCardProps } from './AgentCard';
 export { AGENT_PROMPT_VARIABLES, AgentProfileForm } from './AgentProfileForm';
 export type {
   AgentFormValues,
+  AgentNamedItem,
   AgentProfileFormProps,
   AgentScopeChoice,
+  AgentVersionSnapshot,
 } from './AgentProfileForm';
+
+export { InsideAgentEditor } from './InsideAgentEditor';
+export type { InsideAgentEditorProps } from './InsideAgentEditor';
 
 export { BaseFlowSlotNode, BaseFlowTerminalNode } from './BaseFlowSlotNode';
 export type {
@@ -47,8 +52,20 @@ export type {
 } from './BaseFlowSlotNode';
 
 export {
+  AGENT_BUILDER_PRESETS,
+  AGENT_CATEGORIES_META,
+  AGENT_ICON_COLORS,
+  AGENT_ICON_GLYPHS,
+  createDefaultAgentUiMetadata,
+  getAgentCategoryMeta,
+  getAgentIconColorMeta,
   getDefaultProviderDisplayName,
   getOutputKindBadgeStyle,
   isAgentCliMissing,
 } from './agentHelpers';
-export type { OutputKindBadgeStyle } from './agentHelpers';
+export type {
+  AgentBuilderPreset,
+  AgentCategoryMeta,
+  AgentIconColorMeta,
+  OutputKindBadgeStyle,
+} from './agentHelpers';
