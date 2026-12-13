@@ -185,7 +185,7 @@ function parseAssetKind(value: unknown, field: string): AssetKind {
   }
 }
 
-function parseEdgeKind(value: unknown, field: string): EdgeKind {
+export function parseEdgeKind(value: unknown, field: string): EdgeKind {
   switch (value) {
     case 'Forward':
     case 'LoopBack':
@@ -356,7 +356,7 @@ function parseGitSnapshot(value: unknown, field: string): GitSnapshot {
   };
 }
 
-function parseFlowValue(value: unknown, field: string): FlowValue {
+export function parseFlowValue(value: unknown, field: string): FlowValue {
   if (value === 'Skip') {
     return 'Skip';
   }
@@ -418,7 +418,7 @@ function parseDataPredicate(value: unknown, field: string): DataPredicate {
   throw new Error(`Invalid DataPredicate for ${field}`);
 }
 
-function parseLoopPolicy(value: unknown, field: string): LoopPolicy {
+export function parseLoopPolicy(value: unknown, field: string): LoopPolicy {
   const rec = expectRecord(value, field);
   return {
     max_iterations: expectNumber(rec.max_iterations, `${field}.max_iterations`),
@@ -506,7 +506,7 @@ function parsePortSpec(value: unknown, field: string): PortSpec {
   };
 }
 
-function parseNodePosition(value: unknown, field: string): NodePosition {
+export function parseNodePosition(value: unknown, field: string): NodePosition {
   const rec = expectRecord(value, field);
   return {
     x: expectNumber(rec.x, `${field}.x`),
@@ -538,13 +538,10 @@ function parseNullableOutputKindForNode(
   }
 }
 
-function parseNullableFlowInputMediaKind(
+export function parseFlowInputMediaKind(
   value: unknown,
   field: string,
-): FlowInputMediaKind | null {
-  if (value === undefined || value === null) {
-    return null;
-  }
+): FlowInputMediaKind {
   if (typeof value !== 'string') {
     throw new Error(`Invalid FlowInputMediaKind for ${field}`);
   }
@@ -560,7 +557,17 @@ function parseNullableFlowInputMediaKind(
   }
 }
 
-function parseNullableFlowGateRole(
+function parseNullableFlowInputMediaKind(
+  value: unknown,
+  field: string,
+): FlowInputMediaKind | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  return parseFlowInputMediaKind(value, field);
+}
+
+export function parseNullableFlowGateRole(
   value: unknown,
   field: string,
 ): FlowGateRole | null {
@@ -615,13 +622,10 @@ function parseFlowNodeUiMeta(value: unknown, field: string): FlowNodeUiMeta {
   };
 }
 
-function parseNullableEdgeInteraction(
+export function parseEdgeInteraction(
   value: unknown,
   field: string,
-): EdgeInteraction | null {
-  if (value === undefined || value === null) {
-    return null;
-  }
+): EdgeInteraction {
   if (typeof value !== 'string') {
     throw new Error(`Invalid EdgeInteraction for ${field}`);
   }
@@ -635,7 +639,17 @@ function parseNullableEdgeInteraction(
   }
 }
 
-function parseFlowRoundDef(value: unknown, field: string): FlowRoundDef {
+function parseNullableEdgeInteraction(
+  value: unknown,
+  field: string,
+): EdgeInteraction | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  return parseEdgeInteraction(value, field);
+}
+
+export function parseFlowRoundDef(value: unknown, field: string): FlowRoundDef {
   const rec = expectRecord(value, field);
   return {
     id: expectString(rec.id, `${field}.id`),
@@ -647,7 +661,7 @@ function parseFlowRoundDef(value: unknown, field: string): FlowRoundDef {
   };
 }
 
-function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
+export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
   const rec = expectRecord(value, field);
   return {
     id: expectString(rec.id, `${field}.id`),

@@ -5,11 +5,30 @@ import type {
   AgentProfile,
   ExecuteHarnessCommandRequest,
   ExecuteHarnessCommandResponse,
+  FlowAgentBindingDef,
+  FlowConfigFile,
+  FlowConfigFileDocument,
+  FlowConnectionDef,
+  FlowEndpointNodeDef,
   FlowGraph,
+  FlowId,
+  FlowInputBindingDef,
+  FlowLoopBindingDef,
   HarnessClassDescriptor,
   HarnessCommandSpec,
 } from '@prometheon/contracts';
-import { parseFlowGraph } from './apiClient';
+import {
+  parseEdgeInteraction,
+  parseEdgeKind,
+  parseFlowGraph,
+  parseFlowInputMediaKind,
+  parseFlowRoundDef,
+  parseFlowTurnDef,
+  parseFlowValue,
+  parseLoopPolicy,
+  parseNodePosition,
+  parseNullableFlowGateRole,
+} from './apiClient';
 import {
   parseAgentBackingKind,
   parseAgentCategory,
@@ -29,7 +48,9 @@ import {
   expectString,
   expectStringArray,
   fetchJson,
+  fetchVoid,
   normalizeBaseUrl,
+  parseOutputKind,
 } from './wireHelpers';
 
 export interface HarnessConfigApiClient {
@@ -41,6 +62,27 @@ export interface HarnessConfigApiClient {
     req: ExecuteHarnessCommandRequest,
   ): Promise<ExecuteHarnessCommandResponse>;
   listFlowGraphTemplates(): Promise<FlowGraph[]>;
+  readonly getFlowConfigFile?: (
+    flowId: FlowId,
+  ) => Promise<FlowConfigFileDocument>;
+  readonly deleteFlow?: (flowId: FlowId) => Promise<void>;
+  readonly duplicateFlow?: (flowId: FlowId) => Promise<FlowGraph>;
+  readonly getFlowTemplateConfigFile?: (
+    templateId: FlowId,
+  ) => Promise<FlowConfigFileDocument>;
+  readonly duplicateFlowTemplate?: (templateId: FlowId) => Promise<FlowGraph>;
+  readonly deleteFlowTemplate?: (templateId: FlowId) => Promise<void>;
+}
+
+export interface FullHarnessConfigApiClient extends HarnessConfigApiClient {
+  getFlowConfigFile(flowId: FlowId): Promise<FlowConfigFileDocument>;
+  deleteFlow(flowId: FlowId): Promise<void>;
+  duplicateFlow(flowId: FlowId): Promise<FlowGraph>;
+  getFlowTemplateConfigFile(
+    templateId: FlowId,
+  ): Promise<FlowConfigFileDocument>;
+  duplicateFlowTemplate(templateId: FlowId): Promise<FlowGraph>;
+  deleteFlowTemplate(templateId: FlowId): Promise<void>;
 }
 
 function parseHarnessCommandSpec(
@@ -168,9 +210,178 @@ function parseExecuteHarnessCommandResponse(
   };
 }
 
+function parseFlowEndpointNodeDef(
+  value: unknown,
+  field: string,
+): FlowEndpointNodeDef {
+  const rec = expectRecord(value, field);
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    label: expectString(rec['label'], `${field}.label`),
+    position: parseNodePosition(rec['position'], `${field}.position`),
+  };
+}
+
+function parseFlowInputBindingDef(
+  value: unknown,
+  field: string,
+): FlowInputBindingDef {
+  const rec = expectRecord(value, field);
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    label: expectString(rec['label'], `${field}.label`),
+    media_kind: parseFlowInputMediaKind(
+      rec['media_kind'],
+      `${field}.media_kind`,
+    ),
+    value: parseFlowValue(rec['value'], `${field}.value`),
+    turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
+    position: parseNodePosition(rec['position'], `${field}.position`),
+  };
+}
+
+function parseFlowAgentBindingDef(
+  value: unknown,
+  field: string,
+): FlowAgentBindingDef {
+  const rec = expectRecord(value, field);
+  const rawConsults = rec['consult_agent_names'];
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    label: expectString(rec['label'], `${field}.label`),
+    agent_id: expectNullableString(rec['agent_id'], `${field}.agent_id`),
+    agent_name: expectString(rec['agent_name'], `${field}.agent_name`),
+    agent_role: expectString(rec['agent_role'], `${field}.agent_role`),
+    cli_bin: expectString(rec['cli_bin'], `${field}.cli_bin`),
+    args_template: expectStringArray(
+      rec['args_template'],
+      `${field}.args_template`,
+    ),
+    prompt_template: expectString(
+      rec['prompt_template'],
+      `${field}.prompt_template`,
+    ),
+    output_kind: parseOutputKind(rec['output_kind'], `${field}.output_kind`),
+    turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
+    round_id: expectNullableString(rec['round_id'], `${field}.round_id`),
+    parent_loop_id: expectNullableString(
+      rec['parent_loop_id'],
+      `${field}.parent_loop_id`,
+    ),
+    gate_role: parseNullableFlowGateRole(
+      rec['gate_role'],
+      `${field}.gate_role`,
+    ),
+    consult_agent_names:
+      rawConsults === undefined || rawConsults === null
+        ? null
+        : expectStringArray(rawConsults, `${field}.consult_agent_names`),
+    position: parseNodePosition(rec['position'], `${field}.position`),
+  };
+}
+
+function parseFlowLoopBindingDef(
+  value: unknown,
+  field: string,
+): FlowLoopBindingDef {
+  const rec = expectRecord(value, field);
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    label: expectString(rec['label'], `${field}.label`),
+    turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
+    round_id: expectNullableString(rec['round_id'], `${field}.round_id`),
+    member_node_ids: expectStringArray(
+      rec['member_node_ids'],
+      `${field}.member_node_ids`,
+    ),
+    policy: parseLoopPolicy(rec['policy'], `${field}.policy`),
+    position: parseNodePosition(rec['position'], `${field}.position`),
+  };
+}
+
+function parseFlowConnectionDef(
+  value: unknown,
+  field: string,
+): FlowConnectionDef {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    from_node: expectString(rec['from_node'], `${field}.from_node`),
+    from_port: expectString(rec['from_port'], `${field}.from_port`),
+    to_node: expectString(rec['to_node'], `${field}.to_node`),
+    to_port: expectString(rec['to_port'], `${field}.to_port`),
+    kind: parseEdgeKind(rec['kind'], `${field}.kind`),
+    interaction: parseEdgeInteraction(
+      rec['interaction'],
+      `${field}.interaction`,
+    ),
+  };
+}
+
+export function parseFlowConfigFile(
+  value: unknown,
+  field: string = 'FlowConfigFile',
+): FlowConfigFile {
+  const rec = expectRecord(value, field);
+  return {
+    schema_version: expectNumber(
+      rec['schema_version'],
+      `${field}.schema_version`,
+    ),
+    flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
+    name: expectString(rec['name'], `${field}.name`),
+    description: expectString(rec['description'], `${field}.description`),
+    is_template: expectBoolean(rec['is_template'], `${field}.is_template`),
+    template_badge: expectNullableString(
+      rec['template_badge'],
+      `${field}.template_badge`,
+    ),
+    engine_class: expectString(rec['engine_class'], `${field}.engine_class`),
+    start_node: parseFlowEndpointNodeDef(
+      rec['start_node'],
+      `${field}.start_node`,
+    ),
+    end_node: parseFlowEndpointNodeDef(rec['end_node'], `${field}.end_node`),
+    rounds: expectArray(rec['rounds'], `${field}.rounds`).map((item, idx) =>
+      parseFlowRoundDef(item, `${field}.rounds[${String(idx)}]`),
+    ),
+    turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
+      parseFlowTurnDef(item, `${field}.turns[${String(idx)}]`),
+    ),
+    inputs: expectArray(rec['inputs'], `${field}.inputs`).map((item, idx) =>
+      parseFlowInputBindingDef(item, `${field}.inputs[${String(idx)}]`),
+    ),
+    agents: expectArray(rec['agents'], `${field}.agents`).map((item, idx) =>
+      parseFlowAgentBindingDef(item, `${field}.agents[${String(idx)}]`),
+    ),
+    loops: expectArray(rec['loops'], `${field}.loops`).map((item, idx) =>
+      parseFlowLoopBindingDef(item, `${field}.loops[${String(idx)}]`),
+    ),
+    connections: expectArray(rec['connections'], `${field}.connections`).map(
+      (item, idx) =>
+        parseFlowConnectionDef(item, `${field}.connections[${String(idx)}]`),
+    ),
+  };
+}
+
+export function parseFlowConfigFileDocument(
+  value: unknown,
+  field: string = 'FlowConfigFileDocument',
+): FlowConfigFileDocument {
+  const rec = expectRecord(value, field);
+  return {
+    flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
+    is_template: expectBoolean(rec['is_template'], `${field}.is_template`),
+    engine_class: expectString(rec['engine_class'], `${field}.engine_class`),
+    file_path: expectString(rec['file_path'], `${field}.file_path`),
+    config: parseFlowConfigFile(rec['config'], `${field}.config`),
+    raw_json: expectString(rec['raw_json'], `${field}.raw_json`),
+  };
+}
+
 export function createHarnessConfigApiClient(
   baseUrl: string,
-): HarnessConfigApiClient {
+): FullHarnessConfigApiClient {
   const normalizedBase = normalizeBaseUrl(baseUrl);
 
   return {
@@ -238,6 +449,54 @@ export function createHarnessConfigApiClient(
           expectArray(raw, 'FlowGraph[]').map((item, idx) =>
             parseFlowGraph(item, `FlowGraph[${String(idx)}]`),
           ),
+      );
+    },
+
+    getFlowConfigFile(flowId: FlowId): Promise<FlowConfigFileDocument> {
+      return fetchJson(
+        `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/config-file`,
+        { method: 'GET' },
+        (raw) => parseFlowConfigFileDocument(raw, 'FlowConfigFileDocument'),
+      );
+    },
+
+    deleteFlow(flowId: FlowId): Promise<void> {
+      return fetchVoid(
+        `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}`,
+        { method: 'DELETE' },
+      );
+    },
+
+    duplicateFlow(flowId: FlowId): Promise<FlowGraph> {
+      return fetchJson(
+        `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/duplicate`,
+        { method: 'POST' },
+        (raw) => parseFlowGraph(raw, 'FlowGraph'),
+      );
+    },
+
+    getFlowTemplateConfigFile(
+      templateId: FlowId,
+    ): Promise<FlowConfigFileDocument> {
+      return fetchJson(
+        `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(templateId)}/config-file`,
+        { method: 'GET' },
+        (raw) => parseFlowConfigFileDocument(raw, 'FlowConfigFileDocument'),
+      );
+    },
+
+    duplicateFlowTemplate(templateId: FlowId): Promise<FlowGraph> {
+      return fetchJson(
+        `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(templateId)}/duplicate`,
+        { method: 'POST' },
+        (raw) => parseFlowGraph(raw, 'FlowGraph'),
+      );
+    },
+
+    deleteFlowTemplate(templateId: FlowId): Promise<void> {
+      return fetchVoid(
+        `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(templateId)}`,
+        { method: 'DELETE' },
       );
     },
   };

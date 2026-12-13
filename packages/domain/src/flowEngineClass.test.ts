@@ -1,0 +1,431 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AgentProfile, FlowGraph } from '@prometheon/contracts';
+import { useFlowGraphStore } from './flowGraphStore';
+import {
+  getFlowEngineClass,
+  turnRoundFlowEngine,
+  TurnRoundFlowEngineClass,
+} from './flowEngineClass';
+import type { TurnContainerLayout } from './flowEngineClass';
+import {
+  createBlankTurnAwareFlow,
+  createSoftwareFactoryTemplateFlow,
+  instantiateFlowFromTemplate,
+  listBuiltInFlowConfigDefinitions,
+  listBuiltInFlowGraphTemplates,
+} from './flowTemplatesLibrary';
+import {
+  createHarnessConfigApiClient,
+  parseFlowConfigFile,
+  parseFlowConfigFileDocument,
+} from './harnessApiClient';
+import { createStarterAgents } from './sessionRules';
+import { createParallelFanOutFlow } from './templates';
+import { validateFlowGraph } from './validation';
+
+function rectsOverlap(a: TurnContainerLayout, b: TurnContainerLayout): boolean {
+  return (
+    a.x < b.x + b.width &&
+    a.x + a.width > b.x &&
+    a.y < b.y + b.height &&
+    a.y + a.height > b.y
+  );
+}
+
+describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', () => {
+  it('registers singleton TurnRoundFlowEngineClass and resolves via getFlowEngineClass', () => {
+    expect(turnRoundFlowEngine).toBeInstanceOf(TurnRoundFlowEngineClass);
+    expect(turnRoundFlowEngine.className).toBe('TurnRoundFlowEngine');
+    expect(getFlowEngineClass()).toBe(turnRoundFlowEngine);
+    expect(getFlowEngineClass('TurnRoundFlowEngine')).toBe(turnRoundFlowEngine);
+  });
+
+  it('ensureStartAndEndNodes adds Start left of leftmost node and End right of rightmost node while preserving edges', () => {
+    const parallel = createParallelFanOutFlow('/tmp/repo');
+    const originalEdges = parallel.edges;
+
+    const ensured = turnRoundFlowEngine.ensureStartAndEndNodes(parallel);
+    const startNode = ensured.nodes.find((n) => 'Start' in n.kind);
+    const endNode = ensured.nodes.find((n) => 'End' in n.kind);
+
+    expect(startNode).toBeDefined();
+    expect(endNode).toBeDefined();
+    expect(startNode?.id).toBe('node-start');
+    expect(startNode?.label).toBe('Start');
+    expect(endNode?.id).toBe('node-end');
+    expect(endNode?.label).toBe('End');
+
+    const minExistingX = Math.min(...parallel.nodes.map((n) => n.position.x));
+    const maxExistingX = Math.max(...parallel.nodes.map((n) => n.position.x));
+    expect(startNode!.position.x).toBeLessThan(minExistingX);
+    expect(endNode!.position.x).toBeGreaterThan(maxExistingX);
+    expect(ensured.edges).toEqual(originalEdges);
+    expect(validateFlowGraph(ensured)).toEqual([]);
+
+    // Idempotent when Start and End already exist
+    expect(turnRoundFlowEngine.ensureStartAndEndNodes(ensured)).toBe(ensured);
+  });
+
+  it('extractConfigFile, buildConfigFileDocument, compileConfigToGraph, and validateConfigFile round-trip cleanly', () => {
+    const sf = createSoftwareFactoryTemplateFlow('/tmp/prometheon-repo');
+    const config = turnRoundFlowEngine.extractConfigFile(sf);
+
+    expect(config.schema_version).toBe(1);
+    expect(config.engine_class).toBe('TurnRoundFlowEngine');
+    expect(config.is_template).toBe(true);
+    expect(config.start_node.node_id).toBe('node-start');
+    expect(config.end_node.node_id).toBe('node-end');
+    expect(config.rounds).toHaveLength(3);
+    expect(config.turns).toHaveLength(5);
+    expect(config.loops).toHaveLength(1);
+    expect(turnRoundFlowEngine.validateConfigFile(config)).toEqual([]);
+
+    const tplDoc = turnRoundFlowEngine.buildConfigFileDocument(sf);
+    expect(tplDoc.file_path).toBe('flow-templates/tpl-software-factory.json');
+    expect(tplDoc.is_template).toBe(true);
+    expect(tplDoc.config.flow_id).toBe('tpl-software-factory');
+    expect(JSON.parse(tplDoc.raw_json)).toEqual(tplDoc.config);
+
+    const flowDoc = turnRoundFlowEngine.buildConfigFileDocument(sf, {
+      isTemplate: false,
+    });
+    expect(flowDoc.file_path).toBe('flows/tpl-software-factory.json');
+    expect(flowDoc.is_template).toBe(false);
+
+    const recompiled = turnRoundFlowEngine.compileConfigToGraph(config);
+    expect(validateFlowGraph(recompiled)).toEqual([]);
+    expect(recompiled.ui_meta?.engine_class).toBe('TurnRoundFlowEngine');
+    expect(recompiled.ui_meta?.config_file_path).toBe(
+      'flow-templates/tpl-software-factory.json',
+    );
+  });
+
+  it('computes non-overlapping TurnContainerLayouts with consult footers on Software Factory', () => {
+    const sf = createSoftwareFactoryTemplateFlow('/tmp/prometheon-repo');
+    const containers = turnRoundFlowEngine.computeTurnGroupContainers(sf);
+
+    expect(containers).toHaveLength(5);
+    expect(containers.map((c) => c.turn.id)).toEqual([
+      'turn_1_spec',
+      'turn_2_plan',
+      'turn_3_impl',
+      'turn_4_assets',
+      'turn_5_ship',
+    ]);
+    expect(containers.map((c) => c.tone)).toEqual([
+      'slate',
+      'violet',
+      'emerald',
+      'amber',
+      'sky',
+    ]);
+
+    const turn1 = containers[0]!;
+    const turn2 = containers[1]!;
+    const turn3 = containers[2]!;
+    const turn4 = containers[3]!;
+    const turn5 = containers[4]!;
+
+    expect(turn1.consultAgentNames).toEqual(['Backend Dev', 'Frontend Dev']);
+    expect(turn2.consultAgentNames).toEqual([
+      'Architect',
+      'Backend Dev',
+      'Frontend Dev',
+    ]);
+    expect(turn3.consultAgentNames).toEqual(['Architect', 'PM']);
+    expect(turn4.consultAgentNames).toEqual([]);
+    expect(turn5.consultAgentNames).toEqual([]);
+
+    // Footer height adds 36px when consultAgentNames.length > 0
+    expect(turn4.height).toBe(52 + 165 + 24);
+    expect(turn2.height).toBe(52 + 165 + 24 + 36);
+
+    for (let i = 0; i < containers.length; i += 1) {
+      for (let j = i + 1; j < containers.length; j += 1) {
+        expect(rectsOverlap(containers[i]!, containers[j]!)).toBe(false);
+      }
+    }
+  });
+
+  it('duplicateFlowGraph clones with fresh ID, Copy name, and target template flag', () => {
+    const sf = createSoftwareFactoryTemplateFlow('/tmp/prometheon-repo');
+    const copy = turnRoundFlowEngine.duplicateFlowGraph(sf);
+
+    expect(copy.id).not.toBe(sf.id);
+    expect(copy.name).toBe('Software Factory Copy');
+    expect(copy.ui_meta?.is_template).toBe(false);
+    expect(copy.ui_meta?.active_round_id).toBe('round_3');
+    expect(validateFlowGraph(copy)).toEqual([]);
+
+    const templateCopy = turnRoundFlowEngine.duplicateFlowGraph(copy, {
+      asTemplate: true,
+      customName: 'Custom Factory Template',
+    });
+    expect(templateCopy.id).not.toBe(copy.id);
+    expect(templateCopy.name).toBe('Custom Factory Template');
+    expect(templateCopy.ui_meta?.is_template).toBe(true);
+    expect(templateCopy.ui_meta?.config_file_path).toBe(
+      `flow-templates/${templateCopy.id}.json`,
+    );
+  });
+});
+
+describe('Declarative built-in FlowConfigFile templates and blank flows', () => {
+  it('defines 4 valid FlowConfigFile templates with Start, End, Rounds, and Turns', () => {
+    const defs = listBuiltInFlowConfigDefinitions('/tmp/repo');
+    const graphs = listBuiltInFlowGraphTemplates('/tmp/repo');
+    expect(defs).toHaveLength(4);
+    expect(graphs).toHaveLength(4);
+
+    for (const def of defs) {
+      expect(def.schema_version).toBe(1);
+      expect(def.engine_class).toBe('TurnRoundFlowEngine');
+      expect(def.rounds.length).toBeGreaterThanOrEqual(1);
+      expect(def.turns.length).toBeGreaterThanOrEqual(1);
+      expect(
+        def.connections.some((c) => c.from_node === def.start_node.node_id),
+      ).toBe(true);
+      expect(
+        def.connections.some((c) => c.to_node === def.end_node.node_id),
+      ).toBe(true);
+      expect(turnRoundFlowEngine.validateConfigFile(def)).toEqual([]);
+    }
+
+    const sfGraph = graphs[0]!;
+    expect(sfGraph.ui_meta?.active_round_id).toBe('round_3');
+    expect(sfGraph.ui_meta?.rounds?.map((r) => r.short_label)).toEqual([
+      'R1',
+      'R2',
+      'R3',
+    ]);
+    expect(sfGraph.ui_meta?.rounds?.[2]?.turn_ids).toEqual([
+      'turn_3_impl',
+      'turn_4_assets',
+      'turn_5_ship',
+    ]);
+    expect(sfGraph.ui_meta?.rounds?.[2]?.auto_advance).toBe(true);
+    expect(
+      sfGraph.edges.some((e) => e.interaction === 'NextRound'),
+    ).toBe(true);
+
+    const blank = createBlankTurnAwareFlow('My Blank Flow');
+    expect(blank.name).toBe('My Blank Flow');
+    expect(blank.nodes.some((n) => 'Start' in n.kind)).toBe(true);
+    expect(blank.nodes.some((n) => 'End' in n.kind)).toBe(true);
+    expect(blank.ui_meta?.turns.map((t) => t.title)).toEqual([
+      '1 Spec',
+      '2 Implementation',
+    ]);
+    expect(blank.ui_meta?.rounds?.map((r) => r.short_label)).toEqual(['R1']);
+    expect(validateFlowGraph(blank)).toEqual([]);
+
+    const instantiated = instantiateFlowFromTemplate(
+      createParallelFanOutFlow('/tmp/repo'),
+      'Instantiated Parallel',
+    );
+    expect(instantiated.nodes.some((n) => 'Start' in n.kind)).toBe(true);
+    expect(instantiated.nodes.some((n) => 'End' in n.kind)).toBe(true);
+    expect(instantiated.ui_meta?.rounds?.length).toBeGreaterThanOrEqual(1);
+    expect(validateFlowGraph(instantiated)).toEqual([]);
+  });
+});
+
+describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () => {
+  beforeEach(() => {
+    useFlowGraphStore.getState().loadFlow(createBlankTurnAwareFlow('Store Test'));
+  });
+
+  it('supports addFlowRound, setActiveFlowRound, removeFlowRound, and ensureStartAndEndNodes', () => {
+    const initialRounds = useFlowGraphStore.getState().flowUiMeta?.rounds ?? [];
+    expect(initialRounds).toHaveLength(1);
+
+    const r2 = useFlowGraphStore.getState().addFlowRound();
+    expect(r2.short_label).toBe('R2');
+    expect(r2.title).toBe('Round 2');
+    expect(useFlowGraphStore.getState().flowUiMeta?.rounds).toHaveLength(2);
+    expect(useFlowGraphStore.getState().flowUiMeta?.active_round_id).toBe(
+      r2.id,
+    );
+
+    useFlowGraphStore.getState().setActiveFlowRound('round_1');
+    expect(useFlowGraphStore.getState().flowUiMeta?.active_round_id).toBe(
+      'round_1',
+    );
+
+    useFlowGraphStore.getState().removeFlowRound(r2.id);
+    expect(useFlowGraphStore.getState().flowUiMeta?.rounds).toHaveLength(1);
+
+    // Load a graph without Start/End and call ensureStartAndEndNodes
+    useFlowGraphStore.getState().loadFlow(createParallelFanOutFlow('/tmp/repo'));
+    expect(
+      useFlowGraphStore.getState().nodes.some((n) => 'Start' in n.kind),
+    ).toBe(false);
+    useFlowGraphStore.getState().ensureStartAndEndNodes();
+    expect(
+      useFlowGraphStore.getState().nodes.some((n) => 'Start' in n.kind),
+    ).toBe(true);
+    expect(
+      useFlowGraphStore.getState().nodes.some((n) => 'End' in n.kind),
+    ).toBe(true);
+  });
+
+  it('supports addAgentProfileNode for CLI harness and custom_program agents with unique IDs', () => {
+    const starterAgents = createStarterAgents(1_700_000_000_000);
+    const backendAgent = starterAgents.find(
+      (a) => a.id === 'agt_starter_backend',
+    )!;
+
+    const firstNode = useFlowGraphStore
+      .getState()
+      .addAgentProfileNode(backendAgent, { x: 412, y: 207 }, 'turn_2_impl');
+    expect(firstNode.id).toBe('agent-backend-dev');
+    expect(firstNode.position).toEqual({ x: 420, y: 200 });
+    expect(firstNode.ui_meta?.agent_id).toBe('agt_starter_backend');
+    expect(firstNode.ui_meta?.agent_name).toBe('Backend Dev');
+    expect(firstNode.ui_meta?.agent_output_kind).toBe('Code');
+    expect(firstNode.ui_meta?.turn_id).toBe('turn_2_impl');
+    expect(firstNode.ui_meta?.round_id).toBe('round_1');
+    if ('Harness' in firstNode.kind) {
+      expect(firstNode.kind.Harness.cli_bin).toBe('codex');
+    }
+
+    const secondNode = useFlowGraphStore
+      .getState()
+      .addAgentProfileNode(backendAgent, { x: 500, y: 220 }, 'turn_2_impl');
+    expect(secondNode.id).toBe('agent-backend-dev-2');
+
+    const customAgent: AgentProfile = {
+      ...backendAgent,
+      id: 'agt_custom_uv',
+      name: 'Custom Python Worker',
+      role: 'Custom Worker',
+      output_contract: { kind: 'text', expected_files: ['out.md'] },
+      runtime: {
+        runtime_kind: 'custom_program',
+        source_path: 'workers/custom.py',
+        approved_hash: null,
+        recognized_framework: 'uv',
+        enabled: true,
+      },
+    };
+    const customNode = useFlowGraphStore
+      .getState()
+      .addAgentProfileNode(customAgent, { x: 600, y: 220 });
+    expect(customNode.ui_meta?.agent_output_kind).toBe('Text');
+    if ('Harness' in customNode.kind) {
+      expect(customNode.kind.Harness.cli_bin).toBe('uv');
+      expect(customNode.kind.Harness.output_globs).toEqual(['out.md']);
+    }
+  });
+});
+
+describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('parses FlowConfigFile & FlowConfigFileDocument and calls flow/template config, duplicate, and delete endpoints', async () => {
+    const sf = createSoftwareFactoryTemplateFlow('/tmp/repo');
+    const doc = turnRoundFlowEngine.buildConfigFileDocument(sf);
+    const parsedConfig = parseFlowConfigFile(
+      JSON.parse(JSON.stringify(doc.config)) as unknown,
+    );
+    expect(parsedConfig).toEqual(doc.config);
+    const parsedDoc = parseFlowConfigFileDocument(
+      JSON.parse(JSON.stringify(doc)) as unknown,
+    );
+    expect(parsedDoc).toEqual(doc);
+
+    const duplicatedFlow: FlowGraph = turnRoundFlowEngine.duplicateFlowGraph(
+      sf,
+      { asTemplate: false, customName: 'Software Factory Copy' },
+    );
+    const duplicatedTemplate: FlowGraph =
+      turnRoundFlowEngine.duplicateFlowGraph(sf, {
+        asTemplate: true,
+        customName: 'Software Factory Template Copy',
+      });
+
+    const calls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        const method = init?.method ?? 'GET';
+        calls.push(`${method} ${url}`);
+
+        if (url.endsWith('/api/flows/flow-1/config-file') && method === 'GET') {
+          return Promise.resolve(
+            new Response(JSON.stringify(doc), { status: 200 }),
+          );
+        }
+        if (url.endsWith('/api/flows/flow-1/duplicate') && method === 'POST') {
+          return Promise.resolve(
+            new Response(JSON.stringify(duplicatedFlow), { status: 200 }),
+          );
+        }
+        if (url.endsWith('/api/flows/flow-1') && method === 'DELETE') {
+          return Promise.resolve(new Response(null, { status: 204 }));
+        }
+        if (
+          url.endsWith('/api/flow-graph-templates/tpl-software-factory/config-file') &&
+          method === 'GET'
+        ) {
+          return Promise.resolve(
+            new Response(JSON.stringify(doc), { status: 200 }),
+          );
+        }
+        if (
+          url.endsWith('/api/flow-graph-templates/tpl-software-factory/duplicate') &&
+          method === 'POST'
+        ) {
+          return Promise.resolve(
+            new Response(JSON.stringify(duplicatedTemplate), { status: 200 }),
+          );
+        }
+        if (
+          url.endsWith('/api/flow-graph-templates/tpl-software-factory') &&
+          method === 'DELETE'
+        ) {
+          return Promise.resolve(new Response(null, { status: 204 }));
+        }
+        return Promise.resolve(new Response('Not found', { status: 404 }));
+      },
+    );
+
+    const client = createHarnessConfigApiClient('http://127.0.0.1:4321/');
+
+    const flowDoc = await client.getFlowConfigFile('flow-1');
+    expect(flowDoc.engine_class).toBe('TurnRoundFlowEngine');
+
+    const dupFlow = await client.duplicateFlow('flow-1');
+    expect(dupFlow.name).toBe('Software Factory Copy');
+
+    await client.deleteFlow('flow-1');
+
+    const tplDoc = await client.getFlowTemplateConfigFile(
+      'tpl-software-factory',
+    );
+    expect(tplDoc.is_template).toBe(true);
+
+    const dupTpl = await client.duplicateFlowTemplate('tpl-software-factory');
+    expect(dupTpl.ui_meta?.is_template).toBe(true);
+
+    await client.deleteFlowTemplate('tpl-software-factory');
+
+    expect(calls).toEqual([
+      'GET http://127.0.0.1:4321/api/flows/flow-1/config-file',
+      'POST http://127.0.0.1:4321/api/flows/flow-1/duplicate',
+      'DELETE http://127.0.0.1:4321/api/flows/flow-1',
+      'GET http://127.0.0.1:4321/api/flow-graph-templates/tpl-software-factory/config-file',
+      'POST http://127.0.0.1:4321/api/flow-graph-templates/tpl-software-factory/duplicate',
+      'DELETE http://127.0.0.1:4321/api/flow-graph-templates/tpl-software-factory',
+    ]);
+  });
+});
