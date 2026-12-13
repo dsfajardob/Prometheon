@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -715,5 +716,187 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
         'usage',
       );
     });
+  });
+
+  it('5) supports Tidy layout & overlap resolution, + Quick add & pane double-click popover, Graph | List switching with node/edge edits, Turn + Agent & inline rename, sidebar collapse, heat overlay, and node + Add connected agent', async () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockFlow = createMockFlowClient();
+    const mockHarness = createMockHarnessClient(starterAgents);
+
+    const { container } = render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockFlow}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+    });
+
+    fireEvent.click(
+      screen.getByTestId('use-flow-template-tpl-software-factory'),
+    );
+    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+
+    // Verify enhanced toReactFlowEdge routing, interactionWidth, and selected state
+    const activeEdges = useFlowGraphStore.getState().edges;
+    const talkEdge = activeEdges.find(
+      (edge) =>
+        edge.kind === 'Forward' && edge.interaction === 'Conversation',
+    );
+    const handoffEdge = activeEdges.find(
+      (edge) =>
+        edge.kind === 'Forward' &&
+        (edge.interaction === undefined ||
+          edge.interaction === null ||
+          edge.interaction === 'OutputHandoff'),
+    );
+    expect(talkEdge).toBeDefined();
+    expect(handoffEdge).toBeDefined();
+    if (talkEdge !== undefined && handoffEdge !== undefined) {
+      const rfTalk = toReactFlowEdge(talkEdge, { selected: true });
+      expect(rfTalk.type).toBe('default');
+      expect(rfTalk.interactionWidth).toBe(24);
+      expect(rfTalk.selected).toBe(true);
+
+      const rfHandoff = toReactFlowEdge(handoffEdge, { selected: false });
+      expect(rfHandoff.type).toBe('smoothstep');
+      expect(rfHandoff.interactionWidth).toBe(24);
+      expect(rfHandoff.selected).toBe(false);
+    }
+
+    // Collapsible Left Palette Sidebar toggle
+    expect(screen.getByTestId('flow-graph-palette-sidebar')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('flow-toggle-palette-sidebar'));
+    expect(screen.queryByTestId('flow-graph-palette-sidebar')).toBeNull();
+    fireEvent.click(screen.getByTestId('flow-toggle-palette-sidebar'));
+    expect(screen.getByTestId('flow-graph-palette-sidebar')).toBeTruthy();
+
+    // Heat overlay selector updates data-heat-mode
+    const canvas = screen.getByTestId('flow-canvas');
+    expect(canvas.getAttribute('data-heat-mode')).toBe('none');
+    fireEvent.change(screen.getByTestId('flow-canvas-heat-select'), {
+      target: { value: 'tokens' },
+    });
+    expect(canvas.getAttribute('data-heat-mode')).toBe('tokens');
+
+    // Create an intentional overlap and resolve via Overlap detected / Tidy layout
+    const pmNode = useFlowGraphStore
+      .getState()
+      .nodes.find((node) => node.id === 'agent-pm');
+    const backendNode = useFlowGraphStore
+      .getState()
+      .nodes.find((node) => node.id === 'agent-backend-dev');
+    expect(pmNode).toBeDefined();
+    expect(backendNode).toBeDefined();
+    if (pmNode !== undefined && backendNode !== undefined) {
+      act(() => {
+        useFlowGraphStore
+          .getState()
+          .updateNodePosition(backendNode.id, pmNode.position);
+      });
+    }
+    expect(screen.getByTestId('flow-canvas-fix-overlap')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('flow-canvas-auto-layout'));
+    expect(screen.queryByTestId('flow-canvas-fix-overlap')).toBeNull();
+    expect(
+      turnRoundFlowEngine.hasNodeCardOverlap(
+        useFlowGraphStore.getState().toFlowGraph(),
+      ),
+    ).toBe(false);
+
+    // + Quick add popover search & add an agent
+    const nodeCountBeforeQuickAdd = useFlowGraphStore.getState().nodes.length;
+    fireEvent.click(screen.getByTestId('flow-canvas-quick-add-trigger'));
+    expect(screen.getByTestId('flow-canvas-quick-add-popover')).toBeTruthy();
+    const quickSearch = screen.getByTestId('flow-quick-add-search');
+    fireEvent.change(quickSearch, { target: { value: 'Deep Researcher' } });
+    fireEvent.click(screen.getByTestId('quick-add-agent-agt_starter_researcher'));
+    expect(screen.queryByTestId('flow-canvas-quick-add-popover')).toBeNull();
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(
+      nodeCountBeforeQuickAdd + 1,
+    );
+
+    // Double-click empty pane opens popover and Escape closes it
+    const paneEl = container.querySelector('.react-flow__pane');
+    expect(paneEl).not.toBeNull();
+    if (paneEl !== null) {
+      fireEvent.doubleClick(paneEl, { clientX: 420, clientY: 320 });
+      expect(screen.getByTestId('flow-canvas-quick-add-popover')).toBeTruthy();
+      fireEvent.keyDown(screen.getByTestId('flow-quick-add-search'), {
+        key: 'Escape',
+      });
+      expect(screen.queryByTestId('flow-canvas-quick-add-popover')).toBeNull();
+    }
+
+    // Turn Container: + Agent quick-add & inline rename
+    const countBeforeTurnAdd = useFlowGraphStore.getState().nodes.length;
+    fireEvent.click(screen.getByTestId('turn-group-add-agent-turn_1_spec'));
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(
+      countBeforeTurnAdd + 1,
+    );
+    const addedInTurn1 = useFlowGraphStore
+      .getState()
+      .nodes.find((node) => node.id === useFlowGraphStore.getState().selectedNodeId);
+    expect(addedInTurn1?.ui_meta?.turn_id).toBe('turn_1_spec');
+
+    fireEvent.click(screen.getByTestId('turn-group-rename-btn-turn_1_spec'));
+    const renameInput = screen.getByTestId(
+      'turn-group-rename-input-turn_1_spec',
+    );
+    fireEvent.change(renameInput, { target: { value: '1 Product Spec' } });
+    fireEvent.keyDown(renameInput, { key: 'Enter' });
+    const renamedTurn = useFlowGraphStore
+      .getState()
+      .flowUiMeta?.turns.find((turn) => turn.id === 'turn_1_spec');
+    expect(renamedTurn?.title).toBe('1 Product Spec');
+
+    // Select node on canvas -> floating quick-bar + Add connected agent
+    const countBeforeQuickConnect = useFlowGraphStore.getState().nodes.length;
+    const edgesBeforeQuickConnect = useFlowGraphStore.getState().edges.length;
+    fireEvent.click(screen.getByTestId('node-card-agent-pm'));
+    expect(screen.getByTestId('flow-node-quick-bar')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('node-quick-connect-agent'));
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(
+      countBeforeQuickConnect + 1,
+    );
+    expect(useFlowGraphStore.getState().edges).toHaveLength(
+      edgesBeforeQuickConnect + 1,
+    );
+
+    // Switch to List view via Graph | List toggle, edit edge mode & node turn, and switch back
+    fireEvent.click(screen.getByTestId('flow-view-mode-list'));
+    expect(screen.getByTestId('flow-graph-list-view')).toBeTruthy();
+    expect(screen.queryByTestId('flow-canvas')).toBeNull();
+
+    // Update a node's Turn in List view
+    fireEvent.change(screen.getByTestId('flow-list-node-turn-agent-pm'), {
+      target: { value: 'turn_2_plan' },
+    });
+    const pmAfterListEdit = useFlowGraphStore
+      .getState()
+      .nodes.find((node) => node.id === 'agent-pm');
+    expect(pmAfterListEdit?.ui_meta?.turn_id).toBe('turn_2_plan');
+
+    // Update a Forward OutputHandoff edge to Conversation (Talk line) in List view
+    if (handoffEdge !== undefined) {
+      fireEvent.change(
+        screen.getByTestId(`flow-list-edge-mode-${handoffEdge.id}`),
+        { target: { value: 'Conversation' } },
+      );
+      const updatedEdge = useFlowGraphStore
+        .getState()
+        .edges.find((edge) => edge.id === handoffEdge.id);
+      expect(updatedEdge?.kind).toBe('Forward');
+      expect(updatedEdge?.interaction).toBe('Conversation');
+    }
+
+    // Switch back to Graph view
+    fireEvent.click(screen.getByTestId('flow-list-back-to-graph'));
+    expect(screen.getByTestId('flow-canvas')).toBeTruthy();
+    expect(screen.queryByTestId('flow-graph-list-view')).toBeNull();
   });
 });

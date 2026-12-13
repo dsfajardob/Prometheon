@@ -12,10 +12,12 @@ import type {
 } from '@prometheon/contracts';
 import { useFlowGraphStore } from '@prometheon/domain';
 import { ErrorBanner } from '@prometheon/ui';
+import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { FlowCanvas } from '../FlowCanvas';
 import { LazyInspectorHost } from '../LazyInspectorHost';
 import { WorkbenchToolbar } from '../WorkbenchToolbar';
 import { FlowConfigModal } from './FlowConfigModal';
+import { FlowGraphListView } from './FlowGraphListView';
 import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
 import type { FlowPaletteNodeKind } from './FlowGraphPaletteSidebar';
 import { FlowTurnsStrip } from './FlowTurnsStrip';
@@ -95,6 +97,8 @@ export function DedicatedFlowGraphView(
   } = props;
 
   const [isConfigModalOpen, setIsConfigModalOpen] = useState<boolean>(false);
+  const [viewMode, setViewMode] = useState<'graph' | 'list'>('graph');
+  const [isPaletteCollapsed, setIsPaletteCollapsed] = useState<boolean>(false);
 
   const flowId = useFlowGraphStore((state) => state.flowId);
   const flowName = useFlowGraphStore((state) => state.name);
@@ -202,21 +206,67 @@ export function DedicatedFlowGraphView(
       ) : null}
 
       <main className="relative flex min-h-0 flex-1 overflow-hidden">
-        <FlowGraphPaletteSidebar
-          rosterAgents={rosterAgents}
-          onAddNodeKind={handleAddPaletteNodeKind}
-          onAddAgent={handleAddPaletteAgent}
-        />
-
-        <div className="h-full min-w-0 flex-1">
-          <FlowCanvas
-            registry={registry}
-            edgeMode={edgeMode}
-            edgeInteraction={edgeInteraction}
-            activeTurnFilter={activeTurnFilter}
-            hideTalkLines={hideTalkLines}
-            paletteAgents={rosterAgents}
+        {viewMode === 'graph' && !isPaletteCollapsed ? (
+          <FlowGraphPaletteSidebar
+            rosterAgents={rosterAgents}
+            onAddNodeKind={handleAddPaletteNodeKind}
+            onAddAgent={handleAddPaletteAgent}
           />
+        ) : null}
+
+        {viewMode === 'graph' ? (
+          <button
+            type="button"
+            data-testid="flow-toggle-palette-sidebar"
+            aria-label={
+              isPaletteCollapsed
+                ? 'Expand palette sidebar'
+                : 'Collapse palette sidebar'
+            }
+            aria-expanded={!isPaletteCollapsed}
+            title={
+              isPaletteCollapsed
+                ? 'Expand palette sidebar'
+                : 'Collapse palette sidebar'
+            }
+            onClick={(): void => {
+              setIsPaletteCollapsed((prev) => !prev);
+            }}
+            className="flex h-full w-5 shrink-0 cursor-pointer items-center justify-center border-r border-zinc-800/90 bg-[#101013] text-zinc-400 transition-colors hover:bg-zinc-900 hover:text-zinc-100"
+          >
+            {isPaletteCollapsed ? (
+              <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </button>
+        ) : null}
+
+        <div className="relative min-h-0 min-w-0 flex-1">
+          {viewMode === 'graph' ? (
+            <div className="absolute inset-0">
+              <FlowCanvas
+                registry={registry}
+                edgeMode={edgeMode}
+                edgeInteraction={edgeInteraction}
+                activeTurnFilter={activeTurnFilter}
+                hideTalkLines={hideTalkLines}
+                paletteAgents={rosterAgents}
+                onChangeTurnFilter={onChangeTurnFilter}
+                viewMode={viewMode}
+                onChangeViewMode={setViewMode}
+              />
+            </div>
+          ) : (
+            <div className="absolute inset-0 overflow-auto">
+              <FlowGraphListView
+                rosterAgents={rosterAgents}
+                activeTurnFilter={activeTurnFilter}
+                onChangeViewMode={setViewMode}
+                onAddAgent={handleAddPaletteAgent}
+              />
+            </div>
+          )}
         </div>
 
         {selectedNode !== null ? (
