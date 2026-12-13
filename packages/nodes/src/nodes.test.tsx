@@ -1,0 +1,470 @@
+import type { ReactElement } from 'react';
+import { createPluginRegistry } from '@prometheon/contracts';
+import type {
+  FlowNode,
+  NodeRuntimeState,
+} from '@prometheon/contracts';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { ReactFlowProvider } from '@xyflow/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  STARTER_NODE_PLUGINS,
+  extractQuotaUiProps,
+  formatBreakReason,
+  harnessNodePlugin,
+  inputNodePlugin,
+  loopControllerNodePlugin,
+} from './index';
+
+afterEach(() => {
+  cleanup();
+});
+
+function renderInReactFlow(element: ReactElement): ReturnType<typeof render> {
+  return render(<ReactFlowProvider>{element}</ReactFlowProvider>);
+}
+
+describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
+  it('runs against the 1440x900 desktop viewport baseline and builds PluginRegistry', () => {
+    expect(window.innerWidth).toBe(1440);
+    expect(window.innerHeight).toBe(900);
+
+    const registry = createPluginRegistry(STARTER_NODE_PLUGINS, []);
+    expect(registry.nodes.Input.kind).toBe('Input');
+    expect(registry.nodes.Harness.kind).toBe('Harness');
+    expect(registry.nodes.LoopController.kind).toBe('LoopController');
+  });
+
+  it('extracts QuotaStatus UI props and formats all BreakReason variants exhaustively', () => {
+    expect(extractQuotaUiProps('Healthy')).toEqual({ kind: 'Healthy' });
+    expect(
+      extractQuotaUiProps({ Warning: { message: '85% session budget used' } }),
+    ).toEqual({
+      kind: 'Warning',
+      detail: '85% session budget used',
+    });
+    expect(
+      extractQuotaUiProps({
+        Exhausted: {
+          provider: 'claude',
+          reset_unix_ms: 1735689600000,
+        },
+      }),
+    ).toEqual({
+      kind: 'Exhausted',
+      detail: 'claude (reset 2025-01-01T00:00:00.000Z)',
+    });
+
+    expect(formatBreakReason('MaxIterationsReached')).toBe(
+      'Max iterations reached',
+    );
+    expect(formatBreakReason('TimeoutReached')).toBe('Timeout reached');
+    expect(formatBreakReason('LoopTokenBudgetReached')).toBe(
+      'Loop token budget reached',
+    );
+    expect(formatBreakReason('RunTokenBudgetReached')).toBe(
+      'Run token budget reached',
+    );
+    expect(
+      formatBreakReason({ DataConditionMet: { predicate_index: 0 } }),
+    ).toBe('Data condition #1 met');
+    expect(
+      formatBreakReason({
+        QuotaTriggered: {
+          status: {
+            Exhausted: {
+              provider: 'codex',
+              reset_unix_ms: null,
+            },
+          },
+        },
+      }),
+    ).toBe('Quota triggered (Exhausted: codex)');
+  });
+
+  it('creates and renders InputNode card with handles across value modes', () => {
+    const defaultNode = inputNodePlugin.createDefaultNode('in_1', {
+      x: 40,
+      y: 80,
+    });
+    const ports = inputNodePlugin.getPorts(defaultNode);
+
+    expect(ports.inputs).toHaveLength(0);
+    expect(ports.outputs).toHaveLength(1);
+    expect(ports.outputs[0]?.id).toBe('out');
+    expect(ports.outputs[0]?.data_type).toBe('Text');
+
+    const InputCard = inputNodePlugin.CardComponent;
+    const { container } = renderInReactFlow(
+      <InputCard node={defaultNode} selected={false} runtime={undefined} />,
+    );
+
+    expect(screen.getByTestId('input-value-mode-in_1').textContent).toBe('Text');
+    expect(screen.getByTestId('input-preview-in_1').textContent).toContain(
+      'Describe your task...',
+    );
+    expect(container.querySelector('[data-handleid="out"]')).not.toBeNull();
+
+    cleanup();
+
+    const workspaceNode: FlowNode = {
+      ...defaultNode,
+      id: 'in_ws',
+      label: 'Repo Input',
+      kind: {
+        Input: {
+          value: {
+            Workspace: {
+              repo_root: '/Users/dev/prometheon',
+              commit_sha: 'abcdef1234567890',
+              hidden_ref: 'refs/flows/run_1/in_ws/iter_0',
+              diff_asset: null,
+            },
+          },
+        },
+      },
+      outputs: [
+        {
+          id: 'out',
+          label: 'Output',
+          data_type: 'Workspace',
+          required: false,
+          is_loop_feedback: false,
+        },
+      ],
+    };
+
+    renderInReactFlow(
+      <InputCard node={workspaceNode} selected runtime={undefined} />,
+    );
+
+    expect(screen.getByTestId('input-value-mode-in_ws').textContent).toBe(
+      'Workspace',
+    );
+    expect(screen.getByTestId('input-preview-in_ws').textContent).toContain(
+      '/Users/dev/prometheon',
+    );
+    expect(screen.getByTestId('input-preview-meta-in_ws').textContent).toContain(
+      'refs/flows/run_1/in_ws/iter_0',
+    );
+
+    cleanup();
+
+    const assetNode: FlowNode = {
+      ...defaultNode,
+      id: 'in_asset',
+      label: 'Model Input',
+      kind: {
+        Input: {
+          value: {
+            Asset: {
+              hash: 'a1b2c3d4e5f67890fedcba',
+              kind: 'Model3d',
+              mime: 'model/gltf-binary',
+              size_bytes: 4096,
+              filename: 'robot.glb',
+              producer_node: 'in_asset',
+            },
+          },
+        },
+      },
+      outputs: [
+        {
+          id: 'out',
+          label: 'Output',
+          data_type: 'Asset',
+          required: false,
+          is_loop_feedback: false,
+        },
+      ],
+    };
+
+    renderInReactFlow(
+      <InputCard node={assetNode} selected={false} runtime={undefined} />,
+    );
+
+    expect(screen.getByTestId('input-value-mode-in_asset').textContent).toBe(
+      'Asset',
+    );
+    expect(screen.getByTestId('input-preview-in_asset').textContent).toContain(
+      'robot.glb',
+    );
+    expect(
+      screen.getByTestId('input-preview-meta-in_asset').textContent,
+    ).toContain('a1b2c3d4e5f6');
+  });
+
+  it('switches InputNode to Workspace in ConfigEditor and syncs output port data_type', () => {
+    const node = inputNodePlugin.createDefaultNode('in_edit', { x: 0, y: 0 });
+    const onChange = vi.fn<(updated: FlowNode) => void>();
+    const ConfigEditor = inputNodePlugin.ConfigEditorComponent;
+
+    expect(ConfigEditor).toBeDefined();
+    if (ConfigEditor === undefined) {
+      return;
+    }
+
+    render(<ConfigEditor node={node} onChange={onChange} />);
+
+    fireEvent.click(screen.getByTestId('input-mode-Workspace'));
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const updated = onChange.mock.calls[0]?.[0];
+    expect(updated).toBeDefined();
+    if (updated === undefined) {
+      return;
+    }
+
+    expect('Input' in updated.kind).toBe(true);
+    if ('Input' in updated.kind) {
+      const value = updated.kind.Input.value;
+      expect(value !== 'Skip' && 'Workspace' in value).toBe(true);
+    }
+    expect(updated.outputs[0]?.data_type).toBe('Workspace');
+  });
+
+  it('renders HarnessNode card with handles and RolledBack + QuotaStatus.Exhausted telemetry', () => {
+    const node = harnessNodePlugin.createDefaultNode('harness_1', {
+      x: 300,
+      y: 80,
+    });
+    const ports = harnessNodePlugin.getPorts(node);
+
+    expect(ports.inputs).toHaveLength(4);
+    expect(ports.outputs).toHaveLength(4);
+
+    const runtime: NodeRuntimeState = {
+      nodeId: 'harness_1',
+      status: 'RolledBack',
+      iteration: 3,
+      tokenUsage: {
+        input_tokens: 1100,
+        output_tokens: 400,
+      },
+      quotaStatus: {
+        Exhausted: {
+          provider: 'codex',
+          reset_unix_ms: null,
+        },
+      },
+      breakReason: null,
+      outputs: {},
+      logAsset: null,
+      error: 'Rolled back to iter_2 snapshot after 429 quota exhaustion',
+    };
+
+    const HarnessCard = harnessNodePlugin.CardComponent;
+    const { container } = renderInReactFlow(
+      <HarnessCard node={node} selected={false} runtime={runtime} />,
+    );
+
+    expect(screen.getByTestId('harness-profile-harness_1').textContent).toBe(
+      'claude',
+    );
+    expect(screen.getByTestId('harness-globs-harness_1').textContent).toBe(
+      '0 output globs',
+    );
+    expect(screen.getByTestId('node-status-harness_1').textContent).toBe(
+      'Rolled Back',
+    );
+    expect(screen.getByTestId('node-iteration-harness_1').textContent).toBe(
+      'iter 3',
+    );
+    expect(screen.getByTestId('node-tokens-harness_1').textContent).toBe(
+      '1,500 tok',
+    );
+    expect(screen.getByTestId('node-quota-harness_1').textContent).toContain(
+      'Quota Exhausted',
+    );
+    expect(screen.getByTestId('node-quota-harness_1').textContent).toContain(
+      'codex',
+    );
+
+    for (const port of ports.inputs) {
+      expect(
+        container.querySelector(
+          `[data-testid="port-row-in-${port.id}"] [data-handleid="${port.id}"]`,
+        ),
+      ).not.toBeNull();
+    }
+    for (const port of ports.outputs) {
+      expect(
+        container.querySelector(
+          `[data-testid="port-row-out-${port.id}"] [data-handleid="${port.id}"]`,
+        ),
+      ).not.toBeNull();
+    }
+  });
+
+  it('updates HarnessNode cli_bin on profile preset click with zero credential inputs', () => {
+    const node = harnessNodePlugin.createDefaultNode('harness_edit', {
+      x: 0,
+      y: 0,
+    });
+    const onChange = vi.fn<(updated: FlowNode) => void>();
+    const ConfigEditor = harnessNodePlugin.ConfigEditorComponent;
+
+    expect(ConfigEditor).toBeDefined();
+    if (ConfigEditor === undefined) {
+      return;
+    }
+
+    const { container } = render(
+      <ConfigEditor node={node} onChange={onChange} />,
+    );
+
+    expect(container.textContent).toContain(
+      'Inherits local host CLI session — zero credentials stored.',
+    );
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('harness-preset-codex'));
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const updated = onChange.mock.calls[0]?.[0];
+    expect(updated).toBeDefined();
+    if (updated === undefined) {
+      return;
+    }
+
+    expect('Harness' in updated.kind).toBe(true);
+    if ('Harness' in updated.kind) {
+      expect(updated.kind.Harness.cli_bin).toBe('codex');
+    }
+  });
+
+  it('renders LoopControllerNode card with policy summary, iteration progress, and DataConditionMet break reason', () => {
+    const node = loopControllerNodePlugin.createDefaultNode('loop_1', {
+      x: 600,
+      y: 80,
+    });
+    const ports = loopControllerNodePlugin.getPorts(node);
+
+    expect(ports.inputs).toHaveLength(2);
+    expect(ports.outputs).toHaveLength(3);
+    expect(
+      ports.inputs.some(
+        (port) => port.id === 'feedback' && port.is_loop_feedback,
+      ),
+    ).toBe(true);
+
+    const runtime: NodeRuntimeState = {
+      nodeId: 'loop_1',
+      status: 'Succeeded',
+      iteration: 2,
+      tokenUsage: {
+        input_tokens: 2400,
+        output_tokens: 600,
+      },
+      quotaStatus: 'Healthy',
+      breakReason: {
+        DataConditionMet: {
+          predicate_index: 0,
+        },
+      },
+      outputs: {},
+      logAsset: null,
+      error: null,
+    };
+
+    const LoopCard = loopControllerNodePlugin.CardComponent;
+    const { container } = renderInReactFlow(
+      <LoopCard node={node} selected={false} runtime={runtime} />,
+    );
+
+    expect(screen.getByTestId('loop-max-iters-loop_1').textContent).toContain(
+      'max 5 iters',
+    );
+    expect(screen.getByTestId('loop-timeout-loop_1').textContent).toContain(
+      '2m',
+    );
+    expect(screen.getByTestId('loop-token-budget-loop_1').textContent).toContain(
+      '50,000 loop tok',
+    );
+    expect(
+      screen.getByTestId('loop-predicate-count-loop_1').textContent,
+    ).toContain('1 predicate');
+    expect(screen.getByTestId('node-iteration-loop_1').textContent).toBe(
+      'iter 2 / 5',
+    );
+    expect(screen.getByTestId('node-break-reason-loop_1').textContent).toBe(
+      'Data condition #1 met',
+    );
+    expect(screen.queryByTestId('node-quota-loop_1')).toBeNull();
+    expect(container.querySelector('[data-handleid="feedback"]')).not.toBeNull();
+    expect(container.querySelector('[data-handleid="continue"]')).not.toBeNull();
+    expect(container.querySelector('[data-handleid="exit"]')).not.toBeNull();
+  });
+
+  it('updates LoopControllerNode max_iterations (clamped >= 1) and manages until_data predicates', () => {
+    const node = loopControllerNodePlugin.createDefaultNode('loop_edit', {
+      x: 0,
+      y: 0,
+    });
+    const onChange = vi.fn<(updated: FlowNode) => void>();
+    const ConfigEditor = loopControllerNodePlugin.ConfigEditorComponent;
+
+    expect(ConfigEditor).toBeDefined();
+    if (ConfigEditor === undefined) {
+      return;
+    }
+
+    render(<ConfigEditor node={node} onChange={onChange} />);
+
+    const maxIterInput = screen.getByLabelText('Max Iterations');
+    fireEvent.change(maxIterInput, { target: { value: '9' } });
+
+    const firstUpdate = onChange.mock.calls[0]?.[0];
+    expect(firstUpdate).toBeDefined();
+    if (firstUpdate !== undefined && 'LoopController' in firstUpdate.kind) {
+      expect(firstUpdate.kind.LoopController.policy.max_iterations).toBe(9);
+    }
+
+    fireEvent.change(maxIterInput, { target: { value: '0' } });
+    const clampedUpdate = onChange.mock.calls[1]?.[0];
+    expect(clampedUpdate).toBeDefined();
+    if (clampedUpdate !== undefined && 'LoopController' in clampedUpdate.kind) {
+      expect(clampedUpdate.kind.LoopController.policy.max_iterations).toBe(1);
+    }
+
+    fireEvent.click(screen.getByTestId('loop-add-predicate'));
+    const addedUpdate = onChange.mock.calls[2]?.[0];
+    expect(addedUpdate).toBeDefined();
+    if (addedUpdate !== undefined && 'LoopController' in addedUpdate.kind) {
+      expect(addedUpdate.kind.LoopController.policy.until_data).toHaveLength(2);
+    }
+
+    const kindSelect = screen.getByLabelText('Predicate 1 kind');
+    fireEvent.change(kindSelect, { target: { value: 'NumberAtLeast' } });
+    const convertedUpdate = onChange.mock.calls[3]?.[0];
+    expect(convertedUpdate).toBeDefined();
+    if (
+      convertedUpdate !== undefined &&
+      'LoopController' in convertedUpdate.kind
+    ) {
+      const converted = convertedUpdate.kind.LoopController.policy.until_data[0];
+      expect(converted !== undefined && 'NumberAtLeast' in converted).toBe(true);
+    }
+
+    const quotaCheckbox = screen.getByLabelText(
+      'Break immediately on CLI quota warning',
+    );
+    fireEvent.click(quotaCheckbox);
+    const quotaUpdate = onChange.mock.calls[4]?.[0];
+    expect(quotaUpdate).toBeDefined();
+    if (quotaUpdate !== undefined && 'LoopController' in quotaUpdate.kind) {
+      expect(
+        quotaUpdate.kind.LoopController.policy.break_on_quota_warning,
+      ).toBe(true);
+    }
+
+    fireEvent.click(screen.getByTestId('loop-remove-predicate-0'));
+    const removedUpdate = onChange.mock.calls[5]?.[0];
+    expect(removedUpdate).toBeDefined();
+    if (removedUpdate !== undefined && 'LoopController' in removedUpdate.kind) {
+      expect(removedUpdate.kind.LoopController.policy.until_data).toHaveLength(
+        0,
+      );
+    }
+  });
+});
