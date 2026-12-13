@@ -178,6 +178,7 @@ mod tests {
             kind,
             inputs,
             outputs,
+            ui_meta: None,
         }
     }
 
@@ -217,6 +218,7 @@ mod tests {
             description: String::new(),
             nodes,
             edges,
+            ui_meta: None,
         }
     }
 
@@ -235,6 +237,7 @@ mod tests {
             target_node: NodeId::from(dst_node),
             target_port: PortId::from(dst_port),
             kind,
+            interaction: None,
         }
     }
 

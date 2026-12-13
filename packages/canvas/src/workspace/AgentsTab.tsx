@@ -257,9 +257,11 @@ function resolveProviderFromDescription(
 }
 
 function buildOutputContractForKind(
-  kind: 'Text' | 'Code' | 'Data' | 'Verdict' | 'Asset',
+  kind: 'Any' | 'Text' | 'Code' | 'Data' | 'Verdict' | 'Asset' | 'Cards',
 ): OutputContract {
   switch (kind) {
+    case 'Any':
+      return { kind: 'any' };
     case 'Text':
       return { kind: 'text', expected_files: ['docs/spec.md'] };
     case 'Code':
@@ -272,6 +274,11 @@ function buildOutputContractForKind(
       return {
         kind: 'asset',
         accepted_mimes: ['image/png', 'model/gltf-binary'],
+      };
+    case 'Cards':
+      return {
+        kind: 'cards',
+        placeholder_note: 'Kanban board cards output (placeholder)',
       };
     default:
       return kind satisfies never;

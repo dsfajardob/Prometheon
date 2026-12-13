@@ -196,11 +196,13 @@ export interface AgentProfileFormProps {
 
 function parseOutputKind(raw: string): OutputKind {
   switch (raw) {
+    case 'Any':
     case 'Text':
     case 'Code':
     case 'Data':
     case 'Verdict':
     case 'Asset':
+    case 'Cards':
       return raw;
     default:
       return 'Text';
@@ -221,6 +223,8 @@ function parseStrictNonNegInt(raw: string): number | null {
 
 function getOutputKindDescription(kind: OutputKind): string {
   switch (kind) {
+    case 'Any':
+      return 'Unconstrained raw CLI harness output (text, code, files, or JSON).';
     case 'Text':
       return 'Produces markdown or text documents (e.g. specs, reports, summaries).';
     case 'Code':
@@ -231,6 +235,8 @@ function getOutputKindDescription(kind: OutputKind): string {
       return 'Emits an Approve / Reject review verdict for loop quality gates.';
     case 'Asset':
       return 'Produces binary or media deliverables (images, 3D models, videos, audio).';
+    case 'Cards':
+      return 'Emits structured PM task cards (Kanban board output placeholder).';
     default:
       return kind satisfies never;
   }
@@ -386,6 +392,9 @@ function createInitialFormValues(
 
   const contract = initialAgent.output_contract;
   switch (contract.kind) {
+    case 'any':
+      outputKind = 'Any';
+      break;
     case 'text':
       outputKind = 'Text';
       expectedFilesText = contract.expected_files.join('\n');
@@ -404,6 +413,9 @@ function createInitialFormValues(
     case 'asset':
       outputKind = 'Asset';
       acceptedMimesText = contract.accepted_mimes.join(', ');
+      break;
+    case 'cards':
+      outputKind = 'Cards';
       break;
     default: {
       const unreachable: never = contract;
@@ -578,6 +590,8 @@ function validateFormValues(
 
 function buildOutputContract(values: AgentFormValues): OutputContract {
   switch (values.outputKind) {
+    case 'Any':
+      return { kind: 'any' };
     case 'Text':
       return {
         kind: 'text',
@@ -603,6 +617,11 @@ function buildOutputContract(values: AgentFormValues): OutputContract {
       return {
         kind: 'asset',
         accepted_mimes: parseDelimitedList(values.acceptedMimesText),
+      };
+    case 'Cards':
+      return {
+        kind: 'cards',
+        placeholder_note: 'Kanban board cards output (placeholder)',
       };
     default:
       return values.outputKind satisfies never;

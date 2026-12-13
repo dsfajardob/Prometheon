@@ -1,5 +1,6 @@
 import { FLOW_TEMPLATE_SINGLE_AGENT } from '@prometheon/contracts';
 import type {
+  AgentBackingKind,
   AgentCategory,
   AgentId,
   AgentProfile,
@@ -538,6 +539,8 @@ function parseOutputContract(value: unknown, field: string): OutputContract {
   const rec = expectRecord(value, field);
   const kind = expectString(rec['kind'], `${field}.kind`);
   switch (kind) {
+    case 'any':
+      return { kind: 'any' };
     case 'text':
       return {
         kind: 'text',
@@ -570,6 +573,14 @@ function parseOutputContract(value: unknown, field: string): OutputContract {
         accepted_mimes: expectStringArray(
           rec['accepted_mimes'],
           `${field}.accepted_mimes`,
+        ),
+      };
+    case 'cards':
+      return {
+        kind: 'cards',
+        placeholder_note: expectNullableString(
+          rec['placeholder_note'],
+          `${field}.placeholder_note`,
         ),
       };
     default:
@@ -620,6 +631,25 @@ function parsePlanQuotaWindow(
   };
 }
 
+function parseNullableAgentBackingKind(
+  value: unknown,
+  field: string,
+): AgentBackingKind | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new Error(`Invalid AgentBackingKind for ${field}`);
+  }
+  switch (value) {
+    case 'CliHarnessClass':
+    case 'ConfigFile':
+      return value;
+    default:
+      throw new Error(`Invalid AgentBackingKind for ${field}`);
+  }
+}
+
 function parseAgentUiMetadata(
   value: unknown,
   field: string,
@@ -649,6 +679,22 @@ function parseAgentUiMetadata(
     ).map((item, idx) =>
       parsePlanQuotaWindow(item, `${field}.quota_windows[${String(idx)}]`),
     ),
+    backing_kind: parseNullableAgentBackingKind(
+      rec['backing_kind'],
+      `${field}.backing_kind`,
+    ),
+    harness_class: expectNullableString(
+      rec['harness_class'],
+      `${field}.harness_class`,
+    ),
+    config_file_path: expectNullableString(
+      rec['config_file_path'],
+      `${field}.config_file_path`,
+    ),
+    capabilities:
+      rec['capabilities'] === undefined || rec['capabilities'] === null
+        ? null
+        : expectStringArray(rec['capabilities'], `${field}.capabilities`),
   };
 }
 

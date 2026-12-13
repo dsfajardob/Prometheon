@@ -32,11 +32,13 @@ export const ALL_EFFORT_LEVELS: readonly EffortLevel[] = [
 ] as const;
 
 export const ALL_OUTPUT_KINDS: readonly OutputKind[] = [
+  'Any',
   'Text',
   'Code',
   'Data',
   'Verdict',
   'Asset',
+  'Cards',
 ] as const;
 
 export const ALL_AGENT_CATEGORIES: readonly AgentCategory[] = [
@@ -90,6 +92,8 @@ export const SESSION_VIEW_TABS: readonly SessionViewTab[] = [
 
 export function getOutputContractKind(contract: OutputContract): OutputKind {
   switch (contract.kind) {
+    case 'any':
+      return 'Any';
     case 'text':
       return 'Text';
     case 'code':
@@ -100,6 +104,8 @@ export function getOutputContractKind(contract: OutputContract): OutputKind {
       return 'Verdict';
     case 'asset':
       return 'Asset';
+    case 'cards':
+      return 'Cards';
     default: {
       const unreachable: never = contract;
       return unreachable;

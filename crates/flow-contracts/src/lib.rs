@@ -20,19 +20,21 @@ use std::{
 };
 
 pub use projects_agents::{
-    ALL_CLI_PROVIDERS, AgentCategory, AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata,
-    AgentUsageReference, ApiErrorEnvelope, BaseFlowKind, CatalogModel, CliProviderId,
-    ComposedPromptPart, ComposedSystemPrompt, CopySpecToProjectRequest, CopySpecToProjectResponse,
+    ALL_CLI_PROVIDERS, AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument,
+    AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference,
+    ApiErrorEnvelope, BaseFlowKind, CatalogModel, CliProviderId, ComposedPromptPart,
+    ComposedSystemPrompt, CopySpecToProjectRequest, CopySpecToProjectResponse,
     CreateAgentProfileRequest, CreateProjectRequest, CreateProjectSpecRequest,
-    DEFAULT_CORE_INSTRUCTION, DetectedProvider, EffortLevel, FLOW_TEMPLATE_SINGLE_AGENT,
-    FLOW_TEMPLATE_SOFTWARE_TEAM, FieldValidationError, FlowRoleSlot, FlowTemplate, FlowTemplateId,
-    FolderAccessMode, InvocationBudgets, LinkedFolder, LinkedFolderInput, OutputContract,
-    OutputKind, PlanQuotaWindow, Project, ProjectFlowBinding, ProjectFlowView, ProjectId,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
-    RunSingleAgentFlowRequest, SlotReadiness, SpecId, ToolPermissions, UpdateAgentProfileRequest,
-    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
-    generate_linked_folder_id, generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
-    seeded_flow_templates, static_catalog_models,
+    DEFAULT_CORE_INSTRUCTION, DetectedProvider, EffortLevel, ExecuteHarnessCommandRequest,
+    ExecuteHarnessCommandResponse, FLOW_TEMPLATE_SINGLE_AGENT, FLOW_TEMPLATE_SOFTWARE_TEAM,
+    FieldValidationError, FlowRoleSlot, FlowTemplate, FlowTemplateId, FolderAccessMode,
+    HarnessClassDescriptor, HarnessCommandSpec, InvocationBudgets, LinkedFolder, LinkedFolderInput,
+    OutputContract, OutputKind, PlanQuotaWindow, Project, ProjectFlowBinding, ProjectFlowView,
+    ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion,
+    PromptPartOrigin, RunSingleAgentFlowRequest, SlotReadiness, SpecId, ToolPermissions,
+    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
+    UpdateProjectSpecRequest, generate_linked_folder_id, generate_prefixed_ulid,
+    generate_spec_version_id, now_utc_ms, seeded_flow_templates, static_catalog_models,
 };
 pub use sessions_turns::{
     AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardId, CardSize,
@@ -44,9 +46,9 @@ pub use sessions_turns::{
     UpdateSessionRequest, UpdateSessionTurnRequest,
 };
 pub use traits::{
-    AssetStore, CliProviderDetector, ContractError, ContractResult, HarnessAdapter, HarnessOutcome,
-    HarnessRequest, NodeExecutionRequest, NodeExecutionResult, NodeExecutor, RunEventSink,
-    WorktreeDriver,
+    AssetStore, CliHarnessBackend, CliProviderDetector, ContractError, ContractResult,
+    HarnessAdapter, HarnessOutcome, HarnessRequest, NodeExecutionRequest, NodeExecutionResult,
+    NodeExecutor, RunEventSink, WorktreeDriver,
 };
 
 macro_rules! impl_branded_id {
@@ -351,6 +353,56 @@ pub struct NodePosition {
     pub y: f64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum EdgeInteraction {
+    #[default]
+    OutputHandoff,
+    Conversation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum FlowInputMediaKind {
+    Workspace,
+    Text,
+    Code,
+    Image,
+    Video,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FlowNodeUiMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_output_kind: Option<OutputKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_media_kind: Option<FlowInputMediaKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_member_ids: Option<Vec<NodeId>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FlowTurnDef {
+    pub id: String,
+    pub order_index: u32,
+    pub title: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FlowGraphUiMeta {
+    pub turns: Vec<FlowTurnDef>,
+    pub is_template: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_badge: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct FlowNode {
     pub id: NodeId,
@@ -359,6 +411,8 @@ pub struct FlowNode {
     pub kind: NodeKind,
     pub inputs: Vec<PortSpec>,
     pub outputs: Vec<PortSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_meta: Option<FlowNodeUiMeta>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -369,6 +423,8 @@ pub struct FlowEdge {
     pub target_node: NodeId,
     pub target_port: PortId,
     pub kind: EdgeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction: Option<EdgeInteraction>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -378,6 +434,8 @@ pub struct FlowGraph {
     pub description: String,
     pub nodes: Vec<FlowNode>,
     pub edges: Vec<FlowEdge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_meta: Option<FlowGraphUiMeta>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

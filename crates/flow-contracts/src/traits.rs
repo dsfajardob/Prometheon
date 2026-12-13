@@ -9,8 +9,9 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AssetHandle, AssetKind, Blake3Hash, DetectedProvider, FlowNode, FlowValue, GitSnapshot, NodeId,
-    PortId, QuotaStatus, RawLogChunk, RunEvent, RunId, TokenUsage,
+    AgentId, AssetHandle, AssetKind, Blake3Hash, CliProviderId, DetectedProvider, EffortLevel,
+    ExecuteHarnessCommandResponse, FlowNode, FlowValue, GitSnapshot, HarnessClassDescriptor,
+    HarnessCommandSpec, NodeId, PortId, QuotaStatus, RawLogChunk, RunEvent, RunId, TokenUsage,
 };
 
 #[derive(Debug, Error)]
@@ -148,4 +149,50 @@ pub trait RunEventSink: Send + Sync {
 #[async_trait]
 pub trait CliProviderDetector: Send + Sync {
     async fn detect_providers(&self, force_refresh: bool) -> Vec<DetectedProvider>;
+}
+
+/// Unified backend interface implemented by each concrete CLI harness class
+/// (`AntigravityHarness`, `ClaudeCodeHarness`, `CodexHarness`, `PiHarness`,
+/// `OpenCodeHarness`, `HermesHarness`) and referenced by declarative agent config files.
+#[async_trait]
+pub trait CliHarnessBackend: Send + Sync {
+    fn provider_id(&self) -> CliProviderId;
+
+    fn class_name(&self) -> &'static str;
+
+    fn display_name(&self) -> &'static str;
+
+    fn binary_name(&self) -> &'static str;
+
+    fn capabilities(&self) -> Vec<String>;
+
+    fn supported_commands(&self) -> Vec<HarnessCommandSpec>;
+
+    fn descriptor(&self) -> HarnessClassDescriptor {
+        HarnessClassDescriptor {
+            provider: self.provider_id(),
+            class_name: self.class_name().to_owned(),
+            display_name: self.display_name().to_owned(),
+            binary_name: self.binary_name().to_owned(),
+            capabilities: self.capabilities(),
+            commands: self.supported_commands(),
+        }
+    }
+
+    fn build_agent_invocation_args(
+        &self,
+        model: &str,
+        effort: Option<EffortLevel>,
+        system_prompt: &str,
+        rendered_main_prompt: &str,
+        capabilities: &[String],
+    ) -> Vec<String>;
+
+    async fn execute_personalized_command(
+        &self,
+        agent_id: &AgentId,
+        command: &str,
+        extra_args: Option<&str>,
+        resolved_binary: Option<&Path>,
+    ) -> ContractResult<ExecuteHarnessCommandResponse>;
 }

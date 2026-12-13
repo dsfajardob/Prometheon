@@ -92,11 +92,13 @@ export function expectStringArray(value: unknown, field: string): string[] {
 
 export function parseOutputKind(value: unknown, field: string): OutputKind {
   switch (value) {
+    case 'Any':
     case 'Text':
     case 'Code':
     case 'Data':
     case 'Verdict':
     case 'Asset':
+    case 'Cards':
       return value;
     default:
       throw new Error(`Invalid OutputKind for ${field}`);

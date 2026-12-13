@@ -5,27 +5,31 @@ use specta_typescript::Typescript;
 use specta_util::Remapper;
 
 use crate::{
-    AgentCategory, AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference,
-    ApiErrorEnvelope, ApiErrorResponse, AssetHandle, AssetKind, AttentionItem, AttentionKind,
-    BaseFlowKind, Blake3Hash, BoardColumn, BreakReason, BrowseDirectoryResponse, CancelRunResponse,
-    CardId, CardSize, CatalogModel, CliProviderId, CommitAuthorMode, ComposedPromptPart,
+    AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
+    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope,
+    ApiErrorResponse, AssetHandle, AssetKind, AttentionItem, AttentionKind, BaseFlowKind,
+    Blake3Hash, BoardColumn, BreakReason, BrowseDirectoryResponse, CancelRunResponse, CardId,
+    CardSize, CatalogModel, CliProviderId, CommitAuthorMode, ComposedPromptPart,
     ComposedSystemPrompt, CopySpecToProjectRequest, CopySpecToProjectResponse,
     CreateAgentProfileRequest, CreateDirectoryRequest, CreateProjectRequest,
     CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
-    CreateSessionTurnInput, DataPredicate, DeliveryPolicy, DetectedProvider, EdgeKind, EffortLevel,
-    ExecutionContext, FieldValidationError, FlowEdge, FlowGraph, FlowId, FlowNode, FlowRoleSlot,
-    FlowSummary, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode, FsDirectoryEntry,
-    FsShortcut, GitSnapshot, InvocationBudgets, LinkedFolder, LinkedFolderInput, LogStream,
-    LoopPolicy, NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus,
-    OutputContract, OutputKind, PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec,
-    Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin, QuotaStatus, RunDetailsResponse,
-    RunEvent, RunId, RunSingleAgentFlowRequest, RunStatus, RunSummary, Session, SessionAssetRecord,
-    SessionCard, SessionId, SessionStatus, SessionTimelineSpan, SessionTurn, SlotReadiness, SpecId,
-    StartRunResponse, TimelineSpanKind, TokenUsage, ToolPermissions, TurnActivityItem,
-    TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
-    TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
-    UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
+    CreateSessionTurnInput, DataPredicate, DeliveryPolicy, DetectedProvider, EdgeInteraction,
+    EdgeKind, EffortLevel, ExecuteHarnessCommandRequest, ExecuteHarnessCommandResponse,
+    ExecutionContext, FieldValidationError, FlowEdge, FlowGraph, FlowGraphUiMeta, FlowId,
+    FlowInputMediaKind, FlowNode, FlowNodeUiMeta, FlowRoleSlot, FlowSummary, FlowTemplate,
+    FlowTemplateId, FlowTurnDef, FlowValue, FolderAccessMode, FsDirectoryEntry, FsShortcut,
+    GitSnapshot, HarnessClassDescriptor, HarnessCommandSpec, InvocationBudgets, LinkedFolder,
+    LinkedFolderInput, LogStream, LoopPolicy, NodeExecutionSnapshot, NodeId, NodeKind,
+    NodePosition, NodeRunStatus, OutputContract, OutputKind, PlanQuotaWindow, PortDataType,
+    PortDirection, PortId, PortSpec, Project, ProjectFlowBinding, ProjectFlowView, ProjectId,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion,
+    PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunSingleAgentFlowRequest,
+    RunStatus, RunSummary, Session, SessionAssetRecord, SessionCard, SessionId, SessionStatus,
+    SessionTimelineSpan, SessionTurn, SlotReadiness, SpecId, StartRunResponse, TimelineSpanKind,
+    TokenUsage, ToolPermissions, TurnActivityItem, TurnAgentExecution, TurnConversationItem,
+    TurnId, TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus,
+    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
+    UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
     UpdateSessionTurnRequest, ValidationError,
 };
 
@@ -150,6 +154,19 @@ pub fn collect_types() -> Types {
         .register::<UpdateSessionTurnRequest>()
         .register::<CreateSessionCardRequest>()
         .register::<UpdateSessionCardRequest>()
+        // SPEC-004: CLI Harness Classes, Config Files, Personalized Commands & Turn-Aware Flows
+        .register::<AgentBackingKind>()
+        .register::<HarnessCommandSpec>()
+        .register::<HarnessClassDescriptor>()
+        .register::<ExecuteHarnessCommandRequest>()
+        .register::<ExecuteHarnessCommandResponse>()
+        .register::<AgentConfigFile>()
+        .register::<AgentConfigFileDocument>()
+        .register::<EdgeInteraction>()
+        .register::<FlowInputMediaKind>()
+        .register::<FlowNodeUiMeta>()
+        .register::<FlowTurnDef>()
+        .register::<FlowGraphUiMeta>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

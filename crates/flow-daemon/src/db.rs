@@ -824,8 +824,10 @@ mod tests {
                 },
                 inputs,
                 outputs,
+                ui_meta: None,
             }],
             edges: Vec::new(),
+            ui_meta: None,
         };
 
         let summary = db.upsert_flow(&graph).await?;

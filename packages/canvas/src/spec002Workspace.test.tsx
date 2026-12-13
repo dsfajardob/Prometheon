@@ -64,6 +64,8 @@ import { FlowWorkbench } from './index';
 
 function outputContractKind(agent: AgentProfile): OutputKind {
   switch (agent.output_contract.kind) {
+    case 'any':
+      return 'Any';
     case 'text':
       return 'Text';
     case 'code':
@@ -74,6 +76,8 @@ function outputContractKind(agent: AgentProfile): OutputKind {
       return 'Verdict';
     case 'asset':
       return 'Asset';
+    case 'cards':
+      return 'Cards';
     default:
       return agent.output_contract satisfies never;
   }

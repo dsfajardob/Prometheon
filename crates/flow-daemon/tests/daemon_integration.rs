@@ -433,6 +433,7 @@ fn make_node(id: &str, kind: NodeKind) -> FlowNode {
         kind,
         inputs,
         outputs,
+        ui_meta: None,
     }
 }
 
@@ -451,6 +452,7 @@ fn make_edge(
         target_node: NodeId::from(dst_node),
         target_port: PortId::from(dst_port),
         kind,
+        interaction: None,
     }
 }
 
@@ -497,6 +499,7 @@ async fn put_flow_rejects_incompatible_edge_and_unguarded_cycle_with_422() -> Te
             ports::HARNESS_IN_WORKSPACE,
             EdgeKind::Forward,
         )],
+        ui_meta: None,
     };
 
     let (status, err_resp): (StatusCode, ApiErrorResponse) = send_json(
@@ -565,6 +568,7 @@ async fn put_flow_rejects_incompatible_edge_and_unguarded_cycle_with_422() -> Te
                 EdgeKind::Forward,
             ),
         ],
+        ui_meta: None,
     };
 
     let (cycle_status, cycle_err): (StatusCode, ApiErrorResponse) = send_json(
@@ -668,6 +672,7 @@ async fn flow_crud_roundtrip_sqlite_wal_health_and_spa_fallback() -> TestResult 
             ports::HARNESS_IN_PROMPT,
             EdgeKind::Forward,
         )],
+        ui_meta: None,
     };
 
     let (put_status, saved): (StatusCode, FlowGraph) = send_json(
@@ -897,6 +902,7 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
                 EdgeKind::Forward,
             ),
         ],
+        ui_meta: None,
     };
 
     let (put_status, _): (StatusCode, FlowGraph) = send_json(
@@ -1223,6 +1229,7 @@ async fn bounded_cycle_breaks_on_data_predicate_and_rolls_back_on_quota_exhausti
                 EdgeKind::LoopBack,
             ),
         ],
+        ui_meta: None,
     };
 
     let (put_status, _): (StatusCode, FlowGraph) = send_json(
@@ -1370,6 +1377,7 @@ async fn bounded_cycle_breaks_on_data_predicate_and_rolls_back_on_quota_exhausti
                 EdgeKind::LoopBack,
             ),
         ],
+        ui_meta: None,
     };
 
     let (put_q_status, _): (StatusCode, FlowGraph) = send_json(
@@ -1526,6 +1534,7 @@ async fn cancel_active_run_kills_grandchild_within_2s_and_clears_leases() -> Tes
             ports::HARNESS_IN_WORKSPACE,
             EdgeKind::Forward,
         )],
+        ui_meta: None,
     };
 
     let (put_status, _): (StatusCode, FlowGraph) = send_json(

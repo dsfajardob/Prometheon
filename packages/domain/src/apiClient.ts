@@ -6,12 +6,17 @@ import type {
   BreakReason,
   CancelRunResponse,
   DataPredicate,
+  EdgeInteraction,
   EdgeKind,
   FlowEdge,
   FlowGraph,
+  FlowGraphUiMeta,
   FlowId,
+  FlowInputMediaKind,
   FlowNode,
+  FlowNodeUiMeta,
   FlowSummary,
+  FlowTurnDef,
   FlowValue,
   GitSnapshot,
   LogStream,
@@ -20,6 +25,7 @@ import type {
   NodeKind,
   NodePosition,
   NodeRunStatus,
+  OutputKind,
   PortDataType,
   PortDirection,
   PortSpec,
@@ -500,9 +506,120 @@ function parseNodePosition(value: unknown, field: string): NodePosition {
   };
 }
 
-function parseFlowNode(value: unknown, field: string): FlowNode {
+function parseNullableOutputKindForNode(
+  value: unknown,
+  field: string,
+): OutputKind | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new Error(`Invalid OutputKind for ${field}`);
+  }
+  switch (value) {
+    case 'Any':
+    case 'Text':
+    case 'Code':
+    case 'Data':
+    case 'Verdict':
+    case 'Asset':
+    case 'Cards':
+      return value;
+    default:
+      throw new Error(`Invalid OutputKind for ${field}`);
+  }
+}
+
+function parseNullableFlowInputMediaKind(
+  value: unknown,
+  field: string,
+): FlowInputMediaKind | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new Error(`Invalid FlowInputMediaKind for ${field}`);
+  }
+  switch (value) {
+    case 'Workspace':
+    case 'Text':
+    case 'Code':
+    case 'Image':
+    case 'Video':
+      return value;
+    default:
+      throw new Error(`Invalid FlowInputMediaKind for ${field}`);
+  }
+}
+
+function parseFlowNodeUiMeta(value: unknown, field: string): FlowNodeUiMeta {
   const rec = expectRecord(value, field);
   return {
+    turn_id: expectNullableString(rec.turn_id, `${field}.turn_id`),
+    agent_id: expectNullableString(rec.agent_id, `${field}.agent_id`),
+    agent_name: expectNullableString(rec.agent_name, `${field}.agent_name`),
+    agent_role: expectNullableString(rec.agent_role, `${field}.agent_role`),
+    agent_output_kind: parseNullableOutputKindForNode(
+      rec.agent_output_kind,
+      `${field}.agent_output_kind`,
+    ),
+    input_media_kind: parseNullableFlowInputMediaKind(
+      rec.input_media_kind,
+      `${field}.input_media_kind`,
+    ),
+    loop_member_ids:
+      rec.loop_member_ids === undefined || rec.loop_member_ids === null
+        ? null
+        : expectStringArray(rec.loop_member_ids, `${field}.loop_member_ids`),
+  };
+}
+
+function parseNullableEdgeInteraction(
+  value: unknown,
+  field: string,
+): EdgeInteraction | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new Error(`Invalid EdgeInteraction for ${field}`);
+  }
+  switch (value) {
+    case 'OutputHandoff':
+    case 'Conversation':
+      return value;
+    default:
+      throw new Error(`Invalid EdgeInteraction for ${field}`);
+  }
+}
+
+function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec.id, `${field}.id`),
+    order_index: expectNumber(rec.order_index, `${field}.order_index`),
+    title: expectString(rec.title, `${field}.title`),
+    description: expectString(rec.description, `${field}.description`),
+  };
+}
+
+function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
+  const rec = expectRecord(value, field);
+  return {
+    turns: expectArray(rec.turns, `${field}.turns`).map((item, idx) =>
+      parseFlowTurnDef(item, `${field}.turns[${String(idx)}]`),
+    ),
+    is_template: expectBoolean(rec.is_template, `${field}.is_template`),
+    template_badge: expectNullableString(
+      rec.template_badge,
+      `${field}.template_badge`,
+    ),
+  };
+}
+
+function parseFlowNode(value: unknown, field: string): FlowNode {
+  const rec = expectRecord(value, field);
+  const base: FlowNode = {
     id: expectString(rec.id, `${field}.id`),
     label: expectString(rec.label, `${field}.label`),
     position: parseNodePosition(rec.position, `${field}.position`),
@@ -514,11 +631,18 @@ function parseFlowNode(value: unknown, field: string): FlowNode {
       parsePortSpec(item, `${field}.outputs[${String(idx)}]`),
     ),
   };
+  if (rec.ui_meta !== undefined && rec.ui_meta !== null) {
+    return {
+      ...base,
+      ui_meta: parseFlowNodeUiMeta(rec.ui_meta, `${field}.ui_meta`),
+    };
+  }
+  return base;
 }
 
 function parseFlowEdge(value: unknown, field: string): FlowEdge {
   const rec = expectRecord(value, field);
-  return {
+  const base: FlowEdge = {
     id: expectString(rec.id, `${field}.id`),
     source_node: expectString(rec.source_node, `${field}.source_node`),
     source_port: expectString(rec.source_port, `${field}.source_port`),
@@ -526,11 +650,19 @@ function parseFlowEdge(value: unknown, field: string): FlowEdge {
     target_port: expectString(rec.target_port, `${field}.target_port`),
     kind: parseEdgeKind(rec.kind, `${field}.kind`),
   };
+  const interaction = parseNullableEdgeInteraction(
+    rec.interaction,
+    `${field}.interaction`,
+  );
+  if (interaction !== null) {
+    return { ...base, interaction };
+  }
+  return base;
 }
 
 function parseFlowGraph(value: unknown, field: string): FlowGraph {
   const rec = expectRecord(value, field);
-  return {
+  const base: FlowGraph = {
     id: expectString(rec.id, `${field}.id`),
     name: expectString(rec.name, `${field}.name`),
     description: expectString(rec.description, `${field}.description`),
@@ -541,6 +673,13 @@ function parseFlowGraph(value: unknown, field: string): FlowGraph {
       parseFlowEdge(item, `${field}.edges[${String(idx)}]`),
     ),
   };
+  if (rec.ui_meta !== undefined && rec.ui_meta !== null) {
+    return {
+      ...base,
+      ui_meta: parseFlowGraphUiMeta(rec.ui_meta, `${field}.ui_meta`),
+    };
+  }
+  return base;
 }
 
 function parseFlowSummary(value: unknown, field: string): FlowSummary {

@@ -1062,7 +1062,12 @@ async fn resolve_target_workdir(
                 Ok(target)
             }
         }
-        OutputKind::Code | OutputKind::Text | OutputKind::Data | OutputKind::Verdict => {
+        OutputKind::Any
+        | OutputKind::Code
+        | OutputKind::Text
+        | OutputKind::Data
+        | OutputKind::Verdict
+        | OutputKind::Cards => {
             Ok(project.root_path.clone())
         }
     }

@@ -341,6 +341,10 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
             used_percent: 42,
             reset_note: "resets in 2h".to_owned(),
         }],
+        backing_kind: None,
+        harness_class: None,
+        config_file_path: None,
+        capabilities: None,
     };
 
     let create_req = CreateAgentProfileRequest {
@@ -399,6 +403,10 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         fallback_models: vec!["claude-opus-4-6".to_owned()],
         fallback_when_judging: true,
         quota_windows: vec![],
+        backing_kind: None,
+        harness_class: None,
+        config_file_path: None,
+        capabilities: None,
     };
 
     let update_req = UpdateAgentProfileRequest {

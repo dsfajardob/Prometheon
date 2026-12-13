@@ -142,6 +142,11 @@ export function getOutputKindBadgeStyle(
   kind: OutputKind,
 ): OutputKindBadgeStyle {
   switch (kind) {
+    case 'Any':
+      return {
+        label: 'Any',
+        className: 'border-zinc-600/50 bg-zinc-800/70 text-zinc-200',
+      };
     case 'Text':
       return {
         label: 'Text',
@@ -166,6 +171,11 @@ export function getOutputKindBadgeStyle(
       return {
         label: 'Asset',
         className: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+      };
+    case 'Cards':
+      return {
+        label: 'Cards',
+        className: 'border-orange-500/40 bg-orange-500/10 text-orange-300',
       };
     default:
       return kind satisfies never;

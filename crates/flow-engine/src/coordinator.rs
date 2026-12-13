@@ -2545,6 +2545,7 @@ mod tests {
             kind,
             inputs,
             outputs,
+            ui_meta: None,
         }
     }
 
@@ -2575,6 +2576,7 @@ mod tests {
             target_node: NodeId::from(dst_node),
             target_port: PortId::from(dst_port),
             kind,
+            interaction: None,
         }
     }
 
@@ -2691,6 +2693,7 @@ mod tests {
                     EdgeKind::Forward,
                 ),
             ],
+            ui_meta: None,
         };
 
         let report = coordinator
@@ -2877,6 +2880,7 @@ mod tests {
                     EdgeKind::Forward,
                 ),
             ],
+            ui_meta: None,
         };
 
         let report = coordinator
@@ -3057,6 +3061,7 @@ mod tests {
                     EdgeKind::Forward,
                 ),
             ],
+            ui_meta: None,
         };
 
         let run_id = RunId::from("run-quota");
@@ -3194,6 +3199,7 @@ mod tests {
                     EdgeKind::Forward,
                 ),
             ],
+            ui_meta: None,
         };
 
         let cancel = CancellationToken::new();
@@ -3312,6 +3318,7 @@ mod tests {
                     EdgeKind::Forward,
                 ),
             ],
+            ui_meta: None,
         };
 
         let report = coordinator
@@ -3410,6 +3417,7 @@ mod tests {
                 ports::HARNESS_IN_ASSET,
                 EdgeKind::Forward,
             )],
+            ui_meta: None,
         };
 
         let report = coordinator
@@ -3557,6 +3565,7 @@ mod tests {
                     EdgeKind::LoopBack,
                 ),
             ],
+            ui_meta: None,
         };
 
         let report = coordinator
@@ -3651,6 +3660,7 @@ mod tests {
                 ports::HARNESS_IN_PROMPT,
                 EdgeKind::Forward,
             )],
+            ui_meta: None,
         };
 
         let result = coordinator
