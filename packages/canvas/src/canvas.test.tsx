@@ -19,7 +19,9 @@ import type {
 import {
   FlowApiError,
   createParallelFanOutFlow,
+  detectLoopExecutionGroups,
   useFlowGraphStore,
+  useNavigationStore,
   useRunTelemetryStore,
 } from '@prometheon/domain';
 import type { FlowApiClient, RunEventHandlers } from '@prometheon/domain';
@@ -131,6 +133,7 @@ function createMockApiClient(
 }
 
 beforeEach(() => {
+  useNavigationStore.getState().resetNavigation();
   useFlowGraphStore.getState().loadFlow(createParallelFanOutFlow());
   useRunTelemetryStore.getState().reset();
 });
@@ -566,5 +569,233 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       writable: true,
     });
     expect(resolveApiBaseUrl()).toBe('http://127.0.0.1:48123');
+  });
+
+  it('7) renders left sidebar with all 6 navigation items, routes across all workspace pages, returns to Flows, and toggles collapse/expand', async () => {
+    const mockApi = createMockApiClient();
+    const { container } = render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockApi.client}
+      />,
+    );
+    await waitFor(() => {
+      expect(mockApi.listFlowsMock).toHaveBeenCalledTimes(1);
+    });
+
+    const sidebar = screen.getByTestId('app-sidebar');
+    expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+
+    // All 6 primary navigation items render in exact order
+    const navItems = [
+      { testId: 'nav-item-home', label: 'Home', pageTestId: 'page-home' },
+      {
+        testId: 'nav-item-dashboard',
+        label: 'Dashboard',
+        pageTestId: 'page-dashboard',
+      },
+      { testId: 'nav-item-watch', label: 'Watch', pageTestId: 'page-watch' },
+      { testId: 'nav-item-agents', label: 'Agents', pageTestId: 'page-agents' },
+      {
+        testId: 'nav-item-library',
+        label: 'Library',
+        pageTestId: 'page-library',
+      },
+    ] as const;
+
+    for (const item of navItems) {
+      const button = screen.getByTestId(item.testId);
+      expect(button.textContent).toContain(item.label);
+    }
+    expect(screen.getByTestId('nav-item-flows').textContent).toContain('Flows');
+    expect(
+      screen.getByTestId('nav-item-flows').getAttribute('aria-current'),
+    ).toBe('page');
+
+    // Click each non-Flows nav item and verify its workspace page mounts
+    for (const item of navItems) {
+      fireEvent.click(screen.getByTestId(item.testId));
+      expect(screen.getByTestId(item.pageTestId)).toBeTruthy();
+      expect(screen.queryByTestId('flow-canvas')).toBeNull();
+      expect(
+        screen.getByTestId(item.testId).getAttribute('aria-current'),
+      ).toBe('page');
+      // Zero credentials policy on every workspace page
+      expect(container.querySelector('input[type="password"]')).toBeNull();
+    }
+
+    // Click Flows to return to the canvas workbench
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    expect(screen.getByTestId('flow-canvas')).toBeTruthy();
+    expect(screen.queryByTestId('page-library')).toBeNull();
+
+    // Toggle sidebar collapse and expand
+    const toggleBtn = screen.getByTestId('sidebar-toggle');
+    expect(toggleBtn.getAttribute('aria-label')).toBe('Collapse sidebar');
+    fireEvent.click(toggleBtn);
+    expect(sidebar.getAttribute('data-collapsed')).toBe('true');
+    expect(toggleBtn.getAttribute('aria-label')).toBe('Expand sidebar');
+
+    fireEvent.click(toggleBtn);
+    expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+    expect(toggleBtn.getAttribute('aria-label')).toBe('Collapse sidebar');
+  });
+
+  it('8) Projects Browser adds a local Git project (zero credentials), selects it, applies its repo path to Workspace InputNode, and removes it', async () => {
+    const mockApi = createMockApiClient();
+    const { container } = render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockApi.client}
+      />,
+    );
+    await waitFor(() => {
+      expect(mockApi.listFlowsMock).toHaveBeenCalledTimes(1);
+    });
+
+    expect(screen.getByTestId('projects-browser')).toBeTruthy();
+
+    // Open inline Add Project form
+    fireEvent.click(screen.getByTestId('projects-add-toggle'));
+    expect(screen.getByTestId('project-add-form')).toBeTruthy();
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+
+    // Fill out Project Name + Local Git Repo Path and submit
+    fireEvent.change(screen.getByTestId('project-name-input'), {
+      target: { value: 'Alpha Service' },
+    });
+    fireEvent.change(screen.getByTestId('project-path-input'), {
+      target: { value: '/workspace/alpha-service' },
+    });
+    fireEvent.click(screen.getByTestId('project-add-submit'));
+
+    // Form closes and new project is added and selected
+    expect(screen.queryByTestId('project-add-form')).toBeNull();
+    const addedProject = useNavigationStore
+      .getState()
+      .projects.find((project) => project.name === 'Alpha Service');
+    expect(addedProject).toBeDefined();
+    if (addedProject === undefined) {
+      return;
+    }
+
+    const projectRow = screen.getByTestId(`project-item-${addedProject.id}`);
+    expect(projectRow.getAttribute('data-active')).toBe('true');
+    expect(projectRow.textContent).toContain('/workspace/alpha-service');
+
+    // Navigate away to Home, then click "Apply Repo" to update active Workspace InputNode and return to Flows
+    fireEvent.click(screen.getByTestId('nav-item-home'));
+    expect(screen.getByTestId('page-home')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId(`project-apply-repo-${addedProject.id}`));
+
+    expect(screen.getByTestId('flow-canvas')).toBeTruthy();
+    const workspaceInput = useFlowGraphStore
+      .getState()
+      .nodes.find((node) => node.id === 'input-workspace');
+    expect(workspaceInput).toBeDefined();
+    if (
+      workspaceInput !== undefined &&
+      'Input' in workspaceInput.kind &&
+      workspaceInput.kind.Input.value !== 'Skip' &&
+      'Workspace' in workspaceInput.kind.Input.value
+    ) {
+      expect(workspaceInput.kind.Input.value.Workspace.repo_root).toBe(
+        '/workspace/alpha-service',
+      );
+    }
+
+    // Remove the custom project cleanly
+    fireEvent.click(screen.getByTestId(`project-remove-${addedProject.id}`));
+    expect(
+      screen.queryByTestId(`project-item-${addedProject.id}`),
+    ).toBeNull();
+    expect(
+      useNavigationStore
+        .getState()
+        .projects.some((project) => project.id === addedProject.id),
+    ).toBe(false);
+  });
+
+  it('9) Bounded Loop renders LoopPackageContainer grid, packages Iterative Harness inside while keeping Exit Summary outside, and + Add Step packages a 2nd step validly', async () => {
+    const mockApi = createMockApiClient();
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockApi.client}
+      />,
+    );
+    await waitFor(() => {
+      expect(mockApi.listFlowsMock).toHaveBeenCalledTimes(1);
+    });
+
+    // Switch to Bounded Loop template
+    fireEvent.click(screen.getByTestId('template-bounded-loop'));
+
+    // LoopPackageContainer renders its execution grid and packages 1 step
+    expect(screen.getByTestId('loop-package-grid-loop-controller')).toBeTruthy();
+    expect(
+      screen.getByTestId('loop-step-count-loop-controller').textContent,
+    ).toBe('1 step packaged');
+    expect(screen.getByTestId('node-card-harness-loop-body')).toBeTruthy();
+    expect(screen.getByTestId('node-card-harness-exit')).toBeTruthy();
+
+    const initialState = useFlowGraphStore.getState();
+    const initialGroups = detectLoopExecutionGroups(
+      initialState.nodes,
+      initialState.edges,
+    );
+    expect(initialGroups).toHaveLength(1);
+    const loopGroup = initialGroups[0];
+    expect(loopGroup?.loopNodeId).toBe('loop-controller');
+    expect(loopGroup?.memberNodeIds).toEqual(['harness-loop-body']);
+    expect(loopGroup?.memberNodeIds.includes('harness-exit')).toBe(false);
+
+    // Verify edge z-index elevation for internal vs external edges
+    const internalContinueEdge = initialState.edges.find(
+      (edge) => edge.id === 'edge-loop-continue',
+    );
+    const externalExitEdge = initialState.edges.find(
+      (edge) => edge.id === 'edge-loop-exit',
+    );
+    const loopBackEdge = initialState.edges.find(
+      (edge) => edge.kind === 'LoopBack',
+    );
+    expect(internalContinueEdge).toBeDefined();
+    expect(externalExitEdge).toBeDefined();
+    expect(loopBackEdge).toBeDefined();
+    if (
+      internalContinueEdge !== undefined &&
+      externalExitEdge !== undefined &&
+      loopBackEdge !== undefined
+    ) {
+      expect(
+        toReactFlowEdge(internalContinueEdge, { isInternalLoopEdge: true })
+          .zIndex,
+      ).toBe(20);
+      expect(
+        toReactFlowEdge(externalExitEdge, { isInternalLoopEdge: false }).zIndex,
+      ).toBe(15);
+      expect(toReactFlowEdge(loopBackEdge).zIndex).toBe(20);
+    }
+
+    // Click "+ Add Step" inside LoopPackageContainer to package a 2nd step cleanly
+    fireEvent.click(screen.getByTestId('loop-add-step-loop-controller'));
+
+    expect(
+      screen.getByTestId('loop-step-count-loop-controller').textContent,
+    ).toBe('2 steps packaged');
+    expect(screen.getByTestId('toolbar-validation-status').textContent).toBe(
+      'Valid',
+    );
+
+    const updatedState = useFlowGraphStore.getState();
+    expect(updatedState.validationErrors).toHaveLength(0);
+    const updatedGroups = detectLoopExecutionGroups(
+      updatedState.nodes,
+      updatedState.edges,
+    );
+    expect(updatedGroups[0]?.memberNodeIds).toHaveLength(2);
+    expect(updatedGroups[0]?.memberNodeIds.includes('harness-exit')).toBe(false);
   });
 });
