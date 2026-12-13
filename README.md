@@ -59,11 +59,11 @@ Compile-time `pnpm` workspace micro-modules wired via TypeScript 7 project refer
 | Package | Path | Responsibility |
 | --- | --- | --- |
 | `@prometheon/contracts` | [`packages/contracts`](packages/contracts) | Auto-generated `specta` v2 bindings (`src/bindings.ts`), canonical port constants, and typed UI plugin interfaces (`NodePlugin`, `InspectorPlugin`, `PluginRegistry`). |
-| `@prometheon/domain` | [`packages/domain`](packages/domain) | Pure TypeScript graph & port validator, starter Flow templates (`Parallel Fan-Out`, `Bounded Loop`), decoupled Zustand stores (`useFlowGraphStore`, `useRunTelemetryStore`), and typed HTTP/WS `FlowApiClient`. |
+| `@prometheon/domain` | [`packages/domain`](packages/domain) | Pure TypeScript graph & port validator, loop-execution group detector (`detectLoopExecutionGroups`), starter Flow templates (`Parallel Fan-Out`, `Bounded Loop`), decoupled Zustand stores (`useFlowGraphStore`, `useRunTelemetryStore`, `useNavigationStore`), and typed HTTP/WS `FlowApiClient`. |
 | `@prometheon/ui` | [`packages/ui`](packages/ui) | Stateless Tailwind CSS v4 primitives (`Button`, `Badge`, `Panel`, `DrawerShell`, `ErrorBanner`, `PortPill`, `TokenChip`, `NodeStatusBadge`, `RunStatusBadge`, `QuotaStatusBadge`). |
-| `@prometheon/nodes` | [`packages/nodes`](packages/nodes) | Isolated `NodePlugin` cards and inspectors for `Input`, `Harness`, and `LoopController` nodes (`STARTER_NODE_PLUGINS`). |
+| `@prometheon/nodes` | [`packages/nodes`](packages/nodes) | Isolated `NodePlugin` cards and inspectors for `Input`, `Harness`, and the `LoopPackageContainer` execution-grid container (`LoopController`) (`STARTER_NODE_PLUGINS`). |
 | `@prometheon/inspectors` | [`packages/inspectors`](packages/inspectors) | Lazy-loaded `NodeInspectorDrawer` (`@prometheon/inspectors/drawer`) with `@xterm/xterm` log viewer, unified Git diff summary, and CAS asset previews/downloads—kept out of the initial canvas bundle. |
-| `@prometheon/canvas` | [`packages/canvas`](packages/canvas) | React 19 + Vite 7 + `@xyflow/react` v12 workbench (`FlowWorkbench`, `FlowCanvas`, `WorkbenchToolbar`, `LazyInspectorHost`, `resolveApiBaseUrl()`). |
+| `@prometheon/canvas` | [`packages/canvas`](packages/canvas) | React 19 + Vite 7 + `@xyflow/react` v12 workbench (`FlowWorkbench`, collapsible `AppSidebar` with 6 pages & Projects Browser, `WorkspacePages`, subflow `FlowCanvas`, `WorkbenchToolbar`, `LazyInspectorHost`, `resolveApiBaseUrl()`). |
 
 ### Test Fixtures & Scripts
 
