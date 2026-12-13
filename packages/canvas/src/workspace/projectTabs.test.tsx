@@ -1,0 +1,776 @@
+import { useState } from 'react';
+import type { ReactElement } from 'react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
+import type {
+  CopySpecToProjectResponse,
+  CreateProjectRequest,
+  CreateProjectSpecRequest,
+  LinkedFolder,
+  Project,
+  ProjectSpecDetail,
+  ProjectSpecSummary,
+  SpecId,
+  UpdateProjectRequest,
+  UpdateProjectSpecRequest,
+} from '@prometheon/contracts';
+import { CORE_INSTRUCTION_WARN_CHARS, Spec002ApiError } from '@prometheon/domain';
+import { FoldersTab, InstructionTab, ProjectHomePage, SpecsTab } from './index';
+
+function makeProject(overrides: Partial<Project> = {}): Project {
+  const rootPath = overrides.root_path ?? '/Users/dev/prometheon-demo';
+  const defaultPrimaryFolder: LinkedFolder = {
+    id: 'fld_primary_01',
+    path: rootPath,
+    label: 'Primary Workspace',
+    is_primary_output: true,
+    access: 'ReadWrite',
+    is_writable_on_disk: true,
+    git_branch: 'feat/002-projects-flows-agents',
+    description: 'Primary repository root',
+  };
+
+  return {
+    id: 'prj_01J_ALPHA',
+    name: 'Alpha Studio',
+    description: 'Primary orchestration project',
+    root_path: rootPath,
+    asset_output_subdir: 'outputs',
+    linked_folders: [defaultPrimaryFolder],
+    core_instruction: DEFAULT_CORE_INSTRUCTION,
+    created_at_utc_ms: 1_760_000_000_000,
+    updated_at_utc_ms: 1_760_000_100_000,
+    ...overrides,
+  };
+}
+
+describe('ProjectHomePage', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('renders projects ordered by recency with Git/Non-Git pills and opens/removes metadata', async () => {
+    const olderGitProject = makeProject({
+      id: 'prj_older',
+      name: 'Older Git Repo',
+      root_path: '/Users/dev/older-repo',
+      updated_at_utc_ms: 1_760_000_010_000,
+      linked_folders: [
+        {
+          id: 'fld_1',
+          path: '/Users/dev/older-repo',
+          label: 'Primary',
+          is_primary_output: true,
+          access: 'ReadWrite',
+          is_writable_on_disk: true,
+          git_branch: 'main',
+          description: '',
+        },
+      ],
+    });
+
+    const newerAssetProject = makeProject({
+      id: 'prj_newer',
+      name: 'Newer 3D Assets Folder',
+      root_path: '/Users/dev/3d-assets',
+      updated_at_utc_ms: 1_760_000_900_000,
+      linked_folders: [
+        {
+          id: 'fld_2',
+          path: '/Users/dev/3d-assets',
+          label: 'Primary',
+          is_primary_output: true,
+          access: 'ReadWrite',
+          is_writable_on_disk: true,
+          git_branch: null,
+          description: '',
+        },
+      ],
+    });
+
+    const onOpenProject = vi.fn<(id: string) => void>();
+    const onCreateProject =
+      vi.fn<(req: CreateProjectRequest) => Promise<Project | null>>();
+    const onDeleteProject = vi.fn<(id: string) => Promise<boolean>>().mockResolvedValue(true);
+
+    render(
+      <ProjectHomePage
+        projects={[olderGitProject, newerAssetProject]}
+        onOpenProject={onOpenProject}
+        onCreateProject={onCreateProject}
+        onDeleteProject={onDeleteProject}
+      />,
+    );
+
+    expect(
+      screen.getByTestId('clean-repo-guarantee-note').textContent,
+    ).toContain(
+      'Orchestrator SQLite data, spec history, and CAS blobs stay in FLOW_DATA_DIR — your folder remains clean.',
+    );
+
+    const cards = screen.getAllByRole('article');
+    expect(cards.length).toBe(2);
+    expect(cards[0]?.textContent).toContain('Newer 3D Assets Folder');
+    expect(cards[1]?.textContent).toContain('Older Git Repo');
+
+    expect(
+      screen.getByTestId('project-git-badge-prj_newer').textContent,
+    ).toContain('Non-Git folder');
+    expect(
+      screen.getByTestId('project-git-badge-prj_older').textContent,
+    ).toContain('main');
+    expect(
+      screen.getByTestId('project-access-badge-prj_newer').textContent,
+    ).toContain('ReadWrite');
+    expect(
+      screen.getByTestId('project-root-badge-prj_older').textContent,
+    ).toContain('/Users/dev/older-repo');
+
+    fireEvent.click(screen.getByTestId('open-project-prj_newer'));
+    expect(onOpenProject).toHaveBeenCalledWith('prj_newer');
+
+    fireEvent.click(screen.getByTestId('remove-project-prj_older'));
+    await waitFor(() => {
+      expect(onDeleteProject).toHaveBeenCalledWith('prj_older');
+    });
+  });
+
+  it('creates a new project via the controlled form and resets inputs on success', async () => {
+    const createdProject = makeProject({
+      id: 'prj_created',
+      name: 'Greenfield Workspace',
+      description: 'Generated deliverables',
+      root_path: '/Users/dev/greenfield',
+      asset_output_subdir: 'artifacts',
+    });
+
+    const onCreateProject = vi
+      .fn<(req: CreateProjectRequest) => Promise<Project | null>>()
+      .mockResolvedValue(createdProject);
+
+    render(
+      <ProjectHomePage
+        projects={[]}
+        onOpenProject={vi.fn()}
+        onCreateProject={onCreateProject}
+        onDeleteProject={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Project Name/i), {
+      target: { value: '  Greenfield Workspace  ' },
+    });
+    fireEvent.change(screen.getByLabelText(/Workspace Root Folder/i), {
+      target: { value: '/Users/dev/greenfield' },
+    });
+    fireEvent.change(screen.getByLabelText(/Description/i), {
+      target: { value: 'Generated deliverables' },
+    });
+    fireEvent.change(screen.getByLabelText(/Asset Output Subfolder/i), {
+      target: { value: 'artifacts' },
+    });
+
+    fireEvent.click(screen.getByTestId('create-project-submit'));
+
+    await waitFor(() => {
+      expect(onCreateProject).toHaveBeenCalledWith({
+        name: 'Greenfield Workspace',
+        description: 'Generated deliverables',
+        root_path: '/Users/dev/greenfield',
+        asset_output_subdir: 'artifacts',
+      });
+    });
+
+    await waitFor(() => {
+      const nameInput = screen.getByLabelText(/Project Name/i);
+      expect(
+        nameInput instanceof HTMLInputElement ? nameInput.value : '',
+      ).toBe('');
+    });
+  });
+
+  it('renders server 422 root_path validation error inline via FieldErrorText', async () => {
+    const onCreateProject = vi
+      .fn<(req: CreateProjectRequest) => Promise<Project | null>>()
+      .mockRejectedValue(
+        new Spec002ApiError(422, 'Primary workspace folder is read-only', [
+          {
+            field: 'root_path',
+            code: 'folder_not_writable',
+            message: 'Directory /mnt/readonly is not writable on disk.',
+          },
+        ]),
+      );
+
+    render(
+      <ProjectHomePage
+        projects={[]}
+        onOpenProject={vi.fn()}
+        onCreateProject={onCreateProject}
+        onDeleteProject={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Project Name/i), {
+      target: { value: 'Readonly Repo' },
+    });
+    fireEvent.change(screen.getByLabelText(/Workspace Root Folder/i), {
+      target: { value: '/mnt/readonly' },
+    });
+
+    fireEvent.click(screen.getByTestId('create-project-submit'));
+
+    await waitFor(() => {
+      const rootError = screen.getByTestId('new-project-root-path-error');
+      expect(rootError.textContent).toBe(
+        'Directory /mnt/readonly is not writable on disk.',
+      );
+    });
+
+    const rootInput = screen.getByLabelText(/Workspace Root Folder/i);
+    expect(rootInput.getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('renders store-supplied 409 duplicate root_path fieldErrors inline', () => {
+    render(
+      <ProjectHomePage
+        projects={[]}
+        defaultShowCreateForm={false}
+        errorMessage="A project with this workspace root already exists."
+        fieldErrors={{
+          root_path: 'A project is already bound to /Users/dev/existing.',
+        }}
+        onOpenProject={vi.fn()}
+        onCreateProject={vi.fn().mockResolvedValue(null)}
+        onDeleteProject={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('new-project-root-path-error').textContent).toBe(
+      'A project is already bound to /Users/dev/existing.',
+    );
+    expect(screen.getByTestId('project-home-error-banner').textContent).toContain(
+      'A project with this workspace root already exists.',
+    );
+  });
+});
+
+describe('SpecsTab', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('creates v1, appends v2 while inspecting v1/v2 history, filters archived, and copies spec to project', async () => {
+    const project = makeProject({ root_path: '/Users/dev/my-app' });
+
+    const archivedSummary: ProjectSpecSummary = {
+      id: 'spc_archived',
+      project_id: project.id,
+      title: 'Legacy SPEC-000',
+      status: 'Archived',
+      current_version: 1,
+      updated_at_utc_ms: 1_760_000_001_000,
+    };
+
+    const archivedDetail: ProjectSpecDetail = {
+      spec: archivedSummary,
+      versions: [
+        {
+          id: 'spv_arch_1',
+          spec_id: archivedSummary.id,
+          version: 1,
+          markdown_body: '# Legacy Spec\n\nNo longer active.',
+          author_label: 'user',
+          created_at_utc_ms: 1_760_000_001_000,
+        },
+      ],
+    };
+
+    const copySpy = vi
+      .fn<(specId: SpecId, version?: number) => Promise<CopySpecToProjectResponse | null>>()
+      .mockImplementation((_specId, version) =>
+        Promise.resolve({
+          written_path: `${project.root_path}/docs/product-spec.md`,
+          version: version ?? 1,
+          bytes_written: 128,
+        }),
+      );
+
+    function SpecsTabHarness(): ReactElement {
+      const [specs, setSpecs] = useState<readonly ProjectSpecSummary[]>([
+        archivedSummary,
+      ]);
+      const [detailsById, setDetailsById] = useState<
+        Record<string, ProjectSpecDetail>
+      >({
+        [archivedSummary.id]: archivedDetail,
+      });
+      const [activeSpecId, setActiveSpecId] = useState<SpecId | null>(null);
+      const [includeArchived, setIncludeArchived] = useState<boolean>(false);
+
+      const activeSpecDetail =
+        activeSpecId !== null ? (detailsById[activeSpecId] ?? null) : null;
+
+      function handleCreateSpec(
+        req: CreateProjectSpecRequest,
+      ): Promise<ProjectSpecDetail | null> {
+        const createdSummary: ProjectSpecSummary = {
+          id: 'spc_01',
+          project_id: project.id,
+          title: req.title,
+          status: 'Draft',
+          current_version: 1,
+          updated_at_utc_ms: 1_760_000_500_000,
+        };
+        const createdDetail: ProjectSpecDetail = {
+          spec: createdSummary,
+          versions: [
+            {
+              id: 'spv_01',
+              spec_id: createdSummary.id,
+              version: 1,
+              markdown_body: req.markdown_body,
+              author_label: req.author_label ?? 'user',
+              created_at_utc_ms: 1_760_000_500_000,
+            },
+          ],
+        };
+        setSpecs((prev) => [createdSummary, ...prev]);
+        setDetailsById((prev) => ({
+          ...prev,
+          [createdSummary.id]: createdDetail,
+        }));
+        setActiveSpecId(createdSummary.id);
+        return Promise.resolve(createdDetail);
+      }
+
+      function handleUpdateSpec(
+        specId: SpecId,
+        req: UpdateProjectSpecRequest,
+      ): Promise<ProjectSpecDetail | null> {
+        const existing = detailsById[specId];
+        if (existing === undefined) {
+          return Promise.resolve(null);
+        }
+        const nextVersionNumber = existing.spec.current_version + 1;
+        const nextSummary: ProjectSpecSummary = {
+          ...existing.spec,
+          title: req.title ?? existing.spec.title,
+          status: req.status ?? existing.spec.status,
+          current_version: nextVersionNumber,
+          updated_at_utc_ms: 1_760_000_900_000,
+        };
+        const nextDetail: ProjectSpecDetail = {
+          spec: nextSummary,
+          versions: [
+            ...existing.versions,
+            {
+              id: `spv_0${String(nextVersionNumber)}`,
+              spec_id: specId,
+              version: nextVersionNumber,
+              markdown_body: req.markdown_body ?? '',
+              author_label: req.author_label ?? 'user',
+              created_at_utc_ms: 1_760_000_900_000,
+            },
+          ],
+        };
+        setSpecs((prev) =>
+          prev.map((item) => (item.id === specId ? nextSummary : item)),
+        );
+        setDetailsById((prev) => ({
+          ...prev,
+          [specId]: nextDetail,
+        }));
+        return Promise.resolve(nextDetail);
+      }
+
+      return (
+        <SpecsTab
+          project={project}
+          specs={specs}
+          activeSpecDetail={activeSpecDetail}
+          includeArchived={includeArchived}
+          onToggleIncludeArchived={setIncludeArchived}
+          onSelectSpec={(specId): void => {
+            setActiveSpecId(specId);
+          }}
+          onCreateSpec={handleCreateSpec}
+          onUpdateSpec={handleUpdateSpec}
+          onCopyToProject={copySpy}
+        />
+      );
+    }
+
+    render(<SpecsTabHarness />);
+
+    // Archived spec is hidden by default
+    expect(screen.queryByTestId('spec-list-item-spc_archived')).toBeNull();
+
+    // Create a v1 spec
+    fireEvent.click(screen.getByTestId('new-spec-button'));
+    fireEvent.change(screen.getByLabelText(/Title/i), {
+      target: { value: 'SPEC-002 Workspace Spec' },
+    });
+    fireEvent.change(screen.getByTestId('new-spec-body'), {
+      target: { value: '# Version 1 Body\nInitial requirements.' },
+    });
+    fireEvent.click(screen.getByTestId('new-spec-submit'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('spec-editor-panel')).toBeTruthy();
+    });
+    expect(screen.getByTestId('spec-version-pill-spc_01').textContent).toBe(
+      'v1',
+    );
+    const editorTextarea = screen.getByTestId('spec-editor-body');
+    expect(
+      editorTextarea instanceof HTMLTextAreaElement
+        ? editorTextarea.value
+        : '',
+    ).toBe('# Version 1 Body\nInitial requirements.');
+
+    // Edit status + markdown and save v2
+    fireEvent.change(screen.getByTestId('spec-status-select'), {
+      target: { value: 'InProgress' },
+    });
+    fireEvent.change(screen.getByTestId('spec-editor-body'), {
+      target: { value: '# Version 2 Body\nRefined requirements.' },
+    });
+    fireEvent.click(screen.getByTestId('spec-save-version-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('spec-version-pill-spc_01').textContent).toBe(
+        'v2',
+      );
+    });
+    expect(screen.getByTestId('spec-status-pill-spc_01').textContent).toBe(
+      'InProgress',
+    );
+
+    // Switch version selector back to v1 and verify v1 body is intact
+    const versionSelect = screen.getByTestId('spec-version-select');
+    fireEvent.change(versionSelect, { target: { value: '1' } });
+    expect(
+      editorTextarea instanceof HTMLTextAreaElement
+        ? editorTextarea.value
+        : '',
+    ).toBe('# Version 1 Body\nInitial requirements.');
+    expect(screen.getByTestId('spec-historical-version-badge')).toBeTruthy();
+
+    // Switch back to v2 and click "Copy to project"
+    fireEvent.change(versionSelect, { target: { value: '2' } });
+    expect(
+      editorTextarea instanceof HTMLTextAreaElement
+        ? editorTextarea.value
+        : '',
+    ).toBe('# Version 2 Body\nRefined requirements.');
+
+    fireEvent.click(screen.getByTestId('spec-copy-to-project-button'));
+    await waitFor(() => {
+      expect(copySpy).toHaveBeenCalledWith('spc_01', 2);
+      const confirmation = screen.getByTestId('spec-copy-confirmation');
+      expect(confirmation.textContent).toContain(
+        '/Users/dev/my-app/docs/product-spec.md',
+      );
+      expect(confirmation.textContent).toContain('128 bytes written');
+    });
+
+    // Toggle "Show Archived" and inspect the archived spec banner
+    fireEvent.click(screen.getByLabelText(/Show Archived/i));
+    const archivedItem = screen.getByTestId('spec-list-item-spc_archived');
+    fireEvent.click(archivedItem);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('spec-archived-banner').textContent).toContain(
+        'Archived specs cannot be launched in a Flow run',
+      );
+    });
+  });
+});
+
+describe('InstructionTab', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('shows empty-headings pill for default headings, switches to active on prose, shows char/token metrics, and warns above 8,000 chars', async () => {
+    const initialProject = makeProject({
+      core_instruction: DEFAULT_CORE_INSTRUCTION,
+    });
+    const savedInstructions: string[] = [];
+
+    function InstructionTabHarness(): ReactElement {
+      const [project, setProject] = useState<Project>(initialProject);
+
+      function handleSaveInstruction(
+        coreInstruction: string,
+      ): Promise<Project | null> {
+        savedInstructions.push(coreInstruction);
+        const updated: Project = {
+          ...project,
+          core_instruction: coreInstruction,
+        };
+        setProject(updated);
+        return Promise.resolve(updated);
+      }
+
+      return (
+        <InstructionTab
+          project={project}
+          onSaveInstruction={handleSaveInstruction}
+        />
+      );
+    }
+
+    render(<InstructionTabHarness />);
+
+    // Empty default headings status pill
+    expect(screen.getByTestId('instruction-status-pill').textContent).toBe(
+      'Empty default headings — omitted at runtime (0 tokens)',
+    );
+
+    // 3-layer deterministic prompt composition preview
+    const preview = screen.getByTestId('prompt-composition-preview');
+    expect(preview.textContent).toContain('1. agent_system');
+    expect(preview.textContent).toContain('2. project_instruction');
+    expect(preview.textContent).toContain('3. project_folders');
+
+    // Add real user prose
+    const textarea = screen.getByTestId('instruction-textarea');
+    const customProse = `${DEFAULT_CORE_INSTRUCTION}\nAlways run cargo clippy before committing.`;
+    fireEvent.change(textarea, { target: { value: customProse } });
+
+    expect(screen.getByTestId('instruction-status-pill').textContent).toBe(
+      'Active — injected as Layer 2 in worker system prompts',
+    );
+    expect(screen.getByTestId('instruction-dirty-badge').textContent).toBe(
+      'Unsaved changes',
+    );
+
+    const metrics = screen.getByTestId('project-core-instruction-metrics');
+    expect(metrics.textContent).toContain(`${String(customProse.length)} chars`);
+    expect(metrics.textContent).toContain(
+      `~${String(Math.floor(customProse.length / 4))} tokens`,
+    );
+
+    // Save instruction and verify saved feedback
+    fireEvent.click(screen.getByTestId('save-instruction-button'));
+    await waitFor(() => {
+      expect(savedInstructions).toEqual([customProse]);
+      expect(screen.getByTestId('instruction-saved-feedback').textContent).toContain(
+        'Instruction saved',
+      );
+    });
+
+    // Exceed 8,000 characters -> non-blocking warning banner appears
+    const longInstruction = 'a'.repeat(CORE_INSTRUCTION_WARN_CHARS + 50);
+    fireEvent.change(textarea, { target: { value: longInstruction } });
+
+    expect(screen.getByRole('status').textContent).toContain(
+      'Instruction exceeds 8,000 characters — consider trimming to keep per-run prompt tokens lean.',
+    );
+
+    // Reset to Default Headings restores empty status pill
+    fireEvent.click(screen.getByTestId('reset-instruction-button'));
+    expect(screen.getByTestId('instruction-status-pill').textContent).toBe(
+      'Empty default headings — omitted at runtime (0 tokens)',
+    );
+  });
+});
+
+describe('FoldersTab', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('displays primary root_path and Git branch, updates asset_output_subdir, and adds/removes linked folders', async () => {
+    const initialProject = makeProject({
+      root_path: '/Users/dev/prometheon-core',
+      asset_output_subdir: 'outputs',
+      linked_folders: [
+        {
+          id: 'fld_primary',
+          path: '/Users/dev/prometheon-core',
+          label: 'Primary Repo',
+          is_primary_output: true,
+          access: 'ReadWrite',
+          is_writable_on_disk: true,
+          git_branch: 'feat/002-projects-flows-agents',
+          description: 'Main workspace sink',
+        },
+        {
+          id: 'fld_docs',
+          path: '/Users/dev/shared-docs',
+          label: 'Shared Docs',
+          is_primary_output: false,
+          access: 'ReadOnly',
+          is_writable_on_disk: false,
+          git_branch: null,
+          description: 'Reference architecture docs',
+        },
+      ],
+    });
+
+    const updateSpy = vi.fn<(req: UpdateProjectRequest) => void>();
+
+    function FoldersTabHarness(): ReactElement {
+      const [project, setProject] = useState<Project>(initialProject);
+
+      function handleUpdateFolders(
+        req: UpdateProjectRequest,
+      ): Promise<Project | null> {
+        updateSpy(req);
+        if (
+          req.linked_folders !== undefined &&
+          req.linked_folders !== null &&
+          req.linked_folders.some(
+            (folder) =>
+              folder.path === '/mnt/ro-assets' && folder.access === 'ReadWrite',
+          )
+        ) {
+          return Promise.reject(
+            new Spec002ApiError(422, 'Linked folder is read-only on disk', [
+              {
+                field: 'linked_folders[2].access',
+                code: 'folder_not_writable',
+                message:
+                  'Cannot grant ReadWrite to read-only directory /mnt/ro-assets.',
+              },
+            ]),
+          );
+        }
+
+        const nextProject: Project = {
+          ...project,
+          asset_output_subdir:
+            req.asset_output_subdir ?? project.asset_output_subdir,
+          linked_folders:
+            req.linked_folders !== undefined && req.linked_folders !== null
+              ? req.linked_folders.map((entry, idx) => ({
+                  id: entry.id ?? `fld_new_${String(idx)}`,
+                  path: entry.path,
+                  label: entry.label,
+                  is_primary_output: entry.is_primary_output,
+                  access: entry.access,
+                  is_writable_on_disk: entry.access === 'ReadWrite',
+                  git_branch: entry.is_primary_output
+                    ? 'feat/002-projects-flows-agents'
+                    : null,
+                  description: entry.description,
+                }))
+              : project.linked_folders,
+        };
+        setProject(nextProject);
+        return Promise.resolve(nextProject);
+      }
+
+      return (
+        <FoldersTab project={project} onUpdateFolders={handleUpdateFolders} />
+      );
+    }
+
+    render(<FoldersTabHarness />);
+
+    // Primary card details
+    expect(screen.getByTestId('primary-root-path').textContent).toBe(
+      '/Users/dev/prometheon-core',
+    );
+    expect(screen.getByTestId('primary-access-badge').textContent).toBe(
+      'ReadWrite',
+    );
+    expect(screen.getByTestId('primary-writable-indicator').textContent).toContain(
+      'Writable on disk',
+    );
+    expect(screen.getByTestId('primary-git-branch-pill').textContent).toContain(
+      'feat/002-projects-flows-agents',
+    );
+
+    // Primary folder does not have a remove button; secondary folder does
+    expect(screen.queryByTestId('remove-linked-folder-fld_primary')).toBeNull();
+    expect(screen.getByTestId('remove-linked-folder-fld_docs')).toBeTruthy();
+
+    // Update asset_output_subdir
+    fireEvent.change(screen.getByLabelText(/Asset Output Subfolder/i), {
+      target: { value: 'generated/assets' },
+    });
+    fireEvent.click(screen.getByTestId('save-subdir-button'));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith({
+        asset_output_subdir: 'generated/assets',
+      });
+    });
+
+    // Attempt linking a read-only disk folder as ReadWrite -> inline 422 error
+    fireEvent.change(screen.getByLabelText(/Folder Path/i), {
+      target: { value: '/mnt/ro-assets' },
+    });
+    fireEvent.change(screen.getByLabelText(/^Label/i), {
+      target: { value: 'RO Assets' },
+    });
+    fireEvent.change(screen.getByTestId('link-folder-access'), {
+      target: { value: 'ReadWrite' },
+    });
+    fireEvent.click(screen.getByTestId('link-folder-submit'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Cannot grant ReadWrite to read-only directory/i)).toBeTruthy();
+    });
+
+    // Switch access to ReadOnly and submit successfully
+    fireEvent.change(screen.getByTestId('link-folder-access'), {
+      target: { value: 'ReadOnly' },
+    });
+    fireEvent.change(screen.getByLabelText(/Description/i), {
+      target: { value: 'Mounted reference textures' },
+    });
+    fireEvent.click(screen.getByTestId('link-folder-submit'));
+
+    await waitFor(() => {
+      expect(screen.getByText('RO Assets')).toBeTruthy();
+      expect(screen.getByText('Mounted reference textures')).toBeTruthy();
+    });
+
+    // Remove the existing non-primary linked folder (Shared Docs)
+    fireEvent.click(screen.getByTestId('remove-linked-folder-fld_docs'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('linked-folder-item-fld_docs')).toBeNull();
+    });
+  });
+
+  it('displays Non-Git workspace pill when primary folder has no Git branch', () => {
+    const nonGitProject = makeProject({
+      linked_folders: [
+        {
+          id: 'fld_non_git',
+          path: '/Users/dev/render-farm',
+          label: 'Render Folder',
+          is_primary_output: true,
+          access: 'ReadWrite',
+          is_writable_on_disk: true,
+          git_branch: null,
+          description: '',
+        },
+      ],
+    });
+
+    render(
+      <FoldersTab
+        project={nonGitProject}
+        onUpdateFolders={vi.fn().mockResolvedValue(nonGitProject)}
+      />,
+    );
+
+    expect(screen.getByTestId('primary-git-branch-pill').textContent).toContain(
+      'Non-Git workspace',
+    );
+  });
+});
