@@ -7,6 +7,8 @@
 //! Headless CLI harness runner, process-tree cleanup, and 30 Hz telemetry parser (Phase B3).
 
 #[forbid(unsafe_code)]
+pub mod classes;
+#[forbid(unsafe_code)]
 pub mod coalescer;
 #[forbid(unsafe_code)]
 pub mod parser;
@@ -14,6 +16,11 @@ pub mod platform;
 pub mod provider_detect;
 #[forbid(unsafe_code)]
 pub mod runner;
+
+pub use classes::{
+    AntigravityHarness, ClaudeCodeHarness, CodexHarness, HermesHarness, OpenCodeHarness,
+    PiHarness, all_harness_backends, all_harness_descriptors, harness_backend_for,
+};
 
 pub use coalescer::{CoalescedLogFrame, LOG_COALESCE_INTERVAL_MS, spawn_log_coalescer};
 pub use parser::{ParsedLine, merge_quota_status, parse_telemetry_line, render_template};

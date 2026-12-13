@@ -836,12 +836,11 @@ impl DaemonDb {
         }
     }
 
-    /// Inserts a new [`AgentProfile`], mapping case-insensitive name collisions to
-    /// [`ProjectsDbError::DuplicateAgentName`].
-    pub async fn create_agent(
+    async fn insert_agent_internal(
         &self,
         profile: &AgentProfile,
-    ) -> Result<AgentProfile, ProjectsDbError> {
+        ignore_conflicts: bool,
+    ) -> Result<bool, ProjectsDbError> {
         let runtime_json = serde_json::to_string(&profile.runtime)?;
         let output_contract_json = serde_json::to_string(&profile.output_contract)?;
         let budgets_json = serde_json::to_string(&profile.budgets)?;
@@ -852,28 +851,37 @@ impl DaemonDb {
 
         let mut tx = self.pool().begin().await?;
 
-        sqlx::query(
+        let sql = if ignore_conflicts {
+            "INSERT OR IGNORE INTO agent_profiles (
+                id, project_id, name, role, avatar_cas_hash,
+                runtime_json, output_contract_json, budgets_json,
+                created_at_utc_ms, updated_at_utc_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+        } else {
             "INSERT INTO agent_profiles (
                 id, project_id, name, role, avatar_cas_hash,
                 runtime_json, output_contract_json, budgets_json,
                 created_at_utc_ms, updated_at_utc_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        )
-        .bind(profile.id.as_str())
-        .bind(profile.project_id.as_ref().map(ProjectId::as_str))
-        .bind(&profile.name)
-        .bind(&profile.role)
-        .bind(profile.avatar_cas_hash.as_deref())
-        .bind(&runtime_json)
-        .bind(&output_contract_json)
-        .bind(&budgets_json)
-        .bind(profile.created_at_utc_ms)
-        .bind(profile.updated_at_utc_ms)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_agent_write_error)?;
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+        };
 
-        if let Some(ref meta_json) = ui_meta_json {
+        let result = sqlx::query(sql)
+            .bind(profile.id.as_str())
+            .bind(profile.project_id.as_ref().map(ProjectId::as_str))
+            .bind(&profile.name)
+            .bind(&profile.role)
+            .bind(profile.avatar_cas_hash.as_deref())
+            .bind(&runtime_json)
+            .bind(&output_contract_json)
+            .bind(&budgets_json)
+            .bind(profile.created_at_utc_ms)
+            .bind(profile.updated_at_utc_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_agent_write_error)?;
+
+        let inserted = result.rows_affected() > 0;
+        if inserted && let Some(ref meta_json) = ui_meta_json {
             sqlx::query(
                 "INSERT INTO agent_ui_metadata (agent_id, ui_meta_json)
                  VALUES (?1, ?2)
@@ -886,7 +894,26 @@ impl DaemonDb {
         }
 
         tx.commit().await?;
+        Ok(inserted)
+    }
+
+    /// Inserts a new [`AgentProfile`], mapping case-insensitive name collisions to
+    /// [`ProjectsDbError::DuplicateAgentName`].
+    pub async fn create_agent(
+        &self,
+        profile: &AgentProfile,
+    ) -> Result<AgentProfile, ProjectsDbError> {
+        let _ = self.insert_agent_internal(profile, false).await?;
         Ok(profile.clone())
+    }
+
+    /// Idempotently inserts a pre-configured [`AgentProfile`] if neither its `id` nor
+    /// case-insensitive `name` already exists in the target scope. Returns `true` if inserted.
+    pub async fn insert_seeded_agent(
+        &self,
+        profile: &AgentProfile,
+    ) -> Result<bool, ProjectsDbError> {
+        self.insert_agent_internal(profile, true).await
     }
 
     /// Updates an existing [`AgentProfile`], preserving its `created_at_utc_ms` and mapping

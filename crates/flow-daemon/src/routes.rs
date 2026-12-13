@@ -1,4 +1,7 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use axum::{
     Json, Router,
@@ -28,6 +31,7 @@ use tower_http::{
 };
 
 use crate::{
+    agent_configs::harness_templates_router,
     db::{DaemonDb, PersistingAssetStore},
     error::DaemonError,
     fs_browse::fs_browse_router,
@@ -41,6 +45,7 @@ const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 /// Shared Axum application state injected into every HTTP and WebSocket handler.
 #[derive(Clone)]
 pub struct AppState {
+    pub data_dir: PathBuf,
     pub db: DaemonDb,
     pub asset_store: Arc<PersistingAssetStore>,
     pub run_manager: Arc<RunManager>,
@@ -66,6 +71,7 @@ pub fn build_router(state: AppState, static_dir: Option<&Path>) -> Router {
         .route("/runs/{id}/events", get(ws_run_events))
         .route("/assets/{hash}", get(get_asset))
         .merge(spec002_router())
+        .merge(harness_templates_router())
         .merge(fs_browse_router())
         .merge(sessions_router())
         .fallback(api_not_found)
