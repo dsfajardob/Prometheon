@@ -1,7 +1,9 @@
 import type { NodePlugin } from '@prometheon/contracts';
+import { endNodePlugin } from './endNodePlugin';
 import { harnessNodePlugin } from './harnessNodePlugin';
 import { inputNodePlugin } from './inputNodePlugin';
 import { loopControllerNodePlugin } from './loopControllerNodePlugin';
+import { startNodePlugin } from './startNodePlugin';
 
 export { NodeCardShell } from './NodeCardShell';
 export type { NodeCardShellProps } from './NodeCardShell';
@@ -9,6 +11,8 @@ export type { NodeCardShellProps } from './NodeCardShell';
 export { LoopPackageContainer } from './LoopPackageContainer';
 export type { LoopPackageContainerProps } from './LoopPackageContainer';
 
+export { startNodePlugin } from './startNodePlugin';
+export { endNodePlugin } from './endNodePlugin';
 export { inputNodePlugin } from './inputNodePlugin';
 export { harnessNodePlugin } from './harnessNodePlugin';
 export { loopControllerNodePlugin } from './loopControllerNodePlugin';
@@ -22,6 +26,8 @@ export {
 export type { QuotaUiProps } from './telemetry';
 
 export const STARTER_NODE_PLUGINS: readonly NodePlugin[] = [
+  startNodePlugin,
+  endNodePlugin,
   inputNodePlugin,
   harnessNodePlugin,
   loopControllerNodePlugin,

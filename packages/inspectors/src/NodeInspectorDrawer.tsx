@@ -95,6 +95,22 @@ function formatDataPredicate(predicate: DataPredicate): string {
 }
 
 function renderNodeKindMetadata(kind: NodeKind): ReactElement {
+  if ('Start' in kind) {
+    return (
+      <p className="text-xs text-zinc-400">
+        Flow entry anchor (`▷ Start`). Initiates the first turn of the flow.
+      </p>
+    );
+  }
+
+  if ('End' in kind) {
+    return (
+      <p className="text-xs text-zinc-400">
+        Flow terminal anchor (`□ End`). Marks completion after all turns and rounds pass.
+      </p>
+    );
+  }
+
   if ('Input' in kind) {
     return (
       <div className="space-y-2">

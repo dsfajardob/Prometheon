@@ -9,12 +9,14 @@ import type {
   EdgeInteraction,
   EdgeKind,
   FlowEdge,
+  FlowGateRole,
   FlowGraph,
   FlowGraphUiMeta,
   FlowId,
   FlowInputMediaKind,
   FlowNode,
   FlowNodeUiMeta,
+  FlowRoundDef,
   FlowSummary,
   FlowTurnDef,
   FlowValue,
@@ -445,6 +447,12 @@ function parseLoopPolicy(value: unknown, field: string): LoopPolicy {
 
 function parseNodeKind(value: unknown, field: string): NodeKind {
   const rec = expectRecord(value, field);
+  if (Object.hasOwn(rec, 'Start')) {
+    return { Start: {} };
+  }
+  if (Object.hasOwn(rec, 'End')) {
+    return { End: {} };
+  }
   if (Object.hasOwn(rec, 'Input')) {
     const payload = expectRecord(rec.Input, `${field}.Input`);
     return {
@@ -552,10 +560,43 @@ function parseNullableFlowInputMediaKind(
   }
 }
 
+function parseNullableFlowGateRole(
+  value: unknown,
+  field: string,
+): FlowGateRole | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new Error(`Invalid FlowGateRole for ${field}`);
+  }
+  switch (value) {
+    case 'AutoDecision':
+    case 'LoopRouter':
+    case 'HumanReview':
+      return value;
+    default:
+      throw new Error(`Invalid FlowGateRole for ${field}`);
+  }
+}
+
 function parseFlowNodeUiMeta(value: unknown, field: string): FlowNodeUiMeta {
   const rec = expectRecord(value, field);
   return {
     turn_id: expectNullableString(rec.turn_id, `${field}.turn_id`),
+    round_id: expectNullableString(rec.round_id, `${field}.round_id`),
+    parent_loop_id: expectNullableString(
+      rec.parent_loop_id,
+      `${field}.parent_loop_id`,
+    ),
+    gate_role: parseNullableFlowGateRole(rec.gate_role, `${field}.gate_role`),
+    consult_agent_names:
+      rec.consult_agent_names === undefined || rec.consult_agent_names === null
+        ? null
+        : expectStringArray(
+            rec.consult_agent_names,
+            `${field}.consult_agent_names`,
+          ),
     agent_id: expectNullableString(rec.agent_id, `${field}.agent_id`),
     agent_name: expectNullableString(rec.agent_name, `${field}.agent_name`),
     agent_role: expectNullableString(rec.agent_role, `${field}.agent_role`),
@@ -587,10 +628,23 @@ function parseNullableEdgeInteraction(
   switch (value) {
     case 'OutputHandoff':
     case 'Conversation':
+    case 'NextRound':
       return value;
     default:
       throw new Error(`Invalid EdgeInteraction for ${field}`);
   }
+}
+
+function parseFlowRoundDef(value: unknown, field: string): FlowRoundDef {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec.id, `${field}.id`),
+    order_index: expectNumber(rec.order_index, `${field}.order_index`),
+    short_label: expectString(rec.short_label, `${field}.short_label`),
+    title: expectString(rec.title, `${field}.title`),
+    turn_ids: expectStringArray(rec.turn_ids, `${field}.turn_ids`),
+    auto_advance: expectBoolean(rec.auto_advance, `${field}.auto_advance`),
+  };
 }
 
 function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
@@ -613,6 +667,24 @@ function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
     template_badge: expectNullableString(
       rec.template_badge,
       `${field}.template_badge`,
+    ),
+    rounds:
+      rec.rounds === undefined || rec.rounds === null
+        ? null
+        : expectArray(rec.rounds, `${field}.rounds`).map((item, idx) =>
+            parseFlowRoundDef(item, `${field}.rounds[${String(idx)}]`),
+          ),
+    active_round_id: expectNullableString(
+      rec.active_round_id,
+      `${field}.active_round_id`,
+    ),
+    engine_class: expectNullableString(
+      rec.engine_class,
+      `${field}.engine_class`,
+    ),
+    config_file_path: expectNullableString(
+      rec.config_file_path,
+      `${field}.config_file_path`,
     ),
   };
 }

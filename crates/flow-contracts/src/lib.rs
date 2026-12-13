@@ -47,8 +47,8 @@ pub use sessions_turns::{
 };
 pub use traits::{
     AssetStore, CliHarnessBackend, CliProviderDetector, ContractError, ContractResult,
-    HarnessAdapter, HarnessOutcome, HarnessRequest, NodeExecutionRequest, NodeExecutionResult,
-    NodeExecutor, RunEventSink, WorktreeDriver,
+    FlowEngineBackend, HarnessAdapter, HarnessOutcome, HarnessRequest, NodeExecutionRequest,
+    NodeExecutionResult, NodeExecutor, RunEventSink, WorktreeDriver,
 };
 
 macro_rules! impl_branded_id {
@@ -316,6 +316,8 @@ impl FlowValue {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub enum NodeKind {
+    Start {},
+    End {},
     Input {
         value: FlowValue,
     },
@@ -358,6 +360,7 @@ pub enum EdgeInteraction {
     #[default]
     OutputHandoff,
     Conversation,
+    NextRound,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -369,10 +372,25 @@ pub enum FlowInputMediaKind {
     Video,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum FlowGateRole {
+    AutoDecision,
+    LoopRouter,
+    HumanReview,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowNodeUiMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_loop_id: Option<NodeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_role: Option<FlowGateRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consult_agent_names: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<AgentId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -395,12 +413,127 @@ pub struct FlowTurnDef {
     pub description: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FlowRoundDef {
+    pub id: String,
+    pub order_index: u32,
+    pub short_label: String,
+    pub title: String,
+    pub turn_ids: Vec<String>,
+    pub auto_advance: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowGraphUiMeta {
     pub turns: Vec<FlowTurnDef>,
     pub is_template: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template_badge: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<Vec<FlowRoundDef>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_round_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_file_path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct FlowEndpointNodeDef {
+    pub node_id: NodeId,
+    pub label: String,
+    pub position: NodePosition,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct FlowInputBindingDef {
+    pub node_id: NodeId,
+    pub label: String,
+    pub media_kind: FlowInputMediaKind,
+    pub value: FlowValue,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    pub position: NodePosition,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct FlowAgentBindingDef {
+    pub node_id: NodeId,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentId>,
+    pub agent_name: String,
+    pub agent_role: String,
+    pub cli_bin: String,
+    pub args_template: Vec<String>,
+    pub prompt_template: String,
+    pub output_kind: OutputKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_loop_id: Option<NodeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_role: Option<FlowGateRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consult_agent_names: Option<Vec<String>>,
+    pub position: NodePosition,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct FlowLoopBindingDef {
+    pub node_id: NodeId,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_id: Option<String>,
+    pub member_node_ids: Vec<NodeId>,
+    pub policy: LoopPolicy,
+    pub position: NodePosition,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FlowConnectionDef {
+    pub id: String,
+    pub from_node: NodeId,
+    pub from_port: PortId,
+    pub to_node: NodeId,
+    pub to_port: PortId,
+    pub kind: EdgeKind,
+    pub interaction: EdgeInteraction,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct FlowConfigFile {
+    pub schema_version: u32,
+    pub flow_id: FlowId,
+    pub name: String,
+    pub description: String,
+    pub is_template: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_badge: Option<String>,
+    pub engine_class: String,
+    pub start_node: FlowEndpointNodeDef,
+    pub end_node: FlowEndpointNodeDef,
+    pub rounds: Vec<FlowRoundDef>,
+    pub turns: Vec<FlowTurnDef>,
+    pub inputs: Vec<FlowInputBindingDef>,
+    pub agents: Vec<FlowAgentBindingDef>,
+    pub loops: Vec<FlowLoopBindingDef>,
+    pub connections: Vec<FlowConnectionDef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct FlowConfigFileDocument {
+    pub flow_id: FlowId,
+    pub is_template: bool,
+    pub engine_class: String,
+    pub file_path: String,
+    pub config: FlowConfigFile,
+    pub raw_json: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -624,6 +757,9 @@ pub struct ApiErrorResponse {
 
 /// Canonical port IDs shared by engine, harnesses, daemon, and UI plugins.
 pub mod ports {
+    pub const START_OUT: &str = "out";
+    pub const END_IN: &str = "in";
+
     pub const INPUT_OUT: &str = "out";
 
     pub const HARNESS_IN_WORKSPACE: &str = "workspace";
@@ -647,6 +783,26 @@ pub mod ports {
 #[must_use]
 pub fn default_ports_for_kind(kind: &NodeKind) -> (Vec<PortSpec>, Vec<PortSpec>) {
     match kind {
+        NodeKind::Start {} => (
+            Vec::new(),
+            vec![PortSpec {
+                id: PortId::from(ports::START_OUT),
+                label: "Start".to_owned(),
+                data_type: PortDataType::Text,
+                required: false,
+                is_loop_feedback: false,
+            }],
+        ),
+        NodeKind::End {} => (
+            vec![PortSpec {
+                id: PortId::from(ports::END_IN),
+                label: "End".to_owned(),
+                data_type: PortDataType::Any,
+                required: false,
+                is_loop_feedback: false,
+            }],
+            Vec::new(),
+        ),
         NodeKind::Input { value } => {
             let data_type = value.data_type().unwrap_or(PortDataType::Any);
             (

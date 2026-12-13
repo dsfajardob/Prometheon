@@ -281,6 +281,44 @@ impl FlowCoordinator {
                 };
 
                 match &node.kind {
+                    NodeKind::Start {} => {
+                        if scheduler.is_non_loop_node_ready(topology, &node_id) {
+                            let start_val = FlowValue::Text("start".to_owned());
+                            self.execute_input_node(run_id, topology, scheduler, node, &start_val)
+                                .await;
+                            progressed = true;
+                        }
+                    }
+                    NodeKind::End {} => {
+                        if scheduler.is_non_loop_node_ready(topology, &node_id) {
+                            let (inputs, all_skipped) =
+                                scheduler.collect_forward_inputs(topology, &node_id);
+                            scheduler.mark_forward_inputs_consumed(topology, &node_id);
+                            let iteration = scheduler.increment_node_iteration(&node_id);
+                            let terminal_status = if all_skipped && !inputs.is_empty() {
+                                NodeRunStatus::Skipped
+                            } else {
+                                NodeRunStatus::Succeeded
+                            };
+                            if let Some(snap) = scheduler.snapshots.get_mut(&node_id) {
+                                snap.status = terminal_status;
+                                snap.iteration = iteration;
+                                snap.outputs = inputs;
+                            }
+                            self.services
+                                .event_sink
+                                .emit(RunEvent::NodeStateChanged {
+                                    run_id: run_id.clone(),
+                                    node_id: node.id.clone(),
+                                    status: terminal_status,
+                                    iteration,
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    error: None,
+                                })
+                                .await;
+                            progressed = true;
+                        }
+                    }
                     NodeKind::Input { value } => {
                         if scheduler.is_non_loop_node_ready(topology, &node_id) {
                             self.execute_input_node(run_id, topology, scheduler, node, value)
@@ -1654,7 +1692,10 @@ impl GraphTopology {
                     let body = compute_loop_body_nodes(node_id, &forward_out_edges);
                     loop_body_nodes.insert(node_id.clone(), body);
                 }
-                NodeKind::Input { .. } | NodeKind::Harness { .. } => {}
+                NodeKind::Start {}
+                | NodeKind::End {}
+                | NodeKind::Input { .. }
+                | NodeKind::Harness { .. } => {}
             }
         }
 
@@ -1788,7 +1829,10 @@ impl SchedulerState {
                 NodeKind::LoopController { .. } => {
                     loop_states.insert(node_id.clone(), LoopRuntimeState::default());
                 }
-                NodeKind::Input { .. } | NodeKind::Harness { .. } => {}
+                NodeKind::Start {}
+                | NodeKind::End {}
+                | NodeKind::Input { .. }
+                | NodeKind::Harness { .. } => {}
             }
         }
 

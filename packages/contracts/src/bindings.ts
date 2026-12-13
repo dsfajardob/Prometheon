@@ -266,7 +266,7 @@ export type DetectedProvider = {
 	catalog_models: CatalogModel[],
 };
 
-export type EdgeInteraction = "OutputHandoff" | "Conversation";
+export type EdgeInteraction = "OutputHandoff" | "Conversation" | "NextRound";
 
 export type EdgeKind = "Forward" | "LoopBack";
 
@@ -303,6 +303,61 @@ export type FieldValidationError = {
 	message: string,
 };
 
+export type FlowAgentBindingDef = {
+	node_id: NodeId,
+	label: string,
+	agent_id?: AgentId | null,
+	agent_name: string,
+	agent_role: string,
+	cli_bin: string,
+	args_template: string[],
+	prompt_template: string,
+	output_kind: OutputKind,
+	turn_id?: string | null,
+	round_id?: string | null,
+	parent_loop_id?: NodeId | null,
+	gate_role?: FlowGateRole | null,
+	consult_agent_names?: string[] | null,
+	position: NodePosition,
+};
+
+export type FlowConfigFile = {
+	schema_version: number,
+	flow_id: FlowId,
+	name: string,
+	description: string,
+	is_template: boolean,
+	template_badge?: string | null,
+	engine_class: string,
+	start_node: FlowEndpointNodeDef,
+	end_node: FlowEndpointNodeDef,
+	rounds: FlowRoundDef[],
+	turns: FlowTurnDef[],
+	inputs: FlowInputBindingDef[],
+	agents: FlowAgentBindingDef[],
+	loops: FlowLoopBindingDef[],
+	connections: FlowConnectionDef[],
+};
+
+export type FlowConfigFileDocument = {
+	flow_id: FlowId,
+	is_template: boolean,
+	engine_class: string,
+	file_path: string,
+	config: FlowConfigFile,
+	raw_json: string,
+};
+
+export type FlowConnectionDef = {
+	id: string,
+	from_node: NodeId,
+	from_port: PortId,
+	to_node: NodeId,
+	to_port: PortId,
+	kind: EdgeKind,
+	interaction: EdgeInteraction,
+};
+
 export type FlowEdge = {
 	id: string,
 	source_node: NodeId,
@@ -312,6 +367,14 @@ export type FlowEdge = {
 	kind: EdgeKind,
 	interaction?: EdgeInteraction | null,
 };
+
+export type FlowEndpointNodeDef = {
+	node_id: NodeId,
+	label: string,
+	position: NodePosition,
+};
+
+export type FlowGateRole = "AutoDecision" | "LoopRouter" | "HumanReview";
 
 export type FlowGraph = {
 	id: FlowId,
@@ -326,11 +389,34 @@ export type FlowGraphUiMeta = {
 	turns: FlowTurnDef[],
 	is_template: boolean,
 	template_badge?: string | null,
+	rounds?: FlowRoundDef[] | null,
+	active_round_id?: string | null,
+	engine_class?: string | null,
+	config_file_path?: string | null,
 };
 
 export type FlowId = string;
 
+export type FlowInputBindingDef = {
+	node_id: NodeId,
+	label: string,
+	media_kind: FlowInputMediaKind,
+	value: FlowValue,
+	turn_id?: string | null,
+	position: NodePosition,
+};
+
 export type FlowInputMediaKind = "Workspace" | "Text" | "Code" | "Image" | "Video";
+
+export type FlowLoopBindingDef = {
+	node_id: NodeId,
+	label: string,
+	turn_id?: string | null,
+	round_id?: string | null,
+	member_node_ids: NodeId[],
+	policy: LoopPolicy,
+	position: NodePosition,
+};
 
 export type FlowNode = {
 	id: NodeId,
@@ -344,6 +430,10 @@ export type FlowNode = {
 
 export type FlowNodeUiMeta = {
 	turn_id?: string | null,
+	round_id?: string | null,
+	parent_loop_id?: NodeId | null,
+	gate_role?: FlowGateRole | null,
+	consult_agent_names?: string[] | null,
 	agent_id?: AgentId | null,
 	agent_name?: string | null,
 	agent_role?: string | null,
@@ -358,6 +448,15 @@ export type FlowRoleSlot = {
 	description: string,
 	required_output?: OutputKind | null,
 	required: boolean,
+};
+
+export type FlowRoundDef = {
+	id: string,
+	order_index: number,
+	short_label: string,
+	title: string,
+	turn_ids: string[],
+	auto_advance: boolean,
 };
 
 export type FlowSummary = {
@@ -479,16 +578,16 @@ export type NodeExecutionSnapshot = {
 
 export type NodeId = string;
 
-export type NodeKind = ({ Input: {
+export type NodeKind = ({ Start: Record<string, never> }) & { End?: never; Harness?: never; Input?: never; LoopController?: never } | ({ End: Record<string, never> }) & { Harness?: never; Input?: never; LoopController?: never; Start?: never } | ({ Input: {
 	value: FlowValue,
-} }) & { Harness?: never; LoopController?: never } | ({ Harness: {
+} }) & { End?: never; Harness?: never; LoopController?: never; Start?: never } | ({ Harness: {
 	cli_bin: string,
 	args_template: string[],
 	prompt_template: string,
 	output_globs: string[],
-} }) & { Input?: never; LoopController?: never } | ({ LoopController: {
+} }) & { End?: never; Input?: never; LoopController?: never; Start?: never } | ({ LoopController: {
 	policy: LoopPolicy,
-} }) & { Harness?: never; Input?: never };
+} }) & { End?: never; Harness?: never; Input?: never; Start?: never };
 
 export type NodePosition = {
 	x: number,

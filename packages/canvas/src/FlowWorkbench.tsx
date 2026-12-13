@@ -94,6 +94,10 @@ function formatApiErrorMessages(err: unknown, fallback: string): string[] {
 
 function getNodeIdPrefix(kind: NodeKindTag): string {
   switch (kind) {
+    case 'Start':
+      return 'start';
+    case 'End':
+      return 'end';
     case 'Input':
       return 'input';
     case 'Harness':

@@ -10,8 +10,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentId, AssetHandle, AssetKind, Blake3Hash, CliProviderId, DetectedProvider, EffortLevel,
-    ExecuteHarnessCommandResponse, FlowNode, FlowValue, GitSnapshot, HarnessClassDescriptor,
-    HarnessCommandSpec, NodeId, PortId, QuotaStatus, RawLogChunk, RunEvent, RunId, TokenUsage,
+    ExecuteHarnessCommandResponse, FlowConfigFile, FlowGraph, FlowNode, FlowValue, GitSnapshot,
+    HarnessClassDescriptor, HarnessCommandSpec, NodeId, PortId, QuotaStatus, RawLogChunk,
+    RunEvent, RunId, TokenUsage,
 };
 
 #[derive(Debug, Error)]
@@ -195,4 +196,16 @@ pub trait CliHarnessBackend: Send + Sync {
         extra_args: Option<&str>,
         resolved_binary: Option<&Path>,
     ) -> ContractResult<ExecuteHarnessCommandResponse>;
+}
+
+/// Pure-code flow engine interface separating flow compilation/execution functionality
+/// (concrete engine classes and pure methods) from declarative `FlowConfigFile` definitions.
+pub trait FlowEngineBackend: Send + Sync {
+    fn class_name(&self) -> &'static str;
+
+    fn ensure_start_and_end_nodes(&self, graph: &mut FlowGraph);
+
+    fn extract_config_file(&self, graph: &FlowGraph, is_template: bool) -> FlowConfigFile;
+
+    fn compile_config_to_graph(&self, config: &FlowConfigFile) -> ContractResult<FlowGraph>;
 }

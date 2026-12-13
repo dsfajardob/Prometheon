@@ -767,12 +767,8 @@ fn input_node(
         outputs,
         ui_meta: Some(FlowNodeUiMeta {
             turn_id: Some(turn_id.to_owned()),
-            agent_id: None,
-            agent_name: None,
-            agent_role: None,
-            agent_output_kind: None,
             input_media_kind: Some(media_kind),
-            loop_member_ids: None,
+            ..Default::default()
         }),
     }
 }
@@ -811,8 +807,7 @@ fn agent_node(
             agent_name: Some(agent_name.to_owned()),
             agent_role: Some(agent_role.to_owned()),
             agent_output_kind: Some(output_kind),
-            input_media_kind: None,
-            loop_member_ids: None,
+            ..Default::default()
         }),
     }
 }
@@ -848,12 +843,8 @@ fn loop_node(
         outputs,
         ui_meta: Some(FlowNodeUiMeta {
             turn_id: Some(turn_id.to_owned()),
-            agent_id: None,
-            agent_name: None,
-            agent_role: None,
-            agent_output_kind: None,
-            input_media_kind: None,
             loop_member_ids: Some(member_ids.into_iter().map(NodeId::from).collect()),
+            ..Default::default()
         }),
     }
 }
@@ -1141,6 +1132,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 ],
                 is_template: true,
                 template_badge: Some("5-Turn Factory".to_owned()),
+                ..Default::default()
             }),
         },
         // 2. Nano Banana Asset Studio
@@ -1295,6 +1287,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 ],
                 is_template: true,
                 template_badge: Some("Nano Banana".to_owned()),
+                ..Default::default()
             }),
         },
         // 3. Code & QA Verification Loop
@@ -1462,6 +1455,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 ],
                 is_template: true,
                 template_badge: Some("Code + QA".to_owned()),
+                ..Default::default()
             }),
         },
         // 4. Direct CLI Harness Session
@@ -1529,6 +1523,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 )],
                 is_template: true,
                 template_badge: Some("Raw CLI".to_owned()),
+                ..Default::default()
             }),
         },
     ]

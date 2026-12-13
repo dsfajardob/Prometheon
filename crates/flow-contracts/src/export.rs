@@ -15,9 +15,12 @@ use crate::{
     CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
     CreateSessionTurnInput, DataPredicate, DeliveryPolicy, DetectedProvider, EdgeInteraction,
     EdgeKind, EffortLevel, ExecuteHarnessCommandRequest, ExecuteHarnessCommandResponse,
-    ExecutionContext, FieldValidationError, FlowEdge, FlowGraph, FlowGraphUiMeta, FlowId,
-    FlowInputMediaKind, FlowNode, FlowNodeUiMeta, FlowRoleSlot, FlowSummary, FlowTemplate,
-    FlowTemplateId, FlowTurnDef, FlowValue, FolderAccessMode, FsDirectoryEntry, FsShortcut,
+    ExecutionContext, FieldValidationError, FlowAgentBindingDef, FlowConfigFile,
+    FlowConfigFileDocument, FlowConnectionDef, FlowEdge, FlowEndpointNodeDef, FlowGateRole,
+    FlowGraph, FlowGraphUiMeta, FlowId, FlowInputBindingDef, FlowInputMediaKind,
+    FlowLoopBindingDef, FlowNode, FlowNodeUiMeta, FlowRoleSlot, FlowRoundDef, FlowSummary,
+    FlowTemplate, FlowTemplateId, FlowTurnDef, FlowValue, FolderAccessMode, FsDirectoryEntry,
+    FsShortcut,
     GitSnapshot, HarnessClassDescriptor, HarnessCommandSpec, InvocationBudgets, LinkedFolder,
     LinkedFolderInput, LogStream, LoopPolicy, NodeExecutionSnapshot, NodeId, NodeKind,
     NodePosition, NodeRunStatus, OutputContract, OutputKind, PlanQuotaWindow, PortDataType,
@@ -164,9 +167,18 @@ pub fn collect_types() -> Types {
         .register::<AgentConfigFileDocument>()
         .register::<EdgeInteraction>()
         .register::<FlowInputMediaKind>()
+        .register::<FlowGateRole>()
         .register::<FlowNodeUiMeta>()
         .register::<FlowTurnDef>()
+        .register::<FlowRoundDef>()
         .register::<FlowGraphUiMeta>()
+        .register::<FlowEndpointNodeDef>()
+        .register::<FlowInputBindingDef>()
+        .register::<FlowAgentBindingDef>()
+        .register::<FlowLoopBindingDef>()
+        .register::<FlowConnectionDef>()
+        .register::<FlowConfigFile>()
+        .register::<FlowConfigFileDocument>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

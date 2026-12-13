@@ -1416,7 +1416,10 @@ mod tests {
                 assert!(prompt_template.contains("Draft architecture notes"));
                 assert_eq!(output_globs, &vec!["docs/output.md".to_owned()]);
             }
-            NodeKind::Input { .. } | NodeKind::LoopController { .. } => {
+            NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::LoopController { .. } => {
                 panic!("expected Harness worker node");
             }
         }
@@ -1452,7 +1455,10 @@ mod tests {
                 assert!(prompt_template.contains("Fix parser edge case"));
                 assert!(output_globs.is_empty());
             }
-            NodeKind::Input { .. } | NodeKind::LoopController { .. } => {
+            NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::LoopController { .. } => {
                 panic!("expected Harness worker node");
             }
         }

@@ -310,6 +310,10 @@ function getMiniMapNodeColor(node: Node): string {
   }
   const kindTag = getNodeKindTag(flowNode.kind);
   switch (kindTag) {
+    case 'Start':
+      return '#a1a1aa';
+    case 'End':
+      return '#10b981';
     case 'Input':
       return '#38bdf8';
     case 'Harness':
