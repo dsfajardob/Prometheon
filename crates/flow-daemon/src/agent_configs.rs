@@ -128,6 +128,7 @@ pub fn build_agent_config_file(profile: &AgentProfile) -> Option<AgentConfigFile
         name: profile.name.clone(),
         role: profile.role.clone(),
         category: ui_meta.map_or(AgentCategory::None, |meta| meta.category),
+        backing_kind: Some(AgentBackingKind::ConfigFile),
         harness_class: provider.harness_class_name().to_owned(),
         provider: *provider,
         model: model.clone(),
@@ -142,6 +143,8 @@ pub fn build_agent_config_file(profile: &AgentProfile) -> Option<AgentConfigFile
         fallback_when_judging: ui_meta.is_some_and(|meta| meta.fallback_when_judging),
         capabilities,
         budgets: profile.budgets.clone(),
+        icon_glyph: ui_meta.and_then(|meta| meta.icon_glyph.clone()),
+        icon_color: ui_meta.and_then(|meta| meta.icon_color.clone()),
     })
 }
 

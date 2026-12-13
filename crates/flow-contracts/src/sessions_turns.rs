@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, AssetKind, Blake3Hash, OutputKind, ProjectId, RunId, TokenUsage,
+    AgentId, AssetKind, Blake3Hash, FlowId, OutputKind, ProjectId, RunId, TokenUsage,
     generate_prefixed_ulid,
 };
 
@@ -257,6 +257,8 @@ pub struct SessionCard {
     pub code: String,
     pub title: String,
     pub brief: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance_criteria: Option<String>,
     pub column: BoardColumn,
     pub group_name: Option<String>,
     pub tags: Vec<String>,
@@ -324,6 +326,8 @@ pub struct SessionAssetRecord {
 pub struct Session {
     pub id: SessionId,
     pub project_id: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_id: Option<FlowId>,
     pub project_name: String,
     pub title: String,
     pub brief: String,
@@ -387,6 +391,8 @@ pub struct CreateSessionTurnInput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct CreateSessionRequest {
     pub project_id: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_id: Option<FlowId>,
     pub project_name: Option<String>,
     pub title: String,
     pub brief: String,
@@ -397,6 +403,8 @@ pub struct CreateSessionRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct UpdateSessionRequest {
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_id: Option<FlowId>,
     pub status: Option<SessionStatus>,
     pub yolo_enabled: Option<bool>,
     pub delivered_round: Option<u32>,
@@ -425,6 +433,8 @@ pub struct CreateSessionCardRequest {
     pub code: Option<String>,
     pub title: String,
     pub brief: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance_criteria: Option<String>,
     pub column: BoardColumn,
     pub group_name: Option<String>,
     pub tags: Vec<String>,
@@ -439,10 +449,78 @@ pub struct CreateSessionCardRequest {
 pub struct UpdateSessionCardRequest {
     pub title: Option<String>,
     pub brief: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance_criteria: Option<String>,
     pub column: Option<BoardColumn>,
     pub group_name: Option<String>,
     pub tags: Option<Vec<String>>,
     pub depends_on_codes: Option<Vec<String>>,
     pub assigned_agent_name: Option<String>,
     pub size: Option<CardSize>,
+}
+
+// ─── 6. DECLARATIVE SESSION TEMPLATES & STRUCTURED PM CARD SYNC ──────────────
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionTemplateTurnDef {
+    pub id: String,
+    pub order_index: u32,
+    pub round: u32,
+    pub title: String,
+    pub requires: String,
+    pub output_spec: TurnOutputSpec,
+    pub human_gate: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_label: Option<String>,
+    #[serde(default)]
+    pub agent_ids: Vec<AgentId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionTemplateConfigFile {
+    pub schema_version: u32,
+    pub template_id: String,
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_id: Option<FlowId>,
+    pub delivery_policy: DeliveryPolicy,
+    pub commit_author_mode: CommitAuthorMode,
+    pub yolo_default: bool,
+    pub turns: Vec<SessionTemplateTurnDef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionTemplateDocument {
+    pub template_id: String,
+    pub file_path: String,
+    pub has_cards_contract: bool,
+    pub config: SessionTemplateConfigFile,
+    pub raw_json: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StructuredCardDraft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    pub title: String,
+    pub brief: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance_criteria: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub depends_on_codes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned_agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_name: Option<String>,
+    #[serde(default)]
+    pub size: CardSize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SyncTurnCardsRequest {
+    pub author_name: String,
+    pub cards: Vec<StructuredCardDraft>,
 }

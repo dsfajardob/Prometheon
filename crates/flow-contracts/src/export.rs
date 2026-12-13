@@ -28,7 +28,9 @@ use crate::{
     ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion,
     PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunSingleAgentFlowRequest,
     RunStatus, RunSummary, Session, SessionAssetRecord, SessionCard, SessionId, SessionStatus,
-    SessionTimelineSpan, SessionTurn, SlotReadiness, SpecId, StartRunResponse, TimelineSpanKind,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
+    SessionTimelineSpan, SessionTurn, SlotReadiness, SpecId, StartRunResponse, StructuredCardDraft,
+    SyncTurnCardsRequest, TimelineSpanKind,
     TokenUsage, ToolPermissions, TurnActivityItem, TurnAgentExecution, TurnConversationItem,
     TurnId, TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus,
     UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
@@ -179,6 +181,12 @@ pub fn collect_types() -> Types {
         .register::<FlowConnectionDef>()
         .register::<FlowConfigFile>()
         .register::<FlowConfigFileDocument>()
+        // SPEC-006: Declarative Session Templates & Structured PM Card Sync
+        .register::<SessionTemplateTurnDef>()
+        .register::<SessionTemplateConfigFile>()
+        .register::<SessionTemplateDocument>()
+        .register::<StructuredCardDraft>()
+        .register::<SyncTurnCardsRequest>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

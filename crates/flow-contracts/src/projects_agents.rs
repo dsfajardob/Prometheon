@@ -478,6 +478,8 @@ pub struct AgentConfigFile {
     pub name: String,
     pub role: String,
     pub category: AgentCategory,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backing_kind: Option<AgentBackingKind>,
     pub harness_class: String,
     pub provider: CliProviderId,
     pub model: String,
@@ -491,6 +493,10 @@ pub struct AgentConfigFile {
     pub fallback_when_judging: bool,
     pub capabilities: Vec<String>,
     pub budgets: InvocationBudgets,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_glyph: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_color: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

@@ -166,6 +166,7 @@ async fn create_session(
     let session = Session {
         id: session_id,
         project_id: req.project_id,
+        flow_id: req.flow_id,
         project_name,
         title: trimmed_title.to_owned(),
         brief: req.brief,
@@ -527,6 +528,10 @@ async fn create_session_card(
         code,
         title: trimmed_title.to_owned(),
         brief: req.brief,
+        acceptance_criteria: req
+            .acceptance_criteria
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty()),
         column: req.column,
         group_name: req
             .group_name

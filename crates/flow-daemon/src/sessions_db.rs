@@ -529,6 +529,7 @@ mod tests {
             code: code.to_owned(),
             title: format!("Task {code}"),
             brief: String::new(),
+            acceptance_criteria: None,
             column,
             group_name: None,
             tags: Vec::new(),
@@ -600,6 +601,7 @@ mod tests {
         let session = Session {
             id: sid.clone(),
             project_id: None,
+            flow_id: None,
             project_name: "Workspace".to_owned(),
             title: "Build Neon Backend".to_owned(),
             brief: "Implement sessions and fs browser".to_owned(),

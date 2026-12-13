@@ -877,6 +877,24 @@ function parseValidationError(value: unknown, field: string): ValidationError {
       },
     };
   }
+  if (Object.hasOwn(rec, 'InvalidEndConnection')) {
+    const payload = expectRecord(
+      rec.InvalidEndConnection,
+      `${field}.InvalidEndConnection`,
+    );
+    return {
+      InvalidEndConnection: {
+        edge_id: expectString(
+          payload.edge_id,
+          `${field}.InvalidEndConnection.edge_id`,
+        ),
+        node_id: expectString(
+          payload.node_id,
+          `${field}.InvalidEndConnection.node_id`,
+        ),
+      },
+    };
+  }
   if (Object.hasOwn(rec, 'UnguardedCycle')) {
     const payload = expectRecord(rec.UnguardedCycle, `${field}.UnguardedCycle`);
     return {

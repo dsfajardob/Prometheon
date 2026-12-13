@@ -169,7 +169,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                     cli_bin,
                     args_template,
                     prompt_template,
-                    output_globs: _,
+                    output_globs,
                 } => {
                     agents.push(FlowAgentBindingDef {
                         node_id: node.id.clone(),
@@ -193,6 +193,11 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                         gate_role: ui_meta.and_then(|meta| meta.gate_role),
                         consult_agent_names: ui_meta
                             .and_then(|meta| meta.consult_agent_names.clone()),
+                        output_globs: if output_globs.is_empty() {
+                            None
+                        } else {
+                            Some(output_globs.clone())
+                        },
                         position: node.position,
                     });
                 }
@@ -328,7 +333,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 cli_bin: agent.cli_bin.clone(),
                 args_template: agent.args_template.clone(),
                 prompt_template: agent.prompt_template.clone(),
-                output_globs: Vec::new(),
+                output_globs: agent.output_globs.clone().unwrap_or_default(),
             };
             let (inputs, outputs) = default_ports_for_kind(&kind);
             nodes.push(FlowNode {
@@ -848,6 +853,7 @@ mod tests {
                 parent_loop_id: None,
                 gate_role: None,
                 consult_agent_names: None,
+                output_globs: None,
                 position: NodePosition { x: 340.0, y: 200.0 },
             }],
             loops: Vec::new(),

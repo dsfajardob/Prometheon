@@ -489,6 +489,7 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
     // Reject empty session title with 422.
     let bad_session_req = CreateSessionRequest {
         project_id: Some(project.id.clone()),
+        flow_id: None,
         project_name: None,
         title: "   ".to_owned(),
         brief: "Empty title check".to_owned(),
@@ -508,6 +509,7 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
     // Create a session with 3 personalized turns (None, Optional, Required).
     let create_req = CreateSessionRequest {
         project_id: Some(project.id.clone()),
+        flow_id: None,
         project_name: None,
         title: "Ship SPEC-003 Backend".to_owned(),
         brief: "Build sessions, turns, and folder browser".to_owned(),
@@ -735,6 +737,7 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
             code: None,
             title: "Verify Windows job object".to_owned(),
             brief: "Needs Windows runner check".to_owned(),
+            acceptance_criteria: None,
             column: BoardColumn::Blocked,
             group_name: Some("Platform".to_owned()),
             tags: vec!["windows".to_owned()],
@@ -768,6 +771,7 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
         Some(serde_json::to_value(UpdateSessionCardRequest {
             title: None,
             brief: None,
+            acceptance_criteria: None,
             column: Some(BoardColumn::Done),
             group_name: None,
             tags: None,
@@ -826,6 +830,7 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
         &format!("/api/sessions/{}", session.id),
         Some(serde_json::to_value(UpdateSessionRequest {
             title: Some("Shipped SPEC-003 Backend".to_owned()),
+            flow_id: None,
             status: None,
             yolo_enabled: Some(true),
             delivered_round: Some(2),

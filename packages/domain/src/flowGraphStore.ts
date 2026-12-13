@@ -166,6 +166,12 @@ function isValidationErrorForStep(
       edgeIds.has(error.InvalidLoopBackTarget.edge_id)
     );
   }
+  if ('InvalidEndConnection' in error) {
+    return (
+      error.InvalidEndConnection.node_id === nodeId ||
+      edgeIds.has(error.InvalidEndConnection.edge_id)
+    );
+  }
   if ('UnguardedCycle' in error) {
     return error.UnguardedCycle.nodes.includes(nodeId);
   }
@@ -359,6 +365,9 @@ function isErrorInvolvingEdge(
   }
   if ('InvalidLoopBackTarget' in error) {
     return error.InvalidLoopBackTarget.edge_id === edge.id;
+  }
+  if ('InvalidEndConnection' in error) {
+    return error.InvalidEndConnection.edge_id === edge.id;
   }
   if ('UnguardedCycle' in error) {
     return (

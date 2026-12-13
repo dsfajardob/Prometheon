@@ -125,6 +125,25 @@ export function validateFlowGraph(graph: FlowGraph): ValidationError[] {
       continue;
     }
 
+    if ('End' in sourceNode.kind) {
+      errors.push({
+        InvalidEndConnection: {
+          edge_id: edge.id,
+          node_id: sourceNode.id,
+        },
+      });
+      continue;
+    }
+    if ('End' in targetNode.kind) {
+      errors.push({
+        InvalidEndConnection: {
+          edge_id: edge.id,
+          node_id: targetNode.id,
+        },
+      });
+      continue;
+    }
+
     const sourcePort = sourceNode.outputs.find(
       (port) => port.id === edge.source_port,
     );
@@ -235,6 +254,9 @@ function isErrorForProposedEdge(
   if ('InvalidLoopBackTarget' in error) {
     return error.InvalidLoopBackTarget.edge_id === edge.id;
   }
+  if ('InvalidEndConnection' in error) {
+    return error.InvalidEndConnection.edge_id === edge.id;
+  }
   if ('UnguardedCycle' in error) {
     return (
       edge.kind === 'Forward' &&
@@ -277,6 +299,9 @@ export function formatValidationError(error: ValidationError): string {
   }
   if ('InvalidLoopBackTarget' in error) {
     return `LoopBack edge "${error.InvalidLoopBackTarget.edge_id}" must target a LoopController feedback port (got "${error.InvalidLoopBackTarget.target_node}.${error.InvalidLoopBackTarget.target_port}").`;
+  }
+  if ('InvalidEndConnection' in error) {
+    return `Edge "${error.InvalidEndConnection.edge_id}" cannot connect to End node "${error.InvalidEndConnection.node_id}". End is a non-executable visual termination anchor derived from the final turn.`;
   }
   if ('UnguardedCycle' in error) {
     return `Unguarded cycle detected involving nodes: ${error.UnguardedCycle.nodes.join(' -> ')}. Use a LoopController with a LoopBack edge.`;

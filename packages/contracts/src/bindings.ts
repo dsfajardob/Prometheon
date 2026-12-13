@@ -15,6 +15,7 @@ export type AgentConfigFile = {
 	name: string,
 	role: string,
 	category: AgentCategory,
+	backing_kind?: AgentBackingKind | null,
 	harness_class: string,
 	provider: CliProviderId,
 	model: string,
@@ -27,6 +28,8 @@ export type AgentConfigFile = {
 	fallback_when_judging: boolean,
 	capabilities: string[],
 	budgets: InvocationBudgets,
+	icon_glyph?: string | null,
+	icon_color?: string | null,
 };
 
 export type AgentConfigFileDocument = {
@@ -213,6 +216,7 @@ export type CreateSessionCardRequest = {
 	code?: string | null,
 	title: string,
 	brief: string,
+	acceptance_criteria?: string | null,
 	column: BoardColumn,
 	group_name?: string | null,
 	tags: string[],
@@ -225,6 +229,7 @@ export type CreateSessionCardRequest = {
 
 export type CreateSessionRequest = {
 	project_id?: ProjectId | null,
+	flow_id?: FlowId | null,
 	project_name?: string | null,
 	title: string,
 	brief: string,
@@ -318,6 +323,7 @@ export type FlowAgentBindingDef = {
 	parent_loop_id?: NodeId | null,
 	gate_role?: FlowGateRole | null,
 	consult_agent_names?: string[] | null,
+	output_globs?: string[] | null,
 	position: NodePosition,
 };
 
@@ -750,6 +756,7 @@ export type RunSummary = {
 export type Session = {
 	id: SessionId,
 	project_id?: ProjectId | null,
+	flow_id?: FlowId | null,
 	project_name: string,
 	title: string,
 	brief: string,
@@ -788,6 +795,7 @@ export type SessionCard = {
 	code: string,
 	title: string,
 	brief: string,
+	acceptance_criteria?: string | null,
 	column: BoardColumn,
 	group_name?: string | null,
 	tags: string[],
@@ -809,6 +817,38 @@ export type SessionCard = {
 export type SessionId = string;
 
 export type SessionStatus = "Running" | "NeedsYou" | "Paused" | "Completed" | "Failed";
+
+export type SessionTemplateConfigFile = {
+	schema_version: number,
+	template_id: string,
+	name: string,
+	description: string,
+	flow_id?: FlowId | null,
+	delivery_policy: DeliveryPolicy,
+	commit_author_mode: CommitAuthorMode,
+	yolo_default: boolean,
+	turns: SessionTemplateTurnDef[],
+};
+
+export type SessionTemplateDocument = {
+	template_id: string,
+	file_path: string,
+	has_cards_contract: boolean,
+	config: SessionTemplateConfigFile,
+	raw_json: string,
+};
+
+export type SessionTemplateTurnDef = {
+	id: string,
+	order_index: number,
+	round: number,
+	title: string,
+	requires: string,
+	output_spec: TurnOutputSpec,
+	human_gate: boolean,
+	loop_label?: string | null,
+	agent_ids?: AgentId[],
+};
 
 export type SessionTimelineSpan = {
 	id: string,
@@ -855,6 +895,23 @@ export type StartRunResponse = {
 	run_id: RunId,
 	flow_id: FlowId,
 	status: RunStatus,
+};
+
+export type StructuredCardDraft = {
+	code?: string | null,
+	title: string,
+	brief: string,
+	acceptance_criteria?: string | null,
+	tags?: string[],
+	depends_on_codes?: string[],
+	assigned_agent_name?: string | null,
+	group_name?: string | null,
+	size?: CardSize,
+};
+
+export type SyncTurnCardsRequest = {
+	author_name: string,
+	cards: StructuredCardDraft[],
 };
 
 export type TimelineSpanKind = "Work" | "QuestionAnswer" | "Retry" | "FallbackModel" | "Stuck" | "CodeNode" | "GateWait";
@@ -960,6 +1017,7 @@ export type UpdateProjectSpecRequest = {
 export type UpdateSessionCardRequest = {
 	title?: string | null,
 	brief?: string | null,
+	acceptance_criteria?: string | null,
 	column?: BoardColumn | null,
 	group_name?: string | null,
 	tags?: string[] | null,
@@ -970,6 +1028,7 @@ export type UpdateSessionCardRequest = {
 
 export type UpdateSessionRequest = {
 	title?: string | null,
+	flow_id?: FlowId | null,
 	status?: SessionStatus | null,
 	yolo_enabled?: boolean | null,
 	delivered_round?: number | null,
@@ -994,26 +1053,29 @@ export type UpdateSessionTurnRequest = {
 
 export type ValidationError = ({ DuplicateNodeId: {
 	node_id: NodeId,
-} }) & { DuplicateEdgeId?: never; IncompatiblePortTypes?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never } | ({ DuplicateEdgeId: {
+} }) & { DuplicateEdgeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never } | ({ DuplicateEdgeId: {
 	edge_id: string,
-} }) & { DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never } | ({ MissingNode: {
+} }) & { DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never } | ({ MissingNode: {
 	edge_id: string,
 	node_id: NodeId,
-} }) & { DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidLoopBackTarget?: never; MissingPort?: never; UnguardedCycle?: never } | ({ MissingPort: {
+} }) & { DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingPort?: never; UnguardedCycle?: never } | ({ MissingPort: {
 	edge_id: string,
 	node_id: NodeId,
 	port_id: PortId,
 	direction: PortDirection,
-} }) & { DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidLoopBackTarget?: never; MissingNode?: never; UnguardedCycle?: never } | ({ IncompatiblePortTypes: {
+} }) & { DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; UnguardedCycle?: never } | ({ IncompatiblePortTypes: {
 	edge_id: string,
 	source_type: PortDataType,
 	target_type: PortDataType,
-} }) & { DuplicateEdgeId?: never; DuplicateNodeId?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never } | ({ InvalidLoopBackTarget: {
+} }) & { DuplicateEdgeId?: never; DuplicateNodeId?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never } | ({ InvalidLoopBackTarget: {
 	edge_id: string,
 	target_node: NodeId,
 	target_port: PortId,
-} }) & { DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never } | ({ UnguardedCycle: {
+} }) & { DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never } | ({ InvalidEndConnection: {
+	edge_id: string,
+	node_id: NodeId,
+} }) & { DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never } | ({ UnguardedCycle: {
 	nodes: NodeId[],
-} }) & { DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never };
+} }) & { DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
