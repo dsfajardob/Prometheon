@@ -16,16 +16,13 @@ import type {
   NodePosition,
   PortSchema,
 } from '@prometheon/contracts';
-import { Badge, Button } from '@prometheon/ui';
-import { Clock, Plus, Repeat, Shield, X } from 'lucide-react';
+import { Button } from '@prometheon/ui';
+import { Plus, X } from 'lucide-react';
 import { parseContractJson } from './jsonValue';
-import { NodeCardShell } from './NodeCardShell';
-import { formatDurationMs } from './telemetry';
+import { LoopPackageContainer } from './LoopPackageContainer';
 
 const LOOP_ACCENT_CLASS: string =
   'border-violet-500/40 bg-violet-500/15 text-violet-300';
-
-const NUMBER_FORMATTER: Intl.NumberFormat = new Intl.NumberFormat('en-US');
 
 type PredicateKindTag = 'JsonPointerTruthy' | 'Equals' | 'NumberAtLeast';
 
@@ -120,19 +117,6 @@ function convertPredicateKind(
   }
 }
 
-function formatPredicateSummary(predicate: DataPredicate): string {
-  if ('JsonPointerTruthy' in predicate) {
-    return `${predicate.JsonPointerTruthy.port}:${predicate.JsonPointerTruthy.pointer} truthy`;
-  }
-  if ('Equals' in predicate) {
-    return `${predicate.Equals.port} == ${JSON.stringify(predicate.Equals.expected)}`;
-  }
-  if ('NumberAtLeast' in predicate) {
-    return `${predicate.NumberAtLeast.port}:${predicate.NumberAtLeast.pointer} >= ${String(predicate.NumberAtLeast.min)}`;
-  }
-  return predicate satisfies never;
-}
-
 function clampMaxIterations(raw: string): number {
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isFinite(parsed) || parsed < 1) {
@@ -161,120 +145,13 @@ function createInitialRowIds(count: number, startSeq: number): string[] {
   return ids;
 }
 
-function formatTokenBudgetSummary(policy: LoopPolicy): string {
-  const parts: string[] = [];
-  if (
-    policy.max_loop_tokens !== null &&
-    policy.max_loop_tokens !== undefined
-  ) {
-    parts.push(`${NUMBER_FORMATTER.format(policy.max_loop_tokens)} loop tok`);
-  }
-  if (policy.max_run_tokens !== null && policy.max_run_tokens !== undefined) {
-    parts.push(`${NUMBER_FORMATTER.format(policy.max_run_tokens)} run tok`);
-  }
-  return parts.length > 0 ? parts.join(' · ') : 'Unlimited tokens';
-}
-
 function LoopControllerNodeCard(props: NodeCardProps): ReactElement {
-  const { node, selected, runtime } = props;
-  const ports = loopControllerNodePlugin.getPorts(node);
-
-  if (!('LoopController' in node.kind)) {
-    return (
-      <NodeCardShell
-        nodeId={node.id}
-        title={node.label}
-        kindLabel="Loop Guard"
-        kindBadgeTone="accent"
-        accentClass={LOOP_ACCENT_CLASS}
-        icon={<Repeat className="h-3.5 w-3.5" aria-hidden="true" />}
-        selected={selected}
-        runtime={runtime}
-        inputs={ports.inputs}
-        outputs={ports.outputs}
-      >
-        <p className="text-rose-300">
-          Mismatched node kind for LoopController plugin.
-        </p>
-      </NodeCardShell>
-    );
-  }
-
-  const policy = node.kind.LoopController.policy;
-  const predicateCount = policy.until_data.length;
-  const firstPredicate = policy.until_data[0];
-  const timeoutText =
-    policy.max_duration_ms !== null && policy.max_duration_ms !== undefined
-      ? formatDurationMs(policy.max_duration_ms)
-      : 'No timeout';
-  const tokenBudgetText = formatTokenBudgetSummary(policy);
-
   return (
-    <NodeCardShell
-      nodeId={node.id}
-      title={node.label}
-      kindLabel="Loop Guard"
-      kindBadgeTone="accent"
-      accentClass={LOOP_ACCENT_CLASS}
-      icon={<Repeat className="h-3.5 w-3.5" aria-hidden="true" />}
-      selected={selected}
-      runtime={runtime}
-      inputs={ports.inputs}
-      outputs={ports.outputs}
-      maxIterations={policy.max_iterations}
-    >
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge tone="accent" testId={`loop-max-iters-${node.id}`}>
-            <span className="font-mono tabular-nums">
-              max {String(policy.max_iterations)} iters
-            </span>
-          </Badge>
-          <Badge tone="neutral" testId={`loop-timeout-${node.id}`}>
-            <Clock className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
-            <span className="font-mono tabular-nums">{timeoutText}</span>
-          </Badge>
-        </div>
-
-        <div className="space-y-1 text-[11px] text-slate-300">
-          <div
-            data-testid={`loop-token-budget-${node.id}`}
-            className="truncate font-mono text-[10px] text-slate-400"
-          >
-            {tokenBudgetText}
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <span
-              data-testid={`loop-predicate-count-${node.id}`}
-              className="font-mono text-[11px] text-slate-300"
-            >
-              {String(predicateCount)}{' '}
-              {predicateCount === 1 ? 'predicate' : 'predicates'}
-            </span>
-            <Badge
-              tone={policy.break_on_quota_warning ? 'warning' : 'neutral'}
-              testId={`loop-quota-warn-policy-${node.id}`}
-            >
-              <Shield className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-              <span>
-                {policy.break_on_quota_warning
-                  ? 'Break on quota warn'
-                  : 'Quota warn: continue'}
-              </span>
-            </Badge>
-          </div>
-          {firstPredicate !== undefined ? (
-            <p
-              data-testid={`loop-predicate-preview-${node.id}`}
-              title={formatPredicateSummary(firstPredicate)}
-              className="truncate rounded border border-slate-800 bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-400"
-            >
-              {formatPredicateSummary(firstPredicate)}
-            </p>
-          ) : null}
-        </div>
-      </div>
-    </NodeCardShell>
+    <LoopPackageContainer
+      node={props.node}
+      selected={props.selected}
+      runtime={props.runtime}
+    />
   );
 }
 
