@@ -1,8 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import { SESSION_VIEW_TABS } from '@prometheon/contracts';
 import type { SessionViewTab } from '@prometheon/contracts';
-import { useSessionStore } from '@prometheon/domain';
+import {
+  defaultDefinitionRegistry,
+  isKanbanBoardAvailable,
+  useFlowGraphStore,
+  useSessionStore,
+} from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
 import type {
   AgentProfile,
@@ -11,8 +16,10 @@ import type {
   CreateSessionCardRequest,
   CreateSessionTurnInput,
   DeliveryPolicy,
+  FlowGraph,
   Session,
   SessionTurn,
+  SyncTurnCardsRequest,
   TurnId,
   TurnOutputRecord,
   UpdateSessionCardRequest,
@@ -23,7 +30,9 @@ import {
   Check,
   Copy,
   GitBranch,
+  Pause,
   Pencil,
+  Play,
   Plus,
   Undo2,
   Zap,
@@ -45,6 +54,7 @@ export interface SessionWorkspaceProps {
   readonly session: Session;
   readonly activeTab: SessionViewTab;
   readonly agents: readonly AgentProfile[];
+  readonly flows?: readonly FlowGraph[] | undefined;
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly onChangeTab: (tab: SessionViewTab) => void;
   readonly onBackToHome: () => void;
@@ -107,12 +117,72 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     session,
     activeTab,
     agents,
+    flows,
     spec003Client,
     onChangeTab,
     onBackToHome,
     onOpenGlobalDashboard,
     onCopyToProject,
   } = props;
+
+  const activeFlowId = useFlowGraphStore((state) => state.flowId);
+  const activeFlowName = useFlowGraphStore((state) => state.name);
+  const activeFlowDescription = useFlowGraphStore((state) => state.description);
+  const activeFlowNodes = useFlowGraphStore((state) => state.nodes);
+  const activeFlowEdges = useFlowGraphStore((state) => state.edges);
+  const activeFlowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
+
+  const activeStoreFlow = useMemo<FlowGraph>(
+    () => ({
+      id: activeFlowId,
+      name: activeFlowName,
+      description: activeFlowDescription,
+      nodes: [...activeFlowNodes],
+      edges: [...activeFlowEdges],
+      ...(activeFlowUiMeta !== null ? { ui_meta: activeFlowUiMeta } : {}),
+    }),
+    [
+      activeFlowId,
+      activeFlowName,
+      activeFlowDescription,
+      activeFlowNodes,
+      activeFlowEdges,
+      activeFlowUiMeta,
+    ],
+  );
+
+  const resolvedFlows = useMemo<readonly FlowGraph[]>(() => {
+    if (flows !== undefined) {
+      return flows;
+    }
+    return [
+      activeStoreFlow,
+      ...defaultDefinitionRegistry.listCreatedFlows(),
+      ...defaultDefinitionRegistry.listFlowTemplates(),
+    ];
+  }, [flows, activeStoreFlow]);
+
+  const kanbanAvailable = useMemo<boolean>(
+    () => isKanbanBoardAvailable({ session, agents, flows: resolvedFlows }),
+    [session, agents, resolvedFlows],
+  );
+
+  const visibleTabs = useMemo<readonly SessionViewTab[]>(
+    () =>
+      kanbanAvailable
+        ? SESSION_VIEW_TABS
+        : SESSION_VIEW_TABS.filter((tab) => tab !== 'board'),
+    [kanbanAvailable],
+  );
+
+  useEffect(() => {
+    if (!kanbanAvailable && activeTab === 'board') {
+      onChangeTab('summary');
+    }
+  }, [kanbanAvailable, activeTab, onChangeTab]);
+
+  const effectiveTab: SessionViewTab =
+    !kanbanAvailable && activeTab === 'board' ? 'summary' : activeTab;
 
   const [selectedTurnId, setSelectedTurnId] = useState<TurnId | null>(
     session.active_turn_id ?? session.turns[0]?.id ?? null,
@@ -264,6 +334,22 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       .removeCard(session.id, cardId, spec003Client);
   };
 
+  const handleSyncTurnCards = async (
+    turnId: TurnId,
+    req: SyncTurnCardsRequest,
+  ): Promise<Session | null> => {
+    return useSessionStore
+      .getState()
+      .syncTurnCards(session.id, turnId, req, spec003Client);
+  };
+
+  const handleTogglePauseResume = (): void => {
+    const nextStatus = session.status === 'Paused' ? 'Running' : 'Paused';
+    void useSessionStore
+      .getState()
+      .updateSession(session.id, { status: nextStatus }, spec003Client);
+  };
+
   return (
     <div
       data-testid="session-workspace"
@@ -347,6 +433,31 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {session.status === 'Running' || session.status === 'Paused' ? (
+            <button
+              type="button"
+              data-testid="session-pause-resume-toggle"
+              onClick={handleTogglePauseResume}
+              className={
+                session.status === 'Paused'
+                  ? 'inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20'
+                  : 'inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-xs font-medium text-zinc-200 hover:border-zinc-700 hover:bg-zinc-900'
+              }
+            >
+              {session.status === 'Paused' ? (
+                <>
+                  <Play className="h-3 w-3" />
+                  Resume
+                </>
+              ) : (
+                <>
+                  <Pause className="h-3 w-3" />
+                  Pause
+                </>
+              )}
+            </button>
+          ) : null}
+
           <button
             type="button"
             data-testid="session-yolo-toggle"
@@ -494,14 +605,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         }}
       />
 
-      {/* 9-Tab Menu Bar (NEVER includes Retrospective) */}
+      {/* Contract-driven Menu Bar (NEVER includes Retrospective) */}
       <nav
         aria-label="Session views"
         data-testid="session-menu-tabs"
         className="flex items-center gap-5 border-b border-zinc-800/80 bg-[#0b0b0d] px-6"
       >
-        {SESSION_VIEW_TABS.map((tab) => {
-          const isActive = activeTab === tab;
+        {visibleTabs.map((tab) => {
+          const isActive = effectiveTab === tab;
           return (
             <button
               key={tab}
@@ -525,28 +636,38 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
       {/* Active View Panel */}
       <main className="flex-1 overflow-y-auto bg-[#0b0b0d]">
-        {activeTab === 'summary' ? (
+        {effectiveTab === 'summary' ? (
           <SummaryView session={session} onRemoveCard={handleRemoveCard} />
-        ) : activeTab === 'turn' ? (
+        ) : effectiveTab === 'turn' ? (
           <TurnView
             session={session}
             turn={resolvedSelectedTurn}
+            agents={agents}
+            kanbanAvailable={kanbanAvailable}
+            onOpenBoard={() => {
+              onChangeTab('board');
+            }}
+            onSyncTurnCards={handleSyncTurnCards}
             onEditTurn={(turn) => {
               setTurnDialogState({ open: true, mode: 'edit', turn });
             }}
             onUpdateTurn={handleUpdateTurn}
             onCompleteTurn={handleCompleteTurn}
           />
-        ) : activeTab === 'board' ? (
+        ) : effectiveTab === 'board' ? (
           <BoardView
             session={session}
             agents={agents}
             onAddCard={handleAddCard}
             onUpdateCard={handleUpdateCard}
+            onSelectTurn={(turnId) => {
+              setSelectedTurnId(turnId);
+              onChangeTab('turn');
+            }}
           />
-        ) : activeTab === 'plan' ? (
+        ) : effectiveTab === 'plan' ? (
           <PlanView session={session} onUpdateCard={handleUpdateCard} />
-        ) : activeTab === 'graph' ? (
+        ) : effectiveTab === 'graph' ? (
           <SessionGraphView
             session={session}
             selectedTurnId={resolvedSelectedTurn?.id ?? null}
@@ -561,14 +682,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               setTurnDialogState({ open: true, mode: 'create', turn: null });
             }}
           />
-        ) : activeTab === 'usage' ? (
+        ) : effectiveTab === 'usage' ? (
           <UsageView
             session={session}
             onOpenGlobalDashboard={onOpenGlobalDashboard}
           />
-        ) : activeTab === 'assets' ? (
+        ) : effectiveTab === 'assets' ? (
           <AssetsView session={session} />
-        ) : activeTab === 'timeline' ? (
+        ) : effectiveTab === 'timeline' ? (
           <TimelineView
             session={session}
             onSelectTurn={(turnId) => {
@@ -576,10 +697,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               onChangeTab('turn');
             }}
           />
-        ) : activeTab === 'replay' ? (
+        ) : effectiveTab === 'replay' ? (
           <ReplayView session={session} />
         ) : (
-          (activeTab satisfies never)
+          (effectiveTab satisfies never)
         )}
       </main>
 
