@@ -7,8 +7,9 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, Blake3Hash, BreakReason, ContractError, ContractResult,
-    FlowGraph, FlowId, FlowSummary, FlowValue, NodeExecutionSnapshot, NodeId, NodeRunStatus,
-    PortId, QuotaStatus, RunDetailsResponse, RunId, RunStatus, RunSummary, TokenUsage,
+    FlowGraph, FlowId, FlowSummary, FlowValue, NodeExecutionSnapshot, NodeId, NodeKind,
+    NodeRunStatus, PortId, QuotaStatus, RunDetailsResponse, RunId, RunStatus, RunSummary,
+    TokenUsage,
 };
 use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
 use sqlx::{
@@ -283,6 +284,9 @@ impl DaemonDb {
         .await?;
 
         for node in &flow.nodes {
+            if matches!(node.kind, NodeKind::End {}) {
+                continue;
+            }
             sqlx::query(
                 "INSERT INTO node_runs (
                     run_id, node_id, status, iteration, input_tokens, output_tokens,

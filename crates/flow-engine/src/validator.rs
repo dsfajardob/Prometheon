@@ -61,6 +61,22 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
             });
         }
 
+        if matches!(source_node.map(|n| &n.kind), Some(NodeKind::End {})) {
+            errors.push(ValidationError::InvalidEndConnection {
+                edge_id: edge.id.clone(),
+                node_id: edge.source_node.clone(),
+            });
+            continue;
+        }
+
+        if matches!(target_node.map(|n| &n.kind), Some(NodeKind::End {})) {
+            errors.push(ValidationError::InvalidEndConnection {
+                edge_id: edge.id.clone(),
+                node_id: edge.target_node.clone(),
+            });
+            continue;
+        }
+
         let source_port = source_node.and_then(|node| {
             let found = node.outputs.iter().find(|p| p.id == edge.source_port);
             if found.is_none() {
@@ -580,5 +596,82 @@ mod tests {
             edge_id: "missing_node_edge".to_owned(),
             node_id: NodeId::from("ghost"),
         }));
+    }
+
+    #[test]
+    fn rejects_edges_targeting_or_sourcing_end_node() {
+        let start = make_node("node_start", NodeKind::Start {});
+        let worker = make_harness_node("h_1");
+        let end = make_node("node_end", NodeKind::End {});
+
+        // Standalone End node with no edges passes.
+        let valid_graph = make_graph(
+            vec![start.clone(), worker.clone(), end.clone()],
+            vec![edge(
+                "e_start_worker",
+                "node_start",
+                ports::START_OUT,
+                "h_1",
+                ports::HARNESS_IN_PROMPT,
+                EdgeKind::Forward,
+            )],
+        );
+        assert_eq!(validate_flow(&valid_graph), Ok(()));
+
+        // Edge targeting End node fails with InvalidEndConnection.
+        let target_end_graph = make_graph(
+            vec![start.clone(), worker.clone(), end.clone()],
+            vec![
+                edge(
+                    "e_start_worker",
+                    "node_start",
+                    ports::START_OUT,
+                    "h_1",
+                    ports::HARNESS_IN_PROMPT,
+                    EdgeKind::Forward,
+                ),
+                edge(
+                    "e_to_end",
+                    "h_1",
+                    ports::HARNESS_OUT_TEXT,
+                    "node_end",
+                    ports::END_IN,
+                    EdgeKind::Forward,
+                ),
+            ],
+        );
+        let Err(target_errs) = validate_flow(&target_end_graph) else {
+            panic!("expected InvalidEndConnection for edge targeting End");
+        };
+        assert_eq!(
+            target_errs,
+            vec![ValidationError::InvalidEndConnection {
+                edge_id: "e_to_end".to_owned(),
+                node_id: NodeId::from("node_end"),
+            }]
+        );
+
+        // Edge sourcing from End node fails with InvalidEndConnection.
+        let source_end_graph = make_graph(
+            vec![start, worker, end],
+            vec![edge(
+                "e_from_end",
+                "node_end",
+                ports::START_OUT,
+                "h_1",
+                ports::HARNESS_IN_PROMPT,
+                EdgeKind::Forward,
+            )],
+        );
+        let Err(source_errs) = validate_flow(&source_end_graph) else {
+            panic!("expected InvalidEndConnection for edge sourcing from End");
+        };
+        assert_eq!(
+            source_errs,
+            vec![ValidationError::InvalidEndConnection {
+                edge_id: "e_from_end".to_owned(),
+                node_id: NodeId::from("node_end"),
+            }]
+        );
     }
 }
