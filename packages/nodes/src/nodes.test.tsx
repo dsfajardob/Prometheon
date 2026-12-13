@@ -8,6 +8,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  LoopPackageContainer,
   STARTER_NODE_PLUGINS,
   extractQuotaUiProps,
   formatBreakReason,
@@ -466,5 +467,140 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
         0,
       );
     }
+  });
+
+  it('renders LoopPackageContainer execution grid, empty-grid hint, packaged step count, iteration progress bar, canonical/custom handles, and + Add Step callback', () => {
+    const baseNode = loopControllerNodePlugin.createDefaultNode('loop_pkg', {
+      x: 120,
+      y: 60,
+    });
+    const onAddStepInsideLoop = vi.fn<(loopNodeId: string) => void>();
+    const onParentClick = vi.fn<() => void>();
+
+    const { container, rerender } = renderInReactFlow(
+      <div onClick={onParentClick}>
+        <LoopPackageContainer
+          node={baseNode}
+          selected={false}
+          runtime={undefined}
+          packagedStepCount={0}
+          onAddStepInsideLoop={onAddStepInsideLoop}
+        />
+      </div>,
+    );
+
+    // Execution grid surface and HUD markers
+    const grid = screen.getByTestId('loop-package-grid-loop_pkg');
+    expect(grid.className).toContain('prometheon-loop-grid');
+    expect(grid.style.backgroundSize).toBe(
+      '20px 20px, 20px 20px, 100px 100px, 100px 100px',
+    );
+    expect(grid.textContent).toContain('LOOP EXECUTION GRID • 20px');
+    expect(grid.textContent).toContain('LoopBack → feedback');
+
+    // Empty-grid hint & step count pill when packagedStepCount === 0
+    expect(screen.getByTestId('loop-step-count-loop_pkg').textContent).toBe(
+      'Empty grid',
+    );
+    expect(
+      screen.getByTestId('loop-empty-grid-hint-loop_pkg').textContent,
+    ).toContain(
+      'No steps packaged in this loop yet — click + Add Step or wire continue → Harness → feedback',
+    );
+
+    // Iteration progress bar at 0 / 5
+    expect(screen.getByTestId('node-iteration-loop_pkg').textContent).toBe(
+      'iter 0 / 5',
+    );
+    const initialProgress = screen.getByTestId(
+      'loop-iteration-progress-loop_pkg',
+    );
+    expect(initialProgress.getAttribute('aria-valuenow')).toBe('0');
+    expect(initialProgress.getAttribute('aria-valuemax')).toBe('5');
+
+    // All 5 canonical LoopController handles exist with exact port IDs
+    for (const portId of ['in', 'feedback', 'continue', 'exit', 'break_reason']) {
+      expect(
+        container.querySelector(`[data-handleid="${portId}"]`),
+      ).not.toBeNull();
+    }
+
+    // Clicking + Add Step invokes callback with loopNodeId and stops propagation
+    fireEvent.click(screen.getByTestId('loop-add-step-loop_pkg'));
+    expect(onAddStepInsideLoop).toHaveBeenCalledTimes(1);
+    expect(onAddStepInsideLoop).toHaveBeenCalledWith('loop_pkg');
+    expect(onParentClick).not.toHaveBeenCalled();
+
+    // Rerender with packagedStepCount === 2, active runtime telemetry, selected state, and a custom extra port
+    const extendedNode: FlowNode = {
+      ...baseNode,
+      outputs: [
+        ...baseNode.outputs,
+        {
+          id: 'metrics',
+          label: 'Metrics',
+          data_type: 'Json',
+          required: false,
+          is_loop_feedback: false,
+        },
+      ],
+    };
+
+    const activeRuntime: NodeRuntimeState = {
+      nodeId: 'loop_pkg',
+      status: 'Running',
+      iteration: 3,
+      tokenUsage: {
+        input_tokens: 1800,
+        output_tokens: 700,
+      },
+      quotaStatus: {
+        Warning: {
+          message: '82% session quota used',
+        },
+      },
+      breakReason: null,
+      outputs: {},
+      logAsset: null,
+      error: null,
+    };
+
+    rerender(
+      <ReactFlowProvider>
+        <div onClick={onParentClick}>
+          <LoopPackageContainer
+            node={extendedNode}
+            selected
+            runtime={activeRuntime}
+            packagedStepCount={2}
+            onAddStepInsideLoop={onAddStepInsideLoop}
+          />
+        </div>
+      </ReactFlowProvider>,
+    );
+
+    expect(screen.getByTestId('loop-step-count-loop_pkg').textContent).toBe(
+      '2 steps packaged',
+    );
+    expect(screen.queryByTestId('loop-empty-grid-hint-loop_pkg')).toBeNull();
+    expect(screen.getByTestId('node-iteration-loop_pkg').textContent).toBe(
+      'iter 3 / 5',
+    );
+    const activeProgress = screen.getByTestId(
+      'loop-iteration-progress-loop_pkg',
+    );
+    expect(activeProgress.getAttribute('aria-valuenow')).toBe('3');
+    expect(activeProgress.getAttribute('aria-valuemax')).toBe('5');
+    expect(screen.getByTestId('node-status-loop_pkg').textContent).toBe(
+      'Running',
+    );
+    expect(screen.getByTestId('node-tokens-loop_pkg').textContent).toBe(
+      '2,500 tok',
+    );
+    expect(screen.getByTestId('node-quota-loop_pkg').textContent).toContain(
+      'Quota Warning',
+    );
+    expect(container.querySelector('[data-handleid="metrics"]')).not.toBeNull();
+    expect(container.querySelector('input[type="password"]')).toBeNull();
   });
 });
