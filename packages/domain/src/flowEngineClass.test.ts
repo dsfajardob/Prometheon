@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CANONICAL_PORTS } from '@prometheon/contracts';
 import type { AgentProfile, FlowGraph } from '@prometheon/contracts';
 import { useFlowGraphStore } from './flowGraphStore';
 import {
+  autoLayoutFlowGraph,
   getFlowEngineClass,
+  getNodeCardDimensions,
+  hasNodeCardOverlap,
   turnRoundFlowEngine,
   TurnRoundFlowEngineClass,
 } from './flowEngineClass';
@@ -19,6 +23,7 @@ import {
   parseFlowConfigFile,
   parseFlowConfigFileDocument,
 } from './harnessApiClient';
+import { detectLoopExecutionGroups } from './loopGroups';
 import { createStarterAgents } from './sessionRules';
 import { createParallelFanOutFlow } from './templates';
 import { validateFlowGraph } from './validation';
@@ -137,12 +142,91 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     expect(turn5.consultAgentNames).toEqual([]);
 
     // Footer height adds 36px when consultAgentNames.length > 0
-    expect(turn4.height).toBe(52 + 165 + 24);
-    expect(turn2.height).toBe(52 + 165 + 24 + 36);
+    expect(turn4.height).toBe(64 + 112 + 32);
+    expect(turn2.height).toBe(64 + 224 + 32 + 36);
+    expect(turn5.height).toBe(64 + 224 + 32);
+    expect(turn2.height - turn5.height).toBe(36);
 
     for (let i = 0; i < containers.length; i += 1) {
       for (let j = i + 1; j < containers.length; j += 1) {
         expect(rectsOverlap(containers[i]!, containers[j]!)).toBe(false);
+      }
+    }
+  });
+
+  it('verifies getNodeCardDimensions, zero overlap across all 4 built-in templates + blank flow, and autoLayoutFlowGraph from (0, 0)', () => {
+    const templates = listBuiltInFlowGraphTemplates('/tmp/prometheon-repo');
+    expect(templates).toHaveLength(4);
+
+    for (const tpl of [...templates, createBlankTurnAwareFlow('Blank Check')]) {
+      expect(hasNodeCardOverlap(tpl)).toBe(false);
+      expect(turnRoundFlowEngine.hasNodeCardOverlap(tpl)).toBe(false);
+
+      const containers = turnRoundFlowEngine.computeTurnGroupContainers(tpl);
+      for (let i = 0; i < containers.length; i += 1) {
+        for (let j = i + 1; j < containers.length; j += 1) {
+          expect(rectsOverlap(containers[i]!, containers[j]!)).toBe(false);
+          const a = containers[i]!;
+          const b = containers[j]!;
+          expect(a.x + a.width <= b.x || b.x + b.width <= a.x).toBe(true);
+        }
+      }
+    }
+
+    const sf = createSoftwareFactoryTemplateFlow('/tmp/prometheon-repo');
+    const startNode = sf.nodes.find((n) => 'Start' in n.kind)!;
+    const inputNode = sf.nodes.find((n) => 'Input' in n.kind)!;
+    const loopNode = sf.nodes.find((n) => 'LoopController' in n.kind)!;
+    const gateNode = sf.nodes.find(
+      (n) => 'Harness' in n.kind && n.ui_meta?.gate_role !== null,
+    )!;
+    const agentNode = sf.nodes.find(
+      (n) => 'Harness' in n.kind && n.ui_meta?.gate_role === null,
+    )!;
+
+    expect(getNodeCardDimensions(startNode)).toEqual({ width: 128, height: 48 });
+    expect(getNodeCardDimensions(inputNode)).toEqual({
+      width: 280,
+      height: 176,
+    });
+    expect(getNodeCardDimensions(loopNode)).toEqual({
+      width: 288,
+      height: 210,
+    });
+    expect(getNodeCardDimensions(gateNode)).toEqual({
+      width: 224,
+      height: 112,
+    });
+    expect(getNodeCardDimensions(agentNode)).toEqual({
+      width: 288,
+      height: 224,
+    });
+
+    const scrambled: FlowGraph = {
+      ...sf,
+      nodes: sf.nodes.map((node) => ({
+        ...node,
+        position: { x: 0, y: 0 },
+      })),
+    };
+    expect(hasNodeCardOverlap(scrambled)).toBe(true);
+
+    const laidOut = autoLayoutFlowGraph(scrambled);
+    expect(hasNodeCardOverlap(laidOut)).toBe(false);
+    expect(validateFlowGraph(laidOut)).toEqual(validateFlowGraph(scrambled));
+    for (const node of laidOut.nodes) {
+      expect(node.position.x % 20).toBe(0);
+      expect(node.position.y % 20).toBe(0);
+    }
+
+    const laidOutContainers =
+      turnRoundFlowEngine.computeTurnGroupContainers(laidOut);
+    expect(laidOutContainers).toHaveLength(5);
+    for (let i = 0; i < laidOutContainers.length; i += 1) {
+      for (let j = i + 1; j < laidOutContainers.length; j += 1) {
+        expect(
+          rectsOverlap(laidOutContainers[i]!, laidOutContainers[j]!),
+        ).toBe(false);
       }
     }
   });
@@ -316,6 +400,189 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
       expect(customNode.kind.Harness.cli_bin).toBe('uv');
       expect(customNode.kind.Harness.output_globs).toEqual(['out.md']);
     }
+  });
+
+  it('supports autoLayoutGraph, moveTurnNodes (with loop members), renameFlowTurn, updateEdgeModeAndInteraction, and quickConnectNewAgent', () => {
+    const sf = createSoftwareFactoryTemplateFlow('/tmp/repo');
+    useFlowGraphStore.getState().loadFlow(sf);
+
+    // 1. renameFlowTurn (ignores whitespace-only titles)
+    useFlowGraphStore.getState().renameFlowTurn('turn_1_spec', '   ');
+    expect(
+      useFlowGraphStore
+        .getState()
+        .flowUiMeta?.turns.find((t) => t.id === 'turn_1_spec')?.title,
+    ).toBe('1 Spec');
+
+    useFlowGraphStore
+      .getState()
+      .renameFlowTurn('turn_1_spec', '1 Discovery & Spec');
+    expect(
+      useFlowGraphStore
+        .getState()
+        .flowUiMeta?.turns.find((t) => t.id === 'turn_1_spec')?.title,
+    ).toBe('1 Discovery & Spec');
+    expect(useFlowGraphStore.getState().isDirty).toBe(true);
+
+    // 2. moveTurnNodes translates turn_3_impl LoopController + all packaged loop members snapped to 20px
+    const beforeBackend = useFlowGraphStore
+      .getState()
+      .nodes.find((n) => n.id === 'agent-backend-dev')!.position;
+    const beforeLoop = useFlowGraphStore
+      .getState()
+      .nodes.find((n) => n.id === 'dev-loop')!.position;
+    const beforeArchitect = useFlowGraphStore
+      .getState()
+      .nodes.find((n) => n.id === 'agent-architect')!.position;
+
+    useFlowGraphStore.getState().moveTurnNodes('turn_3_impl', 43, -19);
+    const afterBackend = useFlowGraphStore
+      .getState()
+      .nodes.find((n) => n.id === 'agent-backend-dev')!.position;
+    const afterLoop = useFlowGraphStore
+      .getState()
+      .nodes.find((n) => n.id === 'dev-loop')!.position;
+    const afterArchitect = useFlowGraphStore
+      .getState()
+      .nodes.find((n) => n.id === 'agent-architect')!.position;
+
+    expect(afterLoop).toEqual({
+      x: beforeLoop.x + 40,
+      y: beforeLoop.y - 20,
+    });
+    expect(afterBackend).toEqual({
+      x: beforeBackend.x + 40,
+      y: beforeBackend.y - 20,
+    });
+    expect(afterArchitect).toEqual(beforeArchitect);
+
+    // 3. autoLayoutGraph resolves overlapping nodes cleanly
+    const overlapped = sf.nodes.map((node) => ({
+      ...node,
+      position: { x: 0, y: 0 },
+    }));
+    useFlowGraphStore.setState({ nodes: overlapped, isDirty: false });
+    expect(hasNodeCardOverlap(useFlowGraphStore.getState().toFlowGraph())).toBe(
+      true,
+    );
+    useFlowGraphStore.getState().autoLayoutGraph();
+    expect(hasNodeCardOverlap(useFlowGraphStore.getState().toFlowGraph())).toBe(
+      false,
+    );
+    expect(useFlowGraphStore.getState().isDirty).toBe(true);
+
+    // 4. updateEdgeModeAndInteraction: allow valid Forward interaction change & reject invalid LoopBack target
+    const handoffEdge = useFlowGraphStore
+      .getState()
+      .edges.find((e) => e.id === 'edge-sf-arch-pm')!;
+    const invalidLoopBack = useFlowGraphStore
+      .getState()
+      .updateEdgeModeAndInteraction(handoffEdge.id, 'LoopBack');
+    expect(invalidLoopBack.ok).toBe(false);
+    expect(
+      invalidLoopBack.errors.some((e) => 'InvalidLoopBackTarget' in e),
+    ).toBe(true);
+    expect(useFlowGraphStore.getState().lastConnectionError).toContain(
+      'LoopController feedback port',
+    );
+    expect(
+      useFlowGraphStore
+        .getState()
+        .edges.find((e) => e.id === handoffEdge.id)?.kind,
+    ).toBe('Forward');
+
+    const toConversation = useFlowGraphStore
+      .getState()
+      .updateEdgeModeAndInteraction(handoffEdge.id, 'Forward', 'Conversation');
+    expect(toConversation.ok).toBe(true);
+    expect(useFlowGraphStore.getState().lastConnectionError).toBeNull();
+    expect(
+      useFlowGraphStore
+        .getState()
+        .edges.find((e) => e.id === handoffEdge.id)?.interaction,
+    ).toBe('Conversation');
+
+    // 5. quickConnectNewAgent from Start, Input, LoopController, Harness, and End (returns null)
+    const endNode = useFlowGraphStore
+      .getState()
+      .nodes.find((n) => 'End' in n.kind)!;
+    expect(
+      useFlowGraphStore.getState().quickConnectNewAgent(endNode.id),
+    ).toBeNull();
+
+    const starterAgents = createStarterAgents(1_700_000_000_000);
+    const researcher = starterAgents.find(
+      (a) => a.id === 'agt_starter_researcher',
+    )!;
+
+    const fromInput = useFlowGraphStore
+      .getState()
+      .quickConnectNewAgent('input-workspace', researcher);
+    expect(fromInput).not.toBeNull();
+    expect(useFlowGraphStore.getState().selectedNodeId).toBe(fromInput?.id);
+    const inputEdge = useFlowGraphStore
+      .getState()
+      .edges.find(
+        (e) =>
+          e.source_node === 'input-workspace' && e.target_node === fromInput?.id,
+      );
+    expect(inputEdge?.target_port).toBe(CANONICAL_PORTS.HARNESS_IN_WORKSPACE);
+
+    // Calling quickConnectNewAgent a second time from same source shifts Y by +260 to avoid overlap
+    const fromInputSecond = useFlowGraphStore
+      .getState()
+      .quickConnectNewAgent('input-workspace');
+    expect(fromInputSecond).not.toBeNull();
+    expect(fromInputSecond?.position.x).toBe(fromInput?.position.x);
+    expect(fromInputSecond?.position.y).toBe((fromInput?.position.y ?? 0) + 260);
+
+    const fromStart = useFlowGraphStore
+      .getState()
+      .quickConnectNewAgent('node-start');
+    expect(fromStart).not.toBeNull();
+    expect(
+      useFlowGraphStore
+        .getState()
+        .edges.find(
+          (e) =>
+            e.source_node === 'node-start' && e.target_node === fromStart?.id,
+        )?.target_port,
+    ).toBe(CANONICAL_PORTS.HARNESS_IN_FEEDBACK);
+
+    const fromLoop = useFlowGraphStore
+      .getState()
+      .quickConnectNewAgent('dev-loop');
+    expect(fromLoop).not.toBeNull();
+    const loopExitEdge = useFlowGraphStore
+      .getState()
+      .edges.find(
+        (e) => e.source_node === 'dev-loop' && e.target_node === fromLoop?.id,
+      );
+    expect(loopExitEdge?.source_port).toBe(CANONICAL_PORTS.LOOP_EXIT);
+    expect(loopExitEdge?.target_port).toBe(CANONICAL_PORTS.HARNESS_IN_FEEDBACK);
+
+    const fromHarness = useFlowGraphStore
+      .getState()
+      .quickConnectNewAgent('agent-architect');
+    expect(fromHarness).not.toBeNull();
+    const harnessOutEdge = useFlowGraphStore
+      .getState()
+      .edges.find(
+        (e) =>
+          e.source_node === 'agent-architect' &&
+          e.target_node === fromHarness?.id,
+      );
+    expect(harnessOutEdge?.source_port).toBe(CANONICAL_PORTS.HARNESS_OUT_TEXT);
+    expect(harnessOutEdge?.target_port).toBe(CANONICAL_PORTS.HARNESS_IN_PROMPT);
+    expect(
+      detectLoopExecutionGroups(
+        useFlowGraphStore.getState().nodes,
+        useFlowGraphStore.getState().edges,
+      ),
+    ).toHaveLength(1);
+    expect(validateFlowGraph(useFlowGraphStore.getState().toFlowGraph())).toEqual(
+      [],
+    );
   });
 });
 

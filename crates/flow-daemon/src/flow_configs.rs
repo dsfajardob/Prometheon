@@ -27,6 +27,7 @@ use crate::{
 pub const FLOWS_SUBDIR: &str = "flows";
 pub const FLOW_TEMPLATES_SUBDIR: &str = "flow-templates";
 const FLOW_TEMPLATES_SEEDED_MARKER: &str = ".seeded";
+const FLOW_TEMPLATES_LAYOUT_V2_MARKER: &str = ".layout-v2";
 
 const CANONICAL_TEMPLATE_ORDER: [&str; 4] = [
     "tpl_software_factory",
@@ -189,26 +190,40 @@ pub async fn load_flow_config_document(
     })
 }
 
-/// Seeds `{data_dir}/flow-templates/*.json` once when `.seeded` is absent.
-/// Because `.seeded` is written once, deleting a built-in template permanently removes it.
+/// Seeds `{data_dir}/flow-templates/*.json` once when `.seeded` is absent, and migrates
+/// existing template files once when `.layout-v2` is absent without restoring deleted templates.
 pub async fn ensure_flow_templates_seeded(data_dir: &Path) -> Result<(), DaemonError> {
     let templates_dir = data_dir.join(FLOW_TEMPLATES_SUBDIR);
     let marker_path = templates_dir.join(FLOW_TEMPLATES_SEEDED_MARKER);
-    if marker_path.exists() {
+    let layout_v2_path = templates_dir.join(FLOW_TEMPLATES_LAYOUT_V2_MARKER);
+    let engine = TurnRoundFlowEngine;
+
+    if !marker_path.exists() {
+        tokio::fs::create_dir_all(&templates_dir).await?;
+        for template in preconfigured_flow_graph_templates() {
+            let path = flow_template_config_path(data_dir, &template.id);
+            let config = engine.extract_config_file(&template, true);
+            let pretty = serde_json::to_string_pretty(&config)?;
+            atomic_write_text(&path, &format!("{pretty}\n")).await?;
+        }
+
+        atomic_write_text(&marker_path, "seeded\n").await?;
+        atomic_write_text(&layout_v2_path, "layout-v2\n").await?;
         return Ok(());
     }
 
-    tokio::fs::create_dir_all(&templates_dir).await?;
-    let engine = TurnRoundFlowEngine;
-
-    for template in preconfigured_flow_graph_templates() {
-        let path = flow_template_config_path(data_dir, &template.id);
-        let config = engine.extract_config_file(&template, true);
-        let pretty = serde_json::to_string_pretty(&config)?;
-        atomic_write_text(&path, &format!("{pretty}\n")).await?;
+    if !layout_v2_path.exists() {
+        for template in preconfigured_flow_graph_templates() {
+            let path = flow_template_config_path(data_dir, &template.id);
+            if path.exists() {
+                let config = engine.extract_config_file(&template, true);
+                let pretty = serde_json::to_string_pretty(&config)?;
+                atomic_write_text(&path, &format!("{pretty}\n")).await?;
+            }
+        }
+        atomic_write_text(&layout_v2_path, "layout-v2\n").await?;
     }
 
-    atomic_write_text(&marker_path, "seeded\n").await?;
     Ok(())
 }
 
@@ -474,6 +489,7 @@ mod tests {
         let templates = list_flow_template_graphs(tmp.path()).await?;
         assert_eq!(templates.len(), 4);
         assert!(tmp.path().join(FLOW_TEMPLATES_SUBDIR).join(FLOW_TEMPLATES_SEEDED_MARKER).exists());
+        assert!(tmp.path().join(FLOW_TEMPLATES_SUBDIR).join(FLOW_TEMPLATES_LAYOUT_V2_MARKER).exists());
 
         delete_flow_template_on_disk(tmp.path(), &FlowId::from("tpl_direct_cli_harness")).await?;
         let remaining = list_flow_template_graphs(tmp.path()).await?;
@@ -483,6 +499,49 @@ mod tests {
                 .iter()
                 .any(|t| t.id.as_str() == "tpl_direct_cli_harness")
         );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn layout_v2_migration_refreshes_existing_templates_without_restoring_deleted()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let templates_dir = tmp.path().join(FLOW_TEMPLATES_SUBDIR);
+        tokio::fs::create_dir_all(&templates_dir).await?;
+
+        let engine = TurnRoundFlowEngine;
+        let all_templates = preconfigured_flow_graph_templates();
+        for mut template in all_templates {
+            if template.id.as_str() == "tpl_direct_cli_harness" {
+                // Simulate previously deleted built-in template.
+                continue;
+            }
+            for node in &mut template.nodes {
+                node.position.x = 0.0;
+                node.position.y = 0.0;
+            }
+            let path = flow_template_config_path(tmp.path(), &template.id);
+            let config = engine.extract_config_file(&template, true);
+            let pretty = serde_json::to_string_pretty(&config)?;
+            atomic_write_text(&path, &format!("{pretty}\n")).await?;
+        }
+        atomic_write_text(&templates_dir.join(FLOW_TEMPLATES_SEEDED_MARKER), "seeded\n").await?;
+
+        let migrated = list_flow_template_graphs(tmp.path()).await?;
+        assert_eq!(migrated.len(), 3);
+        assert!(
+            !migrated
+                .iter()
+                .any(|t| t.id.as_str() == "tpl_direct_cli_harness")
+        );
+        assert!(templates_dir.join(FLOW_TEMPLATES_LAYOUT_V2_MARKER).exists());
+
+        let sf = migrated
+            .iter()
+            .find(|t| t.id.as_str() == "tpl_software_factory")
+            .ok_or("missing tpl_software_factory")?;
+        assert!(sf.nodes.iter().any(|n| n.position.x >= 640.0));
 
         Ok(())
     }

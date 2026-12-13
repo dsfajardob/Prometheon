@@ -967,11 +967,11 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
             name: "Software Factory".to_owned(),
             description: "5-turn engineering pipeline (Spec, Planning, Implementation, Review, Integration) with PM, Architect, bounded Backend+Frontend+QA dev loop, and Technical Writer.".to_owned(),
             nodes: vec![
-                start_node("node_start", "Start", pos(40.0, 200.0)),
+                start_node("node_start", "Start", pos(40.0, 260.0)),
                 input_node(
                     "in_workspace",
                     "Workspace Repo",
-                    pos(80.0, 100.0),
+                    pos(280.0, 120.0),
                     placeholder_workspace(),
                     "turn_spec",
                     FlowInputMediaKind::Workspace,
@@ -979,7 +979,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 input_node(
                     "in_brief",
                     "Feature Brief",
-                    pos(80.0, 300.0),
+                    pos(280.0, 360.0),
                     FlowValue::Text("Describe the target feature, constraints, and acceptance criteria.".to_owned()),
                     "turn_spec",
                     FlowInputMediaKind::Text,
@@ -987,7 +987,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 agent_node(
                     "node_pm",
                     "PM",
-                    pos(360.0, 200.0),
+                    pos(640.0, 240.0),
                     "claude",
                     "Turn 1 (Spec): Produce prioritized Kanban cards and acceptance criteria for {{prompt}}.",
                     vec!["docs/cards.json"],
@@ -1003,7 +1003,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 agent_node(
                     "node_architect",
                     "Architect",
-                    pos(660.0, 200.0),
+                    pos(1040.0, 240.0),
                     "claude",
                     "Turn 2 (Planning): Produce system architecture and interface plan from {{prompt}}.",
                     vec!["docs/architecture.md"],
@@ -1019,7 +1019,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 loop_node(
                     "dev-loop",
                     "Dev & QA Loop",
-                    pos(960.0, 200.0),
+                    pos(1440.0, 200.0),
                     4,
                     "turn_impl",
                     "round_2",
@@ -1028,7 +1028,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 agent_node(
                     "node_backend",
                     "Backend Dev",
-                    pos(1260.0, 110.0),
+                    pos(1500.0, 120.0),
                     "codex",
                     "Turn 3 (Implementation): Implement strictly typed backend crates and tests.",
                     vec!["crates/**/*.rs"],
@@ -1044,7 +1044,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 agent_node(
                     "node_frontend",
                     "Frontend Dev",
-                    pos(1560.0, 110.0),
+                    pos(1500.0, 400.0),
                     "claude",
                     "Turn 3 (Implementation): Implement React/TS UI wired to backend contracts: {{prompt}}",
                     vec!["packages/**/*"],
@@ -1060,11 +1060,11 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 agent_node(
                     "node_qa",
                     "QA",
-                    pos(1560.0, 320.0),
+                    pos(1860.0, 260.0),
                     "claude",
                     "Turn 4 (Review): Run checks, audit diffs, and emit approval verdict.",
                     vec!["qa-verdict.json"],
-                    "turn_review",
+                    "turn_impl",
                     "round_2",
                     Some("dev-loop"),
                     Some(FlowGateRole::LoopRouter),
@@ -1076,7 +1076,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 agent_node(
                     "node_writer",
                     "Technical Writer",
-                    pos(1260.0, 440.0),
+                    pos(2300.0, 240.0),
                     "claude",
                     "Turn 5 (Integration): Consolidate final release guide and change summary.",
                     vec!["docs/guide.md"],
@@ -1089,7 +1089,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                     "Specs & Documentation Writer",
                     OutputKind::Text,
                 ),
-                end_node("node_end", "End", pos(1560.0, 440.0)),
+                end_node("node_end", "End", pos(2680.0, 300.0)),
             ],
             edges: vec![
                 edge(
@@ -1245,11 +1245,11 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
             name: "Nano Banana Asset Studio".to_owned(),
             description: "Visual asset studio pairing Workspace + Image Input with PM creative brief and a bounded Nano Banana Artist (agy) + QA visual review loop.".to_owned(),
             nodes: vec![
-                start_node("node_start", "Start", pos(40.0, 200.0)),
+                start_node("node_start", "Start", pos(40.0, 260.0)),
                 input_node(
                     "in_workspace",
                     "Asset Workspace",
-                    pos(80.0, 100.0),
+                    pos(280.0, 120.0),
                     placeholder_workspace(),
                     "turn_brief",
                     FlowInputMediaKind::Workspace,
@@ -1257,7 +1257,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 input_node(
                     "in_image",
                     "Reference Image",
-                    pos(80.0, 300.0),
+                    pos(280.0, 360.0),
                     placeholder_image_asset("in_image"),
                     "turn_brief",
                     FlowInputMediaKind::Image,
@@ -1265,7 +1265,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 agent_node(
                     "node_pm",
                     "PM",
-                    pos(380.0, 200.0),
+                    pos(640.0, 240.0),
                     "claude",
                     "Define art direction, asset specs, and deliverables from workspace & reference image.",
                     vec!["docs/asset-brief.md"],
@@ -1281,7 +1281,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 loop_node(
                     "asset-loop",
                     "Asset Review Loop",
-                    pos(680.0, 200.0),
+                    pos(1000.0, 200.0),
                     3,
                     "turn_gen",
                     "round_2",
@@ -1290,7 +1290,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 agent_node(
                     "node_artist",
                     "Nano Banana Artist",
-                    pos(980.0, 160.0),
+                    pos(1060.0, 240.0),
                     "agy",
                     "Invoke Antigravity Nano Banana (`agy --skill image-generator`) to generate PNG/WebP/GLB assets.",
                     vec!["assets/**/*"],
@@ -1306,11 +1306,11 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 agent_node(
                     "node_qa",
                     "QA",
-                    pos(1280.0, 240.0),
+                    pos(1420.0, 240.0),
                     "claude",
                     "Review generated visual asset quality and alignment with creative brief: {{prompt}}",
                     vec!["qa-verdict.json"],
-                    "turn_review",
+                    "turn_gen",
                     "round_2",
                     Some("asset-loop"),
                     Some(FlowGateRole::LoopRouter),
@@ -1319,7 +1319,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                     "Quality Assurance",
                     OutputKind::Verdict,
                 ),
-                end_node("node_end", "End", pos(1540.0, 200.0)),
+                end_node("node_end", "End", pos(1860.0, 300.0)),
             ],
             edges: vec![
                 edge(
@@ -1436,11 +1436,11 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
             name: "Code & QA Verification Loop".to_owned(),
             description: "Workspace + Code Input -> Architect -> bounded Backend Dev & QA verification loop -> Technical Writer.".to_owned(),
             nodes: vec![
-                start_node("node_start", "Start", pos(40.0, 200.0)),
+                start_node("node_start", "Start", pos(40.0, 260.0)),
                 input_node(
                     "in_workspace",
                     "Code Workspace",
-                    pos(80.0, 100.0),
+                    pos(280.0, 120.0),
                     placeholder_workspace(),
                     "turn_arch",
                     FlowInputMediaKind::Workspace,
@@ -1448,7 +1448,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 input_node(
                     "in_code",
                     "Code Task",
-                    pos(80.0, 300.0),
+                    pos(280.0, 360.0),
                     FlowValue::Text("Specify the module, target files, and test expectations.".to_owned()),
                     "turn_arch",
                     FlowInputMediaKind::Code,
@@ -1456,7 +1456,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 agent_node(
                     "node_architect",
                     "Architect",
-                    pos(380.0, 200.0),
+                    pos(640.0, 240.0),
                     "claude",
                     "Design module contracts and verification checklist for {{prompt}}.",
                     vec!["docs/architecture.md"],
@@ -1472,7 +1472,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 loop_node(
                     "code-qa-loop",
                     "Code & QA Loop",
-                    pos(680.0, 200.0),
+                    pos(1000.0, 200.0),
                     4,
                     "turn_verify",
                     "round_2",
@@ -1481,7 +1481,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 agent_node(
                     "node_backend",
                     "Backend Dev",
-                    pos(980.0, 140.0),
+                    pos(1060.0, 240.0),
                     "codex",
                     "Implement backend code changes and run cargo tests.",
                     vec!["crates/**/*.rs"],
@@ -1497,7 +1497,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 agent_node(
                     "node_qa",
                     "QA",
-                    pos(1280.0, 140.0),
+                    pos(1420.0, 240.0),
                     "claude",
                     "Audit backend code changes and emit verdict: {{prompt}}",
                     vec!["qa-verdict.json"],
@@ -1513,7 +1513,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 agent_node(
                     "node_writer",
                     "Technical Writer",
-                    pos(980.0, 360.0),
+                    pos(1860.0, 240.0),
                     "claude",
                     "Document verified implementation and API usage.",
                     vec!["docs/guide.md"],
@@ -1526,7 +1526,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                     "Specs & Documentation Writer",
                     OutputKind::Text,
                 ),
-                end_node("node_end", "End", pos(1280.0, 360.0)),
+                end_node("node_end", "End", pos(2240.0, 300.0)),
             ],
             edges: vec![
                 edge(
@@ -1643,11 +1643,11 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
             name: "Direct CLI Harness Session".to_owned(),
             description: "Lightweight single-turn direct CLI harness session: Workspace + Text Input -> Antigravity (agy).".to_owned(),
             nodes: vec![
-                start_node("node_start", "Start", pos(40.0, 200.0)),
+                start_node("node_start", "Start", pos(40.0, 260.0)),
                 input_node(
                     "in_workspace",
                     "Workspace Repo",
-                    pos(80.0, 100.0),
+                    pos(280.0, 120.0),
                     placeholder_workspace(),
                     "turn_session",
                     FlowInputMediaKind::Workspace,
@@ -1655,7 +1655,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 input_node(
                     "in_text",
                     "Prompt Input",
-                    pos(80.0, 300.0),
+                    pos(280.0, 360.0),
                     FlowValue::Text("Run a direct Antigravity CLI harness task in the workspace.".to_owned()),
                     "turn_session",
                     FlowInputMediaKind::Text,
@@ -1663,7 +1663,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                 agent_node(
                     "node_antigravity",
                     "Antigravity",
-                    pos(420.0, 200.0),
+                    pos(640.0, 240.0),
                     "agy",
                     "{{prompt}}",
                     vec!["**/*"],
@@ -1676,7 +1676,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
                     "CLI Harness",
                     OutputKind::Any,
                 ),
-                end_node("node_end", "End", pos(720.0, 200.0)),
+                end_node("node_end", "End", pos(980.0, 300.0)),
             ],
             edges: vec![
                 edge(
@@ -1920,6 +1920,27 @@ mod tests {
                 "template '{}' failed validate_flow: {validation:?}",
                 template.id
             );
+
+            let non_loop_nodes: Vec<&FlowNode> = template
+                .nodes
+                .iter()
+                .filter(|node| !matches!(node.kind, NodeKind::LoopController { .. }))
+                .collect();
+            for (idx, node_a) in non_loop_nodes.iter().enumerate() {
+                for node_b in non_loop_nodes.iter().skip(idx + 1) {
+                    let dx = (node_a.position.x - node_b.position.x).abs();
+                    let dy = (node_a.position.y - node_b.position.y).abs();
+                    assert!(
+                        dx >= 240.0 || dy >= 150.0,
+                        "template '{}' has colliding nodes '{}' ({:?}) and '{}' ({:?})",
+                        template.id,
+                        node_a.id,
+                        node_a.position,
+                        node_b.id,
+                        node_b.position
+                    );
+                }
+            }
         }
     }
 
