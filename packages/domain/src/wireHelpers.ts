@@ -1,0 +1,223 @@
+import type {
+  ApiErrorEnvelope,
+  FieldValidationError,
+  OutputKind,
+} from '@prometheon/contracts';
+
+export class Spec002ApiError extends Error {
+  readonly status: number;
+  readonly detail: string;
+  readonly fields: readonly FieldValidationError[];
+
+  constructor(
+    status: number,
+    detail: string,
+    fields: readonly FieldValidationError[] = [],
+  ) {
+    super(detail);
+    this.name = 'Spec002ApiError';
+    this.status = status;
+    this.detail = detail;
+    this.fields = fields;
+  }
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function expectRecord(
+  value: unknown,
+  field: string,
+): Record<string, unknown> {
+  if (!isRecord(value)) {
+    throw new Error(`Expected object for ${field}`);
+  }
+  return value;
+}
+
+export function expectArray(value: unknown, field: string): unknown[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`Expected array for ${field}`);
+  }
+  return value;
+}
+
+export function expectString(value: unknown, field: string): string {
+  if (typeof value !== 'string') {
+    throw new Error(`Expected string for ${field}`);
+  }
+  return value;
+}
+
+export function expectNumber(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new Error(`Expected finite number for ${field}`);
+  }
+  return value;
+}
+
+export function expectBoolean(value: unknown, field: string): boolean {
+  if (typeof value !== 'boolean') {
+    throw new Error(`Expected boolean for ${field}`);
+  }
+  return value;
+}
+
+export function expectNullableString(
+  value: unknown,
+  field: string,
+): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  return expectString(value, field);
+}
+
+export function expectNullableNumber(
+  value: unknown,
+  field: string,
+): number | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  return expectNumber(value, field);
+}
+
+export function expectStringArray(value: unknown, field: string): string[] {
+  return expectArray(value, field).map((item, idx) =>
+    expectString(item, `${field}[${String(idx)}]`),
+  );
+}
+
+export function parseOutputKind(value: unknown, field: string): OutputKind {
+  switch (value) {
+    case 'Text':
+    case 'Code':
+    case 'Data':
+    case 'Verdict':
+    case 'Asset':
+      return value;
+    default:
+      throw new Error(`Invalid OutputKind for ${field}`);
+  }
+}
+
+export function parseNullableOutputKind(
+  value: unknown,
+  field: string,
+): OutputKind | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  return parseOutputKind(value, field);
+}
+
+export function parseFieldValidationError(
+  value: unknown,
+  field: string,
+): FieldValidationError {
+  const rec = expectRecord(value, field);
+  return {
+    field: expectString(rec['field'], `${field}.field`),
+    code: expectString(rec['code'], `${field}.code`),
+    message: expectString(rec['message'], `${field}.message`),
+  };
+}
+
+function tryParseApiErrorEnvelope(value: unknown): ApiErrorEnvelope | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const rawStatus = value['status'];
+  const rawDetail = value['detail'];
+  if (
+    typeof rawStatus !== 'number' ||
+    !Number.isFinite(rawStatus) ||
+    typeof rawDetail !== 'string'
+  ) {
+    return null;
+  }
+  const rawFields = value['fields'];
+  if (rawFields === undefined) {
+    return {
+      status: rawStatus,
+      detail: rawDetail,
+      fields: [],
+    };
+  }
+  if (!Array.isArray(rawFields)) {
+    return null;
+  }
+  try {
+    const fields = rawFields.map((item, idx) =>
+      parseFieldValidationError(item, `fields[${String(idx)}]`),
+    );
+    return {
+      status: rawStatus,
+      detail: rawDetail,
+      fields,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeBaseUrl(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/, '');
+}
+
+async function throwForErrorResponse(response: Response): Promise<never> {
+  const status = response.status;
+  const fallbackMessage = response.statusText || `HTTP ${String(status)}`;
+  let rawText = '';
+  try {
+    rawText = await response.text();
+  } catch {
+    throw new Spec002ApiError(status, fallbackMessage, []);
+  }
+
+  if (rawText.trim().length > 0) {
+    try {
+      const parsedJson: unknown = JSON.parse(rawText);
+      const envelope = tryParseApiErrorEnvelope(parsedJson);
+      if (envelope !== null) {
+        throw new Spec002ApiError(status, envelope.detail, envelope.fields);
+      }
+    } catch (err: unknown) {
+      if (err instanceof Spec002ApiError) {
+        throw err;
+      }
+    }
+    throw new Spec002ApiError(status, rawText, []);
+  }
+
+  throw new Spec002ApiError(status, fallbackMessage, []);
+}
+
+export async function fetchJson<T>(
+  url: string,
+  init: RequestInit,
+  parser: (raw: unknown) => T,
+): Promise<T> {
+  const response = await fetch(url, init);
+  if (!response.ok) {
+    return throwForErrorResponse(response);
+  }
+  const text = await response.text();
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parser(parsed);
+  } catch (err: unknown) {
+    const detail =
+      err instanceof Error ? err.message : 'Failed to parse JSON response';
+    throw new Spec002ApiError(response.status, detail, []);
+  }
+}
+
+export async function fetchVoid(url: string, init: RequestInit): Promise<void> {
+  const response = await fetch(url, init);
+  if (!response.ok) {
+    return throwForErrorResponse(response);
+  }
+}

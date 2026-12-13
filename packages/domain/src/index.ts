@@ -9,5 +9,8 @@ export * from './runTelemetryStore';
 export * from './apiClient';
 export * from './agentFormRules';
 export * from './spec002ApiClient';
+export * from './spec003ApiClient';
 export * from './projectStore';
 export * from './agentRosterStore';
+export * from './sessionRules';
+export * from './sessionStore';

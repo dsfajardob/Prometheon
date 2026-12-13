@@ -19,12 +19,14 @@ describe('useNavigationStore', () => {
     window.localStorage.clear();
   });
 
-  it('starts on the flows page with the default local workspace project at 1440x900 baseline', () => {
+  it('starts on the home page with the default local workspace project at 1440x900 baseline', () => {
     expect(window.innerWidth).toBe(1440);
     expect(window.innerHeight).toBe(900);
 
     const state = useNavigationStore.getState();
-    expect(state.activePage).toBe('flows');
+    expect(state.activePage).toBe('home');
+    expect(state.activeSessionId).toBeNull();
+    expect(state.activeSessionTab).toBe('summary');
     expect(state.sidebarCollapsed).toBe(false);
     expect(state.activeProjectId).toBe(DEFAULT_PROJECT_ID);
     expect(state.projects).toEqual([
@@ -64,6 +66,34 @@ describe('useNavigationStore', () => {
 
     useNavigationStore.getState().setSidebarCollapsed(true);
     expect(useNavigationStore.getState().sidebarCollapsed).toBe(true);
+  });
+
+  it('opens, switches tabs, closes sessions, and clears activeSessionId when clicking home', () => {
+    useNavigationStore.getState().setActivePage('agents');
+    useNavigationStore.getState().openSession('ses_01', 'board');
+    expect(useNavigationStore.getState().activePage).toBe('home');
+    expect(useNavigationStore.getState().activeSessionId).toBe('ses_01');
+    expect(useNavigationStore.getState().activeSessionTab).toBe('board');
+
+    useNavigationStore.getState().setActiveSessionTab('plan');
+    expect(useNavigationStore.getState().activeSessionTab).toBe('plan');
+
+    // Navigating to a non-home page preserves activeSessionId
+    useNavigationStore.getState().setActivePage('agents');
+    expect(useNavigationStore.getState().activePage).toBe('agents');
+    expect(useNavigationStore.getState().activeSessionId).toBe('ses_01');
+
+    // Clicking Home clears activeSessionId so the Home overview is shown
+    useNavigationStore.getState().setActivePage('home');
+    expect(useNavigationStore.getState().activePage).toBe('home');
+    expect(useNavigationStore.getState().activeSessionId).toBeNull();
+
+    // Default tab when opening without explicit tab is summary, and closeSession clears it
+    useNavigationStore.getState().openSession('ses_02');
+    expect(useNavigationStore.getState().activeSessionId).toBe('ses_02');
+    expect(useNavigationStore.getState().activeSessionTab).toBe('summary');
+    useNavigationStore.getState().closeSession();
+    expect(useNavigationStore.getState().activeSessionId).toBeNull();
   });
 
   it('adds, selects, and removes projects with localStorage persistence and default deletion guard', () => {
