@@ -1,0 +1,429 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactElement } from 'react';
+import type {
+  EdgeKind,
+  FlowId,
+  FlowNode,
+  FlowSummary,
+  NodeId,
+  NodeKindTag,
+  NodePosition,
+  PluginRegistry,
+  RunEvent,
+} from '@prometheon/contracts';
+import {
+  FlowApiError,
+  createBoundedLoopFlow,
+  createFlowApiClient,
+  createParallelFanOutFlow,
+  formatValidationError,
+  useFlowGraphStore,
+  useRunTelemetryStore,
+} from '@prometheon/domain';
+import type {
+  FlowApiClient,
+  WebSocketConnectionState,
+} from '@prometheon/domain';
+import { ErrorBanner } from '@prometheon/ui';
+import { FlowCanvas } from './FlowCanvas';
+import { LazyInspectorHost } from './LazyInspectorHost';
+import { WorkbenchToolbar } from './WorkbenchToolbar';
+import { resolveApiBaseUrl } from './origin';
+import { createDefaultPluginRegistry } from './registry';
+
+export interface FlowWorkbenchProps {
+  readonly apiBaseUrl?: string;
+  readonly apiClient?: FlowApiClient;
+  readonly registry?: PluginRegistry;
+}
+
+function formatApiErrorMessages(err: unknown, fallback: string): string[] {
+  if (err instanceof FlowApiError) {
+    if (err.validationErrors.length > 0) {
+      const formatted = err.validationErrors.map((validationErr) =>
+        formatValidationError(validationErr),
+      );
+      if (err.message.trim().length > 0) {
+        return [err.message, ...formatted];
+      }
+      return formatted;
+    }
+    return [err.message.trim().length > 0 ? err.message : fallback];
+  }
+  if (err instanceof Error && err.message.trim().length > 0) {
+    return [err.message];
+  }
+  return [fallback];
+}
+
+function getNodeIdPrefix(kind: NodeKindTag): string {
+  switch (kind) {
+    case 'Input':
+      return 'input';
+    case 'Harness':
+      return 'harness';
+    case 'LoopController':
+      return 'loop';
+    default:
+      return kind satisfies never;
+  }
+}
+
+function allocateNodeId(
+  existingNodes: readonly FlowNode[],
+  kind: NodeKindTag,
+): NodeId {
+  const existingIds = new Set<string>(existingNodes.map((node) => node.id));
+  const prefix = getNodeIdPrefix(kind);
+  let index = existingNodes.length + 1;
+  while (existingIds.has(`${prefix}-${String(index)}`)) {
+    index += 1;
+  }
+  return `${prefix}-${String(index)}`;
+}
+
+function allocateNodePosition(existingCount: number): NodePosition {
+  const col = existingCount % 4;
+  const row = Math.floor(existingCount / 4) % 4;
+  return {
+    x: 120 + col * 140,
+    y: 120 + row * 120,
+  };
+}
+
+export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
+  const { apiBaseUrl, apiClient, registry } = props;
+
+  const resolvedApiBaseUrl = useMemo<string>(
+    () => apiBaseUrl ?? resolveApiBaseUrl(),
+    [apiBaseUrl],
+  );
+
+  const resolvedApiClient = useMemo<FlowApiClient>(
+    () => apiClient ?? createFlowApiClient(resolvedApiBaseUrl),
+    [apiClient, resolvedApiBaseUrl],
+  );
+
+  const resolvedRegistry = useMemo<PluginRegistry>(
+    () => registry ?? createDefaultPluginRegistry(),
+    [registry],
+  );
+
+  const nodes = useFlowGraphStore((state) => state.nodes);
+  const selectedNodeId = useFlowGraphStore((state) => state.selectedNodeId);
+  const validationErrors = useFlowGraphStore((state) => state.validationErrors);
+  const lastConnectionError = useFlowGraphStore(
+    (state) => state.lastConnectionError,
+  );
+  const clearConnectionError = useFlowGraphStore(
+    (state) => state.clearConnectionError,
+  );
+  const loadFlow = useFlowGraphStore((state) => state.loadFlow);
+  const addNode = useFlowGraphStore((state) => state.addNode);
+  const updateNode = useFlowGraphStore((state) => state.updateNode);
+  const removeNode = useFlowGraphStore((state) => state.removeNode);
+  const selectNode = useFlowGraphStore((state) => state.selectNode);
+
+  const [edgeMode, setEdgeMode] = useState<EdgeKind>('Forward');
+  const [savedFlows, setSavedFlows] = useState<readonly FlowSummary[]>([]);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isStartingRun, setIsStartingRun] = useState<boolean>(false);
+  const [isCancellingRun, setIsCancellingRun] = useState<boolean>(false);
+  const [isLoadingFlow, setIsLoadingFlow] = useState<boolean>(false);
+  const [apiErrors, setApiErrors] = useState<readonly string[]>([]);
+
+  const unsubscribeStreamRef = useRef<(() => void) | null>(null);
+
+  const disconnectRunStream = useCallback((): void => {
+    const activeUnsub = unsubscribeStreamRef.current;
+    if (activeUnsub !== null) {
+      unsubscribeStreamRef.current = null;
+      activeUnsub();
+    }
+  }, []);
+
+  useEffect(() => {
+    return (): void => {
+      disconnectRunStream();
+    };
+  }, [disconnectRunStream]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void resolvedApiClient
+      .listFlows()
+      .then((flows) => {
+        if (!cancelled) {
+          setSavedFlows(flows);
+        }
+      })
+      .catch((): void => {
+        // Silent on initial boot if daemon is offline; users can retry via refresh.
+      });
+    return (): void => {
+      cancelled = true;
+    };
+  }, [resolvedApiClient]);
+
+  const handleRefreshSavedFlows = useCallback((): void => {
+    void resolvedApiClient
+      .listFlows()
+      .then((flows) => {
+        setSavedFlows(flows);
+      })
+      .catch((err: unknown) => {
+        setApiErrors(
+          formatApiErrorMessages(err, 'Failed to fetch saved flows.'),
+        );
+      });
+  }, [resolvedApiClient]);
+
+  const handleLoadTemplate = useCallback(
+    (template: 'parallel-fanout' | 'bounded-loop'): void => {
+      disconnectRunStream();
+      useRunTelemetryStore.getState().reset();
+      setApiErrors([]);
+      switch (template) {
+        case 'parallel-fanout':
+          loadFlow(createParallelFanOutFlow());
+          break;
+        case 'bounded-loop':
+          loadFlow(createBoundedLoopFlow());
+          break;
+        default: {
+          const exhaustive: never = template;
+          throw new Error(`Unknown template: ${String(exhaustive)}`);
+        }
+      }
+    },
+    [disconnectRunStream, loadFlow],
+  );
+
+  const handleSelectSavedFlow = useCallback(
+    (flowId: FlowId): void => {
+      setIsLoadingFlow(true);
+      setApiErrors([]);
+      void resolvedApiClient
+        .getFlow(flowId)
+        .then((graph) => {
+          disconnectRunStream();
+          useRunTelemetryStore.getState().reset();
+          loadFlow(graph);
+        })
+        .catch((err: unknown) => {
+          setApiErrors(formatApiErrorMessages(err, 'Failed to load flow.'));
+        })
+        .finally(() => {
+          setIsLoadingFlow(false);
+        });
+    },
+    [disconnectRunStream, loadFlow, resolvedApiClient],
+  );
+
+  const handleAddNodeKind = useCallback(
+    (kind: NodeKindTag): void => {
+      const currentNodes = useFlowGraphStore.getState().nodes;
+      const plugin = resolvedRegistry.nodes[kind];
+      const nextId = allocateNodeId(currentNodes, kind);
+      const nextPos = allocateNodePosition(currentNodes.length);
+      const createdNode = plugin.createDefaultNode(nextId, nextPos);
+      addNode(createdNode);
+    },
+    [addNode, resolvedRegistry],
+  );
+
+  const handleSave = useCallback((): void => {
+    const graph = useFlowGraphStore.getState().toFlowGraph();
+    const previouslySelected = useFlowGraphStore.getState().selectedNodeId;
+    setIsSaving(true);
+    setApiErrors([]);
+    void resolvedApiClient
+      .saveFlow(graph)
+      .then((saved) => {
+        loadFlow(saved);
+        if (
+          previouslySelected !== null &&
+          saved.nodes.some((node) => node.id === previouslySelected)
+        ) {
+          selectNode(previouslySelected);
+        }
+        return resolvedApiClient
+          .listFlows()
+          .then((flows) => {
+            setSavedFlows(flows);
+          })
+          .catch((): void => {
+            // Save succeeded; ignore optional list refresh errors.
+          });
+      })
+      .catch((err: unknown) => {
+        setApiErrors(formatApiErrorMessages(err, 'Failed to save flow.'));
+      })
+      .finally(() => {
+        setIsSaving(false);
+      });
+  }, [loadFlow, resolvedApiClient, selectNode]);
+
+  const handleRun = useCallback((): void => {
+    const graphState = useFlowGraphStore.getState();
+    if (graphState.validationErrors.length > 0) {
+      setApiErrors(
+        graphState.validationErrors.map((err) => formatValidationError(err)),
+      );
+      return;
+    }
+
+    disconnectRunStream();
+    setIsStartingRun(true);
+    setApiErrors([]);
+
+    void resolvedApiClient
+      .startRun(graphState.flowId)
+      .then((started) => {
+        const telemetry = useRunTelemetryStore.getState();
+        telemetry.beginRun(started.run_id);
+        const unsubscribe = resolvedApiClient.connectRunEvents(started.run_id, {
+          onEvent: (event: RunEvent): void => {
+            useRunTelemetryStore.getState().applyRunEvent(event);
+          },
+          onStateChange: (wsState: WebSocketConnectionState): void => {
+            useRunTelemetryStore.getState().setWsState(wsState);
+          },
+        });
+        unsubscribeStreamRef.current = unsubscribe;
+      })
+      .catch((err: unknown) => {
+        setApiErrors(formatApiErrorMessages(err, 'Failed to start flow run.'));
+      })
+      .finally(() => {
+        setIsStartingRun(false);
+      });
+  }, [disconnectRunStream, resolvedApiClient]);
+
+  const handleCancel = useCallback((): void => {
+    const activeRunId = useRunTelemetryStore.getState().activeRunId;
+    if (activeRunId === null) {
+      return;
+    }
+    setIsCancellingRun(true);
+    setApiErrors([]);
+    void resolvedApiClient
+      .cancelRun(activeRunId)
+      .then((response) => {
+        if (response.cancelled) {
+          const current = useRunTelemetryStore.getState();
+          if (
+            current.activeRunId === response.run_id &&
+            (current.runStatus === 'Queued' || current.runStatus === 'Running')
+          ) {
+            current.applyRunEvent({
+              RunStateChanged: {
+                run_id: response.run_id,
+                status: 'Cancelled',
+                timestamp_unix_ms: Date.now(),
+                error: null,
+              },
+            });
+          }
+        }
+      })
+      .catch((err: unknown) => {
+        setApiErrors(formatApiErrorMessages(err, 'Failed to cancel run.'));
+      })
+      .finally(() => {
+        setIsCancellingRun(false);
+      });
+  }, [resolvedApiClient]);
+
+  const handleCloseInspector = useCallback((): void => {
+    selectNode(null);
+  }, [selectNode]);
+
+  const handleDismissBanner = useCallback((): void => {
+    clearConnectionError();
+    setApiErrors([]);
+  }, [clearConnectionError]);
+
+  const selectedNode: FlowNode | null = useMemo(
+    () =>
+      selectedNodeId !== null
+        ? (nodes.find((node) => node.id === selectedNodeId) ?? null)
+        : null,
+    [nodes, selectedNodeId],
+  );
+
+  const bannerMessages = useMemo<readonly string[]>(() => {
+    const messages: string[] = [];
+    if (lastConnectionError !== null && lastConnectionError.length > 0) {
+      messages.push(lastConnectionError);
+    }
+    for (const validationError of validationErrors) {
+      messages.push(formatValidationError(validationError));
+    }
+    for (const apiError of apiErrors) {
+      messages.push(apiError);
+    }
+    return messages;
+  }, [lastConnectionError, validationErrors, apiErrors]);
+
+  const bannerTitle =
+    lastConnectionError !== null
+      ? 'Connection Rejected'
+      : apiErrors.length > 0
+        ? 'API / Validation Error'
+        : 'Graph Validation Error';
+
+  const canDismissBanner = lastConnectionError !== null || apiErrors.length > 0;
+
+  return (
+    <div
+      data-testid="flow-workbench"
+      className="flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100"
+    >
+      <WorkbenchToolbar
+        edgeMode={edgeMode}
+        savedFlows={savedFlows}
+        isSaving={isSaving}
+        isStartingRun={isStartingRun}
+        isCancellingRun={isCancellingRun}
+        isLoadingFlow={isLoadingFlow}
+        onChangeEdgeMode={setEdgeMode}
+        onLoadTemplate={handleLoadTemplate}
+        onSelectSavedFlow={handleSelectSavedFlow}
+        onRefreshSavedFlows={handleRefreshSavedFlows}
+        onAddNodeKind={handleAddNodeKind}
+        onSave={handleSave}
+        onRun={handleRun}
+        onCancel={handleCancel}
+      />
+
+      {bannerMessages.length > 0 ? (
+        <div className="shrink-0 border-b border-slate-800 bg-slate-950 px-3 py-2">
+          <ErrorBanner
+            title={bannerTitle}
+            messages={bannerMessages}
+            testId="workbench-error-banner"
+            {...(canDismissBanner ? { onDismiss: handleDismissBanner } : {})}
+          />
+        </div>
+      ) : null}
+
+      <main className="relative flex min-h-0 flex-1 overflow-hidden">
+        <div className="h-full min-w-0 flex-1">
+          <FlowCanvas registry={resolvedRegistry} edgeMode={edgeMode} />
+        </div>
+
+        {selectedNode !== null ? (
+          <LazyInspectorHost
+            node={selectedNode}
+            registry={resolvedRegistry}
+            apiBaseUrl={resolvedApiBaseUrl}
+            onClose={handleCloseInspector}
+            onUpdateNode={updateNode}
+            onDeleteNode={removeNode}
+          />
+        ) : null}
+      </main>
+    </div>
+  );
+}

@@ -1,0 +1,56 @@
+import { createRequire } from 'node:module';
+import tailwindcss from '@tailwindcss/vite';
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+import type { UserConfig } from 'vite';
+
+const inspectorsRequire = createRequire(
+  new URL('../inspectors/package.json', import.meta.url),
+);
+const xtermCssPath: string = inspectorsRequire.resolve(
+  '@xterm/xterm/css/xterm.css',
+);
+
+const config: UserConfig = defineConfig({
+  plugins: [react(), tailwindcss()],
+  resolve: {
+    alias: {
+      '@xterm/xterm/css/xterm.css': xtermCssPath,
+    },
+  },
+  server: {
+    port: 5173,
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:3000',
+        changeOrigin: true,
+        ws: true,
+      },
+    },
+  },
+  build: {
+    outDir: 'dist',
+    emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id: string): string | undefined {
+          if (id.includes('@xterm/')) {
+            return 'xterm';
+          }
+          if (id.includes('@xyflow/')) {
+            return 'xyflow';
+          }
+          if (
+            id.includes('node_modules/react/') ||
+            id.includes('node_modules/react-dom/')
+          ) {
+            return 'react-vendor';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
+});
+
+export default config;
