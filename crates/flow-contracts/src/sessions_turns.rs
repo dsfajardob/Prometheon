@@ -1,0 +1,448 @@
+use std::{fmt, path::PathBuf};
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+use crate::{
+    AgentId, AssetKind, Blake3Hash, OutputKind, ProjectId, RunId, TokenUsage,
+    generate_prefixed_ulid,
+};
+
+// ─── BRANDED PREFIXED ULID IDENTIFIERS FOR SESSIONS, TURNS & CARDS ──────────
+
+macro_rules! impl_session_prefixed_id {
+    ($name:ident, $prefix:literal) => {
+        impl $name {
+            #[must_use]
+            pub fn new(value: impl Into<String>) -> Self {
+                Self(value.into())
+            }
+
+            #[must_use]
+            pub fn generate() -> Self {
+                Self(generate_prefixed_ulid($prefix))
+            }
+
+            #[must_use]
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl AsRef<str> for $name {
+            fn as_ref(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl From<&str> for $name {
+            fn from(value: &str) -> Self {
+                Self(value.to_owned())
+            }
+        }
+
+        impl From<String> for $name {
+            fn from(value: String) -> Self {
+                Self(value)
+            }
+        }
+    };
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct SessionId(pub String); // "ses_01J..."
+impl_session_prefixed_id!(SessionId, "ses");
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct TurnId(pub String); // "trn_01J..."
+impl_session_prefixed_id!(TurnId, "trn");
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct CardId(pub String); // "crd_01J..."
+impl_session_prefixed_id!(CardId, "crd");
+
+// ─── 1. HOST FILESYSTEM FOLDER BROWSER CONTRACTS ────────────────────────────
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FsShortcut {
+    pub label: String,
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FsDirectoryEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_writable_on_disk: bool,
+    pub git_branch: Option<String>,
+    pub is_hidden: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct BrowseDirectoryResponse {
+    pub current_path: PathBuf,
+    pub parent_path: Option<PathBuf>,
+    pub is_writable_on_disk: bool,
+    pub git_branch: Option<String>,
+    pub shortcuts: Vec<FsShortcut>,
+    pub entries: Vec<FsDirectoryEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CreateDirectoryRequest {
+    pub parent_path: PathBuf,
+    pub name: String,
+}
+
+// ─── 2. PERSONALIZED TURNS & SESSION LIFECYCLE CONTRACTS ────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum SessionStatus {
+    Running,
+    NeedsYou,
+    Paused,
+    Completed,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum DeliveryPolicy {
+    #[default]
+    AfterEachRoundIntegration,
+    AfterFinalTurn,
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum CommitAuthorMode {
+    #[default]
+    KeepAgentName,
+    UseGitConfig,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum TurnStatus {
+    Pending,
+    Running,
+    WaitingForYou,
+    Done,
+    Skipped,
+    Failed,
+}
+
+/// Models personalized turn output behavior: a user-generated turn can require an output,
+/// optionally emit an output depending on what is done, or produce no output at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum TurnOutputRequirement {
+    None,
+    #[default]
+    Optional,
+    Required,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TurnOutputSpec {
+    pub requirement: TurnOutputRequirement,
+    pub expected_kind: Option<OutputKind>,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TurnOutputRecord {
+    pub id: String,
+    pub label: String,
+    pub kind: OutputKind,
+    pub summary: String,
+    pub card_code: Option<String>,
+    pub branch_or_path: Option<String>,
+    pub status_badge: Option<String>,
+    pub asset_hash: Option<Blake3Hash>,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_utc_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TurnConversationItem {
+    pub id: String,
+    pub speaker: String,
+    pub role: String, // "question" | "answer" | "brief" | "verdict"
+    pub text: String,
+    #[specta(type = specta_typescript::Number)]
+    pub timestamp_utc_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TurnActivityItem {
+    pub id: String,
+    pub text: String,
+    #[specta(type = specta_typescript::Number)]
+    pub timestamp_utc_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TurnAgentExecution {
+    pub agent_id: Option<AgentId>,
+    pub agent_name: String,
+    pub agent_role: String,
+    pub model_label: String,
+    pub status: TurnStatus,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    pub tokens: TokenUsage,
+    #[specta(type = specta_typescript::Number)]
+    pub cached_tokens: u64,
+    pub note: Option<String>,
+    pub consult_targets: Vec<String>,
+    pub incomplete_metrics: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionTurn {
+    pub id: TurnId,
+    pub session_id: SessionId,
+    pub order_index: u32,
+    pub round: u32,
+    pub title: String,
+    pub requires: String,
+    pub output_spec: TurnOutputSpec,
+    pub human_gate: bool,
+    pub loop_label: Option<String>,
+    pub status: TurnStatus,
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub started_at_utc_ms: Option<i64>,
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub ended_at_utc_ms: Option<i64>,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    pub tokens: TokenUsage,
+    pub agents: Vec<TurnAgentExecution>,
+    pub outputs: Vec<TurnOutputRecord>,
+    pub conversation: Vec<TurnConversationItem>,
+    pub activity: Vec<TurnActivityItem>,
+}
+
+// ─── 3. BOARD & PLAN CARDS ──────────────────────────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum BoardColumn {
+    Backlog,
+    InProgress,
+    ToTest,
+    HumanReview,
+    Done,
+    Blocked,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum CardSize {
+    S,
+    #[default]
+    M,
+    L,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionCard {
+    pub id: CardId,
+    pub session_id: SessionId,
+    pub code: String,
+    pub title: String,
+    pub brief: String,
+    pub column: BoardColumn,
+    pub group_name: Option<String>,
+    pub tags: Vec<String>,
+    pub depends_on_codes: Vec<String>,
+    pub assigned_agent_name: Option<String>,
+    pub author_name: String,
+    pub round: u32,
+    pub iteration: u32,
+    pub max_iterations: u32,
+    pub size: CardSize,
+    pub branch_name: Option<String>,
+    pub commits_count: u32,
+    pub passed_qa_first_try: bool,
+    pub sent_back_count: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub total_tokens: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub updated_at_utc_ms: i64,
+}
+
+// ─── 4. TIMELINE SPANS, SESSION ASSETS & FULL SESSION AGGREGATE ─────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum TimelineSpanKind {
+    Work,
+    QuestionAnswer,
+    Retry,
+    FallbackModel,
+    Stuck,
+    CodeNode,
+    GateWait,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionTimelineSpan {
+    pub id: String,
+    pub agent_name: String,
+    pub turn_id: Option<TurnId>,
+    pub card_code: Option<String>,
+    pub kind: TimelineSpanKind,
+    pub label: String,
+    #[specta(type = specta_typescript::Number)]
+    pub start_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub end_utc_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionAssetRecord {
+    pub id: String,
+    pub filename: String,
+    pub kind: AssetKind,
+    pub mime: String,
+    #[specta(type = specta_typescript::Number)]
+    pub size_bytes: u64,
+    pub turn_id: Option<TurnId>,
+    pub producer_agent: String,
+    pub blake3_hash: Option<Blake3Hash>,
+    pub preview_url_or_path: Option<String>,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_utc_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Session {
+    pub id: SessionId,
+    pub project_id: Option<ProjectId>,
+    pub project_name: String,
+    pub title: String,
+    pub brief: String,
+    pub status: SessionStatus,
+    pub yolo_enabled: bool,
+    pub delivered_round: u32,
+    pub current_round: u32,
+    pub delivery_policy: DeliveryPolicy,
+    pub commit_author_mode: CommitAuthorMode,
+    pub active_turn_id: Option<TurnId>,
+    pub linked_run_id: Option<RunId>,
+    pub turns: Vec<SessionTurn>,
+    pub cards: Vec<SessionCard>,
+    pub timeline: Vec<SessionTimelineSpan>,
+    pub assets: Vec<SessionAssetRecord>,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub updated_at_utc_ms: i64,
+}
+
+// ─── 5. HOME "NEEDS YOU" ATTENTION & SESSION MUTATION REQUESTS ──────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum AttentionKind {
+    HumanReviewGate,
+    TurnWaitingForYou,
+    BlockedCard,
+    FailedTurn,
+    AgentQuestion,
+    QuotaWarning,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AttentionItem {
+    pub id: String,
+    pub kind: AttentionKind,
+    pub session_id: SessionId,
+    pub session_title: String,
+    pub project_id: Option<ProjectId>,
+    pub project_name: String,
+    pub turn_id: Option<TurnId>,
+    pub card_code: Option<String>,
+    pub sentence: String,
+    pub action_label: String,
+    #[specta(type = specta_typescript::Number)]
+    pub waiting_since_utc_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CreateSessionTurnInput {
+    pub title: String,
+    pub round: u32,
+    pub requires: String,
+    pub output_spec: TurnOutputSpec,
+    pub human_gate: bool,
+    pub loop_label: Option<String>,
+    pub agent_names: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CreateSessionRequest {
+    pub project_id: Option<ProjectId>,
+    pub project_name: Option<String>,
+    pub title: String,
+    pub brief: String,
+    pub yolo_enabled: bool,
+    pub turns: Vec<CreateSessionTurnInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct UpdateSessionRequest {
+    pub title: Option<String>,
+    pub status: Option<SessionStatus>,
+    pub yolo_enabled: Option<bool>,
+    pub delivered_round: Option<u32>,
+    pub current_round: Option<u32>,
+    pub delivery_policy: Option<DeliveryPolicy>,
+    pub commit_author_mode: Option<CommitAuthorMode>,
+    pub active_turn_id: Option<TurnId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct UpdateSessionTurnRequest {
+    pub title: Option<String>,
+    pub round: Option<u32>,
+    pub requires: Option<String>,
+    pub output_spec: Option<TurnOutputSpec>,
+    pub human_gate: Option<bool>,
+    pub loop_label: Option<String>,
+    pub status: Option<TurnStatus>,
+    pub add_output: Option<TurnOutputRecord>,
+    pub add_conversation: Option<TurnConversationItem>,
+    pub add_activity: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CreateSessionCardRequest {
+    pub code: Option<String>,
+    pub title: String,
+    pub brief: String,
+    pub column: BoardColumn,
+    pub group_name: Option<String>,
+    pub tags: Vec<String>,
+    pub depends_on_codes: Vec<String>,
+    pub assigned_agent_name: Option<String>,
+    pub author_name: Option<String>,
+    pub round: Option<u32>,
+    pub size: Option<CardSize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct UpdateSessionCardRequest {
+    pub title: Option<String>,
+    pub brief: Option<String>,
+    pub column: Option<BoardColumn>,
+    pub group_name: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub depends_on_codes: Option<Vec<String>>,
+    pub assigned_agent_name: Option<String>,
+    pub size: Option<CardSize>,
+}

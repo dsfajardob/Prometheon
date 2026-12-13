@@ -7,6 +7,7 @@
 
 pub mod export;
 pub mod projects_agents;
+pub mod sessions_turns;
 pub mod traits;
 
 use serde::{Deserialize, Serialize};
@@ -19,19 +20,28 @@ use std::{
 };
 
 pub use projects_agents::{
-    ALL_CLI_PROVIDERS, AgentId, AgentProfile, AgentRuntimeConfig, AgentUsageReference,
-    ApiErrorEnvelope, BaseFlowKind, CatalogModel, CliProviderId, ComposedPromptPart,
-    ComposedSystemPrompt, CopySpecToProjectRequest, CopySpecToProjectResponse,
+    ALL_CLI_PROVIDERS, AgentCategory, AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata,
+    AgentUsageReference, ApiErrorEnvelope, BaseFlowKind, CatalogModel, CliProviderId,
+    ComposedPromptPart, ComposedSystemPrompt, CopySpecToProjectRequest, CopySpecToProjectResponse,
     CreateAgentProfileRequest, CreateProjectRequest, CreateProjectSpecRequest,
     DEFAULT_CORE_INSTRUCTION, DetectedProvider, EffortLevel, FLOW_TEMPLATE_SINGLE_AGENT,
     FLOW_TEMPLATE_SOFTWARE_TEAM, FieldValidationError, FlowRoleSlot, FlowTemplate, FlowTemplateId,
     FolderAccessMode, InvocationBudgets, LinkedFolder, LinkedFolderInput, OutputContract,
-    OutputKind, Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSpecDetail,
-    ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
+    OutputKind, PlanQuotaWindow, Project, ProjectFlowBinding, ProjectFlowView, ProjectId,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
     RunSingleAgentFlowRequest, SlotReadiness, SpecId, ToolPermissions, UpdateAgentProfileRequest,
     UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
     generate_linked_folder_id, generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
     seeded_flow_templates, static_catalog_models,
+};
+pub use sessions_turns::{
+    AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardId, CardSize,
+    CommitAuthorMode, CreateDirectoryRequest, CreateSessionCardRequest, CreateSessionRequest,
+    CreateSessionTurnInput, DeliveryPolicy, FsDirectoryEntry, FsShortcut, Session,
+    SessionAssetRecord, SessionCard, SessionId, SessionStatus, SessionTimelineSpan, SessionTurn,
+    TimelineSpanKind, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
+    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateSessionCardRequest,
+    UpdateSessionRequest, UpdateSessionTurnRequest,
 };
 pub use traits::{
     AssetStore, CliProviderDetector, ContractError, ContractResult, HarnessAdapter, HarnessOutcome,

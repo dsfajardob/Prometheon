@@ -263,6 +263,7 @@ impl AgentDraft<'_> {
                 max_turns: Some(nz(6)),
                 max_consults: Some(2),
             },
+            ui_meta: None,
         }
     }
 }
@@ -1281,6 +1282,7 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
             runtime: custom_agent.runtime.clone(),
             output_contract: custom_agent.output_contract.clone(),
             budgets: custom_agent.budgets.clone(),
+            ui_meta: None,
         })?),
     )
     .await?;

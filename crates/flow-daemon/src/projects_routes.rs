@@ -1123,6 +1123,7 @@ async fn create_agent(
         runtime: normalize_runtime_config(req.runtime),
         output_contract: req.output_contract,
         budgets: req.budgets,
+        ui_meta: req.ui_meta,
         created_at_utc_ms: now,
         updated_at_utc_ms: now,
     };
@@ -1181,6 +1182,7 @@ async fn update_agent(
         runtime: normalize_runtime_config(req.runtime),
         output_contract: req.output_contract,
         budgets: req.budgets,
+        ui_meta: req.ui_meta.or(existing.ui_meta),
         created_at_utc_ms: existing.created_at_utc_ms,
         updated_at_utc_ms: now_utc_ms(),
     };

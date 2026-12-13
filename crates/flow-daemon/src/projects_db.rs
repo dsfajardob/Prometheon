@@ -247,6 +247,7 @@ fn row_to_agent_profile(row: &SqliteRow) -> Result<AgentProfile, ProjectsDbError
         runtime,
         output_contract,
         budgets,
+        ui_meta: None,
         created_at_utc_ms,
         updated_at_utc_ms,
     })
@@ -1008,6 +1009,7 @@ mod tests {
                 max_turns: Some(max_turns),
                 max_consults: Some(3),
             },
+            ui_meta: None,
             created_at_utc_ms: ts_ms,
             updated_at_utc_ms: ts_ms,
         })

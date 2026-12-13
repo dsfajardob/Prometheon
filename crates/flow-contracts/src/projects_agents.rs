@@ -381,6 +381,39 @@ pub enum AgentRuntimeConfig {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub enum AgentCategory {
+    #[default]
+    None,
+    Cli,
+    Dev,
+    Artist,
+    Product,
+    Qa,
+    Research,
+    Writer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PlanQuotaWindow {
+    pub label: String,
+    pub used_percent: u8,
+    pub reset_note: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AgentUiMetadata {
+    pub category: AgentCategory,
+    pub archived: bool,
+    pub icon_glyph: Option<String>,
+    pub icon_color: Option<String>,
+    pub brain_write: bool,
+    pub stop_on_repeat: bool,
+    pub fallback_models: Vec<String>,
+    pub fallback_when_judging: bool,
+    pub quota_windows: Vec<PlanQuotaWindow>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AgentProfile {
     pub id: AgentId,
@@ -391,6 +424,8 @@ pub struct AgentProfile {
     pub runtime: AgentRuntimeConfig,
     pub output_contract: OutputContract,
     pub budgets: InvocationBudgets,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_meta: Option<AgentUiMetadata>,
     #[specta(type = specta_typescript::Number)]
     pub created_at_utc_ms: i64,
     #[specta(type = specta_typescript::Number)]
@@ -510,6 +545,8 @@ pub struct CreateAgentProfileRequest {
     pub runtime: AgentRuntimeConfig,
     pub output_contract: OutputContract,
     pub budgets: InvocationBudgets,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_meta: Option<AgentUiMetadata>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -520,6 +557,8 @@ pub struct UpdateAgentProfileRequest {
     pub runtime: AgentRuntimeConfig,
     pub output_contract: OutputContract,
     pub budgets: InvocationBudgets,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_meta: Option<AgentUiMetadata>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -571,12 +610,27 @@ pub fn static_catalog_models(provider: CliProviderId) -> Vec<CatalogModel> {
                 supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
             },
             CatalogModel {
+                id: "claude-haiku-5-5".to_owned(),
+                label: "Claude Haiku 5.5".to_owned(),
+                supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
+            },
+            CatalogModel {
                 id: "claude-haiku-4-5".to_owned(),
                 label: "Claude Haiku 4.5".to_owned(),
                 supported_efforts: Vec::new(),
             },
         ],
         CliProviderId::Codex => vec![
+            CatalogModel {
+                id: "gpt-6.2-sol".to_owned(),
+                label: "GPT-6.2-Sol".to_owned(),
+                supported_efforts: vec![
+                    EffortLevel::Low,
+                    EffortLevel::Medium,
+                    EffortLevel::High,
+                    EffortLevel::Max,
+                ],
+            },
             CatalogModel {
                 id: "gpt-5.4".to_owned(),
                 label: "GPT-5.4".to_owned(),
@@ -599,6 +653,21 @@ pub fn static_catalog_models(provider: CliProviderId) -> Vec<CatalogModel> {
             },
         ],
         CliProviderId::Antigravity => vec![
+            CatalogModel {
+                id: "gemini-4-carbon".to_owned(),
+                label: "Gemini 4 Carbon (High)".to_owned(),
+                supported_efforts: vec![
+                    EffortLevel::Low,
+                    EffortLevel::Medium,
+                    EffortLevel::High,
+                    EffortLevel::Max,
+                ],
+            },
+            CatalogModel {
+                id: "gemini-4-neon".to_owned(),
+                label: "Gemini 4 Neon (Medium)".to_owned(),
+                supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
+            },
             CatalogModel {
                 id: "gemini-3.1-pro".to_owned(),
                 label: "Gemini 3.1 Pro".to_owned(),
@@ -645,6 +714,11 @@ pub fn static_catalog_models(provider: CliProviderId) -> Vec<CatalogModel> {
             },
         ],
         CliProviderId::OpenCode => vec![
+            CatalogModel {
+                id: "qwen3.5-4b-agentic-coder-v4-mlx".to_owned(),
+                label: "qwen3.5-4b-agentic-coder-v4-mlx".to_owned(),
+                supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
+            },
             CatalogModel {
                 id: "opencode-default".to_owned(),
                 label: "OpenCode Default".to_owned(),

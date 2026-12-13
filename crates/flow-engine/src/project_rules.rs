@@ -792,6 +792,7 @@ mod tests {
                 max_turns: None,
                 max_consults: None,
             },
+            ui_meta: None,
             created_at_utc_ms: 1_700_000_000_000,
             updated_at_utc_ms: 1_700_000_000_000,
         }

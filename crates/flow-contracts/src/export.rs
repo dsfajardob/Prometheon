@@ -5,21 +5,28 @@ use specta_typescript::Typescript;
 use specta_util::Remapper;
 
 use crate::{
-    AgentId, AgentProfile, AgentRuntimeConfig, AgentUsageReference, ApiErrorEnvelope,
-    ApiErrorResponse, AssetHandle, AssetKind, BaseFlowKind, Blake3Hash, BreakReason,
-    CancelRunResponse, CatalogModel, CliProviderId, ComposedPromptPart, ComposedSystemPrompt,
-    CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
-    CreateProjectRequest, CreateProjectSpecRequest, DataPredicate, DetectedProvider, EdgeKind,
-    EffortLevel, ExecutionContext, FieldValidationError, FlowEdge, FlowGraph, FlowId, FlowNode,
-    FlowRoleSlot, FlowSummary, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode,
-    GitSnapshot, InvocationBudgets, LinkedFolder, LinkedFolderInput, LogStream, LoopPolicy,
-    NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract,
-    OutputKind, PortDataType, PortDirection, PortId, PortSpec, Project, ProjectFlowBinding,
-    ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
-    ProjectSpecVersion, PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunId,
-    RunSingleAgentFlowRequest, RunStatus, RunSummary, SlotReadiness, SpecId, StartRunResponse,
-    TokenUsage, ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
-    UpdateProjectRequest, UpdateProjectSpecRequest, ValidationError,
+    AgentCategory, AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference,
+    ApiErrorEnvelope, ApiErrorResponse, AssetHandle, AssetKind, AttentionItem, AttentionKind,
+    BaseFlowKind, Blake3Hash, BoardColumn, BreakReason, BrowseDirectoryResponse, CancelRunResponse,
+    CardId, CardSize, CatalogModel, CliProviderId, CommitAuthorMode, ComposedPromptPart,
+    ComposedSystemPrompt, CopySpecToProjectRequest, CopySpecToProjectResponse,
+    CreateAgentProfileRequest, CreateDirectoryRequest, CreateProjectRequest,
+    CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
+    CreateSessionTurnInput, DataPredicate, DeliveryPolicy, DetectedProvider, EdgeKind, EffortLevel,
+    ExecutionContext, FieldValidationError, FlowEdge, FlowGraph, FlowId, FlowNode, FlowRoleSlot,
+    FlowSummary, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode, FsDirectoryEntry,
+    FsShortcut, GitSnapshot, InvocationBudgets, LinkedFolder, LinkedFolderInput, LogStream,
+    LoopPolicy, NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus,
+    OutputContract, OutputKind, PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec,
+    Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
+    ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin, QuotaStatus, RunDetailsResponse,
+    RunEvent, RunId, RunSingleAgentFlowRequest, RunStatus, RunSummary, Session, SessionAssetRecord,
+    SessionCard, SessionId, SessionStatus, SessionTimelineSpan, SessionTurn, SlotReadiness, SpecId,
+    StartRunResponse, TimelineSpanKind, TokenUsage, ToolPermissions, TurnActivityItem,
+    TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
+    TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
+    UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, ValidationError,
 };
 
 #[must_use]
@@ -106,6 +113,43 @@ pub fn collect_types() -> Types {
         .register::<ComposedPromptPart>()
         .register::<ComposedSystemPrompt>()
         .register::<AgentUsageReference>()
+        // SPEC-003: Agent Categories, Folder Browser, Personalized Turns & Sessions
+        .register::<AgentCategory>()
+        .register::<PlanQuotaWindow>()
+        .register::<AgentUiMetadata>()
+        .register::<FsShortcut>()
+        .register::<FsDirectoryEntry>()
+        .register::<BrowseDirectoryResponse>()
+        .register::<CreateDirectoryRequest>()
+        .register::<SessionId>()
+        .register::<TurnId>()
+        .register::<CardId>()
+        .register::<SessionStatus>()
+        .register::<DeliveryPolicy>()
+        .register::<CommitAuthorMode>()
+        .register::<TurnStatus>()
+        .register::<TurnOutputRequirement>()
+        .register::<TurnOutputSpec>()
+        .register::<TurnOutputRecord>()
+        .register::<TurnConversationItem>()
+        .register::<TurnActivityItem>()
+        .register::<TurnAgentExecution>()
+        .register::<SessionTurn>()
+        .register::<BoardColumn>()
+        .register::<CardSize>()
+        .register::<SessionCard>()
+        .register::<TimelineSpanKind>()
+        .register::<SessionTimelineSpan>()
+        .register::<SessionAssetRecord>()
+        .register::<Session>()
+        .register::<AttentionKind>()
+        .register::<AttentionItem>()
+        .register::<CreateSessionTurnInput>()
+        .register::<CreateSessionRequest>()
+        .register::<UpdateSessionRequest>()
+        .register::<UpdateSessionTurnRequest>()
+        .register::<CreateSessionCardRequest>()
+        .register::<UpdateSessionCardRequest>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

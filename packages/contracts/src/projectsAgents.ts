@@ -1,9 +1,12 @@
 import type {
+  AgentCategory,
+  BoardColumn,
   CliProviderId,
   EffortLevel,
   FlowTemplateId,
   OutputContract,
   OutputKind,
+  TurnOutputRequirement,
 } from './bindings';
 
 export const FLOW_TEMPLATE_SINGLE_AGENT: FlowTemplateId = 'flw_single_agent';
@@ -34,6 +37,55 @@ export const ALL_OUTPUT_KINDS: readonly OutputKind[] = [
   'Data',
   'Verdict',
   'Asset',
+] as const;
+
+export const ALL_AGENT_CATEGORIES: readonly AgentCategory[] = [
+  'None',
+  'Cli',
+  'Dev',
+  'Artist',
+  'Product',
+  'Qa',
+  'Research',
+  'Writer',
+] as const;
+
+export const ALL_BOARD_COLUMNS: readonly BoardColumn[] = [
+  'Backlog',
+  'InProgress',
+  'ToTest',
+  'HumanReview',
+  'Done',
+  'Blocked',
+] as const;
+
+export const ALL_TURN_OUTPUT_REQUIREMENTS: readonly TurnOutputRequirement[] = [
+  'None',
+  'Optional',
+  'Required',
+] as const;
+
+export type SessionViewTab =
+  | 'summary'
+  | 'turn'
+  | 'board'
+  | 'plan'
+  | 'graph'
+  | 'usage'
+  | 'assets'
+  | 'timeline'
+  | 'replay';
+
+export const SESSION_VIEW_TABS: readonly SessionViewTab[] = [
+  'summary',
+  'turn',
+  'board',
+  'plan',
+  'graph',
+  'usage',
+  'assets',
+  'timeline',
+  'replay',
 ] as const;
 
 export function getOutputContractKind(contract: OutputContract): OutputKind {
