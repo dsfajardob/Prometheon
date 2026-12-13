@@ -1,0 +1,303 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+
+const DEFAULT_VERSIONS = {
+  claude: 'claude 2.1.0-fake',
+  codex: 'codex 0.114.0-fake',
+  agy: 'agy 1.2.0-fake',
+  pi: 'pi 0.48.0-fake',
+  hermes: 'hermes 0.9.0-fake',
+  opencode: 'opencode 1.0.0-fake',
+};
+
+function parseNonNegativeInt(raw, fallback) {
+  const parsed = Number.parseInt(String(raw ?? ''), 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+function parseSignedInt(raw, fallback) {
+  const parsed = Number.parseInt(String(raw ?? ''), 10);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function inferProviderFromArgv1() {
+  const scriptName = path.basename(process.argv[1] || '', path.extname(process.argv[1] || ''));
+  if (Object.prototype.hasOwnProperty.call(DEFAULT_VERSIONS, scriptName)) {
+    return scriptName;
+  }
+  return null;
+}
+
+function parseArgs(argv) {
+  const envSleepMs =
+    process.env.FAKE_CLI_SLEEP_MS !== undefined
+      ? parseNonNegativeInt(process.env.FAKE_CLI_SLEEP_MS, 0)
+      : null;
+  const envExitCode =
+    process.env.FAKE_CLI_EXIT_CODE !== undefined
+      ? parseSignedInt(process.env.FAKE_CLI_EXIT_CODE, 0)
+      : null;
+
+  const opts = {
+    provider: process.env.FAKE_CLI_PROVIDER || inferProviderFromArgv1() || 'claude',
+    showVersion: false,
+    fakeVersion: process.env.FAKE_CLI_VERSION ?? null,
+    versionToStderr: process.env.FAKE_CLI_VERSION_STDERR === '1',
+    sleepMs: envSleepMs,
+    exitCode: envExitCode,
+    model: null,
+    effort: null,
+    systemPrompt: null,
+    prompt: null,
+    positionals: [],
+    subcommand: null,
+    deliverable: process.env.FAKE_CLI_DELIVERABLE || 'agent-output.md',
+    deliverableContent: process.env.FAKE_CLI_DELIVERABLE_CONTENT ?? null,
+    noDeliverable: process.env.FAKE_CLI_NO_DELIVERABLE === '1',
+    tokensIn: parseNonNegativeInt(process.env.FAKE_CLI_TOKENS_IN, 120),
+    tokensOut: parseNonNegativeInt(process.env.FAKE_CLI_TOKENS_OUT, 45),
+    quotaExhausted: process.env.FAKE_CLI_QUOTA_EXHAUSTED === '1',
+  };
+
+  let i = 0;
+  while (i < argv.length) {
+    const token = argv[i];
+
+    if (token === '--') {
+      opts.positionals.push(...argv.slice(i + 1));
+      break;
+    }
+
+    if (!token.startsWith('-')) {
+      if (
+        opts.subcommand === null &&
+        opts.positionals.length === 0 &&
+        (token === 'exec' || token === 'chat' || token === 'run')
+      ) {
+        opts.subcommand = token;
+      } else {
+        opts.positionals.push(token);
+      }
+      i += 1;
+      continue;
+    }
+
+    const eqIndex = token.indexOf('=');
+    const flag = eqIndex >= 0 ? token.slice(0, eqIndex) : token;
+    const inlineValue = eqIndex >= 0 ? token.slice(eqIndex + 1) : null;
+
+    const takeValue = () => {
+      if (inlineValue !== null) {
+        return inlineValue;
+      }
+      if (i + 1 < argv.length) {
+        i += 1;
+        return argv[i];
+      }
+      return '';
+    };
+
+    switch (flag) {
+      case '--version':
+      case '-V': {
+        opts.showVersion = true;
+        break;
+      }
+      case '--provider': {
+        opts.provider = takeValue();
+        break;
+      }
+      case '--fake-version': {
+        opts.fakeVersion = takeValue();
+        break;
+      }
+      case '--version-stderr': {
+        opts.versionToStderr = true;
+        break;
+      }
+      case '--sleep-ms': {
+        opts.sleepMs = parseNonNegativeInt(takeValue(), 0);
+        break;
+      }
+      case '--exit-code': {
+        opts.exitCode = parseSignedInt(takeValue(), 0);
+        break;
+      }
+      case '--model':
+      case '-m': {
+        opts.model = takeValue();
+        break;
+      }
+      case '--effort':
+      case '--thinking': {
+        opts.effort = takeValue();
+        break;
+      }
+      case '-c': {
+        const kv = takeValue();
+        const effortMatch = kv.match(/^model_reasoning_effort=["']?([^"']+)["']?$/);
+        if (effortMatch) {
+          opts.effort = effortMatch[1];
+        }
+        break;
+      }
+      case '--system-prompt':
+      case '--append-system-prompt': {
+        opts.systemPrompt = takeValue();
+        break;
+      }
+      case '--prompt':
+      case '--query':
+      case '-q': {
+        opts.prompt = takeValue();
+        break;
+      }
+      case '--output-format':
+      case '--format': {
+        takeValue();
+        break;
+      }
+      case '--deliverable': {
+        opts.deliverable = takeValue();
+        break;
+      }
+      case '--deliverable-content': {
+        opts.deliverableContent = takeValue();
+        break;
+      }
+      case '--no-deliverable': {
+        opts.noDeliverable = true;
+        break;
+      }
+      case '--tokens-in': {
+        opts.tokensIn = parseNonNegativeInt(takeValue(), 0);
+        break;
+      }
+      case '--tokens-out': {
+        opts.tokensOut = parseNonNegativeInt(takeValue(), 0);
+        break;
+      }
+      case '--quota-exhausted': {
+        opts.quotaExhausted = true;
+        break;
+      }
+      case '--print':
+      case '-p':
+      case '--json': {
+        break;
+      }
+      default: {
+        break;
+      }
+    }
+
+    i += 1;
+  }
+
+  if (opts.prompt === null && opts.positionals.length > 0) {
+    opts.prompt = opts.positionals.join(' ');
+  }
+
+  return opts;
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+
+  if (opts.sleepMs !== null && opts.sleepMs > 0) {
+    await sleep(opts.sleepMs);
+  }
+
+  if (opts.showVersion) {
+    if (opts.exitCode !== null && opts.exitCode !== 0) {
+      process.stderr.write(`${opts.provider}: fake version probe failure\n`);
+      process.exitCode = opts.exitCode;
+      return;
+    }
+
+    const versionLine =
+      opts.fakeVersion ??
+      DEFAULT_VERSIONS[opts.provider] ??
+      `${opts.provider} 1.0.0-fake`;
+    if (opts.versionToStderr) {
+      process.stderr.write(`${versionLine}\n`);
+    } else {
+      process.stdout.write(`${versionLine}\n`);
+    }
+    process.exitCode = opts.exitCode ?? 0;
+    return;
+  }
+
+  if (opts.quotaExhausted) {
+    process.stdout.write(
+      `${JSON.stringify({
+        type: 'quota',
+        status: 'exhausted',
+        provider: opts.provider,
+        reset_unix_ms: 1799999999000,
+      })}\n`,
+    );
+    process.stderr.write('HTTP 429: subscription quota exhausted\n');
+    process.exitCode = opts.exitCode ?? 1;
+    return;
+  }
+
+  let writtenDeliverable = null;
+  if (!opts.noDeliverable && opts.deliverable) {
+    const targetPath = path.resolve(process.cwd(), opts.deliverable);
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    const body =
+      opts.deliverableContent ??
+      [
+        `# Fake CLI Deliverable (${opts.provider})`,
+        '',
+        `- Provider: ${opts.provider}`,
+        `- Model: ${opts.model ?? 'default'}`,
+        `- Effort: ${opts.effort ?? 'none'}`,
+        opts.systemPrompt !== null ? `- System Prompt: ${opts.systemPrompt}` : null,
+        opts.prompt !== null ? `- Prompt: ${opts.prompt}` : null,
+        '',
+      ]
+        .filter((line) => line !== null)
+        .join('\n');
+    fs.writeFileSync(targetPath, body, 'utf8');
+    writtenDeliverable = opts.deliverable;
+  }
+
+  process.stdout.write(
+    `${JSON.stringify({
+      type: 'usage',
+      usage: {
+        input_tokens: opts.tokensIn,
+        output_tokens: opts.tokensOut,
+      },
+    })}\n`,
+  );
+
+  process.stdout.write(
+    `${JSON.stringify({
+      type: 'result',
+      ok: (opts.exitCode ?? 0) === 0,
+      provider: opts.provider,
+      model: opts.model,
+      effort: opts.effort,
+      deliverable: writtenDeliverable,
+    })}\n`,
+  );
+
+  process.exitCode = opts.exitCode ?? 0;
+}
+
+main().catch((err) => {
+  process.stderr.write(
+    `[fake-cli-provider] fatal: ${err instanceof Error ? err.message : String(err)}\n`,
+  );
+  process.exitCode = 1;
+});
