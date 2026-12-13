@@ -99,6 +99,9 @@ export function DedicatedFlowGraphView(
   const [isConfigModalOpen, setIsConfigModalOpen] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'graph' | 'list'>('graph');
   const [isPaletteCollapsed, setIsPaletteCollapsed] = useState<boolean>(false);
+  const [activeRoundFilter, setActiveRoundFilter] = useState<string | null>(
+    null,
+  );
 
   const flowId = useFlowGraphStore((state) => state.flowId);
   const flowName = useFlowGraphStore((state) => state.name);
@@ -106,6 +109,32 @@ export function DedicatedFlowGraphView(
   const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
   const nodes = useFlowGraphStore((state) => state.nodes);
   const edges = useFlowGraphStore((state) => state.edges);
+
+  const effectiveRoundFilter =
+    activeRoundFilter !== null &&
+    (flowUiMeta?.rounds ?? []).some((round) => round.id === activeRoundFilter)
+      ? activeRoundFilter
+      : null;
+
+  const handleSelectTurnFilter = useCallback(
+    (turnId: string | null): void => {
+      if (turnId !== null) {
+        setActiveRoundFilter(null);
+      }
+      onChangeTurnFilter(turnId);
+    },
+    [onChangeTurnFilter],
+  );
+
+  const handleSelectRoundFilter = useCallback(
+    (roundId: string | null): void => {
+      setActiveRoundFilter(roundId);
+      if (roundId !== null) {
+        onChangeTurnFilter(null);
+      }
+    },
+    [onChangeTurnFilter],
+  );
 
   const currentGraph: FlowGraph = {
     id: flowId,
@@ -179,12 +208,16 @@ export function DedicatedFlowGraphView(
 
       <FlowUpperTimelineHeader
         activeTurnFilter={activeTurnFilter}
-        onSelectTurn={onChangeTurnFilter}
+        onSelectTurn={handleSelectTurnFilter}
+        activeRoundFilter={effectiveRoundFilter}
+        onSelectRound={handleSelectRoundFilter}
       />
 
       <FlowTurnsStrip
         activeTurnFilter={activeTurnFilter}
-        onChangeTurnFilter={onChangeTurnFilter}
+        onChangeTurnFilter={handleSelectTurnFilter}
+        activeRoundFilter={effectiveRoundFilter}
+        onChangeRoundFilter={handleSelectRoundFilter}
         edgeMode={edgeMode}
         edgeInteraction={edgeInteraction}
         onChangeEdgeMode={onChangeEdgeMode}
@@ -250,9 +283,10 @@ export function DedicatedFlowGraphView(
                 edgeMode={edgeMode}
                 edgeInteraction={edgeInteraction}
                 activeTurnFilter={activeTurnFilter}
+                activeRoundFilter={effectiveRoundFilter}
                 hideTalkLines={hideTalkLines}
                 paletteAgents={rosterAgents}
-                onChangeTurnFilter={onChangeTurnFilter}
+                onChangeTurnFilter={handleSelectTurnFilter}
                 viewMode={viewMode}
                 onChangeViewMode={setViewMode}
               />

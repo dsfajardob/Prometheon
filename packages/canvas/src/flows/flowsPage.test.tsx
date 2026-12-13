@@ -559,7 +559,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     const blankState = useFlowGraphStore.getState();
     expect(blankState.name).toBe('Untitled Flow');
     expect(blankState.nodes).toHaveLength(3);
-    expect(blankState.flowUiMeta?.turns).toHaveLength(2);
+    expect(blankState.flowUiMeta?.turns).toHaveLength(1);
 
     // Add a personalized turn via FlowTurnsStrip
     fireEvent.change(screen.getByTestId('flow-add-turn-input'), {
@@ -568,7 +568,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     fireEvent.click(screen.getByTestId('flow-add-turn-submit'));
 
     const turnsAfterAdd = useFlowGraphStore.getState().flowUiMeta?.turns ?? [];
-    expect(turnsAfterAdd).toHaveLength(3);
+    expect(turnsAfterAdd).toHaveLength(2);
     const customTurn = turnsAfterAdd.find(
       (turn) => turn.title === '3 Review Gate',
     );
@@ -579,9 +579,12 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       ).toContain('3 Review Gate');
     }
 
-    // Add a Round via upper timeline + Round button
+    // Add a Round via upper timeline + Round button (opens Define Rounds popover)
     fireEvent.click(screen.getByTestId('timeline-add-round'));
     expect(useFlowGraphStore.getState().flowUiMeta?.rounds).toHaveLength(2);
+    expect(screen.getByTestId('flow-rounds-manager-popover')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('round-editor-close'));
+    expect(screen.queryByTestId('flow-rounds-manager-popover')).toBeNull();
 
     // Left palette sidebar uses [Input, Agent, Loop] buttons
     const paletteSidebar = screen.getByTestId('flow-graph-palette-sidebar');
@@ -898,5 +901,128 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     fireEvent.click(screen.getByTestId('flow-list-back-to-graph'));
     expect(screen.getByTestId('flow-canvas')).toBeTruthy();
     expect(screen.queryByTestId('flow-graph-list-view')).toBeNull();
+  });
+
+  it('6) shows turn count on All turns, clean turn pill labels, grouped R1/R2/R3 round containers with Define Rounds editor, and Start/End initial-turn focus without opening inspector (1440x900)', async () => {
+    expect(window.innerWidth).toBe(1440);
+    expect(window.innerHeight).toBe(900);
+
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockFlow = createMockFlowClient();
+    const mockHarness = createMockHarnessClient(starterAgents);
+
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockFlow}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+    });
+
+    fireEvent.click(
+      screen.getByTestId('use-flow-template-tpl-software-factory'),
+    );
+    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+
+    // 1. All turns badge shows 5 turns (not 14 inner nodes), and turn pills show only turn names
+    expect(screen.getByTestId('flow-turn-filter-all-count').textContent).toBe(
+      '5',
+    );
+    expect(screen.getByTestId('flow-turn-pill-turn_1_spec').textContent).toBe(
+      '1 Spec',
+    );
+    expect(screen.getByTestId('flow-turn-pill-turn_4_assets').textContent).toBe(
+      '4 Review',
+    );
+
+    // 2. All 3 Rounds render as labeled containers in FlowUpperTimelineHeader
+    const upperTimeline = screen.getByTestId('flow-upper-timeline');
+    expect(
+      within(upperTimeline).getByTestId('timeline-round-container-round_1'),
+    ).toBeTruthy();
+    expect(
+      within(upperTimeline).getByTestId('timeline-round-container-round_2'),
+    ).toBeTruthy();
+    expect(
+      within(upperTimeline).getByTestId('timeline-round-container-round_3'),
+    ).toBeTruthy();
+    expect(
+      within(
+        within(upperTimeline).getByTestId('timeline-round-container-round_1'),
+      ).getByTestId('timeline-turn-turn_1_spec'),
+    ).toBeTruthy();
+
+    // Open Define Rounds popover, verify explanation, rename round_1, toggle turn membership
+    fireEvent.click(screen.getByTestId('timeline-define-rounds'));
+    const popover = screen.getByTestId('flow-rounds-manager-popover');
+    expect(popover.textContent).toContain('What is a Round?');
+
+    fireEvent.change(within(popover).getByTestId('round-editor-title-round_1'), {
+      target: { value: 'Discovery & Plan' },
+    });
+    const renamedRound = useFlowGraphStore
+      .getState()
+      .flowUiMeta?.rounds?.find((round) => round.id === 'round_1');
+    expect(renamedRound?.title).toBe('Discovery & Plan');
+
+    // Toggle turn_3_impl into round_1 and back
+    fireEvent.click(
+      within(popover).getByTestId('round-editor-turn-round_1-turn_3_impl'),
+    );
+    const updatedRoundWithTurn3 = useFlowGraphStore
+      .getState()
+      .flowUiMeta?.rounds?.find((round) => round.id === 'round_1');
+    expect(updatedRoundWithTurn3?.turn_ids).toContain('turn_3_impl');
+
+    fireEvent.click(
+      within(popover).getByTestId('round-editor-turn-round_1-turn_3_impl'),
+    );
+    const revertedRound = useFlowGraphStore
+      .getState()
+      .flowUiMeta?.rounds?.find((round) => round.id === 'round_1');
+    expect(revertedRound?.turn_ids).not.toContain('turn_3_impl');
+
+    fireEvent.click(within(popover).getByTestId('round-editor-close'));
+    expect(screen.queryByTestId('flow-rounds-manager-popover')).toBeNull();
+
+    // Clicking a round pill focuses that round on the canvas and toggles off cleanly
+    fireEvent.click(screen.getByTestId('flow-round-pill-round_2'));
+    expect(
+      screen.getByTestId('flow-round-pill-round_2').getAttribute('aria-pressed'),
+    ).toBe('true');
+    fireEvent.click(screen.getByTestId('flow-turn-filter-all'));
+    expect(
+      screen.getByTestId('flow-round-pill-round_2').getAttribute('aria-pressed'),
+    ).toBe('false');
+
+    // 3. Clicking Start or End focuses the initial turn without opening node-inspector-drawer
+    fireEvent.click(screen.getByTestId('node-card-node-start'));
+    expect(screen.queryByTestId('node-inspector-drawer')).toBeNull();
+    expect(screen.queryByTestId('lazy-inspector-host')).toBeNull();
+    expect(useFlowGraphStore.getState().selectedNodeId).toBeNull();
+    expect(
+      screen
+        .getByTestId('flow-turn-pill-turn_1_spec')
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(screen.getByTestId('flow-canvas-check-chip').textContent).toContain(
+      'Checking flow from 1 Spec',
+    );
+
+    fireEvent.click(screen.getByTestId('flow-turn-filter-all'));
+    fireEvent.click(screen.getByTestId('node-card-node-end'));
+    expect(screen.queryByTestId('node-inspector-drawer')).toBeNull();
+    expect(screen.queryByTestId('lazy-inspector-host')).toBeNull();
+    expect(useFlowGraphStore.getState().selectedNodeId).toBeNull();
+    expect(
+      screen
+        .getByTestId('flow-turn-pill-turn_1_spec')
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
   });
 });
