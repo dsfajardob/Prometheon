@@ -3,6 +3,7 @@ import { CANONICAL_PORTS, createDefaultPortsForKind } from '@prometheon/contract
 import type {
   FlowNode,
   NodeCardProps,
+  NodeConfigEditorProps,
   NodeId,
   NodeKind,
   NodePlugin,
@@ -21,10 +22,10 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
     <div
       data-testid={`node-card-${node.id}`}
       className={joinClassNames(
-        'relative flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors',
+        'relative flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-md transition-colors',
         selected
-          ? 'border-zinc-500 bg-[#18181d] text-zinc-100 shadow-lg'
-          : 'border-zinc-800 bg-[#141418] text-zinc-200 hover:border-zinc-700',
+          ? 'border-zinc-400 bg-[#18181d] text-zinc-100 ring-1 ring-zinc-400/25'
+          : 'border-zinc-700/80 bg-[#141418] text-zinc-200 hover:border-zinc-600',
       )}
     >
       <Handle
@@ -41,6 +42,35 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
         aria-hidden="true"
       />
       <span>{node.label || 'End'}</span>
+    </div>
+  );
+}
+
+function EndNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
+  const { node, onChange } = props;
+
+  return (
+    <div className="space-y-2">
+      <label
+        htmlFor={`end-label-${node.id}`}
+        className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+      >
+        End Label
+      </label>
+      <input
+        id={`end-label-${node.id}`}
+        data-testid={`end-node-label-input-${node.id}`}
+        type="text"
+        value={node.label}
+        onChange={(event) => {
+          onChange({
+            ...node,
+            label: event.target.value,
+          });
+        }}
+        placeholder="End"
+        className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+      />
     </div>
   );
 }
@@ -73,4 +103,5 @@ export const endNodePlugin: NodePlugin = {
     };
   },
   CardComponent: EndNodeCard,
+  ConfigEditorComponent: EndNodeConfigEditor,
 };

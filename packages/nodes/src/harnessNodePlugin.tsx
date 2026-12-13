@@ -5,6 +5,7 @@ import {
   createDefaultPortsForKind,
 } from '@prometheon/contracts';
 import type {
+  FlowGateRole,
   FlowNode,
   FlowNodeUiMeta,
   NodeCardProps,
@@ -13,12 +14,14 @@ import type {
   NodeKind,
   NodePlugin,
   NodePosition,
+  NodeRuntimeState,
   OutputKind,
   PortSchema,
 } from '@prometheon/contracts';
-import { Badge, Button } from '@prometheon/ui';
+import { Badge, Button, NodeStatusBadge } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
-import { Terminal } from 'lucide-react';
+import { Handle, Position } from '@xyflow/react';
+import { ArrowLeftRight, Play, Terminal, User } from 'lucide-react';
 import { getOutputKindBadgeStyle } from './agentHelpers';
 import { joinClassNames } from './classNames';
 import { NodeCardShell } from './NodeCardShell';
@@ -259,6 +262,17 @@ function parseOutputKind(raw: string): OutputKind | null {
   }
 }
 
+function parseGateRole(raw: string): FlowGateRole | null {
+  switch (raw) {
+    case 'AutoDecision':
+    case 'LoopRouter':
+    case 'HumanReview':
+      return raw;
+    default:
+      return null;
+  }
+}
+
 function formatNodeOutputKindLabel(kind: OutputKind): string {
   const style = getOutputKindBadgeStyle(kind);
   return kind === 'Cards'
@@ -301,6 +315,209 @@ function stringArraysEqual(
   return left.every((value, index) => value === right[index]);
 }
 
+interface GateVariantCardProps {
+  readonly node: FlowNode;
+  readonly gateRole: FlowGateRole;
+  readonly selected: boolean;
+  readonly runtime: NodeRuntimeState | undefined;
+  readonly inputs: readonly PortSchema[];
+  readonly outputs: readonly PortSchema[];
+  readonly outputKind: OutputKind;
+  readonly turnId: string;
+}
+
+function renderGateHandles(
+  side: 'in' | 'out',
+  ports: readonly PortSchema[],
+): ReactElement | null {
+  if (ports.length === 0) {
+    return null;
+  }
+  const isInput = side === 'in';
+  return (
+    <div
+      className={joinClassNames(
+        'pointer-events-none absolute top-1/2 z-10 flex -translate-y-1/2 flex-col gap-1.5',
+        isInput ? 'left-0' : 'right-0',
+      )}
+    >
+      {ports.map((port) => (
+        <div
+          key={port.id}
+          data-testid={
+            isInput ? `port-row-in-${port.id}` : `port-row-out-${port.id}`
+          }
+          className="relative h-2.5 w-2.5"
+        >
+          <Handle
+            type={isInput ? 'target' : 'source'}
+            position={isInput ? Position.Left : Position.Right}
+            id={port.id}
+            className={joinClassNames(
+              '!pointer-events-auto !h-2.5 !w-2.5 !border !border-zinc-950',
+              port.is_loop_feedback ? '!bg-amber-400' : '!bg-zinc-400',
+            )}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function GateVariantCard(props: GateVariantCardProps): ReactElement {
+  const {
+    node,
+    gateRole,
+    selected,
+    runtime,
+    inputs,
+    outputs,
+    outputKind,
+    turnId,
+  } = props;
+  const outputStyle = getOutputKindBadgeStyle(outputKind);
+
+  let surfaceClass: string;
+  let gateContent: ReactElement;
+
+  switch (gateRole) {
+    case 'AutoDecision': {
+      const displayLabel =
+        node.label.trim().length > 0 ? node.label : 'select cards · auto';
+      surfaceClass = selected
+        ? 'min-w-[190px] max-w-[240px] rounded-xl border border-zinc-400 bg-[#16161b]/95 px-4 py-2.5 shadow-lg ring-2 ring-zinc-300/20'
+        : 'min-w-[190px] max-w-[240px] rounded-xl border border-zinc-700/80 bg-[#121215]/95 px-4 py-2.5 shadow-md hover:border-zinc-600';
+      gateContent = (
+        <div className="flex flex-col items-center gap-1.5 text-center">
+          <div className="flex items-center gap-2">
+            <span
+              aria-hidden="true"
+              className="flex h-6 w-6 rotate-45 items-center justify-center rounded-sm border border-zinc-600 bg-[#1a1a20] text-[11px] text-zinc-200"
+            >
+              <span className="-rotate-45 leading-none">◇</span>
+            </span>
+            <span
+              data-testid="agent-node-gate-badge"
+              className="inline-flex items-center gap-1 rounded-full border border-zinc-700/80 bg-[#0b0b0d]/90 px-2 py-0.5 font-mono text-[10px] font-medium text-zinc-300"
+            >
+              <span>◇ auto</span>
+            </span>
+          </div>
+          <span className="text-xs font-medium text-zinc-100">
+            {displayLabel}
+          </span>
+        </div>
+      );
+      break;
+    }
+    case 'LoopRouter': {
+      const displayLabel =
+        node.label.trim().length > 0 ? node.label : 'Router';
+      surfaceClass = selected
+        ? 'min-w-[175px] max-w-[230px] rounded-lg border border-emerald-400/75 bg-[#141818] px-3.5 py-2 shadow-lg ring-2 ring-emerald-400/20'
+        : 'min-w-[175px] max-w-[230px] rounded-lg border border-zinc-700/80 bg-[#141418] px-3.5 py-2 shadow-md hover:border-zinc-600';
+      gateContent = (
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <ArrowLeftRight
+              className="h-3.5 w-3.5 shrink-0 text-zinc-400"
+              aria-hidden="true"
+            />
+            <Play
+              className="h-3 w-3 shrink-0 text-zinc-300"
+              aria-hidden="true"
+            />
+            <span className="truncate text-xs font-semibold text-zinc-100">
+              {displayLabel}
+            </span>
+          </div>
+          <span
+            data-testid="agent-node-gate-badge"
+            className="shrink-0 rounded border border-zinc-700/80 bg-[#0b0b0d]/90 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300"
+          >
+            ⇄ ▷ Router
+          </span>
+        </div>
+      );
+      break;
+    }
+    case 'HumanReview': {
+      const displayLabel =
+        node.label.trim().length > 0 ? node.label : 'You · auto';
+      surfaceClass = selected
+        ? 'min-w-[195px] max-w-[245px] rounded-xl border border-amber-400/75 bg-[#201912]/95 px-3.5 py-2.5 shadow-lg ring-2 ring-amber-400/20'
+        : 'min-w-[195px] max-w-[245px] rounded-xl border border-amber-500/35 bg-[#1b1610]/95 px-3.5 py-2.5 shadow-md hover:border-amber-400/55';
+      gateContent = (
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span
+              aria-hidden="true"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-amber-500/35 bg-amber-500/15 text-amber-300"
+            >
+              <User className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+            <span className="truncate text-xs font-medium text-amber-100">
+              {displayLabel}
+            </span>
+          </div>
+          <span
+            data-testid="agent-node-gate-badge"
+            className="shrink-0 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-200"
+          >
+            👤 You · auto
+          </span>
+        </div>
+      );
+      break;
+    }
+    default:
+      return gateRole satisfies never;
+  }
+
+  return (
+    <div
+      data-node-id={node.id}
+      data-selected={selected ? 'true' : 'false'}
+      data-gate-role={gateRole}
+      data-testid={`node-card-${node.id}`}
+      className={joinClassNames(
+        'relative text-zinc-100 transition-colors',
+        surfaceClass,
+      )}
+    >
+      {renderGateHandles('in', inputs)}
+      {renderGateHandles('out', outputs)}
+
+      <div className="space-y-1.5">
+        {gateContent}
+
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
+          <span
+            data-testid="agent-node-output-kind"
+            className={joinClassNames(
+              'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium leading-4 whitespace-nowrap',
+              outputStyle.className,
+            )}
+          >
+            {formatNodeOutputKindLabel(outputKind)}
+          </span>
+          {turnId.length > 0 ? (
+            <Badge tone="neutral" testId="agent-node-turn-badge">
+              {`Turn: ${turnId}`}
+            </Badge>
+          ) : null}
+          {runtime !== undefined ? (
+            <NodeStatusBadge
+              status={runtime.status}
+              testId={`node-status-${node.id}`}
+            />
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function HarnessNodeCard(props: NodeCardProps): ReactElement {
   const { node, selected, runtime } = props;
   const ports = harnessNodePlugin.getPorts(node);
@@ -338,6 +555,22 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
       : `CLI Harness · ${profile.label}`;
   const outputKind: OutputKind = node.ui_meta?.agent_output_kind ?? 'Any';
   const outputStyle = getOutputKindBadgeStyle(outputKind);
+  const gateRole = node.ui_meta?.gate_role ?? null;
+
+  if (gateRole !== null) {
+    return (
+      <GateVariantCard
+        node={node}
+        gateRole={gateRole}
+        selected={selected}
+        runtime={runtime}
+        inputs={ports.inputs}
+        outputs={ports.outputs}
+        outputKind={outputKind}
+        turnId={turnId}
+      />
+    );
+  }
 
   return (
     <NodeCardShell
@@ -456,6 +689,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
   const currentOutputKind: OutputKind = node.ui_meta?.agent_output_kind ?? 'Any';
   const currentTurnId: string = node.ui_meta?.turn_id ?? '';
   const currentRoleName: string = node.ui_meta?.agent_role ?? '';
+  const currentGateRole: FlowGateRole | '' = node.ui_meta?.gate_role ?? '';
 
   function emitHarnessUpdate(
     patch: Partial<{
@@ -620,6 +854,31 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
           />
         </div>
+      </div>
+
+      {/* Gate Role Selector */}
+      <div className="space-y-1">
+        <label
+          htmlFor={`agent-node-gate-role-${node.id}`}
+          className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+        >
+          Gate Role
+        </label>
+        <select
+          id={`agent-node-gate-role-${node.id}`}
+          data-testid="agent-node-gate-role-select"
+          value={currentGateRole}
+          onChange={(event) => {
+            const parsed = parseGateRole(event.target.value);
+            updateUiMeta({ gate_role: parsed });
+          }}
+          className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 focus:outline-none"
+        >
+          <option value="">None (Standard Agent)</option>
+          <option value="AutoDecision">AutoDecision</option>
+          <option value="LoopRouter">LoopRouter</option>
+          <option value="HumanReview">HumanReview</option>
+        </select>
       </div>
 
       <div className="space-y-1.5">

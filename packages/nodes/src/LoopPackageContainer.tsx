@@ -19,7 +19,7 @@ import {
   TokenChip,
 } from '@prometheon/ui';
 import { Handle, NodeResizer, Position } from '@xyflow/react';
-import { Clock, CornerDownLeft, Plus, Repeat, Shield } from 'lucide-react';
+import { ArrowLeftRight, Clock, CornerDownLeft, Plus, Shield } from 'lucide-react';
 import { joinClassNames } from './classNames';
 import {
   extractQuotaUiProps,
@@ -40,10 +40,10 @@ const NUMBER_FORMATTER: Intl.NumberFormat = new Intl.NumberFormat('en-US');
 
 const LOOP_GRID_STYLE: CSSProperties = {
   backgroundImage: [
-    'linear-gradient(to right, rgba(139, 92, 246, 0.11) 1px, transparent 1px)',
-    'linear-gradient(to bottom, rgba(139, 92, 246, 0.11) 1px, transparent 1px)',
-    'linear-gradient(to right, rgba(167, 139, 250, 0.22) 1px, transparent 1px)',
-    'linear-gradient(to bottom, rgba(167, 139, 250, 0.22) 1px, transparent 1px)',
+    'linear-gradient(to right, rgba(16, 185, 129, 0.08) 1px, transparent 1px)',
+    'linear-gradient(to bottom, rgba(16, 185, 129, 0.08) 1px, transparent 1px)',
+    'linear-gradient(to right, rgba(52, 211, 153, 0.16) 1px, transparent 1px)',
+    'linear-gradient(to bottom, rgba(52, 211, 153, 0.16) 1px, transparent 1px)',
   ].join(', '),
   backgroundSize: '20px 20px, 20px 20px, 100px 100px, 100px 100px',
   backgroundPosition: '-1px -1px',
@@ -296,8 +296,11 @@ export function LoopPackageContainer(
   }
 
   const borderClass = selected
-    ? 'border-violet-400/80 ring-2 ring-violet-400/25'
-    : 'border-violet-500/45 hover:border-violet-400/70';
+    ? 'border-dashed border-emerald-400/75 ring-2 ring-emerald-400/20'
+    : 'border-dashed border-emerald-500/30 hover:border-emerald-400/50';
+  const isLoopDone =
+    runtime !== undefined &&
+    (runtime.status === 'Succeeded' || runtime.breakReason !== null);
 
   const quotaUi =
     runtime !== undefined
@@ -333,7 +336,7 @@ export function LoopPackageContainer(
       data-selected={selected ? 'true' : 'false'}
       data-testid={`node-card-${node.id}`}
       className={joinClassNames(
-        'relative flex h-full w-full min-h-[300px] min-w-[460px] flex-col rounded-2xl border-2 bg-slate-950/75 text-slate-100 shadow-2xl backdrop-blur-xs transition-colors',
+        'relative flex h-full w-full min-h-[300px] min-w-[460px] flex-col rounded-2xl border-2 bg-[#0d1514]/80 text-zinc-100 shadow-2xl backdrop-blur-xs transition-colors',
         borderClass,
       )}
     >
@@ -341,25 +344,33 @@ export function LoopPackageContainer(
         isVisible={selected}
         minWidth={460}
         minHeight={300}
-        color="#a78bfa"
-        handleClassName="!h-2.5 !w-2.5 !rounded-sm !border-violet-300 !bg-slate-950"
-        lineClassName="!border-violet-400/60"
+        color="#34d399"
+        handleClassName="!h-2.5 !w-2.5 !rounded-sm !border-emerald-300 !bg-[#0d1514]"
+        lineClassName="!border-emerald-400/50"
       />
 
       {/* Top Package Header */}
-      <header className="space-y-2 rounded-t-2xl border-b border-violet-500/30 bg-slate-900/90 px-3.5 py-2.5">
+      <header className="space-y-2 rounded-t-2xl border-b border-emerald-500/20 bg-[#101a18]/90 px-3.5 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           {/* Left: Identity & packaged step count */}
           <div className="flex min-w-0 items-center gap-2">
             <span
               aria-hidden="true"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-violet-500/40 bg-violet-500/15 text-violet-300"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-500/35 bg-emerald-500/15 text-emerald-300"
             >
-              <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
+              <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
             <span className="truncate text-sm font-semibold leading-5 tracking-tight text-zinc-100">
               {node.label}
             </span>
+            {isLoopDone ? (
+              <span
+                aria-hidden="true"
+                className="text-xs font-semibold text-emerald-400"
+              >
+                ✓
+              </span>
+            ) : null}
             <Badge tone="accent">Loop</Badge>
             <Badge
               tone={stepCount > 0 ? 'info' : 'neutral'}
@@ -550,13 +561,13 @@ export function LoopPackageContainer(
         <div
           data-testid={`loop-package-grid-${node.id}`}
           style={LOOP_GRID_STYLE}
-          className="prometheon-loop-grid relative flex-1 overflow-hidden rounded-b-2xl bg-slate-950/60 shadow-inner"
+          className="prometheon-loop-grid relative flex-1 overflow-hidden rounded-b-2xl bg-[#0a100f]/75 shadow-inner"
         >
           {/* Top-left grid HUD chip */}
-          <div className="pointer-events-none absolute top-2.5 left-3 z-10 inline-flex items-center gap-1.5 rounded border border-violet-500/25 bg-slate-950/80 px-2 py-0.5 font-mono text-[10px] tracking-wider text-violet-300/80">
+          <div className="pointer-events-none absolute top-2.5 left-3 z-10 inline-flex items-center gap-1.5 rounded border border-emerald-500/25 bg-[#0d1514]/85 px-2 py-0.5 font-mono text-[10px] tracking-wider text-emerald-300/80">
             <span
               aria-hidden="true"
-              className="h-1.5 w-1.5 rounded-full bg-violet-400/80"
+              className="h-1.5 w-1.5 rounded-full bg-emerald-400/80"
             />
             <span>LOOP EXECUTION GRID • 20px</span>
           </div>
@@ -567,7 +578,7 @@ export function LoopPackageContainer(
               data-testid={`loop-empty-grid-hint-${node.id}`}
               className="pointer-events-none absolute inset-0 flex items-center justify-center px-16 py-10"
             >
-              <div className="max-w-sm rounded-xl border border-dashed border-violet-500/35 bg-slate-950/75 px-4 py-3 text-center text-xs leading-relaxed text-slate-400">
+              <div className="max-w-sm rounded-xl border border-dashed border-emerald-500/30 bg-[#0d1514]/85 px-4 py-3 text-center text-xs leading-relaxed text-zinc-400">
                 No steps packaged in this loop yet — click + Add Step or wire
                 continue → Harness → feedback
               </div>
