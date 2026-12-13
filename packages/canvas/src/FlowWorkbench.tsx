@@ -4,7 +4,9 @@ import type {
   AgentProfile,
   BrowseDirectoryResponse,
   DetectedProvider,
+  EdgeInteraction,
   EdgeKind,
+  FlowGraph,
   FlowId,
   FlowNode,
   FlowSummary,
@@ -21,11 +23,16 @@ import type {
 } from '@prometheon/contracts';
 import {
   FlowApiError,
+  createBlankTurnAwareFlow,
   createBoundedLoopFlow,
   createFlowApiClient,
+  createHarnessConfigApiClient,
   createSpec002ApiClient,
   createSpec003ApiClient,
+  createStarterAgents,
   formatValidationError,
+  instantiateFlowFromTemplate,
+  listBuiltInFlowGraphTemplates,
   selectActiveProject,
   useAgentRosterStore,
   useFlowGraphStore,
@@ -36,6 +43,7 @@ import {
 } from '@prometheon/domain';
 import type {
   FlowApiClient,
+  HarnessConfigApiClient,
   ProjectEntry,
   Spec002ApiClient,
   Spec003ApiClient,
@@ -46,6 +54,7 @@ import { AppSidebar } from './AppSidebar';
 import { FlowCanvas } from './FlowCanvas';
 import { LazyInspectorHost } from './LazyInspectorHost';
 import { WorkbenchToolbar } from './WorkbenchToolbar';
+import { FlowTurnsStrip, FlowsDirectoryShelf } from './flows';
 import { resolveApiBaseUrl } from './origin';
 import { WorkspacePages } from './pages/WorkspacePages';
 import { createDefaultPluginRegistry } from './registry';
@@ -56,6 +65,7 @@ export interface FlowWorkbenchProps {
   readonly apiClient?: FlowApiClient;
   readonly spec002Client?: Spec002ApiClient;
   readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly registry?: PluginRegistry;
   readonly renderSessionWorkspace?:
     | ((session: Session) => ReactElement)
@@ -123,6 +133,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     apiClient,
     spec002Client,
     spec003Client,
+    harnessClient,
     registry,
     renderSessionWorkspace,
     onOpenNewSessionModal,
@@ -148,6 +159,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [spec003Client, resolvedApiBaseUrl],
   );
 
+  const resolvedHarnessClient = useMemo<HarnessConfigApiClient>(
+    () => harnessClient ?? createHarnessConfigApiClient(resolvedApiBaseUrl),
+    [harnessClient, resolvedApiBaseUrl],
+  );
+
   const resolvedRegistry = useMemo<PluginRegistry>(
     () => registry ?? createDefaultPluginRegistry(),
     [registry],
@@ -171,7 +187,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const rosterAgents = useAgentRosterStore((state) => state.agents);
 
   const flowId = useFlowGraphStore((state) => state.flowId);
+  const flowName = useFlowGraphStore((state) => state.name);
+  const flowDescription = useFlowGraphStore((state) => state.description);
+  const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
   const nodes = useFlowGraphStore((state) => state.nodes);
+  const edges = useFlowGraphStore((state) => state.edges);
   const selectedNodeId = useFlowGraphStore((state) => state.selectedNodeId);
   const validationErrors = useFlowGraphStore((state) => state.validationErrors);
   const lastConnectionError = useFlowGraphStore(
@@ -187,6 +207,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const selectNode = useFlowGraphStore((state) => state.selectNode);
 
   const [edgeMode, setEdgeMode] = useState<EdgeKind>('Forward');
+  const [edgeInteraction, setEdgeInteraction] =
+    useState<EdgeInteraction>('OutputHandoff');
+  const [showCatalog, setShowCatalog] = useState<boolean>(true);
+  const [activeTurnFilter, setActiveTurnFilter] = useState<string | null>(null);
+  const [createdFlows, setCreatedFlows] = useState<readonly FlowGraph[]>([]);
+  const [flowTemplates, setFlowTemplates] = useState<readonly FlowGraph[]>(() =>
+    listBuiltInFlowGraphTemplates(),
+  );
   const [savedFlows, setSavedFlows] = useState<readonly FlowSummary[]>([]);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isStartingRun, setIsStartingRun] = useState<boolean>(false);
@@ -262,6 +290,23 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   }, [resolvedApiClient]);
 
   useEffect(() => {
+    let cancelled = false;
+    void resolvedHarnessClient
+      .listFlowGraphTemplates()
+      .then((templates) => {
+        if (!cancelled && templates.length > 0) {
+          setFlowTemplates(templates);
+        }
+      })
+      .catch((): void => {
+        // Keep built-in fallback templates when daemon is offline.
+      });
+    return (): void => {
+      cancelled = true;
+    };
+  }, [resolvedHarnessClient]);
+
+  useEffect(() => {
     void useSessionStore
       .getState()
       .loadSessions(resolvedSpec003Client)
@@ -335,7 +380,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       useAgentRosterStore.getState().loadProviders(silentAgentsClient),
       useAgentRosterStore.getState().loadAgents(silentAgentsClient),
     ])
-      .then(() => {
+      .then(async () => {
         const currentError = useAgentRosterStore.getState().errorMessage;
         if (
           currentError !== null &&
@@ -345,11 +390,36 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         ) {
           useAgentRosterStore.getState().clearErrors();
         }
+        if (
+          spec002Client === undefined &&
+          useAgentRosterStore.getState().agents.length === 0
+        ) {
+          try {
+            const seeded = await resolvedHarnessClient.seedDefaultAgents();
+            if (seeded.length > 0) {
+              useAgentRosterStore.setState({
+                agents: seeded,
+                errorMessage: null,
+                fieldErrors: {},
+              });
+              return;
+            }
+          } catch {
+            // Offline daemon fallback: seed 14 pre-configured agents locally.
+          }
+          if (useAgentRosterStore.getState().agents.length === 0) {
+            useAgentRosterStore.setState({
+              agents: [...createStarterAgents()],
+              errorMessage: null,
+              fieldErrors: {},
+            });
+          }
+        }
       })
       .catch((): void => {
         // Silent on initial boot if daemon is offline.
       });
-  }, [resolvedSpec002Client]);
+  }, [resolvedSpec002Client, resolvedHarnessClient, spec002Client]);
 
   useEffect(() => {
     if (activeBackendProjectId === null) {
@@ -416,6 +486,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         .then((graph) => {
           disconnectRunStream();
           useRunTelemetryStore.getState().reset();
+          setActiveTurnFilter(null);
           loadFlow(graph);
         })
         .catch((err: unknown) => {
@@ -426,6 +497,75 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         });
     },
     [disconnectRunStream, loadFlow, resolvedApiClient, setActivePage],
+  );
+
+  const handleCreateNewBlankFlow = useCallback((): void => {
+    disconnectRunStream();
+    useRunTelemetryStore.getState().reset();
+    setApiErrors([]);
+    const created = createBlankTurnAwareFlow();
+    setCreatedFlows((prev) => [
+      created,
+      ...prev.filter((flow) => flow.id !== created.id),
+    ]);
+    setActiveTurnFilter(null);
+    loadFlow(created);
+  }, [disconnectRunStream, loadFlow]);
+
+  const handleOpenCreatedFlow = useCallback(
+    (flow: FlowGraph): void => {
+      disconnectRunStream();
+      useRunTelemetryStore.getState().reset();
+      setApiErrors([]);
+      setActiveTurnFilter(null);
+      loadFlow(flow);
+    },
+    [disconnectRunStream, loadFlow],
+  );
+
+  const handleDuplicateFlow = useCallback(
+    (flow: FlowGraph): void => {
+      disconnectRunStream();
+      useRunTelemetryStore.getState().reset();
+      setApiErrors([]);
+      const copy = instantiateFlowFromTemplate(flow, `${flow.name} Copy`);
+      setCreatedFlows((prev) => [copy, ...prev]);
+      setActiveTurnFilter(null);
+      loadFlow(copy);
+    },
+    [disconnectRunStream, loadFlow],
+  );
+
+  const handleDuplicateSavedFlow = useCallback(
+    (targetFlowId: FlowId): void => {
+      setIsLoadingFlow(true);
+      setApiErrors([]);
+      void resolvedApiClient
+        .getFlow(targetFlowId)
+        .then((graph) => {
+          handleDuplicateFlow(graph);
+        })
+        .catch((err: unknown) => {
+          setApiErrors(formatApiErrorMessages(err, 'Failed to duplicate flow.'));
+        })
+        .finally(() => {
+          setIsLoadingFlow(false);
+        });
+    },
+    [handleDuplicateFlow, resolvedApiClient],
+  );
+
+  const handleUseFlowTemplate = useCallback(
+    (template: FlowGraph): void => {
+      disconnectRunStream();
+      useRunTelemetryStore.getState().reset();
+      setApiErrors([]);
+      const instantiated = instantiateFlowFromTemplate(template);
+      setCreatedFlows((prev) => [instantiated, ...prev]);
+      setActiveTurnFilter(null);
+      loadFlow(instantiated);
+    },
+    [disconnectRunStream, loadFlow],
   );
 
   const handleApplyProjectRepo = useCallback(
@@ -529,9 +669,19 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       const nextId = allocateNodeId(currentNodes, kind);
       const nextPos = allocateNodePosition(currentNodes.length);
       const createdNode = plugin.createDefaultNode(nextId, nextPos);
+      if (activeTurnFilter !== null) {
+        addNode({
+          ...createdNode,
+          ui_meta: {
+            ...(createdNode.ui_meta ?? {}),
+            turn_id: activeTurnFilter,
+          },
+        });
+        return;
+      }
       addNode(createdNode);
     },
-    [addNode, resolvedRegistry],
+    [activeTurnFilter, addNode, resolvedRegistry],
   );
 
   const handleSave = useCallback((): void => {
@@ -543,6 +693,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       .saveFlow(graph)
       .then((saved) => {
         loadFlow(saved);
+        setCreatedFlows((prev) =>
+          prev.some((item) => item.id === saved.id)
+            ? prev.map((item) => (item.id === saved.id ? saved : item))
+            : prev,
+        );
         if (
           previouslySelected !== null &&
           saved.nodes.some((node) => node.id === previouslySelected)
@@ -723,20 +878,54 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {activePage === 'flows' ? (
           <>
+            <FlowsDirectoryShelf
+              savedFlows={savedFlows}
+              createdFlows={createdFlows}
+              activeFlowId={flowId}
+              activeFlowName={flowName}
+              activeFlowDescription={flowDescription}
+              activeFlowNodeCount={nodes.length}
+              activeFlowEdgeCount={edges.length}
+              activeFlowTurnCount={flowUiMeta?.turns.length ?? 0}
+              activeFlowIsTemplate={flowUiMeta?.is_template ?? false}
+              templates={flowTemplates}
+              collapsed={!showCatalog}
+              onToggleCollapse={(): void => {
+                setShowCatalog((prev) => !prev);
+              }}
+              onCreateNewFlow={handleCreateNewBlankFlow}
+              onOpenCreatedFlow={handleOpenCreatedFlow}
+              onDuplicateFlow={handleDuplicateFlow}
+              onDuplicateSavedFlow={handleDuplicateSavedFlow}
+              onOpenSavedFlow={handleSelectSavedFlow}
+              onUseTemplate={handleUseFlowTemplate}
+            />
+
             <WorkbenchToolbar
               edgeMode={edgeMode}
+              edgeInteraction={edgeInteraction}
+              showCatalog={showCatalog}
               savedFlows={savedFlows}
               isSaving={isSaving}
               isStartingRun={isStartingRun}
               isCancellingRun={isCancellingRun}
               isLoadingFlow={isLoadingFlow}
               onChangeEdgeMode={setEdgeMode}
+              onChangeEdgeInteraction={setEdgeInteraction}
+              onToggleCatalog={(): void => {
+                setShowCatalog((prev) => !prev);
+              }}
               onSelectSavedFlow={handleSelectSavedFlow}
               onRefreshSavedFlows={handleRefreshSavedFlows}
               onAddNodeKind={handleAddNodeKind}
               onSave={handleSave}
               onRun={handleRun}
               onCancel={handleCancel}
+            />
+
+            <FlowTurnsStrip
+              activeTurnFilter={activeTurnFilter}
+              onChangeTurnFilter={setActiveTurnFilter}
             />
 
             {bannerMessages.length > 0 ? (
@@ -754,7 +943,12 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
             <main className="relative flex min-h-0 flex-1 overflow-hidden">
               <div className="h-full min-w-0 flex-1">
-                <FlowCanvas registry={resolvedRegistry} edgeMode={edgeMode} />
+                <FlowCanvas
+                  registry={resolvedRegistry}
+                  edgeMode={edgeMode}
+                  edgeInteraction={edgeInteraction}
+                  activeTurnFilter={activeTurnFilter}
+                />
               </div>
 
               {selectedNode !== null ? (
@@ -776,6 +970,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             savedFlows={savedFlows}
             spec002Client={resolvedSpec002Client}
             spec003Client={resolvedSpec003Client}
+            harnessClient={resolvedHarnessClient}
             onOpenFlows={handleOpenFlows}
             onOpenWatch={handleOpenWatch}
             onSelectFlow={handleSelectSavedFlow}

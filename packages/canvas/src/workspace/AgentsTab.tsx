@@ -1,23 +1,29 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import { ALL_CLI_PROVIDER_IDS } from '@prometheon/contracts';
 import type {
   AgentCategory,
+  AgentConfigFileDocument,
   AgentId,
   AgentProfile,
   CliProviderId,
   CreateAgentProfileRequest,
   DetectedProvider,
   EffortLevel,
+  ExecuteHarnessCommandRequest,
+  ExecuteHarnessCommandResponse,
   OutputContract,
   ProjectId,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import {
   Spec002ApiError,
+  buildAgentConfigFileDocument,
+  getHarnessClass,
   mapApiErrorsToFields,
   useNavigationStore,
 } from '@prometheon/domain';
+import type { HarnessConfigApiClient } from '@prometheon/domain';
 import {
   AGENT_BUILDER_PRESETS,
   AgentCard,
@@ -71,6 +77,7 @@ export interface AgentsTabProps {
   readonly onClearErrors?: (() => void) | undefined;
   readonly onOpenLibrary?: (() => void) | undefined;
   readonly onLoadStarterAgents?: (() => void | Promise<void>) | undefined;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
 }
 
 type EditorState =
@@ -392,6 +399,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onClearErrors,
     onOpenLibrary,
     onLoadStarterAgents,
+    harnessClient,
   } = props;
 
   const [scopeFilter, setScopeFilter] = useState<AgentScopeFilter>('all');
@@ -409,6 +417,78 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const [localFormErrors, setLocalFormErrors] = useState<
     Record<string, string>
   >({});
+  const [loadedConfigState, setLoadedConfigState] = useState<{
+    readonly agentId: AgentId;
+    readonly doc: AgentConfigFileDocument;
+  } | null>(null);
+
+  const editingAgentId: AgentId | null =
+    editorState !== null && editorState.mode === 'edit'
+      ? editorState.agent.id
+      : null;
+
+  useEffect(() => {
+    if (editingAgentId === null || harnessClient === undefined) {
+      return undefined;
+    }
+    let cancelled = false;
+    void harnessClient
+      .getAgentConfigFile(editingAgentId)
+      .then((doc) => {
+        if (!cancelled) {
+          setLoadedConfigState({ agentId: editingAgentId, doc });
+        }
+      })
+      .catch((): void => {
+        // Offline fallback uses buildAgentConfigFileDocument below.
+      });
+    return (): void => {
+      cancelled = true;
+    };
+  }, [editingAgentId, harnessClient]);
+
+  const resolvedConfigDocument: AgentConfigFileDocument | null = useMemo(() => {
+    if (editorState === null || editorState.mode !== 'edit') {
+      return null;
+    }
+    if (
+      loadedConfigState !== null &&
+      loadedConfigState.agentId === editorState.agent.id
+    ) {
+      return loadedConfigState.doc;
+    }
+    return buildAgentConfigFileDocument(editorState.agent);
+  }, [editorState, loadedConfigState]);
+
+  const handleExecuteHarnessCommand = useMemo<
+    | ((
+        agentId: AgentId,
+        req: ExecuteHarnessCommandRequest,
+      ) => Promise<ExecuteHarnessCommandResponse>)
+    | undefined
+  >(() => {
+    if (editorState === null || editorState.mode !== 'edit') {
+      return undefined;
+    }
+    const targetAgent = editorState.agent;
+    const provider: CliProviderId =
+      targetAgent.runtime.runtime_kind === 'cli_harness'
+        ? targetAgent.runtime.provider
+        : 'ClaudeCode';
+    return async (
+      agentId: AgentId,
+      req: ExecuteHarnessCommandRequest,
+    ): Promise<ExecuteHarnessCommandResponse> => {
+      if (harnessClient !== undefined) {
+        try {
+          return await harnessClient.executeAgentCommand(agentId, req);
+        } catch {
+          // Fallback to deterministic offline harness execution when daemon is offline.
+        }
+      }
+      return getHarnessClass(provider).executeOfflineCommand(agentId, req);
+    };
+  }, [editorState, harnessClient]);
 
   const isProjectContext = projectId !== null && projectId.trim().length > 0;
   const effectiveScopeFilter: AgentScopeFilter = isProjectContext
@@ -787,6 +867,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             existingAgents={agents}
             serverErrors={editorServerErrors}
             submitting={submittingForm}
+            configDocument={resolvedConfigDocument}
+            onExecuteHarnessCommand={handleExecuteHarnessCommand}
             onSubmit={handleFormSubmit}
             onCancel={handleCloseEditor}
             onDelete={

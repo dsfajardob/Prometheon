@@ -42,6 +42,7 @@ import {
 import type {
   AppPage,
   AttentionResolutionDecision,
+  HarnessConfigApiClient,
   ProjectEntry,
   ProjectWorkspaceTab,
   Spec002ApiClient,
@@ -77,6 +78,7 @@ export interface WorkspacePagesProps {
   readonly savedFlows: readonly FlowSummary[];
   readonly spec002Client: Spec002ApiClient;
   readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly onOpenFlows: () => void;
   readonly onOpenWatch: () => void;
   readonly onSelectFlow: (flowId: FlowId) => void;
@@ -103,6 +105,7 @@ export interface WorkspacePagesProps {
 function HomePage(props: {
   readonly spec002Client: Spec002ApiClient;
   readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly onOpenWatch: () => void;
   readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
   readonly onRunSingleAgentFlow: (
@@ -126,6 +129,7 @@ function HomePage(props: {
   const {
     spec002Client,
     spec003Client,
+    harnessClient,
     onOpenWatch,
     onSelectWorkspaceProject,
     onRunSingleAgentFlow,
@@ -356,6 +360,7 @@ function HomePage(props: {
           onUpdateFolders={handleUpdateFolders}
           onBrowseDirectory={onBrowseDirectory}
           onCreateDirectory={onCreateDirectory}
+          harnessClient={harnessClient}
         />
       </div>
     );
@@ -842,8 +847,9 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
 
 function AgentsPage(props: {
   readonly spec002Client: Spec002ApiClient;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
 }): ReactElement {
-  const { spec002Client } = props;
+  const { spec002Client, harnessClient } = props;
 
   const agents = useAgentRosterStore((state) => state.agents);
   const providers = useAgentRosterStore((state) => state.providers);
@@ -937,6 +943,7 @@ function AgentsPage(props: {
         onClearErrors={(): void => {
           useAgentRosterStore.getState().clearErrors();
         }}
+        harnessClient={harnessClient}
       />
     </div>
   );
@@ -1119,6 +1126,7 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
     activePage,
     spec002Client,
     spec003Client,
+    harnessClient,
     onOpenFlows,
     onOpenWatch,
     onSelectWorkspaceProject,
@@ -1135,6 +1143,7 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
         <HomePage
           spec002Client={spec002Client}
           spec003Client={spec003Client}
+          harnessClient={harnessClient}
           onOpenWatch={onOpenWatch}
           onSelectWorkspaceProject={onSelectWorkspaceProject}
           onRunSingleAgentFlow={onRunSingleAgentFlow}
@@ -1149,7 +1158,12 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
     case 'watch':
       return <WatchPage onOpenFlows={onOpenFlows} />;
     case 'agents':
-      return <AgentsPage spec002Client={spec002Client} />;
+      return (
+        <AgentsPage
+          spec002Client={spec002Client}
+          harnessClient={harnessClient}
+        />
+      );
     case 'library':
       return (
         <LibraryPage
