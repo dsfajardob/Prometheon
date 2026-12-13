@@ -1054,7 +1054,7 @@ export function createFlowApiClient(baseUrl: string): FlowApiClient {
     },
 
     connectRunEvents(runId: RunId, handlers: RunEventHandlers): () => void {
-      const wsUrl = `${wsBase}/api/runs/${encodeURIComponent(runId)}/events`;
+      const wsUrl = `${wsBase}/api/runs/${encodeURIComponent(runId)}/ws`;
       let closedByCaller = false;
       let disconnectedNotified = false;
 
