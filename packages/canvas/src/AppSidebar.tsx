@@ -1,0 +1,623 @@
+import { useState } from 'react';
+import type { FormEvent, ReactElement } from 'react';
+import type { FlowId, FlowSummary } from '@prometheon/contracts';
+import {
+  APP_PAGES,
+  useNavigationStore,
+  useRunTelemetryStore,
+} from '@prometheon/domain';
+import type { AppPage, ProjectEntry } from '@prometheon/domain';
+import {
+  BookOpen,
+  Bot,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  Folder,
+  FolderGit2,
+  GitBranch,
+  Home,
+  LayoutDashboard,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Search,
+  Trash2,
+  Workflow,
+  X,
+} from 'lucide-react';
+
+export interface AppSidebarProps {
+  readonly savedFlows: readonly FlowSummary[];
+  readonly activeFlowId: FlowId;
+  readonly flowNodeCount: number;
+  readonly onSelectFlow: (flowId: FlowId) => void;
+  readonly onCreateNewFlowForProject: (project: ProjectEntry) => void;
+  readonly onApplyProjectRepo: (project: ProjectEntry) => void;
+}
+
+interface NavPageMeta {
+  readonly label: string;
+  readonly testId: string;
+  readonly icon: ReactElement;
+}
+
+function getNavPageMeta(page: AppPage): NavPageMeta {
+  switch (page) {
+    case 'home':
+      return {
+        label: 'Home',
+        testId: 'nav-item-home',
+        icon: <Home className="h-4 w-4 shrink-0" aria-hidden="true" />,
+      };
+    case 'dashboard':
+      return {
+        label: 'Dashboard',
+        testId: 'nav-item-dashboard',
+        icon: (
+          <LayoutDashboard className="h-4 w-4 shrink-0" aria-hidden="true" />
+        ),
+      };
+    case 'watch':
+      return {
+        label: 'Watch',
+        testId: 'nav-item-watch',
+        icon: <Eye className="h-4 w-4 shrink-0" aria-hidden="true" />,
+      };
+    case 'agents':
+      return {
+        label: 'Agents',
+        testId: 'nav-item-agents',
+        icon: <Bot className="h-4 w-4 shrink-0" aria-hidden="true" />,
+      };
+    case 'library':
+      return {
+        label: 'Library',
+        testId: 'nav-item-library',
+        icon: <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />,
+      };
+    case 'flows':
+      return {
+        label: 'Flows',
+        testId: 'nav-item-flows',
+        icon: <GitBranch className="h-4 w-4 shrink-0" aria-hidden="true" />,
+      };
+    default:
+      return page satisfies never;
+  }
+}
+
+// Isolated subscriber so 30 Hz run telemetry never re-renders the sidebar navigation shell.
+function WatchLiveIndicator(props: {
+  readonly compact: boolean;
+}): ReactElement | null {
+  const isRunning = useRunTelemetryStore(
+    (state) => state.runStatus === 'Running',
+  );
+  if (!isRunning) {
+    return null;
+  }
+  return (
+    <span
+      data-testid="nav-watch-live-dot"
+      aria-label="Run active"
+      className={
+        props.compact
+          ? 'absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-cyan-400 animate-pulse ring-2 ring-slate-950'
+          : 'ml-auto h-2 w-2 shrink-0 rounded-full bg-cyan-400 animate-pulse'
+      }
+    />
+  );
+}
+
+export function AppSidebar(props: AppSidebarProps): ReactElement {
+  const {
+    savedFlows,
+    activeFlowId,
+    flowNodeCount,
+    onSelectFlow,
+    onCreateNewFlowForProject,
+    onApplyProjectRepo,
+  } = props;
+
+  const activePage = useNavigationStore((state) => state.activePage);
+  const sidebarCollapsed = useNavigationStore(
+    (state) => state.sidebarCollapsed,
+  );
+  const projects = useNavigationStore((state) => state.projects);
+  const activeProjectId = useNavigationStore((state) => state.activeProjectId);
+
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [isAddingProject, setIsAddingProject] = useState<boolean>(false);
+  const [projectName, setProjectName] = useState<string>('');
+  const [projectRepoPath, setProjectRepoPath] = useState<string>('');
+  const [projectDescription, setProjectDescription] = useState<string>('');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const normalizedQuery =
+    projects.length > 1 ? searchQuery.trim().toLowerCase() : '';
+  const filteredProjects =
+    normalizedQuery.length === 0
+      ? projects
+      : projects.filter(
+          (project) =>
+            project.name.toLowerCase().includes(normalizedQuery) ||
+            project.repoPath.toLowerCase().includes(normalizedQuery) ||
+            project.description.toLowerCase().includes(normalizedQuery),
+        );
+
+  const handleToggleAddProject = (): void => {
+    setIsAddingProject((prev) => !prev);
+    setFormError(null);
+  };
+
+  const handleCancelAddProject = (): void => {
+    setIsAddingProject(false);
+    setProjectName('');
+    setProjectRepoPath('');
+    setProjectDescription('');
+    setFormError(null);
+  };
+
+  const handleAddProjectSubmit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    const trimmedName = projectName.trim();
+    const trimmedPath = projectRepoPath.trim();
+    const trimmedDesc = projectDescription.trim();
+
+    if (trimmedName.length === 0) {
+      setFormError('Project name is required.');
+      return;
+    }
+    if (trimmedPath.length === 0) {
+      setFormError('Local Git repository path is required.');
+      return;
+    }
+
+    try {
+      useNavigationStore.getState().addProject({
+        name: trimmedName,
+        repoPath: trimmedPath,
+        ...(trimmedDesc.length > 0 ? { description: trimmedDesc } : {}),
+      });
+      setProjectName('');
+      setProjectRepoPath('');
+      setProjectDescription('');
+      setFormError(null);
+      setIsAddingProject(false);
+    } catch (err: unknown) {
+      setFormError(
+        err instanceof Error ? err.message : 'Failed to add project.',
+      );
+    }
+  };
+
+  return (
+    <aside
+      data-testid="app-sidebar"
+      data-collapsed={sidebarCollapsed ? 'true' : 'false'}
+      className={
+        sidebarCollapsed
+          ? 'flex h-full w-16 shrink-0 flex-col border-r border-slate-800 bg-slate-950 text-slate-100 select-none transition-[width] duration-150'
+          : 'flex h-full w-64 shrink-0 flex-col border-r border-slate-800 bg-slate-950 text-slate-100 select-none transition-[width] duration-150'
+      }
+    >
+      {/* Top Header */}
+      <div
+        className={
+          sidebarCollapsed
+            ? 'flex h-12 shrink-0 items-center justify-center border-b border-slate-800/80 px-2'
+            : 'flex h-12 shrink-0 items-center justify-between border-b border-slate-800/80 px-3'
+        }
+      >
+        {!sidebarCollapsed ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <span
+              aria-hidden="true"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
+            >
+              <Workflow className="h-4 w-4" />
+            </span>
+            <span className="truncate text-sm font-semibold tracking-tight text-slate-100">
+              Prometheon
+            </span>
+          </div>
+        ) : null}
+
+        <button
+          type="button"
+          data-testid="sidebar-toggle"
+          aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          onClick={(): void => {
+            useNavigationStore.getState().toggleSidebar();
+          }}
+          className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-transparent text-slate-400 transition-colors hover:border-slate-800 hover:bg-slate-900 hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
+        >
+          {sidebarCollapsed ? (
+            <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+          ) : (
+            <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+          )}
+        </button>
+      </div>
+
+      {/* Primary Navigation */}
+      <nav aria-label="Primary navigation" className="shrink-0 space-y-0.5 p-2">
+        {APP_PAGES.map((page) => {
+          const meta = getNavPageMeta(page);
+          const isActive = activePage === page;
+          const ariaCurrent: 'page' | undefined = isActive ? 'page' : undefined;
+
+          return (
+            <button
+              key={page}
+              type="button"
+              data-testid={meta.testId}
+              title={meta.label}
+              onClick={(): void => {
+                useNavigationStore.getState().setActivePage(page);
+              }}
+              className={
+                sidebarCollapsed
+                  ? isActive
+                    ? 'relative flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-cyan-500/50 bg-cyan-500/15 text-cyan-200 transition-colors'
+                    : 'relative flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-transparent text-slate-400 transition-colors hover:bg-slate-900 hover:text-slate-100'
+                  : isActive
+                    ? 'relative flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md border border-cyan-500/45 bg-cyan-500/15 px-2.5 text-xs font-semibold text-cyan-200 transition-colors'
+                    : 'relative flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md border border-transparent px-2.5 text-xs font-medium text-slate-400 transition-colors hover:bg-slate-900/90 hover:text-slate-100'
+              }
+              {...(ariaCurrent !== undefined
+                ? { 'aria-current': ariaCurrent }
+                : {})}
+            >
+              {meta.icon}
+              {!sidebarCollapsed ? (
+                <span className="truncate">{meta.label}</span>
+              ) : null}
+              {page === 'watch' ? (
+                <WatchLiveIndicator compact={sidebarCollapsed} />
+              ) : null}
+              {page === 'flows' && !sidebarCollapsed ? (
+                <span
+                  data-testid="nav-flows-node-count"
+                  className={
+                    isActive
+                      ? 'ml-auto rounded-full border border-cyan-500/40 bg-cyan-950/80 px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-cyan-200'
+                      : 'ml-auto rounded-full border border-slate-800 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-slate-400'
+                  }
+                >
+                  {String(flowNodeCount)}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Projects Browser */}
+      <section
+        data-testid="projects-browser"
+        aria-label="Projects browser"
+        className="flex min-h-0 flex-1 flex-col border-t border-slate-800/80"
+      >
+        {sidebarCollapsed ? (
+          <div className="flex flex-col items-center p-2">
+            <button
+              type="button"
+              data-testid="projects-expand-button"
+              aria-label="Expand sidebar to browse projects"
+              title="Projects"
+              onClick={(): void => {
+                useNavigationStore.getState().setSidebarCollapsed(false);
+              }}
+              className="flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-transparent text-slate-400 transition-colors hover:border-slate-800 hover:bg-slate-900 hover:text-slate-100"
+            >
+              <Folder className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="flex shrink-0 items-center justify-between px-3 pt-2.5 pb-1.5">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                PROJECTS
+              </span>
+              <button
+                type="button"
+                data-testid="projects-add-toggle"
+                title="Add local Git project"
+                aria-label="Add local Git project"
+                onClick={handleToggleAddProject}
+                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border border-slate-800 bg-slate-900 text-slate-300 transition-colors hover:border-cyan-500/50 hover:bg-slate-800 hover:text-cyan-200"
+              >
+                {isAddingProject ? (
+                  <X className="h-3 w-3" aria-hidden="true" />
+                ) : (
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+
+            {projects.length > 1 ? (
+              <div className="shrink-0 px-2.5 pb-2">
+                <div className="relative flex items-center">
+                  <Search
+                    className="pointer-events-none absolute left-2 h-3 w-3 text-slate-500"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    data-testid="projects-search-input"
+                    aria-label="Filter projects"
+                    value={searchQuery}
+                    onChange={(event): void => {
+                      setSearchQuery(event.target.value);
+                    }}
+                    placeholder="Filter projects..."
+                    className="h-7 w-full rounded-md border border-slate-800 bg-slate-900/90 pr-2 pl-6 text-[11px] text-slate-200 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+                  />
+                </div>
+              </div>
+            ) : null}
+
+            {isAddingProject ? (
+              <form
+                data-testid="project-add-form"
+                onSubmit={handleAddProjectSubmit}
+                className="mx-2.5 mb-2 shrink-0 space-y-2 rounded-lg border border-slate-800 bg-slate-900/90 p-2.5"
+              >
+                <div className="space-y-1">
+                  <label
+                    htmlFor="sidebar-project-name"
+                    className="block text-[10px] font-medium uppercase tracking-wider text-slate-400"
+                  >
+                    Project Name
+                  </label>
+                  <input
+                    id="sidebar-project-name"
+                    type="text"
+                    data-testid="project-name-input"
+                    value={projectName}
+                    onChange={(event): void => {
+                      setProjectName(event.target.value);
+                      if (formError !== null) {
+                        setFormError(null);
+                      }
+                    }}
+                    placeholder="e.g. Prometheon Core"
+                    className="h-7 w-full rounded border border-slate-700 bg-slate-950 px-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="sidebar-project-path"
+                    className="block text-[10px] font-medium uppercase tracking-wider text-slate-400"
+                  >
+                    Local Git Repo Path
+                  </label>
+                  <input
+                    id="sidebar-project-path"
+                    type="text"
+                    data-testid="project-path-input"
+                    value={projectRepoPath}
+                    onChange={(event): void => {
+                      setProjectRepoPath(event.target.value);
+                      if (formError !== null) {
+                        setFormError(null);
+                      }
+                    }}
+                    placeholder="/path/to/local/repo"
+                    className="h-7 w-full rounded border border-slate-700 bg-slate-950 px-2 font-mono text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="sidebar-project-desc"
+                    className="block text-[10px] font-medium uppercase tracking-wider text-slate-400"
+                  >
+                    Description (optional)
+                  </label>
+                  <input
+                    id="sidebar-project-desc"
+                    type="text"
+                    data-testid="project-description-input"
+                    value={projectDescription}
+                    onChange={(event): void => {
+                      setProjectDescription(event.target.value);
+                    }}
+                    placeholder="Local workspace notes"
+                    className="h-7 w-full rounded border border-slate-700 bg-slate-950 px-2 text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+                  />
+                </div>
+
+                {formError !== null ? (
+                  <p
+                    role="alert"
+                    data-testid="project-add-error"
+                    className="text-[11px] text-rose-300"
+                  >
+                    {formError}
+                  </p>
+                ) : null}
+
+                <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    data-testid="project-add-cancel"
+                    onClick={handleCancelAddProject}
+                    className="h-6 cursor-pointer rounded border border-slate-700 bg-slate-950 px-2 text-[11px] font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    data-testid="project-add-submit"
+                    className="h-6 cursor-pointer rounded border border-cyan-500/60 bg-cyan-500/20 px-2.5 text-[11px] font-semibold text-cyan-200 transition-colors hover:border-cyan-400 hover:bg-cyan-500/30"
+                  >
+                    Save
+                  </button>
+                </div>
+              </form>
+            ) : null}
+
+            <div className="prometheon-sidebar-scroll min-h-0 flex-1 space-y-1 overflow-y-auto px-2 pb-3">
+              {filteredProjects.length === 0 ? (
+                <p className="px-2 py-3 text-center text-[11px] text-slate-500">
+                  No projects match "{searchQuery.trim()}"
+                </p>
+              ) : (
+                filteredProjects.map((project) => {
+                  const isActive = project.id === activeProjectId;
+                  return (
+                    <div
+                      key={project.id}
+                      data-testid={`project-item-${project.id}`}
+                      data-active={isActive ? 'true' : 'false'}
+                      className={
+                        isActive
+                          ? 'rounded-lg border border-cyan-500/40 bg-slate-900/90 transition-colors'
+                          : 'rounded-lg border border-transparent bg-transparent transition-colors hover:border-slate-800 hover:bg-slate-900/50'
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={(): void => {
+                          useNavigationStore
+                            .getState()
+                            .selectProject(project.id);
+                        }}
+                        className="flex w-full cursor-pointer items-start gap-2 px-2 py-2 text-left"
+                      >
+                        <span className="mt-0.5 shrink-0 text-slate-400">
+                          {isActive ? (
+                            <ChevronDown
+                              className="h-3.5 w-3.5 text-cyan-400"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <ChevronRight
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </span>
+                        <FolderGit2
+                          className={
+                            isActive
+                              ? 'mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-300'
+                              : 'mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400'
+                          }
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-medium text-slate-100">
+                            {project.name}
+                          </div>
+                          <div
+                            title={project.repoPath}
+                            className="truncate font-mono text-[10px] text-slate-400"
+                          >
+                            {project.repoPath}
+                          </div>
+                        </div>
+                      </button>
+
+                      {isActive ? (
+                        <div className="space-y-2 border-t border-slate-800/80 px-2 pt-2 pb-2">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              data-testid={`project-apply-repo-${project.id}`}
+                              onClick={(): void => {
+                                onApplyProjectRepo(project);
+                              }}
+                              className="flex-1 cursor-pointer rounded border border-cyan-500/45 bg-cyan-500/15 px-2 py-1 text-[10px] font-semibold text-cyan-200 transition-colors hover:border-cyan-400 hover:bg-cyan-500/25"
+                            >
+                              Apply Repo
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`project-new-flow-${project.id}`}
+                              onClick={(): void => {
+                                onCreateNewFlowForProject(project);
+                              }}
+                              className="flex-1 cursor-pointer rounded border border-violet-500/45 bg-violet-500/15 px-2 py-1 text-[10px] font-semibold text-violet-200 transition-colors hover:border-violet-400 hover:bg-violet-500/25"
+                            >
+                              + Flow
+                            </button>
+                            {!project.isDefault ? (
+                              <button
+                                type="button"
+                                data-testid={`project-remove-${project.id}`}
+                                aria-label={`Remove ${project.name}`}
+                                title={`Remove ${project.name}`}
+                                onClick={(): void => {
+                                  useNavigationStore
+                                    .getState()
+                                    .removeProject(project.id);
+                                }}
+                                className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded border border-rose-500/40 bg-rose-500/10 text-rose-300 transition-colors hover:border-rose-400 hover:bg-rose-500/20"
+                              >
+                                <Trash2
+                                  className="h-3 w-3"
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            ) : null}
+                          </div>
+
+                          <div className="space-y-1">
+                            <div className="px-1 text-[9px] font-semibold uppercase tracking-wider text-slate-500">
+                              Saved Flows
+                            </div>
+                            {savedFlows.length === 0 ? (
+                              <p className="px-1 text-[10px] text-slate-500">
+                                No saved flows yet
+                              </p>
+                            ) : (
+                              <ul className="space-y-0.5">
+                                {savedFlows.map((flow) => {
+                                  const isFlowActive = flow.id === activeFlowId;
+                                  return (
+                                    <li key={flow.id}>
+                                      <button
+                                        type="button"
+                                        data-testid={`project-flow-${flow.id}`}
+                                        onClick={(): void => {
+                                          onSelectFlow(flow.id);
+                                        }}
+                                        className={
+                                          isFlowActive
+                                            ? 'flex w-full cursor-pointer items-center gap-1.5 rounded bg-slate-800/90 px-1.5 py-1 text-left text-[11px] font-medium text-cyan-200'
+                                            : 'flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px] text-slate-300 transition-colors hover:bg-slate-800/60 hover:text-slate-100'
+                                        }
+                                      >
+                                        <GitBranch
+                                          className="h-3 w-3 shrink-0 text-slate-500"
+                                          aria-hidden="true"
+                                        />
+                                        <span className="truncate">
+                                          {flow.name}
+                                        </span>
+                                      </button>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            )}
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </>
+        )}
+      </section>
+    </aside>
+  );
+}

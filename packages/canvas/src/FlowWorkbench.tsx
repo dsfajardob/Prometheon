@@ -17,18 +17,23 @@ import {
   createFlowApiClient,
   createParallelFanOutFlow,
   formatValidationError,
+  selectActiveProject,
   useFlowGraphStore,
+  useNavigationStore,
   useRunTelemetryStore,
 } from '@prometheon/domain';
 import type {
   FlowApiClient,
+  ProjectEntry,
   WebSocketConnectionState,
 } from '@prometheon/domain';
 import { ErrorBanner } from '@prometheon/ui';
+import { AppSidebar } from './AppSidebar';
 import { FlowCanvas } from './FlowCanvas';
 import { LazyInspectorHost } from './LazyInspectorHost';
 import { WorkbenchToolbar } from './WorkbenchToolbar';
 import { resolveApiBaseUrl } from './origin';
+import { WorkspacePages } from './pages/WorkspacePages';
 import { createDefaultPluginRegistry } from './registry';
 
 export interface FlowWorkbenchProps {
@@ -109,6 +114,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [registry],
   );
 
+  const activePage = useNavigationStore((state) => state.activePage);
+  const activeProject = useNavigationStore(selectActiveProject);
+  const setActivePage = useNavigationStore((state) => state.setActivePage);
+
+  const flowId = useFlowGraphStore((state) => state.flowId);
   const nodes = useFlowGraphStore((state) => state.nodes);
   const selectedNodeId = useFlowGraphStore((state) => state.selectedNodeId);
   const validationErrors = useFlowGraphStore((state) => state.validationErrors);
@@ -183,12 +193,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       disconnectRunStream();
       useRunTelemetryStore.getState().reset();
       setApiErrors([]);
+      const repoPath = selectActiveProject(
+        useNavigationStore.getState(),
+      )?.repoPath;
       switch (template) {
         case 'parallel-fanout':
-          loadFlow(createParallelFanOutFlow());
+          loadFlow(createParallelFanOutFlow(repoPath));
           break;
         case 'bounded-loop':
-          loadFlow(createBoundedLoopFlow());
+          loadFlow(createBoundedLoopFlow(repoPath));
           break;
         default: {
           const exhaustive: never = template;
@@ -199,12 +212,32 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [disconnectRunStream, loadFlow],
   );
 
+  const handleWorkspaceLoadTemplate = useCallback(
+    (template: 'parallel' | 'loop'): void => {
+      switch (template) {
+        case 'parallel':
+          handleLoadTemplate('parallel-fanout');
+          break;
+        case 'loop':
+          handleLoadTemplate('bounded-loop');
+          break;
+        default: {
+          const exhaustive: never = template;
+          throw new Error(`Unknown template: ${String(exhaustive)}`);
+        }
+      }
+      setActivePage('flows');
+    },
+    [handleLoadTemplate, setActivePage],
+  );
+
   const handleSelectSavedFlow = useCallback(
-    (flowId: FlowId): void => {
+    (targetFlowId: FlowId): void => {
+      setActivePage('flows');
       setIsLoadingFlow(true);
       setApiErrors([]);
       void resolvedApiClient
-        .getFlow(flowId)
+        .getFlow(targetFlowId)
         .then((graph) => {
           disconnectRunStream();
           useRunTelemetryStore.getState().reset();
@@ -217,8 +250,31 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           setIsLoadingFlow(false);
         });
     },
-    [disconnectRunStream, loadFlow, resolvedApiClient],
+    [disconnectRunStream, loadFlow, resolvedApiClient, setActivePage],
   );
+
+  const handleApplyProjectRepo = useCallback(
+    (project: ProjectEntry): void => {
+      useFlowGraphStore.getState().applyProjectRepoPath(project.repoPath);
+      setActivePage('flows');
+    },
+    [setActivePage],
+  );
+
+  const handleCreateNewFlowForProject = useCallback(
+    (project: ProjectEntry): void => {
+      disconnectRunStream();
+      useRunTelemetryStore.getState().reset();
+      setApiErrors([]);
+      loadFlow(createBoundedLoopFlow(project.repoPath));
+      setActivePage('flows');
+    },
+    [disconnectRunStream, loadFlow, setActivePage],
+  );
+
+  const handleOpenFlows = useCallback((): void => {
+    setActivePage('flows');
+  }, [setActivePage]);
 
   const handleAddNodeKind = useCallback(
     (kind: NodeKindTag): void => {
@@ -378,52 +434,78 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   return (
     <div
       data-testid="flow-workbench"
-      className="flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100"
+      className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100"
     >
-      <WorkbenchToolbar
-        edgeMode={edgeMode}
+      <AppSidebar
         savedFlows={savedFlows}
-        isSaving={isSaving}
-        isStartingRun={isStartingRun}
-        isCancellingRun={isCancellingRun}
-        isLoadingFlow={isLoadingFlow}
-        onChangeEdgeMode={setEdgeMode}
-        onLoadTemplate={handleLoadTemplate}
-        onSelectSavedFlow={handleSelectSavedFlow}
-        onRefreshSavedFlows={handleRefreshSavedFlows}
-        onAddNodeKind={handleAddNodeKind}
-        onSave={handleSave}
-        onRun={handleRun}
-        onCancel={handleCancel}
+        activeFlowId={flowId}
+        flowNodeCount={nodes.length}
+        onSelectFlow={handleSelectSavedFlow}
+        onCreateNewFlowForProject={handleCreateNewFlowForProject}
+        onApplyProjectRepo={handleApplyProjectRepo}
       />
 
-      {bannerMessages.length > 0 ? (
-        <div className="shrink-0 border-b border-slate-800 bg-slate-950 px-3 py-2">
-          <ErrorBanner
-            title={bannerTitle}
-            messages={bannerMessages}
-            testId="workbench-error-banner"
-            {...(canDismissBanner ? { onDismiss: handleDismissBanner } : {})}
-          />
-        </div>
-      ) : null}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {activePage === 'flows' ? (
+          <>
+            <WorkbenchToolbar
+              edgeMode={edgeMode}
+              savedFlows={savedFlows}
+              isSaving={isSaving}
+              isStartingRun={isStartingRun}
+              isCancellingRun={isCancellingRun}
+              isLoadingFlow={isLoadingFlow}
+              onChangeEdgeMode={setEdgeMode}
+              onLoadTemplate={handleLoadTemplate}
+              onSelectSavedFlow={handleSelectSavedFlow}
+              onRefreshSavedFlows={handleRefreshSavedFlows}
+              onAddNodeKind={handleAddNodeKind}
+              onSave={handleSave}
+              onRun={handleRun}
+              onCancel={handleCancel}
+            />
 
-      <main className="relative flex min-h-0 flex-1 overflow-hidden">
-        <div className="h-full min-w-0 flex-1">
-          <FlowCanvas registry={resolvedRegistry} edgeMode={edgeMode} />
-        </div>
+            {bannerMessages.length > 0 ? (
+              <div className="shrink-0 border-b border-slate-800 bg-slate-950 px-3 py-2">
+                <ErrorBanner
+                  title={bannerTitle}
+                  messages={bannerMessages}
+                  testId="workbench-error-banner"
+                  {...(canDismissBanner
+                    ? { onDismiss: handleDismissBanner }
+                    : {})}
+                />
+              </div>
+            ) : null}
 
-        {selectedNode !== null ? (
-          <LazyInspectorHost
-            node={selectedNode}
-            registry={resolvedRegistry}
-            apiBaseUrl={resolvedApiBaseUrl}
-            onClose={handleCloseInspector}
-            onUpdateNode={updateNode}
-            onDeleteNode={removeNode}
+            <main className="relative flex min-h-0 flex-1 overflow-hidden">
+              <div className="h-full min-w-0 flex-1">
+                <FlowCanvas registry={resolvedRegistry} edgeMode={edgeMode} />
+              </div>
+
+              {selectedNode !== null ? (
+                <LazyInspectorHost
+                  node={selectedNode}
+                  registry={resolvedRegistry}
+                  apiBaseUrl={resolvedApiBaseUrl}
+                  onClose={handleCloseInspector}
+                  onUpdateNode={updateNode}
+                  onDeleteNode={removeNode}
+                />
+              ) : null}
+            </main>
+          </>
+        ) : (
+          <WorkspacePages
+            activePage={activePage}
+            activeProject={activeProject}
+            savedFlows={savedFlows}
+            onOpenFlows={handleOpenFlows}
+            onLoadTemplate={handleWorkspaceLoadTemplate}
+            onSelectFlow={handleSelectSavedFlow}
           />
-        ) : null}
-      </main>
+        )}
+      </div>
     </div>
   );
 }

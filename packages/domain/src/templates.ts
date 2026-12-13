@@ -130,7 +130,7 @@ export function createBoundedLoopFlow(repoPath?: string): FlowGraph {
   const inputNode = makeNode(
     'input-workspace',
     'Workspace Input',
-    { x: 60, y: 220 },
+    { x: 40, y: 240 },
     makeWorkspaceInputKind(resolvedRepoPath),
   );
 
@@ -153,7 +153,7 @@ export function createBoundedLoopFlow(repoPath?: string): FlowGraph {
   const loopControllerNode = makeNode(
     'loop-controller',
     'Loop Controller',
-    { x: 380, y: 220 },
+    { x: 400, y: 120 },
     {
       LoopController: {
         policy,
@@ -164,7 +164,7 @@ export function createBoundedLoopFlow(repoPath?: string): FlowGraph {
   const loopHarnessNode = makeNode(
     'harness-loop-body',
     'Iterative Harness',
-    { x: 740, y: 100 },
+    { x: 460, y: 240 },
     {
       Harness: {
         cli_bin: 'fake-harness',
@@ -188,7 +188,7 @@ export function createBoundedLoopFlow(repoPath?: string): FlowGraph {
   const exitNode = makeNode(
     'harness-exit',
     'Exit Summary',
-    { x: 740, y: 360 },
+    { x: 960, y: 240 },
     {
       Harness: {
         cli_bin: 'fake-harness',

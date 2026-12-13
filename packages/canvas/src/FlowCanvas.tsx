@@ -5,14 +5,22 @@ import type {
   EdgeKind,
   FlowEdge,
   FlowNode,
+  NodeId,
   PluginRegistry,
 } from '@prometheon/contracts';
 import {
+  detectLoopExecutionGroups,
+  getLoopParentMap,
   selectNodeRuntime,
   useFlowGraphStore,
   useRunTelemetryStore,
 } from '@prometheon/domain';
-import type { ConnectEdgeResult } from '@prometheon/domain';
+import type {
+  ConnectEdgeResult,
+  LoopExecutionGroup,
+  NodePositionUpdate,
+} from '@prometheon/domain';
+import { LoopPackageContainer } from '@prometheon/nodes';
 import {
   Background,
   BackgroundVariant,
@@ -32,44 +40,105 @@ import type {
   OnNodesChange,
 } from '@xyflow/react';
 
-export type PrometheonNodeData = {
+export type PrometheonStandardNodeData = {
   readonly flowNode: FlowNode;
   readonly registry: PluginRegistry;
 };
 
-export type PrometheonFlowNode = Node<PrometheonNodeData, 'prometheon'>;
+export type PrometheonLoopPackageNodeData = {
+  readonly flowNode: FlowNode;
+  readonly packagedStepCount: number;
+  readonly onAddStepInsideLoop: (loopNodeId: NodeId) => void;
+};
+
+export type PrometheonNodeData =
+  | PrometheonStandardNodeData
+  | PrometheonLoopPackageNodeData;
+
+export type PrometheonStandardFlowNode = Node<
+  PrometheonStandardNodeData,
+  'prometheon-node'
+>;
+
+export type PrometheonLoopPackageFlowNode = Node<
+  PrometheonLoopPackageNodeData,
+  'prometheon-loop-package'
+>;
+
+export type PrometheonFlowNode =
+  | PrometheonStandardFlowNode
+  | PrometheonLoopPackageFlowNode;
 
 export interface FlowCanvasProps {
   readonly registry: PluginRegistry;
   readonly edgeMode: EdgeKind;
 }
 
+export interface ToReactFlowEdgeOptions {
+  readonly isInternalLoopEdge?: boolean;
+}
+
 const PRO_OPTIONS = { hideAttribution: true } as const;
+const SNAP_GRID: [number, number] = [20, 20];
 
-const PrometheonCanvasNode: ComponentType<NodeProps<PrometheonFlowNode>> = memo(
-  function PrometheonCanvasNodeInner(
-    props: NodeProps<PrometheonFlowNode>,
-  ): ReactElement {
-    const { data, selected } = props;
-    const runtime = useRunTelemetryStore(selectNodeRuntime(data.flowNode.id));
-    const plugin = data.registry.getNodePlugin(data.flowNode.kind);
-    const CardComponent = plugin.CardComponent;
+const PrometheonCanvasNode: ComponentType<
+  NodeProps<PrometheonStandardFlowNode>
+> = memo(function PrometheonCanvasNodeInner(
+  props: NodeProps<PrometheonStandardFlowNode>,
+): ReactElement {
+  const { data, selected } = props;
+  const runtime = useRunTelemetryStore(selectNodeRuntime(data.flowNode.id));
+  const plugin = data.registry.getNodePlugin(data.flowNode.kind);
+  const CardComponent = plugin.CardComponent;
 
-    return (
-      <CardComponent
-        node={data.flowNode}
-        selected={selected}
-        runtime={runtime}
-      />
-    );
-  },
-);
+  return (
+    <CardComponent
+      node={data.flowNode}
+      selected={selected}
+      runtime={runtime}
+    />
+  );
+});
+
+const PrometheonLoopPackageNode: ComponentType<
+  NodeProps<PrometheonLoopPackageFlowNode>
+> = memo(function PrometheonLoopPackageNodeInner(
+  props: NodeProps<PrometheonLoopPackageFlowNode>,
+): ReactElement {
+  const { data, selected } = props;
+  const runtime = useRunTelemetryStore(selectNodeRuntime(data.flowNode.id));
+
+  return (
+    <LoopPackageContainer
+      node={data.flowNode}
+      selected={selected}
+      runtime={runtime}
+      packagedStepCount={data.packagedStepCount}
+      onAddStepInsideLoop={data.onAddStepInsideLoop}
+    />
+  );
+});
 
 const NODE_TYPES: NodeTypes = {
-  prometheon: PrometheonCanvasNode,
+  'prometheon-node': PrometheonCanvasNode,
+  'prometheon-loop-package': PrometheonLoopPackageNode,
 };
 
-export function toReactFlowEdge(edge: FlowEdge): Edge {
+function allocateLoopStepNodeId(existingNodes: readonly FlowNode[]): NodeId {
+  const existingIds = new Set<string>(existingNodes.map((node) => node.id));
+  let index = existingNodes.length + 1;
+  while (existingIds.has(`harness-step-${String(index)}`)) {
+    index += 1;
+  }
+  return `harness-step-${String(index)}`;
+}
+
+export function toReactFlowEdge(
+  edge: FlowEdge,
+  options?: ToReactFlowEdgeOptions,
+): Edge {
+  const isInternalLoopEdge = options?.isInternalLoopEdge === true;
+
   switch (edge.kind) {
     case 'Forward':
       return {
@@ -79,6 +148,7 @@ export function toReactFlowEdge(edge: FlowEdge): Edge {
         target: edge.target_node,
         targetHandle: edge.target_port,
         animated: false,
+        zIndex: isInternalLoopEdge ? 20 : 15,
         className: 'prometheon-edge-forward',
         style: {
           stroke: '#38bdf8',
@@ -100,6 +170,7 @@ export function toReactFlowEdge(edge: FlowEdge): Edge {
         target: edge.target_node,
         targetHandle: edge.target_port,
         animated: true,
+        zIndex: 20,
         className: 'prometheon-edge-loopback',
         style: {
           stroke: '#f59e0b',
@@ -200,7 +271,7 @@ function getMiniMapNodeColor(node: Node): string {
     case 'Harness':
       return '#22d3ee';
     case 'LoopController':
-      return '#f59e0b';
+      return '#a78bfa';
     default:
       return kindTag satisfies never;
   }
@@ -217,35 +288,207 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const updateNodePosition = useFlowGraphStore(
     (state) => state.updateNodePosition,
   );
+  const updateNodePositions = useFlowGraphStore(
+    (state) => state.updateNodePositions,
+  );
   const removeNode = useFlowGraphStore((state) => state.removeNode);
   const removeEdge = useFlowGraphStore((state) => state.removeEdge);
   const selectNode = useFlowGraphStore((state) => state.selectNode);
 
-  const rfNodes = useMemo<PrometheonFlowNode[]>(
-    () =>
-      nodes.map((flowNode) => ({
+  const loopGroups = useMemo<readonly LoopExecutionGroup[]>(
+    () => detectLoopExecutionGroups(nodes, edges),
+    [nodes, edges],
+  );
+
+  const loopGroupByControllerId = useMemo<
+    ReadonlyMap<NodeId, LoopExecutionGroup>
+  >(() => {
+    const map = new Map<NodeId, LoopExecutionGroup>();
+    for (const group of loopGroups) {
+      map.set(group.loopNodeId, group);
+    }
+    return map;
+  }, [loopGroups]);
+
+  const loopParentMap = useMemo<ReadonlyMap<NodeId, LoopExecutionGroup>>(
+    () => getLoopParentMap(loopGroups),
+    [loopGroups],
+  );
+
+  const internalLoopEdgeIds = useMemo<ReadonlySet<string>>(() => {
+    const set = new Set<string>();
+    for (const group of loopGroups) {
+      for (const edgeId of group.internalEdgeIds) {
+        set.add(edgeId);
+      }
+    }
+    return set;
+  }, [loopGroups]);
+
+  const handleAddStepInsideLoop = useCallback(
+    (loopNodeId: NodeId): void => {
+      const state = useFlowGraphStore.getState();
+      const nextId = allocateLoopStepNodeId(state.nodes);
+      const groups = detectLoopExecutionGroups(state.nodes, state.edges);
+      const targetGroup = groups.find(
+        (group) => group.loopNodeId === loopNodeId,
+      );
+      const nextStepNumber = (targetGroup?.memberNodeIds.length ?? 0) + 1;
+      const created = registry.nodes.Harness.createDefaultNode(nextId, {
+        x: 0,
+        y: 0,
+      });
+      const stepNode: FlowNode = {
+        ...created,
+        label: `Loop Step ${String(nextStepNumber)}`,
+      };
+      state.addStepInsideLoop(loopNodeId, stepNode);
+    },
+    [registry],
+  );
+
+  // React Flow v12 subflows require every parent node to precede its children in the nodes array.
+  const rfNodes = useMemo<PrometheonFlowNode[]>(() => {
+    const loopPackageNodes: PrometheonLoopPackageFlowNode[] = [];
+    const topLevelNodes: PrometheonStandardFlowNode[] = [];
+    const packagedChildNodes: PrometheonStandardFlowNode[] = [];
+
+    for (const flowNode of nodes) {
+      const loopGroup = loopGroupByControllerId.get(flowNode.id);
+      if (loopGroup !== undefined) {
+        loopPackageNodes.push({
+          id: flowNode.id,
+          type: 'prometheon-loop-package',
+          position: {
+            x: loopGroup.bounds.x,
+            y: loopGroup.bounds.y,
+          },
+          style: {
+            width: loopGroup.bounds.width,
+            height: loopGroup.bounds.height,
+          },
+          zIndex: 0,
+          selected: flowNode.id === selectedNodeId,
+          data: {
+            flowNode,
+            packagedStepCount: loopGroup.memberNodeIds.length,
+            onAddStepInsideLoop: handleAddStepInsideLoop,
+          },
+        });
+        continue;
+      }
+
+      const parentGroup = loopParentMap.get(flowNode.id);
+      if (parentGroup !== undefined) {
+        packagedChildNodes.push({
+          id: flowNode.id,
+          type: 'prometheon-node',
+          parentId: parentGroup.loopNodeId,
+          position: {
+            x: flowNode.position.x - parentGroup.bounds.x,
+            y: flowNode.position.y - parentGroup.bounds.y,
+          },
+          zIndex: 10,
+          selected: flowNode.id === selectedNodeId,
+          data: {
+            flowNode,
+            registry,
+          },
+        });
+        continue;
+      }
+
+      topLevelNodes.push({
         id: flowNode.id,
-        type: 'prometheon',
-        position: { x: flowNode.position.x, y: flowNode.position.y },
+        type: 'prometheon-node',
+        position: {
+          x: flowNode.position.x,
+          y: flowNode.position.y,
+        },
+        zIndex: 5,
         selected: flowNode.id === selectedNodeId,
         data: {
           flowNode,
           registry,
         },
-      })),
-    [nodes, selectedNodeId, registry],
-  );
+      });
+    }
+
+    return [...loopPackageNodes, ...topLevelNodes, ...packagedChildNodes];
+  }, [
+    nodes,
+    selectedNodeId,
+    registry,
+    loopGroupByControllerId,
+    loopParentMap,
+    handleAddStepInsideLoop,
+  ]);
 
   const rfEdges = useMemo<Edge[]>(
-    () => edges.map((edge) => toReactFlowEdge(edge)),
-    [edges],
+    () =>
+      edges.map((edge) =>
+        toReactFlowEdge(edge, {
+          isInternalLoopEdge: internalLoopEdgeIds.has(edge.id),
+        }),
+      ),
+    [edges, internalLoopEdgeIds],
   );
 
   const onNodesChange = useCallback<OnNodesChange<PrometheonFlowNode>>(
     (changes) => {
+      const movedLoopIds = new Set<NodeId>();
+      const batchUpdates = new Map<
+        NodeId,
+        { readonly x: number; readonly y: number }
+      >();
+
+      // Pass 1: move LoopController packages and all packaged members atomically
+      for (const change of changes) {
+        if (change.type !== 'position' || change.position === undefined) {
+          continue;
+        }
+        const loopGroup = loopGroupByControllerId.get(change.id);
+        if (loopGroup === undefined) {
+          continue;
+        }
+        const dx = change.position.x - loopGroup.bounds.x;
+        const dy = change.position.y - loopGroup.bounds.y;
+        if (dx !== 0 || dy !== 0) {
+          movedLoopIds.add(loopGroup.loopNodeId);
+          const currentNodes = useFlowGraphStore.getState().nodes;
+          const affectedIds = new Set<NodeId>([
+            loopGroup.loopNodeId,
+            ...loopGroup.memberNodeIds,
+          ]);
+          for (const node of currentNodes) {
+            if (affectedIds.has(node.id)) {
+              batchUpdates.set(node.id, {
+                x: node.position.x + dx,
+                y: node.position.y + dy,
+              });
+            }
+          }
+        }
+      }
+
+      // Pass 2: handle packaged child drags, top-level drags, and node removals
       for (const change of changes) {
         if (change.type === 'position' && change.position !== undefined) {
-          updateNodePosition(change.id, {
+          if (loopGroupByControllerId.has(change.id)) {
+            continue;
+          }
+          const parentGroup = loopParentMap.get(change.id);
+          if (parentGroup !== undefined) {
+            if (movedLoopIds.has(parentGroup.loopNodeId)) {
+              continue;
+            }
+            batchUpdates.set(change.id, {
+              x: parentGroup.bounds.x + change.position.x,
+              y: parentGroup.bounds.y + change.position.y,
+            });
+            continue;
+          }
+          batchUpdates.set(change.id, {
             x: change.position.x,
             y: change.position.y,
           });
@@ -253,8 +496,27 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           removeNode(change.id);
         }
       }
+
+      if (batchUpdates.size === 1) {
+        const first = batchUpdates.entries().next();
+        if (!first.done) {
+          updateNodePosition(first.value[0], first.value[1]);
+        }
+      } else if (batchUpdates.size > 1) {
+        const updates: NodePositionUpdate[] = [];
+        for (const [nodeId, position] of batchUpdates) {
+          updates.push({ nodeId, position });
+        }
+        updateNodePositions(updates);
+      }
     },
-    [updateNodePosition, removeNode],
+    [
+      loopGroupByControllerId,
+      loopParentMap,
+      updateNodePosition,
+      updateNodePositions,
+      removeNode,
+    ],
   );
 
   const onEdgesChange = useCallback<OnEdgesChange>(
@@ -301,6 +563,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         onConnect={onConnect}
         onNodeClick={onNodeClick}
         onPaneClick={onPaneClick}
+        snapToGrid
+        snapGrid={SNAP_GRID}
         colorMode="dark"
         fitView
         deleteKeyCode={['Backspace', 'Delete']}

@@ -74,3 +74,64 @@ body,
   stroke: #fbbf24;
   stroke-width: 2.5;
 }
+
+/* Loop Execution Package Grid (20px minor / 100px major engineering grid) */
+.react-flow__node-prometheon-loop-package {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+.prometheon-loop-grid {
+  background-color: rgba(2, 6, 23, 0.72);
+  background-image:
+    linear-gradient(to right, rgba(139, 92, 246, 0.11) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(139, 92, 246, 0.11) 1px, transparent 1px),
+    linear-gradient(to right, rgba(167, 139, 250, 0.22) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(167, 139, 250, 0.22) 1px, transparent 1px);
+  background-size:
+    20px 20px,
+    20px 20px,
+    100px 100px,
+    100px 100px;
+  background-position: -1px -1px;
+  box-shadow: inset 0 1px 18px rgba(15, 23, 42, 0.85);
+}
+
+.react-flow__node-prometheon-loop-package.selected .prometheon-loop-grid,
+[data-selected='true'] .prometheon-loop-grid {
+  box-shadow:
+    inset 0 0 0 1px rgba(167, 139, 250, 0.45),
+    inset 0 0 26px rgba(139, 92, 246, 0.18);
+}
+
+.react-flow__node-prometheon-loop-package.selected > div {
+  box-shadow:
+    0 0 0 1px rgba(167, 139, 250, 0.55),
+    0 0 28px -4px rgba(139, 92, 246, 0.35),
+    0 20px 35px -10px rgba(2, 6, 23, 0.85);
+}
+
+/* Subtle dark scrollbar for Sidebar Projects Browser and Workspace Pages */
+.prometheon-sidebar-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(51, 65, 85, 0.8) transparent;
+}
+
+.prometheon-sidebar-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.prometheon-sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.prometheon-sidebar-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(51, 65, 85, 0.75);
+  border-radius: 9999px;
+}
+
+.prometheon-sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(71, 85, 105, 0.95);
+}
