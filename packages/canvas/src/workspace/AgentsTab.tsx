@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { FormEvent, ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import { ALL_CLI_PROVIDER_IDS } from '@prometheon/contracts';
 import type {
   AgentCategory,
@@ -19,8 +19,10 @@ import type {
 import {
   Spec002ApiError,
   buildAgentConfigFileDocument,
+  defaultDefinitionRegistry,
   getHarnessClass,
   mapApiErrorsToFields,
+  useAgentRosterStore,
   useNavigationStore,
 } from '@prometheon/domain';
 import type { HarnessConfigApiClient } from '@prometheon/domain';
@@ -35,14 +37,18 @@ import {
 import { Badge, Button, ErrorBanner } from '@prometheon/ui';
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
   CircleSlash,
+  Download,
+  FileCode2,
   LayoutGrid,
   List,
   Plus,
   RefreshCw,
   Sparkles,
   Terminal,
+  Upload,
   X,
 } from 'lucide-react';
 import { extractSubmissionError } from './shared';
@@ -285,10 +291,88 @@ function buildOutputContractForKind(
     case 'Cards':
       return {
         kind: 'cards',
-        placeholder_note: 'Kanban board cards output (placeholder)',
+        placeholder_note: null,
       };
     default:
       return kind satisfies never;
+  }
+}
+
+function upsertAgentProfileInList(
+  list: readonly AgentProfile[],
+  profile: AgentProfile,
+): readonly AgentProfile[] {
+  const exists = list.some((item) => item.id === profile.id);
+  return exists
+    ? list.map((item) => (item.id === profile.id ? profile : item))
+    : [...list, profile];
+}
+
+function upsertAgentInRosterStore(profile: AgentProfile): void {
+  useAgentRosterStore.setState((state) => ({
+    agents: [...upsertAgentProfileInList(state.agents, profile)],
+    errorMessage: null,
+    fieldErrors: {},
+  }));
+}
+
+function collectStoreAgentErrors(): readonly string[] {
+  const storeState = useAgentRosterStore.getState();
+  const messages: string[] = [];
+  if (
+    storeState.errorMessage !== null &&
+    storeState.errorMessage.trim().length > 0
+  ) {
+    messages.push(storeState.errorMessage.trim());
+  }
+  for (const fieldMsg of Object.values(storeState.fieldErrors)) {
+    const trimmed = fieldMsg.trim();
+    if (trimmed.length > 0 && !messages.includes(trimmed)) {
+      messages.push(trimmed);
+    }
+  }
+  return messages;
+}
+
+async function readUploadedJsonFile(file: File): Promise<string> {
+  if (typeof file.text === 'function') {
+    return await file.text();
+  }
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (): void => {
+      resolve(typeof reader.result === 'string' ? reader.result : '');
+    };
+    reader.onerror = (): void => {
+      reject(new Error('Failed to read the selected JSON file.'));
+    };
+    reader.readAsText(file);
+  });
+}
+
+function triggerJsonFileDownload(fileName: string, jsonContent: string): void {
+  if (
+    typeof document === 'undefined' ||
+    typeof Blob === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return;
+  }
+  const blob = new Blob([jsonContent], { type: 'application/json' });
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = fileName;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  try {
+    anchor.click();
+  } finally {
+    anchor.remove();
+    if (typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(objectUrl);
+    }
   }
 }
 
@@ -410,6 +494,20 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const [editorState, setEditorState] = useState<EditorState | null>(null);
   const [isChatModalOpen, setIsChatModalOpen] = useState<boolean>(false);
   const [chatPrompt, setChatPrompt] = useState<string>('');
+  const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
+  const [importJsonText, setImportJsonText] = useState<string>('');
+  const [importFileName, setImportFileName] = useState<string | null>(null);
+  const [importErrors, setImportErrors] = useState<readonly string[]>([]);
+  const [isImporting, setIsImporting] = useState<boolean>(false);
+  const [lastAgentsProp, setLastAgentsProp] =
+    useState<readonly AgentProfile[]>(agents);
+  const [sessionImportedAgents, setSessionImportedAgents] = useState<
+    readonly AgentProfile[]
+  >([]);
+  const [exportedAgentId, setExportedAgentId] = useState<AgentId | null>(null);
+  const exportResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const [refreshingProviders, setRefreshingProviders] =
     useState<boolean>(false);
   const [submittingForm, setSubmittingForm] = useState<boolean>(false);
@@ -421,6 +519,60 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     readonly agentId: AgentId;
     readonly doc: AgentConfigFileDocument;
   } | null>(null);
+
+  if (lastAgentsProp !== agents) {
+    setLastAgentsProp(agents);
+    if (sessionImportedAgents.length > 0 && agents.length > 0) {
+      const propIds = new Set<AgentId>(agents.map((agent) => agent.id));
+      const remaining = sessionImportedAgents.filter(
+        (item) => !propIds.has(item.id),
+      );
+      if (remaining.length !== sessionImportedAgents.length) {
+        setSessionImportedAgents(remaining);
+      }
+    }
+  }
+
+  useEffect(() => {
+    return (): void => {
+      if (exportResetTimerRef.current !== null) {
+        clearTimeout(exportResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isImportModalOpen) {
+      return undefined;
+    }
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && !isImporting) {
+        event.preventDefault();
+        setIsImportModalOpen(false);
+        setImportErrors([]);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return (): void => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isImportModalOpen, isImporting]);
+
+  const effectiveAgents = useMemo<readonly AgentProfile[]>(() => {
+    if (sessionImportedAgents.length === 0) {
+      return agents;
+    }
+    const byId = new Map<AgentId, AgentProfile>();
+    for (const agent of agents) {
+      byId.set(agent.id, agent);
+    }
+    for (const imported of sessionImportedAgents) {
+      if (!byId.has(imported.id)) {
+        byId.set(imported.id, imported);
+      }
+    }
+    return [...byId.values()];
+  }, [agents, sessionImportedAgents]);
 
   const editingAgentId: AgentId | null =
     editorState !== null && editorState.mode === 'edit'
@@ -507,15 +659,15 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
 
   const workspaceAgents = useMemo<readonly AgentProfile[]>(() => {
     if (!isProjectContext) {
-      return agents.filter(
+      return effectiveAgents.filter(
         (agent) => agent.project_id === undefined || agent.project_id === null,
       );
     }
-    return agents.filter((agent) => {
+    return effectiveAgents.filter((agent) => {
       const owner = agent.project_id ?? null;
       return owner === null || owner === projectId;
     });
-  }, [agents, isProjectContext, projectId]);
+  }, [effectiveAgents, isProjectContext, projectId]);
 
   const globalCount = useMemo<number>(
     () =>
@@ -537,11 +689,17 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const scopedAndArchiveFilteredAgents = useMemo<readonly AgentProfile[]>(
     () =>
       filterAgentsByScope(
-        agents,
+        effectiveAgents,
         isProjectContext ? projectId : null,
         effectiveScopeFilter,
       ).filter((agent) => showArchived || !(agent.ui_meta?.archived ?? false)),
-    [agents, isProjectContext, projectId, effectiveScopeFilter, showArchived],
+    [
+      effectiveAgents,
+      isProjectContext,
+      projectId,
+      effectiveScopeFilter,
+      showArchived,
+    ],
   );
 
   const categoryCounts = useMemo<Readonly<Record<AgentCategory, number>>>(() => {
@@ -662,6 +820,11 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   function handleOpenEditEditor(agent: AgentProfile): void {
     setLocalFormErrors({});
     setRosterErrors([]);
+    if (exportResetTimerRef.current !== null) {
+      clearTimeout(exportResetTimerRef.current);
+      exportResetTimerRef.current = null;
+    }
+    setExportedAgentId(null);
     onClearErrors?.();
     setEditorState({ mode: 'edit', agent });
   }
@@ -669,7 +832,151 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   function handleCloseEditor(): void {
     setEditorState(null);
     setLocalFormErrors({});
+    if (exportResetTimerRef.current !== null) {
+      clearTimeout(exportResetTimerRef.current);
+      exportResetTimerRef.current = null;
+    }
+    setExportedAgentId(null);
     onClearErrors?.();
+  }
+
+  function handleOpenImportModal(): void {
+    setImportJsonText('');
+    setImportFileName(null);
+    setImportErrors([]);
+    setIsImportModalOpen(true);
+  }
+
+  function handleCloseImportModal(): void {
+    if (isImporting) {
+      return;
+    }
+    setIsImportModalOpen(false);
+    setImportErrors([]);
+  }
+
+  async function handleImportFileChange(
+    event: ChangeEvent<HTMLInputElement>,
+  ): Promise<void> {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (file === undefined) {
+      return;
+    }
+    try {
+      const contents = await readUploadedJsonFile(file);
+      setImportJsonText(contents);
+      setImportFileName(file.name);
+      setImportErrors([]);
+    } catch (err: unknown) {
+      setImportErrors(collectRosterErrorMessages(err));
+    }
+  }
+
+  async function handleImportSubmit(
+    event: FormEvent<HTMLFormElement>,
+  ): Promise<void> {
+    event.preventDefault();
+    const parsed = defaultDefinitionRegistry.registerAgentJson(importJsonText);
+    if (!parsed.ok) {
+      setImportErrors(parsed.errors);
+      return;
+    }
+
+    setImportErrors([]);
+    setIsImporting(true);
+    try {
+      let resolvedProfile: AgentProfile;
+      if (harnessClient?.importAgentConfig !== undefined) {
+        resolvedProfile = await harnessClient.importAgentConfig(parsed.config);
+        upsertAgentInRosterStore(resolvedProfile);
+      } else {
+        const createPayload: CreateAgentProfileRequest = {
+          project_id: null,
+          name: parsed.profile.name,
+          role: parsed.profile.role,
+          avatar_cas_hash: parsed.profile.avatar_cas_hash ?? null,
+          runtime: parsed.profile.runtime,
+          output_contract: parsed.profile.output_contract,
+          budgets: parsed.profile.budgets,
+          ui_meta: parsed.profile.ui_meta ?? null,
+        };
+        const created = await onCreateAgent(createPayload);
+        if (created !== undefined && created !== null) {
+          resolvedProfile = created;
+          upsertAgentInRosterStore(resolvedProfile);
+        } else if (created === null) {
+          const storeErrors = collectStoreAgentErrors();
+          if (storeErrors.length > 0) {
+            setImportErrors(storeErrors);
+            return;
+          }
+          resolvedProfile = parsed.profile;
+          upsertAgentInRosterStore(resolvedProfile);
+        } else {
+          resolvedProfile = parsed.profile;
+          upsertAgentInRosterStore(resolvedProfile);
+        }
+      }
+
+      setSessionImportedAgents((prev) =>
+        upsertAgentProfileInList(prev, resolvedProfile),
+      );
+      const importedCategory: AgentCategory =
+        resolvedProfile.ui_meta?.category ?? 'None';
+      if (categoryFilter !== 'All' && categoryFilter !== importedCategory) {
+        setCategoryFilter('All');
+      }
+      if (
+        isProjectContext &&
+        effectiveScopeFilter === 'project' &&
+        (resolvedProfile.project_id ?? null) === null
+      ) {
+        setScopeFilter('all');
+      }
+      setRosterErrors([]);
+      onClearErrors?.();
+      setIsImportModalOpen(false);
+      setImportJsonText('');
+      setImportFileName(null);
+    } catch (err: unknown) {
+      setImportErrors(collectRosterErrorMessages(err));
+    } finally {
+      setIsImporting(false);
+    }
+  }
+
+  const exportableAgentJson = useMemo<string | null>(() => {
+    if (
+      editorState === null ||
+      editorState.mode !== 'edit' ||
+      editorState.agent.runtime.runtime_kind !== 'cli_harness'
+    ) {
+      return null;
+    }
+    return defaultDefinitionRegistry.exportAgentJson(editorState.agent);
+  }, [editorState]);
+
+  function handleExportAgentJson(): void {
+    if (
+      editorState === null ||
+      editorState.mode !== 'edit' ||
+      exportableAgentJson === null
+    ) {
+      return;
+    }
+    triggerJsonFileDownload(
+      `${editorState.agent.id}.json`,
+      exportableAgentJson,
+    );
+    setExportedAgentId(editorState.agent.id);
+    if (exportResetTimerRef.current !== null) {
+      clearTimeout(exportResetTimerRef.current);
+    }
+    exportResetTimerRef.current = setTimeout(() => {
+      setExportedAgentId(null);
+      exportResetTimerRef.current = null;
+    }, 1800);
   }
 
   async function runRefreshProviders(): Promise<void> {
@@ -700,6 +1007,11 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onClearErrors?.();
     try {
       const deleted = await onDeleteAgent(agent.id);
+      if (deleted !== false) {
+        setSessionImportedAgents((prev) =>
+          prev.filter((item) => item.id !== agent.id),
+        );
+      }
       return deleted !== false;
     } catch (err: unknown) {
       setRosterErrors(collectRosterErrorMessages(err));
@@ -731,7 +1043,16 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       ui_meta: agent.ui_meta ?? null,
     };
     try {
-      await onUpdateAgent(agent.id, updatePayload);
+      const updated = await onUpdateAgent(agent.id, updatePayload);
+      if (
+        updated !== undefined &&
+        updated !== null &&
+        sessionImportedAgents.some((item) => item.id === updated.id)
+      ) {
+        setSessionImportedAgents((prev) =>
+          upsertAgentProfileInList(prev, updated),
+        );
+      }
     } catch (err: unknown) {
       setRosterErrors(collectRosterErrorMessages(err));
     }
@@ -760,6 +1081,14 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         };
         const updated = await onUpdateAgent(editorState.agent.id, updatePayload);
         if (updated !== null) {
+          if (
+            updated !== undefined &&
+            sessionImportedAgents.some((item) => item.id === updated.id)
+          ) {
+            setSessionImportedAgents((prev) =>
+              upsertAgentProfileInList(prev, updated),
+            );
+          }
           setEditorState(null);
         }
       } else {
@@ -840,7 +1169,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           data-testid="agent-profile-drawer"
           className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto bg-[#0b0b0d]"
         >
-          <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-3 px-6 pt-5">
+          <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-3 px-6 pt-5">
             <button
               type="button"
               onClick={handleCloseEditor}
@@ -849,11 +1178,36 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Back to Agents</span>
             </button>
-            <span className="text-xs text-zinc-500">
-              {editorState.mode === 'edit'
-                ? `Edit Agent · ${editorState.agent.name}`
-                : 'New Agent Profile'}
-            </span>
+            <div className="flex items-center gap-2.5">
+              {exportableAgentJson !== null && editorState.mode === 'edit' ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleExportAgentJson}
+                  testId="agent-export-json-button"
+                >
+                  {exportedAgentId === editorState.agent.id ? (
+                    <Check
+                      className="h-3.5 w-3.5 text-emerald-400"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {exportedAgentId === editorState.agent.id
+                      ? 'Exported'
+                      : 'Export .json'}
+                  </span>
+                </Button>
+              ) : null}
+              <span className="text-xs text-zinc-500">
+                {editorState.mode === 'edit'
+                  ? `Edit Agent · ${editorState.agent.name}`
+                  : 'New Agent Profile'}
+              </span>
+            </div>
           </div>
 
           <InsideAgentEditor
@@ -864,7 +1218,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             }
             projectId={isProjectContext ? projectId : null}
             providers={providers}
-            existingAgents={agents}
+            existingAgents={effectiveAgents}
             serverErrors={editorServerErrors}
             submitting={submittingForm}
             configDocument={resolvedConfigDocument}
@@ -966,6 +1320,16 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 />
                 <span>Show archived</span>
               </label>
+
+              <Button
+                variant="secondary"
+                size="sm"
+                testId="agents-import-json-button"
+                onClick={handleOpenImportModal}
+              >
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Import Agent JSON</span>
+              </Button>
 
               <Button
                 variant="secondary"
@@ -1328,6 +1692,146 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           </div>
         </div>
       </div>
+
+      {/* Import Declarative Agent JSON Modal */}
+      {isImportModalOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          onClick={(event): void => {
+            if (event.target === event.currentTarget) {
+              handleCloseImportModal();
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="agent-import-modal-title"
+            data-testid="agent-import-json-modal"
+            className="w-full max-w-2xl rounded-2xl border border-zinc-800 bg-[#0b0b0d] p-5 text-zinc-100 shadow-2xl"
+          >
+            <div className="mb-3 flex items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
+              <div className="flex items-center gap-2">
+                <FileCode2
+                  className="h-4 w-4 text-sky-400"
+                  aria-hidden="true"
+                />
+                <h3
+                  id="agent-import-modal-title"
+                  className="text-sm font-semibold text-zinc-100"
+                >
+                  Import Declarative Agent JSON
+                </h3>
+              </div>
+              <button
+                type="button"
+                aria-label="Close import agent JSON modal"
+                data-testid="agent-import-close"
+                disabled={isImporting}
+                onClick={handleCloseImportModal}
+                className="rounded-md p-1 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <p className="mb-3 text-xs leading-relaxed text-zinc-400">
+              Upload a declarative <code className="font-mono text-zinc-300">AgentConfigFile</code>{' '}
+              (<code className="font-mono text-zinc-300">.json</code>) or paste raw JSON below.
+              Schema version, harness class mapping, safe IDs, and zero-credential checks are enforced before saving.
+            </p>
+
+            <form
+              onSubmit={(event): void => {
+                void handleImportSubmit(event);
+              }}
+              className="space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-[#121215] px-3 py-2.5">
+                <label
+                  htmlFor="agent-import-file-input"
+                  className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-zinc-200 hover:text-white"
+                >
+                  <Upload className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                  <span>Choose .json file</span>
+                </label>
+                <input
+                  id="agent-import-file-input"
+                  data-testid="agent-import-file-input"
+                  type="file"
+                  accept=".json,application/json"
+                  disabled={isImporting}
+                  onChange={(event): void => {
+                    void handleImportFileChange(event);
+                  }}
+                  className="max-w-xs text-xs text-zinc-400 file:mr-2.5 file:cursor-pointer file:rounded-md file:border file:border-zinc-700 file:bg-zinc-900 file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-zinc-200 hover:file:border-zinc-600"
+                />
+                {importFileName !== null ? (
+                  <Badge tone="neutral" className="font-mono text-[11px]">
+                    {importFileName}
+                  </Badge>
+                ) : null}
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="agent-import-json-textarea"
+                  className="block text-xs font-medium text-zinc-300"
+                >
+                  Declarative Agent JSON
+                </label>
+                <textarea
+                  id="agent-import-json-textarea"
+                  name="agent-import-json"
+                  data-testid="agent-import-json-textarea"
+                  rows={10}
+                  disabled={isImporting}
+                  value={importJsonText}
+                  onChange={(event): void => {
+                    setImportJsonText(event.currentTarget.value);
+                    if (importErrors.length > 0) {
+                      setImportErrors([]);
+                    }
+                  }}
+                  placeholder={'{\n  "schema_version": 1,\n  "agent_id": "agt_custom_planner",\n  "name": "Custom Planner",\n  "harness_class": "ClaudeCodeHarness"\n}'}
+                  className="w-full rounded-xl border border-zinc-800 bg-[#121215] p-3 font-mono text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+                />
+              </div>
+
+              <ErrorBanner
+                title="Invalid Agent Definition"
+                messages={importErrors}
+                onDismiss={(): void => {
+                  setImportErrors([]);
+                }}
+                testId="agent-import-error-banner"
+              />
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={isImporting}
+                  onClick={handleCloseImportModal}
+                  testId="agent-import-cancel"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={isImporting}
+                  testId="agent-import-submit"
+                >
+                  {isImporting ? 'Importing...' : 'Import Agent'}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
 
       {/* New Agent by Chat Modal */}
       {isChatModalOpen ? (
