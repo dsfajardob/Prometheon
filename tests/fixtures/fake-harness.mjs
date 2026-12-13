@@ -24,6 +24,30 @@ function sleep(ms) {
 }
 
 function parseArgs(argv) {
+  /**
+   * @type {{
+   *   edits: Array<{ filePath: string, content: string | null, append: string | null }>,
+   *   globalContent: string | null,
+   *   globalAppend: string | null,
+   *   artifacts: Array<{ filePath: string, content: string | null }>,
+   *   globalArtifactContent: string | null,
+   *   hasTokens: boolean,
+   *   tokensIn: number,
+   *   tokensOut: number,
+   *   resultJson: string | null,
+   *   passOnIteration: number | null,
+   *   quotaWarningOnIteration: number | null,
+   *   quotaExhaustedOnIteration: number | null,
+   *   quotaExhausted: boolean,
+   *   spawnGrandchildSleepMs: number | null,
+   *   pidFile: string | null,
+   *   sleepMs: number | null,
+   *   logBurst: number | null,
+   *   exitCode: number | null,
+   *   prompt: string | null,
+   *   ignoreSigterm: boolean,
+   * }}
+   */
   const opts = {
     edits: [],
     globalContent: null,
