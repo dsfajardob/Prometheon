@@ -1,19 +1,59 @@
 import { useMemo, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
-import type { FlowNode, FlowTurnDef } from '@prometheon/contracts';
+import type {
+  EdgeInteraction,
+  EdgeKind,
+  FlowNode,
+  FlowRoundDef,
+  FlowTurnDef,
+} from '@prometheon/contracts';
 import { useFlowGraphStore } from '@prometheon/domain';
-import { Plus, X } from 'lucide-react';
+import { Badge } from '@prometheon/ui';
+import {
+  ArrowRight,
+  CornerDownRight,
+  Eye,
+  EyeOff,
+  MessageSquare,
+  Plus,
+  Repeat,
+  X,
+} from 'lucide-react';
 
 export interface FlowTurnsStripProps {
   readonly activeTurnFilter: string | null;
   readonly onChangeTurnFilter: (turnId: string | null) => void;
+  readonly edgeMode?: EdgeKind | undefined;
+  readonly edgeInteraction?: EdgeInteraction | undefined;
+  readonly onChangeEdgeMode?: ((mode: EdgeKind) => void) | undefined;
+  readonly onChangeEdgeInteraction?:
+    | ((interaction: EdgeInteraction) => void)
+    | undefined;
+  readonly hideTalkLines?: boolean | undefined;
+  readonly onToggleHideTalkLines?: (() => void) | undefined;
+  readonly showRightViewControls?: boolean | undefined;
 }
 
 export function FlowTurnsStrip(props: FlowTurnsStripProps): ReactElement {
-  const { activeTurnFilter, onChangeTurnFilter } = props;
+  const {
+    activeTurnFilter,
+    onChangeTurnFilter,
+    edgeMode = 'Forward',
+    edgeInteraction = 'OutputHandoff',
+    onChangeEdgeMode,
+    onChangeEdgeInteraction,
+    hideTalkLines = false,
+    onToggleHideTalkLines,
+    showRightViewControls = false,
+  } = props;
 
   const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
   const nodes = useFlowGraphStore((state) => state.nodes);
+  const nodeCount = useFlowGraphStore((state) => state.nodes.length);
+  const edgeCount = useFlowGraphStore((state) => state.edges.length);
+  const validationErrorCount = useFlowGraphStore(
+    (state) => state.validationErrors.length,
+  );
   const selectedNodeId = useFlowGraphStore((state) => state.selectedNodeId);
 
   const [newTurnTitle, setNewTurnTitle] = useState<string>('');
@@ -22,6 +62,13 @@ export function FlowTurnsStrip(props: FlowTurnsStripProps): ReactElement {
     const turns = flowUiMeta?.turns ?? [];
     return [...turns].sort((left, right) => left.order_index - right.order_index);
   }, [flowUiMeta]);
+
+  const orderedRounds = useMemo<readonly FlowRoundDef[]>(() => {
+    const rounds = flowUiMeta?.rounds ?? [];
+    return [...rounds].sort((left, right) => left.order_index - right.order_index);
+  }, [flowUiMeta]);
+
+  const activeRoundId = flowUiMeta?.active_round_id ?? null;
 
   const nodeCountsByTurn = useMemo<ReadonlyMap<string, number>>(() => {
     const counts = new Map<string, number>();
@@ -41,6 +88,14 @@ export function FlowTurnsStrip(props: FlowTurnsStripProps): ReactElement {
         : null,
     [nodes, selectedNodeId],
   );
+
+  const hasValidationErrors = validationErrorCount > 0;
+  const validationLabel =
+    validationErrorCount === 0
+      ? 'Valid'
+      : validationErrorCount === 1
+        ? '1 issue'
+        : `${String(validationErrorCount)} issues`;
 
   function handleAddTurnSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
@@ -65,10 +120,6 @@ export function FlowTurnsStrip(props: FlowTurnsStripProps): ReactElement {
       className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800/90 bg-[#0b0b0d] px-3 py-1.5 text-xs text-zinc-200"
     >
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-        <span className="mr-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-          Turns
-        </span>
-
         <button
           type="button"
           data-testid="flow-turn-filter-all"
@@ -138,6 +189,33 @@ export function FlowTurnsStrip(props: FlowTurnsStripProps): ReactElement {
           );
         })}
 
+        {orderedRounds.length > 0 ? (
+          <div className="ml-1 flex items-center gap-1 border-l border-zinc-800 pl-2">
+            {orderedRounds.map((round) => {
+              const isRoundActive = activeRoundId === round.id;
+              return (
+                <button
+                  key={round.id}
+                  type="button"
+                  data-testid={`flow-round-pill-${round.id}`}
+                  aria-pressed={isRoundActive}
+                  title={round.title}
+                  onClick={(): void => {
+                    useFlowGraphStore.getState().setActiveFlowRound(round.id);
+                  }}
+                  className={
+                    isRoundActive
+                      ? 'inline-flex cursor-pointer items-center rounded-md border border-zinc-500 bg-zinc-800 px-2 py-0.5 font-mono text-[11px] font-semibold text-zinc-100'
+                      : 'inline-flex cursor-pointer items-center rounded-md border border-zinc-800 bg-[#121215] px-2 py-0.5 font-mono text-[11px] font-medium text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                  }
+                >
+                  {round.short_label}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+
         <form
           onSubmit={handleAddTurnSubmit}
           className="ml-1 inline-flex items-center gap-1"
@@ -151,7 +229,7 @@ export function FlowTurnsStrip(props: FlowTurnsStripProps): ReactElement {
               setNewTurnTitle(event.currentTarget.value);
             }}
             placeholder="New turn..."
-            className="h-6 w-28 rounded-md border border-zinc-800 bg-[#121215] px-2 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
+            className="h-6 w-24 rounded-md border border-zinc-800 bg-[#121215] px-2 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
           />
           <button
             type="submit"
@@ -165,38 +243,156 @@ export function FlowTurnsStrip(props: FlowTurnsStripProps): ReactElement {
         </form>
       </div>
 
-      {selectedNode !== null ? (
-        <div className="flex shrink-0 items-center gap-1.5">
-          <label
-            htmlFor="flow-assign-node-turn-select"
-            className="text-[11px] text-zinc-400"
-          >
-            {`Turn for ${selectedNode.label}:`}
-          </label>
-          <select
-            id="flow-assign-node-turn-select"
-            data-testid="flow-assign-node-turn-select"
-            value={selectedNode.ui_meta?.turn_id ?? ''}
-            onChange={(event): void => {
-              const nextTurnId = event.currentTarget.value;
-              useFlowGraphStore
-                .getState()
-                .assignNodeToTurn(
-                  selectedNode.id,
-                  nextTurnId.length > 0 ? nextTurnId : null,
-                );
-            }}
-            className="h-6 rounded-md border border-zinc-800 bg-[#121215] px-2 text-[11px] text-zinc-100 focus:border-zinc-600 focus:outline-none"
-          >
-            <option value="">Unassigned</option>
-            {orderedTurns.map((turn) => (
-              <option key={turn.id} value={turn.id}>
-                {turn.title}
-              </option>
-            ))}
-          </select>
-        </div>
-      ) : null}
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        {selectedNode !== null ? (
+          <div className="flex shrink-0 items-center gap-1.5">
+            <label
+              htmlFor="flow-assign-node-turn-select"
+              className="text-[11px] text-zinc-400"
+            >
+              {`Turn for ${selectedNode.label}:`}
+            </label>
+            <select
+              id="flow-assign-node-turn-select"
+              data-testid="flow-assign-node-turn-select"
+              value={selectedNode.ui_meta?.turn_id ?? ''}
+              onChange={(event): void => {
+                const nextTurnId = event.currentTarget.value;
+                useFlowGraphStore
+                  .getState()
+                  .assignNodeToTurn(
+                    selectedNode.id,
+                    nextTurnId.length > 0 ? nextTurnId : null,
+                  );
+              }}
+              className="h-6 rounded-md border border-zinc-800 bg-[#121215] px-2 text-[11px] text-zinc-100 focus:border-zinc-600 focus:outline-none"
+            >
+              <option value="">Unassigned</option>
+              {orderedTurns.map((turn) => (
+                <option key={turn.id} value={turn.id}>
+                  {turn.title}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+
+        {showRightViewControls ? (
+          <>
+            <div
+              role="group"
+              aria-label="Edge mode"
+              className="inline-flex items-center gap-0.5 rounded-md border border-zinc-800 bg-[#121215] p-0.5"
+            >
+              <button
+                type="button"
+                aria-pressed={
+                  edgeMode === 'Forward' && edgeInteraction === 'OutputHandoff'
+                }
+                data-testid="edge-mode-forward"
+                onClick={(): void => {
+                  onChangeEdgeMode?.('Forward');
+                  onChangeEdgeInteraction?.('OutputHandoff');
+                }}
+                className={
+                  edgeMode === 'Forward' && edgeInteraction === 'OutputHandoff'
+                    ? 'inline-flex cursor-pointer items-center gap-1 rounded bg-zinc-800 px-2 py-0.5 text-[11px] font-semibold text-zinc-100 transition-colors'
+                    : 'inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-zinc-400 transition-colors hover:text-zinc-200'
+                }
+              >
+                <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                <span>Output</span>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={
+                  edgeMode === 'Forward' && edgeInteraction === 'Conversation'
+                }
+                data-testid="edge-mode-conversation"
+                onClick={(): void => {
+                  onChangeEdgeMode?.('Forward');
+                  onChangeEdgeInteraction?.('Conversation');
+                }}
+                className={
+                  edgeMode === 'Forward' && edgeInteraction === 'Conversation'
+                    ? 'inline-flex cursor-pointer items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-200 transition-colors'
+                    : 'inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-zinc-400 transition-colors hover:text-zinc-200'
+                }
+              >
+                <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                <span>Talk line</span>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={
+                  edgeMode === 'Forward' && edgeInteraction === 'NextRound'
+                }
+                data-testid="edge-mode-next-round"
+                onClick={(): void => {
+                  onChangeEdgeMode?.('Forward');
+                  onChangeEdgeInteraction?.('NextRound');
+                }}
+                className={
+                  edgeMode === 'Forward' && edgeInteraction === 'NextRound'
+                    ? 'inline-flex cursor-pointer items-center gap-1 rounded bg-slate-500/25 px-2 py-0.5 text-[11px] font-semibold text-slate-200 transition-colors'
+                    : 'inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-zinc-400 transition-colors hover:text-zinc-200'
+                }
+              >
+                <CornerDownRight className="h-3 w-3" aria-hidden="true" />
+                <span>Next round</span>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={edgeMode === 'LoopBack'}
+                data-testid="edge-mode-loopback"
+                onClick={(): void => {
+                  onChangeEdgeMode?.('LoopBack');
+                }}
+                className={
+                  edgeMode === 'LoopBack'
+                    ? 'inline-flex cursor-pointer items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-200 transition-colors'
+                    : 'inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-zinc-400 transition-colors hover:text-zinc-200'
+                }
+              >
+                <Repeat className="h-3 w-3" aria-hidden="true" />
+                <span>LoopBack</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              data-testid="toggle-talk-lines"
+              aria-pressed={hideTalkLines}
+              onClick={onToggleHideTalkLines}
+              className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md border border-zinc-800 bg-[#121215] px-2.5 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:text-zinc-100"
+            >
+              {hideTalkLines ? (
+                <Eye className="h-3 w-3 text-amber-300" aria-hidden="true" />
+              ) : (
+                <EyeOff className="h-3 w-3 text-zinc-400" aria-hidden="true" />
+              )}
+              <span>{hideTalkLines ? 'Show talk lines' : 'Hide talk lines'}</span>
+            </button>
+
+            <span
+              data-testid="toolbar-graph-counts"
+              className="font-mono text-[11px] text-zinc-400"
+            >
+              {`${String(nodeCount)} ${nodeCount === 1 ? 'node' : 'nodes'} · ${String(edgeCount)} ${edgeCount === 1 ? 'edge' : 'edges'}`}
+            </span>
+
+            <Badge
+              tone={hasValidationErrors ? 'danger' : 'success'}
+              testId="toolbar-validation-status"
+            >
+              {validationLabel}
+            </Badge>
+          </>
+        ) : null}
+      </div>
     </div>
   );
 }
