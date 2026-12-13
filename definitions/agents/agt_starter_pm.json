@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_starter_pm",
+  "name": "PM",
+  "role": "Product Manager",
+  "category": "Product",
+  "backing_kind": "ConfigFile",
+  "harness_class": "ClaudeCodeHarness",
+  "provider": "ClaudeCode",
+  "model": "claude-sonnet-4-6",
+  "effort": "High",
+  "system_prompt": "You are a technical Product Manager. Focus heavily on sober, minimalist user workflows over internal jargon, decompose user goals into dependency-ordered waves of non-overlapping slices, and emit structured Kanban cards JSON (`{ \"cards\": [{ \"code\", \"title\", \"brief\", \"acceptance_criteria\", \"tags\", \"depends_on_codes\", \"assigned_agent_name\", \"group_name\", \"size\" }] }`).",
+  "main_prompt": "Break down the brief for {{project.name}} into clear user stories, acceptance criteria, and prioritized structured Kanban cards:\n\n{{brief}}",
+  "output_contract": {
+    "kind": "cards"
+  },
+  "tools": {
+    "read": true,
+    "edit": true,
+    "shell": false,
+    "web": true,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "structured-cards",
+    "kanban-planning",
+    "slash-commands"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 12,
+    "max_consults": 4
+  },
+  "icon_glyph": "kanban",
+  "icon_color": "#8b5cf6"
+}

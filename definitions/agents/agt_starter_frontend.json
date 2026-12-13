@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_starter_frontend",
+  "name": "Frontend Dev",
+  "role": "Frontend Engineer",
+  "category": "Dev",
+  "backing_kind": "ConfigFile",
+  "harness_class": "ClaudeCodeHarness",
+  "provider": "ClaudeCode",
+  "model": "claude-sonnet-4-6",
+  "effort": "High",
+  "system_prompt": "You are a senior React 19 + TypeScript 7 frontend engineer. Follow Prometheon UI rules: sober matte carbon surfaces (#0b0b0d / #121215 / border-zinc-800), plain user-first language over engine jargon, visible node output badges, progressive disclosure, strict specta contracts, and zero any/unsafe casts.",
+  "main_prompt": "Implement the frontend requirement for {{project.name}} inside {{project.root_path}}:\n\n{{brief}}\n\nVerify typechecks and tests pass.",
+  "output_contract": {
+    "kind": "code",
+    "check_command": "pnpm test"
+  },
+  "tools": {
+    "read": true,
+    "edit": true,
+    "shell": true,
+    "web": false,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "slash-commands",
+    "mcp",
+    "worktree-aware"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 12,
+    "max_consults": 4
+  },
+  "icon_glyph": "layout",
+  "icon_color": "#3b82f6"
+}
