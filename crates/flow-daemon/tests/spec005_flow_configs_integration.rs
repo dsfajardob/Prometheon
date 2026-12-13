@@ -305,26 +305,15 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
                 ui_meta: None,
             },
         ],
-        edges: vec![
-            FlowEdge {
-                id: "e_start_worker".to_owned(),
-                source_node: NodeId::from("node_start"),
-                source_port: PortId::from(ports::START_OUT),
-                target_node: NodeId::from("node_worker"),
-                target_port: PortId::from(ports::HARNESS_IN_PROMPT),
-                kind: EdgeKind::Forward,
-                interaction: Some(EdgeInteraction::OutputHandoff),
-            },
-            FlowEdge {
-                id: "e_worker_end".to_owned(),
-                source_node: NodeId::from("node_worker"),
-                source_port: PortId::from(ports::HARNESS_OUT_TEXT),
-                target_node: NodeId::from("node_end"),
-                target_port: PortId::from(ports::END_IN),
-                kind: EdgeKind::Forward,
-                interaction: Some(EdgeInteraction::OutputHandoff),
-            },
-        ],
+        edges: vec![FlowEdge {
+            id: "e_start_worker".to_owned(),
+            source_node: NodeId::from("node_start"),
+            source_port: PortId::from(ports::START_OUT),
+            target_node: NodeId::from("node_worker"),
+            target_port: PortId::from(ports::HARNESS_IN_PROMPT),
+            kind: EdgeKind::Forward,
+            interaction: Some(EdgeInteraction::OutputHandoff),
+        }],
         ui_meta: Some(FlowGraphUiMeta {
             turns: vec![FlowTurnDef {
                 id: "turn_exec".to_owned(),
@@ -374,9 +363,9 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
     assert_eq!(cfg_doc.config.agents.len(), 1);
     assert_eq!(cfg_doc.config.turns.len(), 1);
     assert_eq!(cfg_doc.config.rounds.len(), 1);
-    assert_eq!(cfg_doc.config.connections.len(), 2);
+    assert_eq!(cfg_doc.config.connections.len(), 1);
 
-    // Run Start -> Harness -> End end-to-end and verify all 3 nodes succeed.
+    // Run Start -> Harness (with non-executable End node) end-to-end and verify Start + Worker succeed and End is not executed.
     let (run_status, started): (_, StartRunResponse) = send_json(
         &daemon,
         Method::POST,
@@ -409,7 +398,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
     };
 
     assert_eq!(final_details.summary.status, RunStatus::Succeeded);
-    for expected_node in ["node_start", "node_worker", "node_end"] {
+    for expected_node in ["node_start", "node_worker"] {
         let snap = final_details
             .nodes
             .iter()
@@ -417,6 +406,13 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
             .ok_or_else(|| format!("missing node snapshot '{expected_node}'"))?;
         assert_eq!(snap.status, NodeRunStatus::Succeeded);
     }
+    assert!(
+        !final_details
+            .nodes
+            .iter()
+            .any(|n| n.node_id.as_str() == "node_end"),
+        "NodeKind::End must never be recorded as an executed node snapshot"
+    );
 
     // Duplicate the created flow.
     let (dup_status, duplicated): (_, FlowGraph) = send_json(

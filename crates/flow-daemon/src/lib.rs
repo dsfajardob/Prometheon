@@ -9,6 +9,7 @@
 
 pub mod agent_configs;
 pub mod db;
+pub mod definitions;
 pub mod error;
 pub mod flow_configs;
 pub mod folder_probe;
@@ -144,6 +145,9 @@ pub async fn start_daemon_with_detector(
     ));
 
     worktree_driver.prune_expired_leases().await?;
+
+    agent_configs::sync_disk_agents_into_db(&db, &config.data_dir).await?;
+    flow_configs::sync_disk_flows_into_db(&db, &config.data_dir).await?;
 
     let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(HeadlessHarnessAdapter::default());
 

@@ -11,7 +11,7 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AssetStore, CancelRunResponse, ContractResult, FlowGraph, HarnessAdapter, HarnessOutcome,
-    HarnessRequest, LogStream, NodeExecutionSnapshot, NodeId, NodeRunStatus, QuotaStatus,
+    HarnessRequest, LogStream, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, QuotaStatus,
     RawLogChunk, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, StartRunResponse,
     TokenUsage, WorktreeDriver,
 };
@@ -314,6 +314,9 @@ impl RunProjection {
     fn from_flow(flow: &FlowGraph) -> Self {
         let mut nodes = BTreeMap::new();
         for node in &flow.nodes {
+            if matches!(node.kind, NodeKind::End {}) {
+                continue;
+            }
             nodes.insert(
                 node.id.clone(),
                 NodeExecutionSnapshot {

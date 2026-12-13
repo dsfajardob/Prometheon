@@ -290,34 +290,7 @@ impl FlowCoordinator {
                         }
                     }
                     NodeKind::End {} => {
-                        if scheduler.is_non_loop_node_ready(topology, &node_id) {
-                            let (inputs, all_skipped) =
-                                scheduler.collect_forward_inputs(topology, &node_id);
-                            scheduler.mark_forward_inputs_consumed(topology, &node_id);
-                            let iteration = scheduler.increment_node_iteration(&node_id);
-                            let terminal_status = if all_skipped && !inputs.is_empty() {
-                                NodeRunStatus::Skipped
-                            } else {
-                                NodeRunStatus::Succeeded
-                            };
-                            if let Some(snap) = scheduler.snapshots.get_mut(&node_id) {
-                                snap.status = terminal_status;
-                                snap.iteration = iteration;
-                                snap.outputs = inputs;
-                            }
-                            self.services
-                                .event_sink
-                                .emit(RunEvent::NodeStateChanged {
-                                    run_id: run_id.clone(),
-                                    node_id: node.id.clone(),
-                                    status: terminal_status,
-                                    iteration,
-                                    timestamp_unix_ms: now_unix_ms(),
-                                    error: None,
-                                })
-                                .await;
-                            progressed = true;
-                        }
+                        // Exclusively a non-executable visual representation of flow termination.
                     }
                     NodeKind::Input { value } => {
                         if scheduler.is_non_loop_node_ready(topology, &node_id) {
@@ -1651,7 +1624,12 @@ impl GraphTopology {
         let mut loopback_out_edges: BTreeMap<NodeId, Vec<FlowEdge>> = BTreeMap::new();
         let mut all_edge_ids = Vec::with_capacity(graph.edges.len());
 
+        let mut end_node_ids = BTreeSet::new();
         for node in &graph.nodes {
+            if matches!(node.kind, NodeKind::End {}) {
+                end_node_ids.insert(node.id.clone());
+                continue;
+            }
             nodes.insert(node.id.clone(), node.clone());
             forward_in_edges.entry(node.id.clone()).or_default();
             forward_out_edges.entry(node.id.clone()).or_default();
@@ -1660,6 +1638,9 @@ impl GraphTopology {
         }
 
         for edge in &graph.edges {
+            if end_node_ids.contains(&edge.source_node) || end_node_ids.contains(&edge.target_node) {
+                continue;
+            }
             all_edge_ids.push(edge.id.clone());
             match edge.kind {
                 EdgeKind::Forward => {
@@ -1809,6 +1790,9 @@ impl SchedulerState {
         let mut loop_states = BTreeMap::new();
 
         for (node_id, node) in &topology.nodes {
+            if matches!(node.kind, NodeKind::End {}) {
+                continue;
+            }
             snapshots.insert(
                 node_id.clone(),
                 NodeExecutionSnapshot {
@@ -3726,6 +3710,111 @@ mod tests {
         };
         assert!(got_validation_err);
         assert!(sink.events.lock().await.is_empty());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn end_node_is_never_scheduled_or_recorded_in_report_or_events() -> TestResult {
+        let tmp = TempDir::new()?;
+        let worktrees = Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf()));
+        let assets = Arc::new(MockAssetStore::new(tmp.path().join("cas")));
+        let sink = Arc::new(RecordingEventSink::new());
+        let harness = Arc::new(ScriptedHarnessAdapter::new(
+            |_req, _log_tx, _cancel| async {
+                Ok(HarnessOutcome {
+                    exit_code: 0,
+                    token_usage: TokenUsage {
+                        input_tokens: 5,
+                        output_tokens: 3,
+                    },
+                    quota_status: QuotaStatus::Healthy,
+                    stdout_json: None,
+                    stdout_text: "ok".to_owned(),
+                    captured_files: Vec::new(),
+                })
+            },
+        ));
+
+        let coordinator = FlowCoordinator::new(
+            CoordinatorConfig {
+                data_dir: tmp.path().join("data"),
+                max_concurrency: 2,
+            },
+            CoordinatorServices {
+                worktree_driver: worktrees,
+                asset_store: assets,
+                harness_adapter: harness,
+                event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
+            },
+        );
+
+        let start_kind = NodeKind::Start {};
+        let (s_in, s_out) = default_ports_for_kind(&start_kind);
+        let end_kind = NodeKind::End {};
+        let (e_in, e_out) = default_ports_for_kind(&end_kind);
+
+        let graph = FlowGraph {
+            id: FlowId::from("flow-with-end"),
+            name: "With End".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                FlowNode {
+                    id: NodeId::from("node_start"),
+                    label: "Start".to_owned(),
+                    position: NodePosition::default(),
+                    kind: start_kind,
+                    inputs: s_in,
+                    outputs: s_out,
+                    ui_meta: None,
+                },
+                make_harness("worker"),
+                FlowNode {
+                    id: NodeId::from("node_end"),
+                    label: "End".to_owned(),
+                    position: NodePosition::default(),
+                    kind: end_kind,
+                    inputs: e_in,
+                    outputs: e_out,
+                    ui_meta: None,
+                },
+            ],
+            edges: vec![make_edge(
+                "e_start_worker",
+                "node_start",
+                ports::START_OUT,
+                "worker",
+                ports::HARNESS_IN_PROMPT,
+                EdgeKind::Forward,
+            )],
+            ui_meta: None,
+        };
+
+        let report = coordinator
+            .execute_flow(RunId::from("run-with-end"), graph, CancellationToken::new())
+            .await?;
+
+        assert_eq!(report.status, RunStatus::Succeeded);
+        assert_eq!(
+            report.nodes.get(&NodeId::from("node_start")).map(|s| s.status),
+            Some(NodeRunStatus::Succeeded)
+        );
+        assert_eq!(
+            report.nodes.get(&NodeId::from("worker")).map(|s| s.status),
+            Some(NodeRunStatus::Succeeded)
+        );
+        assert!(!report.nodes.contains_key(&NodeId::from("node_end")));
+
+        let events = sink.events.lock().await;
+        assert!(!events.iter().any(|ev| match ev {
+            RunEvent::NodeStateChanged { node_id, .. }
+            | RunEvent::NodeTelemetry { node_id, .. }
+            | RunEvent::NodeOutputProduced { node_id, .. }
+            | RunEvent::NodeLogChunk { node_id, .. }
+            | RunEvent::NodeLogSealed { node_id, .. }
+            | RunEvent::LoopBreakTriggered { node_id, .. } => node_id.as_str() == "node_end",
+            RunEvent::RunStateChanged { .. } => false,
+        }));
 
         Ok(())
     }
