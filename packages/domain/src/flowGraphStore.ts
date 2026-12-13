@@ -21,6 +21,7 @@ import type {
   NodePosition,
   OutputContract,
   OutputKind,
+  PluginRegistry,
   PortId,
   ValidationError,
 } from '@prometheon/contracts';
@@ -32,6 +33,7 @@ import {
   LOOP_PACKAGE_HEADER_HEIGHT,
   LOOP_PACKAGE_PADDING_X,
 } from './loopGroups';
+import { evaluateNodeReplacements } from './nodeReplacement';
 import { createParallelFanOutFlow } from './templates';
 import {
   formatValidationError,
@@ -118,6 +120,16 @@ export interface FlowGraphStoreState {
   readonly addStepInsideLoop: (
     loopControllerId: NodeId,
     newNode: FlowNode,
+  ) => ConnectEdgeResult;
+  readonly applyNodeReplacement: (
+    replacementNode: FlowNode,
+    remappedEdges: readonly FlowEdge[],
+  ) => ConnectEdgeResult;
+  readonly replaceNode: (
+    targetNodeId: NodeId,
+    candidateId: string,
+    rosterAgents: readonly AgentProfile[],
+    registry: PluginRegistry,
   ) => ConnectEdgeResult;
   readonly applyProjectRepoPath: (repoPath: string) => number;
   readonly selectNode: (nodeId: NodeId | null) => void;
@@ -639,7 +651,11 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     assignNodeToTurn(nodeId: NodeId, turnId: string | null): void {
       set((state) => {
         const target = state.nodes.find((node) => node.id === nodeId);
-        if (target === undefined) {
+        if (
+          target === undefined ||
+          'Start' in target.kind ||
+          'End' in target.kind
+        ) {
           return state;
         }
         const currentTurnId = target.ui_meta?.turn_id ?? null;
@@ -1203,6 +1219,14 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
 
     removeNode(nodeId: NodeId): void {
       set((state) => {
+        const target = state.nodes.find((node) => node.id === nodeId);
+        if (
+          target === undefined ||
+          'Start' in target.kind ||
+          'End' in target.kind
+        ) {
+          return state;
+        }
         const nextNodes = state.nodes.filter((node) => node.id !== nodeId);
         if (nextNodes.length === state.nodes.length) {
           return state;
@@ -1577,6 +1601,139 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         isDirty: true,
       });
       return { ok: true, errors: [] };
+    },
+
+    applyNodeReplacement(
+      replacementNode: FlowNode,
+      remappedEdges: readonly FlowEdge[],
+    ): ConnectEdgeResult {
+      const state = get();
+      const targetNode = state.nodes.find(
+        (node) => node.id === replacementNode.id,
+      );
+      if (
+        targetNode === undefined ||
+        'Start' in targetNode.kind ||
+        'End' in targetNode.kind
+      ) {
+        const message =
+          targetNode === undefined
+            ? `Node "${replacementNode.id}" was not found.`
+            : 'Start and End are flow boundary anchors and cannot be replaced.';
+        set({ lastConnectionError: message });
+        return { ok: false, errors: [] };
+      }
+
+      if ('Start' in replacementNode.kind || 'End' in replacementNode.kind) {
+        set({
+          lastConnectionError:
+            'Cannot replace a node with a Start or End boundary anchor.',
+        });
+        return { ok: false, errors: [] };
+      }
+
+      const currentGraph = buildFlowGraph(state);
+      const beforeErrorKeys = new Set<string>(
+        validateFlowGraph(currentGraph).map((err) => JSON.stringify(err)),
+      );
+
+      const nextNodes = state.nodes.map((node) =>
+        node.id === replacementNode.id ? replacementNode : node,
+      );
+      const nonIncidentEdges = state.edges.filter(
+        (edge) =>
+          edge.source_node !== replacementNode.id &&
+          edge.target_node !== replacementNode.id,
+      );
+      const remappedIds = new Set<string>(remappedEdges.map((edge) => edge.id));
+      const nextEdges = [
+        ...nonIncidentEdges.filter((edge) => !remappedIds.has(edge.id)),
+        ...remappedEdges,
+      ];
+
+      const candidateGraph = buildFlowGraph({
+        flowId: state.flowId,
+        name: state.name,
+        description: state.description,
+        flowUiMeta: state.flowUiMeta,
+        nodes: nextNodes,
+        edges: nextEdges,
+      });
+
+      const afterErrors = validateFlowGraph(candidateGraph);
+      const introducedErrors = afterErrors.filter(
+        (error) =>
+          isValidationErrorForStep(error, replacementNode.id, remappedIds) &&
+          !beforeErrorKeys.has(JSON.stringify(error)),
+      );
+      if (introducedErrors.length > 0) {
+        const message = introducedErrors.map(formatValidationError).join(' ');
+        set({ lastConnectionError: message });
+        return { ok: false, errors: introducedErrors };
+      }
+
+      set({
+        nodes: nextNodes,
+        edges: nextEdges,
+        selectedNodeId: replacementNode.id,
+        validationErrors: afterErrors,
+        lastConnectionError: null,
+        isDirty: true,
+      });
+      return { ok: true, errors: [] };
+    },
+
+    replaceNode(
+      targetNodeId: NodeId,
+      candidateId: string,
+      rosterAgents: readonly AgentProfile[],
+      registry: PluginRegistry,
+    ): ConnectEdgeResult {
+      const state = get();
+      const currentGraph = buildFlowGraph(state);
+      const evaluation = evaluateNodeReplacements({
+        graph: currentGraph,
+        targetNodeId,
+        rosterAgents,
+        registry,
+      });
+
+      if (!evaluation.isReplaceable) {
+        set({
+          lastConnectionError:
+            evaluation.nonReplaceableReason ??
+            `Node "${targetNodeId}" cannot be replaced.`,
+        });
+        return { ok: false, errors: [] };
+      }
+
+      const allCandidates = [
+        ...evaluation.compatible,
+        ...evaluation.incompatible,
+      ];
+      const matched = allCandidates.find(
+        (candidate) =>
+          candidate.candidateId === candidateId ||
+          candidate.candidateId === `agent:${candidateId}`,
+      );
+      if (matched === undefined) {
+        set({
+          lastConnectionError: `Replacement candidate "${candidateId}" was not found.`,
+        });
+        return { ok: false, errors: [] };
+      }
+
+      if (!matched.compatible) {
+        set({
+          lastConnectionError: matched.incompatibilityReasons.join(' '),
+        });
+        return { ok: false, errors: [] };
+      }
+
+      return get().applyNodeReplacement(
+        matched.replacementNode,
+        matched.remappedEdges,
+      );
     },
 
     applyProjectRepoPath(repoPath: string): number {

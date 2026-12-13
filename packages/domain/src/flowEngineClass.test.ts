@@ -86,22 +86,22 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     expect(turnRoundFlowEngine.validateConfigFile(config)).toEqual([]);
 
     const tplDoc = turnRoundFlowEngine.buildConfigFileDocument(sf);
-    expect(tplDoc.file_path).toBe('flow-templates/tpl-software-factory.json');
+    expect(tplDoc.file_path).toBe('flow-templates/tpl_software_factory.json');
     expect(tplDoc.is_template).toBe(true);
-    expect(tplDoc.config.flow_id).toBe('tpl-software-factory');
+    expect(tplDoc.config.flow_id).toBe('tpl_software_factory');
     expect(JSON.parse(tplDoc.raw_json)).toEqual(tplDoc.config);
 
     const flowDoc = turnRoundFlowEngine.buildConfigFileDocument(sf, {
       isTemplate: false,
     });
-    expect(flowDoc.file_path).toBe('flows/tpl-software-factory.json');
+    expect(flowDoc.file_path).toBe('flows/tpl_software_factory.json');
     expect(flowDoc.is_template).toBe(false);
 
     const recompiled = turnRoundFlowEngine.compileConfigToGraph(config);
     expect(validateFlowGraph(recompiled)).toEqual([]);
     expect(recompiled.ui_meta?.engine_class).toBe('TurnRoundFlowEngine');
     expect(recompiled.ui_meta?.config_file_path).toBe(
-      'flow-templates/tpl-software-factory.json',
+      'flow-templates/tpl_software_factory.json',
     );
   });
 
@@ -268,8 +268,12 @@ describe('Declarative built-in FlowConfigFile templates and blank flows', () => 
       expect(def.turns.length).toBeGreaterThanOrEqual(1);
       expect(def.start_node.node_id).toBe('node-start');
       expect(
-        def.connections.some((c) => c.to_node === def.end_node.node_id),
-      ).toBe(true);
+        def.connections.some(
+          (c) =>
+            c.from_node === def.end_node.node_id ||
+            c.to_node === def.end_node.node_id,
+        ),
+      ).toBe(false);
       expect(turnRoundFlowEngine.validateConfigFile(def)).toEqual([]);
     }
 
@@ -678,7 +682,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
           return Promise.resolve(new Response(null, { status: 204 }));
         }
         if (
-          url.endsWith('/api/flow-graph-templates/tpl-software-factory/config-file') &&
+          url.endsWith('/api/flow-graph-templates/tpl_software_factory/config-file') &&
           method === 'GET'
         ) {
           return Promise.resolve(
@@ -686,7 +690,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
           );
         }
         if (
-          url.endsWith('/api/flow-graph-templates/tpl-software-factory/duplicate') &&
+          url.endsWith('/api/flow-graph-templates/tpl_software_factory/duplicate') &&
           method === 'POST'
         ) {
           return Promise.resolve(
@@ -694,7 +698,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
           );
         }
         if (
-          url.endsWith('/api/flow-graph-templates/tpl-software-factory') &&
+          url.endsWith('/api/flow-graph-templates/tpl_software_factory') &&
           method === 'DELETE'
         ) {
           return Promise.resolve(new Response(null, { status: 204 }));
@@ -714,22 +718,22 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     await client.deleteFlow('flow-1');
 
     const tplDoc = await client.getFlowTemplateConfigFile(
-      'tpl-software-factory',
+      'tpl_software_factory',
     );
     expect(tplDoc.is_template).toBe(true);
 
-    const dupTpl = await client.duplicateFlowTemplate('tpl-software-factory');
+    const dupTpl = await client.duplicateFlowTemplate('tpl_software_factory');
     expect(dupTpl.ui_meta?.is_template).toBe(true);
 
-    await client.deleteFlowTemplate('tpl-software-factory');
+    await client.deleteFlowTemplate('tpl_software_factory');
 
     expect(calls).toEqual([
       'GET http://127.0.0.1:4321/api/flows/flow-1/config-file',
       'POST http://127.0.0.1:4321/api/flows/flow-1/duplicate',
       'DELETE http://127.0.0.1:4321/api/flows/flow-1',
-      'GET http://127.0.0.1:4321/api/flow-graph-templates/tpl-software-factory/config-file',
-      'POST http://127.0.0.1:4321/api/flow-graph-templates/tpl-software-factory/duplicate',
-      'DELETE http://127.0.0.1:4321/api/flow-graph-templates/tpl-software-factory',
+      'GET http://127.0.0.1:4321/api/flow-graph-templates/tpl_software_factory/config-file',
+      'POST http://127.0.0.1:4321/api/flow-graph-templates/tpl_software_factory/duplicate',
+      'DELETE http://127.0.0.1:4321/api/flow-graph-templates/tpl_software_factory',
     ]);
   });
 });
