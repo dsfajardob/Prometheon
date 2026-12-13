@@ -29,6 +29,9 @@ export type {
 export { WorkbenchToolbar } from './WorkbenchToolbar';
 export type { WorkbenchToolbarProps } from './WorkbenchToolbar';
 
+export { FlowsDirectoryShelf, FlowTurnsStrip } from './flows';
+export type { FlowsDirectoryShelfProps, FlowTurnsStripProps } from './flows';
+
 export { LazyInspectorHost } from './LazyInspectorHost';
 export type { LazyInspectorHostProps } from './LazyInspectorHost';
 

@@ -1,0 +1,430 @@
+import { useMemo } from 'react';
+import type { ReactElement } from 'react';
+import type {
+  FlowGraph,
+  FlowId,
+  FlowSummary,
+  FlowTurnDef,
+  OutputKind,
+} from '@prometheon/contracts';
+import { listBuiltInFlowGraphTemplates } from '@prometheon/domain';
+import { getOutputKindBadgeStyle } from '@prometheon/nodes';
+import { Badge, Button } from '@prometheon/ui';
+import {
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  FolderOpen,
+  Layers,
+  Plus,
+  Sparkles,
+} from 'lucide-react';
+
+export interface FlowsDirectoryShelfProps {
+  readonly savedFlows: readonly FlowSummary[];
+  readonly createdFlows: readonly FlowGraph[];
+  readonly activeFlowId: FlowId;
+  readonly activeFlowName: string;
+  readonly activeFlowDescription: string;
+  readonly activeFlowNodeCount: number;
+  readonly activeFlowEdgeCount: number;
+  readonly activeFlowTurnCount: number;
+  readonly activeFlowIsTemplate: boolean;
+  readonly templates?: readonly FlowGraph[] | undefined;
+  readonly collapsed: boolean;
+  readonly onToggleCollapse: () => void;
+  readonly onCreateNewFlow: () => void;
+  readonly onOpenCreatedFlow: (flow: FlowGraph) => void;
+  readonly onDuplicateFlow: (flow: FlowGraph) => void;
+  readonly onDuplicateSavedFlow?: ((flowId: FlowId) => void) | undefined;
+  readonly onOpenSavedFlow: (flowId: FlowId) => void;
+  readonly onUseTemplate: (template: FlowGraph) => void;
+}
+
+interface CreatedFlowCardItem {
+  readonly id: FlowId;
+  readonly name: string;
+  readonly description: string;
+  readonly nodeCount: number;
+  readonly edgeCount: number;
+  readonly turnCount: number;
+  readonly graph: FlowGraph | null;
+}
+
+const LEGACY_INITIAL_FIXTURE_IDS: ReadonlySet<string> = new Set([
+  'flow-parallel-fanout',
+  'flow-bounded-loop',
+]);
+
+function extractTemplateOutputKinds(template: FlowGraph): readonly OutputKind[] {
+  const seen = new Set<OutputKind>();
+  const ordered: OutputKind[] = [];
+  for (const node of template.nodes) {
+    if (!('Harness' in node.kind)) {
+      continue;
+    }
+    const kind: OutputKind = node.ui_meta?.agent_output_kind ?? 'Any';
+    if (!seen.has(kind)) {
+      seen.add(kind);
+      ordered.push(kind);
+    }
+  }
+  return ordered;
+}
+
+function getOrderedTurns(template: FlowGraph): readonly FlowTurnDef[] {
+  const turns = template.ui_meta?.turns ?? [];
+  return [...turns].sort((left, right) => left.order_index - right.order_index);
+}
+
+export function FlowsDirectoryShelf(
+  props: FlowsDirectoryShelfProps,
+): ReactElement {
+  const {
+    savedFlows,
+    createdFlows,
+    activeFlowId,
+    activeFlowName,
+    activeFlowDescription,
+    activeFlowNodeCount,
+    activeFlowEdgeCount,
+    activeFlowTurnCount,
+    activeFlowIsTemplate,
+    templates,
+    collapsed,
+    onToggleCollapse,
+    onCreateNewFlow,
+    onOpenCreatedFlow,
+    onDuplicateFlow,
+    onDuplicateSavedFlow,
+    onOpenSavedFlow,
+    onUseTemplate,
+  } = props;
+
+  const resolvedTemplates = useMemo<readonly FlowGraph[]>(
+    () =>
+      templates !== undefined && templates.length > 0
+        ? templates
+        : listBuiltInFlowGraphTemplates(),
+    [templates],
+  );
+
+  const createdItems = useMemo<readonly CreatedFlowCardItem[]>(() => {
+    const byId = new Map<FlowId, CreatedFlowCardItem>();
+
+    for (const flow of createdFlows) {
+      const isActive = flow.id === activeFlowId;
+      byId.set(flow.id, {
+        id: flow.id,
+        name: isActive ? activeFlowName : flow.name,
+        description: isActive ? activeFlowDescription : flow.description,
+        nodeCount: isActive ? activeFlowNodeCount : flow.nodes.length,
+        edgeCount: isActive ? activeFlowEdgeCount : flow.edges.length,
+        turnCount: isActive
+          ? activeFlowTurnCount
+          : (flow.ui_meta?.turns.length ?? 0),
+        graph: flow,
+      });
+    }
+
+    for (const summary of savedFlows) {
+      const existing = byId.get(summary.id);
+      if (existing !== undefined) {
+        continue;
+      }
+      const isActive = summary.id === activeFlowId;
+      byId.set(summary.id, {
+        id: summary.id,
+        name: isActive ? activeFlowName : summary.name,
+        description: isActive ? activeFlowDescription : summary.description,
+        nodeCount: isActive ? activeFlowNodeCount : summary.node_count,
+        edgeCount: isActive ? activeFlowEdgeCount : summary.edge_count,
+        turnCount: isActive ? activeFlowTurnCount : 0,
+        graph: null,
+      });
+    }
+
+    if (
+      !byId.has(activeFlowId) &&
+      !activeFlowIsTemplate &&
+      !LEGACY_INITIAL_FIXTURE_IDS.has(activeFlowId)
+    ) {
+      byId.set(activeFlowId, {
+        id: activeFlowId,
+        name: activeFlowName,
+        description: activeFlowDescription,
+        nodeCount: activeFlowNodeCount,
+        edgeCount: activeFlowEdgeCount,
+        turnCount: activeFlowTurnCount,
+        graph: null,
+      });
+    }
+
+    return [...byId.values()];
+  }, [
+    createdFlows,
+    savedFlows,
+    activeFlowId,
+    activeFlowName,
+    activeFlowDescription,
+    activeFlowNodeCount,
+    activeFlowEdgeCount,
+    activeFlowTurnCount,
+    activeFlowIsTemplate,
+  ]);
+
+  if (collapsed) {
+    return (
+      <section
+        data-testid="flows-directory-shelf"
+        aria-label="Flows directory"
+        className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-800/90 bg-[#101013] px-3 py-1.5 text-xs text-zinc-300"
+      >
+        <div className="flex items-center gap-2.5">
+          <span className="inline-flex items-center gap-1.5 font-medium text-zinc-200">
+            <Layers className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+            <span>Flows Directory</span>
+          </span>
+          <Badge tone="neutral">{`${String(createdItems.length)} created`}</Badge>
+          <Badge tone="neutral">{`${String(resolvedTemplates.length)} templates`}</Badge>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={onCreateNewFlow}
+            testId="flows-create-new"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>+ New Flow</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onToggleCollapse}
+            testId="flows-shelf-toggle"
+            ariaLabel="Expand flows directory"
+          >
+            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Catalog</span>
+          </Button>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section
+      data-testid="flows-directory-shelf"
+      aria-label="Flows directory"
+      className="prometheon-sidebar-scroll max-h-[260px] shrink-0 space-y-4 overflow-y-auto border-b border-zinc-800/90 bg-[#101013] px-4 py-3 text-zinc-100"
+    >
+      {/* Section 1 (Beginning): Created Flows */}
+      <div data-testid="flows-created-section" className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-200">
+              Created Flows
+            </h2>
+            <Badge tone="neutral" testId="flows-created-count">
+              {String(createdItems.length)}
+            </Badge>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={onCreateNewFlow}
+              testId="flows-create-new"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>+ New Flow</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={onToggleCollapse}
+              testId="flows-shelf-toggle"
+              ariaLabel="Collapse flows directory"
+            >
+              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Collapse</span>
+            </Button>
+          </div>
+        </div>
+
+        {createdItems.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-zinc-800 bg-[#0b0b0d]/70 px-3 py-2 text-xs text-zinc-400">
+            No custom or saved flows yet. Click{' '}
+            <span className="font-medium text-zinc-200">+ New Flow</span> or
+            start from a template below.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-4">
+            {createdItems.map((item) => {
+              const isActive = item.id === activeFlowId;
+              return (
+                <article
+                  key={item.id}
+                  data-testid={`created-flow-card-${item.id}`}
+                  className={
+                    isActive
+                      ? 'flex flex-col justify-between gap-2 rounded-xl border border-zinc-600 bg-[#121215] p-3'
+                      : 'flex flex-col justify-between gap-2 rounded-xl border border-zinc-800/90 bg-[#121215] p-3 hover:border-zinc-700'
+                  }
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-xs font-semibold text-zinc-100">
+                        {item.name}
+                      </span>
+                      {isActive ? (
+                        <Badge
+                          tone="success"
+                          testId={`created-flow-active-${item.id}`}
+                        >
+                          Active
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <p className="font-mono text-[11px] text-zinc-400">
+                      {`${String(item.nodeCount)} nodes · ${String(item.edgeCount)} edges · ${String(item.turnCount)} turns`}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 pt-1">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={(): void => {
+                        if (item.graph !== null) {
+                          onOpenCreatedFlow(item.graph);
+                        } else {
+                          onOpenSavedFlow(item.id);
+                        }
+                      }}
+                      testId={`open-created-flow-${item.id}`}
+                    >
+                      <FolderOpen className="h-3 w-3" aria-hidden="true" />
+                      <span>Open</span>
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={(): void => {
+                        if (item.graph !== null) {
+                          onDuplicateFlow(item.graph);
+                        } else {
+                          onDuplicateSavedFlow?.(item.id);
+                        }
+                      }}
+                      testId={`duplicate-created-flow-${item.id}`}
+                    >
+                      <Copy className="h-3 w-3" aria-hidden="true" />
+                      <span>Duplicate</span>
+                    </Button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Section 2 (End): Templates */}
+      <div data-testid="flows-templates-section" className="space-y-2 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Sparkles
+              className="h-3.5 w-3.5 text-zinc-400"
+              aria-hidden="true"
+            />
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-200">
+              Templates
+            </h2>
+            <span className="text-xs text-zinc-400">
+              Pre-configured turn-based multi-agent flows (Software Factory,
+              Nano Banana, QA loops)
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-4">
+          {resolvedTemplates.map((tpl) => {
+            const orderedTurns = getOrderedTurns(tpl);
+            const outputKinds = extractTemplateOutputKinds(tpl);
+            const templateBadge = tpl.ui_meta?.template_badge ?? null;
+
+            return (
+              <article
+                key={tpl.id}
+                data-testid={`flow-template-card-${tpl.id}`}
+                className="flex flex-col justify-between gap-2.5 rounded-xl border border-zinc-800/90 bg-[#121215] p-3 hover:border-zinc-700"
+              >
+                <div className="space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-zinc-100">
+                      {tpl.name}
+                    </h3>
+                    {templateBadge !== null ? (
+                      <Badge tone="neutral">{templateBadge}</Badge>
+                    ) : null}
+                  </div>
+
+                  <p className="line-clamp-2 text-[11px] leading-relaxed text-zinc-400">
+                    {tpl.description}
+                  </p>
+
+                  {orderedTurns.length > 0 ? (
+                    <div className="flex flex-wrap gap-1">
+                      {orderedTurns.map((turn) => (
+                        <span
+                          key={turn.id}
+                          className="rounded border border-zinc-800 bg-[#0b0b0d] px-1.5 py-0.5 text-[10px] font-medium text-zinc-300"
+                        >
+                          {turn.title}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {outputKinds.length > 0 ? (
+                    <div className="flex flex-wrap gap-1">
+                      {outputKinds.map((kind) => {
+                        const style = getOutputKindBadgeStyle(kind);
+                        return (
+                          <span
+                            key={kind}
+                            className={`inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none ${style.className}`}
+                          >
+                            {style.label}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="font-mono text-[10px] text-zinc-500">
+                    {`${String(tpl.nodes.length)} nodes · ${String(tpl.edges.length)} edges`}
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={(): void => {
+                      onUseTemplate(tpl);
+                    }}
+                    testId={`use-flow-template-${tpl.id}`}
+                  >
+                    <span>Use Template</span>
+                  </Button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  );
+}

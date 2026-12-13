@@ -9,7 +9,10 @@ import type {
   ProjectSpecSummary,
 } from '@prometheon/contracts';
 import { PROJECT_WORKSPACE_TABS } from '@prometheon/domain';
-import type { ProjectWorkspaceTab } from '@prometheon/domain';
+import type {
+  HarnessConfigApiClient,
+  ProjectWorkspaceTab,
+} from '@prometheon/domain';
 import { Badge, Button } from '@prometheon/ui';
 import {
   ArrowLeft,
@@ -73,6 +76,7 @@ export interface ProjectWorkspaceViewProps {
   readonly onBrowseDirectory?: FoldersTabProps['onBrowseDirectory'];
   readonly onCreateDirectory?: FoldersTabProps['onCreateDirectory'];
   readonly onOpenLibrary?: (() => void) | undefined;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
 }
 
 interface WorkspaceTabMeta {
@@ -156,6 +160,7 @@ export function ProjectWorkspaceView(
     onBrowseDirectory,
     onCreateDirectory,
     onOpenLibrary,
+    harnessClient,
   } = props;
 
   const [uncontrolledTab, setUncontrolledTab] =
@@ -211,6 +216,7 @@ export function ProjectWorkspaceView(
             onDeleteAgent={onDeleteAgent}
             onClearErrors={onClearAgentErrors}
             onOpenLibrary={onOpenLibrary}
+            harnessClient={harnessClient}
           />
         );
       case 'specs':

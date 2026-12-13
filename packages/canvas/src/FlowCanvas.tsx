@@ -2,6 +2,7 @@ import { memo, useCallback, useMemo } from 'react';
 import type { ComponentType, ReactElement } from 'react';
 import { getNodeKindTag } from '@prometheon/contracts';
 import type {
+  EdgeInteraction,
   EdgeKind,
   FlowEdge,
   FlowNode,
@@ -72,6 +73,8 @@ export type PrometheonFlowNode =
 export interface FlowCanvasProps {
   readonly registry: PluginRegistry;
   readonly edgeMode: EdgeKind;
+  readonly edgeInteraction?: EdgeInteraction | undefined;
+  readonly activeTurnFilter?: string | null | undefined;
 }
 
 export interface ToReactFlowEdgeOptions {
@@ -141,6 +144,45 @@ export function toReactFlowEdge(
 
   switch (edge.kind) {
     case 'Forward':
+      if (edge.interaction === 'Conversation') {
+        return {
+          id: edge.id,
+          source: edge.source_node,
+          sourceHandle: edge.source_port,
+          target: edge.target_node,
+          targetHandle: edge.target_port,
+          animated: false,
+          zIndex: isInternalLoopEdge ? 20 : 15,
+          className: 'prometheon-edge-conversation',
+          label: 'Talk',
+          labelStyle: {
+            fill: '#ddd6fe',
+            fontSize: 10,
+            fontWeight: 600,
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          },
+          labelBgStyle: {
+            fill: '#0f172a',
+            fillOpacity: 0.92,
+            stroke: '#a78bfa',
+            strokeWidth: 1,
+          },
+          labelBgPadding: [6, 3],
+          labelBgBorderRadius: 4,
+          style: {
+            stroke: '#a78bfa',
+            strokeWidth: 1.75,
+            strokeDasharray: '3 3',
+          },
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            color: '#a78bfa',
+            width: 15,
+            height: 15,
+          },
+          data: { edgeKind: 'Forward', interaction: 'Conversation' },
+        };
+      }
       return {
         id: edge.id,
         source: edge.source_node,
@@ -231,6 +273,7 @@ export function resolveConnectionEdgeKind(
 export function handleCanvasConnection(
   connection: Connection,
   edgeMode: EdgeKind,
+  interaction?: EdgeInteraction,
 ): ConnectEdgeResult | null {
   const state = useFlowGraphStore.getState();
   const sourceNode = state.nodes.find((node) => node.id === connection.source);
@@ -254,6 +297,7 @@ export function handleCanvasConnection(
     targetNode: connection.target,
     targetPort,
     kind,
+    ...(kind === 'Forward' && interaction !== undefined ? { interaction } : {}),
   });
 }
 
@@ -278,7 +322,7 @@ function getMiniMapNodeColor(node: Node): string {
 }
 
 function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
-  const { registry, edgeMode } = props;
+  const { registry, edgeMode, edgeInteraction, activeTurnFilter } = props;
 
   // CRITICAL DECOUPLED STATE (SPEC-001 Section 3.5):
   // FlowCanvas subscribes strictly to useFlowGraphStore and NEVER to useRunTelemetryStore.
@@ -352,10 +396,24 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     const loopPackageNodes: PrometheonLoopPackageFlowNode[] = [];
     const topLevelNodes: PrometheonStandardFlowNode[] = [];
     const packagedChildNodes: PrometheonStandardFlowNode[] = [];
+    const hasTurnFilter =
+      activeTurnFilter !== undefined && activeTurnFilter !== null;
+    const nodeTurnById = new Map<NodeId, string | null>();
+    if (hasTurnFilter) {
+      for (const node of nodes) {
+        nodeTurnById.set(node.id, node.ui_meta?.turn_id ?? null);
+      }
+    }
 
     for (const flowNode of nodes) {
       const loopGroup = loopGroupByControllerId.get(flowNode.id);
       if (loopGroup !== undefined) {
+        const matchesTurn =
+          !hasTurnFilter ||
+          flowNode.ui_meta?.turn_id === activeTurnFilter ||
+          loopGroup.memberNodeIds.some(
+            (memberId) => nodeTurnById.get(memberId) === activeTurnFilter,
+          );
         loopPackageNodes.push({
           id: flowNode.id,
           type: 'prometheon-loop-package',
@@ -367,6 +425,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             width: loopGroup.bounds.width,
             height: loopGroup.bounds.height,
           },
+          className: matchesTurn ? 'transition-opacity' : 'opacity-40 transition-opacity',
           zIndex: 0,
           selected: flowNode.id === selectedNodeId,
           data: {
@@ -378,6 +437,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         continue;
       }
 
+      const matchesTurn =
+        !hasTurnFilter || flowNode.ui_meta?.turn_id === activeTurnFilter;
       const parentGroup = loopParentMap.get(flowNode.id);
       if (parentGroup !== undefined) {
         packagedChildNodes.push({
@@ -388,6 +449,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             x: flowNode.position.x - parentGroup.bounds.x,
             y: flowNode.position.y - parentGroup.bounds.y,
           },
+          className: matchesTurn ? 'transition-opacity' : 'opacity-40 transition-opacity',
           zIndex: 10,
           selected: flowNode.id === selectedNodeId,
           data: {
@@ -405,6 +467,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           x: flowNode.position.x,
           y: flowNode.position.y,
         },
+        className: matchesTurn ? 'transition-opacity' : 'opacity-40 transition-opacity',
         zIndex: 5,
         selected: flowNode.id === selectedNodeId,
         data: {
@@ -422,6 +485,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     loopGroupByControllerId,
     loopParentMap,
     handleAddStepInsideLoop,
+    activeTurnFilter,
   ]);
 
   const rfEdges = useMemo<Edge[]>(
@@ -532,9 +596,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
   const onConnect = useCallback(
     (connection: Connection): void => {
-      handleCanvasConnection(connection, edgeMode);
+      handleCanvasConnection(connection, edgeMode, edgeInteraction);
     },
-    [edgeMode],
+    [edgeMode, edgeInteraction],
   );
 
   const onNodeClick = useCallback(
@@ -552,6 +616,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     <div
       data-testid="flow-canvas"
       data-edge-mode={edgeMode}
+      data-edge-interaction={edgeInteraction ?? 'OutputHandoff'}
       className="relative h-full w-full bg-slate-950"
     >
       <ReactFlow<PrometheonFlowNode>
@@ -591,7 +656,12 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 export function FlowCanvas(props: FlowCanvasProps): ReactElement {
   return (
     <ReactFlowProvider>
-      <FlowCanvasInner registry={props.registry} edgeMode={props.edgeMode} />
+      <FlowCanvasInner
+        registry={props.registry}
+        edgeMode={props.edgeMode}
+        edgeInteraction={props.edgeInteraction}
+        activeTurnFilter={props.activeTurnFilter}
+      />
     </ReactFlowProvider>
   );
 }

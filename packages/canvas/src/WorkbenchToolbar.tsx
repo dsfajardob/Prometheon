@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import type {
+  EdgeInteraction,
   EdgeKind,
   FlowId,
   FlowSummary,
@@ -10,6 +11,8 @@ import { Badge, Button, RunStatusBadge, TokenChip } from '@prometheon/ui';
 import {
   ArrowRight,
   Flame,
+  Layers,
+  MessageSquare,
   Play,
   Plus,
   RefreshCw,
@@ -20,12 +23,18 @@ import {
 
 export interface WorkbenchToolbarProps {
   readonly edgeMode: EdgeKind;
+  readonly edgeInteraction?: EdgeInteraction | undefined;
+  readonly showCatalog?: boolean | undefined;
   readonly savedFlows: readonly FlowSummary[];
   readonly isSaving: boolean;
   readonly isStartingRun: boolean;
   readonly isCancellingRun: boolean;
   readonly isLoadingFlow: boolean;
   readonly onChangeEdgeMode: (mode: EdgeKind) => void;
+  readonly onChangeEdgeInteraction?:
+    | ((interaction: EdgeInteraction) => void)
+    | undefined;
+  readonly onToggleCatalog?: (() => void) | undefined;
   readonly onSelectSavedFlow: (flowId: FlowId) => void;
   readonly onRefreshSavedFlows: () => void;
   readonly onAddNodeKind: (kind: NodeKindTag) => void;
@@ -118,12 +127,16 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
 export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
   const {
     edgeMode,
+    edgeInteraction = 'OutputHandoff',
+    showCatalog = true,
     savedFlows,
     isSaving,
     isStartingRun,
     isCancellingRun,
     isLoadingFlow,
     onChangeEdgeMode,
+    onChangeEdgeInteraction,
+    onToggleCatalog,
     onSelectSavedFlow,
     onRefreshSavedFlows,
     onAddNodeKind,
@@ -232,6 +245,18 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>
+            {onToggleCatalog !== undefined ? (
+              <Button
+                variant={showCatalog ? 'secondary' : 'ghost'}
+                size="sm"
+                onClick={onToggleCatalog}
+                title="Toggle flows catalog & templates"
+                testId="toolbar-toggle-catalog"
+              >
+                <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Catalog</span>
+              </Button>
+            ) : null}
           </div>
         </div>
 
@@ -287,7 +312,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               testId="palette-add-harness"
             >
               <Plus className="h-3.5 w-3.5 text-zinc-300" aria-hidden="true" />
-              <span>Harness</span>
+              <span>Agent</span>
             </Button>
             <Button
               variant="secondary"
@@ -298,7 +323,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               testId="palette-add-loop"
             >
               <Plus className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-              <span>Loop Guard</span>
+              <span>Loop</span>
             </Button>
           </div>
 
@@ -314,19 +339,41 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
           >
             <button
               type="button"
-              aria-pressed={edgeMode === 'Forward'}
+              aria-pressed={
+                edgeMode === 'Forward' && edgeInteraction === 'OutputHandoff'
+              }
               data-testid="edge-mode-forward"
               onClick={(): void => {
                 onChangeEdgeMode('Forward');
+                onChangeEdgeInteraction?.('OutputHandoff');
               }}
               className={
-                edgeMode === 'Forward'
+                edgeMode === 'Forward' && edgeInteraction === 'OutputHandoff'
                   ? 'inline-flex items-center gap-1 rounded bg-zinc-800 px-2 py-0.5 text-xs font-semibold text-zinc-100 transition-colors'
                   : 'inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-200'
               }
             >
               <ArrowRight className="h-3 w-3" aria-hidden="true" />
               <span>Forward</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={
+                edgeMode === 'Forward' && edgeInteraction === 'Conversation'
+              }
+              data-testid="edge-mode-conversation"
+              onClick={(): void => {
+                onChangeEdgeMode('Forward');
+                onChangeEdgeInteraction?.('Conversation');
+              }}
+              className={
+                edgeMode === 'Forward' && edgeInteraction === 'Conversation'
+                  ? 'inline-flex items-center gap-1 rounded bg-violet-500/20 px-2 py-0.5 text-xs font-semibold text-violet-200 transition-colors'
+                  : 'inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-200'
+              }
+            >
+              <MessageSquare className="h-3 w-3" aria-hidden="true" />
+              <span>Conversation</span>
             </button>
             <button
               type="button"
