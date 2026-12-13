@@ -18,11 +18,13 @@ import type {
 } from '@prometheon/contracts';
 import {
   FlowApiError,
+  createBoundedLoopFlow,
   createParallelFanOutFlow,
   detectLoopExecutionGroups,
   useFlowGraphStore,
   useNavigationStore,
   useRunTelemetryStore,
+  useSessionStore,
 } from '@prometheon/domain';
 import type { FlowApiClient, RunEventHandlers } from '@prometheon/domain';
 import {
@@ -136,6 +138,7 @@ beforeEach(() => {
   useNavigationStore.getState().resetNavigation();
   useFlowGraphStore.getState().loadFlow(createParallelFanOutFlow());
   useRunTelemetryStore.getState().reset();
+  useSessionStore.getState().reset();
 });
 
 afterEach(() => {
@@ -167,8 +170,20 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       />,
     );
 
+    // Default landing page is Home (without Parallel Fan-Out or Bounded Loop buttons)
+    expect(screen.getByTestId('home-overview-page')).toBeTruthy();
+    expect(screen.queryByText('Parallel Fan-Out')).toBeNull();
+    expect(screen.queryByText('Bounded Loop')).toBeNull();
+
+    // Navigate to Flows canvas
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+
     expect(screen.getByTestId('flow-workbench')).toBeTruthy();
     expect(screen.getByTestId('workbench-toolbar')).toBeTruthy();
+    expect(screen.queryByTestId('template-parallel-fanout')).toBeNull();
+    expect(screen.queryByTestId('template-bounded-loop')).toBeNull();
+    expect(screen.queryByText('Parallel Fan-Out')).toBeNull();
+    expect(screen.queryByText('Bounded Loop')).toBeNull();
     expect(screen.getByTestId('flow-canvas')).toBeTruthy();
     expect(screen.getByTestId('toolbar-validation-status').textContent).toBe(
       'Valid',
@@ -204,7 +219,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     expect(container.querySelector('input[type="password"]')).toBeNull();
   });
 
-  it('2) switches between Parallel Fan-Out and Bounded Loop templates with Forward and animated dashed LoopBack edges', async () => {
+  it('2) loads Parallel Fan-Out and Bounded Loop graphs with Forward and animated dashed LoopBack edges without legacy template buttons', async () => {
     const mockApi = createMockApiClient();
     render(
       <FlowWorkbench
@@ -216,8 +231,14 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       expect(mockApi.listFlowsMock).toHaveBeenCalledTimes(1);
     });
 
-    // Switch to Bounded Loop template
-    fireEvent.click(screen.getByTestId('template-bounded-loop'));
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    expect(screen.queryByTestId('template-bounded-loop')).toBeNull();
+    expect(screen.queryByTestId('template-parallel-fanout')).toBeNull();
+
+    // Load Bounded Loop graph
+    act(() => {
+      useFlowGraphStore.getState().loadFlow(createBoundedLoopFlow());
+    });
 
     const loopState = useFlowGraphStore.getState();
     expect(loopState.flowId).toBe('flow-bounded-loop');
@@ -260,8 +281,10 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       '4 nodes · 5 edges',
     );
 
-    // Switch back to Parallel Fan-Out template
-    fireEvent.click(screen.getByTestId('template-parallel-fanout'));
+    // Load Parallel Fan-Out graph
+    act(() => {
+      useFlowGraphStore.getState().loadFlow(createParallelFanOutFlow());
+    });
 
     const fanOutState = useFlowGraphStore.getState();
     expect(fanOutState.flowId).toBe('flow-parallel-fanout');
@@ -284,6 +307,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     await waitFor(() => {
       expect(mockApi.listFlowsMock).toHaveBeenCalledTimes(1);
     });
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
 
     // Add a default Input node (emits Text) via palette button
     fireEvent.click(screen.getByTestId('palette-add-input'));
@@ -393,6 +417,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
         apiClient={mockApi.client}
       />,
     );
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
 
     expect(screen.queryByTestId('lazy-inspector-host')).toBeNull();
     expect(screen.queryByTestId('node-inspector-drawer')).toBeNull();
@@ -442,6 +467,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
         apiClient={mockApi.client}
       />,
     );
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
 
     // 1. Save flow -> PUT /api/flows/{id}
     fireEvent.click(screen.getByTestId('toolbar-save'));
@@ -609,7 +635,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     }
     expect(screen.getByTestId('nav-item-flows').textContent).toContain('Flows');
     expect(
-      screen.getByTestId('nav-item-flows').getAttribute('aria-current'),
+      screen.getByTestId('nav-item-home').getAttribute('aria-current'),
     ).toBe('page');
 
     // Click each non-Flows nav item and verify its workspace page mounts
@@ -728,9 +754,12 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     await waitFor(() => {
       expect(mockApi.listFlowsMock).toHaveBeenCalledTimes(1);
     });
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
 
-    // Switch to Bounded Loop template
-    fireEvent.click(screen.getByTestId('template-bounded-loop'));
+    // Load Bounded Loop graph
+    act(() => {
+      useFlowGraphStore.getState().loadFlow(createBoundedLoopFlow());
+    });
 
     // LoopPackageContainer renders its execution grid and packages 1 step
     expect(screen.getByTestId('loop-package-grid-loop-controller')).toBeTruthy();

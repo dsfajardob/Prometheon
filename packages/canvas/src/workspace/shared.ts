@@ -19,10 +19,10 @@ export interface ExtractedSubmissionError {
 }
 
 export const TEXT_INPUT_BASE_CLASS: string =
-  'h-9 w-full rounded-md border bg-slate-900 px-3 text-sm text-slate-100 placeholder:text-slate-500 transition-colors focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/25 disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-950/70 disabled:text-slate-500';
+  'h-9 w-full rounded-lg border bg-[#0e0e11] px-3 text-sm text-zinc-100 placeholder:text-zinc-500 transition-colors focus:border-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-400/20 disabled:cursor-not-allowed disabled:border-zinc-800 disabled:bg-zinc-950/70 disabled:text-zinc-500';
 
 export const TEXT_INPUT_NORMAL_BORDER: string =
-  'border-slate-700 hover:border-slate-600';
+  'border-zinc-800 hover:border-zinc-700';
 
 export const TEXT_INPUT_ERROR_BORDER: string =
   'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25';

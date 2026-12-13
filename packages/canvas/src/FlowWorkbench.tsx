@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AgentProfile,
+  BrowseDirectoryResponse,
   DetectedProvider,
   EdgeKind,
   FlowId,
@@ -15,14 +16,15 @@ import type {
   ProjectId,
   RunEvent,
   RunSingleAgentFlowRequest,
+  Session,
   StartRunResponse,
 } from '@prometheon/contracts';
 import {
   FlowApiError,
   createBoundedLoopFlow,
   createFlowApiClient,
-  createParallelFanOutFlow,
   createSpec002ApiClient,
+  createSpec003ApiClient,
   formatValidationError,
   selectActiveProject,
   useAgentRosterStore,
@@ -30,11 +32,13 @@ import {
   useNavigationStore,
   useProjectStore,
   useRunTelemetryStore,
+  useSessionStore,
 } from '@prometheon/domain';
 import type {
   FlowApiClient,
   ProjectEntry,
   Spec002ApiClient,
+  Spec003ApiClient,
   WebSocketConnectionState,
 } from '@prometheon/domain';
 import { ErrorBanner } from '@prometheon/ui';
@@ -50,7 +54,12 @@ export interface FlowWorkbenchProps {
   readonly apiBaseUrl?: string;
   readonly apiClient?: FlowApiClient;
   readonly spec002Client?: Spec002ApiClient;
+  readonly spec003Client?: Spec003ApiClient | undefined;
   readonly registry?: PluginRegistry;
+  readonly renderSessionWorkspace?:
+    | ((session: Session) => ReactElement)
+    | undefined;
+  readonly onOpenNewSessionModal?: (() => void) | undefined;
 }
 
 function formatApiErrorMessages(err: unknown, fallback: string): string[] {
@@ -108,7 +117,15 @@ function allocateNodePosition(existingCount: number): NodePosition {
 }
 
 export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
-  const { apiBaseUrl, apiClient, spec002Client, registry } = props;
+  const {
+    apiBaseUrl,
+    apiClient,
+    spec002Client,
+    spec003Client,
+    registry,
+    renderSessionWorkspace,
+    onOpenNewSessionModal,
+  } = props;
 
   const resolvedApiBaseUrl = useMemo<string>(
     () => apiBaseUrl ?? resolveApiBaseUrl(),
@@ -123,6 +140,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const resolvedSpec002Client = useMemo<Spec002ApiClient>(
     () => spec002Client ?? createSpec002ApiClient(resolvedApiBaseUrl),
     [spec002Client, resolvedApiBaseUrl],
+  );
+
+  const resolvedSpec003Client = useMemo<Spec003ApiClient>(
+    () => spec003Client ?? createSpec003ApiClient(resolvedApiBaseUrl),
+    [spec003Client, resolvedApiBaseUrl],
   );
 
   const resolvedRegistry = useMemo<PluginRegistry>(
@@ -225,6 +247,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       cancelled = true;
     };
   }, [resolvedApiClient]);
+
+  useEffect(() => {
+    void useSessionStore
+      .getState()
+      .loadSessions(resolvedSpec003Client)
+      .catch((): void => {
+        // Silent fallback on boot; store seeds starter sessions when offline.
+      });
+  }, [resolvedSpec003Client]);
 
   useEffect(() => {
     let projectsBootError: string | null = null;
@@ -362,49 +393,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       });
   }, [resolvedApiClient]);
 
-  const handleLoadTemplate = useCallback(
-    (template: 'parallel-fanout' | 'bounded-loop'): void => {
-      disconnectRunStream();
-      useRunTelemetryStore.getState().reset();
-      setApiErrors([]);
-      const repoPath = selectActiveProject(
-        useNavigationStore.getState(),
-      )?.repoPath;
-      switch (template) {
-        case 'parallel-fanout':
-          loadFlow(createParallelFanOutFlow(repoPath));
-          break;
-        case 'bounded-loop':
-          loadFlow(createBoundedLoopFlow(repoPath));
-          break;
-        default: {
-          const exhaustive: never = template;
-          throw new Error(`Unknown template: ${String(exhaustive)}`);
-        }
-      }
-    },
-    [disconnectRunStream, loadFlow],
-  );
-
-  const handleWorkspaceLoadTemplate = useCallback(
-    (template: 'parallel' | 'loop'): void => {
-      switch (template) {
-        case 'parallel':
-          handleLoadTemplate('parallel-fanout');
-          break;
-        case 'loop':
-          handleLoadTemplate('bounded-loop');
-          break;
-        default: {
-          const exhaustive: never = template;
-          throw new Error(`Unknown template: ${String(exhaustive)}`);
-        }
-      }
-      setActivePage('flows');
-    },
-    [handleLoadTemplate, setActivePage],
-  );
-
   const handleSelectSavedFlow = useCallback(
     (targetFlowId: FlowId): void => {
       setActivePage('flows');
@@ -460,6 +448,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
   const handleSelectWorkspaceProject = useCallback(
     (projectId: ProjectId | null): void => {
+      useNavigationStore.getState().closeSession();
       if (projectId === null) {
         lastWorkspaceLoadRef.current = null;
         void useProjectStore
@@ -485,6 +474,24 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         .loadAgents(resolvedSpec002Client, projectId);
     },
     [resolvedSpec002Client, setActivePage],
+  );
+
+  const handleBrowseDirectory = useCallback(
+    (
+      path?: string,
+      includeHidden?: boolean,
+    ): Promise<BrowseDirectoryResponse> =>
+      resolvedSpec003Client.browseDirectory(path, includeHidden),
+    [resolvedSpec003Client],
+  );
+
+  const handleCreateDirectory = useCallback(
+    (parentPath: string, dirName: string): Promise<BrowseDirectoryResponse> =>
+      resolvedSpec003Client.createDirectory({
+        parent_path: parentPath,
+        name: dirName,
+      }),
+    [resolvedSpec003Client],
   );
 
   const handleRunSingleAgentFlow = useCallback(
@@ -650,7 +657,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   return (
     <div
       data-testid="flow-workbench"
-      className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100"
+      className="flex h-screen w-screen overflow-hidden bg-[#0b0b0d] text-zinc-100"
     >
       <AppSidebar
         savedFlows={savedFlows}
@@ -661,6 +668,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         onApplyProjectRepo={handleApplyProjectRepo}
         onSelectWorkspaceProject={handleSelectWorkspaceProject}
         onOpenAgentLibrary={handleOpenAgentLibrary}
+        onBrowseDirectory={handleBrowseDirectory}
+        onCreateDirectory={handleCreateDirectory}
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -674,7 +683,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
               isCancellingRun={isCancellingRun}
               isLoadingFlow={isLoadingFlow}
               onChangeEdgeMode={setEdgeMode}
-              onLoadTemplate={handleLoadTemplate}
               onSelectSavedFlow={handleSelectSavedFlow}
               onRefreshSavedFlows={handleRefreshSavedFlows}
               onAddNodeKind={handleAddNodeKind}
@@ -684,7 +692,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             />
 
             {bannerMessages.length > 0 ? (
-              <div className="shrink-0 border-b border-slate-800 bg-slate-950 px-3 py-2">
+              <div className="shrink-0 border-b border-zinc-800 bg-[#0b0b0d] px-3 py-2">
                 <ErrorBanner
                   title={bannerTitle}
                   messages={bannerMessages}
@@ -719,12 +727,16 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             activeProject={activeProject}
             savedFlows={savedFlows}
             spec002Client={resolvedSpec002Client}
+            spec003Client={resolvedSpec003Client}
             onOpenFlows={handleOpenFlows}
             onOpenWatch={handleOpenWatch}
-            onLoadTemplate={handleWorkspaceLoadTemplate}
             onSelectFlow={handleSelectSavedFlow}
             onSelectWorkspaceProject={handleSelectWorkspaceProject}
             onRunSingleAgentFlow={handleRunSingleAgentFlow}
+            onBrowseDirectory={handleBrowseDirectory}
+            onCreateDirectory={handleCreateDirectory}
+            renderSessionWorkspace={renderSessionWorkspace}
+            onOpenNewSessionModal={onOpenNewSessionModal}
           />
         )}
       </div>

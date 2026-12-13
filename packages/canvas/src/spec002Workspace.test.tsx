@@ -1073,10 +1073,12 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
         .textContent,
     ).toContain('Non-Git');
 
-    // Navigate to Home -> ProjectHomePage renders
+    // Navigate to Home -> HomeOverviewPage renders & "+ Open project" reveals project creation form
     fireEvent.click(screen.getByTestId('nav-item-home'));
     expect(screen.getByTestId('page-home')).toBeTruthy();
-    expect(screen.getByTestId('project-home-page')).toBeTruthy();
+    expect(screen.getByTestId('home-overview-page')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('home-open-project-button'));
+    expect(screen.getByTestId('new-project-form')).toBeTruthy();
 
     // Attempt creation on read-only folder -> 422 inline field error on root_path
     fireEvent.change(screen.getByLabelText(/Project Name/i), {
@@ -1140,7 +1142,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
 
       fireEvent.click(screen.getByTestId('back-to-projects-button'));
       await waitFor(() => {
-        expect(screen.getByTestId('project-home-page')).toBeTruthy();
+        expect(screen.getByTestId('home-overview-page')).toBeTruthy();
       });
 
       fireEvent.click(
@@ -1216,7 +1218,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
     assertZeroCredentialInputs(container);
 
     // Uninstalled CLI (Pi) is disabled in native <select>
-    const providerSelect = screen.getByLabelText(/CLI Provider/i);
+    const providerSelect = screen.getByLabelText(/^Provider/i);
     const piOption = providerSelect.querySelector('option[value="Pi"]');
     expect(piOption instanceof HTMLOptionElement && piOption.disabled).toBe(
       true,
