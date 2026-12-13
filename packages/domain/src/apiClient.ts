@@ -660,7 +660,7 @@ function parseFlowEdge(value: unknown, field: string): FlowEdge {
   return base;
 }
 
-function parseFlowGraph(value: unknown, field: string): FlowGraph {
+export function parseFlowGraph(value: unknown, field: string): FlowGraph {
   const rec = expectRecord(value, field);
   const base: FlowGraph = {
     id: expectString(rec.id, `${field}.id`),

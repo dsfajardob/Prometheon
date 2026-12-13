@@ -2,11 +2,14 @@ import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import { CANONICAL_PORTS, isPortCompatible } from '@prometheon/contracts';
 import type {
+  EdgeInteraction,
   EdgeKind,
   FlowEdge,
   FlowGraph,
+  FlowGraphUiMeta,
   FlowId,
   FlowNode,
+  FlowTurnDef,
   NodeId,
   NodePosition,
   PortId,
@@ -31,6 +34,7 @@ export interface ConnectEdgeParams {
   readonly targetNode: NodeId;
   readonly targetPort: PortId;
   readonly kind: EdgeKind;
+  readonly interaction?: EdgeInteraction | undefined;
 }
 
 export interface ConnectEdgeResult {
@@ -47,6 +51,7 @@ export interface FlowGraphStoreState {
   readonly flowId: FlowId;
   readonly name: string;
   readonly description: string;
+  readonly flowUiMeta: FlowGraphUiMeta | null;
   readonly nodes: readonly FlowNode[];
   readonly edges: readonly FlowEdge[];
   readonly selectedNodeId: NodeId | null;
@@ -55,6 +60,9 @@ export interface FlowGraphStoreState {
   readonly isDirty: boolean;
   readonly loadFlow: (graph: FlowGraph) => void;
   readonly setMetadata: (name: string, description: string) => void;
+  readonly addFlowTurn: (title: string, description?: string) => FlowTurnDef;
+  readonly removeFlowTurn: (turnId: string) => void;
+  readonly assignNodeToTurn: (nodeId: NodeId, turnId: string | null) => void;
   readonly addNode: (node: FlowNode) => void;
   readonly updateNode: (updated: FlowNode) => void;
   readonly updateNodePosition: (nodeId: NodeId, position: NodePosition) => void;
@@ -121,20 +129,41 @@ function isValidationErrorForStep(
   return error satisfies never;
 }
 
+function cloneFlowUiMeta(
+  uiMeta: FlowGraphUiMeta | null | undefined,
+): FlowGraphUiMeta | null {
+  if (uiMeta === undefined || uiMeta === null) {
+    return null;
+  }
+  return {
+    turns: uiMeta.turns.map((turn) => ({ ...turn })),
+    is_template: uiMeta.is_template,
+    template_badge: uiMeta.template_badge ?? null,
+  };
+}
+
 function buildFlowGraph(fields: {
   readonly flowId: FlowId;
   readonly name: string;
   readonly description: string;
+  readonly flowUiMeta?: FlowGraphUiMeta | null | undefined;
   readonly nodes: readonly FlowNode[];
   readonly edges: readonly FlowEdge[];
 }): FlowGraph {
-  return {
+  const base: FlowGraph = {
     id: fields.flowId,
     name: fields.name,
     description: fields.description,
     nodes: [...fields.nodes],
     edges: [...fields.edges],
   };
+  if (fields.flowUiMeta !== undefined && fields.flowUiMeta !== null) {
+    return {
+      ...base,
+      ui_meta: cloneFlowUiMeta(fields.flowUiMeta),
+    };
+  }
+  return base;
 }
 
 function generateEdgeId(
@@ -160,6 +189,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     flowId: initialFlow.id,
     name: initialFlow.name,
     description: initialFlow.description,
+    flowUiMeta: cloneFlowUiMeta(initialFlow.ui_meta),
     nodes: [...initialFlow.nodes],
     edges: [...initialFlow.edges],
     selectedNodeId: null,
@@ -170,20 +200,25 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     loadFlow(graph: FlowGraph): void {
       const nodes = [...graph.nodes];
       const edges = [...graph.edges];
+      const flowUiMeta = cloneFlowUiMeta(graph.ui_meta);
       set({
         flowId: graph.id,
         name: graph.name,
         description: graph.description,
+        flowUiMeta,
         nodes,
         edges,
         selectedNodeId: null,
-        validationErrors: validateFlowGraph({
-          id: graph.id,
-          name: graph.name,
-          description: graph.description,
-          nodes,
-          edges,
-        }),
+        validationErrors: validateFlowGraph(
+          buildFlowGraph({
+            flowId: graph.id,
+            name: graph.name,
+            description: graph.description,
+            flowUiMeta,
+            nodes,
+            edges,
+          }),
+        ),
         lastConnectionError: null,
         isDirty: false,
       });
@@ -194,6 +229,125 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         name,
         description,
         isDirty: true,
+      });
+    },
+
+    addFlowTurn(title: string, description?: string): FlowTurnDef {
+      const state = get();
+      const existingTurns = state.flowUiMeta?.turns ?? [];
+      let maxOrder = 0;
+      for (const turn of existingTurns) {
+        if (turn.order_index > maxOrder) {
+          maxOrder = turn.order_index;
+        }
+      }
+      const nextOrder = maxOrder + 1;
+      const existingIds = new Set<string>(existingTurns.map((turn) => turn.id));
+      let candidateId = `turn_${String(nextOrder)}`;
+      let suffix = 2;
+      while (existingIds.has(candidateId)) {
+        candidateId = `turn_${String(nextOrder)}_${String(suffix)}`;
+        suffix += 1;
+      }
+      const trimmedTitle = title.trim();
+      const newTurn: FlowTurnDef = {
+        id: candidateId,
+        order_index: nextOrder,
+        title:
+          trimmedTitle.length > 0 ? trimmedTitle : `Turn ${String(nextOrder)}`,
+        description: description?.trim() ?? '',
+      };
+      const nextMeta: FlowGraphUiMeta = {
+        turns: [...existingTurns, newTurn],
+        is_template: state.flowUiMeta?.is_template ?? false,
+        template_badge: state.flowUiMeta?.template_badge ?? null,
+      };
+      set({
+        flowUiMeta: nextMeta,
+        isDirty: true,
+      });
+      return newTurn;
+    },
+
+    removeFlowTurn(turnId: string): void {
+      set((state) => {
+        const hadTurn =
+          state.flowUiMeta?.turns.some((turn) => turn.id === turnId) ?? false;
+        let nodesChanged = false;
+        const nextNodes = state.nodes.map((node) => {
+          if (node.ui_meta?.turn_id === turnId) {
+            nodesChanged = true;
+            return {
+              ...node,
+              ui_meta: {
+                ...node.ui_meta,
+                turn_id: null,
+              },
+            };
+          }
+          return node;
+        });
+
+        if (!hadTurn && !nodesChanged) {
+          return state;
+        }
+
+        const nextMeta: FlowGraphUiMeta | null =
+          state.flowUiMeta !== null
+            ? {
+                ...state.flowUiMeta,
+                turns: state.flowUiMeta.turns.filter(
+                  (turn) => turn.id !== turnId,
+                ),
+              }
+            : null;
+
+        return {
+          flowUiMeta: nextMeta,
+          nodes: nodesChanged ? nextNodes : state.nodes,
+          isDirty: true,
+        };
+      });
+    },
+
+    assignNodeToTurn(nodeId: NodeId, turnId: string | null): void {
+      set((state) => {
+        const target = state.nodes.find((node) => node.id === nodeId);
+        if (target === undefined) {
+          return state;
+        }
+        const currentTurnId = target.ui_meta?.turn_id ?? null;
+        if (currentTurnId === turnId) {
+          return state;
+        }
+        const nextNodes = state.nodes.map((node) => {
+          if (node.id !== nodeId) {
+            return node;
+          }
+          const nextUiMeta =
+            node.ui_meta !== undefined && node.ui_meta !== null
+              ? {
+                  ...node.ui_meta,
+                  turn_id: turnId,
+                }
+              : {
+                  turn_id: turnId,
+                  agent_id: null,
+                  agent_name: null,
+                  agent_role: null,
+                  agent_output_kind: null,
+                  input_media_kind: null,
+                  loop_member_ids: null,
+                };
+          return {
+            ...node,
+            ui_meta: nextUiMeta,
+          };
+        });
+        return {
+          nodes: nextNodes,
+          isDirty: true,
+        };
       });
     },
 
@@ -341,6 +495,9 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         target_node: params.targetNode,
         target_port: params.targetPort,
         kind: params.kind,
+        ...(params.interaction !== undefined
+          ? { interaction: params.interaction }
+          : {}),
       };
       const errors = validateProposedEdge(currentGraph, proposedEdge);
       if (errors.length > 0) {
