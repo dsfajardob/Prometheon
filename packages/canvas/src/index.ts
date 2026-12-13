@@ -3,6 +3,12 @@ export const CANVAS_READY: boolean = true;
 export { FlowWorkbench } from './FlowWorkbench';
 export type { FlowWorkbenchProps } from './FlowWorkbench';
 
+export { AppSidebar } from './AppSidebar';
+export type { AppSidebarProps } from './AppSidebar';
+
+export { WorkspacePages } from './pages/WorkspacePages';
+export type { WorkspacePagesProps } from './pages/WorkspacePages';
+
 export {
   FlowCanvas,
   handleCanvasConnection,
@@ -12,7 +18,12 @@ export {
 export type {
   FlowCanvasProps,
   PrometheonFlowNode,
+  PrometheonLoopPackageFlowNode,
+  PrometheonLoopPackageNodeData,
   PrometheonNodeData,
+  PrometheonStandardFlowNode,
+  PrometheonStandardNodeData,
+  ToReactFlowEdgeOptions,
 } from './FlowCanvas';
 
 export { WorkbenchToolbar } from './WorkbenchToolbar';
