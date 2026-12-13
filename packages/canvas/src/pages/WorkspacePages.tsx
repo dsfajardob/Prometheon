@@ -27,6 +27,10 @@ import type {
   UpdateProjectSpecRequest,
 } from '@prometheon/contracts';
 import {
+  computeLast30DaysOverview,
+  computeSessionUsage,
+  createStarterAgents,
+  describeSessionStand,
   formatBreakReason,
   selectActiveProjectRecord,
   useAgentRosterStore,
@@ -435,6 +439,10 @@ function DashboardActiveRunCard(props: {
 function DashboardPage(props: {
   readonly onOpenFlows: () => void;
 }): ReactElement {
+  const sessions = useSessionStore((state) => state.sessions);
+  const overview = computeLast30DaysOverview(sessions);
+  const totalTokens = overview.totalInputTokens + overview.totalOutputTokens;
+
   return (
     <main
       data-testid="page-dashboard"
@@ -453,11 +461,11 @@ function DashboardPage(props: {
               <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
                 Dashboard
               </h1>
-              <Badge tone="neutral">Preview</Badge>
+              <Badge tone="neutral">Last 30 days</Badge>
             </div>
             <p className="max-w-2xl text-sm text-zinc-400">
-              Cross-run analytics for token budget burn, deterministic loop
-              break reasons, and local CLI subscription quota health.
+              Cross-session usage, turn progress, and zero-credential host CLI
+              consumption across your projects.
             </p>
           </div>
           <Button variant="secondary" onClick={props.onOpenFlows}>
@@ -468,26 +476,152 @@ function DashboardPage(props: {
 
         <DashboardActiveRunCard onOpenFlows={props.onOpenFlows} />
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <Panel title="Token Budget Burn">
-            <p className="text-xs leading-relaxed text-zinc-400">
-              Aggregated input/output token tracking per flow run and per loop
-              iteration cap.
-            </p>
-          </Panel>
-          <Panel title="Loop Break Reasons">
-            <p className="text-xs leading-relaxed text-zinc-400">
-              Historical distribution of data predicates, iteration caps,
-              wall-clock timeouts, and rollback snapshots.
-            </p>
-          </Panel>
-          <Panel title="Subscription Quota Health">
-            <p className="text-xs leading-relaxed text-zinc-400">
-              Real-time warnings and backoff metrics parsed directly from host
-              CLI harness streams.
-            </p>
-          </Panel>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+          <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4">
+            <div className="text-[11px] font-medium text-zinc-400">Sessions</div>
+            <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+              {`${String(overview.completedSessions)} / ${String(overview.totalSessions)}`}
+            </div>
+            <div className="mt-0.5 text-[11px] text-zinc-500">
+              {`${String(overview.activeSessions)} active · ${String(overview.needsYouCount)} waiting`}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4">
+            <div className="text-[11px] font-medium text-zinc-400">
+              Turns Completed
+            </div>
+            <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+              {String(overview.turnsCompleted)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-zinc-500">
+              Personalized turns
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4">
+            <div className="text-[11px] font-medium text-zinc-400">
+              Cards Done
+            </div>
+            <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+              {`${String(overview.cardsDone)} / ${String(overview.cardsTotal)}`}
+            </div>
+            <div className="mt-0.5 text-[11px] text-zinc-500">
+              Board deliverables
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4">
+            <div className="text-[11px] font-medium text-zinc-400">Tokens</div>
+            <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+              {totalTokens >= 1_000_000
+                ? `${(totalTokens / 1_000_000).toFixed(1)}M`
+                : totalTokens >= 1_000
+                  ? `${(totalTokens / 1_000).toFixed(1)}k`
+                  : String(totalTokens)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-zinc-500">
+              Host CLI telemetry
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4">
+            <div className="text-[11px] font-medium text-zinc-400">
+              Billed · API-eq
+            </div>
+            <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+              $0.00
+            </div>
+            <div className="mt-0.5 text-[11px] text-zinc-500">
+              {`$${overview.apiEquivalentUsd.toFixed(2)} API-equivalent`}
+            </div>
+          </div>
         </div>
+
+        <Panel title="Sessions Usage Breakdown">
+          {sessions.length === 0 ? (
+            <p className="text-xs text-zinc-400">
+              No sessions recorded yet. Start a session from Home to track
+              per-turn and per-agent consumption.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-zinc-800 text-[10px] uppercase tracking-wider text-zinc-500">
+                    <th className="py-2 pr-4 font-medium">Session</th>
+                    <th className="py-2 pr-4 font-medium">Project</th>
+                    <th className="py-2 pr-4 font-medium">Status</th>
+                    <th className="py-2 pr-4 font-medium">Turns</th>
+                    <th className="py-2 pr-4 font-medium">Cards</th>
+                    <th className="py-2 pr-4 font-medium">API-eq</th>
+                    <th className="py-2 text-right font-medium">Inspect</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/70">
+                  {sessions.map((session) => {
+                    const usage = computeSessionUsage(session);
+                    const doneTurns = session.turns.filter(
+                      (turn) =>
+                        turn.status === 'Done' || turn.status === 'Skipped',
+                    ).length;
+                    return (
+                      <tr key={session.id}>
+                        <td className="py-2.5 pr-4 font-medium text-zinc-100">
+                          {session.title}
+                        </td>
+                        <td className="py-2.5 pr-4 text-zinc-400">
+                          {session.project_name}
+                        </td>
+                        <td className="py-2.5 pr-4">
+                          <Badge
+                            tone={
+                              session.status === 'Completed'
+                                ? 'success'
+                                : session.status === 'NeedsYou'
+                                  ? 'warning'
+                                  : session.status === 'Failed'
+                                    ? 'danger'
+                                    : 'neutral'
+                            }
+                          >
+                            {session.status}
+                          </Badge>
+                        </td>
+                        <td className="py-2.5 pr-4 font-mono tabular-nums text-zinc-300">
+                          {`${String(doneTurns)} / ${String(session.turns.length)}`}
+                        </td>
+                        <td className="py-2.5 pr-4 font-mono tabular-nums text-zinc-300">
+                          {`${String(usage.cardsDone)} / ${String(usage.cardsTotal)}`}
+                        </td>
+                        <td className="py-2.5 pr-4 font-mono tabular-nums text-zinc-300">
+                          {`$${usage.apiEquivalentUsd.toFixed(2)}`}
+                        </td>
+                        <td className="py-2.5 text-right">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={(): void => {
+                              useNavigationStore
+                                .getState()
+                                .openSession(session.id, 'usage');
+                            }}
+                          >
+                            <span>Open Usage</span>
+                            <ArrowRight
+                              className="h-3 w-3"
+                              aria-hidden="true"
+                            />
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
       </div>
     </main>
   );
@@ -500,6 +634,10 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
   const nodesById = useRunTelemetryStore((state) => state.nodesById);
   const logsByNodeId = useRunTelemetryStore((state) => state.logsByNodeId);
   const wsState = useRunTelemetryStore((state) => state.wsState);
+  const sessions = useSessionStore((state) => state.sessions);
+  const liveSessions = sessions.filter(
+    (s) => s.status === 'Running' || s.status === 'NeedsYou',
+  );
 
   const nodeSnapshots = Object.values(nodesById);
   const logEntries = Object.entries(logsByNodeId).flatMap(([nodeId, lines]) =>
@@ -652,10 +790,44 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
           <Panel title="Multi-Run Watch Stream" testId="watch-idle-placeholder">
             <div className="flex flex-col items-start gap-3 py-2">
               <p className="text-xs leading-relaxed text-zinc-400">
-                No run is currently active. Start a flow from a Project
-                Workspace or the Flows editor to monitor live status, token
-                usage, logs, and per-node loop iterations here.
+                No raw flow graph run is streaming right now. Start a flow from
+                a Project Workspace or the Flows editor, or inspect an active
+                turn-based session below.
               </p>
+              {liveSessions.length > 0 ? (
+                <div className="w-full space-y-2 pt-1">
+                  {liveSessions.map((session) => (
+                    <div
+                      key={session.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-[#0b0b0d] px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="truncate text-xs font-medium text-zinc-100">
+                          {session.title}
+                        </div>
+                        <div className="truncate text-[11px] text-zinc-400">
+                          {describeSessionStand(session)}
+                        </div>
+                      </div>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={(): void => {
+                          useNavigationStore
+                            .getState()
+                            .openSession(session.id, 'graph');
+                        }}
+                      >
+                        <span>Open Session Graph</span>
+                        <ArrowRight
+                          className="h-3.5 w-3.5"
+                          aria-hidden="true"
+                        />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
               <Button variant="secondary" size="sm" onClick={props.onOpenFlows}>
                 <span>Go to Flows</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -682,6 +854,45 @@ function AgentsPage(props: {
   const errorMessage = useAgentRosterStore((state) => state.errorMessage);
   const fieldErrors = useAgentRosterStore((state) => state.fieldErrors);
 
+  const handleLoadStarterAgents = async (): Promise<void> => {
+    const starterList = createStarterAgents();
+    const installedProviders = new Set(
+      providers.filter((item) => item.installed).map((item) => item.id),
+    );
+    let createdCount = 0;
+    for (const preset of starterList) {
+      if (
+        preset.runtime.runtime_kind === 'cli_harness' &&
+        installedProviders.size > 0 &&
+        !installedProviders.has(preset.runtime.provider)
+      ) {
+        continue;
+      }
+      const created = await useAgentRosterStore
+        .getState()
+        .createAgent(spec002Client, {
+          project_id: null,
+          name: preset.name,
+          role: preset.role,
+          avatar_cas_hash: preset.avatar_cas_hash ?? null,
+          runtime: preset.runtime,
+          output_contract: preset.output_contract,
+          budgets: preset.budgets,
+          ui_meta: preset.ui_meta ?? null,
+        });
+      if (created !== null) {
+        createdCount += 1;
+      }
+    }
+    if (createdCount === 0 && useAgentRosterStore.getState().agents.length === 0) {
+      useAgentRosterStore.setState({
+        agents: [...starterList],
+        errorMessage: null,
+        fieldErrors: {},
+      });
+    }
+  };
+
   return (
     <div
       data-testid="page-agents"
@@ -695,6 +906,7 @@ function AgentsPage(props: {
         loadingAgents={loadingAgents}
         errorMessage={errorMessage}
         fieldErrors={fieldErrors}
+        onLoadStarterAgents={handleLoadStarterAgents}
         onRefreshProviders={(): Promise<void> =>
           useAgentRosterStore
             .getState()

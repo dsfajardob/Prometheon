@@ -49,6 +49,7 @@ import { WorkbenchToolbar } from './WorkbenchToolbar';
 import { resolveApiBaseUrl } from './origin';
 import { WorkspacePages } from './pages/WorkspacePages';
 import { createDefaultPluginRegistry } from './registry';
+import { NewSessionModal, SessionWorkspace } from './session';
 
 export interface FlowWorkbenchProps {
   readonly apiBaseUrl?: string;
@@ -153,11 +154,21 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   );
 
   const activePage = useNavigationStore((state) => state.activePage);
+  const activeSessionTab = useNavigationStore(
+    (state) => state.activeSessionTab,
+  );
   const activeProject = useNavigationStore(selectActiveProject);
   const setActivePage = useNavigationStore((state) => state.setActivePage);
+  const setActiveSessionTab = useNavigationStore(
+    (state) => state.setActiveSessionTab,
+  );
+  const closeSession = useNavigationStore((state) => state.closeSession);
+  const openSession = useNavigationStore((state) => state.openSession);
   const activeBackendProjectId = useProjectStore(
     (state) => state.activeProjectId,
   );
+  const workspaceProjects = useProjectStore((state) => state.projects);
+  const rosterAgents = useAgentRosterStore((state) => state.agents);
 
   const flowId = useFlowGraphStore((state) => state.flowId);
   const nodes = useFlowGraphStore((state) => state.nodes);
@@ -182,6 +193,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const [isCancellingRun, setIsCancellingRun] = useState<boolean>(false);
   const [isLoadingFlow, setIsLoadingFlow] = useState<boolean>(false);
   const [apiErrors, setApiErrors] = useState<readonly string[]>([]);
+  const [isNewSessionModalOpen, setIsNewSessionModalOpen] =
+    useState<boolean>(false);
 
   const unsubscribeStreamRef = useRef<(() => void) | null>(null);
   const lastWorkspaceLoadRef = useRef<{
@@ -654,6 +667,41 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
   const canDismissBanner = lastConnectionError !== null || apiErrors.length > 0;
 
+  const defaultOpenNewSessionModal = useCallback((): void => {
+    setIsNewSessionModalOpen(true);
+  }, []);
+
+  const effectiveOpenNewSessionModal =
+    onOpenNewSessionModal ?? defaultOpenNewSessionModal;
+
+  const defaultRenderSessionWorkspace = useCallback(
+    (session: Session): ReactElement => (
+      <SessionWorkspace
+        session={session}
+        activeTab={activeSessionTab}
+        agents={rosterAgents}
+        spec003Client={resolvedSpec003Client}
+        onChangeTab={setActiveSessionTab}
+        onBackToHome={closeSession}
+        onOpenGlobalDashboard={(): void => {
+          closeSession();
+          setActivePage('dashboard');
+        }}
+      />
+    ),
+    [
+      activeSessionTab,
+      closeSession,
+      resolvedSpec003Client,
+      rosterAgents,
+      setActivePage,
+      setActiveSessionTab,
+    ],
+  );
+
+  const effectiveRenderSessionWorkspace =
+    renderSessionWorkspace ?? defaultRenderSessionWorkspace;
+
   return (
     <div
       data-testid="flow-workbench"
@@ -735,11 +783,26 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             onRunSingleAgentFlow={handleRunSingleAgentFlow}
             onBrowseDirectory={handleBrowseDirectory}
             onCreateDirectory={handleCreateDirectory}
-            renderSessionWorkspace={renderSessionWorkspace}
-            onOpenNewSessionModal={onOpenNewSessionModal}
+            renderSessionWorkspace={effectiveRenderSessionWorkspace}
+            onOpenNewSessionModal={effectiveOpenNewSessionModal}
           />
         )}
       </div>
+
+      <NewSessionModal
+        isOpen={isNewSessionModalOpen}
+        projects={workspaceProjects}
+        defaultProjectId={activeBackendProjectId}
+        agents={rosterAgents}
+        spec003Client={resolvedSpec003Client}
+        onClose={(): void => {
+          setIsNewSessionModalOpen(false);
+        }}
+        onCreated={(created): void => {
+          setIsNewSessionModalOpen(false);
+          openSession(created.id, 'graph');
+        }}
+      />
     </div>
   );
 }

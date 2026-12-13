@@ -322,4 +322,33 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     expect(screen.queryByText('Parallel Fan-Out')).toBeNull();
     expect(screen.queryByText('Bounded Loop')).toBeNull();
   });
+
+  it('opens the built-in 9-view SessionWorkspace and NewSessionModal directly from FlowWorkbench Home without Retrospective', async () => {
+    const starterSessions = createStarterSessions();
+    useSessionStore.getState().setSessions(starterSessions);
+
+    render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" />);
+
+    // Clicking Continue opens the real built-in SessionWorkspace with 9 tabs and no Retrospective
+    fireEvent.click(
+      screen.getByTestId('home-continue-session-ses_01JCALC_ROUND3'),
+    );
+    const tabsBar = await screen.findByTestId('session-menu-tabs');
+    expect(within(tabsBar).getByTestId('session-tab-summary')).toBeTruthy();
+    expect(within(tabsBar).getByTestId('session-tab-turn')).toBeTruthy();
+    expect(within(tabsBar).getByTestId('session-tab-board')).toBeTruthy();
+    expect(within(tabsBar).getByTestId('session-tab-plan')).toBeTruthy();
+    expect(within(tabsBar).getByTestId('session-tab-graph')).toBeTruthy();
+    expect(within(tabsBar).getByTestId('session-tab-usage')).toBeTruthy();
+    expect(within(tabsBar).getByTestId('session-tab-assets')).toBeTruthy();
+    expect(within(tabsBar).getByTestId('session-tab-timeline')).toBeTruthy();
+    expect(within(tabsBar).getByTestId('session-tab-replay')).toBeTruthy();
+    expect(within(tabsBar).queryByText(/Retrospective/i)).toBeNull();
+
+    // Switching to Usage and clicking Open in the dashboard navigates to DashboardPage
+    fireEvent.click(within(tabsBar).getByTestId('session-tab-usage'));
+    fireEvent.click(screen.getByText('Open in the dashboard'));
+    expect(screen.getByTestId('page-dashboard')).toBeTruthy();
+    expect(screen.getByText('Sessions Usage Breakdown')).toBeTruthy();
+  });
 });

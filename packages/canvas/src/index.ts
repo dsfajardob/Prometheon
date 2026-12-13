@@ -38,6 +38,9 @@ export { resolveApiBaseUrl } from './origin';
 export { HomeOverviewPage } from './home';
 export type { HomeOverviewPageProps } from './home';
 
+export { NewSessionModal, SessionWorkspace } from './session';
+export type { NewSessionModalProps, SessionWorkspaceProps } from './session';
+
 export {
   AgentsTab,
   BaseFlowCanvas,

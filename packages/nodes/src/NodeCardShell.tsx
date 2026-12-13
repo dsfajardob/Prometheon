@@ -43,9 +43,9 @@ function getStatusBorderClass(status: NodeRunStatus): string {
     case 'Pending':
     case 'Skipped':
     case 'Cancelled':
-      return 'border-slate-700/90 hover:border-slate-600';
+      return 'border-zinc-800 hover:border-zinc-700';
     case 'Running':
-      return 'border-cyan-500/75';
+      return 'border-zinc-300';
     case 'Succeeded':
       return 'border-emerald-500/55';
     case 'Failed':
@@ -98,10 +98,10 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
   } = props;
 
   const borderClass = selected
-    ? 'border-cyan-400 ring-2 ring-cyan-400/35'
+    ? 'border-zinc-300 ring-2 ring-zinc-300/25'
     : runtime !== undefined
       ? getStatusBorderClass(runtime.status)
-      : 'border-slate-700/90 hover:border-slate-600';
+      : 'border-zinc-800 hover:border-zinc-700';
 
   const quotaUi =
     runtime !== undefined
@@ -119,11 +119,11 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
       data-selected={selected ? 'true' : 'false'}
       data-testid={testId ?? `node-card-${nodeId}`}
       className={joinClassNames(
-        'min-w-[270px] max-w-[320px] rounded-xl border bg-slate-900/95 text-slate-100 shadow-lg transition-colors',
+        'min-w-[270px] max-w-[320px] rounded-xl border bg-[#121215] text-zinc-100 shadow-lg transition-colors',
         borderClass,
       )}
     >
-      <header className="flex items-start justify-between gap-2 border-b border-slate-800/90 px-3 py-2.5">
+      <header className="flex items-start justify-between gap-2 border-b border-zinc-800/90 px-3 py-2.5">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <span
             aria-hidden="true"

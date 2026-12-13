@@ -70,6 +70,7 @@ export interface AgentsTabProps {
   readonly onDeleteAgent: (id: AgentId) => Promise<boolean | void> | void;
   readonly onClearErrors?: (() => void) | undefined;
   readonly onOpenLibrary?: (() => void) | undefined;
+  readonly onLoadStarterAgents?: (() => void | Promise<void>) | undefined;
 }
 
 type EditorState =
@@ -383,6 +384,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onDeleteAgent,
     onClearErrors,
     onOpenLibrary,
+    onLoadStarterAgents,
   } = props;
 
   const [scopeFilter, setScopeFilter] = useState<AgentScopeFilter>('all');
@@ -1106,7 +1108,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     Create an Agent Profile backed by an installed host CLI to
                     bind it onto Base Flow role slots.
                   </p>
-                  <div className="pt-2">
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
                     <Button
                       variant="primary"
                       size="sm"
@@ -1118,6 +1120,19 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>+ New agent</span>
                     </Button>
+                    {onLoadStarterAgents !== undefined ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={(): void => {
+                          void onLoadStarterAgents();
+                        }}
+                        testId="load-starter-agents-button"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Load starter CLI &amp; role agents</span>
+                      </Button>
+                    ) : null}
                   </div>
                 </div>
               ) : (

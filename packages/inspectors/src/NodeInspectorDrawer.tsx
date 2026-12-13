@@ -435,7 +435,7 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
         <div
           role="tablist"
           aria-label="Node inspector sections"
-          className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900/70 p-1"
+          className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#121215] p-1"
         >
           <button
             type="button"
@@ -447,8 +447,8 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
             }}
             className={
               activeTab === 'logs'
-                ? 'flex-1 rounded-md bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition-colors'
-                : 'flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-slate-400 transition-colors hover:bg-slate-800/50 hover:text-slate-200'
+                ? 'flex-1 rounded-md bg-zinc-800 px-2.5 py-1.5 text-xs font-semibold text-zinc-100 transition-colors'
+                : 'flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-zinc-400 transition-colors hover:bg-zinc-800/50 hover:text-zinc-200'
             }
           >
             Logs &amp; Telemetry
@@ -464,8 +464,8 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
             }}
             className={
               activeTab === 'assets'
-                ? 'inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition-colors'
-                : 'inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-slate-400 transition-colors hover:bg-slate-800/50 hover:text-slate-200'
+                ? 'inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-zinc-800 px-2.5 py-1.5 text-xs font-semibold text-zinc-100 transition-colors'
+                : 'inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-zinc-400 transition-colors hover:bg-zinc-800/50 hover:text-zinc-200'
             }
           >
             <span>Diffs &amp; Assets</span>
@@ -487,8 +487,8 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
             }}
             className={
               activeTab === 'details'
-                ? 'flex-1 rounded-md bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition-colors'
-                : 'flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-slate-400 transition-colors hover:bg-slate-800/50 hover:text-slate-200'
+                ? 'flex-1 rounded-md bg-zinc-800 px-2.5 py-1.5 text-xs font-semibold text-zinc-100 transition-colors'
+                : 'flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-zinc-400 transition-colors hover:bg-zinc-800/50 hover:text-zinc-200'
             }
           >
             Details
