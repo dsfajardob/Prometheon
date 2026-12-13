@@ -34,6 +34,7 @@ use crate::{
     agent_configs::harness_templates_router,
     db::{DaemonDb, PersistingAssetStore},
     error::DaemonError,
+    flow_configs::{delete_flow_handler, flow_configs_router, sync_flow_config_file_on_disk},
     fs_browse::fs_browse_router,
     projects_routes::spec002_router,
     run_manager::{RunManager, RunSubscription, is_terminal_run_event},
@@ -63,7 +64,10 @@ pub fn build_router(state: AppState, static_dir: Option<&Path>) -> Router {
     let api_router = Router::new()
         .route("/health", get(health_check))
         .route("/flows", get(list_flows))
-        .route("/flows/{id}", get(get_flow).put(put_flow))
+        .route(
+            "/flows/{id}",
+            get(get_flow).put(put_flow).delete(delete_flow_handler),
+        )
         .route("/flows/{id}/runs", post(start_flow_run))
         .route("/runs/{id}", get(get_run_details))
         .route("/runs/{id}/cancel", post(cancel_run))
@@ -72,6 +76,7 @@ pub fn build_router(state: AppState, static_dir: Option<&Path>) -> Router {
         .route("/assets/{hash}", get(get_asset))
         .merge(spec002_router())
         .merge(harness_templates_router())
+        .merge(flow_configs_router())
         .merge(fs_browse_router())
         .merge(sessions_router())
         .fallback(api_not_found)
@@ -142,6 +147,7 @@ async fn put_flow(
     }
 
     state.db.upsert_flow(&graph).await?;
+    let _ = sync_flow_config_file_on_disk(&state.data_dir, &graph).await?;
     Ok(Json(graph))
 }
 

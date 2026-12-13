@@ -10,6 +10,7 @@
 pub mod agent_configs;
 pub mod db;
 pub mod error;
+pub mod flow_configs;
 pub mod folder_probe;
 pub mod fs_browse;
 pub mod projects_db;
@@ -121,6 +122,7 @@ pub async fn start_daemon(config: DaemonConfig) -> Result<RunningDaemon, DaemonE
     let daemon =
         start_daemon_with_detector(config, Arc::new(HostCliProviderDetector::new())).await?;
     agent_configs::seed_preconfigured_agents(&daemon.state().db, &data_dir).await?;
+    flow_configs::ensure_flow_templates_seeded(&data_dir).await?;
     Ok(daemon)
 }
 

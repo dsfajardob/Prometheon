@@ -245,6 +245,15 @@ impl DaemonDb {
         })
     }
 
+    /// Deletes a persisted flow by [`FlowId`], returning `true` if a row was removed.
+    pub async fn delete_flow(&self, flow_id: &FlowId) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query("DELETE FROM flows WHERE id = ?1")
+            .bind(flow_id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     /// Inserts a new run snapshot row and initializes `Pending` rows in `node_runs` for all nodes.
     pub async fn insert_run(
         &self,
