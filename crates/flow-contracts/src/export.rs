@@ -5,12 +5,21 @@ use specta_typescript::Typescript;
 use specta_util::Remapper;
 
 use crate::{
-    ApiErrorResponse, AssetHandle, AssetKind, Blake3Hash, BreakReason, CancelRunResponse,
-    DataPredicate, EdgeKind, ExecutionContext, FlowEdge, FlowGraph, FlowId, FlowNode, FlowSummary,
-    FlowValue, GitSnapshot, LogStream, LoopPolicy, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodePosition, NodeRunStatus, PortDataType, PortDirection, PortId, PortSpec, QuotaStatus,
-    RunDetailsResponse, RunEvent, RunId, RunStatus, RunSummary, StartRunResponse, TokenUsage,
-    ValidationError,
+    AgentId, AgentProfile, AgentRuntimeConfig, AgentUsageReference, ApiErrorEnvelope,
+    ApiErrorResponse, AssetHandle, AssetKind, BaseFlowKind, Blake3Hash, BreakReason,
+    CancelRunResponse, CatalogModel, CliProviderId, ComposedPromptPart, ComposedSystemPrompt,
+    CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
+    CreateProjectRequest, CreateProjectSpecRequest, DataPredicate, DetectedProvider, EdgeKind,
+    EffortLevel, ExecutionContext, FieldValidationError, FlowEdge, FlowGraph, FlowId, FlowNode,
+    FlowRoleSlot, FlowSummary, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode,
+    GitSnapshot, InvocationBudgets, LinkedFolder, LinkedFolderInput, LogStream, LoopPolicy,
+    NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract,
+    OutputKind, PortDataType, PortDirection, PortId, PortSpec, Project, ProjectFlowBinding,
+    ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
+    ProjectSpecVersion, PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunId,
+    RunSingleAgentFlowRequest, RunStatus, RunSummary, SlotReadiness, SpecId, StartRunResponse,
+    TokenUsage, ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
+    UpdateProjectRequest, UpdateProjectSpecRequest, ValidationError,
 };
 
 #[must_use]
@@ -52,6 +61,51 @@ pub fn collect_types() -> Types {
         .register::<RunDetailsResponse>()
         .register::<RunEvent>()
         .register::<ApiErrorResponse>()
+        // SPEC-002: Projects, Base Flows & Agent Profiles
+        .register::<ProjectId>()
+        .register::<FlowTemplateId>()
+        .register::<AgentId>()
+        .register::<SpecId>()
+        .register::<FolderAccessMode>()
+        .register::<LinkedFolder>()
+        .register::<Project>()
+        .register::<ProjectSpecStatus>()
+        .register::<ProjectSpecSummary>()
+        .register::<ProjectSpecVersion>()
+        .register::<BaseFlowKind>()
+        .register::<FlowRoleSlot>()
+        .register::<FlowTemplate>()
+        .register::<ProjectFlowBinding>()
+        .register::<CliProviderId>()
+        .register::<EffortLevel>()
+        .register::<CatalogModel>()
+        .register::<DetectedProvider>()
+        .register::<ToolPermissions>()
+        .register::<OutputKind>()
+        .register::<OutputContract>()
+        .register::<InvocationBudgets>()
+        .register::<AgentRuntimeConfig>()
+        .register::<AgentProfile>()
+        .register::<FieldValidationError>()
+        .register::<ApiErrorEnvelope>()
+        .register::<LinkedFolderInput>()
+        .register::<CreateProjectRequest>()
+        .register::<UpdateProjectRequest>()
+        .register::<CreateProjectSpecRequest>()
+        .register::<UpdateProjectSpecRequest>()
+        .register::<ProjectSpecDetail>()
+        .register::<CopySpecToProjectRequest>()
+        .register::<CopySpecToProjectResponse>()
+        .register::<SlotReadiness>()
+        .register::<ProjectFlowView>()
+        .register::<UpdateFlowBindingRequest>()
+        .register::<RunSingleAgentFlowRequest>()
+        .register::<CreateAgentProfileRequest>()
+        .register::<UpdateAgentProfileRequest>()
+        .register::<PromptPartOrigin>()
+        .register::<ComposedPromptPart>()
+        .register::<ComposedSystemPrompt>()
+        .register::<AgentUsageReference>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

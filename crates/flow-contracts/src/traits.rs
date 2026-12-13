@@ -9,8 +9,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AssetHandle, AssetKind, Blake3Hash, FlowNode, FlowValue, GitSnapshot, NodeId, PortId,
-    QuotaStatus, RawLogChunk, RunEvent, RunId, TokenUsage,
+    AssetHandle, AssetKind, Blake3Hash, DetectedProvider, FlowNode, FlowValue, GitSnapshot, NodeId,
+    PortId, QuotaStatus, RawLogChunk, RunEvent, RunId, TokenUsage,
 };
 
 #[derive(Debug, Error)]
@@ -143,4 +143,9 @@ pub trait NodeExecutor: Send + Sync {
 #[async_trait]
 pub trait RunEventSink: Send + Sync {
     async fn emit(&self, event: RunEvent);
+}
+
+#[async_trait]
+pub trait CliProviderDetector: Send + Sync {
+    async fn detect_providers(&self, force_refresh: bool) -> Vec<DetectedProvider>;
 }

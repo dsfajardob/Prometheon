@@ -15,6 +15,7 @@ specta-util.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+uuid.workspace = true
 
 [[bin]]
 name = "export-types"
