@@ -1,0 +1,240 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  AgentId,
+  AgentProfile,
+  CreateAgentProfileRequest,
+  DetectedProvider,
+  UpdateAgentProfileRequest,
+} from '@prometheon/contracts';
+import { createStarterAgents, useNavigationStore } from '@prometheon/domain';
+import { AgentsTab } from './AgentsTab';
+
+function makeProviders(): readonly DetectedProvider[] {
+  return [
+    {
+      id: 'ClaudeCode',
+      display_name: 'Claude Code',
+      binary_name: 'claude',
+      installed: true,
+      version: '2.1.0',
+      resolved_path: '/usr/local/bin/claude',
+      catalog_models: [
+        {
+          id: 'claude-sonnet-4-6',
+          label: 'Claude Sonnet 4.6',
+          supported_efforts: ['Low', 'Medium', 'High'],
+        },
+        {
+          id: 'claude-opus-4-6',
+          label: 'Claude Opus 4.6',
+          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
+        },
+      ],
+    },
+    {
+      id: 'Codex',
+      display_name: 'Codex',
+      binary_name: 'codex',
+      installed: true,
+      version: '0.9.1',
+      resolved_path: '/usr/local/bin/codex',
+      catalog_models: [
+        {
+          id: 'gpt-5.4',
+          label: 'GPT-5.4',
+          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
+        },
+      ],
+    },
+    {
+      id: 'Antigravity',
+      display_name: 'Antigravity',
+      binary_name: 'agy',
+      installed: true,
+      version: '1.5.0',
+      resolved_path: '/usr/local/bin/agy',
+      catalog_models: [
+        {
+          id: 'gemini-3-pro',
+          label: 'Gemini 3 Pro',
+          supported_efforts: ['Low', 'Medium', 'High'],
+        },
+      ],
+    },
+    {
+      id: 'Pi',
+      display_name: 'Pi',
+      binary_name: 'pi',
+      installed: true,
+      version: '0.4.0',
+      resolved_path: '/usr/local/bin/pi',
+      catalog_models: [
+        {
+          id: 'pi-default',
+          label: 'Pi Default',
+          supported_efforts: [],
+        },
+      ],
+    },
+    {
+      id: 'OpenCode',
+      display_name: 'OpenCode',
+      binary_name: 'opencode',
+      installed: true,
+      version: '0.3.0',
+      resolved_path: '/usr/local/bin/opencode',
+      catalog_models: [
+        {
+          id: 'claude-sonnet-4-6',
+          label: 'Claude Sonnet 4.6',
+          supported_efforts: ['Low', 'Medium', 'High'],
+        },
+      ],
+    },
+    {
+      id: 'Hermes',
+      display_name: 'Hermes',
+      binary_name: 'hermes',
+      installed: false,
+      version: null,
+      resolved_path: null,
+      catalog_models: [],
+    },
+  ];
+}
+
+describe('Redesigned Agents Page & InsideAgentEditor', () => {
+  beforeEach(() => {
+    useNavigationStore.getState().resetNavigation();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('renders List/Cards toggle, category filter pills, Show archived, grouped sections, Library callout, quick model change, and New agent by chat -> InsideAgentEditor', async () => {
+    const starterAgents = createStarterAgents();
+    const archivedAgent: AgentProfile = {
+      ...starterAgents[0]!,
+      id: 'agt_archived_test',
+      name: 'Archived Helper',
+      ui_meta: {
+        ...starterAgents[0]!.ui_meta!,
+        archived: true,
+      },
+    };
+    const agents: readonly AgentProfile[] = [...starterAgents, archivedAgent];
+    const providers = makeProviders();
+
+    const onUpdateAgent = vi
+      .fn<
+        (
+          id: AgentId,
+          req: UpdateAgentProfileRequest,
+        ) => Promise<AgentProfile | null>
+      >()
+      .mockResolvedValue(starterAgents[0] ?? null);
+    const onCreateAgent = vi
+      .fn<(req: CreateAgentProfileRequest) => Promise<AgentProfile | null>>()
+      .mockResolvedValue(starterAgents[0] ?? null);
+    const onOpenLibrary = vi.fn<() => void>();
+
+    render(
+      <AgentsTab
+        projectId={null}
+        agents={agents}
+        providers={providers}
+        onRefreshProviders={vi.fn()}
+        onCreateAgent={onCreateAgent}
+        onUpdateAgent={onUpdateAgent}
+        onDuplicateAgent={vi.fn()}
+        onDeleteAgent={vi.fn()}
+        onOpenLibrary={onOpenLibrary}
+      />,
+    );
+
+    // Archived agent hidden initially; visible when Show archived checked
+    expect(screen.queryByTestId('agent-card-agt_archived_test')).toBeNull();
+    fireEvent.click(screen.getByTestId('agents-show-archived'));
+    expect(screen.getByTestId('agent-card-agt_archived_test')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('agents-show-archived'));
+    expect(screen.queryByTestId('agent-card-agt_archived_test')).toBeNull();
+
+    // View mode toggle: Cards <-> List
+    const sampleCard = screen.getByTestId('agent-card-agt_starter_architect');
+    expect(sampleCard.getAttribute('data-view-mode')).toBe('cards');
+    fireEvent.click(screen.getByTestId('agents-view-list'));
+    expect(
+      screen
+        .getByTestId('agent-card-agt_starter_architect')
+        .getAttribute('data-view-mode'),
+    ).toBe('list');
+    fireEvent.click(screen.getByTestId('agents-view-cards'));
+
+    // Category filter pills filter sections cleanly
+    fireEvent.click(screen.getByTestId('agents-category-filter-Cli'));
+    expect(screen.getByTestId('agents-group-Cli')).toBeTruthy();
+    expect(screen.queryByTestId('agents-group-Dev')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('agents-category-filter-All'));
+    expect(screen.getByTestId('agents-group-Dev')).toBeTruthy();
+    expect(screen.getByTestId('agents-group-Artist')).toBeTruthy();
+
+    // Quick model change on AgentCard immediately fires onUpdateAgent
+    const modelSelect = screen.getByTestId(
+      'agent-card-model-select-agt_starter_architect',
+    );
+    fireEvent.change(modelSelect, { target: { value: 'claude-sonnet-4-6' } });
+    await waitFor(() => {
+      expect(onUpdateAgent).toHaveBeenCalledWith(
+        'agt_starter_architect',
+        expect.objectContaining({
+          runtime: expect.objectContaining({
+            model: 'claude-sonnet-4-6',
+          }),
+        }),
+      );
+    });
+
+    // Right-hand Library callout navigates to Library
+    fireEvent.click(screen.getByTestId('agents-open-library-link'));
+    expect(onOpenLibrary).toHaveBeenCalledTimes(1);
+
+    // New agent by chat opens modal, maps description, and launches InsideAgentEditor pre-populated
+    fireEvent.click(screen.getByTestId('new-agent-by-chat-button'));
+    const chatModal = screen.getByTestId('new-agent-by-chat-modal');
+    fireEvent.change(within(chatModal).getByTestId('new-agent-chat-input'), {
+      target: { value: '3D asset artist' },
+    });
+    fireEvent.click(within(chatModal).getByTestId('new-agent-chat-submit'));
+
+    const editor = screen.getByTestId('inside-agent-editor');
+    expect(editor).toBeTruthy();
+    expect(
+      within(editor)
+        .getByTestId('agent-category-pill-Artist')
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    // Submit pre-populated InsideAgentEditor -> calls onCreateAgent with ui_meta
+    fireEvent.click(within(editor).getByTestId('agent-form-submit'));
+    await waitFor(() => {
+      expect(onCreateAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ui_meta: expect.objectContaining({
+            category: 'Artist',
+          }),
+        }),
+      );
+    });
+  });
+});

@@ -147,19 +147,19 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
   return (
     <section
       data-testid="instruction-tab"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-slate-950 p-6"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-[#0b0b0d] p-6"
     >
       <div className="mx-auto max-w-5xl space-y-5">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-4">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800/80 pb-4">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span
                 aria-hidden="true"
-                className="flex h-7 w-7 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-[#121215] text-zinc-300"
               >
                 <Sparkles className="h-4 w-4" />
               </span>
-              <h2 className="text-lg font-semibold tracking-tight text-slate-100">
+              <h2 className="text-lg font-semibold tracking-tight text-zinc-100">
                 Core System Instruction
               </h2>
               {isDirty ? (
@@ -288,10 +288,10 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <div
                 data-testid="composition-layer-1"
-                className="rounded-lg border border-slate-800 bg-slate-950/75 p-3 space-y-2"
+                className="rounded-lg border border-zinc-800 bg-[#0b0b0d] p-3 space-y-2"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-cyan-300">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-zinc-200">
                     <Layers className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>1. agent_system</span>
                   </span>
@@ -334,7 +334,7 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
 
               <div
                 data-testid="composition-layer-3"
-                className="rounded-lg border border-slate-800 bg-slate-950/75 p-3 space-y-2"
+                className="rounded-lg border border-zinc-800 bg-[#0b0b0d] p-3 space-y-2"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-violet-300">

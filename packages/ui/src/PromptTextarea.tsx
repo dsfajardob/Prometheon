@@ -193,7 +193,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
       <div className="flex items-center justify-between gap-2">
         <label
           htmlFor={id}
-          className="flex items-center gap-1 text-xs font-medium text-slate-200"
+          className="flex items-center gap-1 text-xs font-medium text-zinc-200"
         >
           <span>{label}</span>
           {required ? (
@@ -206,7 +206,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
         {showMetrics ? (
           <span
             data-testid={`${id}-metrics`}
-            className="font-mono text-[11px] leading-4 tabular-nums text-slate-400"
+            className="font-mono text-[11px] leading-4 tabular-nums text-zinc-400"
           >
             {`${String(charCount)} chars · ~${String(estimatedTokens)} tokens`}
           </span>
@@ -229,16 +229,16 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
         {...(name !== undefined ? { name } : {})}
         {...(testId !== undefined ? { 'data-testid': testId } : {})}
         className={joinClassNames(
-          'w-full resize-y rounded-md border bg-slate-900 px-3 py-2 font-mono text-xs leading-relaxed text-slate-100 placeholder:text-slate-500 transition-colors focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/25 disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-950/70 disabled:text-slate-500',
+          'w-full resize-y rounded-lg border bg-[#0e0e11] px-3 py-2 font-mono text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 transition-colors focus:border-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-400/20 disabled:cursor-not-allowed disabled:border-zinc-800 disabled:bg-zinc-950/70 disabled:text-zinc-500',
           hasError
             ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25'
-            : 'border-slate-700 hover:border-slate-600',
+            : 'border-zinc-800 hover:border-zinc-700',
         )}
       />
 
       {keyedVariables.length > 0 ? (
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] text-slate-400">Insert variable:</span>
+          <span className="text-[11px] text-zinc-400">Insert variable:</span>
           {keyedVariables.map((entry) => (
             <button
               key={entry.key}
@@ -248,7 +248,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
               onClick={(): void => {
                 handleInsertVariable(entry.token);
               }}
-              className="inline-flex items-center rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-cyan-300 transition-colors hover:border-cyan-500/60 hover:bg-cyan-500/10 hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex items-center rounded border border-zinc-800 bg-[#121215] px-2 py-0.5 font-mono text-[11px] text-zinc-300 transition-colors hover:border-zinc-600 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/60 disabled:cursor-not-allowed disabled:opacity-45"
             >
               {entry.token}
             </button>
@@ -257,7 +257,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
       ) : null}
 
       {hasHint ? (
-        <p id={hintId} className="text-[11px] leading-4 text-slate-400">
+        <p id={hintId} className="text-[11px] leading-4 text-zinc-400">
           {trimmedHint}
         </p>
       ) : null}

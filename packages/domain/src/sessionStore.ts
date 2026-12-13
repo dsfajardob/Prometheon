@@ -1,0 +1,1032 @@
+import { create } from 'zustand';
+import type { StoreApi, UseBoundStore } from 'zustand';
+import type {
+  CardId,
+  CreateSessionCardRequest,
+  CreateSessionRequest,
+  CreateSessionTurnInput,
+  ProjectId,
+  Session,
+  SessionCard,
+  SessionId,
+  SessionTurn,
+  TurnId,
+  TurnOutputRecord,
+  UpdateSessionCardRequest,
+  UpdateSessionRequest,
+  UpdateSessionTurnRequest,
+} from '@prometheon/contracts';
+import {
+  computeAttentionItems,
+  createStarterSessions,
+  recomputeSessionStatus,
+} from './sessionRules';
+import type { Spec003ApiClient } from './spec003ApiClient';
+import { Spec002ApiError } from './spec002ApiClient';
+
+interface SessionStoreData {
+  readonly sessions: readonly Session[];
+  readonly loading: boolean;
+  readonly errorMessage: string | null;
+  readonly seededFallbackLoaded: boolean;
+}
+
+export type AttentionResolutionDecision =
+  | 'approve'
+  | 'retry'
+  | 'continue'
+  | 'unblock';
+
+export interface SessionStoreState extends SessionStoreData {
+  readonly loadSessions: (
+    client?: Spec003ApiClient,
+    projectId?: ProjectId,
+  ) => Promise<readonly Session[]>;
+  readonly setSessions: (sessions: readonly Session[]) => void;
+  readonly createSession: (
+    req: CreateSessionRequest,
+    client?: Spec003ApiClient,
+  ) => Promise<Session>;
+  readonly updateSession: (
+    sessionId: SessionId,
+    req: UpdateSessionRequest,
+    client?: Spec003ApiClient,
+  ) => Promise<Session | null>;
+  readonly deleteSession: (
+    sessionId: SessionId,
+    client?: Spec003ApiClient,
+  ) => Promise<boolean>;
+  readonly addTurn: (
+    sessionId: SessionId,
+    input: CreateSessionTurnInput,
+    client?: Spec003ApiClient,
+  ) => Promise<Session | null>;
+  readonly updateTurn: (
+    sessionId: SessionId,
+    turnId: TurnId,
+    req: UpdateSessionTurnRequest,
+    client?: Spec003ApiClient,
+  ) => Promise<Session | null>;
+  readonly removeTurn: (
+    sessionId: SessionId,
+    turnId: TurnId,
+    client?: Spec003ApiClient,
+  ) => Promise<Session | null>;
+  readonly executeOrAdvanceTurn: (
+    sessionId: SessionId,
+    turnId: TurnId,
+    optionalOutput?: TurnOutputRecord | null,
+    client?: Spec003ApiClient,
+  ) => Promise<Session | null>;
+  readonly addCard: (
+    sessionId: SessionId,
+    req: CreateSessionCardRequest,
+    client?: Spec003ApiClient,
+  ) => Promise<Session | null>;
+  readonly updateCard: (
+    sessionId: SessionId,
+    cardId: CardId,
+    req: UpdateSessionCardRequest,
+    client?: Spec003ApiClient,
+  ) => Promise<Session | null>;
+  readonly removeCard: (
+    sessionId: SessionId,
+    cardId: CardId,
+    client?: Spec003ApiClient,
+  ) => Promise<Session | null>;
+  readonly resolveAttentionItem: (
+    itemId: string,
+    decision: AttentionResolutionDecision,
+    client?: Spec003ApiClient,
+  ) => Promise<void>;
+  readonly clearError: () => void;
+  readonly reset: () => void;
+}
+
+let localIdCounter = 0;
+
+function createLocalId(prefix: string): string {
+  localIdCounter += 1;
+  return `${prefix}_${String(Date.now())}_${String(localIdCounter)}`;
+}
+
+function extractErrorMessage(err: unknown): string {
+  if (err instanceof Spec002ApiError) {
+    return err.detail;
+  }
+  if (err instanceof Error) {
+    return err.message;
+  }
+  return 'An unexpected session error occurred.';
+}
+
+function createInitialData(): SessionStoreData {
+  return {
+    sessions: [],
+    loading: false,
+    errorMessage: null,
+    seededFallbackLoaded: false,
+  };
+}
+
+function upsertSessionInList(
+  sessions: readonly Session[],
+  updated: Session,
+): readonly Session[] {
+  const exists = sessions.some((session) => session.id === updated.id);
+  if (!exists) {
+    return [updated, ...sessions];
+  }
+  return sessions.map((session) =>
+    session.id === updated.id ? updated : session,
+  );
+}
+
+function findNextActiveTurnId(turns: readonly SessionTurn[]): TurnId | null {
+  const running = turns.find((turn) => turn.status === 'Running');
+  if (running !== undefined) {
+    return running.id;
+  }
+  const waiting = turns.find((turn) => turn.status === 'WaitingForYou');
+  if (waiting !== undefined) {
+    return waiting.id;
+  }
+  const pending = turns.find((turn) => turn.status === 'Pending');
+  if (pending !== undefined) {
+    return pending.id;
+  }
+  return null;
+}
+
+function buildLocalTurn(
+  sessionId: SessionId,
+  orderIndex: number,
+  input: CreateSessionTurnInput,
+): SessionTurn {
+  return {
+    id: createLocalId('trn'),
+    session_id: sessionId,
+    order_index: orderIndex,
+    round: input.round,
+    title: input.title,
+    requires: input.requires,
+    output_spec: {
+      requirement: input.output_spec.requirement,
+      expected_kind: input.output_spec.expected_kind ?? null,
+      description: input.output_spec.description,
+    },
+    human_gate: input.human_gate,
+    loop_label: input.loop_label ?? null,
+    status: 'Pending',
+    started_at_utc_ms: null,
+    ended_at_utc_ms: null,
+    duration_ms: 0,
+    tokens: { input_tokens: 0, output_tokens: 0 },
+    agents: input.agent_names.map((agentName) => ({
+      agent_id: null,
+      agent_name: agentName,
+      agent_role: 'Agent',
+      model_label: 'default',
+      status: 'Pending',
+      duration_ms: 0,
+      tokens: { input_tokens: 0, output_tokens: 0 },
+      cached_tokens: 0,
+      note: null,
+      consult_targets: [],
+      incomplete_metrics: false,
+    })),
+    outputs: [],
+    conversation: [],
+    activity: [],
+  };
+}
+
+function nextCardCode(cards: readonly SessionCard[]): string {
+  let maxNum = 0;
+  for (const card of cards) {
+    const match = /^C-(\d+)$/.exec(card.code.trim());
+    if (match !== null && match[1] !== undefined) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isFinite(parsed) && parsed > maxNum) {
+        maxNum = parsed;
+      }
+    }
+  }
+  return `C-${String(maxNum + 1)}`;
+}
+
+function applyLocalTurnUpdate(
+  session: Session,
+  turnId: TurnId,
+  req: UpdateSessionTurnRequest,
+  nowUtcMs: number,
+): Session | null {
+  const targetTurn = session.turns.find((turn) => turn.id === turnId);
+  if (targetTurn === undefined) {
+    return null;
+  }
+
+  const nextTurns = session.turns.map((turn) => {
+    if (turn.id !== turnId) {
+      return turn;
+    }
+    const nextStatus = req.status ?? turn.status;
+    const startedAt =
+      turn.started_at_utc_ms ??
+      (nextStatus === 'Running' ||
+      nextStatus === 'WaitingForYou' ||
+      nextStatus === 'Done'
+        ? nowUtcMs
+        : null);
+    const endedAt =
+      nextStatus === 'Done' ||
+      nextStatus === 'Skipped' ||
+      nextStatus === 'Failed'
+        ? (turn.ended_at_utc_ms ?? nowUtcMs)
+        : nextStatus === 'Running' || nextStatus === 'Pending'
+          ? null
+          : turn.ended_at_utc_ms ?? null;
+    const durationMs =
+      startedAt !== null && endedAt !== null && endedAt >= startedAt
+        ? endedAt - startedAt
+        : turn.duration_ms;
+
+    return {
+      ...turn,
+      title: req.title ?? turn.title,
+      round: req.round ?? turn.round,
+      requires: req.requires ?? turn.requires,
+      output_spec: req.output_spec ?? turn.output_spec,
+      human_gate: req.human_gate ?? turn.human_gate,
+      loop_label:
+        (req.loop_label !== undefined ? req.loop_label : turn.loop_label) ??
+        null,
+      status: nextStatus,
+      started_at_utc_ms: startedAt,
+      ended_at_utc_ms: endedAt,
+      duration_ms: durationMs,
+      outputs:
+        req.add_output !== undefined && req.add_output !== null
+          ? [...turn.outputs, req.add_output]
+          : turn.outputs,
+      conversation:
+        req.add_conversation !== undefined && req.add_conversation !== null
+          ? [...turn.conversation, req.add_conversation]
+          : turn.conversation,
+      activity:
+        req.add_activity !== undefined && req.add_activity !== null
+          ? [
+              ...turn.activity,
+              {
+                id: createLocalId('act'),
+                text: req.add_activity,
+                timestamp_utc_ms: nowUtcMs,
+              },
+            ]
+          : turn.activity,
+    };
+  });
+
+  const nextActiveTurnId = findNextActiveTurnId(nextTurns);
+  const nextStatus = recomputeSessionStatus(
+    nextTurns,
+    session.cards,
+    session.status === 'Paused' && req.status === 'Done'
+      ? 'Running'
+      : session.status,
+  );
+
+  return {
+    ...session,
+    turns: nextTurns,
+    active_turn_id: nextActiveTurnId,
+    status: nextStatus,
+    updated_at_utc_ms: nowUtcMs,
+  };
+}
+
+export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
+  create<SessionStoreState>((set, get) => ({
+    ...createInitialData(),
+
+    async loadSessions(
+      client?: Spec003ApiClient,
+      projectId?: ProjectId,
+    ): Promise<readonly Session[]> {
+      if (client === undefined) {
+        if (get().sessions.length === 0 && !get().seededFallbackLoaded) {
+          const starter = createStarterSessions();
+          set({
+            sessions: starter,
+            loading: false,
+            errorMessage: null,
+            seededFallbackLoaded: true,
+          });
+          return starter;
+        }
+        return get().sessions;
+      }
+
+      set({ loading: true, errorMessage: null });
+      try {
+        const fetched = await client.listSessions(projectId);
+        if (fetched.length === 0 && !get().seededFallbackLoaded) {
+          const starter = createStarterSessions();
+          set({
+            sessions: starter,
+            loading: false,
+            errorMessage: null,
+            seededFallbackLoaded: true,
+          });
+          return starter;
+        }
+        set({
+          sessions: fetched,
+          loading: false,
+          errorMessage: null,
+        });
+        return fetched;
+      } catch (err: unknown) {
+        if (
+          !(err instanceof Spec002ApiError) &&
+          !get().seededFallbackLoaded &&
+          get().sessions.length === 0
+        ) {
+          const starter = createStarterSessions();
+          set({
+            sessions: starter,
+            loading: false,
+            errorMessage: null,
+            seededFallbackLoaded: true,
+          });
+          return starter;
+        }
+        set({
+          loading: false,
+          errorMessage: extractErrorMessage(err),
+        });
+        return get().sessions;
+      }
+    },
+
+    setSessions(sessions: readonly Session[]): void {
+      set({ sessions: [...sessions], errorMessage: null });
+    },
+
+    async createSession(
+      req: CreateSessionRequest,
+      client?: Spec003ApiClient,
+    ): Promise<Session> {
+      set({ errorMessage: null });
+      if (client !== undefined) {
+        try {
+          const created = await client.createSession(req);
+          set((state) => ({
+            sessions: upsertSessionInList(state.sessions, created),
+          }));
+          return created;
+        } catch (err: unknown) {
+          if (err instanceof Spec002ApiError) {
+            set({ errorMessage: err.detail });
+            throw err;
+          }
+          // Daemon offline: fall back seamlessly to local creation
+        }
+      }
+
+      const now = Date.now();
+      const sessionId = createLocalId('ses');
+      const turns = req.turns.map((turnInput, idx) =>
+        buildLocalTurn(sessionId, idx, turnInput),
+      );
+      const maxRound = turns.reduce(
+        (acc, turn) => Math.max(acc, turn.round),
+        1,
+      );
+      const created: Session = {
+        id: sessionId,
+        project_id: req.project_id ?? null,
+        project_name:
+          req.project_name !== undefined &&
+          req.project_name !== null &&
+          req.project_name.trim().length > 0
+            ? req.project_name.trim()
+            : 'Workspace',
+        title: req.title.trim(),
+        brief: req.brief.trim(),
+        status: recomputeSessionStatus(turns, [], 'Paused'),
+        yolo_enabled: req.yolo_enabled,
+        delivered_round: 0,
+        current_round: maxRound,
+        delivery_policy: 'AfterEachRoundIntegration',
+        commit_author_mode: 'KeepAgentName',
+        active_turn_id: turns[0]?.id ?? null,
+        linked_run_id: null,
+        turns,
+        cards: [],
+        timeline: [],
+        assets: [],
+        created_at_utc_ms: now,
+        updated_at_utc_ms: now,
+      };
+      set((state) => ({
+        sessions: [created, ...state.sessions],
+      }));
+      return created;
+    },
+
+    async updateSession(
+      sessionId: SessionId,
+      req: UpdateSessionRequest,
+      client?: Spec003ApiClient,
+    ): Promise<Session | null> {
+      set({ errorMessage: null });
+      if (client !== undefined) {
+        try {
+          const updated = await client.updateSession(sessionId, req);
+          set((state) => ({
+            sessions: upsertSessionInList(state.sessions, updated),
+          }));
+          return updated;
+        } catch (err: unknown) {
+          if (err instanceof Spec002ApiError) {
+            set({ errorMessage: err.detail });
+            return null;
+          }
+        }
+      }
+
+      const target = get().sessions.find((s) => s.id === sessionId);
+      if (target === undefined) {
+        return null;
+      }
+      const updated: Session = {
+        ...target,
+        title: req.title ?? target.title,
+        status: req.status ?? target.status,
+        yolo_enabled: req.yolo_enabled ?? target.yolo_enabled,
+        delivered_round: req.delivered_round ?? target.delivered_round,
+        current_round: req.current_round ?? target.current_round,
+        delivery_policy: req.delivery_policy ?? target.delivery_policy,
+        commit_author_mode:
+          req.commit_author_mode ?? target.commit_author_mode,
+        active_turn_id:
+          (req.active_turn_id !== undefined
+            ? req.active_turn_id
+            : target.active_turn_id) ?? null,
+        updated_at_utc_ms: Date.now(),
+      };
+      set((state) => ({
+        sessions: upsertSessionInList(state.sessions, updated),
+      }));
+      return updated;
+    },
+
+    async deleteSession(
+      sessionId: SessionId,
+      client?: Spec003ApiClient,
+    ): Promise<boolean> {
+      set({ errorMessage: null });
+      if (client !== undefined) {
+        try {
+          await client.deleteSession(sessionId);
+          set((state) => ({
+            sessions: state.sessions.filter((s) => s.id !== sessionId),
+          }));
+          return true;
+        } catch (err: unknown) {
+          if (err instanceof Spec002ApiError) {
+            set({ errorMessage: err.detail });
+            return false;
+          }
+        }
+      }
+
+      const existed = get().sessions.some((s) => s.id === sessionId);
+      if (!existed) {
+        return false;
+      }
+      set((state) => ({
+        sessions: state.sessions.filter((s) => s.id !== sessionId),
+      }));
+      return true;
+    },
+
+    async addTurn(
+      sessionId: SessionId,
+      input: CreateSessionTurnInput,
+      client?: Spec003ApiClient,
+    ): Promise<Session | null> {
+      set({ errorMessage: null });
+      if (client !== undefined) {
+        try {
+          const updated = await client.addSessionTurn(sessionId, input);
+          set((state) => ({
+            sessions: upsertSessionInList(state.sessions, updated),
+          }));
+          return updated;
+        } catch (err: unknown) {
+          if (err instanceof Spec002ApiError) {
+            set({ errorMessage: err.detail });
+            return null;
+          }
+        }
+      }
+
+      const target = get().sessions.find((s) => s.id === sessionId);
+      if (target === undefined) {
+        return null;
+      }
+      const nextTurn = buildLocalTurn(sessionId, target.turns.length, input);
+      const nextTurns = [...target.turns, nextTurn];
+      const updated: Session = {
+        ...target,
+        turns: nextTurns,
+        active_turn_id:
+          target.active_turn_id ?? findNextActiveTurnId(nextTurns),
+        status: recomputeSessionStatus(nextTurns, target.cards, target.status),
+        updated_at_utc_ms: Date.now(),
+      };
+      set((state) => ({
+        sessions: upsertSessionInList(state.sessions, updated),
+      }));
+      return updated;
+    },
+
+    async updateTurn(
+      sessionId: SessionId,
+      turnId: TurnId,
+      req: UpdateSessionTurnRequest,
+      client?: Spec003ApiClient,
+    ): Promise<Session | null> {
+      set({ errorMessage: null });
+      if (client !== undefined) {
+        try {
+          const updated = await client.updateSessionTurn(
+            sessionId,
+            turnId,
+            req,
+          );
+          set((state) => ({
+            sessions: upsertSessionInList(state.sessions, updated),
+          }));
+          return updated;
+        } catch (err: unknown) {
+          if (err instanceof Spec002ApiError) {
+            set({ errorMessage: err.detail });
+            return null;
+          }
+        }
+      }
+
+      const target = get().sessions.find((s) => s.id === sessionId);
+      if (target === undefined) {
+        return null;
+      }
+      const updated = applyLocalTurnUpdate(target, turnId, req, Date.now());
+      if (updated === null) {
+        return null;
+      }
+      set((state) => ({
+        sessions: upsertSessionInList(state.sessions, updated),
+      }));
+      return updated;
+    },
+
+    async removeTurn(
+      sessionId: SessionId,
+      turnId: TurnId,
+      client?: Spec003ApiClient,
+    ): Promise<Session | null> {
+      set({ errorMessage: null });
+      if (client !== undefined) {
+        try {
+          const updated = await client.deleteSessionTurn(sessionId, turnId);
+          set((state) => ({
+            sessions: upsertSessionInList(state.sessions, updated),
+          }));
+          return updated;
+        } catch (err: unknown) {
+          if (err instanceof Spec002ApiError) {
+            set({ errorMessage: err.detail });
+            return null;
+          }
+        }
+      }
+
+      const target = get().sessions.find((s) => s.id === sessionId);
+      if (target === undefined) {
+        return null;
+      }
+      const remainingTurns = target.turns
+        .filter((turn) => turn.id !== turnId)
+        .map((turn, idx) => ({ ...turn, order_index: idx }));
+      const updated: Session = {
+        ...target,
+        turns: remainingTurns,
+        active_turn_id:
+          (target.active_turn_id === turnId
+            ? findNextActiveTurnId(remainingTurns)
+            : target.active_turn_id) ?? null,
+        status: recomputeSessionStatus(
+          remainingTurns,
+          target.cards,
+          target.status,
+        ),
+        updated_at_utc_ms: Date.now(),
+      };
+      set((state) => ({
+        sessions: upsertSessionInList(state.sessions, updated),
+      }));
+      return updated;
+    },
+
+    async executeOrAdvanceTurn(
+      sessionId: SessionId,
+      turnId: TurnId,
+      optionalOutput?: TurnOutputRecord | null,
+      client?: Spec003ApiClient,
+    ): Promise<Session | null> {
+      const targetSession = get().sessions.find((s) => s.id === sessionId);
+      if (targetSession === undefined) {
+        return null;
+      }
+      const targetTurn = targetSession.turns.find((t) => t.id === turnId);
+      if (targetTurn === undefined) {
+        return null;
+      }
+
+      const now = Date.now();
+      let outputToAdd: TurnOutputRecord | null = null;
+      switch (targetTurn.output_spec.requirement) {
+        case 'None':
+          outputToAdd = null;
+          break;
+        case 'Optional':
+          outputToAdd = optionalOutput ?? null;
+          break;
+        case 'Required':
+          if (optionalOutput !== undefined && optionalOutput !== null) {
+            outputToAdd = optionalOutput;
+          } else if (targetTurn.outputs.length === 0) {
+            outputToAdd = {
+              id: createLocalId('out'),
+              label: `${targetTurn.title} output`,
+              kind: targetTurn.output_spec.expected_kind ?? 'Text',
+              summary:
+                targetTurn.output_spec.description.trim().length > 0
+                  ? targetTurn.output_spec.description
+                  : `Completed ${targetTurn.title}`,
+              card_code: null,
+              branch_or_path: null,
+              status_badge: 'Ready',
+              asset_hash: null,
+              created_at_utc_ms: now,
+            };
+          }
+          break;
+        default: {
+          const unreachable: never = targetTurn.output_spec.requirement;
+          return unreachable;
+        }
+      }
+
+      const activityText =
+        outputToAdd !== null
+          ? `Completed ${targetTurn.title} with ${outputToAdd.kind} output`
+          : `Completed ${targetTurn.title}`;
+
+      return get().updateTurn(
+        sessionId,
+        turnId,
+        {
+          status: 'Done',
+          add_output: outputToAdd,
+          add_activity: activityText,
+        },
+        client,
+      );
+    },
+
+    async addCard(
+      sessionId: SessionId,
+      req: CreateSessionCardRequest,
+      client?: Spec003ApiClient,
+    ): Promise<Session | null> {
+      set({ errorMessage: null });
+      if (client !== undefined) {
+        try {
+          const updated = await client.createSessionCard(sessionId, req);
+          set((state) => ({
+            sessions: upsertSessionInList(state.sessions, updated),
+          }));
+          return updated;
+        } catch (err: unknown) {
+          if (err instanceof Spec002ApiError) {
+            set({ errorMessage: err.detail });
+            return null;
+          }
+        }
+      }
+
+      const target = get().sessions.find((s) => s.id === sessionId);
+      if (target === undefined) {
+        return null;
+      }
+      const now = Date.now();
+      const newCard: SessionCard = {
+        id: createLocalId('crd'),
+        session_id: sessionId,
+        code:
+          req.code !== undefined &&
+          req.code !== null &&
+          req.code.trim().length > 0
+            ? req.code.trim()
+            : nextCardCode(target.cards),
+        title: req.title.trim(),
+        brief: req.brief.trim(),
+        column: req.column,
+        group_name: req.group_name ?? null,
+        tags: [...req.tags],
+        depends_on_codes: [...req.depends_on_codes],
+        assigned_agent_name: req.assigned_agent_name ?? null,
+        author_name: req.author_name ?? 'You',
+        round: req.round ?? target.current_round,
+        iteration: 1,
+        max_iterations: 3,
+        size: req.size ?? 'M',
+        branch_name: null,
+        commits_count: 0,
+        passed_qa_first_try: true,
+        sent_back_count: 0,
+        total_tokens: 0,
+        updated_at_utc_ms: now,
+      };
+      const nextCards = [...target.cards, newCard];
+      const updated: Session = {
+        ...target,
+        cards: nextCards,
+        status: recomputeSessionStatus(target.turns, nextCards, target.status),
+        updated_at_utc_ms: now,
+      };
+      set((state) => ({
+        sessions: upsertSessionInList(state.sessions, updated),
+      }));
+      return updated;
+    },
+
+    async updateCard(
+      sessionId: SessionId,
+      cardId: CardId,
+      req: UpdateSessionCardRequest,
+      client?: Spec003ApiClient,
+    ): Promise<Session | null> {
+      set({ errorMessage: null });
+      if (client !== undefined) {
+        try {
+          const updated = await client.updateSessionCard(
+            sessionId,
+            cardId,
+            req,
+          );
+          set((state) => ({
+            sessions: upsertSessionInList(state.sessions, updated),
+          }));
+          return updated;
+        } catch (err: unknown) {
+          if (err instanceof Spec002ApiError) {
+            set({ errorMessage: err.detail });
+            return null;
+          }
+        }
+      }
+
+      const target = get().sessions.find((s) => s.id === sessionId);
+      if (target === undefined) {
+        return null;
+      }
+      const exists = target.cards.some((card) => card.id === cardId);
+      if (!exists) {
+        return null;
+      }
+      const now = Date.now();
+      const nextCards = target.cards.map((card) => {
+        if (card.id !== cardId) {
+          return card;
+        }
+        return {
+          ...card,
+          title: req.title ?? card.title,
+          brief: req.brief ?? card.brief,
+          column: req.column ?? card.column,
+          group_name:
+            (req.group_name !== undefined ? req.group_name : card.group_name) ??
+            null,
+          tags:
+            req.tags !== undefined && req.tags !== null
+              ? [...req.tags]
+              : card.tags,
+          depends_on_codes:
+            req.depends_on_codes !== undefined && req.depends_on_codes !== null
+              ? [...req.depends_on_codes]
+              : card.depends_on_codes,
+          assigned_agent_name:
+            (req.assigned_agent_name !== undefined
+              ? req.assigned_agent_name
+              : card.assigned_agent_name) ?? null,
+          size: req.size ?? card.size,
+          updated_at_utc_ms: now,
+        };
+      });
+      const updated: Session = {
+        ...target,
+        cards: nextCards,
+        status: recomputeSessionStatus(target.turns, nextCards, target.status),
+        updated_at_utc_ms: now,
+      };
+      set((state) => ({
+        sessions: upsertSessionInList(state.sessions, updated),
+      }));
+      return updated;
+    },
+
+    async removeCard(
+      sessionId: SessionId,
+      cardId: CardId,
+      client?: Spec003ApiClient,
+    ): Promise<Session | null> {
+      set({ errorMessage: null });
+      if (client !== undefined) {
+        try {
+          const updated = await client.deleteSessionCard(sessionId, cardId);
+          set((state) => ({
+            sessions: upsertSessionInList(state.sessions, updated),
+          }));
+          return updated;
+        } catch (err: unknown) {
+          if (err instanceof Spec002ApiError) {
+            set({ errorMessage: err.detail });
+            return null;
+          }
+        }
+      }
+
+      const target = get().sessions.find((s) => s.id === sessionId);
+      if (target === undefined) {
+        return null;
+      }
+      const nextCards = target.cards.filter((card) => card.id !== cardId);
+      const updated: Session = {
+        ...target,
+        cards: nextCards,
+        status: recomputeSessionStatus(target.turns, nextCards, target.status),
+        updated_at_utc_ms: Date.now(),
+      };
+      set((state) => ({
+        sessions: upsertSessionInList(state.sessions, updated),
+      }));
+      return updated;
+    },
+
+    async resolveAttentionItem(
+      itemId: string,
+      decision: AttentionResolutionDecision,
+      client?: Spec003ApiClient,
+    ): Promise<void> {
+      const items = computeAttentionItems(get().sessions);
+      const item = items.find((entry) => entry.id === itemId);
+      if (item === undefined) {
+        return;
+      }
+
+      const session = get().sessions.find((s) => s.id === item.session_id);
+      if (session === undefined) {
+        return;
+      }
+
+      switch (item.kind) {
+        case 'HumanReviewGate':
+        case 'TurnWaitingForYou': {
+          if (item.turn_id !== null && item.turn_id !== undefined) {
+            if (decision === 'approve' || decision === 'continue') {
+              await get().executeOrAdvanceTurn(
+                session.id,
+                item.turn_id,
+                null,
+                client,
+              );
+            }
+            return;
+          }
+          if (item.card_code !== null && item.card_code !== undefined) {
+            const card = session.cards.find(
+              (c) => c.code === item.card_code,
+            );
+            if (
+              card !== undefined &&
+              (decision === 'approve' || decision === 'continue')
+            ) {
+              const updatedSession = await get().updateCard(
+                session.id,
+                card.id,
+                { column: 'Done' },
+                client,
+              );
+              // If the session also has a WaitingForYou human-gate turn and no review/blocked cards remain, advance the gate turn.
+              if (updatedSession !== null) {
+                const hasMoreGateCards = updatedSession.cards.some(
+                  (c) => c.column === 'HumanReview' || c.column === 'Blocked',
+                );
+                const waitingGateTurn = updatedSession.turns.find(
+                  (t) => t.status === 'WaitingForYou' && t.human_gate,
+                );
+                if (!hasMoreGateCards && waitingGateTurn !== undefined) {
+                  await get().executeOrAdvanceTurn(
+                    updatedSession.id,
+                    waitingGateTurn.id,
+                    null,
+                    client,
+                  );
+                }
+              }
+            }
+          }
+          return;
+        }
+        case 'BlockedCard': {
+          if (item.card_code !== null && item.card_code !== undefined) {
+            const card = session.cards.find(
+              (c) => c.code === item.card_code,
+            );
+            if (
+              card !== undefined &&
+              (decision === 'unblock' ||
+                decision === 'retry' ||
+                decision === 'continue')
+            ) {
+              await get().updateCard(
+                session.id,
+                card.id,
+                { column: 'InProgress' },
+                client,
+              );
+            }
+          }
+          return;
+        }
+        case 'FailedTurn': {
+          if (item.turn_id !== null && item.turn_id !== undefined) {
+            if (decision === 'retry' || decision === 'continue') {
+              await get().updateTurn(
+                session.id,
+                item.turn_id,
+                {
+                  status: 'Running',
+                  add_activity: 'Retrying turn after failure',
+                },
+                client,
+              );
+            }
+          }
+          return;
+        }
+        case 'AgentQuestion': {
+          if (item.turn_id !== null && item.turn_id !== undefined) {
+            await get().updateTurn(
+              session.id,
+              item.turn_id,
+              {
+                add_conversation: {
+                  id: createLocalId('conv'),
+                  speaker: 'You',
+                  role: 'Operator',
+                  text:
+                    decision === 'approve'
+                      ? 'Approved — proceed.'
+                      : 'Continue with recommended defaults.',
+                  timestamp_utc_ms: Date.now(),
+                },
+                add_activity: 'Operator answered agent question',
+              },
+              client,
+            );
+          }
+          return;
+        }
+        case 'QuotaWarning':
+          return;
+        default: {
+          const unreachable: never = item.kind;
+          return unreachable;
+        }
+      }
+    },
+
+    clearError(): void {
+      set({ errorMessage: null });
+    },
+
+    reset(): void {
+      set(createInitialData());
+    },
+  }));

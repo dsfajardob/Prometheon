@@ -215,6 +215,9 @@ export function agentProfileToDraft(profile: AgentProfile): AgentDraft {
 
   const contract = profile.output_contract;
   switch (contract.kind) {
+    case 'any':
+      outputKind = 'Any';
+      break;
     case 'text':
       outputKind = 'Text';
       expectedFilesText = contract.expected_files.join('\n');
@@ -233,6 +236,9 @@ export function agentProfileToDraft(profile: AgentProfile): AgentDraft {
     case 'asset':
       outputKind = 'Asset';
       acceptedMimesText = contract.accepted_mimes.join(', ');
+      break;
+    case 'cards':
+      outputKind = 'Cards';
       break;
     default: {
       const unreachable: never = contract;
@@ -274,6 +280,8 @@ export function agentProfileToDraft(profile: AgentProfile): AgentDraft {
 
 function buildOutputContract(draft: AgentDraft): OutputContract {
   switch (draft.outputKind) {
+    case 'Any':
+      return { kind: 'any' };
     case 'Text':
       return {
         kind: 'text',
@@ -299,6 +307,11 @@ function buildOutputContract(draft: AgentDraft): OutputContract {
       return {
         kind: 'asset',
         accepted_mimes: parseDelimitedList(draft.acceptedMimesText),
+      };
+    case 'Cards':
+      return {
+        kind: 'cards',
+        placeholder_note: 'Kanban board cards output (placeholder)',
       };
     default: {
       const unreachable: never = draft.outputKind;

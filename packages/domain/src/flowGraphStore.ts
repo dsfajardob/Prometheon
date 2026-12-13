@@ -1,17 +1,31 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
-import { CANONICAL_PORTS, isPortCompatible } from '@prometheon/contracts';
+import {
+  CANONICAL_PORTS,
+  createDefaultPortsForKind,
+  isPortCompatible,
+} from '@prometheon/contracts';
 import type {
+  AgentProfile,
+  EdgeInteraction,
   EdgeKind,
   FlowEdge,
   FlowGraph,
+  FlowGraphUiMeta,
   FlowId,
   FlowNode,
+  FlowRoundDef,
+  FlowTurnDef,
   NodeId,
+  NodeKind,
   NodePosition,
+  OutputContract,
+  OutputKind,
   PortId,
   ValidationError,
 } from '@prometheon/contracts';
+import { turnRoundFlowEngine } from './flowEngineClass';
+import { getHarnessClass } from './harnessClasses';
 import {
   detectLoopExecutionGroups,
   ESTIMATED_NODE_CARD_WIDTH,
@@ -31,6 +45,7 @@ export interface ConnectEdgeParams {
   readonly targetNode: NodeId;
   readonly targetPort: PortId;
   readonly kind: EdgeKind;
+  readonly interaction?: EdgeInteraction | undefined;
 }
 
 export interface ConnectEdgeResult {
@@ -47,6 +62,7 @@ export interface FlowGraphStoreState {
   readonly flowId: FlowId;
   readonly name: string;
   readonly description: string;
+  readonly flowUiMeta: FlowGraphUiMeta | null;
   readonly nodes: readonly FlowNode[];
   readonly edges: readonly FlowEdge[];
   readonly selectedNodeId: NodeId | null;
@@ -55,6 +71,25 @@ export interface FlowGraphStoreState {
   readonly isDirty: boolean;
   readonly loadFlow: (graph: FlowGraph) => void;
   readonly setMetadata: (name: string, description: string) => void;
+  readonly addFlowTurn: (title: string, description?: string) => FlowTurnDef;
+  readonly renameFlowTurn: (turnId: string, title: string) => void;
+  readonly removeFlowTurn: (turnId: string) => void;
+  readonly assignNodeToTurn: (nodeId: NodeId, turnId: string | null) => void;
+  readonly moveTurnNodes: (turnId: string, dx: number, dy: number) => void;
+  readonly autoLayoutGraph: () => void;
+  readonly addFlowRound: (title?: string) => FlowRoundDef;
+  readonly removeFlowRound: (roundId: string) => void;
+  readonly setActiveFlowRound: (roundId: string | null) => void;
+  readonly ensureStartAndEndNodes: () => void;
+  readonly addAgentProfileNode: (
+    agent: AgentProfile,
+    position: NodePosition,
+    turnId?: string | null,
+  ) => FlowNode;
+  readonly quickConnectNewAgent: (
+    sourceNodeId: NodeId,
+    agent?: AgentProfile,
+  ) => FlowNode | null;
   readonly addNode: (node: FlowNode) => void;
   readonly updateNode: (updated: FlowNode) => void;
   readonly updateNodePosition: (nodeId: NodeId, position: NodePosition) => void;
@@ -63,6 +98,11 @@ export interface FlowGraphStoreState {
   ) => void;
   readonly removeNode: (nodeId: NodeId) => void;
   readonly connectEdge: (params: ConnectEdgeParams) => ConnectEdgeResult;
+  readonly updateEdgeModeAndInteraction: (
+    edgeId: string,
+    kind: EdgeKind,
+    interaction?: EdgeInteraction,
+  ) => ConnectEdgeResult;
   readonly removeEdge: (edgeId: string) => void;
   readonly addStepInsideLoop: (
     loopControllerId: NodeId,
@@ -121,20 +161,249 @@ function isValidationErrorForStep(
   return error satisfies never;
 }
 
+function getOutputContractKind(contract: OutputContract): OutputKind {
+  switch (contract.kind) {
+    case 'any':
+      return 'Any';
+    case 'text':
+      return 'Text';
+    case 'code':
+      return 'Code';
+    case 'data':
+      return 'Data';
+    case 'verdict':
+      return 'Verdict';
+    case 'asset':
+      return 'Asset';
+    case 'cards':
+      return 'Cards';
+    default: {
+      const unreachable: never = contract;
+      throw new Error(`Unsupported output contract: ${String(unreachable)}`);
+    }
+  }
+}
+
+function generateUniqueNodeId(
+  existingNodes: readonly FlowNode[],
+  base: string,
+): NodeId {
+  const existingIds = new Set<NodeId>(existingNodes.map((node) => node.id));
+  if (!existingIds.has(base)) {
+    return base;
+  }
+  let suffix = 2;
+  while (existingIds.has(`${base}-${String(suffix)}`)) {
+    suffix += 1;
+  }
+  return `${base}-${String(suffix)}`;
+}
+
+function generateUniqueAgentNodeId(
+  existingNodes: readonly FlowNode[],
+  agent: AgentProfile,
+): NodeId {
+  const slug = agent.name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const base = slug.length > 0 ? `agent-${slug}` : `agent-${agent.id}`;
+  return generateUniqueNodeId(existingNodes, base);
+}
+
+function buildAgentProfileNode(
+  existingNodes: readonly FlowNode[],
+  agent: AgentProfile,
+  position: NodePosition,
+  turnId: string | null,
+  roundId: string | null,
+): FlowNode {
+  const nodeId = generateUniqueAgentNodeId(existingNodes, agent);
+  let cliBin: string;
+  let argsTemplate: string[];
+  let promptTemplate: string;
+
+  if (agent.runtime.runtime_kind === 'cli_harness') {
+    const harness = getHarnessClass(agent.runtime.provider);
+    cliBin = harness.binaryName;
+    argsTemplate = harness.buildInvocationArgs({
+      model: agent.runtime.model,
+      effort: agent.runtime.effort ?? null,
+      systemPrompt: agent.runtime.system_prompt,
+      mainPrompt: agent.runtime.main_prompt,
+      capabilities: agent.ui_meta?.capabilities ?? undefined,
+    });
+    promptTemplate =
+      agent.runtime.main_prompt.trim().length > 0
+        ? agent.runtime.main_prompt
+        : '{{prompt}}';
+  } else {
+    cliBin = 'uv';
+    argsTemplate = ['run', agent.runtime.source_path];
+    promptTemplate = '{{prompt}}';
+  }
+
+  const outputGlobs =
+    agent.output_contract.kind === 'text'
+      ? [...agent.output_contract.expected_files]
+      : [];
+  const kind: NodeKind = {
+    Harness: {
+      cli_bin: cliBin,
+      args_template: argsTemplate,
+      prompt_template: promptTemplate,
+      output_globs: outputGlobs,
+    },
+  };
+  const ports = createDefaultPortsForKind(kind);
+  const outputKind = getOutputContractKind(agent.output_contract);
+
+  return {
+    id: nodeId,
+    label: agent.name,
+    position: {
+      x: snapToGrid(position.x),
+      y: snapToGrid(position.y),
+    },
+    kind,
+    inputs: ports.inputs,
+    outputs: ports.outputs,
+    ui_meta: {
+      turn_id: turnId,
+      round_id: roundId,
+      parent_loop_id: null,
+      gate_role: null,
+      consult_agent_names: null,
+      agent_id: agent.id,
+      agent_name: agent.name,
+      agent_role: agent.role,
+      agent_output_kind: outputKind,
+      input_media_kind: null,
+      loop_member_ids: null,
+    },
+  };
+}
+
+function buildDefaultQuickConnectAgentNode(
+  existingNodes: readonly FlowNode[],
+  position: NodePosition,
+  turnId: string | null,
+  roundId: string | null,
+): FlowNode {
+  const nodeId = generateUniqueNodeId(existingNodes, 'agent-step');
+  const kind: NodeKind = {
+    Harness: {
+      cli_bin: 'claude',
+      args_template: ['--prompt', '{{prompt}}'],
+      prompt_template: '{{prompt}}',
+      output_globs: [],
+    },
+  };
+  const ports = createDefaultPortsForKind(kind);
+  return {
+    id: nodeId,
+    label: 'Agent',
+    position: {
+      x: snapToGrid(position.x),
+      y: snapToGrid(position.y),
+    },
+    kind,
+    inputs: ports.inputs,
+    outputs: ports.outputs,
+    ui_meta: {
+      turn_id: turnId,
+      round_id: roundId,
+      parent_loop_id: null,
+      gate_role: null,
+      consult_agent_names: null,
+      agent_id: null,
+      agent_name: 'Agent',
+      agent_role: 'Agent',
+      agent_output_kind: 'Text',
+      input_media_kind: null,
+      loop_member_ids: null,
+    },
+  };
+}
+
+function isErrorInvolvingEdge(
+  error: ValidationError,
+  edge: FlowEdge,
+): boolean {
+  if ('DuplicateNodeId' in error) {
+    return false;
+  }
+  if ('DuplicateEdgeId' in error) {
+    return error.DuplicateEdgeId.edge_id === edge.id;
+  }
+  if ('MissingNode' in error) {
+    return error.MissingNode.edge_id === edge.id;
+  }
+  if ('MissingPort' in error) {
+    return error.MissingPort.edge_id === edge.id;
+  }
+  if ('IncompatiblePortTypes' in error) {
+    return error.IncompatiblePortTypes.edge_id === edge.id;
+  }
+  if ('InvalidLoopBackTarget' in error) {
+    return error.InvalidLoopBackTarget.edge_id === edge.id;
+  }
+  if ('UnguardedCycle' in error) {
+    return (
+      edge.kind === 'Forward' &&
+      error.UnguardedCycle.nodes.includes(edge.source_node) &&
+      error.UnguardedCycle.nodes.includes(edge.target_node)
+    );
+  }
+  return error satisfies never;
+}
+
+function cloneFlowUiMeta(
+  uiMeta: FlowGraphUiMeta | null | undefined,
+): FlowGraphUiMeta | null {
+  if (uiMeta === undefined || uiMeta === null) {
+    return null;
+  }
+  return {
+    turns: uiMeta.turns.map((turn) => ({ ...turn })),
+    is_template: uiMeta.is_template,
+    template_badge: uiMeta.template_badge ?? null,
+    rounds:
+      uiMeta.rounds !== undefined && uiMeta.rounds !== null
+        ? uiMeta.rounds.map((round) => ({
+            ...round,
+            turn_ids: [...round.turn_ids],
+          }))
+        : null,
+    active_round_id: uiMeta.active_round_id ?? null,
+    engine_class: uiMeta.engine_class ?? null,
+    config_file_path: uiMeta.config_file_path ?? null,
+  };
+}
+
 function buildFlowGraph(fields: {
   readonly flowId: FlowId;
   readonly name: string;
   readonly description: string;
+  readonly flowUiMeta?: FlowGraphUiMeta | null | undefined;
   readonly nodes: readonly FlowNode[];
   readonly edges: readonly FlowEdge[];
 }): FlowGraph {
-  return {
+  const base: FlowGraph = {
     id: fields.flowId,
     name: fields.name,
     description: fields.description,
     nodes: [...fields.nodes],
     edges: [...fields.edges],
   };
+  if (fields.flowUiMeta !== undefined && fields.flowUiMeta !== null) {
+    return {
+      ...base,
+      ui_meta: cloneFlowUiMeta(fields.flowUiMeta),
+    };
+  }
+  return base;
 }
 
 function generateEdgeId(
@@ -160,6 +429,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     flowId: initialFlow.id,
     name: initialFlow.name,
     description: initialFlow.description,
+    flowUiMeta: cloneFlowUiMeta(initialFlow.ui_meta),
     nodes: [...initialFlow.nodes],
     edges: [...initialFlow.edges],
     selectedNodeId: null,
@@ -170,20 +440,25 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     loadFlow(graph: FlowGraph): void {
       const nodes = [...graph.nodes];
       const edges = [...graph.edges];
+      const flowUiMeta = cloneFlowUiMeta(graph.ui_meta);
       set({
         flowId: graph.id,
         name: graph.name,
         description: graph.description,
+        flowUiMeta,
         nodes,
         edges,
         selectedNodeId: null,
-        validationErrors: validateFlowGraph({
-          id: graph.id,
-          name: graph.name,
-          description: graph.description,
-          nodes,
-          edges,
-        }),
+        validationErrors: validateFlowGraph(
+          buildFlowGraph({
+            flowId: graph.id,
+            name: graph.name,
+            description: graph.description,
+            flowUiMeta,
+            nodes,
+            edges,
+          }),
+        ),
         lastConnectionError: null,
         isDirty: false,
       });
@@ -195,6 +470,518 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         description,
         isDirty: true,
       });
+    },
+
+    addFlowTurn(title: string, description?: string): FlowTurnDef {
+      const state = get();
+      const existingTurns = state.flowUiMeta?.turns ?? [];
+      let maxOrder = 0;
+      for (const turn of existingTurns) {
+        if (turn.order_index > maxOrder) {
+          maxOrder = turn.order_index;
+        }
+      }
+      const nextOrder = maxOrder + 1;
+      const existingIds = new Set<string>(existingTurns.map((turn) => turn.id));
+      let candidateId = `turn_${String(nextOrder)}`;
+      let suffix = 2;
+      while (existingIds.has(candidateId)) {
+        candidateId = `turn_${String(nextOrder)}_${String(suffix)}`;
+        suffix += 1;
+      }
+      const trimmedTitle = title.trim();
+      const newTurn: FlowTurnDef = {
+        id: candidateId,
+        order_index: nextOrder,
+        title:
+          trimmedTitle.length > 0 ? trimmedTitle : `Turn ${String(nextOrder)}`,
+        description: description?.trim() ?? '',
+      };
+      const nextMeta: FlowGraphUiMeta = {
+        turns: [...existingTurns, newTurn],
+        is_template: state.flowUiMeta?.is_template ?? false,
+        template_badge: state.flowUiMeta?.template_badge ?? null,
+        rounds: state.flowUiMeta?.rounds
+          ? state.flowUiMeta.rounds.map((round) => ({
+              ...round,
+              turn_ids: [...round.turn_ids],
+            }))
+          : null,
+        active_round_id: state.flowUiMeta?.active_round_id ?? null,
+        engine_class: state.flowUiMeta?.engine_class ?? null,
+        config_file_path: state.flowUiMeta?.config_file_path ?? null,
+      };
+      set({
+        flowUiMeta: nextMeta,
+        isDirty: true,
+      });
+      return newTurn;
+    },
+
+    renameFlowTurn(turnId: string, title: string): void {
+      const trimmedTitle = title.trim();
+      if (trimmedTitle.length === 0) {
+        return;
+      }
+      set((state) => {
+        if (state.flowUiMeta === null) {
+          return state;
+        }
+        const existingTurn = state.flowUiMeta.turns.find(
+          (turn) => turn.id === turnId,
+        );
+        if (existingTurn === undefined || existingTurn.title === trimmedTitle) {
+          return state;
+        }
+        return {
+          flowUiMeta: {
+            ...state.flowUiMeta,
+            turns: state.flowUiMeta.turns.map((turn) =>
+              turn.id === turnId ? { ...turn, title: trimmedTitle } : turn,
+            ),
+          },
+          isDirty: true,
+        };
+      });
+    },
+
+    removeFlowTurn(turnId: string): void {
+      set((state) => {
+        const hadTurn =
+          state.flowUiMeta?.turns.some((turn) => turn.id === turnId) ?? false;
+        let nodesChanged = false;
+        const nextNodes = state.nodes.map((node) => {
+          if (node.ui_meta?.turn_id === turnId) {
+            nodesChanged = true;
+            return {
+              ...node,
+              ui_meta: {
+                ...node.ui_meta,
+                turn_id: null,
+              },
+            };
+          }
+          return node;
+        });
+
+        if (!hadTurn && !nodesChanged) {
+          return state;
+        }
+
+        const nextMeta: FlowGraphUiMeta | null =
+          state.flowUiMeta !== null
+            ? {
+                ...state.flowUiMeta,
+                turns: state.flowUiMeta.turns.filter(
+                  (turn) => turn.id !== turnId,
+                ),
+                rounds:
+                  state.flowUiMeta.rounds !== undefined &&
+                  state.flowUiMeta.rounds !== null
+                    ? state.flowUiMeta.rounds.map((round) => ({
+                        ...round,
+                        turn_ids: round.turn_ids.filter((id) => id !== turnId),
+                      }))
+                    : null,
+              }
+            : null;
+
+        return {
+          flowUiMeta: nextMeta,
+          nodes: nodesChanged ? nextNodes : state.nodes,
+          isDirty: true,
+        };
+      });
+    },
+
+    assignNodeToTurn(nodeId: NodeId, turnId: string | null): void {
+      set((state) => {
+        const target = state.nodes.find((node) => node.id === nodeId);
+        if (target === undefined) {
+          return state;
+        }
+        const currentTurnId = target.ui_meta?.turn_id ?? null;
+        if (currentTurnId === turnId) {
+          return state;
+        }
+        const nextNodes = state.nodes.map((node) => {
+          if (node.id !== nodeId) {
+            return node;
+          }
+          const nextUiMeta =
+            node.ui_meta !== undefined && node.ui_meta !== null
+              ? {
+                  ...node.ui_meta,
+                  turn_id: turnId,
+                }
+              : {
+                  turn_id: turnId,
+                  agent_id: null,
+                  agent_name: null,
+                  agent_role: null,
+                  agent_output_kind: null,
+                  input_media_kind: null,
+                  loop_member_ids: null,
+                };
+          return {
+            ...node,
+            ui_meta: nextUiMeta,
+          };
+        });
+        return {
+          nodes: nextNodes,
+          isDirty: true,
+        };
+      });
+    },
+
+    moveTurnNodes(turnId: string, dx: number, dy: number): void {
+      const snappedDx = snapToGrid(dx);
+      const snappedDy = snapToGrid(dy);
+      if (snappedDx === 0 && snappedDy === 0) {
+        return;
+      }
+      set((state) => {
+        const directMembers = state.nodes.filter(
+          (node) => node.ui_meta?.turn_id === turnId,
+        );
+        if (directMembers.length === 0) {
+          return state;
+        }
+
+        const loopGroups = detectLoopExecutionGroups(state.nodes, state.edges);
+        const loopGroupById = new Map(
+          loopGroups.map((group) => [group.loopNodeId, group] as const),
+        );
+
+        const affectedIds = new Set<NodeId>();
+        for (const node of directMembers) {
+          affectedIds.add(node.id);
+          if ('LoopController' in node.kind) {
+            const group = loopGroupById.get(node.id);
+            if (group !== undefined) {
+              for (const memberId of group.memberNodeIds) {
+                affectedIds.add(memberId);
+              }
+            }
+          }
+        }
+
+        const nextNodes = state.nodes.map((node) => {
+          if (!affectedIds.has(node.id)) {
+            return node;
+          }
+          return {
+            ...node,
+            position: {
+              x: snapToGrid(node.position.x + snappedDx),
+              y: snapToGrid(node.position.y + snappedDy),
+            },
+          };
+        });
+
+        return {
+          nodes: nextNodes,
+          isDirty: true,
+        };
+      });
+    },
+
+    autoLayoutGraph(): void {
+      set((state) => {
+        const currentGraph = buildFlowGraph(state);
+        const laidOut = turnRoundFlowEngine.autoLayoutFlowGraph(currentGraph);
+        return {
+          nodes: [...laidOut.nodes],
+          isDirty: true,
+        };
+      });
+    },
+
+    addFlowRound(title?: string): FlowRoundDef {
+      const state = get();
+      const existingRounds = state.flowUiMeta?.rounds ?? [];
+      let maxOrder = 0;
+      for (const round of existingRounds) {
+        if (round.order_index > maxOrder) {
+          maxOrder = round.order_index;
+        }
+      }
+      const nextOrder = maxOrder + 1;
+      const existingIds = new Set<string>(
+        existingRounds.map((round) => round.id),
+      );
+      let candidateId = `round_${String(nextOrder)}`;
+      let suffix = 2;
+      while (existingIds.has(candidateId)) {
+        candidateId = `round_${String(nextOrder)}_${String(suffix)}`;
+        suffix += 1;
+      }
+      const trimmedTitle = title?.trim() ?? '';
+      const newRound: FlowRoundDef = {
+        id: candidateId,
+        order_index: nextOrder,
+        short_label: `R${String(nextOrder)}`,
+        title:
+          trimmedTitle.length > 0
+            ? trimmedTitle
+            : `Round ${String(nextOrder)}`,
+        turn_ids: [],
+        auto_advance: true,
+      };
+      const baseMeta = cloneFlowUiMeta(state.flowUiMeta) ?? {
+        turns: [],
+        is_template: false,
+        template_badge: null,
+        rounds: [],
+        active_round_id: null,
+        engine_class: turnRoundFlowEngine.className,
+        config_file_path: null,
+      };
+      const nextMeta: FlowGraphUiMeta = {
+        ...baseMeta,
+        rounds: [...existingRounds, newRound],
+        active_round_id: newRound.id,
+      };
+      set({
+        flowUiMeta: nextMeta,
+        isDirty: true,
+      });
+      return newRound;
+    },
+
+    removeFlowRound(roundId: string): void {
+      set((state) => {
+        const existingRounds = state.flowUiMeta?.rounds ?? [];
+        const hadRound = existingRounds.some((round) => round.id === roundId);
+        let nodesChanged = false;
+        const nextNodes = state.nodes.map((node) => {
+          if (node.ui_meta?.round_id === roundId) {
+            nodesChanged = true;
+            return {
+              ...node,
+              ui_meta: {
+                ...node.ui_meta,
+                round_id: null,
+              },
+            };
+          }
+          return node;
+        });
+
+        if (!hadRound && !nodesChanged) {
+          return state;
+        }
+
+        const remainingRounds = existingRounds.filter(
+          (round) => round.id !== roundId,
+        );
+        const nextActiveRoundId =
+          state.flowUiMeta?.active_round_id === roundId
+            ? (remainingRounds[remainingRounds.length - 1]?.id ?? null)
+            : (state.flowUiMeta?.active_round_id ?? null);
+
+        const nextMeta: FlowGraphUiMeta | null =
+          state.flowUiMeta !== null
+            ? {
+                ...state.flowUiMeta,
+                rounds: remainingRounds,
+                active_round_id: nextActiveRoundId,
+              }
+            : null;
+
+        return {
+          flowUiMeta: nextMeta,
+          nodes: nodesChanged ? nextNodes : state.nodes,
+          isDirty: true,
+        };
+      });
+    },
+
+    setActiveFlowRound(roundId: string | null): void {
+      set((state) => {
+        const currentActive = state.flowUiMeta?.active_round_id ?? null;
+        if (currentActive === roundId && state.flowUiMeta !== null) {
+          return state;
+        }
+        const baseMeta = cloneFlowUiMeta(state.flowUiMeta) ?? {
+          turns: [],
+          is_template: false,
+          template_badge: null,
+          rounds: [],
+          active_round_id: null,
+          engine_class: turnRoundFlowEngine.className,
+          config_file_path: null,
+        };
+        return {
+          flowUiMeta: {
+            ...baseMeta,
+            active_round_id: roundId,
+          },
+          isDirty: true,
+        };
+      });
+    },
+
+    ensureStartAndEndNodes(): void {
+      set((state) => {
+        const currentGraph = buildFlowGraph(state);
+        const updatedGraph =
+          turnRoundFlowEngine.ensureStartAndEndNodes(currentGraph);
+        if (updatedGraph === currentGraph) {
+          return state;
+        }
+        return {
+          nodes: updatedGraph.nodes,
+          validationErrors: validateFlowGraph(updatedGraph),
+          isDirty: true,
+        };
+      });
+    },
+
+    addAgentProfileNode(
+      agent: AgentProfile,
+      position: NodePosition,
+      turnId?: string | null,
+    ): FlowNode {
+      const state = get();
+      const newNode = buildAgentProfileNode(
+        state.nodes,
+        agent,
+        position,
+        turnId ?? null,
+        state.flowUiMeta?.active_round_id ?? null,
+      );
+
+      const nextNodes = [...state.nodes, newNode];
+      const nextGraph = buildFlowGraph({
+        flowId: state.flowId,
+        name: state.name,
+        description: state.description,
+        flowUiMeta: state.flowUiMeta,
+        nodes: nextNodes,
+        edges: state.edges,
+      });
+
+      set({
+        nodes: nextNodes,
+        selectedNodeId: newNode.id,
+        validationErrors: validateFlowGraph(nextGraph),
+        isDirty: true,
+      });
+      return newNode;
+    },
+
+    quickConnectNewAgent(
+      sourceNodeId: NodeId,
+      agent?: AgentProfile,
+    ): FlowNode | null {
+      const state = get();
+      const sourceNode = state.nodes.find((node) => node.id === sourceNodeId);
+      if (sourceNode === undefined || 'End' in sourceNode.kind) {
+        return null;
+      }
+
+      let sourcePort: PortId;
+      let targetPort: PortId;
+      if ('Start' in sourceNode.kind) {
+        sourcePort = CANONICAL_PORTS.START_OUT;
+        targetPort = CANONICAL_PORTS.HARNESS_IN_FEEDBACK;
+      } else if ('Input' in sourceNode.kind) {
+        const outPort = sourceNode.outputs[0];
+        sourcePort = outPort?.id ?? CANONICAL_PORTS.INPUT_OUT;
+        if (outPort?.data_type === 'Workspace') {
+          targetPort = CANONICAL_PORTS.HARNESS_IN_WORKSPACE;
+        } else if (outPort?.data_type === 'Asset') {
+          targetPort = CANONICAL_PORTS.HARNESS_IN_ASSET;
+        } else {
+          targetPort = CANONICAL_PORTS.HARNESS_IN_PROMPT;
+        }
+      } else if ('LoopController' in sourceNode.kind) {
+        sourcePort = CANONICAL_PORTS.LOOP_EXIT;
+        targetPort = CANONICAL_PORTS.HARNESS_IN_FEEDBACK;
+      } else if ('Harness' in sourceNode.kind) {
+        sourcePort = CANONICAL_PORTS.HARNESS_OUT_TEXT;
+        targetPort = CANONICAL_PORTS.HARNESS_IN_PROMPT;
+      } else {
+        return sourceNode.kind satisfies never;
+      }
+
+      const targetX = snapToGrid(sourceNode.position.x + 380);
+      let targetY = snapToGrid(sourceNode.position.y);
+      const isOccupied = (x: number, y: number): boolean =>
+        state.nodes.some(
+          (node) =>
+            Math.abs(node.position.x - x) < 120 &&
+            Math.abs(node.position.y - y) < 120,
+        );
+      let guard = 0;
+      while (isOccupied(targetX, targetY) && guard < 32) {
+        targetY = snapToGrid(targetY + 260);
+        guard += 1;
+      }
+
+      const turnId =
+        sourceNode.ui_meta?.turn_id ?? state.flowUiMeta?.turns[0]?.id ?? null;
+      const roundId =
+        sourceNode.ui_meta?.round_id ??
+        state.flowUiMeta?.active_round_id ??
+        null;
+
+      const newNode =
+        agent !== undefined
+          ? buildAgentProfileNode(
+              state.nodes,
+              agent,
+              { x: targetX, y: targetY },
+              turnId,
+              roundId,
+            )
+          : buildDefaultQuickConnectAgentNode(
+              state.nodes,
+              { x: targetX, y: targetY },
+              turnId,
+              roundId,
+            );
+
+      const edgeParams: ConnectEdgeParams = {
+        sourceNode: sourceNode.id,
+        sourcePort,
+        targetNode: newNode.id,
+        targetPort,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      };
+      const newEdge: FlowEdge = {
+        id: generateEdgeId(state.edges, edgeParams),
+        source_node: edgeParams.sourceNode,
+        source_port: edgeParams.sourcePort,
+        target_node: edgeParams.targetNode,
+        target_port: edgeParams.targetPort,
+        kind: edgeParams.kind,
+        interaction: 'OutputHandoff',
+      };
+
+      const nextNodes = [...state.nodes, newNode];
+      const nextEdges = [...state.edges, newEdge];
+      const nextGraph = buildFlowGraph({
+        flowId: state.flowId,
+        name: state.name,
+        description: state.description,
+        flowUiMeta: state.flowUiMeta,
+        nodes: nextNodes,
+        edges: nextEdges,
+      });
+
+      set({
+        nodes: nextNodes,
+        edges: nextEdges,
+        selectedNodeId: newNode.id,
+        validationErrors: validateFlowGraph(nextGraph),
+        lastConnectionError: null,
+        isDirty: true,
+      });
+      return newNode;
     },
 
     addNode(node: FlowNode): void {
@@ -341,6 +1128,9 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         target_node: params.targetNode,
         target_port: params.targetPort,
         kind: params.kind,
+        ...(params.interaction !== undefined
+          ? { interaction: params.interaction }
+          : {}),
       };
       const errors = validateProposedEdge(currentGraph, proposedEdge);
       if (errors.length > 0) {
@@ -360,6 +1150,83 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       set({
         edges: nextEdges,
         validationErrors: validateFlowGraph(nextGraph),
+        lastConnectionError: null,
+        isDirty: true,
+      });
+      return { ok: true, errors: [] };
+    },
+
+    updateEdgeModeAndInteraction(
+      edgeId: string,
+      kind: EdgeKind,
+      interaction?: EdgeInteraction,
+    ): ConnectEdgeResult {
+      const state = get();
+      const existingEdge = state.edges.find((edge) => edge.id === edgeId);
+      if (existingEdge === undefined) {
+        return { ok: false, errors: [] };
+      }
+
+      const resolvedInteraction: EdgeInteraction | undefined =
+        interaction !== undefined
+          ? interaction
+          : kind === 'LoopBack'
+            ? undefined
+            : (existingEdge.interaction ?? undefined);
+
+      const updatedEdge: FlowEdge =
+        resolvedInteraction !== undefined
+          ? {
+              id: existingEdge.id,
+              source_node: existingEdge.source_node,
+              source_port: existingEdge.source_port,
+              target_node: existingEdge.target_node,
+              target_port: existingEdge.target_port,
+              kind,
+              interaction: resolvedInteraction,
+            }
+          : {
+              id: existingEdge.id,
+              source_node: existingEdge.source_node,
+              source_port: existingEdge.source_port,
+              target_node: existingEdge.target_node,
+              target_port: existingEdge.target_port,
+              kind,
+            };
+
+      const currentGraph = buildFlowGraph(state);
+      const beforeErrorKeys = new Set<string>(
+        validateFlowGraph(currentGraph).map((err) => JSON.stringify(err)),
+      );
+
+      const nextEdges = state.edges.map((edge) =>
+        edge.id === edgeId ? updatedEdge : edge,
+      );
+      const candidateGraph = buildFlowGraph({
+        flowId: state.flowId,
+        name: state.name,
+        description: state.description,
+        flowUiMeta: state.flowUiMeta,
+        nodes: state.nodes,
+        edges: nextEdges,
+      });
+
+      const afterErrors = validateFlowGraph(candidateGraph);
+      const newEdgeErrors = afterErrors.filter(
+        (error) =>
+          isErrorInvolvingEdge(error, updatedEdge) &&
+          !beforeErrorKeys.has(JSON.stringify(error)),
+      );
+
+      if (newEdgeErrors.length > 0) {
+        const message = newEdgeErrors.map(formatValidationError).join(' ');
+        set({ lastConnectionError: message });
+        return { ok: false, errors: newEdgeErrors };
+      }
+
+      set({
+        edges: nextEdges,
+        validationErrors: afterErrors,
         lastConnectionError: null,
         isDirty: true,
       });

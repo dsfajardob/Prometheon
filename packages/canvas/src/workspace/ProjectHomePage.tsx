@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type {
+  BrowseDirectoryResponse,
   CreateProjectRequest,
   Project,
   ProjectId,
@@ -10,6 +11,7 @@ import {
   Button,
   ErrorBanner,
   FieldErrorText,
+  FolderPickerModal,
   Panel,
 } from '@prometheon/ui';
 import {
@@ -48,6 +50,15 @@ export interface ProjectHomePageProps {
     projectId: ProjectId,
   ) => Promise<boolean | void> | void;
   readonly onClearErrors?: (() => void) | undefined;
+  readonly onBrowseDirectory?:
+    | ((
+        path?: string,
+        includeHidden?: boolean,
+      ) => Promise<BrowseDirectoryResponse>)
+    | undefined;
+  readonly onCreateDirectory?:
+    | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
+    | undefined;
 }
 
 const CLEAN_REPO_GUARANTEE_NOTE: string =
@@ -65,11 +76,14 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
     onCreateProject,
     onDeleteProject,
     onClearErrors,
+    onBrowseDirectory,
+    onCreateDirectory,
   } = props;
 
   const [showCreateForm, setShowCreateForm] = useState<boolean>(
     defaultShowCreateForm,
   );
+  const [isFolderPickerOpen, setIsFolderPickerOpen] = useState<boolean>(false);
   const [name, setName] = useState<string>('');
   const [rootPath, setRootPath] = useState<string>('');
   const [description, setDescription] = useState<string>('');
@@ -218,22 +232,46 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
   const descriptionError = mergedFieldErrors['description'];
   const subdirError = mergedFieldErrors['asset_output_subdir'];
 
+  const browseHandler = useMemo(
+    () =>
+      onBrowseDirectory ??
+      ((): Promise<BrowseDirectoryResponse> =>
+        Promise.reject(
+          new Error(
+            'Unable to reach the local daemon to browse folders. Start the daemon or enter a folder path directly.',
+          ),
+        )),
+    [onBrowseDirectory],
+  );
+
+  const createFolderHandler = useMemo(
+    () =>
+      onCreateDirectory !== undefined
+        ? (
+            parentPath: string,
+            folderName: string,
+          ): Promise<BrowseDirectoryResponse> =>
+            onCreateDirectory(parentPath, folderName)
+        : undefined,
+    [onCreateDirectory],
+  );
+
   return (
     <main
       data-testid="project-home-page"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-slate-950 p-8"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-[#0b0b0d] p-8 text-zinc-100"
     >
       <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-6">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800/80 pb-6">
           <div className="space-y-2">
             <div className="flex items-center gap-2.5">
               <span
                 aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-[#121215] text-zinc-300"
               >
                 <FolderGit2 className="h-4 w-4" />
               </span>
-              <h1 className="text-xl font-semibold tracking-tight text-slate-100">
+              <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
                 Project Workspaces
               </h1>
               <Badge tone="neutral" testId="project-count-badge">
@@ -336,29 +374,44 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                       *
                     </span>
                   </label>
-                  <input
-                    id="new-project-root-path"
-                    name="root_path"
-                    type="text"
-                    required
-                    value={rootPath}
-                    disabled={submitting}
-                    onChange={(event: ChangeEvent<HTMLInputElement>): void => {
-                      setRootPath(event.currentTarget.value);
-                      clearLocalFieldError('root_path');
-                    }}
-                    placeholder="/Users/you/projects/my-workspace"
-                    aria-invalid={rootPathError !== undefined}
-                    aria-describedby={
-                      rootPathError !== undefined
-                        ? 'new-project-root-path-hint new-project-root-path-error'
-                        : 'new-project-root-path-hint'
-                    }
-                    className={buildInputClassName(
-                      rootPathError !== undefined,
-                      'font-mono text-xs',
-                    )}
-                  />
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="new-project-root-path"
+                      name="root_path"
+                      type="text"
+                      required
+                      value={rootPath}
+                      disabled={submitting}
+                      onChange={(event: ChangeEvent<HTMLInputElement>): void => {
+                        setRootPath(event.currentTarget.value);
+                        clearLocalFieldError('root_path');
+                      }}
+                      placeholder="/Users/you/projects/my-workspace"
+                      aria-invalid={rootPathError !== undefined}
+                      aria-describedby={
+                        rootPathError !== undefined
+                          ? 'new-project-root-path-hint new-project-root-path-error'
+                          : 'new-project-root-path-hint'
+                      }
+                      className={buildInputClassName(
+                        rootPathError !== undefined,
+                        'font-mono text-xs',
+                      )}
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="md"
+                      disabled={submitting}
+                      testId="project-home-browse-folder"
+                      onClick={(): void => {
+                        setIsFolderPickerOpen(true);
+                      }}
+                      className="shrink-0"
+                    >
+                      Browse...
+                    </Button>
+                  </div>
                   <p
                     id="new-project-root-path-hint"
                     className="text-[11px] leading-4 text-slate-400"
@@ -453,10 +506,10 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
 
               <div
                 data-testid="clean-repo-guarantee-note"
-                className="flex items-start gap-2.5 rounded-md border border-cyan-500/25 bg-cyan-950/25 px-3 py-2 text-xs text-cyan-200/90"
+                className="flex items-start gap-2.5 rounded-md border border-zinc-800 bg-[#0e0e11] px-3 py-2 text-xs text-zinc-300"
               >
                 <ShieldCheck
-                  className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400"
+                  className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400"
                   aria-hidden="true"
                 />
                 <span>{CLEAN_REPO_GUARANTEE_NOTE}</span>
@@ -652,6 +705,27 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
           </div>
         </Panel>
       </div>
+
+      <FolderPickerModal
+        isOpen={isFolderPickerOpen}
+        title="Select Workspace Root Folder"
+        initialPath={rootPath.trim().length > 0 ? rootPath.trim() : undefined}
+        requireWritable={true}
+        onBrowse={browseHandler}
+        onCreateFolder={createFolderHandler}
+        onSelect={(selectedPath, suggestedName): void => {
+          setRootPath(selectedPath);
+          clearLocalFieldError('root_path');
+          if (name.trim().length === 0 && suggestedName.trim().length > 0) {
+            setName(suggestedName);
+            clearLocalFieldError('name');
+          }
+          setIsFolderPickerOpen(false);
+        }}
+        onClose={(): void => {
+          setIsFolderPickerOpen(false);
+        }}
+      />
     </main>
   );
 }

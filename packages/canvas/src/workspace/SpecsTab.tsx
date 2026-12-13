@@ -446,19 +446,19 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
   return (
     <section
       data-testid="specs-tab"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-slate-950 p-6"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-[#0b0b0d] p-6"
     >
       <div className="mx-auto max-w-6xl space-y-5">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-4">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800/80 pb-4">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2">
               <span
                 aria-hidden="true"
-                className="flex h-7 w-7 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-[#121215] text-zinc-300"
               >
                 <FileText className="h-4 w-4" />
               </span>
-              <h2 className="text-lg font-semibold tracking-tight text-slate-100">
+              <h2 className="text-lg font-semibold tracking-tight text-zinc-100">
                 Project Specifications
               </h2>
               <Badge tone="neutral">{`${String(visibleSpecs.length)} specs`}</Badge>

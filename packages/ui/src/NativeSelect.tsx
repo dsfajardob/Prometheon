@@ -67,7 +67,7 @@ export function NativeSelect(props: NativeSelectProps): ReactElement {
     <div className={joinClassNames('flex flex-col gap-1', className)}>
       <label
         htmlFor={id}
-        className="flex items-center gap-1 text-xs font-medium text-slate-200"
+        className="flex items-center gap-1 text-xs font-medium text-zinc-200"
       >
         <span>{label}</span>
         {required ? (
@@ -91,10 +91,10 @@ export function NativeSelect(props: NativeSelectProps): ReactElement {
           {...(name !== undefined ? { name } : {})}
           {...(testId !== undefined ? { 'data-testid': testId } : {})}
           className={joinClassNames(
-            'h-9 w-full appearance-none rounded-md border bg-slate-900 pl-3 pr-8 text-sm text-slate-100 transition-colors focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/25 disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-950/70 disabled:text-slate-500',
+            'h-9 w-full appearance-none rounded-lg border bg-[#0e0e11] pl-3 pr-8 text-sm text-zinc-100 transition-colors focus:border-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-400/20 disabled:cursor-not-allowed disabled:border-zinc-800 disabled:bg-zinc-950/70 disabled:text-zinc-500',
             hasError
               ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25'
-              : 'border-slate-700 hover:border-slate-600',
+              : 'border-zinc-800 hover:border-zinc-700',
           )}
         >
           {placeholder !== undefined && placeholder.length > 0 ? (
@@ -123,7 +123,7 @@ export function NativeSelect(props: NativeSelectProps): ReactElement {
           strokeLinejoin="round"
           className={joinClassNames(
             'pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2',
-            disabled ? 'text-slate-600' : 'text-slate-400',
+            disabled ? 'text-zinc-600' : 'text-zinc-400',
           )}
         >
           <path d="M4.5 6.25L8 9.75l3.5-3.5" />
@@ -131,7 +131,7 @@ export function NativeSelect(props: NativeSelectProps): ReactElement {
       </div>
 
       {hasHint ? (
-        <p id={hintId} className="text-[11px] leading-4 text-slate-400">
+        <p id={hintId} className="text-[11px] leading-4 text-zinc-400">
           {trimmedHint}
         </p>
       ) : null}

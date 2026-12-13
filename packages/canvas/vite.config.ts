@@ -46,6 +46,12 @@ const config: UserConfig = defineConfig({
           ) {
             return 'react-vendor';
           }
+          if (id.includes('lucide-react')) {
+            return 'icons';
+          }
+          if (id.includes('/src/session/')) {
+            return 'session-views';
+          }
           return undefined;
         },
       },

@@ -282,6 +282,18 @@ impl CliProviderId {
     }
 
     #[must_use]
+    pub const fn harness_class_name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "ClaudeCodeHarness",
+            Self::Codex => "CodexHarness",
+            Self::Antigravity => "AntigravityHarness",
+            Self::Pi => "PiHarness",
+            Self::Hermes => "HermesHarness",
+            Self::OpenCode => "OpenCodeHarness",
+        }
+    }
+
+    #[must_use]
     pub fn catalog_models(self) -> Vec<CatalogModel> {
         static_catalog_models(self)
     }
@@ -324,32 +336,41 @@ pub struct ToolPermissions {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum OutputKind {
+    Any,
     Text,
     Code,
     Data,
     Verdict,
     Asset,
+    Cards,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OutputContract {
+    Any,
     Text { expected_files: Vec<String> },
     Code { check_command: Option<String> },
     Data { json_schema: Option<serde_json::Value> },
     Verdict,
     Asset { accepted_mimes: Vec<String> },
+    Cards {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placeholder_note: Option<String>,
+    },
 }
 
 impl OutputContract {
     #[must_use]
     pub const fn kind(&self) -> OutputKind {
         match self {
+            Self::Any => OutputKind::Any,
             Self::Text { .. } => OutputKind::Text,
             Self::Code { .. } => OutputKind::Code,
             Self::Data { .. } => OutputKind::Data,
             Self::Verdict => OutputKind::Verdict,
             Self::Asset { .. } => OutputKind::Asset,
+            Self::Cards { .. } => OutputKind::Cards,
         }
     }
 }
@@ -381,6 +402,130 @@ pub enum AgentRuntimeConfig {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub enum AgentCategory {
+    #[default]
+    None,
+    Cli,
+    Dev,
+    Artist,
+    Product,
+    Qa,
+    Research,
+    Writer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PlanQuotaWindow {
+    pub label: String,
+    pub used_percent: u8,
+    pub reset_note: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum AgentBackingKind {
+    /// Direct raw CLI harness class instance (`agy`, `claude`, `codex`, `pi`, `opencode`).
+    CliHarnessClass,
+    /// Declarative JSON config file (`agents/<id>.json`) pointing to a concrete CLI harness class.
+    #[default]
+    ConfigFile,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct HarnessCommandSpec {
+    pub command: String,
+    pub label: String,
+    pub description: String,
+    pub cli_args_preview: String,
+    pub supports_inline_run: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct HarnessClassDescriptor {
+    pub provider: CliProviderId,
+    pub class_name: String,
+    pub display_name: String,
+    pub binary_name: String,
+    pub capabilities: Vec<String>,
+    pub commands: Vec<HarnessCommandSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ExecuteHarnessCommandRequest {
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_args: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ExecuteHarnessCommandResponse {
+    pub agent_id: AgentId,
+    pub provider: CliProviderId,
+    pub harness_class: String,
+    pub command: String,
+    pub invoked_cli: String,
+    pub live_host_output: bool,
+    pub exit_code: i32,
+    pub stdout: String,
+    #[specta(type = specta_typescript::Number)]
+    pub executed_at_utc_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AgentConfigFile {
+    pub schema_version: u32,
+    pub agent_id: AgentId,
+    pub name: String,
+    pub role: String,
+    pub category: AgentCategory,
+    pub harness_class: String,
+    pub provider: CliProviderId,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<EffortLevel>,
+    pub system_prompt: String,
+    pub main_prompt: String,
+    pub output_contract: OutputContract,
+    pub tools: ToolPermissions,
+    pub fallback_models: Vec<String>,
+    pub fallback_when_judging: bool,
+    pub capabilities: Vec<String>,
+    pub budgets: InvocationBudgets,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AgentConfigFileDocument {
+    pub agent_id: AgentId,
+    pub backing_kind: AgentBackingKind,
+    pub harness_class: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<AgentConfigFile>,
+    pub raw_json: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AgentUiMetadata {
+    pub category: AgentCategory,
+    pub archived: bool,
+    pub icon_glyph: Option<String>,
+    pub icon_color: Option<String>,
+    pub brain_write: bool,
+    pub stop_on_repeat: bool,
+    pub fallback_models: Vec<String>,
+    pub fallback_when_judging: bool,
+    pub quota_windows: Vec<PlanQuotaWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backing_kind: Option<AgentBackingKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<String>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AgentProfile {
     pub id: AgentId,
@@ -391,6 +536,8 @@ pub struct AgentProfile {
     pub runtime: AgentRuntimeConfig,
     pub output_contract: OutputContract,
     pub budgets: InvocationBudgets,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_meta: Option<AgentUiMetadata>,
     #[specta(type = specta_typescript::Number)]
     pub created_at_utc_ms: i64,
     #[specta(type = specta_typescript::Number)]
@@ -510,6 +657,8 @@ pub struct CreateAgentProfileRequest {
     pub runtime: AgentRuntimeConfig,
     pub output_contract: OutputContract,
     pub budgets: InvocationBudgets,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_meta: Option<AgentUiMetadata>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -520,6 +669,8 @@ pub struct UpdateAgentProfileRequest {
     pub runtime: AgentRuntimeConfig,
     pub output_contract: OutputContract,
     pub budgets: InvocationBudgets,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_meta: Option<AgentUiMetadata>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -571,12 +722,27 @@ pub fn static_catalog_models(provider: CliProviderId) -> Vec<CatalogModel> {
                 supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
             },
             CatalogModel {
+                id: "claude-haiku-5-5".to_owned(),
+                label: "Claude Haiku 5.5".to_owned(),
+                supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
+            },
+            CatalogModel {
                 id: "claude-haiku-4-5".to_owned(),
                 label: "Claude Haiku 4.5".to_owned(),
                 supported_efforts: Vec::new(),
             },
         ],
         CliProviderId::Codex => vec![
+            CatalogModel {
+                id: "gpt-6.2-sol".to_owned(),
+                label: "GPT-6.2-Sol".to_owned(),
+                supported_efforts: vec![
+                    EffortLevel::Low,
+                    EffortLevel::Medium,
+                    EffortLevel::High,
+                    EffortLevel::Max,
+                ],
+            },
             CatalogModel {
                 id: "gpt-5.4".to_owned(),
                 label: "GPT-5.4".to_owned(),
@@ -599,6 +765,21 @@ pub fn static_catalog_models(provider: CliProviderId) -> Vec<CatalogModel> {
             },
         ],
         CliProviderId::Antigravity => vec![
+            CatalogModel {
+                id: "gemini-4-carbon".to_owned(),
+                label: "Gemini 4 Carbon (High)".to_owned(),
+                supported_efforts: vec![
+                    EffortLevel::Low,
+                    EffortLevel::Medium,
+                    EffortLevel::High,
+                    EffortLevel::Max,
+                ],
+            },
+            CatalogModel {
+                id: "gemini-4-neon".to_owned(),
+                label: "Gemini 4 Neon (Medium)".to_owned(),
+                supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
+            },
             CatalogModel {
                 id: "gemini-3.1-pro".to_owned(),
                 label: "Gemini 3.1 Pro".to_owned(),
@@ -645,6 +826,11 @@ pub fn static_catalog_models(provider: CliProviderId) -> Vec<CatalogModel> {
             },
         ],
         CliProviderId::OpenCode => vec![
+            CatalogModel {
+                id: "qwen3.5-4b-agentic-coder-v4-mlx".to_owned(),
+                label: "qwen3.5-4b-agentic-coder-v4-mlx".to_owned(),
+                supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
+            },
             CatalogModel {
                 id: "opencode-default".to_owned(),
                 label: "OpenCode Default".to_owned(),
@@ -742,6 +928,7 @@ mod tests {
 
     #[test]
     fn output_contract_kind_matches_variant() {
+        assert_eq!(OutputContract::Any.kind(), OutputKind::Any);
         assert_eq!(
             OutputContract::Text {
                 expected_files: vec!["docs/spec.md".to_owned()]
@@ -767,6 +954,13 @@ mod tests {
             }
             .kind(),
             OutputKind::Asset
+        );
+        assert_eq!(
+            OutputContract::Cards {
+                placeholder_note: Some("Kanban board placeholder".to_owned())
+            }
+            .kind(),
+            OutputKind::Cards
         );
     }
 

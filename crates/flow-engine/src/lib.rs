@@ -9,6 +9,7 @@
 //! cyclic execution engine.
 
 pub mod coordinator;
+pub mod flow_engine_class;
 pub mod loop_eval;
 pub mod project_rules;
 pub mod validator;
@@ -17,6 +18,7 @@ pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
     RunExecutionReport,
 };
+pub use flow_engine_class::{TurnRoundFlowEngine, default_flow_engine};
 pub use loop_eval::evaluate_loop_break;
 pub use project_rules::{
     CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation,

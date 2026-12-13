@@ -15,7 +15,12 @@ import type {
   TokenUsage,
 } from './bindings';
 
-export type NodeKindTag = 'Input' | 'Harness' | 'LoopController';
+export type NodeKindTag =
+  | 'Start'
+  | 'End'
+  | 'Input'
+  | 'Harness'
+  | 'LoopController';
 
 export interface PortSchema extends PortSpec {
   readonly description?: string;
@@ -90,6 +95,8 @@ export interface PluginRegistry {
 }
 
 export const CANONICAL_PORTS = {
+  START_OUT: 'out',
+  END_IN: 'in',
   INPUT_OUT: 'out',
   HARNESS_IN_WORKSPACE: 'workspace',
   HARNESS_IN_PROMPT: 'prompt',
@@ -107,6 +114,12 @@ export const CANONICAL_PORTS = {
 } as const;
 
 export function getNodeKindTag(kind: NodeKind): NodeKindTag {
+  if ('Start' in kind) {
+    return 'Start';
+  }
+  if ('End' in kind) {
+    return 'End';
+  }
   if ('Input' in kind) {
     return 'Input';
   }
@@ -152,6 +165,34 @@ export function createDefaultPortsForKind(kind: NodeKind): {
   readonly inputs: PortSpec[];
   readonly outputs: PortSpec[];
 } {
+  if ('Start' in kind) {
+    return {
+      inputs: [],
+      outputs: [
+        {
+          id: CANONICAL_PORTS.START_OUT,
+          label: 'Start',
+          data_type: 'Text',
+          required: false,
+          is_loop_feedback: false,
+        },
+      ],
+    };
+  }
+  if ('End' in kind) {
+    return {
+      inputs: [
+        {
+          id: CANONICAL_PORTS.END_IN,
+          label: 'End',
+          data_type: 'Any',
+          required: false,
+          is_loop_feedback: false,
+        },
+      ],
+      outputs: [],
+    };
+  }
   if ('Input' in kind) {
     const dataType = getFlowValueDataType(kind.Input.value) ?? 'Any';
     return {
@@ -281,12 +322,20 @@ export function createPluginRegistry(
   nodePlugins: readonly NodePlugin[],
   inspectorPlugins: readonly InspectorPlugin[],
 ): PluginRegistry {
+  let startPlugin: NodePlugin | undefined;
+  let endPlugin: NodePlugin | undefined;
   let inputPlugin: NodePlugin | undefined;
   let harnessPlugin: NodePlugin | undefined;
   let loopPlugin: NodePlugin | undefined;
 
   for (const plugin of nodePlugins) {
     switch (plugin.kind) {
+      case 'Start':
+        startPlugin = plugin;
+        break;
+      case 'End':
+        endPlugin = plugin;
+        break;
       case 'Input':
         inputPlugin = plugin;
         break;
@@ -303,13 +352,15 @@ export function createPluginRegistry(
     }
   }
 
-  if (!inputPlugin || !harnessPlugin || !loopPlugin) {
+  if (!startPlugin || !endPlugin || !inputPlugin || !harnessPlugin || !loopPlugin) {
     throw new Error(
-      'PluginRegistry requires Input, Harness, and LoopController plugins.',
+      'PluginRegistry requires Start, End, Input, Harness, and LoopController plugins.',
     );
   }
 
   const nodes: Readonly<Record<NodeKindTag, NodePlugin>> = {
+    Start: startPlugin,
+    End: endPlugin,
     Input: inputPlugin,
     Harness: harnessPlugin,
     LoopController: loopPlugin,

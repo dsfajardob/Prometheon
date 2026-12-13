@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
+import type { SessionViewTab } from '@prometheon/contracts';
 
 export type AppPage =
   | 'home'
@@ -38,10 +39,15 @@ export const PROJECTS_STORAGE_KEY: string = 'prometheon.projects.v1';
 
 export interface NavigationStoreState {
   readonly activePage: AppPage;
+  readonly activeSessionId: string | null;
+  readonly activeSessionTab: SessionViewTab;
   readonly sidebarCollapsed: boolean;
   readonly projects: readonly ProjectEntry[];
   readonly activeProjectId: string;
   readonly setActivePage: (page: AppPage) => void;
+  readonly openSession: (sessionId: string, tab?: SessionViewTab) => void;
+  readonly closeSession: () => void;
+  readonly setActiveSessionTab: (tab: SessionViewTab) => void;
   readonly toggleSidebar: () => void;
   readonly setSidebarCollapsed: (collapsed: boolean) => void;
   readonly selectProject: (projectId: string) => void;
@@ -225,13 +231,35 @@ const initialActiveProjectId: string =
 
 export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
   create<NavigationStoreState>((set, get) => ({
-    activePage: 'flows',
+    activePage: 'home',
+    activeSessionId: null,
+    activeSessionTab: 'summary',
     sidebarCollapsed: false,
     projects: initialProjects,
     activeProjectId: initialActiveProjectId,
 
     setActivePage(page: AppPage): void {
+      if (page === 'home') {
+        set({ activePage: 'home', activeSessionId: null });
+        return;
+      }
       set({ activePage: page });
+    },
+
+    openSession(sessionId: string, tab?: SessionViewTab): void {
+      set({
+        activePage: 'home',
+        activeSessionId: sessionId,
+        activeSessionTab: tab ?? 'summary',
+      });
+    },
+
+    closeSession(): void {
+      set({ activeSessionId: null });
+    },
+
+    setActiveSessionTab(tab: SessionViewTab): void {
+      set({ activeSessionTab: tab });
     },
 
     toggleSidebar(): void {
@@ -320,7 +348,9 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
     resetNavigation(): void {
       clearProjectsStorage();
       set({
-        activePage: 'flows',
+        activePage: 'home',
+        activeSessionId: null,
+        activeSessionTab: 'summary',
         sidebarCollapsed: false,
         projects: createDefaultProjects(),
         activeProjectId: DEFAULT_PROJECT_ID,

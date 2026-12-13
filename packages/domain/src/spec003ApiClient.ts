@@ -1,0 +1,799 @@
+import type {
+  AssetKind,
+  AttentionItem,
+  AttentionKind,
+  BoardColumn,
+  BrowseDirectoryResponse,
+  CardId,
+  CardSize,
+  CommitAuthorMode,
+  CreateDirectoryRequest,
+  CreateSessionCardRequest,
+  CreateSessionRequest,
+  CreateSessionTurnInput,
+  DeliveryPolicy,
+  FsDirectoryEntry,
+  FsShortcut,
+  ProjectId,
+  Session,
+  SessionAssetRecord,
+  SessionCard,
+  SessionId,
+  SessionStatus,
+  SessionTimelineSpan,
+  SessionTurn,
+  TimelineSpanKind,
+  TokenUsage,
+  TurnActivityItem,
+  TurnAgentExecution,
+  TurnConversationItem,
+  TurnId,
+  TurnOutputRecord,
+  TurnOutputRequirement,
+  TurnOutputSpec,
+  TurnStatus,
+  UpdateSessionCardRequest,
+  UpdateSessionRequest,
+  UpdateSessionTurnRequest,
+} from '@prometheon/contracts';
+import {
+  expectArray,
+  expectBoolean,
+  expectNullableNumber,
+  expectNullableString,
+  expectNumber,
+  expectRecord,
+  expectString,
+  expectStringArray,
+  fetchJson,
+  fetchVoid,
+  normalizeBaseUrl,
+  parseNullableOutputKind,
+  parseOutputKind,
+} from './wireHelpers';
+
+export interface Spec003ApiClient {
+  browseDirectory(
+    path?: string,
+    includeHidden?: boolean,
+  ): Promise<BrowseDirectoryResponse>;
+  createDirectory(
+    req: CreateDirectoryRequest,
+  ): Promise<BrowseDirectoryResponse>;
+  listSessions(projectId?: ProjectId): Promise<Session[]>;
+  createSession(req: CreateSessionRequest): Promise<Session>;
+  getSession(sessionId: SessionId): Promise<Session>;
+  updateSession(
+    sessionId: SessionId,
+    req: UpdateSessionRequest,
+  ): Promise<Session>;
+  deleteSession(sessionId: SessionId): Promise<void>;
+  addSessionTurn(
+    sessionId: SessionId,
+    req: CreateSessionTurnInput,
+  ): Promise<Session>;
+  updateSessionTurn(
+    sessionId: SessionId,
+    turnId: TurnId,
+    req: UpdateSessionTurnRequest,
+  ): Promise<Session>;
+  deleteSessionTurn(sessionId: SessionId, turnId: TurnId): Promise<Session>;
+  createSessionCard(
+    sessionId: SessionId,
+    req: CreateSessionCardRequest,
+  ): Promise<Session>;
+  updateSessionCard(
+    sessionId: SessionId,
+    cardId: CardId,
+    req: UpdateSessionCardRequest,
+  ): Promise<Session>;
+  deleteSessionCard(sessionId: SessionId, cardId: CardId): Promise<Session>;
+  listAttention(): Promise<AttentionItem[]>;
+}
+
+function parseSessionStatus(value: unknown, field: string): SessionStatus {
+  switch (value) {
+    case 'Running':
+    case 'NeedsYou':
+    case 'Paused':
+    case 'Completed':
+    case 'Failed':
+      return value;
+    default:
+      throw new Error(`Invalid SessionStatus for ${field}`);
+  }
+}
+
+function parseDeliveryPolicy(value: unknown, field: string): DeliveryPolicy {
+  switch (value) {
+    case 'AfterEachRoundIntegration':
+    case 'AfterFinalTurn':
+    case 'Manual':
+      return value;
+    default:
+      throw new Error(`Invalid DeliveryPolicy for ${field}`);
+  }
+}
+
+function parseCommitAuthorMode(
+  value: unknown,
+  field: string,
+): CommitAuthorMode {
+  switch (value) {
+    case 'KeepAgentName':
+    case 'UseGitConfig':
+      return value;
+    default:
+      throw new Error(`Invalid CommitAuthorMode for ${field}`);
+  }
+}
+
+function parseTurnStatus(value: unknown, field: string): TurnStatus {
+  switch (value) {
+    case 'Pending':
+    case 'Running':
+    case 'WaitingForYou':
+    case 'Done':
+    case 'Skipped':
+    case 'Failed':
+      return value;
+    default:
+      throw new Error(`Invalid TurnStatus for ${field}`);
+  }
+}
+
+function parseTurnOutputRequirement(
+  value: unknown,
+  field: string,
+): TurnOutputRequirement {
+  switch (value) {
+    case 'None':
+    case 'Optional':
+    case 'Required':
+      return value;
+    default:
+      throw new Error(`Invalid TurnOutputRequirement for ${field}`);
+  }
+}
+
+function parseBoardColumn(value: unknown, field: string): BoardColumn {
+  switch (value) {
+    case 'Backlog':
+    case 'InProgress':
+    case 'ToTest':
+    case 'HumanReview':
+    case 'Done':
+    case 'Blocked':
+      return value;
+    default:
+      throw new Error(`Invalid BoardColumn for ${field}`);
+  }
+}
+
+function parseCardSize(value: unknown, field: string): CardSize {
+  switch (value) {
+    case 'S':
+    case 'M':
+    case 'L':
+      return value;
+    default:
+      throw new Error(`Invalid CardSize for ${field}`);
+  }
+}
+
+function parseTimelineSpanKind(
+  value: unknown,
+  field: string,
+): TimelineSpanKind {
+  switch (value) {
+    case 'Work':
+    case 'QuestionAnswer':
+    case 'Retry':
+    case 'FallbackModel':
+    case 'Stuck':
+    case 'CodeNode':
+    case 'GateWait':
+      return value;
+    default:
+      throw new Error(`Invalid TimelineSpanKind for ${field}`);
+  }
+}
+
+function parseAssetKind(value: unknown, field: string): AssetKind {
+  switch (value) {
+    case 'Text':
+    case 'Code':
+    case 'Image':
+    case 'Video':
+    case 'Model3d':
+    case 'Log':
+    case 'Binary':
+      return value;
+    default:
+      throw new Error(`Invalid AssetKind for ${field}`);
+  }
+}
+
+function parseAttentionKind(value: unknown, field: string): AttentionKind {
+  switch (value) {
+    case 'HumanReviewGate':
+    case 'TurnWaitingForYou':
+    case 'BlockedCard':
+    case 'FailedTurn':
+    case 'AgentQuestion':
+    case 'QuotaWarning':
+      return value;
+    default:
+      throw new Error(`Invalid AttentionKind for ${field}`);
+  }
+}
+
+function parseFsShortcut(value: unknown, field: string): FsShortcut {
+  const rec = expectRecord(value, field);
+  return {
+    label: expectString(rec['label'], `${field}.label`),
+    path: expectString(rec['path'], `${field}.path`),
+  };
+}
+
+function parseFsDirectoryEntry(
+  value: unknown,
+  field: string,
+): FsDirectoryEntry {
+  const rec = expectRecord(value, field);
+  return {
+    name: expectString(rec['name'], `${field}.name`),
+    path: expectString(rec['path'], `${field}.path`),
+    is_writable_on_disk: expectBoolean(
+      rec['is_writable_on_disk'],
+      `${field}.is_writable_on_disk`,
+    ),
+    git_branch: expectNullableString(rec['git_branch'], `${field}.git_branch`),
+    is_hidden: expectBoolean(rec['is_hidden'], `${field}.is_hidden`),
+  };
+}
+
+export function parseBrowseDirectoryResponse(
+  value: unknown,
+  field: string = 'BrowseDirectoryResponse',
+): BrowseDirectoryResponse {
+  const rec = expectRecord(value, field);
+  return {
+    current_path: expectString(rec['current_path'], `${field}.current_path`),
+    parent_path: expectNullableString(
+      rec['parent_path'],
+      `${field}.parent_path`,
+    ),
+    is_writable_on_disk: expectBoolean(
+      rec['is_writable_on_disk'],
+      `${field}.is_writable_on_disk`,
+    ),
+    git_branch: expectNullableString(rec['git_branch'], `${field}.git_branch`),
+    shortcuts: expectArray(rec['shortcuts'], `${field}.shortcuts`).map(
+      (item, idx) => parseFsShortcut(item, `${field}.shortcuts[${String(idx)}]`),
+    ),
+    entries: expectArray(rec['entries'], `${field}.entries`).map(
+      (item, idx) =>
+        parseFsDirectoryEntry(item, `${field}.entries[${String(idx)}]`),
+    ),
+  };
+}
+
+function parseTokenUsage(value: unknown, field: string): TokenUsage {
+  const rec = expectRecord(value, field);
+  return {
+    input_tokens: expectNumber(rec['input_tokens'], `${field}.input_tokens`),
+    output_tokens: expectNumber(rec['output_tokens'], `${field}.output_tokens`),
+  };
+}
+
+function parseTurnOutputSpec(value: unknown, field: string): TurnOutputSpec {
+  const rec = expectRecord(value, field);
+  return {
+    requirement: parseTurnOutputRequirement(
+      rec['requirement'],
+      `${field}.requirement`,
+    ),
+    expected_kind: parseNullableOutputKind(
+      rec['expected_kind'],
+      `${field}.expected_kind`,
+    ),
+    description: expectString(rec['description'], `${field}.description`),
+  };
+}
+
+function parseTurnAgentExecution(
+  value: unknown,
+  field: string,
+): TurnAgentExecution {
+  const rec = expectRecord(value, field);
+  return {
+    agent_id: expectNullableString(rec['agent_id'], `${field}.agent_id`),
+    agent_name: expectString(rec['agent_name'], `${field}.agent_name`),
+    agent_role: expectString(rec['agent_role'], `${field}.agent_role`),
+    model_label: expectString(rec['model_label'], `${field}.model_label`),
+    status: parseTurnStatus(rec['status'], `${field}.status`),
+    duration_ms: expectNumber(rec['duration_ms'], `${field}.duration_ms`),
+    tokens: parseTokenUsage(rec['tokens'], `${field}.tokens`),
+    cached_tokens: expectNumber(rec['cached_tokens'], `${field}.cached_tokens`),
+    note: expectNullableString(rec['note'], `${field}.note`),
+    consult_targets: expectStringArray(
+      rec['consult_targets'],
+      `${field}.consult_targets`,
+    ),
+    incomplete_metrics: expectBoolean(
+      rec['incomplete_metrics'],
+      `${field}.incomplete_metrics`,
+    ),
+  };
+}
+
+function parseTurnOutputRecord(
+  value: unknown,
+  field: string,
+): TurnOutputRecord {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    label: expectString(rec['label'], `${field}.label`),
+    kind: parseOutputKind(rec['kind'], `${field}.kind`),
+    summary: expectString(rec['summary'], `${field}.summary`),
+    card_code: expectNullableString(rec['card_code'], `${field}.card_code`),
+    branch_or_path: expectNullableString(
+      rec['branch_or_path'],
+      `${field}.branch_or_path`,
+    ),
+    status_badge: expectNullableString(
+      rec['status_badge'],
+      `${field}.status_badge`,
+    ),
+    asset_hash: expectNullableString(rec['asset_hash'], `${field}.asset_hash`),
+    created_at_utc_ms: expectNumber(
+      rec['created_at_utc_ms'],
+      `${field}.created_at_utc_ms`,
+    ),
+  };
+}
+
+function parseTurnConversationItem(
+  value: unknown,
+  field: string,
+): TurnConversationItem {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    speaker: expectString(rec['speaker'], `${field}.speaker`),
+    role: expectString(rec['role'], `${field}.role`),
+    text: expectString(rec['text'], `${field}.text`),
+    timestamp_utc_ms: expectNumber(
+      rec['timestamp_utc_ms'],
+      `${field}.timestamp_utc_ms`,
+    ),
+  };
+}
+
+function parseTurnActivityItem(
+  value: unknown,
+  field: string,
+): TurnActivityItem {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    text: expectString(rec['text'], `${field}.text`),
+    timestamp_utc_ms: expectNumber(
+      rec['timestamp_utc_ms'],
+      `${field}.timestamp_utc_ms`,
+    ),
+  };
+}
+
+function parseSessionTurn(value: unknown, field: string): SessionTurn {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    session_id: expectString(rec['session_id'], `${field}.session_id`),
+    order_index: expectNumber(rec['order_index'], `${field}.order_index`),
+    round: expectNumber(rec['round'], `${field}.round`),
+    title: expectString(rec['title'], `${field}.title`),
+    requires: expectString(rec['requires'], `${field}.requires`),
+    output_spec: parseTurnOutputSpec(
+      rec['output_spec'],
+      `${field}.output_spec`,
+    ),
+    human_gate: expectBoolean(rec['human_gate'], `${field}.human_gate`),
+    loop_label: expectNullableString(rec['loop_label'], `${field}.loop_label`),
+    status: parseTurnStatus(rec['status'], `${field}.status`),
+    started_at_utc_ms: expectNullableNumber(
+      rec['started_at_utc_ms'],
+      `${field}.started_at_utc_ms`,
+    ),
+    ended_at_utc_ms: expectNullableNumber(
+      rec['ended_at_utc_ms'],
+      `${field}.ended_at_utc_ms`,
+    ),
+    duration_ms: expectNumber(rec['duration_ms'], `${field}.duration_ms`),
+    tokens: parseTokenUsage(rec['tokens'], `${field}.tokens`),
+    agents: expectArray(rec['agents'], `${field}.agents`).map((item, idx) =>
+      parseTurnAgentExecution(item, `${field}.agents[${String(idx)}]`),
+    ),
+    outputs: expectArray(rec['outputs'], `${field}.outputs`).map((item, idx) =>
+      parseTurnOutputRecord(item, `${field}.outputs[${String(idx)}]`),
+    ),
+    conversation: expectArray(
+      rec['conversation'],
+      `${field}.conversation`,
+    ).map((item, idx) =>
+      parseTurnConversationItem(item, `${field}.conversation[${String(idx)}]`),
+    ),
+    activity: expectArray(rec['activity'], `${field}.activity`).map(
+      (item, idx) =>
+        parseTurnActivityItem(item, `${field}.activity[${String(idx)}]`),
+    ),
+  };
+}
+
+function parseSessionCard(value: unknown, field: string): SessionCard {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    session_id: expectString(rec['session_id'], `${field}.session_id`),
+    code: expectString(rec['code'], `${field}.code`),
+    title: expectString(rec['title'], `${field}.title`),
+    brief: expectString(rec['brief'], `${field}.brief`),
+    column: parseBoardColumn(rec['column'], `${field}.column`),
+    group_name: expectNullableString(rec['group_name'], `${field}.group_name`),
+    tags: expectStringArray(rec['tags'], `${field}.tags`),
+    depends_on_codes: expectStringArray(
+      rec['depends_on_codes'],
+      `${field}.depends_on_codes`,
+    ),
+    assigned_agent_name: expectNullableString(
+      rec['assigned_agent_name'],
+      `${field}.assigned_agent_name`,
+    ),
+    author_name: expectString(rec['author_name'], `${field}.author_name`),
+    round: expectNumber(rec['round'], `${field}.round`),
+    iteration: expectNumber(rec['iteration'], `${field}.iteration`),
+    max_iterations: expectNumber(
+      rec['max_iterations'],
+      `${field}.max_iterations`,
+    ),
+    size: parseCardSize(rec['size'], `${field}.size`),
+    branch_name: expectNullableString(
+      rec['branch_name'],
+      `${field}.branch_name`,
+    ),
+    commits_count: expectNumber(rec['commits_count'], `${field}.commits_count`),
+    passed_qa_first_try: expectBoolean(
+      rec['passed_qa_first_try'],
+      `${field}.passed_qa_first_try`,
+    ),
+    sent_back_count: expectNumber(
+      rec['sent_back_count'],
+      `${field}.sent_back_count`,
+    ),
+    total_tokens: expectNumber(rec['total_tokens'], `${field}.total_tokens`),
+    updated_at_utc_ms: expectNumber(
+      rec['updated_at_utc_ms'],
+      `${field}.updated_at_utc_ms`,
+    ),
+  };
+}
+
+function parseSessionTimelineSpan(
+  value: unknown,
+  field: string,
+): SessionTimelineSpan {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    agent_name: expectString(rec['agent_name'], `${field}.agent_name`),
+    turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
+    card_code: expectNullableString(rec['card_code'], `${field}.card_code`),
+    kind: parseTimelineSpanKind(rec['kind'], `${field}.kind`),
+    label: expectString(rec['label'], `${field}.label`),
+    start_utc_ms: expectNumber(rec['start_utc_ms'], `${field}.start_utc_ms`),
+    end_utc_ms: expectNumber(rec['end_utc_ms'], `${field}.end_utc_ms`),
+  };
+}
+
+function parseSessionAssetRecord(
+  value: unknown,
+  field: string,
+): SessionAssetRecord {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    filename: expectString(rec['filename'], `${field}.filename`),
+    kind: parseAssetKind(rec['kind'], `${field}.kind`),
+    mime: expectString(rec['mime'], `${field}.mime`),
+    size_bytes: expectNumber(rec['size_bytes'], `${field}.size_bytes`),
+    turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
+    producer_agent: expectString(
+      rec['producer_agent'],
+      `${field}.producer_agent`,
+    ),
+    blake3_hash: expectNullableString(
+      rec['blake3_hash'],
+      `${field}.blake3_hash`,
+    ),
+    preview_url_or_path: expectNullableString(
+      rec['preview_url_or_path'],
+      `${field}.preview_url_or_path`,
+    ),
+    created_at_utc_ms: expectNumber(
+      rec['created_at_utc_ms'],
+      `${field}.created_at_utc_ms`,
+    ),
+  };
+}
+
+export function parseSession(
+  value: unknown,
+  field: string = 'Session',
+): Session {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    project_id: expectNullableString(rec['project_id'], `${field}.project_id`),
+    project_name: expectString(rec['project_name'], `${field}.project_name`),
+    title: expectString(rec['title'], `${field}.title`),
+    brief: expectString(rec['brief'], `${field}.brief`),
+    status: parseSessionStatus(rec['status'], `${field}.status`),
+    yolo_enabled: expectBoolean(rec['yolo_enabled'], `${field}.yolo_enabled`),
+    delivered_round: expectNumber(
+      rec['delivered_round'],
+      `${field}.delivered_round`,
+    ),
+    current_round: expectNumber(rec['current_round'], `${field}.current_round`),
+    delivery_policy: parseDeliveryPolicy(
+      rec['delivery_policy'],
+      `${field}.delivery_policy`,
+    ),
+    commit_author_mode: parseCommitAuthorMode(
+      rec['commit_author_mode'],
+      `${field}.commit_author_mode`,
+    ),
+    active_turn_id: expectNullableString(
+      rec['active_turn_id'],
+      `${field}.active_turn_id`,
+    ),
+    linked_run_id: expectNullableString(
+      rec['linked_run_id'],
+      `${field}.linked_run_id`,
+    ),
+    turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
+      parseSessionTurn(item, `${field}.turns[${String(idx)}]`),
+    ),
+    cards: expectArray(rec['cards'], `${field}.cards`).map((item, idx) =>
+      parseSessionCard(item, `${field}.cards[${String(idx)}]`),
+    ),
+    timeline: expectArray(rec['timeline'], `${field}.timeline`).map(
+      (item, idx) =>
+        parseSessionTimelineSpan(item, `${field}.timeline[${String(idx)}]`),
+    ),
+    assets: expectArray(rec['assets'], `${field}.assets`).map((item, idx) =>
+      parseSessionAssetRecord(item, `${field}.assets[${String(idx)}]`),
+    ),
+    created_at_utc_ms: expectNumber(
+      rec['created_at_utc_ms'],
+      `${field}.created_at_utc_ms`,
+    ),
+    updated_at_utc_ms: expectNumber(
+      rec['updated_at_utc_ms'],
+      `${field}.updated_at_utc_ms`,
+    ),
+  };
+}
+
+export function parseAttentionItem(
+  value: unknown,
+  field: string = 'AttentionItem',
+): AttentionItem {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    kind: parseAttentionKind(rec['kind'], `${field}.kind`),
+    session_id: expectString(rec['session_id'], `${field}.session_id`),
+    session_title: expectString(
+      rec['session_title'],
+      `${field}.session_title`,
+    ),
+    project_id: expectNullableString(rec['project_id'], `${field}.project_id`),
+    project_name: expectString(rec['project_name'], `${field}.project_name`),
+    turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
+    card_code: expectNullableString(rec['card_code'], `${field}.card_code`),
+    sentence: expectString(rec['sentence'], `${field}.sentence`),
+    action_label: expectString(rec['action_label'], `${field}.action_label`),
+    waiting_since_utc_ms: expectNumber(
+      rec['waiting_since_utc_ms'],
+      `${field}.waiting_since_utc_ms`,
+    ),
+  };
+}
+
+export function createSpec003ApiClient(baseUrl: string): Spec003ApiClient {
+  const normalizedBase = normalizeBaseUrl(baseUrl);
+
+  return {
+    browseDirectory(
+      path?: string,
+      includeHidden?: boolean,
+    ): Promise<BrowseDirectoryResponse> {
+      const params = new URLSearchParams();
+      if (path !== undefined) {
+        params.set('path', path);
+      }
+      if (includeHidden !== undefined) {
+        params.set('include_hidden', includeHidden ? 'true' : 'false');
+      }
+      const qs = params.toString();
+      const query = qs.length > 0 ? `?${qs}` : '';
+      return fetchJson(
+        `${normalizedBase}/api/fs/browse${query}`,
+        { method: 'GET' },
+        (raw) => parseBrowseDirectoryResponse(raw, 'BrowseDirectoryResponse'),
+      );
+    },
+
+    createDirectory(
+      req: CreateDirectoryRequest,
+    ): Promise<BrowseDirectoryResponse> {
+      return fetchJson(
+        `${normalizedBase}/api/fs/mkdir`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        (raw) => parseBrowseDirectoryResponse(raw, 'BrowseDirectoryResponse'),
+      );
+    },
+
+    listSessions(projectId?: ProjectId): Promise<Session[]> {
+      const query =
+        projectId !== undefined
+          ? `?project_id=${encodeURIComponent(projectId)}`
+          : '';
+      return fetchJson(
+        `${normalizedBase}/api/sessions${query}`,
+        { method: 'GET' },
+        (raw) =>
+          expectArray(raw, 'Session[]').map((item, idx) =>
+            parseSession(item, `Session[${String(idx)}]`),
+          ),
+      );
+    },
+
+    createSession(req: CreateSessionRequest): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    getSession(sessionId: SessionId): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}`,
+        { method: 'GET' },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    updateSession(
+      sessionId: SessionId,
+      req: UpdateSessionRequest,
+    ): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    deleteSession(sessionId: SessionId): Promise<void> {
+      return fetchVoid(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}`,
+        { method: 'DELETE' },
+      );
+    },
+
+    addSessionTurn(
+      sessionId: SessionId,
+      req: CreateSessionTurnInput,
+    ): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/turns`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    updateSessionTurn(
+      sessionId: SessionId,
+      turnId: TurnId,
+      req: UpdateSessionTurnRequest,
+    ): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    deleteSessionTurn(sessionId: SessionId, turnId: TurnId): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}`,
+        { method: 'DELETE' },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    createSessionCard(
+      sessionId: SessionId,
+      req: CreateSessionCardRequest,
+    ): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/cards`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    updateSessionCard(
+      sessionId: SessionId,
+      cardId: CardId,
+      req: UpdateSessionCardRequest,
+    ): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/cards/${encodeURIComponent(cardId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    deleteSessionCard(sessionId: SessionId, cardId: CardId): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/cards/${encodeURIComponent(cardId)}`,
+        { method: 'DELETE' },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    listAttention(): Promise<AttentionItem[]> {
+      return fetchJson(
+        `${normalizedBase}/api/attention`,
+        { method: 'GET' },
+        (raw) =>
+          expectArray(raw, 'AttentionItem[]').map((item, idx) =>
+            parseAttentionItem(item, `AttentionItem[${String(idx)}]`),
+          ),
+      );
+    },
+  };
+}

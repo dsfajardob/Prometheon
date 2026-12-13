@@ -1,7 +1,9 @@
 import type { ReactElement } from 'react';
-import { createPluginRegistry } from '@prometheon/contracts';
+import { CANONICAL_PORTS, createPluginRegistry } from '@prometheon/contracts';
 import type {
+  FlowGateRole,
   FlowNode,
+  FlowTurnDef,
   NodeRuntimeState,
 } from '@prometheon/contracts';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -10,12 +12,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   LoopPackageContainer,
   STARTER_NODE_PLUGINS,
+  TurnGroupContainer,
+  endNodePlugin,
   extractQuotaUiProps,
   formatBreakReason,
   harnessNodePlugin,
   inputNodePlugin,
   loopControllerNodePlugin,
+  startNodePlugin,
 } from './index';
+import type { TurnGroupTone } from './index';
 
 afterEach(() => {
   cleanup();
@@ -32,8 +38,11 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
 
     const registry = createPluginRegistry(STARTER_NODE_PLUGINS, []);
     expect(registry.nodes.Input.kind).toBe('Input');
+    expect(registry.nodes.Input.displayName).toBe('Input');
     expect(registry.nodes.Harness.kind).toBe('Harness');
+    expect(registry.nodes.Harness.displayName).toBe('Agent');
     expect(registry.nodes.LoopController.kind).toBe('LoopController');
+    expect(registry.nodes.LoopController.displayName).toBe('Loop');
   });
 
   it('extracts QuotaStatus UI props and formats all BreakReason variants exhaustively', () => {
@@ -207,7 +216,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
 
     render(<ConfigEditor node={node} onChange={onChange} />);
 
-    fireEvent.click(screen.getByTestId('input-mode-Workspace'));
+    fireEvent.click(screen.getByTestId('input-media-kind-Workspace'));
 
     expect(onChange).toHaveBeenCalledTimes(1);
     const updated = onChange.mock.calls[0]?.[0];
@@ -222,6 +231,58 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       expect(value !== 'Skip' && 'Workspace' in value).toBe(true);
     }
     expect(updated.outputs[0]?.data_type).toBe('Workspace');
+    expect(updated.ui_meta?.input_media_kind).toBe('Workspace');
+  });
+
+  it('switches InputNode cleanly across Workspace, Text, Code, Image, and Video and renders media-kind badge', () => {
+    const initial = inputNodePlugin.createDefaultNode('in_media', { x: 0, y: 0 });
+    const onChange = vi.fn<(updated: FlowNode) => void>();
+    const ConfigEditor = inputNodePlugin.ConfigEditorComponent;
+    const InputCard = inputNodePlugin.CardComponent;
+
+    expect(ConfigEditor).toBeDefined();
+    if (ConfigEditor === undefined) {
+      return;
+    }
+
+    const { rerender } = render(
+      <ConfigEditor node={initial} onChange={onChange} />,
+    );
+
+    const sequence: Array<{
+      readonly mediaKind: 'Workspace' | 'Code' | 'Image' | 'Video' | 'Text';
+      readonly expectedPortType: 'Workspace' | 'Text' | 'Asset';
+    }> = [
+      { mediaKind: 'Workspace', expectedPortType: 'Workspace' },
+      { mediaKind: 'Code', expectedPortType: 'Text' },
+      { mediaKind: 'Image', expectedPortType: 'Asset' },
+      { mediaKind: 'Video', expectedPortType: 'Asset' },
+      { mediaKind: 'Text', expectedPortType: 'Text' },
+    ];
+
+    let currentNode = initial;
+    for (const step of sequence) {
+      fireEvent.click(
+        screen.getByTestId(`input-media-kind-${step.mediaKind}`),
+      );
+      const latest = onChange.mock.calls[onChange.mock.calls.length - 1]?.[0];
+      expect(latest).toBeDefined();
+      if (latest === undefined) {
+        return;
+      }
+      expect(latest.outputs[0]?.data_type).toBe(step.expectedPortType);
+      expect(latest.ui_meta?.input_media_kind).toBe(step.mediaKind);
+      currentNode = latest;
+      rerender(<ConfigEditor node={currentNode} onChange={onChange} />);
+
+      const { unmount } = renderInReactFlow(
+        <InputCard node={currentNode} selected={false} runtime={undefined} />,
+      );
+      expect(screen.getByTestId('input-node-media-badge').textContent).toBe(
+        step.mediaKind,
+      );
+      unmount();
+    }
   });
 
   it('renders HarnessNode card with handles and RolledBack + QuotaStatus.Exhausted telemetry', () => {
@@ -602,5 +663,427 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     );
     expect(container.querySelector('[data-handleid="metrics"]')).not.toBeNull();
     expect(container.querySelector('input[type="password"]')).toBeNull();
+  });
+
+  it('Agent node card renders visible OutputKind badges (Code, Asset, Any, Cards, Verdict, Text) and Turn badge', () => {
+    const baseAgent = harnessNodePlugin.createDefaultNode('agent_card_1', {
+      x: 100,
+      y: 100,
+    });
+    const AgentCardComp = harnessNodePlugin.CardComponent;
+
+    const cases: Array<{
+      readonly outputKind: 'Code' | 'Asset' | 'Any' | 'Cards' | 'Verdict' | 'Text';
+      readonly expectedLabel: string;
+      readonly turnId: string | null;
+    }> = [
+      { outputKind: 'Code', expectedLabel: 'Output: Code', turnId: 'turn-1' },
+      { outputKind: 'Asset', expectedLabel: 'Output: Asset', turnId: 'turn-2' },
+      { outputKind: 'Any', expectedLabel: 'Output: Any', turnId: null },
+      {
+        outputKind: 'Cards',
+        expectedLabel: 'Output: Cards (Placeholder)',
+        turnId: 'turn-pm',
+      },
+      { outputKind: 'Verdict', expectedLabel: 'Output: Verdict', turnId: 'turn-qa' },
+      { outputKind: 'Text', expectedLabel: 'Output: Text', turnId: 'turn-spec' },
+    ];
+
+    for (const entry of cases) {
+      const node: FlowNode = {
+        ...baseAgent,
+        label: `Agent ${entry.outputKind}`,
+        ui_meta: {
+          agent_role: 'Configured Role',
+          agent_output_kind: entry.outputKind,
+          turn_id: entry.turnId,
+        },
+      };
+      const { unmount } = renderInReactFlow(
+        <AgentCardComp node={node} selected={false} runtime={undefined} />,
+      );
+
+      expect(screen.getByTestId('agent-node-output-kind').textContent).toBe(
+        entry.expectedLabel,
+      );
+      if (entry.turnId !== null) {
+        expect(screen.getByTestId('agent-node-turn-badge').textContent).toContain(
+          entry.turnId,
+        );
+      } else {
+        expect(screen.queryByTestId('agent-node-turn-badge')).toBeNull();
+      }
+      unmount();
+    }
+  });
+
+  it('Agent ConfigEditor updates OutputKind, Turn ID, and Agent Preset / Role', () => {
+    const node = harnessNodePlugin.createDefaultNode('agent_cfg', { x: 0, y: 0 });
+    const onChange = vi.fn<(updated: FlowNode) => void>();
+    const ConfigEditor = harnessNodePlugin.ConfigEditorComponent;
+
+    expect(ConfigEditor).toBeDefined();
+    if (ConfigEditor === undefined) {
+      return;
+    }
+
+    render(<ConfigEditor node={node} onChange={onChange} />);
+
+    fireEvent.click(screen.getByTestId('agent-node-preset-nano-banana-artist'));
+    const presetUpdated = onChange.mock.calls[0]?.[0];
+    expect(presetUpdated?.label).toBe('Nano Banana Artist');
+    expect(presetUpdated?.ui_meta?.agent_output_kind).toBe('Asset');
+    if (presetUpdated !== undefined && 'Harness' in presetUpdated.kind) {
+      expect(presetUpdated.kind.Harness.cli_bin).toBe('agy');
+    }
+
+    fireEvent.change(screen.getByTestId('agent-node-output-select'), {
+      target: { value: 'Cards' },
+    });
+    const outputUpdated = onChange.mock.calls[1]?.[0];
+    expect(outputUpdated?.ui_meta?.agent_output_kind).toBe('Cards');
+
+    fireEvent.change(screen.getByTestId('agent-node-turn-input'), {
+      target: { value: 'turn-42' },
+    });
+    const turnUpdated = onChange.mock.calls[2]?.[0];
+    expect(turnUpdated?.ui_meta?.turn_id).toBe('turn-42');
+  });
+
+  it('LoopPackageContainer shows loop_member_ids agent count and break guard summary', () => {
+    const baseLoop = loopControllerNodePlugin.createDefaultNode('loop_members', {
+      x: 0,
+      y: 0,
+    });
+    const loopWithMembers: FlowNode = {
+      ...baseLoop,
+      ui_meta: {
+        loop_member_ids: ['agent-dev', 'agent-qa'],
+      },
+    };
+
+    renderInReactFlow(
+      <LoopPackageContainer
+        node={loopWithMembers}
+        selected={false}
+        runtime={undefined}
+      />,
+    );
+
+    expect(
+      screen.getByTestId('loop-member-count-loop_members').textContent,
+    ).toBe('2 agents in loop');
+    expect(
+      screen.getByTestId('loop-guards-summary-loop_members').textContent,
+    ).toContain('5 rounds');
+  });
+
+  it('registers Start and End plugins in PluginRegistry, renders capsule nodes with canonical handles, and supports label editing', () => {
+    const registry = createPluginRegistry(STARTER_NODE_PLUGINS, []);
+    expect(registry.nodes.Start.kind).toBe('Start');
+    expect(registry.nodes.Start.displayName).toBe('Start');
+    expect(registry.nodes.End.kind).toBe('End');
+    expect(registry.nodes.End.displayName).toBe('End');
+
+    const startNode = startNodePlugin.createDefaultNode('start_1', { x: 0, y: 0 });
+    const startPorts = startNodePlugin.getPorts(startNode);
+    expect(startPorts.inputs).toHaveLength(0);
+    expect(startPorts.outputs).toHaveLength(1);
+    expect(startPorts.outputs[0]?.id).toBe(CANONICAL_PORTS.START_OUT);
+
+    const StartCard = startNodePlugin.CardComponent;
+    const { container: startContainer } = renderInReactFlow(
+      <StartCard node={startNode} selected={false} runtime={undefined} />,
+    );
+    expect(screen.getByTestId('node-card-start_1').textContent).toContain('Start');
+    expect(
+      startContainer.querySelector(
+        `[data-handleid="${CANONICAL_PORTS.START_OUT}"]`,
+      ),
+    ).not.toBeNull();
+
+    const StartEditor = startNodePlugin.ConfigEditorComponent;
+    expect(StartEditor).toBeDefined();
+    if (StartEditor !== undefined) {
+      const onStartChange = vi.fn<(updated: FlowNode) => void>();
+      render(<StartEditor node={startNode} onChange={onStartChange} />);
+      fireEvent.change(screen.getByTestId('start-node-label-input-start_1'), {
+        target: { value: 'Begin Flow' },
+      });
+      expect(onStartChange.mock.calls[0]?.[0]?.label).toBe('Begin Flow');
+    }
+
+    cleanup();
+
+    const endNode = endNodePlugin.createDefaultNode('end_1', { x: 500, y: 0 });
+    const endPorts = endNodePlugin.getPorts(endNode);
+    expect(endPorts.inputs).toHaveLength(1);
+    expect(endPorts.inputs[0]?.id).toBe(CANONICAL_PORTS.END_IN);
+    expect(endPorts.outputs).toHaveLength(0);
+
+    const EndCard = endNodePlugin.CardComponent;
+    const { container: endContainer } = renderInReactFlow(
+      <EndCard node={endNode} selected={false} runtime={undefined} />,
+    );
+    expect(screen.getByTestId('node-card-end_1').textContent).toContain('End');
+    expect(
+      endContainer.querySelector(`[data-handleid="${CANONICAL_PORTS.END_IN}"]`),
+    ).not.toBeNull();
+
+    const EndEditor = endNodePlugin.ConfigEditorComponent;
+    expect(EndEditor).toBeDefined();
+    if (EndEditor !== undefined) {
+      const onEndChange = vi.fn<(updated: FlowNode) => void>();
+      render(<EndEditor node={endNode} onChange={onEndChange} />);
+      fireEvent.change(screen.getByTestId('end-node-label-input-end_1'), {
+        target: { value: 'Ship It' },
+      });
+      expect(onEndChange.mock.calls[0]?.[0]?.label).toBe('Ship It');
+    }
+  });
+
+  it('renders TurnGroupContainer with title, completion indicator, subtitle/member count, tones, and consultAgentNames pills', () => {
+    const specTurn: FlowTurnDef = {
+      id: 'turn-spec',
+      order_index: 1,
+      title: 'Spec',
+      description: 'Specification turn',
+    };
+
+    const tones: readonly TurnGroupTone[] = [
+      'slate',
+      'violet',
+      'emerald',
+      'amber',
+      'sky',
+    ];
+
+    for (const tone of tones) {
+      const { unmount } = render(
+        <TurnGroupContainer
+          turn={specTurn}
+          tone={tone}
+          width={280}
+          height={220}
+          memberCount={2}
+          completedCount={2}
+          subtitle="2/2 · 3 min 9 s"
+          consultAgentNames={['Backend Dev', 'Frontend Dev']}
+          active
+        />,
+      );
+
+      const box = screen.getByTestId('turn-group-container-turn-spec');
+      expect(box.getAttribute('data-turn-tone')).toBe(tone);
+      expect(box.getAttribute('data-turn-active')).toBe('true');
+      expect(box.style.width).toBe('280px');
+      expect(box.style.height).toBe('220px');
+      expect(
+        screen.getByTestId('turn-group-indicator-turn-spec').textContent,
+      ).toBe('✓');
+      expect(box.textContent).toContain('Spec');
+      expect(
+        screen.getByTestId('turn-group-subtitle-turn-spec').textContent,
+      ).toBe('2/2 · 3 min 9 s');
+
+      const consults = screen.getByTestId('turn-group-consults-turn-spec');
+      expect(consults.textContent).toContain('Backend Dev');
+      expect(consults.textContent).toContain('Frontend Dev');
+
+      unmount();
+    }
+
+    const integrationTurn: FlowTurnDef = {
+      id: 'turn-integration',
+      order_index: 5,
+      title: 'Integration',
+      description: 'Integration turn',
+    };
+
+    render(
+      <TurnGroupContainer
+        turn={integrationTurn}
+        tone="sky"
+        width={420}
+        height={260}
+        memberCount={3}
+        completedCount={1}
+      />,
+    );
+
+    expect(
+      screen.getByTestId('turn-group-indicator-turn-integration').textContent,
+    ).toBe('5');
+    expect(
+      screen.getByTestId('turn-group-subtitle-turn-integration').textContent,
+    ).toBe('3 nodes');
+    expect(
+      screen.queryByTestId('turn-group-consults-turn-integration'),
+    ).toBeNull();
+  });
+
+  it('renders HarnessNode AutoDecision, LoopRouter, and HumanReview gate_role variants with canonical ports and supports gate_role ConfigEditor updates', () => {
+    const baseNode = harnessNodePlugin.createDefaultNode('gate_agent', {
+      x: 200,
+      y: 120,
+    });
+    const ports = harnessNodePlugin.getPorts(baseNode);
+    const AgentCardComp = harnessNodePlugin.CardComponent;
+
+    const gateCases: Array<{
+      readonly gateRole: FlowGateRole;
+      readonly label: string;
+      readonly expectedBadgeSnippet: string;
+    }> = [
+      {
+        gateRole: 'AutoDecision',
+        label: 'select cards · auto',
+        expectedBadgeSnippet: '◇ auto',
+      },
+      {
+        gateRole: 'LoopRouter',
+        label: 'Router',
+        expectedBadgeSnippet: '⇄ ▷ Router',
+      },
+      {
+        gateRole: 'HumanReview',
+        label: 'You · auto',
+        expectedBadgeSnippet: 'You · auto',
+      },
+    ];
+
+    for (const entry of gateCases) {
+      const node: FlowNode = {
+        ...baseNode,
+        label: entry.label,
+        ui_meta: {
+          gate_role: entry.gateRole,
+          agent_output_kind: 'Verdict',
+          turn_id: 'turn-3',
+        },
+      };
+
+      const { container, unmount } = renderInReactFlow(
+        <AgentCardComp node={node} selected={false} runtime={undefined} />,
+      );
+
+      expect(
+        screen.getByTestId('node-card-gate_agent').getAttribute('data-gate-role'),
+      ).toBe(entry.gateRole);
+      expect(screen.getByTestId('agent-node-gate-badge').textContent).toContain(
+        entry.expectedBadgeSnippet,
+      );
+      expect(screen.getByTestId('agent-node-output-kind').textContent).toBe(
+        'Output: Verdict',
+      );
+      expect(screen.getByTestId('agent-node-turn-badge').textContent).toContain(
+        'turn-3',
+      );
+
+      for (const port of ports.inputs) {
+        expect(
+          container.querySelector(
+            `[data-testid="port-row-in-${port.id}"] [data-handleid="${port.id}"]`,
+          ),
+        ).not.toBeNull();
+      }
+      for (const port of ports.outputs) {
+        expect(
+          container.querySelector(
+            `[data-testid="port-row-out-${port.id}"] [data-handleid="${port.id}"]`,
+          ),
+        ).not.toBeNull();
+      }
+
+      unmount();
+    }
+
+    const ConfigEditor = harnessNodePlugin.ConfigEditorComponent;
+    expect(ConfigEditor).toBeDefined();
+    if (ConfigEditor === undefined) {
+      return;
+    }
+
+    const onChange = vi.fn<(updated: FlowNode) => void>();
+    render(<ConfigEditor node={baseNode} onChange={onChange} />);
+
+    fireEvent.change(screen.getByTestId('agent-node-gate-role-select'), {
+      target: { value: 'LoopRouter' },
+    });
+    expect(onChange.mock.calls[0]?.[0]?.ui_meta?.gate_role).toBe('LoopRouter');
+
+    fireEvent.change(screen.getByTestId('agent-node-gate-role-select'), {
+      target: { value: '' },
+    });
+    expect(onChange.mock.calls[1]?.[0]?.ui_meta?.gate_role).toBeNull();
+  });
+
+  it('TurnGroupContainer supports interactive selection, + Agent button without triggering select, and inline rename commit/cancel', () => {
+    const turn: FlowTurnDef = {
+      id: 'turn-build',
+      order_index: 2,
+      title: 'Implementation',
+      description: 'Build turn',
+    };
+    const onSelectTurn = vi.fn<(turnId: string) => void>();
+    const onAddAgentToTurn = vi.fn<(turnId: string) => void>();
+    const onRenameTurn = vi.fn<(turnId: string, nextTitle: string) => void>();
+
+    render(
+      <TurnGroupContainer
+        turn={turn}
+        tone="violet"
+        width={340}
+        height={240}
+        memberCount={1}
+        consultAgentNames={['QA Reviewer']}
+        onSelectTurn={onSelectTurn}
+        onAddAgentToTurn={onAddAgentToTurn}
+        onRenameTurn={onRenameTurn}
+      />,
+    );
+
+    const container = screen.getByTestId('turn-group-container-turn-build');
+    expect(container.className).toContain('pointer-events-none');
+    const dragHeader = container.querySelector('.turn-group-drag-handle');
+    expect(dragHeader).not.toBeNull();
+    expect(dragHeader?.className).toContain('pointer-events-auto');
+    expect(
+      screen.getByTestId('turn-group-consults-turn-build').className,
+    ).toContain('pointer-events-auto');
+
+    // Clicking the header calls onSelectTurn
+    fireEvent.click(screen.getByTestId('turn-group-subtitle-turn-build'));
+    expect(onSelectTurn).toHaveBeenCalledTimes(1);
+    expect(onSelectTurn).toHaveBeenCalledWith('turn-build');
+
+    // Clicking + Agent calls onAddAgentToTurn without triggering onSelectTurn
+    fireEvent.click(screen.getByTestId('turn-group-add-agent-turn-build'));
+    expect(onAddAgentToTurn).toHaveBeenCalledTimes(1);
+    expect(onAddAgentToTurn).toHaveBeenCalledWith('turn-build');
+    expect(onSelectTurn).toHaveBeenCalledTimes(1);
+
+    // Inline rename: Escape cancels without calling onRenameTurn
+    fireEvent.click(screen.getByTestId('turn-group-rename-btn-turn-build'));
+    expect(onSelectTurn).toHaveBeenCalledTimes(1);
+    const cancelInput = screen.getByTestId(
+      'turn-group-rename-input-turn-build',
+    );
+    expect(cancelInput).toBeInstanceOf(HTMLInputElement);
+    fireEvent.change(cancelInput, { target: { value: 'Discarded Title' } });
+    fireEvent.keyDown(cancelInput, { key: 'Escape' });
+    expect(onRenameTurn).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('turn-group-rename-input-turn-build')).toBeNull();
+
+    // Inline rename: Enter commits trimmed non-empty title
+    fireEvent.click(screen.getByTestId('turn-group-rename-btn-turn-build'));
+    const commitInput = screen.getByTestId(
+      'turn-group-rename-input-turn-build',
+    );
+    fireEvent.change(commitInput, { target: { value: '  Backend Build  ' } });
+    fireEvent.keyDown(commitInput, { key: 'Enter' });
+    expect(onRenameTurn).toHaveBeenCalledTimes(1);
+    expect(onRenameTurn).toHaveBeenCalledWith('turn-build', 'Backend Build');
+    expect(screen.queryByTestId('turn-group-rename-input-turn-build')).toBeNull();
   });
 });

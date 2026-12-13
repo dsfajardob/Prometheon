@@ -7,13 +7,18 @@
 
 //! Axum HTTP/WS orchestration daemon and SQLite WAL persistence (Phase C1).
 
+pub mod agent_configs;
 pub mod db;
 pub mod error;
+pub mod flow_configs;
 pub mod folder_probe;
+pub mod fs_browse;
 pub mod projects_db;
 pub mod projects_routes;
 pub mod routes;
 pub mod run_manager;
+pub mod sessions_db;
+pub mod sessions_routes;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
@@ -113,7 +118,12 @@ impl RunningDaemon {
 /// binds the configured TCP listener (including `127.0.0.1:0`), and spawns the Axum HTTP/WS server
 /// using the default host-native [`HostCliProviderDetector`].
 pub async fn start_daemon(config: DaemonConfig) -> Result<RunningDaemon, DaemonError> {
-    start_daemon_with_detector(config, Arc::new(HostCliProviderDetector::new())).await
+    let data_dir = config.data_dir.clone();
+    let daemon =
+        start_daemon_with_detector(config, Arc::new(HostCliProviderDetector::new())).await?;
+    agent_configs::seed_preconfigured_agents(&daemon.state().db, &data_dir).await?;
+    flow_configs::ensure_flow_templates_seeded(&data_dir).await?;
+    Ok(daemon)
 }
 
 /// Same as [`start_daemon`], accepting a custom [`CliProviderDetector`] implementation (e.g.,
@@ -147,6 +157,7 @@ pub async fn start_daemon_with_detector(
     ));
 
     let state = AppState {
+        data_dir: config.data_dir.clone(),
         db,
         asset_store,
         run_manager,

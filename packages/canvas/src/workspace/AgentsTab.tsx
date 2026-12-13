@@ -1,33 +1,55 @@
-import { useMemo, useState } from 'react';
-import type { ReactElement } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import type { FormEvent, ReactElement } from 'react';
 import { ALL_CLI_PROVIDER_IDS } from '@prometheon/contracts';
 import type {
+  AgentCategory,
+  AgentConfigFileDocument,
   AgentId,
   AgentProfile,
+  CliProviderId,
   CreateAgentProfileRequest,
   DetectedProvider,
+  EffortLevel,
+  ExecuteHarnessCommandRequest,
+  ExecuteHarnessCommandResponse,
+  OutputContract,
   ProjectId,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
-import { Spec002ApiError, mapApiErrorsToFields } from '@prometheon/domain';
 import {
+  Spec002ApiError,
+  buildAgentConfigFileDocument,
+  getHarnessClass,
+  mapApiErrorsToFields,
+  useNavigationStore,
+} from '@prometheon/domain';
+import type { HarnessConfigApiClient } from '@prometheon/domain';
+import {
+  AGENT_BUILDER_PRESETS,
   AgentCard,
-  AgentProfileForm,
+  InsideAgentEditor,
+  createDefaultAgentUiMetadata,
+  getAgentCategoryMeta,
   getDefaultProviderDisplayName,
 } from '@prometheon/nodes';
-import { Badge, Button, DrawerShell, ErrorBanner } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner } from '@prometheon/ui';
 import {
-  Bot,
+  ArrowLeft,
   CheckCircle2,
   CircleSlash,
+  LayoutGrid,
+  List,
   Plus,
   RefreshCw,
-  ShieldCheck,
+  Sparkles,
   Terminal,
+  X,
 } from 'lucide-react';
 import { extractSubmissionError } from './shared';
 
 export type AgentScopeFilter = 'all' | 'global' | 'project';
+export type AgentViewMode = 'cards' | 'list';
+export type AgentCategoryFilter = 'All' | AgentCategory;
 
 export interface AgentsTabProps {
   readonly projectId: ProjectId | null;
@@ -38,7 +60,9 @@ export interface AgentsTabProps {
   readonly loadingAgents?: boolean | undefined;
   readonly errorMessage?: string | null | undefined;
   readonly fieldErrors?: Readonly<Record<string, string>> | undefined;
-  readonly onRefreshProviders: () => Promise<readonly DetectedProvider[] | void> | void;
+  readonly onRefreshProviders: () =>
+    | Promise<readonly DetectedProvider[] | void>
+    | void;
   readonly onCreateAgent: (
     req: CreateAgentProfileRequest,
   ) => Promise<AgentProfile | null | void> | void;
@@ -49,14 +73,15 @@ export interface AgentsTabProps {
   readonly onDuplicateAgent: (
     agent: AgentProfile,
   ) => Promise<AgentProfile | null | void> | void;
-  readonly onDeleteAgent: (
-    id: AgentId,
-  ) => Promise<boolean | void> | void;
+  readonly onDeleteAgent: (id: AgentId) => Promise<boolean | void> | void;
   readonly onClearErrors?: (() => void) | undefined;
+  readonly onOpenLibrary?: (() => void) | undefined;
+  readonly onLoadStarterAgents?: (() => void | Promise<void>) | undefined;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
 }
 
-type DrawerState =
-  | { readonly mode: 'create' }
+type EditorState =
+  | { readonly mode: 'create'; readonly draftAgent?: AgentProfile | undefined }
   | { readonly mode: 'edit'; readonly agent: AgentProfile };
 
 interface ProviderStripEntry {
@@ -73,6 +98,32 @@ const SCOPE_FILTER_OPTIONS: readonly {
   { id: 'all', label: 'All' },
   { id: 'global', label: 'Global Library' },
   { id: 'project', label: 'Project Only' },
+];
+
+const CATEGORY_DISPLAY_ORDER: readonly AgentCategory[] = [
+  'Cli',
+  'Dev',
+  'Artist',
+  'Product',
+  'Qa',
+  'Research',
+  'Writer',
+  'None',
+];
+
+const CORE_FILTER_CATEGORIES: readonly AgentCategory[] = [
+  'Cli',
+  'Dev',
+  'Artist',
+  'Product',
+  'Qa',
+];
+
+const CHAT_PROMPT_SUGGESTIONS: readonly string[] = [
+  'Rust backend architect on Claude',
+  '3D asset and texture artist',
+  'Strict QA reviewer that verifies builds',
+  'Product manager drafting technical specs',
 ];
 
 function buildProviderStripEntries(
@@ -183,6 +234,153 @@ function filterAgentsByScope(
   }
 }
 
+function resolveProviderFromDescription(
+  lowerText: string,
+  providers: readonly DetectedProvider[],
+): CliProviderId {
+  const candidates: ReadonlyArray<{
+    readonly keywords: readonly string[];
+    readonly provider: CliProviderId;
+  }> = [
+    { keywords: ['claude'], provider: 'ClaudeCode' },
+    { keywords: ['codex', 'gpt', 'openai'], provider: 'Codex' },
+    { keywords: ['antigravity', 'gemini', 'agy'], provider: 'Antigravity' },
+    { keywords: ['opencode'], provider: 'OpenCode' },
+    { keywords: ['hermes'], provider: 'Hermes' },
+    { keywords: ['pi '], provider: 'Pi' },
+  ];
+
+  for (const candidate of candidates) {
+    if (candidate.keywords.some((kw) => lowerText.includes(kw))) {
+      const matched = providers.find((p) => p.id === candidate.provider);
+      if (matched !== undefined && matched.installed) {
+        return candidate.provider;
+      }
+    }
+  }
+
+  const firstInstalled = providers.find((p) => p.installed);
+  return firstInstalled !== undefined ? firstInstalled.id : 'ClaudeCode';
+}
+
+function buildOutputContractForKind(
+  kind: 'Any' | 'Text' | 'Code' | 'Data' | 'Verdict' | 'Asset' | 'Cards',
+): OutputContract {
+  switch (kind) {
+    case 'Any':
+      return { kind: 'any' };
+    case 'Text':
+      return { kind: 'text', expected_files: ['docs/spec.md'] };
+    case 'Code':
+      return { kind: 'code', check_command: null };
+    case 'Data':
+      return { kind: 'data', json_schema: null };
+    case 'Verdict':
+      return { kind: 'verdict' };
+    case 'Asset':
+      return {
+        kind: 'asset',
+        accepted_mimes: ['image/png', 'model/gltf-binary'],
+      };
+    case 'Cards':
+      return {
+        kind: 'cards',
+        placeholder_note: 'Kanban board cards output (placeholder)',
+      };
+    default:
+      return kind satisfies never;
+  }
+}
+
+function buildDraftAgentFromDescription(
+  description: string,
+  providers: readonly DetectedProvider[],
+  projectId: ProjectId | null,
+): AgentProfile {
+  const trimmed = description.trim();
+  const lower = trimmed.toLowerCase();
+
+  let matchedPreset = AGENT_BUILDER_PRESETS[2]; // Backend Dev fallback
+  if (lower.includes('artist') || lower.includes('3d') || lower.includes('image') || lower.includes('asset')) {
+    matchedPreset =
+      AGENT_BUILDER_PRESETS.find((p) => p.id === 'artist') ?? matchedPreset;
+  } else if (lower.includes('qa') || lower.includes('review') || lower.includes('test')) {
+    matchedPreset =
+      AGENT_BUILDER_PRESETS.find((p) => p.id === 'qa-reviewer') ??
+      matchedPreset;
+  } else if (lower.includes('product') || lower.includes('pm') || lower.includes('spec')) {
+    matchedPreset =
+      AGENT_BUILDER_PRESETS.find((p) => p.id === 'pm') ?? matchedPreset;
+  } else if (lower.includes('architect')) {
+    matchedPreset =
+      AGENT_BUILDER_PRESETS.find((p) => p.id === 'architect') ?? matchedPreset;
+  } else if (lower.includes('frontend') || lower.includes('react') || lower.includes('ui')) {
+    matchedPreset =
+      AGENT_BUILDER_PRESETS.find((p) => p.id === 'frontend-dev') ??
+      matchedPreset;
+  } else if (lower.includes('raw') || lower.includes('cli')) {
+    matchedPreset =
+      AGENT_BUILDER_PRESETS.find((p) => p.id === 'raw-cli') ?? matchedPreset;
+  }
+
+  let category: AgentCategory = matchedPreset?.category ?? 'Dev';
+  if (lower.includes('research') || lower.includes('spike')) {
+    category = 'Research';
+  } else if (lower.includes('writer') || lower.includes('doc')) {
+    category = 'Writer';
+  }
+
+  const providerId = resolveProviderFromDescription(lower, providers);
+  const detectedProvider = providers.find((p) => p.id === providerId);
+  const defaultModel =
+    detectedProvider?.catalog_models[0]?.id ?? 'claude-sonnet-4-6';
+
+  const now = Date.now();
+  const baseUi = createDefaultAgentUiMetadata();
+
+  return {
+    id: '__draft__',
+    project_id: projectId,
+    name:
+      trimmed.length > 0 && trimmed.length <= 40
+        ? trimmed
+        : (matchedPreset?.name ?? 'Custom Agent'),
+    role: trimmed.length > 0 ? trimmed : (matchedPreset?.role ?? 'Specialist Agent'),
+    avatar_cas_hash: null,
+    runtime: {
+      runtime_kind: 'cli_harness',
+      provider: providerId,
+      model: defaultModel,
+      effort: null,
+      system_prompt: matchedPreset?.systemPrompt ?? '',
+      main_prompt: matchedPreset?.mainPrompt ?? '',
+      tools: {
+        read: matchedPreset?.tools.read ?? true,
+        edit: matchedPreset?.tools.edit ?? true,
+        shell: matchedPreset?.tools.shell ?? false,
+        web: matchedPreset?.tools.web ?? false,
+        library_item_ids: [],
+      },
+    },
+    output_contract: buildOutputContractForKind(
+      matchedPreset?.outputKind ?? 'Code',
+    ),
+    budgets: {
+      timeout_secs: 1800,
+      max_turns: 50,
+      max_consults: 10,
+    },
+    ui_meta: {
+      ...baseUi,
+      category,
+      icon_glyph: matchedPreset?.iconGlyph ?? '*',
+      icon_color: matchedPreset?.iconColor ?? 'rose',
+    },
+    created_at_utc_ms: now,
+    updated_at_utc_ms: now,
+  };
+}
+
 export function AgentsTab(props: AgentsTabProps): ReactElement {
   const {
     projectId,
@@ -199,10 +397,19 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onDuplicateAgent,
     onDeleteAgent,
     onClearErrors,
+    onOpenLibrary,
+    onLoadStarterAgents,
+    harnessClient,
   } = props;
 
   const [scopeFilter, setScopeFilter] = useState<AgentScopeFilter>('all');
-  const [drawerState, setDrawerState] = useState<DrawerState | null>(null);
+  const [categoryFilter, setCategoryFilter] =
+    useState<AgentCategoryFilter>('All');
+  const [viewMode, setViewMode] = useState<AgentViewMode>('cards');
+  const [showArchived, setShowArchived] = useState<boolean>(false);
+  const [editorState, setEditorState] = useState<EditorState | null>(null);
+  const [isChatModalOpen, setIsChatModalOpen] = useState<boolean>(false);
+  const [chatPrompt, setChatPrompt] = useState<string>('');
   const [refreshingProviders, setRefreshingProviders] =
     useState<boolean>(false);
   const [submittingForm, setSubmittingForm] = useState<boolean>(false);
@@ -210,6 +417,78 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const [localFormErrors, setLocalFormErrors] = useState<
     Record<string, string>
   >({});
+  const [loadedConfigState, setLoadedConfigState] = useState<{
+    readonly agentId: AgentId;
+    readonly doc: AgentConfigFileDocument;
+  } | null>(null);
+
+  const editingAgentId: AgentId | null =
+    editorState !== null && editorState.mode === 'edit'
+      ? editorState.agent.id
+      : null;
+
+  useEffect(() => {
+    if (editingAgentId === null || harnessClient === undefined) {
+      return undefined;
+    }
+    let cancelled = false;
+    void harnessClient
+      .getAgentConfigFile(editingAgentId)
+      .then((doc) => {
+        if (!cancelled) {
+          setLoadedConfigState({ agentId: editingAgentId, doc });
+        }
+      })
+      .catch((): void => {
+        // Offline fallback uses buildAgentConfigFileDocument below.
+      });
+    return (): void => {
+      cancelled = true;
+    };
+  }, [editingAgentId, harnessClient]);
+
+  const resolvedConfigDocument: AgentConfigFileDocument | null = useMemo(() => {
+    if (editorState === null || editorState.mode !== 'edit') {
+      return null;
+    }
+    if (
+      loadedConfigState !== null &&
+      loadedConfigState.agentId === editorState.agent.id
+    ) {
+      return loadedConfigState.doc;
+    }
+    return buildAgentConfigFileDocument(editorState.agent);
+  }, [editorState, loadedConfigState]);
+
+  const handleExecuteHarnessCommand = useMemo<
+    | ((
+        agentId: AgentId,
+        req: ExecuteHarnessCommandRequest,
+      ) => Promise<ExecuteHarnessCommandResponse>)
+    | undefined
+  >(() => {
+    if (editorState === null || editorState.mode !== 'edit') {
+      return undefined;
+    }
+    const targetAgent = editorState.agent;
+    const provider: CliProviderId =
+      targetAgent.runtime.runtime_kind === 'cli_harness'
+        ? targetAgent.runtime.provider
+        : 'ClaudeCode';
+    return async (
+      agentId: AgentId,
+      req: ExecuteHarnessCommandRequest,
+    ): Promise<ExecuteHarnessCommandResponse> => {
+      if (harnessClient !== undefined) {
+        try {
+          return await harnessClient.executeAgentCommand(agentId, req);
+        } catch {
+          // Fallback to deterministic offline harness execution when daemon is offline.
+        }
+      }
+      return getHarnessClass(provider).executeOfflineCommand(agentId, req);
+    };
+  }, [editorState, harnessClient]);
 
   const isProjectContext = projectId !== null && projectId.trim().length > 0;
   const effectiveScopeFilter: AgentScopeFilter = isProjectContext
@@ -255,21 +534,79 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     [workspaceAgents, isProjectContext, projectId],
   );
 
-  const visibleAgents = useMemo<readonly AgentProfile[]>(
+  const scopedAndArchiveFilteredAgents = useMemo<readonly AgentProfile[]>(
     () =>
       filterAgentsByScope(
         agents,
         isProjectContext ? projectId : null,
         effectiveScopeFilter,
-      ),
-    [agents, isProjectContext, projectId, effectiveScopeFilter],
+      ).filter((agent) => showArchived || !(agent.ui_meta?.archived ?? false)),
+    [agents, isProjectContext, projectId, effectiveScopeFilter, showArchived],
   );
+
+  const categoryCounts = useMemo<Readonly<Record<AgentCategory, number>>>(() => {
+    const counts: Record<AgentCategory, number> = {
+      None: 0,
+      Cli: 0,
+      Dev: 0,
+      Artist: 0,
+      Product: 0,
+      Qa: 0,
+      Research: 0,
+      Writer: 0,
+    };
+    for (const agent of scopedAndArchiveFilteredAgents) {
+      const cat: AgentCategory = agent.ui_meta?.category ?? 'None';
+      counts[cat] += 1;
+    }
+    return counts;
+  }, [scopedAndArchiveFilteredAgents]);
+
+  const visibleFilterCategories = useMemo<readonly AgentCategory[]>(() => {
+    const extras: AgentCategory[] = [];
+    for (const cat of ['Research', 'Writer', 'None'] as const) {
+      if (categoryCounts[cat] > 0) {
+        extras.push(cat);
+      }
+    }
+    return [...CORE_FILTER_CATEGORIES, ...extras];
+  }, [categoryCounts]);
+
+  const visibleAgents = useMemo<readonly AgentProfile[]>(() => {
+    if (categoryFilter === 'All') {
+      return scopedAndArchiveFilteredAgents;
+    }
+    return scopedAndArchiveFilteredAgents.filter(
+      (agent) => (agent.ui_meta?.category ?? 'None') === categoryFilter,
+    );
+  }, [scopedAndArchiveFilteredAgents, categoryFilter]);
+
+  const groupedAgentSections = useMemo<
+    readonly {
+      readonly category: AgentCategory;
+      readonly agents: readonly AgentProfile[];
+    }[]
+  >(() => {
+    const groups: {
+      readonly category: AgentCategory;
+      readonly agents: readonly AgentProfile[];
+    }[] = [];
+    for (const category of CATEGORY_DISPLAY_ORDER) {
+      const matching = visibleAgents.filter(
+        (agent) => (agent.ui_meta?.category ?? 'None') === category,
+      );
+      if (matching.length > 0) {
+        groups.push({ category, agents: matching });
+      }
+    }
+    return groups;
+  }, [visibleAgents]);
 
   const rosterBannerMessages = useMemo<readonly string[]>(() => {
     if (rosterErrors.length > 0) {
       return rosterErrors;
     }
-    if (drawerState !== null) {
+    if (editorState !== null) {
       return [];
     }
     const messages: string[] = [];
@@ -289,15 +626,15 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       }
     }
     return messages;
-  }, [rosterErrors, drawerState, errorMessage, fieldErrors]);
+  }, [rosterErrors, editorState, errorMessage, fieldErrors]);
 
-  const drawerServerErrors = useMemo<Readonly<Record<string, string>>>(() => {
+  const editorServerErrors = useMemo<Readonly<Record<string, string>>>(() => {
     const merged: Record<string, string> = {
       ...(fieldErrors ?? {}),
       ...localFormErrors,
     };
     if (
-      drawerState !== null &&
+      editorState !== null &&
       Object.keys(merged).length === 0 &&
       errorMessage !== undefined &&
       errorMessage !== null &&
@@ -306,29 +643,31 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       merged['_form'] = errorMessage.trim();
     }
     return merged;
-  }, [fieldErrors, localFormErrors, drawerState, errorMessage]);
+  }, [fieldErrors, localFormErrors, editorState, errorMessage]);
 
   function handleDismissRosterError(): void {
     setRosterErrors([]);
     onClearErrors?.();
   }
 
-  function handleOpenCreateDrawer(): void {
+  function handleOpenCreateEditor(draftAgent?: AgentProfile): void {
     setLocalFormErrors({});
     setRosterErrors([]);
     onClearErrors?.();
-    setDrawerState({ mode: 'create' });
+    setEditorState(
+      draftAgent !== undefined ? { mode: 'create', draftAgent } : { mode: 'create' },
+    );
   }
 
-  function handleOpenEditDrawer(agent: AgentProfile): void {
+  function handleOpenEditEditor(agent: AgentProfile): void {
     setLocalFormErrors({});
     setRosterErrors([]);
     onClearErrors?.();
-    setDrawerState({ mode: 'edit', agent });
+    setEditorState({ mode: 'edit', agent });
   }
 
-  function handleCloseDrawer(): void {
-    setDrawerState(null);
+  function handleCloseEditor(): void {
+    setEditorState(null);
     setLocalFormErrors({});
     onClearErrors?.();
   }
@@ -356,11 +695,43 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     }
   }
 
-  async function runDeleteAgent(agent: AgentProfile): Promise<void> {
+  async function runDeleteAgent(agent: AgentProfile): Promise<boolean> {
     setRosterErrors([]);
     onClearErrors?.();
     try {
-      await onDeleteAgent(agent.id);
+      const deleted = await onDeleteAgent(agent.id);
+      return deleted !== false;
+    } catch (err: unknown) {
+      setRosterErrors(collectRosterErrorMessages(err));
+      return false;
+    }
+  }
+
+  async function handleQuickModelChange(
+    agent: AgentProfile,
+    nextModel: string,
+    nextEffort: EffortLevel | null,
+  ): Promise<void> {
+    if (agent.runtime.runtime_kind !== 'cli_harness') {
+      return;
+    }
+    setRosterErrors([]);
+    onClearErrors?.();
+    const updatePayload: UpdateAgentProfileRequest = {
+      name: agent.name,
+      role: agent.role,
+      avatar_cas_hash: agent.avatar_cas_hash ?? null,
+      runtime: {
+        ...agent.runtime,
+        model: nextModel,
+        effort: nextEffort,
+      },
+      output_contract: agent.output_contract,
+      budgets: agent.budgets,
+      ui_meta: agent.ui_meta ?? null,
+    };
+    try {
+      await onUpdateAgent(agent.id, updatePayload);
     } catch (err: unknown) {
       setRosterErrors(collectRosterErrorMessages(err));
     }
@@ -369,7 +740,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   async function handleFormSubmit(
     payload: CreateAgentProfileRequest | UpdateAgentProfileRequest,
   ): Promise<void> {
-    if (drawerState === null) {
+    if (editorState === null) {
       return;
     }
     setLocalFormErrors({});
@@ -377,7 +748,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     setSubmittingForm(true);
 
     try {
-      if (drawerState.mode === 'edit') {
+      if (editorState.mode === 'edit') {
         const updatePayload: UpdateAgentProfileRequest = {
           name: payload.name,
           role: payload.role,
@@ -385,10 +756,11 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           runtime: payload.runtime,
           output_contract: payload.output_contract,
           budgets: payload.budgets,
+          ui_meta: payload.ui_meta ?? null,
         };
-        const updated = await onUpdateAgent(drawerState.agent.id, updatePayload);
+        const updated = await onUpdateAgent(editorState.agent.id, updatePayload);
         if (updated !== null) {
-          setDrawerState(null);
+          setEditorState(null);
         }
       } else {
         const targetProjectId =
@@ -405,10 +777,11 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           runtime: payload.runtime,
           output_contract: payload.output_contract,
           budgets: payload.budgets,
+          ui_meta: payload.ui_meta ?? null,
         };
         const created = await onCreateAgent(createPayload);
         if (created !== null) {
-          setDrawerState(null);
+          setEditorState(null);
         }
       }
     } catch (err: unknown) {
@@ -416,6 +789,21 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     } finally {
       setSubmittingForm(false);
     }
+  }
+
+  function handleChatCreateSubmit(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    if (chatPrompt.trim().length === 0) {
+      return;
+    }
+    const draft = buildDraftAgentFromDescription(
+      chatPrompt,
+      providers,
+      isProjectContext ? projectId : null,
+    );
+    setIsChatModalOpen(false);
+    setChatPrompt('');
+    handleOpenCreateEditor(draft);
   }
 
   function getScopeCount(scope: AgentScopeFilter): number {
@@ -431,63 +819,252 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     }
   }
 
+  const handleOpenLibraryClick = (): void => {
+    if (onOpenLibrary !== undefined) {
+      onOpenLibrary();
+      return;
+    }
+    useNavigationStore.getState().setActivePage('library');
+  };
+
   const isRefreshing = loadingProviders || refreshingProviders;
+
+  if (editorState !== null) {
+    return (
+      <section
+        data-testid="agents-tab"
+        data-scope={isProjectContext ? 'project' : 'global'}
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0b0b0d]"
+      >
+        <div
+          data-testid="agent-profile-drawer"
+          className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto bg-[#0b0b0d]"
+        >
+          <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-3 px-6 pt-5">
+            <button
+              type="button"
+              onClick={handleCloseEditor}
+              className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-400 transition-colors hover:text-zinc-100"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Back to Agents</span>
+            </button>
+            <span className="text-xs text-zinc-500">
+              {editorState.mode === 'edit'
+                ? `Edit Agent · ${editorState.agent.name}`
+                : 'New Agent Profile'}
+            </span>
+          </div>
+
+          <InsideAgentEditor
+            agent={
+              editorState.mode === 'edit'
+                ? editorState.agent
+                : (editorState.draftAgent ?? null)
+            }
+            projectId={isProjectContext ? projectId : null}
+            providers={providers}
+            existingAgents={agents}
+            serverErrors={editorServerErrors}
+            submitting={submittingForm}
+            configDocument={resolvedConfigDocument}
+            onExecuteHarnessCommand={handleExecuteHarnessCommand}
+            onSubmit={handleFormSubmit}
+            onCancel={handleCloseEditor}
+            onDelete={
+              editorState.mode === 'edit'
+                ? (selected): void => {
+                    void runDeleteAgent(selected).then((deleted) => {
+                      if (deleted) {
+                        setEditorState(null);
+                      }
+                    });
+                  }
+                : undefined
+            }
+          />
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section
       data-testid="agents-tab"
       data-scope={isProjectContext ? 'project' : 'global'}
-      className="flex min-h-0 flex-1 overflow-hidden bg-slate-950"
+      className="flex min-h-0 flex-1 overflow-hidden bg-[#0b0b0d] text-zinc-100"
     >
-      <div className="prometheon-sidebar-scroll min-w-0 flex-1 overflow-y-auto p-6">
+      <div className="prometheon-sidebar-scroll min-w-0 flex-1 overflow-y-auto px-8 py-6">
         <div className="mx-auto max-w-6xl space-y-5">
-          {/* Header Bar */}
-          <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-4">
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
-                >
-                  <Bot className="h-4 w-4" />
-                </span>
-                <h2 className="text-lg font-semibold tracking-tight text-slate-100">
-                  {isProjectContext ? 'Agent Roster' : 'Global Agent Library'}
-                </h2>
-                <Badge tone="neutral" testId="agents-count-badge">
-                  {`${String(visibleAgents.length)} agent${visibleAgents.length === 1 ? '' : 's'}`}
-                </Badge>
-                <Badge tone="success" testId="agents-zero-credential-badge">
-                  <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>Host CLIs · Zero Credentials</span>
-                </Badge>
-              </div>
-              <p className="max-w-2xl text-xs text-slate-400">
-                {isProjectContext
-                  ? `Reusable Global Library profiles and project-specific workers available for ${projectName ?? 'this workspace'}.`
-                  : 'Shared Agent Profiles reusable across every Project workspace and Base Flow role slot.'}
-              </p>
+          {/* Header Bar matching agent_screen.png */}
+          <header className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="text-xl font-semibold tracking-tight text-zinc-100">
+                {isProjectContext ? 'Agent Roster' : 'Agents'}
+              </h2>
+              {!isProjectContext ? (
+                <Badge tone="neutral">Global Agent Library</Badge>
+              ) : (
+                <Badge tone="neutral">{projectName ?? 'Workspace'}</Badge>
+              )}
+              <Badge tone="neutral" testId="agents-count-badge">
+                {`${String(visibleAgents.length)} agent${visibleAgents.length === 1 ? '' : 's'}`}
+              </Badge>
             </div>
 
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={handleOpenCreateDrawer}
-              testId="new-agent-button"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>+ New Agent</span>
-            </Button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* List | Cards Segmented Toggle */}
+              <div
+                role="group"
+                aria-label="Agent view mode"
+                className="inline-flex items-center rounded-lg border border-zinc-800 bg-[#121215] p-0.5"
+              >
+                <button
+                  type="button"
+                  data-testid="agents-view-list"
+                  aria-pressed={viewMode === 'list'}
+                  onClick={(): void => {
+                    setViewMode('list');
+                  }}
+                  className={
+                    viewMode === 'list'
+                      ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-100'
+                      : 'inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-zinc-400 hover:text-zinc-200'
+                  }
+                >
+                  <List className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>List</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="agents-view-cards"
+                  aria-pressed={viewMode === 'cards'}
+                  onClick={(): void => {
+                    setViewMode('cards');
+                  }}
+                  className={
+                    viewMode === 'cards'
+                      ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-100'
+                      : 'inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-zinc-400 hover:text-zinc-200'
+                  }
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Cards</span>
+                </button>
+              </div>
+
+              {/* Show archived */}
+              <label className="flex cursor-pointer items-center gap-1.5 px-1 text-xs text-zinc-400 select-none hover:text-zinc-200">
+                <input
+                  type="checkbox"
+                  data-testid="agents-show-archived"
+                  checked={showArchived}
+                  onChange={(event): void => {
+                    setShowArchived(event.currentTarget.checked);
+                  }}
+                  className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900 accent-zinc-200"
+                />
+                <span>Show archived</span>
+              </label>
+
+              <Button
+                variant="secondary"
+                size="sm"
+                testId="new-agent-by-chat-button"
+                onClick={(): void => {
+                  setIsChatModalOpen(true);
+                }}
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>New agent by chat</span>
+              </Button>
+
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={(): void => {
+                  handleOpenCreateEditor();
+                }}
+                testId="new-agent-button"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>+ New agent</span>
+              </Button>
+            </div>
           </header>
+
+          {/* Category Filter Pills Bar */}
+          <div
+            role="group"
+            aria-label="Filter agents by category"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            <button
+              type="button"
+              data-testid="agents-category-filter-All"
+              aria-pressed={categoryFilter === 'All'}
+              onClick={(): void => {
+                setCategoryFilter('All');
+              }}
+              className={
+                categoryFilter === 'All'
+                  ? 'inline-flex cursor-pointer items-center gap-2 rounded-full bg-zinc-100 px-3 py-1 text-xs font-medium text-zinc-950 transition-colors'
+                  : 'inline-flex cursor-pointer items-center gap-2 rounded-full border border-zinc-800 bg-[#121215] px-3 py-1 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700'
+              }
+            >
+              <span>All</span>
+              <span
+                className={
+                  categoryFilter === 'All'
+                    ? 'rounded-full bg-zinc-300/70 px-1.5 py-0.2 font-mono text-[10px] text-zinc-800'
+                    : 'rounded-full bg-zinc-900 px-1.5 py-0.2 font-mono text-[10px] text-zinc-400'
+                }
+              >
+                {String(scopedAndArchiveFilteredAgents.length)}
+              </span>
+            </button>
+
+            {visibleFilterCategories.map((cat) => {
+              const meta = getAgentCategoryMeta(cat);
+              const isSelected = categoryFilter === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  data-testid={`agents-category-filter-${cat}`}
+                  aria-pressed={isSelected}
+                  onClick={(): void => {
+                    setCategoryFilter(cat);
+                  }}
+                  className={
+                    isSelected
+                      ? 'inline-flex cursor-pointer items-center gap-2 rounded-full bg-zinc-100 px-3 py-1 text-xs font-medium text-zinc-950 transition-colors'
+                      : 'inline-flex cursor-pointer items-center gap-2 rounded-full border border-zinc-800 bg-[#121215] px-3 py-1 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700'
+                  }
+                >
+                  <span>{meta.displayBadge}</span>
+                  <span
+                    className={
+                      isSelected
+                        ? 'rounded-full bg-zinc-300/70 px-1.5 py-0.2 font-mono text-[10px] text-zinc-800'
+                        : 'rounded-full bg-zinc-900 px-1.5 py-0.2 font-mono text-[10px] text-zinc-400'
+                    }
+                  >
+                    {String(categoryCounts[cat])}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
 
           {/* Detected Host CLIs Strip */}
           <div
             data-testid="detected-providers-strip"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-3"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800/90 bg-[#121215] px-4 py-2.5"
           >
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                <Terminal className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                <Terminal className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
                 <span>
                   {`Host CLIs (${String(installedCount)}/${String(providerStrip.length)})`}
                 </span>
@@ -512,7 +1089,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                       />
                     ) : (
                       <CircleSlash
-                        className="h-3 w-3 shrink-0 text-slate-500"
+                        className="h-3 w-3 shrink-0 text-zinc-500"
                         aria-hidden="true"
                       />
                     )}
@@ -522,7 +1099,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                         {entry.version}
                       </span>
                     ) : !entry.installed ? (
-                      <span className="text-slate-500">Uninstalled</span>
+                      <span className="text-zinc-500">Uninstalled</span>
                     ) : null}
                   </Badge>
                 ))}
@@ -578,12 +1155,12 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     }}
                     className={
                       isSelected
-                        ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-cyan-500/50 bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-200 transition-colors'
-                        : 'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-1.5 text-xs font-medium text-slate-400 transition-colors hover:border-slate-700 hover:text-slate-200'
+                        ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-600 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-100 transition-colors'
+                        : 'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#121215] px-3 py-1.5 text-xs font-medium text-zinc-400 transition-colors hover:border-zinc-700 hover:text-zinc-200'
                     }
                   >
                     <span>{option.label}</span>
-                    <span className="rounded-full bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                    <span className="rounded-full bg-[#0b0b0d] px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
                       {String(count)}
                     </span>
                   </button>
@@ -592,98 +1169,262 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             </div>
           ) : null}
 
-          {/* Agent Roster Grid */}
-          {loadingAgents ? (
-            <p
-              data-testid="agents-loading"
-              className="py-6 text-xs text-slate-400"
-            >
-              Loading agent profiles...
-            </p>
-          ) : visibleAgents.length === 0 ? (
-            <div
-              data-testid="agents-empty-state"
-              className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-8 text-center space-y-2"
-            >
-              <p className="text-sm font-medium text-slate-200">
-                No agent profiles in this view
-              </p>
-              <p className="text-xs text-slate-400">
-                Create an Agent Profile backed by an installed host CLI to bind
-                it onto Base Flow role slots.
-              </p>
-              <div className="pt-2">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={handleOpenCreateDrawer}
-                  testId="empty-new-agent-button"
+          {/* Main Content + Right Library Callout (Global mode) */}
+          <div
+            className={
+              !isProjectContext
+                ? 'grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_220px]'
+                : 'block'
+            }
+          >
+            <div className="min-w-0">
+              {loadingAgents ? (
+                <p
+                  data-testid="agents-loading"
+                  className="py-6 text-xs text-zinc-400"
                 >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>+ New Agent</span>
-                </Button>
-              </div>
+                  Loading agent profiles...
+                </p>
+              ) : visibleAgents.length === 0 ? (
+                <div
+                  data-testid="agents-empty-state"
+                  className="space-y-2 rounded-xl border border-dashed border-zinc-800 bg-[#121215]/70 p-8 text-center"
+                >
+                  <p className="text-sm font-medium text-zinc-200">
+                    No agent profiles in this view
+                  </p>
+                  <p className="text-xs text-zinc-400">
+                    Create an Agent Profile backed by an installed host CLI to
+                    bind it onto Base Flow role slots.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={(): void => {
+                        handleOpenCreateEditor();
+                      }}
+                      testId="empty-new-agent-button"
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>+ New agent</span>
+                    </Button>
+                    {onLoadStarterAgents !== undefined ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={(): void => {
+                          void onLoadStarterAgents();
+                        }}
+                        testId="load-starter-agents-button"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Load starter CLI &amp; role agents</span>
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : (
+                <div data-testid="agents-roster-grid" className="space-y-6">
+                  {groupedAgentSections.map((group) => {
+                    const meta = getAgentCategoryMeta(group.category);
+                    const headingText =
+                      group.category === 'None'
+                        ? 'UNCATEGORIZED'
+                        : meta.displayBadge.toUpperCase();
+
+                    return (
+                      <section
+                        key={group.category}
+                        data-testid={`agents-group-${group.category}`}
+                        className="space-y-3"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-semibold tracking-wider text-zinc-400">
+                            {headingText}
+                          </span>
+                          <span
+                            data-testid={`agents-group-count-${group.category}`}
+                            className="rounded-full border border-zinc-800 bg-[#121215] px-1.5 py-0.5 font-mono text-[10px] leading-none text-zinc-400"
+                          >
+                            {String(group.agents.length)}
+                          </span>
+                        </div>
+
+                        <div
+                          className={
+                            viewMode === 'list'
+                              ? 'flex flex-col gap-2.5'
+                              : 'grid grid-cols-1 gap-4 lg:grid-cols-2'
+                          }
+                        >
+                          {group.agents.map((agent) => {
+                            const isProjectScoped =
+                              agent.project_id !== undefined &&
+                              agent.project_id !== null;
+                            return (
+                              <AgentCard
+                                key={agent.id}
+                                agent={agent}
+                                providers={providers}
+                                viewMode={viewMode}
+                                scopeLabel={
+                                  isProjectContext
+                                    ? isProjectScoped
+                                      ? 'Project'
+                                      : 'Global'
+                                    : undefined
+                                }
+                                onSelect={handleOpenEditEditor}
+                                onEdit={handleOpenEditEditor}
+                                onDuplicate={(selected): void => {
+                                  void runDuplicateAgent(selected);
+                                }}
+                                onDelete={(selected): void => {
+                                  void runDeleteAgent(selected);
+                                }}
+                                onQuickModelChange={(
+                                  selected,
+                                  nextModel,
+                                  nextEffort,
+                                ): void => {
+                                  void handleQuickModelChange(
+                                    selected,
+                                    nextModel,
+                                    nextEffort,
+                                  );
+                                }}
+                              />
+                            );
+                          })}
+                        </div>
+                      </section>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          ) : (
-            <div
-              data-testid="agents-roster-grid"
-              className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"
-            >
-              {visibleAgents.map((agent) => {
-                const isProjectScoped =
-                  agent.project_id !== undefined && agent.project_id !== null;
-                return (
-                  <AgentCard
-                    key={agent.id}
-                    agent={agent}
-                    providers={providers}
-                    scopeLabel={isProjectScoped ? 'Project' : 'Global'}
-                    onEdit={handleOpenEditDrawer}
-                    onDuplicate={(selected): void => {
-                      void runDuplicateAgent(selected);
-                    }}
-                    onDelete={(selected): void => {
-                      void runDeleteAgent(selected);
-                    }}
-                  />
-                );
-              })}
-            </div>
-          )}
+
+            {/* Right-hand Library Callout Card matching agent_screen.png */}
+            {!isProjectContext ? (
+              <aside
+                data-testid="agents-library-callout"
+                className="rounded-2xl border border-zinc-800/90 bg-[#121215] p-4 space-y-2"
+              >
+                <h3 className="text-xs font-semibold text-zinc-200">Library</h3>
+                <p className="text-xs leading-relaxed text-zinc-400">
+                  Nothing is installed yet.{' '}
+                  <button
+                    type="button"
+                    data-testid="agents-open-library-link"
+                    onClick={handleOpenLibraryClick}
+                    className="cursor-pointer underline decoration-zinc-600 underline-offset-4 transition-colors hover:text-zinc-100"
+                  >
+                    Open the Library
+                  </button>
+                </p>
+              </aside>
+            ) : null}
+          </div>
         </div>
       </div>
 
-      {/* Right-Side Create / Edit Agent Drawer */}
-      {drawerState !== null ? (
-        <DrawerShell
-          title={
-            drawerState.mode === 'edit'
-              ? `Edit Agent · ${drawerState.agent.name}`
-              : 'New Agent Profile'
-          }
-          subtitle={
-            drawerState.mode === 'edit'
-              ? drawerState.agent.id
-              : isProjectContext
-                ? 'Save to Global Library or this Project'
-                : 'Global Agent Library'
-          }
-          onClose={handleCloseDrawer}
-          testId="agent-profile-drawer"
-        >
-          <AgentProfileForm
-            initialAgent={
-              drawerState.mode === 'edit' ? drawerState.agent : null
+      {/* New Agent by Chat Modal */}
+      {isChatModalOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          onClick={(event): void => {
+            if (event.target === event.currentTarget) {
+              setIsChatModalOpen(false);
             }
-            projectId={isProjectContext ? projectId : null}
-            providers={providers}
-            existingAgents={agents}
-            serverErrors={drawerServerErrors}
-            submitting={submittingForm}
-            onSubmit={handleFormSubmit}
-            onCancel={handleCloseDrawer}
-          />
-        </DrawerShell>
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="New agent by chat"
+            data-testid="new-agent-by-chat-modal"
+            className="w-full max-w-lg rounded-2xl border border-zinc-800 bg-[#0b0b0d] p-5 text-zinc-100 shadow-2xl"
+          >
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles
+                  className="h-4 w-4 text-zinc-300"
+                  aria-hidden="true"
+                />
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  New agent by chat
+                </h3>
+              </div>
+              <button
+                type="button"
+                aria-label="Close new agent by chat"
+                onClick={(): void => {
+                  setIsChatModalOpen(false);
+                }}
+                className="rounded-md p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <p className="mb-3 text-xs text-zinc-400">
+              Describe the specialist you want and we will pre-configure its
+              category, permissions, and prompt template in the editor.
+            </p>
+
+            <form onSubmit={handleChatCreateSubmit} className="space-y-3">
+              <textarea
+                data-testid="new-agent-chat-input"
+                aria-label="Describe the agent you want"
+                rows={3}
+                value={chatPrompt}
+                onChange={(event): void => {
+                  setChatPrompt(event.currentTarget.value);
+                }}
+                placeholder="e.g. Rust backend architect on Claude"
+                className="w-full rounded-xl border border-zinc-800 bg-[#121215] p-3 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+              />
+
+              <div className="flex flex-wrap gap-1.5">
+                {CHAT_PROMPT_SUGGESTIONS.map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    type="button"
+                    onClick={(): void => {
+                      setChatPrompt(suggestion);
+                    }}
+                    className="rounded-full border border-zinc-800 bg-[#121215] px-2.5 py-1 text-[11px] text-zinc-300 transition-colors hover:border-zinc-600 hover:text-zinc-100"
+                  >
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={(): void => {
+                    setIsChatModalOpen(false);
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={chatPrompt.trim().length === 0}
+                  testId="new-agent-chat-submit"
+                >
+                  Continue to Editor
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
       ) : null}
     </section>
   );

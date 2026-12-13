@@ -9,7 +9,10 @@ import type {
   ProjectSpecSummary,
 } from '@prometheon/contracts';
 import { PROJECT_WORKSPACE_TABS } from '@prometheon/domain';
-import type { ProjectWorkspaceTab } from '@prometheon/domain';
+import type {
+  HarnessConfigApiClient,
+  ProjectWorkspaceTab,
+} from '@prometheon/domain';
 import { Badge, Button } from '@prometheon/ui';
 import {
   ArrowLeft,
@@ -70,6 +73,10 @@ export interface ProjectWorkspaceViewProps {
   readonly onCopySpecToProject: SpecsTabProps['onCopyToProject'];
   readonly onSaveInstruction: InstructionTabProps['onSaveInstruction'];
   readonly onUpdateFolders: FoldersTabProps['onUpdateFolders'];
+  readonly onBrowseDirectory?: FoldersTabProps['onBrowseDirectory'];
+  readonly onCreateDirectory?: FoldersTabProps['onCreateDirectory'];
+  readonly onOpenLibrary?: (() => void) | undefined;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
 }
 
 interface WorkspaceTabMeta {
@@ -150,6 +157,10 @@ export function ProjectWorkspaceView(
     onCopySpecToProject,
     onSaveInstruction,
     onUpdateFolders,
+    onBrowseDirectory,
+    onCreateDirectory,
+    onOpenLibrary,
+    harnessClient,
   } = props;
 
   const [uncontrolledTab, setUncontrolledTab] =
@@ -204,6 +215,8 @@ export function ProjectWorkspaceView(
             onDuplicateAgent={onDuplicateAgent}
             onDeleteAgent={onDeleteAgent}
             onClearErrors={onClearAgentErrors}
+            onOpenLibrary={onOpenLibrary}
+            harnessClient={harnessClient}
           />
         );
       case 'specs':
@@ -244,6 +257,8 @@ export function ProjectWorkspaceView(
             fieldErrors={projectFieldErrors}
             onUpdateFolders={onUpdateFolders}
             onClearErrors={onClearProjectErrors}
+            onBrowseDirectory={onBrowseDirectory}
+            onCreateDirectory={onCreateDirectory}
           />
         );
       default:
@@ -256,12 +271,12 @@ export function ProjectWorkspaceView(
       data-testid="project-workspace-view"
       data-project-id={project.id}
       data-active-tab={activeTab}
-      className="flex h-full min-h-0 flex-1 flex-col bg-slate-950 text-slate-100"
+      className="flex h-full min-h-0 flex-1 flex-col bg-[#0b0b0d] text-zinc-100"
     >
       {/* Project Header Bar */}
       <header
         data-testid="project-workspace-header"
-        className="shrink-0 border-b border-slate-800 bg-slate-900/80 px-6 pt-4"
+        className="shrink-0 border-b border-zinc-800/90 bg-[#121215] px-6 pt-4"
       >
         <div className="mx-auto max-w-6xl space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -273,17 +288,17 @@ export function ProjectWorkspaceView(
                 testId="back-to-projects-button"
               >
                 <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Back to Projects</span>
+                <span>Back to Home</span>
               </Button>
 
               <span
                 aria-hidden="true"
-                className="h-4 w-px bg-slate-800"
+                className="h-4 w-px bg-zinc-800"
               />
 
               <h1
                 data-testid="workspace-project-name"
-                className="truncate text-base font-semibold tracking-tight text-slate-100"
+                className="truncate text-base font-semibold tracking-tight text-zinc-100"
               >
                 {project.name}
               </h1>
@@ -291,10 +306,10 @@ export function ProjectWorkspaceView(
               <Badge
                 tone="neutral"
                 testId="workspace-root-path-badge"
-                className="max-w-md font-mono text-[11px] text-cyan-200"
+                className="max-w-md font-mono text-[11px] text-zinc-200"
               >
                 <Folder
-                  className="h-3 w-3 shrink-0 text-cyan-400"
+                  className="h-3 w-3 shrink-0 text-zinc-400"
                   aria-hidden="true"
                 />
                 <span className="truncate">{project.root_path}</span>
@@ -344,8 +359,8 @@ export function ProjectWorkspaceView(
                   }}
                   className={
                     isSelected
-                      ? 'inline-flex cursor-pointer items-center gap-2 border-b-2 border-cyan-400 px-3.5 py-2.5 text-xs font-semibold text-cyan-200 transition-colors'
-                      : 'inline-flex cursor-pointer items-center gap-2 border-b-2 border-transparent px-3.5 py-2.5 text-xs font-medium text-slate-400 transition-colors hover:border-slate-700 hover:text-slate-200'
+                      ? 'inline-flex cursor-pointer items-center gap-2 border-b-2 border-zinc-100 px-3.5 py-2.5 text-xs font-semibold text-zinc-100 transition-colors'
+                      : 'inline-flex cursor-pointer items-center gap-2 border-b-2 border-transparent px-3.5 py-2.5 text-xs font-medium text-zinc-400 transition-colors hover:border-zinc-700 hover:text-zinc-200'
                   }
                 >
                   {meta.icon}

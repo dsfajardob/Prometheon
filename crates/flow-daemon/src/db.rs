@@ -22,6 +22,7 @@ const DB_FILENAME: &str = "state.db";
 const DEFAULT_MAX_CONNECTIONS: u32 = 8;
 const BUSY_TIMEOUT_SECS: u64 = 5;
 const MIGRATION_0002_PROJECTS_AGENTS: &str = include_str!("../migrations/0002_projects_agents.sql");
+const MIGRATION_0003_SESSIONS_TURNS: &str = include_str!("../migrations/0003_sessions_turns.sql");
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -242,6 +243,15 @@ impl DaemonDb {
             edge_count,
             updated_at_ms,
         })
+    }
+
+    /// Deletes a persisted flow by [`FlowId`], returning `true` if a row was removed.
+    pub async fn delete_flow(&self, flow_id: &FlowId) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query("DELETE FROM flows WHERE id = ?1")
+            .bind(flow_id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     /// Inserts a new run snapshot row and initializes `Pending` rows in `node_runs` for all nodes.
@@ -569,6 +579,10 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
         .execute(pool)
         .await?;
 
+    sqlx::raw_sql(MIGRATION_0003_SESSIONS_TURNS)
+        .execute(pool)
+        .await?;
+
     Ok(())
 }
 
@@ -819,8 +833,10 @@ mod tests {
                 },
                 inputs,
                 outputs,
+                ui_meta: None,
             }],
             edges: Vec::new(),
+            ui_meta: None,
         };
 
         let summary = db.upsert_flow(&graph).await?;

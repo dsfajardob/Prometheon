@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import type {
+  EdgeInteraction,
   EdgeKind,
   FlowId,
   FlowSummary,
@@ -8,8 +9,12 @@ import type {
 import { useFlowGraphStore, useRunTelemetryStore } from '@prometheon/domain';
 import { Badge, Button, RunStatusBadge, TokenChip } from '@prometheon/ui';
 import {
+  ArrowLeft,
   ArrowRight,
+  FileCode2,
   Flame,
+  Layers,
+  MessageSquare,
   Play,
   Plus,
   RefreshCw,
@@ -20,13 +25,21 @@ import {
 
 export interface WorkbenchToolbarProps {
   readonly edgeMode: EdgeKind;
+  readonly edgeInteraction?: EdgeInteraction | undefined;
+  readonly showCatalog?: boolean | undefined;
+  readonly showBottomRow?: boolean | undefined;
   readonly savedFlows: readonly FlowSummary[];
   readonly isSaving: boolean;
   readonly isStartingRun: boolean;
   readonly isCancellingRun: boolean;
   readonly isLoadingFlow: boolean;
+  readonly onBackToFlows?: (() => void) | undefined;
+  readonly onOpenConfigModal?: (() => void) | undefined;
   readonly onChangeEdgeMode: (mode: EdgeKind) => void;
-  readonly onLoadTemplate: (template: 'parallel-fanout' | 'bounded-loop') => void;
+  readonly onChangeEdgeInteraction?:
+    | ((interaction: EdgeInteraction) => void)
+    | undefined;
+  readonly onToggleCatalog?: (() => void) | undefined;
   readonly onSelectSavedFlow: (flowId: FlowId) => void;
   readonly onRefreshSavedFlows: () => void;
   readonly onAddNodeKind: (kind: NodeKindTag) => void;
@@ -97,7 +110,7 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
         <span>{isCancellingRun ? 'Cancelling...' : 'Cancel'}</span>
       </Button>
 
-      <div className="h-4 w-px bg-slate-800" aria-hidden="true" />
+      <div className="h-4 w-px bg-zinc-800" aria-hidden="true" />
 
       {runStatus !== null ? (
         <RunStatusBadge status={runStatus} testId="toolbar-run-status" />
@@ -119,13 +132,19 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
 export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
   const {
     edgeMode,
+    edgeInteraction = 'OutputHandoff',
+    showCatalog = true,
+    showBottomRow = true,
     savedFlows,
     isSaving,
     isStartingRun,
     isCancellingRun,
     isLoadingFlow,
+    onBackToFlows,
+    onOpenConfigModal,
     onChangeEdgeMode,
-    onLoadTemplate,
+    onChangeEdgeInteraction,
+    onToggleCatalog,
     onSelectSavedFlow,
     onRefreshSavedFlows,
     onAddNodeKind,
@@ -160,23 +179,39 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
   return (
     <header
       data-testid="workbench-toolbar"
-      className="shrink-0 border-b border-slate-800 bg-slate-900/95 text-slate-100"
+      className="shrink-0 border-b border-zinc-800/90 bg-[#121215] text-zinc-100"
     >
-      <div className="flex h-12 items-center justify-between gap-3 border-b border-slate-800/80 px-3">
+      <div className="flex h-12 items-center justify-between gap-3 border-b border-zinc-800/80 px-3">
         <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex shrink-0 items-center gap-1.5">
-            <span
-              aria-hidden="true"
-              className="flex h-7 w-7 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
-            >
-              <Flame className="h-4 w-4" />
-            </span>
-            <span className="text-sm font-semibold tracking-tight text-slate-100">
-              Prometheon
-            </span>
-          </div>
-
-          <div className="h-4 w-px bg-slate-800" aria-hidden="true" />
+          {onBackToFlows !== undefined ? (
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={onBackToFlows}
+                testId="back-to-flows-directory"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>← Flows</span>
+              </Button>
+              <div className="h-4 w-px bg-zinc-800" aria-hidden="true" />
+            </>
+          ) : (
+            <>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-700 bg-[#0b0b0d] text-zinc-200"
+                >
+                  <Flame className="h-4 w-4" />
+                </span>
+                <span className="text-sm font-semibold tracking-tight text-zinc-100">
+                  Prometheon
+                </span>
+              </div>
+              <div className="h-4 w-px bg-zinc-800" aria-hidden="true" />
+            </>
+          )}
 
           <input
             type="text"
@@ -187,7 +222,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               setMetadata(event.target.value, description);
             }}
             placeholder="Untitled flow"
-            className="h-7 w-48 rounded-md border border-slate-700 bg-slate-950 px-2.5 text-xs font-medium text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+            className="h-7 w-48 rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 text-xs font-medium text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
           />
 
           {isDirty ? (
@@ -196,34 +231,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
             </Badge>
           ) : null}
 
-          <div className="h-4 w-px bg-slate-800" aria-hidden="true" />
-
-          <div
-            role="group"
-            aria-label="Flow templates"
-            className="flex items-center gap-1.5"
-          >
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={(): void => {
-                onLoadTemplate('parallel-fanout');
-              }}
-              testId="template-parallel-fanout"
-            >
-              Parallel Fan-Out
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={(): void => {
-                onLoadTemplate('bounded-loop');
-              }}
-              testId="template-bounded-loop"
-            >
-              Bounded Loop
-            </Button>
-          </div>
+          <div className="h-4 w-px bg-zinc-800" aria-hidden="true" />
 
           <div className="flex items-center gap-1">
             <select
@@ -237,7 +245,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                   onSelectSavedFlow(selectedId);
                 }
               }}
-              className="h-7 max-w-[180px] rounded-md border border-slate-700 bg-slate-950 px-2 text-xs text-slate-200 focus:border-cyan-400 focus:outline-none disabled:opacity-50"
+              className="h-7 max-w-[180px] rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 text-xs text-zinc-200 focus:border-zinc-500 focus:outline-none disabled:opacity-50"
             >
               <option value="">
                 {savedFlows.length === 0
@@ -261,10 +269,34 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>
+            {onToggleCatalog !== undefined ? (
+              <Button
+                variant={showCatalog ? 'secondary' : 'ghost'}
+                size="sm"
+                onClick={onToggleCatalog}
+                title="Toggle flows catalog & templates"
+                testId="toolbar-toggle-catalog"
+              >
+                <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Catalog</span>
+              </Button>
+            ) : null}
           </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {onOpenConfigModal !== undefined ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={onOpenConfigModal}
+              testId="toggle-flow-config-modal"
+            >
+              <FileCode2 className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+              <span>Config JSON</span>
+            </Button>
+          ) : null}
+
           <Button
             variant="secondary"
             size="sm"
@@ -286,111 +318,135 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
         </div>
       </div>
 
-      <div className="flex h-10 items-center justify-between gap-3 bg-slate-950/70 px-3">
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Nodes
-          </span>
-          <div
-            role="group"
-            aria-label="Node palette"
-            className="flex items-center gap-1.5"
-          >
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={(): void => {
-                onAddNodeKind('Input');
-              }}
-              testId="palette-add-input"
+      {showBottomRow ? (
+        <div className="flex h-10 items-center justify-between gap-3 bg-[#0b0b0d] px-3">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              Nodes
+            </span>
+            <div
+              role="group"
+              aria-label="Node palette"
+              className="flex items-center gap-1.5"
             >
-              <Plus className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
-              <span>Input</span>
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={(): void => {
-                onAddNodeKind('Harness');
-              }}
-              testId="palette-add-harness"
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={(): void => {
+                  onAddNodeKind('Input');
+                }}
+                testId="palette-add-input"
+              >
+                <Plus className="h-3.5 w-3.5 text-zinc-300" aria-hidden="true" />
+                <span>Input</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={(): void => {
+                  onAddNodeKind('Harness');
+                }}
+                testId="palette-add-harness"
+              >
+                <Plus className="h-3.5 w-3.5 text-zinc-300" aria-hidden="true" />
+                <span>Agent</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={(): void => {
+                  onAddNodeKind('LoopController');
+                }}
+                testId="palette-add-loop"
+              >
+                <Plus className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                <span>Loop</span>
+              </Button>
+            </div>
+
+            <div className="h-4 w-px bg-zinc-800" aria-hidden="true" />
+
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              Edge Mode
+            </span>
+            <div
+              role="group"
+              aria-label="Edge mode"
+              className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#121215] p-0.5"
             >
-              <Plus className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
-              <span>Harness</span>
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={(): void => {
-                onAddNodeKind('LoopController');
-              }}
-              testId="palette-add-loop"
-            >
-              <Plus className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-              <span>Loop Guard</span>
-            </Button>
+              <button
+                type="button"
+                aria-pressed={
+                  edgeMode === 'Forward' && edgeInteraction === 'OutputHandoff'
+                }
+                data-testid="edge-mode-forward"
+                onClick={(): void => {
+                  onChangeEdgeMode('Forward');
+                  onChangeEdgeInteraction?.('OutputHandoff');
+                }}
+                className={
+                  edgeMode === 'Forward' && edgeInteraction === 'OutputHandoff'
+                    ? 'inline-flex items-center gap-1 rounded bg-zinc-800 px-2 py-0.5 text-xs font-semibold text-zinc-100 transition-colors'
+                    : 'inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-200'
+                }
+              >
+                <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                <span>Forward</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={
+                  edgeMode === 'Forward' && edgeInteraction === 'Conversation'
+                }
+                data-testid="edge-mode-conversation"
+                onClick={(): void => {
+                  onChangeEdgeMode('Forward');
+                  onChangeEdgeInteraction?.('Conversation');
+                }}
+                className={
+                  edgeMode === 'Forward' && edgeInteraction === 'Conversation'
+                    ? 'inline-flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-xs font-semibold text-amber-200 transition-colors'
+                    : 'inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-200'
+                }
+              >
+                <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                <span>Conversation</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={edgeMode === 'LoopBack'}
+                data-testid="edge-mode-loopback"
+                onClick={(): void => {
+                  onChangeEdgeMode('LoopBack');
+                }}
+                className={
+                  edgeMode === 'LoopBack'
+                    ? 'inline-flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-xs font-semibold text-amber-200 transition-colors'
+                    : 'inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-200'
+                }
+              >
+                <Repeat className="h-3 w-3" aria-hidden="true" />
+                <span>LoopBack</span>
+              </button>
+            </div>
           </div>
 
-          <div className="h-4 w-px bg-slate-800" aria-hidden="true" />
-
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Edge Mode
-          </span>
-          <div
-            role="group"
-            aria-label="Edge mode"
-            className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900/90 p-0.5"
-          >
-            <button
-              type="button"
-              aria-pressed={edgeMode === 'Forward'}
-              data-testid="edge-mode-forward"
-              onClick={(): void => {
-                onChangeEdgeMode('Forward');
-              }}
-              className={
-                edgeMode === 'Forward'
-                  ? 'inline-flex items-center gap-1 rounded bg-sky-500/20 px-2 py-0.5 text-xs font-semibold text-sky-200 transition-colors'
-                  : 'inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium text-slate-400 transition-colors hover:text-slate-200'
-              }
+          <div className="flex items-center gap-2.5">
+            <span
+              data-testid="toolbar-graph-counts"
+              className="font-mono text-[11px] text-zinc-400"
             >
-              <ArrowRight className="h-3 w-3" aria-hidden="true" />
-              <span>Forward</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={edgeMode === 'LoopBack'}
-              data-testid="edge-mode-loopback"
-              onClick={(): void => {
-                onChangeEdgeMode('LoopBack');
-              }}
-              className={
-                edgeMode === 'LoopBack'
-                  ? 'inline-flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-xs font-semibold text-amber-200 transition-colors'
-                  : 'inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium text-slate-400 transition-colors hover:text-slate-200'
-              }
+              {`${String(nodeCount)} ${nodeCount === 1 ? 'node' : 'nodes'} · ${String(edgeCount)} ${edgeCount === 1 ? 'edge' : 'edges'}`}
+            </span>
+            <Badge
+              tone={hasValidationErrors ? 'danger' : 'success'}
+              testId="toolbar-validation-status"
             >
-              <Repeat className="h-3 w-3" aria-hidden="true" />
-              <span>LoopBack</span>
-            </button>
+              {validationLabel}
+            </Badge>
           </div>
         </div>
-
-        <div className="flex items-center gap-2.5">
-          <span
-            data-testid="toolbar-graph-counts"
-            className="font-mono text-[11px] text-slate-400"
-          >
-            {`${String(nodeCount)} ${nodeCount === 1 ? 'node' : 'nodes'} · ${String(edgeCount)} ${edgeCount === 1 ? 'edge' : 'edges'}`}
-          </span>
-          <Badge
-            tone={hasValidationErrors ? 'danger' : 'success'}
-            testId="toolbar-validation-status"
-          >
-            {validationLabel}
-          </Badge>
-        </div>
-      </div>
+      ) : null}
     </header>
   );
 }

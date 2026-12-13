@@ -19,7 +19,7 @@ import {
   TokenChip,
 } from '@prometheon/ui';
 import { Handle, NodeResizer, Position } from '@xyflow/react';
-import { Clock, CornerDownLeft, Plus, Repeat, Shield } from 'lucide-react';
+import { ArrowLeftRight, Clock, CornerDownLeft, Plus, Shield } from 'lucide-react';
 import { joinClassNames } from './classNames';
 import {
   extractQuotaUiProps,
@@ -40,10 +40,10 @@ const NUMBER_FORMATTER: Intl.NumberFormat = new Intl.NumberFormat('en-US');
 
 const LOOP_GRID_STYLE: CSSProperties = {
   backgroundImage: [
-    'linear-gradient(to right, rgba(139, 92, 246, 0.11) 1px, transparent 1px)',
-    'linear-gradient(to bottom, rgba(139, 92, 246, 0.11) 1px, transparent 1px)',
-    'linear-gradient(to right, rgba(167, 139, 250, 0.22) 1px, transparent 1px)',
-    'linear-gradient(to bottom, rgba(167, 139, 250, 0.22) 1px, transparent 1px)',
+    'linear-gradient(to right, rgba(16, 185, 129, 0.08) 1px, transparent 1px)',
+    'linear-gradient(to bottom, rgba(16, 185, 129, 0.08) 1px, transparent 1px)',
+    'linear-gradient(to right, rgba(52, 211, 153, 0.16) 1px, transparent 1px)',
+    'linear-gradient(to bottom, rgba(52, 211, 153, 0.16) 1px, transparent 1px)',
   ].join(', '),
   backgroundSize: '20px 20px, 20px 20px, 100px 100px, 100px 100px',
   backgroundPosition: '-1px -1px',
@@ -175,33 +175,33 @@ function getFallbackPortStyle(dataType: PortDataType): PortRailStyle {
   switch (dataType) {
     case 'Text':
       return {
-        handleClass: '!bg-sky-400 !border-2 !border-slate-950',
-        pillClass: 'border-sky-500/45 bg-slate-950/90 text-sky-200',
+        handleClass: '!bg-sky-400 !border-2 !border-zinc-950',
+        pillClass: 'border-sky-500/45 bg-[#0b0b0d]/90 text-sky-200',
         dotClass: 'bg-sky-400',
       };
     case 'Json':
       return {
-        handleClass: '!bg-violet-400 !border-2 !border-slate-950',
-        pillClass: 'border-violet-500/45 bg-slate-950/90 text-violet-200',
+        handleClass: '!bg-violet-400 !border-2 !border-zinc-950',
+        pillClass: 'border-violet-500/45 bg-[#0b0b0d]/90 text-violet-200',
         dotClass: 'bg-violet-400',
       };
     case 'Asset':
       return {
-        handleClass: '!bg-emerald-400 !border-2 !border-slate-950',
-        pillClass: 'border-emerald-500/45 bg-slate-950/90 text-emerald-200',
+        handleClass: '!bg-emerald-400 !border-2 !border-zinc-950',
+        pillClass: 'border-emerald-500/45 bg-[#0b0b0d]/90 text-emerald-200',
         dotClass: 'bg-emerald-400',
       };
     case 'Workspace':
       return {
-        handleClass: '!bg-amber-400 !border-2 !border-slate-950',
-        pillClass: 'border-amber-500/45 bg-slate-950/90 text-amber-200',
+        handleClass: '!bg-amber-400 !border-2 !border-zinc-950',
+        pillClass: 'border-amber-500/45 bg-[#0b0b0d]/90 text-amber-200',
         dotClass: 'bg-amber-400',
       };
     case 'Any':
       return {
-        handleClass: '!bg-slate-400 !border-2 !border-slate-950',
-        pillClass: 'border-slate-600/70 bg-slate-950/90 text-slate-200',
-        dotClass: 'bg-slate-400',
+        handleClass: '!bg-zinc-400 !border-2 !border-zinc-950',
+        pillClass: 'border-zinc-700/80 bg-[#0b0b0d]/90 text-zinc-200',
+        dotClass: 'bg-zinc-400',
       };
     default:
       return dataType satisfies never;
@@ -220,8 +220,8 @@ function getInputPortStyle(port: PortSpec): PortRailStyle {
   }
   if (port.id === CANONICAL_PORTS.LOOP_IN) {
     return {
-      handleClass: '!bg-sky-400 !border-2 !border-slate-950',
-      pillClass: 'border-sky-500/45 bg-slate-950/90 text-sky-200',
+      handleClass: '!bg-sky-400 !border-2 !border-zinc-950',
+      pillClass: 'border-sky-500/45 bg-[#0b0b0d]/90 text-sky-200',
       dotClass: 'bg-sky-400',
     };
   }
@@ -231,22 +231,22 @@ function getInputPortStyle(port: PortSpec): PortRailStyle {
 function getOutputPortStyle(port: PortSpec): PortRailStyle {
   if (port.id === CANONICAL_PORTS.LOOP_CONTINUE) {
     return {
-      handleClass: '!bg-cyan-400 !border-2 !border-slate-950',
-      pillClass: 'border-cyan-500/45 bg-slate-950/90 text-cyan-200',
+      handleClass: '!bg-cyan-400 !border-2 !border-zinc-950',
+      pillClass: 'border-cyan-500/45 bg-[#0b0b0d]/90 text-cyan-200',
       dotClass: 'bg-cyan-400',
     };
   }
   if (port.id === CANONICAL_PORTS.LOOP_EXIT) {
     return {
-      handleClass: '!bg-emerald-400 !border-2 !border-slate-950',
-      pillClass: 'border-emerald-500/45 bg-slate-950/90 text-emerald-200',
+      handleClass: '!bg-emerald-400 !border-2 !border-zinc-950',
+      pillClass: 'border-emerald-500/45 bg-[#0b0b0d]/90 text-emerald-200',
       dotClass: 'bg-emerald-400',
     };
   }
   if (port.id === CANONICAL_PORTS.LOOP_BREAK_REASON) {
     return {
-      handleClass: '!bg-violet-400 !border-2 !border-slate-950',
-      pillClass: 'border-violet-500/45 bg-slate-950/90 text-violet-200',
+      handleClass: '!bg-violet-400 !border-2 !border-zinc-950',
+      pillClass: 'border-violet-500/45 bg-[#0b0b0d]/90 text-violet-200',
       dotClass: 'bg-violet-400',
     };
   }
@@ -270,10 +270,37 @@ export function LoopPackageContainer(
   const policy =
     'LoopController' in node.kind ? node.kind.LoopController.policy : null;
   const stepCount = sanitizeStepCount(packagedStepCount);
+  const loopMemberIds = node.ui_meta?.loop_member_ids ?? [];
+  const loopMemberCount = loopMemberIds.length;
+
+  const activeBreakGuards: string[] = [];
+  if (policy !== null) {
+    activeBreakGuards.push(`${String(policy.max_iterations)} rounds`);
+    if (policy.max_duration_ms !== null && policy.max_duration_ms !== undefined) {
+      activeBreakGuards.push('timeout');
+    }
+    if (
+      (policy.max_loop_tokens !== null && policy.max_loop_tokens !== undefined) ||
+      (policy.max_run_tokens !== null && policy.max_run_tokens !== undefined)
+    ) {
+      activeBreakGuards.push('token cap');
+    }
+    if (policy.until_data.length > 0) {
+      activeBreakGuards.push(
+        `${String(policy.until_data.length)} predicate${policy.until_data.length === 1 ? '' : 's'}`,
+      );
+    }
+    if (policy.break_on_quota_warning) {
+      activeBreakGuards.push('quota');
+    }
+  }
 
   const borderClass = selected
-    ? 'border-violet-400/80 ring-2 ring-violet-400/25'
-    : 'border-violet-500/45 hover:border-violet-400/70';
+    ? 'border-dashed border-emerald-400/75 ring-2 ring-emerald-400/20'
+    : 'border-dashed border-emerald-500/30 hover:border-emerald-400/50';
+  const isLoopDone =
+    runtime !== undefined &&
+    (runtime.status === 'Succeeded' || runtime.breakReason !== null);
 
   const quotaUi =
     runtime !== undefined
@@ -309,7 +336,7 @@ export function LoopPackageContainer(
       data-selected={selected ? 'true' : 'false'}
       data-testid={`node-card-${node.id}`}
       className={joinClassNames(
-        'relative flex h-full w-full min-h-[300px] min-w-[460px] flex-col rounded-2xl border-2 bg-slate-950/75 text-slate-100 shadow-2xl backdrop-blur-xs transition-colors',
+        'relative flex h-full w-full min-h-[300px] min-w-[460px] flex-col rounded-2xl border-2 bg-[#0d1514]/80 text-zinc-100 shadow-2xl backdrop-blur-xs transition-colors',
         borderClass,
       )}
     >
@@ -317,38 +344,54 @@ export function LoopPackageContainer(
         isVisible={selected}
         minWidth={460}
         minHeight={300}
-        color="#a78bfa"
-        handleClassName="!h-2.5 !w-2.5 !rounded-sm !border-violet-300 !bg-slate-950"
-        lineClassName="!border-violet-400/60"
+        color="#34d399"
+        handleClassName="!h-2.5 !w-2.5 !rounded-sm !border-emerald-300 !bg-[#0d1514]"
+        lineClassName="!border-emerald-400/50"
       />
 
       {/* Top Package Header */}
-      <header className="space-y-2 rounded-t-2xl border-b border-violet-500/30 bg-slate-900/90 px-3.5 py-2.5">
+      <header className="space-y-2 rounded-t-2xl border-b border-emerald-500/20 bg-[#101a18]/90 px-3.5 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           {/* Left: Identity & packaged step count */}
           <div className="flex min-w-0 items-center gap-2">
             <span
               aria-hidden="true"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-violet-500/40 bg-violet-500/15 text-violet-300"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-500/35 bg-emerald-500/15 text-emerald-300"
             >
-              <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
+              <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
-            <span className="truncate text-sm font-semibold leading-5 tracking-tight text-slate-100">
+            <span className="truncate text-sm font-semibold leading-5 tracking-tight text-zinc-100">
               {node.label}
             </span>
-            <Badge tone="accent">Loop Package</Badge>
+            {isLoopDone ? (
+              <span
+                aria-hidden="true"
+                className="text-xs font-semibold text-emerald-400"
+              >
+                ✓
+              </span>
+            ) : null}
+            <Badge tone="accent">Loop</Badge>
             <Badge
               tone={stepCount > 0 ? 'info' : 'neutral'}
               testId={`loop-step-count-${node.id}`}
             >
               {formatPackagedStepLabel(stepCount)}
             </Badge>
+            {loopMemberCount > 0 ? (
+              <Badge
+                tone="neutral"
+                testId={`loop-member-count-${node.id}`}
+              >
+                {`${String(loopMemberCount)} ${loopMemberCount === 1 ? 'agent' : 'agents'} in loop`}
+              </Badge>
+            ) : null}
           </div>
 
           {/* Center/Right: Iteration progress, runtime telemetry, and + Add Step */}
           <div className="flex flex-wrap items-center justify-end gap-1.5">
             {maxIterations !== undefined ? (
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/35 bg-slate-950/80 px-2 py-0.5">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/35 bg-[#0b0b0d]/85 px-2 py-0.5">
                 <span
                   data-testid={`node-iteration-${node.id}`}
                   className="font-mono text-[11px] font-medium leading-4 whitespace-nowrap tabular-nums text-violet-200"
@@ -362,7 +405,7 @@ export function LoopPackageContainer(
                   aria-valuemax={maxIterations}
                   aria-valuenow={Math.min(currentIteration, maxIterations)}
                   data-testid={`loop-iteration-progress-${node.id}`}
-                  className="h-1.5 w-14 overflow-hidden rounded-full bg-slate-800"
+                  className="h-1.5 w-14 overflow-hidden rounded-full bg-zinc-800"
                 >
                   <div
                     className={joinClassNames(
@@ -440,7 +483,7 @@ export function LoopPackageContainer(
 
         {/* Policy Breaker Metadata Strip */}
         {policy !== null ? (
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 pt-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/80 pt-2 text-[11px]">
             <Badge tone="accent" testId={`loop-max-iters-${node.id}`}>
               <span className="font-mono tabular-nums">
                 max {String(policy.max_iterations)}{' '}
@@ -449,20 +492,20 @@ export function LoopPackageContainer(
             </Badge>
             <Badge tone="neutral" testId={`loop-timeout-${node.id}`}>
               <Clock
-                className="h-3 w-3 shrink-0 text-slate-400"
+                className="h-3 w-3 shrink-0 text-zinc-400"
                 aria-hidden="true"
               />
               <span className="font-mono tabular-nums">{timeoutText}</span>
             </Badge>
             <span
               data-testid={`loop-token-budget-${node.id}`}
-              className="inline-flex items-center rounded-full border border-slate-800 bg-slate-950/75 px-2 py-0.5 font-mono text-[10px] leading-4 text-slate-300"
+              className="inline-flex items-center rounded-full border border-zinc-800 bg-[#0b0b0d]/85 px-2 py-0.5 font-mono text-[10px] leading-4 text-zinc-300"
             >
               {tokenBudgetText}
             </span>
             <span
               data-testid={`loop-predicate-count-${node.id}`}
-              className="inline-flex items-center rounded-full border border-slate-800 bg-slate-950/75 px-2 py-0.5 font-mono text-[10px] leading-4 text-slate-300"
+              className="inline-flex items-center rounded-full border border-zinc-800 bg-[#0b0b0d]/85 px-2 py-0.5 font-mono text-[10px] leading-4 text-zinc-300"
             >
               {String(predicateCount)}{' '}
               {predicateCount === 1 ? 'predicate' : 'predicates'}
@@ -482,14 +525,22 @@ export function LoopPackageContainer(
               <span
                 data-testid={`loop-predicate-preview-${node.id}`}
                 title={formatPredicateSummary(firstPredicate)}
-                className="max-w-[200px] truncate rounded border border-slate-800 bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] leading-4 text-slate-400"
+                className="max-w-[200px] truncate rounded border border-zinc-800 bg-[#0b0b0d]/80 px-1.5 py-0.5 font-mono text-[10px] leading-4 text-zinc-400"
               >
                 {formatPredicateSummary(firstPredicate)}
               </span>
             ) : null}
+            {activeBreakGuards.length > 0 ? (
+              <span
+                data-testid={`loop-guards-summary-${node.id}`}
+                className="text-[10px] text-zinc-400"
+              >
+                {`Guards: ${activeBreakGuards.join(' · ')}`}
+              </span>
+            ) : null}
           </div>
         ) : (
-          <p className="border-t border-slate-800/80 pt-1.5 text-xs text-rose-300">
+          <p className="border-t border-zinc-800/80 pt-1.5 text-xs text-rose-300">
             Mismatched node kind for LoopController plugin.
           </p>
         )}
@@ -510,13 +561,13 @@ export function LoopPackageContainer(
         <div
           data-testid={`loop-package-grid-${node.id}`}
           style={LOOP_GRID_STYLE}
-          className="prometheon-loop-grid relative flex-1 overflow-hidden rounded-b-2xl bg-slate-950/60 shadow-inner"
+          className="prometheon-loop-grid relative flex-1 overflow-hidden rounded-b-2xl bg-[#0a100f]/75 shadow-inner"
         >
           {/* Top-left grid HUD chip */}
-          <div className="pointer-events-none absolute top-2.5 left-3 z-10 inline-flex items-center gap-1.5 rounded border border-violet-500/25 bg-slate-950/80 px-2 py-0.5 font-mono text-[10px] tracking-wider text-violet-300/80">
+          <div className="pointer-events-none absolute top-2.5 left-3 z-10 inline-flex items-center gap-1.5 rounded border border-emerald-500/25 bg-[#0d1514]/85 px-2 py-0.5 font-mono text-[10px] tracking-wider text-emerald-300/80">
             <span
               aria-hidden="true"
-              className="h-1.5 w-1.5 rounded-full bg-violet-400/80"
+              className="h-1.5 w-1.5 rounded-full bg-emerald-400/80"
             />
             <span>LOOP EXECUTION GRID • 20px</span>
           </div>
@@ -527,7 +578,7 @@ export function LoopPackageContainer(
               data-testid={`loop-empty-grid-hint-${node.id}`}
               className="pointer-events-none absolute inset-0 flex items-center justify-center px-16 py-10"
             >
-              <div className="max-w-sm rounded-xl border border-dashed border-violet-500/35 bg-slate-950/75 px-4 py-3 text-center text-xs leading-relaxed text-slate-400">
+              <div className="max-w-sm rounded-xl border border-dashed border-emerald-500/30 bg-[#0d1514]/85 px-4 py-3 text-center text-xs leading-relaxed text-zinc-400">
                 No steps packaged in this loop yet — click + Add Step or wire
                 continue → Harness → feedback
               </div>

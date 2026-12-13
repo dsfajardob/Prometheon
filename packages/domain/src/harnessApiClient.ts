@@ -1,0 +1,503 @@
+import type {
+  AgentConfigFile,
+  AgentConfigFileDocument,
+  AgentId,
+  AgentProfile,
+  ExecuteHarnessCommandRequest,
+  ExecuteHarnessCommandResponse,
+  FlowAgentBindingDef,
+  FlowConfigFile,
+  FlowConfigFileDocument,
+  FlowConnectionDef,
+  FlowEndpointNodeDef,
+  FlowGraph,
+  FlowId,
+  FlowInputBindingDef,
+  FlowLoopBindingDef,
+  HarnessClassDescriptor,
+  HarnessCommandSpec,
+} from '@prometheon/contracts';
+import {
+  parseEdgeInteraction,
+  parseEdgeKind,
+  parseFlowGraph,
+  parseFlowInputMediaKind,
+  parseFlowRoundDef,
+  parseFlowTurnDef,
+  parseFlowValue,
+  parseLoopPolicy,
+  parseNodePosition,
+  parseNullableFlowGateRole,
+} from './apiClient';
+import {
+  parseAgentBackingKind,
+  parseAgentCategory,
+  parseAgentProfile,
+  parseCliProviderId,
+  parseInvocationBudgets,
+  parseNullableEffortLevel,
+  parseOutputContract,
+  parseToolPermissions,
+} from './spec002ApiClient';
+import {
+  expectArray,
+  expectBoolean,
+  expectNullableString,
+  expectNumber,
+  expectRecord,
+  expectString,
+  expectStringArray,
+  fetchJson,
+  fetchVoid,
+  normalizeBaseUrl,
+  parseOutputKind,
+} from './wireHelpers';
+
+export interface HarnessConfigApiClient {
+  listHarnesses(): Promise<HarnessClassDescriptor[]>;
+  seedDefaultAgents(): Promise<AgentProfile[]>;
+  getAgentConfigFile(agentId: AgentId): Promise<AgentConfigFileDocument>;
+  executeAgentCommand(
+    agentId: AgentId,
+    req: ExecuteHarnessCommandRequest,
+  ): Promise<ExecuteHarnessCommandResponse>;
+  listFlowGraphTemplates(): Promise<FlowGraph[]>;
+  readonly getFlowConfigFile?: (
+    flowId: FlowId,
+  ) => Promise<FlowConfigFileDocument>;
+  readonly deleteFlow?: (flowId: FlowId) => Promise<void>;
+  readonly duplicateFlow?: (flowId: FlowId) => Promise<FlowGraph>;
+  readonly getFlowTemplateConfigFile?: (
+    templateId: FlowId,
+  ) => Promise<FlowConfigFileDocument>;
+  readonly duplicateFlowTemplate?: (templateId: FlowId) => Promise<FlowGraph>;
+  readonly deleteFlowTemplate?: (templateId: FlowId) => Promise<void>;
+}
+
+export interface FullHarnessConfigApiClient extends HarnessConfigApiClient {
+  getFlowConfigFile(flowId: FlowId): Promise<FlowConfigFileDocument>;
+  deleteFlow(flowId: FlowId): Promise<void>;
+  duplicateFlow(flowId: FlowId): Promise<FlowGraph>;
+  getFlowTemplateConfigFile(
+    templateId: FlowId,
+  ): Promise<FlowConfigFileDocument>;
+  duplicateFlowTemplate(templateId: FlowId): Promise<FlowGraph>;
+  deleteFlowTemplate(templateId: FlowId): Promise<void>;
+}
+
+function parseHarnessCommandSpec(
+  value: unknown,
+  field: string,
+): HarnessCommandSpec {
+  const rec = expectRecord(value, field);
+  return {
+    command: expectString(rec['command'], `${field}.command`),
+    label: expectString(rec['label'], `${field}.label`),
+    description: expectString(rec['description'], `${field}.description`),
+    cli_args_preview: expectString(
+      rec['cli_args_preview'],
+      `${field}.cli_args_preview`,
+    ),
+    supports_inline_run: expectBoolean(
+      rec['supports_inline_run'],
+      `${field}.supports_inline_run`,
+    ),
+  };
+}
+
+function parseHarnessClassDescriptor(
+  value: unknown,
+  field: string,
+): HarnessClassDescriptor {
+  const rec = expectRecord(value, field);
+  return {
+    provider: parseCliProviderId(rec['provider'], `${field}.provider`),
+    class_name: expectString(rec['class_name'], `${field}.class_name`),
+    display_name: expectString(rec['display_name'], `${field}.display_name`),
+    binary_name: expectString(rec['binary_name'], `${field}.binary_name`),
+    capabilities: expectStringArray(
+      rec['capabilities'],
+      `${field}.capabilities`,
+    ),
+    commands: expectArray(rec['commands'], `${field}.commands`).map(
+      (item, idx) =>
+        parseHarnessCommandSpec(item, `${field}.commands[${String(idx)}]`),
+    ),
+  };
+}
+
+function parseAgentConfigFile(value: unknown, field: string): AgentConfigFile {
+  const rec = expectRecord(value, field);
+  return {
+    schema_version: expectNumber(
+      rec['schema_version'],
+      `${field}.schema_version`,
+    ),
+    agent_id: expectString(rec['agent_id'], `${field}.agent_id`),
+    name: expectString(rec['name'], `${field}.name`),
+    role: expectString(rec['role'], `${field}.role`),
+    category: parseAgentCategory(rec['category'], `${field}.category`),
+    harness_class: expectString(rec['harness_class'], `${field}.harness_class`),
+    provider: parseCliProviderId(rec['provider'], `${field}.provider`),
+    model: expectString(rec['model'], `${field}.model`),
+    effort: parseNullableEffortLevel(rec['effort'], `${field}.effort`),
+    system_prompt: expectString(rec['system_prompt'], `${field}.system_prompt`),
+    main_prompt: expectString(rec['main_prompt'], `${field}.main_prompt`),
+    output_contract: parseOutputContract(
+      rec['output_contract'],
+      `${field}.output_contract`,
+    ),
+    tools: parseToolPermissions(rec['tools'], `${field}.tools`),
+    fallback_models: expectStringArray(
+      rec['fallback_models'],
+      `${field}.fallback_models`,
+    ),
+    fallback_when_judging: expectBoolean(
+      rec['fallback_when_judging'],
+      `${field}.fallback_when_judging`,
+    ),
+    capabilities: expectStringArray(
+      rec['capabilities'],
+      `${field}.capabilities`,
+    ),
+    budgets: parseInvocationBudgets(rec['budgets'], `${field}.budgets`),
+  };
+}
+
+function parseAgentConfigFileDocument(
+  value: unknown,
+  field: string,
+): AgentConfigFileDocument {
+  const rec = expectRecord(value, field);
+  const rawConfig = rec['config'];
+  return {
+    agent_id: expectString(rec['agent_id'], `${field}.agent_id`),
+    backing_kind: parseAgentBackingKind(
+      rec['backing_kind'],
+      `${field}.backing_kind`,
+    ),
+    harness_class: expectString(rec['harness_class'], `${field}.harness_class`),
+    file_path: expectNullableString(rec['file_path'], `${field}.file_path`),
+    config:
+      rawConfig === undefined || rawConfig === null
+        ? null
+        : parseAgentConfigFile(rawConfig, `${field}.config`),
+    raw_json: expectString(rec['raw_json'], `${field}.raw_json`),
+  };
+}
+
+function parseExecuteHarnessCommandResponse(
+  value: unknown,
+  field: string,
+): ExecuteHarnessCommandResponse {
+  const rec = expectRecord(value, field);
+  return {
+    agent_id: expectString(rec['agent_id'], `${field}.agent_id`),
+    provider: parseCliProviderId(rec['provider'], `${field}.provider`),
+    harness_class: expectString(rec['harness_class'], `${field}.harness_class`),
+    command: expectString(rec['command'], `${field}.command`),
+    invoked_cli: expectString(rec['invoked_cli'], `${field}.invoked_cli`),
+    live_host_output: expectBoolean(
+      rec['live_host_output'],
+      `${field}.live_host_output`,
+    ),
+    exit_code: expectNumber(rec['exit_code'], `${field}.exit_code`),
+    stdout: expectString(rec['stdout'], `${field}.stdout`),
+    executed_at_utc_ms: expectNumber(
+      rec['executed_at_utc_ms'],
+      `${field}.executed_at_utc_ms`,
+    ),
+  };
+}
+
+function parseFlowEndpointNodeDef(
+  value: unknown,
+  field: string,
+): FlowEndpointNodeDef {
+  const rec = expectRecord(value, field);
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    label: expectString(rec['label'], `${field}.label`),
+    position: parseNodePosition(rec['position'], `${field}.position`),
+  };
+}
+
+function parseFlowInputBindingDef(
+  value: unknown,
+  field: string,
+): FlowInputBindingDef {
+  const rec = expectRecord(value, field);
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    label: expectString(rec['label'], `${field}.label`),
+    media_kind: parseFlowInputMediaKind(
+      rec['media_kind'],
+      `${field}.media_kind`,
+    ),
+    value: parseFlowValue(rec['value'], `${field}.value`),
+    turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
+    position: parseNodePosition(rec['position'], `${field}.position`),
+  };
+}
+
+function parseFlowAgentBindingDef(
+  value: unknown,
+  field: string,
+): FlowAgentBindingDef {
+  const rec = expectRecord(value, field);
+  const rawConsults = rec['consult_agent_names'];
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    label: expectString(rec['label'], `${field}.label`),
+    agent_id: expectNullableString(rec['agent_id'], `${field}.agent_id`),
+    agent_name: expectString(rec['agent_name'], `${field}.agent_name`),
+    agent_role: expectString(rec['agent_role'], `${field}.agent_role`),
+    cli_bin: expectString(rec['cli_bin'], `${field}.cli_bin`),
+    args_template: expectStringArray(
+      rec['args_template'],
+      `${field}.args_template`,
+    ),
+    prompt_template: expectString(
+      rec['prompt_template'],
+      `${field}.prompt_template`,
+    ),
+    output_kind: parseOutputKind(rec['output_kind'], `${field}.output_kind`),
+    turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
+    round_id: expectNullableString(rec['round_id'], `${field}.round_id`),
+    parent_loop_id: expectNullableString(
+      rec['parent_loop_id'],
+      `${field}.parent_loop_id`,
+    ),
+    gate_role: parseNullableFlowGateRole(
+      rec['gate_role'],
+      `${field}.gate_role`,
+    ),
+    consult_agent_names:
+      rawConsults === undefined || rawConsults === null
+        ? null
+        : expectStringArray(rawConsults, `${field}.consult_agent_names`),
+    position: parseNodePosition(rec['position'], `${field}.position`),
+  };
+}
+
+function parseFlowLoopBindingDef(
+  value: unknown,
+  field: string,
+): FlowLoopBindingDef {
+  const rec = expectRecord(value, field);
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    label: expectString(rec['label'], `${field}.label`),
+    turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
+    round_id: expectNullableString(rec['round_id'], `${field}.round_id`),
+    member_node_ids: expectStringArray(
+      rec['member_node_ids'],
+      `${field}.member_node_ids`,
+    ),
+    policy: parseLoopPolicy(rec['policy'], `${field}.policy`),
+    position: parseNodePosition(rec['position'], `${field}.position`),
+  };
+}
+
+function parseFlowConnectionDef(
+  value: unknown,
+  field: string,
+): FlowConnectionDef {
+  const rec = expectRecord(value, field);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    from_node: expectString(rec['from_node'], `${field}.from_node`),
+    from_port: expectString(rec['from_port'], `${field}.from_port`),
+    to_node: expectString(rec['to_node'], `${field}.to_node`),
+    to_port: expectString(rec['to_port'], `${field}.to_port`),
+    kind: parseEdgeKind(rec['kind'], `${field}.kind`),
+    interaction: parseEdgeInteraction(
+      rec['interaction'],
+      `${field}.interaction`,
+    ),
+  };
+}
+
+export function parseFlowConfigFile(
+  value: unknown,
+  field: string = 'FlowConfigFile',
+): FlowConfigFile {
+  const rec = expectRecord(value, field);
+  return {
+    schema_version: expectNumber(
+      rec['schema_version'],
+      `${field}.schema_version`,
+    ),
+    flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
+    name: expectString(rec['name'], `${field}.name`),
+    description: expectString(rec['description'], `${field}.description`),
+    is_template: expectBoolean(rec['is_template'], `${field}.is_template`),
+    template_badge: expectNullableString(
+      rec['template_badge'],
+      `${field}.template_badge`,
+    ),
+    engine_class: expectString(rec['engine_class'], `${field}.engine_class`),
+    start_node: parseFlowEndpointNodeDef(
+      rec['start_node'],
+      `${field}.start_node`,
+    ),
+    end_node: parseFlowEndpointNodeDef(rec['end_node'], `${field}.end_node`),
+    rounds: expectArray(rec['rounds'], `${field}.rounds`).map((item, idx) =>
+      parseFlowRoundDef(item, `${field}.rounds[${String(idx)}]`),
+    ),
+    turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
+      parseFlowTurnDef(item, `${field}.turns[${String(idx)}]`),
+    ),
+    inputs: expectArray(rec['inputs'], `${field}.inputs`).map((item, idx) =>
+      parseFlowInputBindingDef(item, `${field}.inputs[${String(idx)}]`),
+    ),
+    agents: expectArray(rec['agents'], `${field}.agents`).map((item, idx) =>
+      parseFlowAgentBindingDef(item, `${field}.agents[${String(idx)}]`),
+    ),
+    loops: expectArray(rec['loops'], `${field}.loops`).map((item, idx) =>
+      parseFlowLoopBindingDef(item, `${field}.loops[${String(idx)}]`),
+    ),
+    connections: expectArray(rec['connections'], `${field}.connections`).map(
+      (item, idx) =>
+        parseFlowConnectionDef(item, `${field}.connections[${String(idx)}]`),
+    ),
+  };
+}
+
+export function parseFlowConfigFileDocument(
+  value: unknown,
+  field: string = 'FlowConfigFileDocument',
+): FlowConfigFileDocument {
+  const rec = expectRecord(value, field);
+  return {
+    flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
+    is_template: expectBoolean(rec['is_template'], `${field}.is_template`),
+    engine_class: expectString(rec['engine_class'], `${field}.engine_class`),
+    file_path: expectString(rec['file_path'], `${field}.file_path`),
+    config: parseFlowConfigFile(rec['config'], `${field}.config`),
+    raw_json: expectString(rec['raw_json'], `${field}.raw_json`),
+  };
+}
+
+export function createHarnessConfigApiClient(
+  baseUrl: string,
+): FullHarnessConfigApiClient {
+  const normalizedBase = normalizeBaseUrl(baseUrl);
+
+  return {
+    listHarnesses(): Promise<HarnessClassDescriptor[]> {
+      return fetchJson(
+        `${normalizedBase}/api/harnesses`,
+        { method: 'GET' },
+        (raw) =>
+          expectArray(raw, 'HarnessClassDescriptor[]').map((item, idx) =>
+            parseHarnessClassDescriptor(
+              item,
+              `HarnessClassDescriptor[${String(idx)}]`,
+            ),
+          ),
+      );
+    },
+
+    seedDefaultAgents(): Promise<AgentProfile[]> {
+      return fetchJson(
+        `${normalizedBase}/api/agents/seed-defaults`,
+        { method: 'POST' },
+        (raw) =>
+          expectArray(raw, 'AgentProfile[]').map((item, idx) =>
+            parseAgentProfile(item, `AgentProfile[${String(idx)}]`),
+          ),
+      );
+    },
+
+    getAgentConfigFile(agentId: AgentId): Promise<AgentConfigFileDocument> {
+      return fetchJson(
+        `${normalizedBase}/api/agents/${encodeURIComponent(agentId)}/config-file`,
+        { method: 'GET' },
+        (raw) =>
+          parseAgentConfigFileDocument(raw, 'AgentConfigFileDocument'),
+      );
+    },
+
+    executeAgentCommand(
+      agentId: AgentId,
+      req: ExecuteHarnessCommandRequest,
+    ): Promise<ExecuteHarnessCommandResponse> {
+      return fetchJson(
+        `${normalizedBase}/api/agents/${encodeURIComponent(agentId)}/commands`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            command: req.command,
+            extra_args: req.extra_args ?? null,
+          }),
+        },
+        (raw) =>
+          parseExecuteHarnessCommandResponse(
+            raw,
+            'ExecuteHarnessCommandResponse',
+          ),
+      );
+    },
+
+    listFlowGraphTemplates(): Promise<FlowGraph[]> {
+      return fetchJson(
+        `${normalizedBase}/api/flow-graph-templates`,
+        { method: 'GET' },
+        (raw) =>
+          expectArray(raw, 'FlowGraph[]').map((item, idx) =>
+            parseFlowGraph(item, `FlowGraph[${String(idx)}]`),
+          ),
+      );
+    },
+
+    getFlowConfigFile(flowId: FlowId): Promise<FlowConfigFileDocument> {
+      return fetchJson(
+        `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/config-file`,
+        { method: 'GET' },
+        (raw) => parseFlowConfigFileDocument(raw, 'FlowConfigFileDocument'),
+      );
+    },
+
+    deleteFlow(flowId: FlowId): Promise<void> {
+      return fetchVoid(
+        `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}`,
+        { method: 'DELETE' },
+      );
+    },
+
+    duplicateFlow(flowId: FlowId): Promise<FlowGraph> {
+      return fetchJson(
+        `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/duplicate`,
+        { method: 'POST' },
+        (raw) => parseFlowGraph(raw, 'FlowGraph'),
+      );
+    },
+
+    getFlowTemplateConfigFile(
+      templateId: FlowId,
+    ): Promise<FlowConfigFileDocument> {
+      return fetchJson(
+        `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(templateId)}/config-file`,
+        { method: 'GET' },
+        (raw) => parseFlowConfigFileDocument(raw, 'FlowConfigFileDocument'),
+      );
+    },
+
+    duplicateFlowTemplate(templateId: FlowId): Promise<FlowGraph> {
+      return fetchJson(
+        `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(templateId)}/duplicate`,
+        { method: 'POST' },
+        (raw) => parseFlowGraph(raw, 'FlowGraph'),
+      );
+    },
+
+    deleteFlowTemplate(templateId: FlowId): Promise<void> {
+      return fetchVoid(
+        `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(templateId)}`,
+        { method: 'DELETE' },
+      );
+    },
+  };
+}

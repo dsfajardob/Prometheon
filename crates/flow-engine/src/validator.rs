@@ -113,7 +113,10 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
                 if let Some(dst_node) = target_node {
                     let is_loop_controller = match dst_node.kind {
                         NodeKind::LoopController { .. } => true,
-                        NodeKind::Input { .. } | NodeKind::Harness { .. } => false,
+                        NodeKind::Start {}
+                        | NodeKind::End {}
+                        | NodeKind::Input { .. }
+                        | NodeKind::Harness { .. } => false,
                     };
                     let invalid_feedback_port =
                         target_port.is_some_and(|port| !port.is_loop_feedback);
@@ -178,6 +181,7 @@ mod tests {
             kind,
             inputs,
             outputs,
+            ui_meta: None,
         }
     }
 
@@ -217,6 +221,7 @@ mod tests {
             description: String::new(),
             nodes,
             edges,
+            ui_meta: None,
         }
     }
 
@@ -235,6 +240,7 @@ mod tests {
             target_node: NodeId::from(dst_node),
             target_port: PortId::from(dst_port),
             kind,
+            interaction: None,
         }
     }
 

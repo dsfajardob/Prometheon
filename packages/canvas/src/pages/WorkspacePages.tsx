@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import type {
   AgentId,
   AgentProfile,
+  BrowseDirectoryResponse,
   CopySpecToProjectResponse,
   CreateAgentProfileRequest,
   CreateProjectRequest,
@@ -16,6 +17,9 @@ import type {
   ProjectSpecDetail,
   RunId,
   RunSingleAgentFlowRequest,
+  Session,
+  SessionId,
+  SessionViewTab,
   SpecId,
   StartRunResponse,
   UpdateAgentProfileRequest,
@@ -23,17 +27,26 @@ import type {
   UpdateProjectSpecRequest,
 } from '@prometheon/contracts';
 import {
+  computeLast30DaysOverview,
+  computeSessionUsage,
+  createStarterAgents,
+  describeSessionStand,
   formatBreakReason,
   selectActiveProjectRecord,
   useAgentRosterStore,
+  useNavigationStore,
   useProjectStore,
   useRunTelemetryStore,
+  useSessionStore,
 } from '@prometheon/domain';
 import type {
   AppPage,
+  AttentionResolutionDecision,
+  HarnessConfigApiClient,
   ProjectEntry,
   ProjectWorkspaceTab,
   Spec002ApiClient,
+  Spec003ApiClient,
 } from '@prometheon/domain';
 import {
   Badge,
@@ -47,62 +60,83 @@ import {
   Activity,
   ArrowRight,
   BookOpen,
+  Bot,
   Boxes,
   Eye,
-  FolderGit2,
-  GitBranch,
   Layers,
   LayoutDashboard,
-  Repeat,
   Terminal,
+  Users,
   Workflow,
 } from 'lucide-react';
-import {
-  AgentsTab,
-  ProjectHomePage,
-  ProjectWorkspaceView,
-} from '../workspace';
+import { HomeOverviewPage } from '../home';
+import { AgentsTab, ProjectWorkspaceView } from '../workspace';
 
 export interface WorkspacePagesProps {
   readonly activePage: Exclude<AppPage, 'flows'>;
   readonly activeProject: ProjectEntry | undefined;
   readonly savedFlows: readonly FlowSummary[];
   readonly spec002Client: Spec002ApiClient;
+  readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly onOpenFlows: () => void;
   readonly onOpenWatch: () => void;
-  readonly onLoadTemplate: (template: 'parallel' | 'loop') => void;
   readonly onSelectFlow: (flowId: FlowId) => void;
   readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
   readonly onRunSingleAgentFlow: (
     projectId: ProjectId,
     req: RunSingleAgentFlowRequest,
   ) => Promise<StartRunResponse>;
+  readonly onBrowseDirectory?:
+    | ((
+        path?: string,
+        includeHidden?: boolean,
+      ) => Promise<BrowseDirectoryResponse>)
+    | undefined;
+  readonly onCreateDirectory?:
+    | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
+    | undefined;
+  readonly renderSessionWorkspace?:
+    | ((session: Session) => ReactElement)
+    | undefined;
+  readonly onOpenNewSessionModal?: (() => void) | undefined;
 }
 
 function HomePage(props: {
-  readonly activeProject: ProjectEntry | undefined;
-  readonly savedFlows: readonly FlowSummary[];
   readonly spec002Client: Spec002ApiClient;
-  readonly onOpenFlows: () => void;
+  readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly onOpenWatch: () => void;
-  readonly onLoadTemplate: (template: 'parallel' | 'loop') => void;
-  readonly onSelectFlow: (flowId: FlowId) => void;
   readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
   readonly onRunSingleAgentFlow: (
     projectId: ProjectId,
     req: RunSingleAgentFlowRequest,
   ) => Promise<StartRunResponse>;
+  readonly onBrowseDirectory?:
+    | ((
+        path?: string,
+        includeHidden?: boolean,
+      ) => Promise<BrowseDirectoryResponse>)
+    | undefined;
+  readonly onCreateDirectory?:
+    | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
+    | undefined;
+  readonly renderSessionWorkspace?:
+    | ((session: Session) => ReactElement)
+    | undefined;
+  readonly onOpenNewSessionModal?: (() => void) | undefined;
 }): ReactElement {
   const {
-    activeProject,
-    savedFlows,
     spec002Client,
-    onOpenFlows,
+    spec003Client,
+    harnessClient,
     onOpenWatch,
-    onLoadTemplate,
-    onSelectFlow,
     onSelectWorkspaceProject,
     onRunSingleAgentFlow,
+    onBrowseDirectory,
+    onCreateDirectory,
+    renderSessionWorkspace,
+    onOpenNewSessionModal,
   } = props;
 
   const projects = useProjectStore((state) => state.projects);
@@ -131,7 +165,26 @@ function HomePage(props: {
   const agentErrorMessage = useAgentRosterStore((state) => state.errorMessage);
   const agentFieldErrors = useAgentRosterStore((state) => state.fieldErrors);
 
+  const sessions = useSessionStore((state) => state.sessions);
+  const activeSessionId = useNavigationStore((state) => state.activeSessionId);
+
   const [savingProject, setSavingProject] = useState<boolean>(false);
+
+  const activeSession =
+    activeSessionId !== null
+      ? (sessions.find((session) => session.id === activeSessionId) ?? null)
+      : null;
+
+  if (activeSession !== null && renderSessionWorkspace !== undefined) {
+    return (
+      <div
+        data-testid="page-home"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0b0b0d]"
+      >
+        {renderSessionWorkspace(activeSession)}
+      </div>
+    );
+  }
 
   const handleSelectTab = (tab: ProjectWorkspaceTab): void => {
     useProjectStore.getState().clearErrors();
@@ -263,7 +316,7 @@ function HomePage(props: {
     return (
       <div
         data-testid="page-home"
-        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-950"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0b0b0d]"
       >
         <ProjectWorkspaceView
           project={activeBackendProject}
@@ -305,102 +358,52 @@ function HomePage(props: {
           onCopySpecToProject={handleCopySpecToProject}
           onSaveInstruction={handleSaveInstruction}
           onUpdateFolders={handleUpdateFolders}
+          onBrowseDirectory={onBrowseDirectory}
+          onCreateDirectory={onCreateDirectory}
+          harnessClient={harnessClient}
         />
       </div>
     );
   }
 
+  const handleOpenSession = (
+    sessionId: SessionId,
+    tab?: SessionViewTab,
+  ): void => {
+    useNavigationStore.getState().openSession(sessionId, tab);
+  };
+
+  const handleResolveAttention = (
+    itemId: string,
+    decision: AttentionResolutionDecision,
+  ): Promise<void> =>
+    useSessionStore
+      .getState()
+      .resolveAttentionItem(itemId, decision, spec003Client);
+
   return (
     <div
       data-testid="page-home"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-950"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0b0b0d]"
     >
-      <ProjectHomePage
+      <HomeOverviewPage
+        sessions={sessions}
+        agents={agents}
         projects={projects}
         activeProjectId={activeBackendProjectId}
-        loading={loadingProjects}
-        errorMessage={projectErrorMessage}
-        fieldErrors={projectFieldErrors}
+        loadingProjects={loadingProjects}
+        projectErrorMessage={projectErrorMessage}
+        projectFieldErrors={projectFieldErrors}
+        onOpenNewSession={onOpenNewSessionModal}
+        onOpenSession={handleOpenSession}
+        onResolveAttention={handleResolveAttention}
         onOpenProject={onSelectWorkspaceProject}
         onCreateProject={handleCreateProject}
         onDeleteProject={handleDeleteProject}
-        onClearErrors={handleClearProjectErrors}
+        onClearProjectErrors={handleClearProjectErrors}
+        onBrowseDirectory={onBrowseDirectory}
+        onCreateDirectory={onCreateDirectory}
       />
-
-      <footer
-        data-testid="home-quick-actions"
-        className="shrink-0 border-t border-slate-800/80 bg-slate-900/75 px-8 py-3"
-      >
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-slate-400">
-            <span className="inline-flex items-center gap-1.5 font-medium text-slate-300">
-              <FolderGit2
-                className="h-3.5 w-3.5 text-cyan-400"
-                aria-hidden="true"
-              />
-              <span>{activeProject?.name ?? 'Current Workspace'}</span>
-            </span>
-            <code className="max-w-xs truncate rounded border border-slate-800 bg-slate-950 px-1.5 py-0.5 font-mono text-[11px] text-cyan-300/90">
-              {activeProject?.repoPath ?? '.'}
-            </code>
-            {savedFlows.slice(0, 3).map((flow) => (
-              <button
-                key={flow.id}
-                type="button"
-                data-testid={`home-open-flow-${flow.id}`}
-                onClick={(): void => {
-                  onSelectFlow(flow.id);
-                }}
-                className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-700 bg-slate-950/90 px-2 py-0.5 text-[11px] text-slate-300 transition-colors hover:border-cyan-500/50 hover:text-cyan-200"
-              >
-                <GitBranch className="h-3 w-3 text-slate-500" aria-hidden="true" />
-                <span className="max-w-[140px] truncate">{flow.name}</span>
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={(): void => {
-                onLoadTemplate('parallel');
-              }}
-              testId="home-template-parallel"
-            >
-              <GitBranch
-                className="h-3.5 w-3.5 text-sky-400"
-                aria-hidden="true"
-              />
-              <span>Parallel Fan-Out</span>
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={(): void => {
-                onLoadTemplate('loop');
-              }}
-              testId="home-template-loop"
-            >
-              <Repeat
-                className="h-3.5 w-3.5 text-violet-400"
-                aria-hidden="true"
-              />
-              <span>Bounded Loop</span>
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={onOpenFlows}
-              testId="home-open-flows"
-            >
-              <Workflow className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Flow Editor</span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </Button>
-          </div>
-        </div>
-      </footer>
     </div>
   );
 }
@@ -420,7 +423,7 @@ function DashboardActiveRunCard(props: {
     <Panel title="Active Run Telemetry" testId="dashboard-active-run">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <span className="font-mono text-xs text-slate-300">
+          <span className="font-mono text-xs text-zinc-300">
             {activeRunId}
           </span>
           {runStatus !== null ? <RunStatusBadge status={runStatus} /> : null}
@@ -441,29 +444,33 @@ function DashboardActiveRunCard(props: {
 function DashboardPage(props: {
   readonly onOpenFlows: () => void;
 }): ReactElement {
+  const sessions = useSessionStore((state) => state.sessions);
+  const overview = computeLast30DaysOverview(sessions);
+  const totalTokens = overview.totalInputTokens + overview.totalOutputTokens;
+
   return (
     <main
       data-testid="page-dashboard"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-slate-950 p-8"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-[#0b0b0d] p-8 text-zinc-100"
     >
       <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-6">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800/80 pb-6">
           <div className="space-y-2">
             <div className="flex items-center gap-2.5">
               <span
                 aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-[#121215] text-zinc-300"
               >
                 <LayoutDashboard className="h-4 w-4" />
               </span>
-              <h1 className="text-xl font-semibold tracking-tight text-slate-100">
+              <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
                 Dashboard
               </h1>
-              <Badge tone="accent">Coming Soon</Badge>
+              <Badge tone="neutral">Last 30 days</Badge>
             </div>
-            <p className="max-w-2xl text-sm text-slate-400">
-              Cross-run analytics for token budget burn, deterministic loop
-              break reasons, and local CLI subscription quota health.
+            <p className="max-w-2xl text-sm text-zinc-400">
+              Cross-session usage, turn progress, and zero-credential host CLI
+              consumption across your projects.
             </p>
           </div>
           <Button variant="secondary" onClick={props.onOpenFlows}>
@@ -474,26 +481,152 @@ function DashboardPage(props: {
 
         <DashboardActiveRunCard onOpenFlows={props.onOpenFlows} />
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <Panel title="Token Budget Burn">
-            <p className="text-xs leading-relaxed text-slate-400">
-              Aggregated input/output token tracking per flow run and per loop
-              iteration cap.
-            </p>
-          </Panel>
-          <Panel title="Loop Break Reasons">
-            <p className="text-xs leading-relaxed text-slate-400">
-              Historical distribution of data predicates, iteration caps,
-              wall-clock timeouts, and rollback snapshots.
-            </p>
-          </Panel>
-          <Panel title="Subscription Quota Health">
-            <p className="text-xs leading-relaxed text-slate-400">
-              Real-time warnings and backoff metrics parsed directly from host
-              CLI harness streams.
-            </p>
-          </Panel>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+          <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4">
+            <div className="text-[11px] font-medium text-zinc-400">Sessions</div>
+            <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+              {`${String(overview.completedSessions)} / ${String(overview.totalSessions)}`}
+            </div>
+            <div className="mt-0.5 text-[11px] text-zinc-500">
+              {`${String(overview.activeSessions)} active · ${String(overview.needsYouCount)} waiting`}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4">
+            <div className="text-[11px] font-medium text-zinc-400">
+              Turns Completed
+            </div>
+            <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+              {String(overview.turnsCompleted)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-zinc-500">
+              Personalized turns
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4">
+            <div className="text-[11px] font-medium text-zinc-400">
+              Cards Done
+            </div>
+            <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+              {`${String(overview.cardsDone)} / ${String(overview.cardsTotal)}`}
+            </div>
+            <div className="mt-0.5 text-[11px] text-zinc-500">
+              Board deliverables
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4">
+            <div className="text-[11px] font-medium text-zinc-400">Tokens</div>
+            <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+              {totalTokens >= 1_000_000
+                ? `${(totalTokens / 1_000_000).toFixed(1)}M`
+                : totalTokens >= 1_000
+                  ? `${(totalTokens / 1_000).toFixed(1)}k`
+                  : String(totalTokens)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-zinc-500">
+              Host CLI telemetry
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4">
+            <div className="text-[11px] font-medium text-zinc-400">
+              Billed · API-eq
+            </div>
+            <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+              $0.00
+            </div>
+            <div className="mt-0.5 text-[11px] text-zinc-500">
+              {`$${overview.apiEquivalentUsd.toFixed(2)} API-equivalent`}
+            </div>
+          </div>
         </div>
+
+        <Panel title="Sessions Usage Breakdown">
+          {sessions.length === 0 ? (
+            <p className="text-xs text-zinc-400">
+              No sessions recorded yet. Start a session from Home to track
+              per-turn and per-agent consumption.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-zinc-800 text-[10px] uppercase tracking-wider text-zinc-500">
+                    <th className="py-2 pr-4 font-medium">Session</th>
+                    <th className="py-2 pr-4 font-medium">Project</th>
+                    <th className="py-2 pr-4 font-medium">Status</th>
+                    <th className="py-2 pr-4 font-medium">Turns</th>
+                    <th className="py-2 pr-4 font-medium">Cards</th>
+                    <th className="py-2 pr-4 font-medium">API-eq</th>
+                    <th className="py-2 text-right font-medium">Inspect</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/70">
+                  {sessions.map((session) => {
+                    const usage = computeSessionUsage(session);
+                    const doneTurns = session.turns.filter(
+                      (turn) =>
+                        turn.status === 'Done' || turn.status === 'Skipped',
+                    ).length;
+                    return (
+                      <tr key={session.id}>
+                        <td className="py-2.5 pr-4 font-medium text-zinc-100">
+                          {session.title}
+                        </td>
+                        <td className="py-2.5 pr-4 text-zinc-400">
+                          {session.project_name}
+                        </td>
+                        <td className="py-2.5 pr-4">
+                          <Badge
+                            tone={
+                              session.status === 'Completed'
+                                ? 'success'
+                                : session.status === 'NeedsYou'
+                                  ? 'warning'
+                                  : session.status === 'Failed'
+                                    ? 'danger'
+                                    : 'neutral'
+                            }
+                          >
+                            {session.status}
+                          </Badge>
+                        </td>
+                        <td className="py-2.5 pr-4 font-mono tabular-nums text-zinc-300">
+                          {`${String(doneTurns)} / ${String(session.turns.length)}`}
+                        </td>
+                        <td className="py-2.5 pr-4 font-mono tabular-nums text-zinc-300">
+                          {`${String(usage.cardsDone)} / ${String(usage.cardsTotal)}`}
+                        </td>
+                        <td className="py-2.5 pr-4 font-mono tabular-nums text-zinc-300">
+                          {`$${usage.apiEquivalentUsd.toFixed(2)}`}
+                        </td>
+                        <td className="py-2.5 text-right">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={(): void => {
+                              useNavigationStore
+                                .getState()
+                                .openSession(session.id, 'usage');
+                            }}
+                          >
+                            <span>Open Usage</span>
+                            <ArrowRight
+                              className="h-3 w-3"
+                              aria-hidden="true"
+                            />
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
       </div>
     </main>
   );
@@ -506,6 +639,10 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
   const nodesById = useRunTelemetryStore((state) => state.nodesById);
   const logsByNodeId = useRunTelemetryStore((state) => state.logsByNodeId);
   const wsState = useRunTelemetryStore((state) => state.wsState);
+  const sessions = useSessionStore((state) => state.sessions);
+  const liveSessions = sessions.filter(
+    (s) => s.status === 'Running' || s.status === 'NeedsYou',
+  );
 
   const nodeSnapshots = Object.values(nodesById);
   const logEntries = Object.entries(logsByNodeId).flatMap(([nodeId, lines]) =>
@@ -520,28 +657,28 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
   return (
     <main
       data-testid="page-watch"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-slate-950 p-8"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-[#0b0b0d] p-8 text-zinc-100"
     >
       <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-6">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800/80 pb-6">
           <div className="space-y-2">
             <div className="flex items-center gap-2.5">
               <span
                 aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-[#121215] text-zinc-300"
               >
                 <Eye className="h-4 w-4" />
               </span>
-              <h1 className="text-xl font-semibold tracking-tight text-slate-100">
+              <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
                 Watch
               </h1>
               {activeRunId !== null ? (
                 <Badge tone="info">Live Run</Badge>
               ) : (
-                <Badge tone="accent">Coming Soon</Badge>
+                <Badge tone="neutral">Idle</Badge>
               )}
             </div>
-            <p className="max-w-2xl text-sm text-slate-400">
+            <p className="max-w-2xl text-sm text-zinc-400">
               Live execution monitor for active node telemetry, loop iterations,
               and host CLI session streams.
             </p>
@@ -560,10 +697,10 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <Activity
-                    className="h-4 w-4 text-cyan-400"
+                    className="h-4 w-4 text-emerald-400"
                     aria-hidden="true"
                   />
-                  <span className="font-mono text-xs text-slate-200">
+                  <span className="font-mono text-xs text-zinc-200">
                     {activeRunId}
                   </span>
                   {runStatus !== null ? (
@@ -580,14 +717,14 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
 
             <Panel title="Per-Node Runtime Status">
               {nodeSnapshots.length === 0 ? (
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-zinc-400">
                   Waiting for node execution events...
                 </p>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
-                      <tr className="border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
+                      <tr className="border-b border-zinc-800 text-[10px] uppercase tracking-wider text-zinc-400">
                         <th className="py-2 pr-4 font-semibold">Node</th>
                         <th className="py-2 pr-4 font-semibold">Status</th>
                         <th className="py-2 pr-4 font-semibold">Iteration</th>
@@ -595,16 +732,16 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                         <th className="py-2 font-semibold">Break Reason</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/70">
+                    <tbody className="divide-y divide-zinc-800/70">
                       {nodeSnapshots.map((snapshot) => (
                         <tr key={snapshot.nodeId}>
-                          <td className="py-2 pr-4 font-mono text-slate-200">
+                          <td className="py-2 pr-4 font-mono text-zinc-200">
                             {snapshot.nodeId}
                           </td>
                           <td className="py-2 pr-4">
                             <NodeStatusBadge status={snapshot.status} />
                           </td>
-                          <td className="py-2 pr-4 font-mono tabular-nums text-slate-300">
+                          <td className="py-2 pr-4 font-mono tabular-nums text-zinc-300">
                             {String(snapshot.iteration)}
                           </td>
                           <td className="py-2 pr-4">
@@ -614,7 +751,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                               compact
                             />
                           </td>
-                          <td className="py-2 text-slate-400">
+                          <td className="py-2 text-zinc-400">
                             {snapshot.breakReason !== null
                               ? formatBreakReason(snapshot.breakReason)
                               : '—'}
@@ -629,21 +766,21 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
 
             {logEntries.length > 0 ? (
               <Panel title="Live Stream Logs" testId="watch-live-logs">
-                <div className="max-h-64 space-y-1 overflow-y-auto rounded-md border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-slate-200">
+                <div className="max-h-64 space-y-1 overflow-y-auto rounded-md border border-zinc-800 bg-[#0b0b0d] p-3 font-mono text-[11px] leading-relaxed text-zinc-200">
                   {logEntries.map((entry) => (
                     <div key={entry.key} className="flex items-start gap-2">
                       <Terminal
-                        className="mt-0.5 h-3 w-3 shrink-0 text-cyan-400"
+                        className="mt-0.5 h-3 w-3 shrink-0 text-zinc-400"
                         aria-hidden="true"
                       />
-                      <span className="shrink-0 text-slate-500">
+                      <span className="shrink-0 text-zinc-500">
                         {`[${entry.nodeId}]`}
                       </span>
                       <span
                         className={
                           entry.stream === 'Stderr'
                             ? 'text-amber-300'
-                            : 'text-slate-200'
+                            : 'text-zinc-200'
                         }
                       >
                         {entry.text}
@@ -657,11 +794,45 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
         ) : (
           <Panel title="Multi-Run Watch Stream" testId="watch-idle-placeholder">
             <div className="flex flex-col items-start gap-3 py-2">
-              <p className="text-xs leading-relaxed text-slate-400">
-                No run is currently active. Start a flow from a Project
-                Workspace or the Flows editor to monitor live status, token
-                usage, logs, and per-node loop iterations here.
+              <p className="text-xs leading-relaxed text-zinc-400">
+                No raw flow graph run is streaming right now. Start a flow from
+                a Project Workspace or the Flows editor, or inspect an active
+                turn-based session below.
               </p>
+              {liveSessions.length > 0 ? (
+                <div className="w-full space-y-2 pt-1">
+                  {liveSessions.map((session) => (
+                    <div
+                      key={session.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-[#0b0b0d] px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="truncate text-xs font-medium text-zinc-100">
+                          {session.title}
+                        </div>
+                        <div className="truncate text-[11px] text-zinc-400">
+                          {describeSessionStand(session)}
+                        </div>
+                      </div>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={(): void => {
+                          useNavigationStore
+                            .getState()
+                            .openSession(session.id, 'graph');
+                        }}
+                      >
+                        <span>Open Session Graph</span>
+                        <ArrowRight
+                          className="h-3.5 w-3.5"
+                          aria-hidden="true"
+                        />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
               <Button variant="secondary" size="sm" onClick={props.onOpenFlows}>
                 <span>Go to Flows</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -676,8 +847,9 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
 
 function AgentsPage(props: {
   readonly spec002Client: Spec002ApiClient;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
 }): ReactElement {
-  const { spec002Client } = props;
+  const { spec002Client, harnessClient } = props;
 
   const agents = useAgentRosterStore((state) => state.agents);
   const providers = useAgentRosterStore((state) => state.providers);
@@ -688,10 +860,49 @@ function AgentsPage(props: {
   const errorMessage = useAgentRosterStore((state) => state.errorMessage);
   const fieldErrors = useAgentRosterStore((state) => state.fieldErrors);
 
+  const handleLoadStarterAgents = async (): Promise<void> => {
+    const starterList = createStarterAgents();
+    const installedProviders = new Set(
+      providers.filter((item) => item.installed).map((item) => item.id),
+    );
+    let createdCount = 0;
+    for (const preset of starterList) {
+      if (
+        preset.runtime.runtime_kind === 'cli_harness' &&
+        installedProviders.size > 0 &&
+        !installedProviders.has(preset.runtime.provider)
+      ) {
+        continue;
+      }
+      const created = await useAgentRosterStore
+        .getState()
+        .createAgent(spec002Client, {
+          project_id: null,
+          name: preset.name,
+          role: preset.role,
+          avatar_cas_hash: preset.avatar_cas_hash ?? null,
+          runtime: preset.runtime,
+          output_contract: preset.output_contract,
+          budgets: preset.budgets,
+          ui_meta: preset.ui_meta ?? null,
+        });
+      if (created !== null) {
+        createdCount += 1;
+      }
+    }
+    if (createdCount === 0 && useAgentRosterStore.getState().agents.length === 0) {
+      useAgentRosterStore.setState({
+        agents: [...starterList],
+        errorMessage: null,
+        fieldErrors: {},
+      });
+    }
+  };
+
   return (
     <div
       data-testid="page-agents"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-950"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0b0b0d]"
     >
       <AgentsTab
         projectId={null}
@@ -701,6 +912,7 @@ function AgentsPage(props: {
         loadingAgents={loadingAgents}
         errorMessage={errorMessage}
         fieldErrors={fieldErrors}
+        onLoadStarterAgents={handleLoadStarterAgents}
         onRefreshProviders={(): Promise<void> =>
           useAgentRosterStore
             .getState()
@@ -731,102 +943,147 @@ function AgentsPage(props: {
         onClearErrors={(): void => {
           useAgentRosterStore.getState().clearErrors();
         }}
+        harnessClient={harnessClient}
       />
     </div>
   );
 }
 
 function LibraryPage(props: {
-  readonly onLoadTemplate: (template: 'parallel' | 'loop') => void;
+  readonly onOpenFlows: () => void;
+  readonly onOpenNewSession?: (() => void) | undefined;
 }): ReactElement {
   return (
     <main
       data-testid="page-library"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-slate-950 p-8"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-[#0b0b0d] p-8 text-zinc-100"
     >
       <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-6">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800/80 pb-6">
           <div className="space-y-2">
             <div className="flex items-center gap-2.5">
               <span
                 aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-[#121215] text-zinc-300"
               >
                 <BookOpen className="h-4 w-4" />
               </span>
-              <h1 className="text-xl font-semibold tracking-tight text-slate-100">
+              <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
                 Library
               </h1>
-              <Badge tone="accent">Coming Soon</Badge>
+              <Badge tone="neutral">Starter Packs</Badge>
             </div>
-            <p className="max-w-2xl text-sm text-slate-400">
-              Starter flow templates ready to launch into the Flows workbench,
-              plus upcoming reusable subflows and BLAKE3 CAS asset catalogs.
+            <p className="max-w-2xl text-sm text-zinc-400">
+              Built-in flow and agent starter packs ready to use in your
+              sessions and project workspaces, plus reusable subflows and CAS
+              asset catalogs.
             </p>
           </div>
         </header>
 
-        <Panel title="Starter Flow Templates">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div className="flex flex-col justify-between gap-4 rounded-lg border border-slate-800 bg-slate-950/75 p-4">
+        <Panel title="Built-in Flow & Agent Starter Packs">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div
+              data-testid="library-pack-single-agent"
+              className="flex flex-col justify-between gap-4 rounded-xl border border-zinc-800 bg-[#0b0b0d] p-4"
+            >
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-100">
-                    <GitBranch
-                      className="h-4 w-4 text-sky-400"
+                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                    <Workflow
+                      className="h-4 w-4 text-zinc-300"
                       aria-hidden="true"
                     />
-                    <span>Parallel Fan-Out</span>
+                    <span>Single Agent Flow</span>
                   </span>
-                  <Badge tone="info">DAG</Badge>
+                  <Badge tone="neutral">1 Role</Badge>
                 </div>
-                <p className="text-xs leading-relaxed text-slate-400">
-                  Fans a local Git Workspace out to two parallel Harness nodes
-                  running in isolated git worktrees.
+                <p className="text-xs leading-relaxed text-zinc-400">
+                  Run one configured CLI or specialist agent against a brief or
+                  spec and write deliverables directly into your project folder.
                 </p>
               </div>
               <Button
-                variant="primary"
+                variant="secondary"
                 size="sm"
-                onClick={(): void => {
-                  props.onLoadTemplate('parallel');
-                }}
-                testId="library-load-parallel"
+                onClick={props.onOpenFlows}
+                testId="library-open-flows"
                 className="self-start"
               >
-                <span>Load Parallel Fan-Out</span>
+                <span>Open Flow Editor</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
             </div>
 
-            <div className="flex flex-col justify-between gap-4 rounded-lg border border-violet-500/35 bg-slate-950/75 p-4">
+            <div
+              data-testid="library-pack-software-team"
+              className="flex flex-col justify-between gap-4 rounded-xl border border-zinc-800 bg-[#0b0b0d] p-4"
+            >
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-100">
-                    <Repeat
-                      className="h-4 w-4 text-violet-400"
+                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                    <Users
+                      className="h-4 w-4 text-zinc-300"
                       aria-hidden="true"
                     />
-                    <span>Bounded Loop</span>
+                    <span>Turn-Based Software Team</span>
                   </span>
-                  <Badge tone="accent">Loop Package Grid</Badge>
+                  <Badge tone="info">4 Roles</Badge>
                 </div>
-                <p className="text-xs leading-relaxed text-slate-400">
-                  Packages iterative Harness steps inside a snap-to-grid Loop
-                  Execution Package with iteration caps, data predicates, and
-                  quota-safe rollback refs.
+                <p className="text-xs leading-relaxed text-zinc-400">
+                  Coordinated Spec, Planning, Implementation, Review, and
+                  Integration turns backed by a Kanban board and human review
+                  gates.
                 </p>
               </div>
               <Button
-                variant="primary"
+                variant="secondary"
                 size="sm"
                 onClick={(): void => {
-                  props.onLoadTemplate('loop');
+                  if (props.onOpenNewSession !== undefined) {
+                    props.onOpenNewSession();
+                  } else {
+                    useNavigationStore.getState().setActivePage('home');
+                  }
                 }}
-                testId="library-load-loop"
+                testId="library-start-team-session"
                 className="self-start"
               >
-                <span>Load Bounded Loop</span>
+                <span>Start Team Session</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+
+            <div
+              data-testid="library-pack-starter-agents"
+              className="flex flex-col justify-between gap-4 rounded-xl border border-zinc-800 bg-[#0b0b0d] p-4"
+            >
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                    <Bot
+                      className="h-4 w-4 text-zinc-300"
+                      aria-hidden="true"
+                    />
+                    <span>Starter CLI &amp; Role Agents</span>
+                  </span>
+                  <Badge tone="success">Zero Credentials</Badge>
+                </div>
+                <p className="text-xs leading-relaxed text-zinc-400">
+                  Preconfigured host CLI harnesses plus Architect, Backend Dev,
+                  Frontend Dev, PM, QA, and Artist templates.
+                </p>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={(): void => {
+                  useNavigationStore.getState().setActivePage('agents');
+                }}
+                testId="library-browse-agents"
+                className="self-start"
+              >
+                <span>Browse Agents</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
             </div>
@@ -836,24 +1093,24 @@ function LibraryPage(props: {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <Panel title="Reusable Subflows">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs text-slate-400">
-                Save and share parameterized loop packages and verification
+              <p className="text-xs text-zinc-400">
+                Save and share parameterized turn sequences and verification
                 pipelines across local projects.
               </p>
               <Layers
-                className="h-4 w-4 shrink-0 text-slate-600"
+                className="h-4 w-4 shrink-0 text-zinc-600"
                 aria-hidden="true"
               />
             </div>
           </Panel>
           <Panel title="CAS Asset Catalog">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-zinc-400">
                 Browse content-addressed diffs, logs, images, and 3D models
-                produced by prior runs.
+                produced by prior sessions and runs.
               </p>
               <Boxes
-                className="h-4 w-4 shrink-0 text-slate-600"
+                className="h-4 w-4 shrink-0 text-zinc-600"
                 aria-hidden="true"
               />
             </div>
@@ -867,30 +1124,33 @@ function LibraryPage(props: {
 export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
   const {
     activePage,
-    activeProject,
-    savedFlows,
     spec002Client,
+    spec003Client,
+    harnessClient,
     onOpenFlows,
     onOpenWatch,
-    onLoadTemplate,
-    onSelectFlow,
     onSelectWorkspaceProject,
     onRunSingleAgentFlow,
+    onBrowseDirectory,
+    onCreateDirectory,
+    renderSessionWorkspace,
+    onOpenNewSessionModal,
   } = props;
 
   switch (activePage) {
     case 'home':
       return (
         <HomePage
-          activeProject={activeProject}
-          savedFlows={savedFlows}
           spec002Client={spec002Client}
-          onOpenFlows={onOpenFlows}
+          spec003Client={spec003Client}
+          harnessClient={harnessClient}
           onOpenWatch={onOpenWatch}
-          onLoadTemplate={onLoadTemplate}
-          onSelectFlow={onSelectFlow}
           onSelectWorkspaceProject={onSelectWorkspaceProject}
           onRunSingleAgentFlow={onRunSingleAgentFlow}
+          onBrowseDirectory={onBrowseDirectory}
+          onCreateDirectory={onCreateDirectory}
+          renderSessionWorkspace={renderSessionWorkspace}
+          onOpenNewSessionModal={onOpenNewSessionModal}
         />
       );
     case 'dashboard':
@@ -898,9 +1158,19 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
     case 'watch':
       return <WatchPage onOpenFlows={onOpenFlows} />;
     case 'agents':
-      return <AgentsPage spec002Client={spec002Client} />;
+      return (
+        <AgentsPage
+          spec002Client={spec002Client}
+          harnessClient={harnessClient}
+        />
+      );
     case 'library':
-      return <LibraryPage onLoadTemplate={onLoadTemplate} />;
+      return (
+        <LibraryPage
+          onOpenFlows={onOpenFlows}
+          onOpenNewSession={onOpenNewSessionModal}
+        />
+      );
     default:
       return activePage satisfies never;
   }

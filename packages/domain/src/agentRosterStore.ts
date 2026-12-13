@@ -125,6 +125,8 @@ function cloneRuntime(runtime: AgentRuntimeConfig): AgentRuntimeConfig {
 
 function cloneOutputContract(contract: OutputContract): OutputContract {
   switch (contract.kind) {
+    case 'any':
+      return { kind: 'any' };
     case 'text':
       return {
         kind: 'text',
@@ -146,6 +148,11 @@ function cloneOutputContract(contract: OutputContract): OutputContract {
       return {
         kind: 'asset',
         accepted_mimes: [...contract.accepted_mimes],
+      };
+    case 'cards':
+      return {
+        kind: 'cards',
+        placeholder_note: contract.placeholder_note ?? null,
       };
     default: {
       const unreachable: never = contract;

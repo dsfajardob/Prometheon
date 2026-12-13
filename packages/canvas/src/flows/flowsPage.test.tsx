@@ -1,0 +1,902 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  AgentConfigFileDocument,
+  AgentId,
+  AgentProfile,
+  CancelRunResponse,
+  ExecuteHarnessCommandRequest,
+  ExecuteHarnessCommandResponse,
+  FlowGraph,
+  FlowSummary,
+  HarnessClassDescriptor,
+  RunDetailsResponse,
+  StartRunResponse,
+} from '@prometheon/contracts';
+import {
+  buildAgentConfigFileDocument,
+  createParallelFanOutFlow,
+  createStarterAgents,
+  getHarnessClass,
+  listBuiltInFlowGraphTemplates,
+  listCliHarnessClasses,
+  turnRoundFlowEngine,
+  useAgentRosterStore,
+  useFlowGraphStore,
+  useNavigationStore,
+  useRunTelemetryStore,
+  useSessionStore,
+} from '@prometheon/domain';
+import type {
+  FlowApiClient,
+  HarnessConfigApiClient,
+  RunEventHandlers,
+} from '@prometheon/domain';
+import { FlowWorkbench } from '../FlowWorkbench';
+import { toReactFlowEdge } from '../FlowCanvas';
+
+function createMockFlowClient(
+  initialFlows: readonly FlowSummary[] = [],
+): FlowApiClient {
+  return {
+    listFlows: vi
+      .fn<() => Promise<FlowSummary[]>>()
+      .mockResolvedValue([...initialFlows]),
+    getFlow: vi
+      .fn<(id: string) => Promise<FlowGraph>>()
+      .mockImplementation(() => Promise.resolve(createParallelFanOutFlow())),
+    saveFlow: vi
+      .fn<(graph: FlowGraph) => Promise<FlowGraph>>()
+      .mockImplementation((graph) => Promise.resolve(graph)),
+    startRun: vi
+      .fn<(flowId: string) => Promise<StartRunResponse>>()
+      .mockImplementation((flowId) =>
+        Promise.resolve({
+          run_id: 'run-flows-test',
+          flow_id: flowId,
+          status: 'Queued',
+        }),
+      ),
+    getRun: vi
+      .fn<(runId: string) => Promise<RunDetailsResponse>>()
+      .mockImplementation((runId) =>
+        Promise.resolve({
+          summary: {
+            run_id: runId,
+            flow_id: useFlowGraphStore.getState().flowId,
+            status: 'Running',
+            started_at_ms: 1_700_000_000_000,
+            finished_at_ms: null,
+            total_tokens: { input_tokens: 0, output_tokens: 0 },
+          },
+          nodes: [],
+        }),
+      ),
+    cancelRun: vi
+      .fn<(runId: string) => Promise<CancelRunResponse>>()
+      .mockImplementation((runId) =>
+        Promise.resolve({
+          run_id: runId,
+          cancelled: true,
+        }),
+      ),
+    assetUrl: (hash: string): string =>
+      `http://127.0.0.1:4310/api/assets/${encodeURIComponent(hash)}`,
+    fetchAssetText: (): Promise<string> => Promise.resolve(''),
+    connectRunEvents: (
+      _runId: string,
+      handlers: RunEventHandlers,
+    ): (() => void) => {
+      handlers.onStateChange?.('connected');
+      return (): void => undefined;
+    },
+  };
+}
+
+interface MockHarnessClientResult {
+  readonly client: HarnessConfigApiClient;
+  readonly seedDefaultAgentsMock: ReturnType<
+    typeof vi.fn<() => Promise<AgentProfile[]>>
+  >;
+  readonly executeAgentCommandMock: ReturnType<
+    typeof vi.fn<
+      (
+        agentId: AgentId,
+        req: ExecuteHarnessCommandRequest,
+      ) => Promise<ExecuteHarnessCommandResponse>
+    >
+  >;
+}
+
+function createMockHarnessClient(
+  starterAgents: readonly AgentProfile[],
+): MockHarnessClientResult {
+  const seedDefaultAgentsMock = vi
+    .fn<() => Promise<AgentProfile[]>>()
+    .mockResolvedValue([...starterAgents]);
+
+  const executeAgentCommandMock = vi
+    .fn<
+      (
+        agentId: AgentId,
+        req: ExecuteHarnessCommandRequest,
+      ) => Promise<ExecuteHarnessCommandResponse>
+    >()
+    .mockImplementation(async (agentId, req) => {
+      const target = starterAgents.find((agent) => agent.id === agentId);
+      const provider =
+        target !== undefined && target.runtime.runtime_kind === 'cli_harness'
+          ? target.runtime.provider
+          : 'ClaudeCode';
+      return getHarnessClass(provider).executeOfflineCommand(agentId, req);
+    });
+
+  const client: HarnessConfigApiClient = {
+    listHarnesses: vi
+      .fn<() => Promise<HarnessClassDescriptor[]>>()
+      .mockResolvedValue(
+        listCliHarnessClasses().map((harness) => harness.toDescriptor()),
+      ),
+    seedDefaultAgents: seedDefaultAgentsMock,
+    getAgentConfigFile: vi
+      .fn<(agentId: AgentId) => Promise<AgentConfigFileDocument>>()
+      .mockImplementation(async (agentId) => {
+        const target = starterAgents.find((agent) => agent.id === agentId);
+        if (target === undefined) {
+          throw new Error(`Unknown agent ${agentId}`);
+        }
+        return buildAgentConfigFileDocument(target);
+      }),
+    executeAgentCommand: executeAgentCommandMock,
+    listFlowGraphTemplates: vi
+      .fn<() => Promise<FlowGraph[]>>()
+      .mockResolvedValue([...listBuiltInFlowGraphTemplates()]),
+  };
+
+  return {
+    client,
+    seedDefaultAgentsMock,
+    executeAgentCommandMock,
+  };
+}
+
+interface MockDataTransfer {
+  effectAllowed: string;
+  dropEffect: string;
+  setData: (type: string, value: string) => void;
+  getData: (type: string) => string;
+}
+
+function createMockDataTransfer(): MockDataTransfer {
+  const store = new Map<string, string>();
+  return {
+    effectAllowed: 'all',
+    dropEffect: 'copy',
+    setData: (type: string, value: string): void => {
+      store.set(type, value);
+    },
+    getData: (type: string): string => store.get(type) ?? '',
+  };
+}
+
+beforeEach(() => {
+  useNavigationStore.getState().resetNavigation();
+  useFlowGraphStore.getState().loadFlow(createParallelFanOutFlow());
+  useRunTelemetryStore.getState().reset();
+  useSessionStore.getState().reset();
+  useAgentRosterStore.getState().reset();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, and 14 Starter Agents (1440x900)', () => {
+  it('1) renders FlowsOverviewPage with ONLY Created Flows + Templates, MiniFlowGraphPreviews, and confirmation modals for Duplicate & Delete', async () => {
+    expect(window.innerWidth).toBe(1440);
+    expect(window.innerHeight).toBe(900);
+
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockFlow = createMockFlowClient();
+    const mockHarness = createMockHarnessClient(starterAgents);
+
+    const { container } = render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockFlow}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+    });
+
+    // Directory view is separate from Graph view
+    const overviewPage = screen.getByTestId('flows-overview-page');
+    expect(screen.queryByTestId('flow-canvas')).toBeNull();
+    expect(screen.queryByTestId('workbench-toolbar')).toBeNull();
+    expect(screen.queryByTestId('dedicated-flow-graph-view')).toBeNull();
+
+    const createdSection = within(overviewPage).getByTestId(
+      'flows-created-section',
+    );
+    const templatesSection = within(overviewPage).getByTestId(
+      'flows-templates-section',
+    );
+    expect(within(createdSection).getByTestId('flows-create-new')).toBeTruthy();
+
+    // Created Flows precedes Templates in DOM order
+    const positionBitmask = createdSection.compareDocumentPosition(
+      templatesSection,
+    );
+    expect(
+      (positionBitmask & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+    ).toBe(true);
+
+    // MiniGraphPreviews render on both created flow and templates
+    expect(
+      within(createdSection).getByTestId(
+        'mini-graph-preview-flow-parallel-fanout',
+      ),
+    ).toBeTruthy();
+    expect(
+      within(templatesSection).getByTestId(
+        'mini-graph-preview-tpl-software-factory',
+      ),
+    ).toBeTruthy();
+    expect(
+      within(templatesSection).getByTestId(
+        'flow-template-card-tpl-software-factory',
+      ).textContent,
+    ).toContain('Software Factory');
+    expect(
+      within(templatesSection).getByTestId(
+        'flow-template-card-tpl-nano-banana-studio',
+      ).textContent,
+    ).toContain('Nano Banana Asset Studio');
+
+    // Confirmation Pop-up: Duplicate Template (Cancel aborts, Confirm duplicates)
+    fireEvent.click(
+      screen.getByTestId('duplicate-flow-template-tpl-software-factory'),
+    );
+    const dupTplModal = screen.getByTestId('flow-confirm-modal');
+    expect(dupTplModal.textContent).toContain('Duplicate template?');
+    fireEvent.click(screen.getByTestId('flow-confirm-cancel'));
+    expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();
+    expect(screen.getByTestId('flows-templates-count').textContent).toBe('4');
+
+    fireEvent.click(
+      screen.getByTestId('duplicate-flow-template-tpl-software-factory'),
+    );
+    fireEvent.click(screen.getByTestId('flow-confirm-accept'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();
+      expect(screen.getByTestId('flows-templates-count').textContent).toBe('5');
+    });
+
+    // Confirmation Pop-up: Delete Template (Cancel aborts, Confirm deletes)
+    fireEvent.click(
+      screen.getByTestId('delete-flow-template-tpl-direct-cli-harness'),
+    );
+    expect(screen.getByTestId('flow-confirm-modal').textContent).toContain(
+      'Delete template?',
+    );
+    fireEvent.click(screen.getByTestId('flow-confirm-cancel'));
+    expect(screen.getByTestId('flows-templates-count').textContent).toBe('5');
+
+    fireEvent.click(
+      screen.getByTestId('delete-flow-template-tpl-direct-cli-harness'),
+    );
+    fireEvent.click(screen.getByTestId('flow-confirm-accept'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();
+      expect(
+        screen.queryByTestId('flow-template-card-tpl-direct-cli-harness'),
+      ).toBeNull();
+      expect(screen.getByTestId('flows-templates-count').textContent).toBe('4');
+    });
+
+    // Confirmation Pop-up: Duplicate & Delete Created Flow
+    fireEvent.click(
+      screen.getByTestId('duplicate-created-flow-flow-parallel-fanout'),
+    );
+    expect(screen.getByTestId('flow-confirm-modal').textContent).toContain(
+      'Duplicate flow?',
+    );
+    fireEvent.click(screen.getByTestId('flow-confirm-cancel'));
+    expect(screen.getByTestId('flows-created-count').textContent).toBe('1');
+
+    fireEvent.click(
+      screen.getByTestId('duplicate-created-flow-flow-parallel-fanout'),
+    );
+    fireEvent.click(screen.getByTestId('flow-confirm-accept'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();
+      expect(screen.getByTestId('flows-created-count').textContent).toBe('2');
+    });
+
+    fireEvent.click(
+      screen.getByTestId('delete-created-flow-flow-parallel-fanout'),
+    );
+    expect(screen.getByTestId('flow-confirm-modal').textContent).toContain(
+      'Delete flow?',
+    );
+    fireEvent.click(screen.getByTestId('flow-confirm-cancel'));
+    expect(screen.getByTestId('flows-created-count').textContent).toBe('2');
+
+    fireEvent.click(
+      screen.getByTestId('delete-created-flow-flow-parallel-fanout'),
+    );
+    fireEvent.click(screen.getByTestId('flow-confirm-accept'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();
+      expect(
+        screen.queryByTestId('created-flow-card-flow-parallel-fanout'),
+      ).toBeNull();
+      expect(screen.getByTestId('flows-created-count').textContent).toBe('1');
+    });
+
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+  });
+
+  it('2) transitions from Use Template (Software Factory) into DedicatedFlowGraphView with Start/End, Upper Timeline, Turn Group Containers, Drag-and-Drop Agent Palette, Hide Talk Lines, Config JSON, and ← Flows back navigation', async () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockFlow = createMockFlowClient();
+    const mockHarness = createMockHarnessClient(starterAgents);
+
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockFlow}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+    });
+
+    // Instantiate Software Factory -> transitions to DedicatedFlowGraphView
+    fireEvent.click(
+      screen.getByTestId('use-flow-template-tpl-software-factory'),
+    );
+
+    expect(screen.queryByTestId('flows-overview-page')).toBeNull();
+    const graphView = screen.getByTestId('dedicated-flow-graph-view');
+    expect(graphView).toBeTruthy();
+
+    const activeState = useFlowGraphStore.getState();
+    expect(activeState.name).toBe('Software Factory');
+    expect(activeState.validationErrors).toHaveLength(0);
+    expect(screen.getByTestId('toolbar-validation-status').textContent).toBe(
+      'Valid',
+    );
+
+    // Upper Turn & Round Timeline displays Turns 1..5 and Rounds R1, R2, R3
+    const upperTimeline = screen.getByTestId('flow-upper-timeline');
+    expect(within(upperTimeline).getByTestId('timeline-turn-turn_1_spec')).toBeTruthy();
+    expect(within(upperTimeline).getByTestId('timeline-turn-turn_2_plan')).toBeTruthy();
+    expect(within(upperTimeline).getByTestId('timeline-turn-turn_3_impl')).toBeTruthy();
+    expect(within(upperTimeline).getByTestId('timeline-turn-turn_4_assets')).toBeTruthy();
+    expect(within(upperTimeline).getByTestId('timeline-turn-turn_5_ship')).toBeTruthy();
+    expect(within(upperTimeline).getByTestId('timeline-round-round_1')).toBeTruthy();
+    expect(within(upperTimeline).getByTestId('timeline-round-round_2')).toBeTruthy();
+    expect(
+      within(upperTimeline).getByTestId('timeline-round-container-round_3'),
+    ).toBeTruthy();
+
+    // Row 3 Turn & Round pills render cleanly
+    const turnsStrip = screen.getByTestId('flow-turns-strip');
+    expect(within(turnsStrip).getByTestId('flow-turn-filter-all')).toBeTruthy();
+    expect(
+      within(turnsStrip).getByTestId('flow-turn-pill-turn_1_spec').textContent,
+    ).toContain('1 Spec');
+    expect(
+      within(turnsStrip).getByTestId('flow-turn-pill-turn_4_assets').textContent,
+    ).toContain('4 Review');
+    expect(within(turnsStrip).getByTestId('flow-round-pill-round_1')).toBeTruthy();
+    expect(within(turnsStrip).getByTestId('flow-round-pill-round_2')).toBeTruthy();
+    expect(within(turnsStrip).getByTestId('flow-round-pill-round_3')).toBeTruthy();
+
+    // Start, End, Turn Group Containers, and Agent/Loop nodes render on canvas
+    const canvas = screen.getByTestId('flow-canvas');
+    expect(within(canvas).getByTestId('node-card-node-start')).toBeTruthy();
+    expect(within(canvas).getByTestId('node-card-node-end')).toBeTruthy();
+    expect(
+      within(canvas).getByTestId('turn-group-container-turn_1_spec'),
+    ).toBeTruthy();
+    expect(
+      within(canvas).getByTestId('turn-group-container-turn_3_impl'),
+    ).toBeTruthy();
+    expect(within(canvas).getByTestId('node-card-input-workspace')).toBeTruthy();
+    expect(within(canvas).getByTestId('node-card-agent-pm')).toBeTruthy();
+    expect(within(canvas).getByTestId('node-card-agent-backend-dev')).toBeTruthy();
+    expect(within(canvas).getByTestId('node-card-agent-qa')).toBeTruthy();
+    expect(within(canvas).getByTestId('loop-package-grid-dev-loop')).toBeTruthy();
+
+    // Edge conversions: OutputHandoff (#38bdf8), Conversation (#eab308 dotted), NextRound (#94a3b8 dashed), LoopBack (#f59e0b)
+    const handoffEdge = activeState.edges.find(
+      (edge) =>
+        edge.kind === 'Forward' &&
+        (edge.interaction === undefined ||
+          edge.interaction === null ||
+          edge.interaction === 'OutputHandoff'),
+    );
+    const conversationEdge = activeState.edges.find(
+      (edge) =>
+        edge.kind === 'Forward' && edge.interaction === 'Conversation',
+    );
+    const nextRoundEdge = activeState.edges.find(
+      (edge) => edge.kind === 'Forward' && edge.interaction === 'NextRound',
+    );
+    const loopBackEdge = activeState.edges.find(
+      (edge) => edge.kind === 'LoopBack',
+    );
+
+    expect(handoffEdge).toBeDefined();
+    expect(conversationEdge).toBeDefined();
+    expect(nextRoundEdge).toBeDefined();
+    expect(loopBackEdge).toBeDefined();
+
+    if (
+      handoffEdge !== undefined &&
+      conversationEdge !== undefined &&
+      nextRoundEdge !== undefined &&
+      loopBackEdge !== undefined
+    ) {
+      expect(toReactFlowEdge(handoffEdge).style?.stroke).toBe('#38bdf8');
+      const rfTalk = toReactFlowEdge(conversationEdge);
+      expect(rfTalk.label).toBe('Talk');
+      expect(rfTalk.style?.stroke).toBe('#eab308');
+      expect(rfTalk.style?.strokeDasharray).toBe('3 4');
+
+      const rfNextRound = toReactFlowEdge(nextRoundEdge);
+      expect(rfNextRound.label).toBe('next round');
+      expect(rfNextRound.style?.stroke).toBe('#94a3b8');
+      expect(rfNextRound.style?.strokeDasharray).toBe('6 4');
+
+      const rfLoopBack = toReactFlowEdge(loopBackEdge);
+      expect(rfLoopBack.animated).toBe(true);
+      expect(rfLoopBack.style?.stroke).toBe('#f59e0b');
+    }
+
+    // Toggle Hide talk lines
+    const toggleTalkBtn = screen.getByTestId('toggle-talk-lines');
+    expect(canvas.getAttribute('data-hide-talk-lines')).toBe('false');
+    fireEvent.click(toggleTalkBtn);
+    expect(canvas.getAttribute('data-hide-talk-lines')).toBe('true');
+    expect(toggleTalkBtn.textContent).toContain('Show talk lines');
+    fireEvent.click(toggleTalkBtn);
+    expect(canvas.getAttribute('data-hide-talk-lines')).toBe('false');
+
+    // Left Drag-and-Drop Sidebar: drag Deep Researcher directly into turn_1_spec container
+    const paletteSidebar = screen.getByTestId('flow-graph-palette-sidebar');
+    const researcherDragItem = within(paletteSidebar).getByTestId(
+      'palette-drag-agent-agt_starter_researcher',
+    );
+    const turn1Container = turnRoundFlowEngine
+      .computeTurnGroupContainers({
+        id: activeState.flowId,
+        name: activeState.name,
+        description: activeState.description,
+        nodes: [...activeState.nodes],
+        edges: [...activeState.edges],
+        ...(activeState.flowUiMeta !== null
+          ? { ui_meta: activeState.flowUiMeta }
+          : {}),
+      })
+      .find((c) => c.turn.id === 'turn_1_spec');
+    expect(turn1Container).toBeDefined();
+
+    const dataTransfer = createMockDataTransfer();
+    fireEvent.dragStart(researcherDragItem, { dataTransfer });
+    fireEvent.dragOver(canvas, { dataTransfer });
+    fireEvent.drop(canvas, {
+      dataTransfer,
+      clientX: (turn1Container?.x ?? 200) + 40,
+      clientY: (turn1Container?.y ?? 100) + 70,
+    });
+
+    const droppedResearcher = useFlowGraphStore
+      .getState()
+      .nodes.find((node) => node.ui_meta?.agent_id === 'agt_starter_researcher');
+    expect(droppedResearcher).toBeDefined();
+    expect(droppedResearcher?.ui_meta?.turn_id).toBe('turn_1_spec');
+
+    // Open Config JSON modal
+    fireEvent.click(screen.getByTestId('toggle-flow-config-modal'));
+    const configModal = screen.getByTestId('flow-config-json-modal');
+    expect(configModal.textContent).toContain('TurnRoundFlowEngine');
+    expect(
+      within(configModal).getByTestId('flow-config-json-content').textContent,
+    ).toContain('"connections"');
+    fireEvent.click(screen.getByTestId('flow-config-close'));
+    expect(screen.queryByTestId('flow-config-json-modal')).toBeNull();
+
+    // Clicking ← Flows returns to FlowsOverviewPage with instantiated flow listed
+    fireEvent.click(screen.getByTestId('back-to-flows-directory'));
+    expect(screen.getByTestId('flows-overview-page')).toBeTruthy();
+    expect(screen.queryByTestId('dedicated-flow-graph-view')).toBeNull();
+    expect(
+      screen.getByTestId(`created-flow-card-${activeState.flowId}`),
+    ).toBeTruthy();
+  });
+
+  it('3) creates a blank turn-aware flow via + New Flow, adds turns & rounds, adds [Input, Agent, Loop] nodes, and toggles Conversation edge mode with zero password fields', async () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockFlow = createMockFlowClient();
+    const mockHarness = createMockHarnessClient(starterAgents);
+
+    const { container } = render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockFlow}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+    });
+
+    // Click + New Flow -> transitions to DedicatedFlowGraphView
+    fireEvent.click(screen.getByTestId('flows-create-new'));
+    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+
+    const blankState = useFlowGraphStore.getState();
+    expect(blankState.name).toBe('Untitled Flow');
+    expect(blankState.nodes).toHaveLength(3);
+    expect(blankState.flowUiMeta?.turns).toHaveLength(2);
+
+    // Add a personalized turn via FlowTurnsStrip
+    fireEvent.change(screen.getByTestId('flow-add-turn-input'), {
+      target: { value: '3 Review Gate' },
+    });
+    fireEvent.click(screen.getByTestId('flow-add-turn-submit'));
+
+    const turnsAfterAdd = useFlowGraphStore.getState().flowUiMeta?.turns ?? [];
+    expect(turnsAfterAdd).toHaveLength(3);
+    const customTurn = turnsAfterAdd.find(
+      (turn) => turn.title === '3 Review Gate',
+    );
+    expect(customTurn).toBeDefined();
+    if (customTurn !== undefined) {
+      expect(
+        screen.getByTestId(`flow-turn-pill-${customTurn.id}`).textContent,
+      ).toContain('3 Review Gate');
+    }
+
+    // Add a Round via upper timeline + Round button
+    fireEvent.click(screen.getByTestId('timeline-add-round'));
+    expect(useFlowGraphStore.getState().flowUiMeta?.rounds).toHaveLength(2);
+
+    // Left palette sidebar uses [Input, Agent, Loop] buttons
+    const paletteSidebar = screen.getByTestId('flow-graph-palette-sidebar');
+    expect(
+      within(paletteSidebar).getByTestId('palette-add-input').textContent,
+    ).toContain('Input');
+    expect(
+      within(paletteSidebar).getByTestId('palette-add-harness').textContent,
+    ).toContain('Agent');
+    expect(
+      within(paletteSidebar).getByTestId('palette-add-loop').textContent,
+    ).toContain('Loop');
+
+    fireEvent.click(within(paletteSidebar).getByTestId('palette-add-input'));
+    fireEvent.click(within(paletteSidebar).getByTestId('palette-add-harness'));
+    fireEvent.click(within(paletteSidebar).getByTestId('palette-add-loop'));
+
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(6);
+
+    // Edge Mode includes Output, Talk line (Conversation), Next round, and LoopBack
+    fireEvent.click(screen.getByTestId('edge-mode-conversation'));
+    expect(
+      screen.getByTestId('flow-canvas').getAttribute('data-edge-interaction'),
+    ).toBe('Conversation');
+    expect(
+      screen.getByTestId('edge-mode-conversation').getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    fireEvent.click(screen.getByTestId('edge-mode-next-round'));
+    expect(
+      screen.getByTestId('flow-canvas').getAttribute('data-edge-interaction'),
+    ).toBe('NextRound');
+
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+  });
+
+  it('4) seeds 14 out-of-the-box agents on boot, displays 5 raw CLIs, 3 Devs, Nano Banana Artist, PM (Cards · Placeholder), QA, and runs /status & /usage commands in InsideAgentEditor', async () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockFlow = createMockFlowClient();
+    const mockHarness = createMockHarnessClient(starterAgents);
+
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockFlow}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    // Wait for auto-seed to populate all 14 starter agents
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+    });
+    expect(mockHarness.seedDefaultAgentsMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('nav-item-agents'));
+
+    const agentsPage = screen.getByTestId('page-agents');
+    expect(
+      within(agentsPage).getByTestId('agents-count-badge').textContent,
+    ).toBe('14 agents');
+
+    // 5 raw CLI harnesses
+    expect(
+      within(agentsPage).getByTestId('agent-card-agt_cli_antigravity').textContent,
+    ).toContain('Antigravity');
+    expect(
+      within(agentsPage).getByTestId('agent-card-agt_cli_claude').textContent,
+    ).toContain('Claude Code');
+    expect(
+      within(agentsPage).getByTestId('agent-card-agt_cli_codex').textContent,
+    ).toContain('Codex');
+    expect(
+      within(agentsPage).getByTestId('agent-card-agt_cli_pi').textContent,
+    ).toContain('Pi');
+    expect(
+      within(agentsPage).getByTestId('agent-card-agt_cli_opencode').textContent,
+    ).toContain('OpenCode');
+
+    // 3 Devs + Architect
+    expect(
+      within(agentsPage).getByTestId('agent-card-agt_starter_backend').textContent,
+    ).toContain('Backend Dev');
+    expect(
+      within(agentsPage).getByTestId('agent-card-agt_starter_frontend').textContent,
+    ).toContain('Frontend Dev');
+    expect(
+      within(agentsPage).getByTestId('agent-card-agt_starter_systems').textContent,
+    ).toContain('Systems Dev');
+
+    // Nano Banana Artist with Nano Banana badge
+    expect(
+      within(agentsPage).getByTestId('agent-nano-banana-badge-agt_starter_artist')
+        .textContent,
+    ).toBe('Nano Banana');
+
+    // PM with Cards · Placeholder badge
+    expect(
+      within(agentsPage).getByTestId('agent-output-badge-agt_starter_pm')
+        .textContent,
+    ).toBe('Cards · Placeholder');
+
+    // QA
+    expect(
+      within(agentsPage).getByTestId('agent-card-agt_starter_qa').textContent,
+    ).toContain('QA');
+
+    // Open Nano Banana Artist into InsideAgentEditor and run /status and /usage
+    fireEvent.click(
+      within(agentsPage).getByRole('button', { name: 'Nano Banana Artist' }),
+    );
+    expect(screen.getByTestId('inside-agent-editor')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('harness-cmd-/status'));
+    await waitFor(() => {
+      expect(mockHarness.executeAgentCommandMock).toHaveBeenCalledWith(
+        'agt_starter_artist',
+        { command: '/status' },
+      );
+      expect(screen.getByTestId('harness-command-output').textContent).toContain(
+        'Antigravity',
+      );
+    });
+
+    fireEvent.click(screen.getByTestId('harness-cmd-/usage'));
+    await waitFor(() => {
+      expect(mockHarness.executeAgentCommandMock).toHaveBeenCalledWith(
+        'agt_starter_artist',
+        { command: '/usage' },
+      );
+      expect(screen.getByTestId('harness-command-output').textContent).toContain(
+        'usage',
+      );
+    });
+  });
+
+  it('5) supports Tidy layout & overlap resolution, + Quick add & pane double-click popover, Graph | List switching with node/edge edits, Turn + Agent & inline rename, sidebar collapse, heat overlay, and node + Add connected agent', async () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockFlow = createMockFlowClient();
+    const mockHarness = createMockHarnessClient(starterAgents);
+
+    const { container } = render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockFlow}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+    });
+
+    fireEvent.click(
+      screen.getByTestId('use-flow-template-tpl-software-factory'),
+    );
+    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+
+    // Verify enhanced toReactFlowEdge routing, interactionWidth, and selected state
+    const activeEdges = useFlowGraphStore.getState().edges;
+    const talkEdge = activeEdges.find(
+      (edge) =>
+        edge.kind === 'Forward' && edge.interaction === 'Conversation',
+    );
+    const handoffEdge = activeEdges.find(
+      (edge) =>
+        edge.kind === 'Forward' &&
+        (edge.interaction === undefined ||
+          edge.interaction === null ||
+          edge.interaction === 'OutputHandoff'),
+    );
+    expect(talkEdge).toBeDefined();
+    expect(handoffEdge).toBeDefined();
+    if (talkEdge !== undefined && handoffEdge !== undefined) {
+      const rfTalk = toReactFlowEdge(talkEdge, { selected: true });
+      expect(rfTalk.type).toBe('default');
+      expect(rfTalk.interactionWidth).toBe(24);
+      expect(rfTalk.selected).toBe(true);
+
+      const rfHandoff = toReactFlowEdge(handoffEdge, { selected: false });
+      expect(rfHandoff.type).toBe('smoothstep');
+      expect(rfHandoff.interactionWidth).toBe(24);
+      expect(rfHandoff.selected).toBe(false);
+    }
+
+    // Collapsible Left Palette Sidebar toggle
+    expect(screen.getByTestId('flow-graph-palette-sidebar')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('flow-toggle-palette-sidebar'));
+    expect(screen.queryByTestId('flow-graph-palette-sidebar')).toBeNull();
+    fireEvent.click(screen.getByTestId('flow-toggle-palette-sidebar'));
+    expect(screen.getByTestId('flow-graph-palette-sidebar')).toBeTruthy();
+
+    // Heat overlay selector updates data-heat-mode
+    const canvas = screen.getByTestId('flow-canvas');
+    expect(canvas.getAttribute('data-heat-mode')).toBe('none');
+    fireEvent.change(screen.getByTestId('flow-canvas-heat-select'), {
+      target: { value: 'tokens' },
+    });
+    expect(canvas.getAttribute('data-heat-mode')).toBe('tokens');
+
+    // Create an intentional overlap and resolve via Overlap detected / Tidy layout
+    const pmNode = useFlowGraphStore
+      .getState()
+      .nodes.find((node) => node.id === 'agent-pm');
+    const backendNode = useFlowGraphStore
+      .getState()
+      .nodes.find((node) => node.id === 'agent-backend-dev');
+    expect(pmNode).toBeDefined();
+    expect(backendNode).toBeDefined();
+    if (pmNode !== undefined && backendNode !== undefined) {
+      act(() => {
+        useFlowGraphStore
+          .getState()
+          .updateNodePosition(backendNode.id, pmNode.position);
+      });
+    }
+    expect(screen.getByTestId('flow-canvas-fix-overlap')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('flow-canvas-auto-layout'));
+    expect(screen.queryByTestId('flow-canvas-fix-overlap')).toBeNull();
+    expect(
+      turnRoundFlowEngine.hasNodeCardOverlap(
+        useFlowGraphStore.getState().toFlowGraph(),
+      ),
+    ).toBe(false);
+
+    // + Quick add popover search & add an agent
+    const nodeCountBeforeQuickAdd = useFlowGraphStore.getState().nodes.length;
+    fireEvent.click(screen.getByTestId('flow-canvas-quick-add-trigger'));
+    expect(screen.getByTestId('flow-canvas-quick-add-popover')).toBeTruthy();
+    const quickSearch = screen.getByTestId('flow-quick-add-search');
+    fireEvent.change(quickSearch, { target: { value: 'Deep Researcher' } });
+    fireEvent.click(screen.getByTestId('quick-add-agent-agt_starter_researcher'));
+    expect(screen.queryByTestId('flow-canvas-quick-add-popover')).toBeNull();
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(
+      nodeCountBeforeQuickAdd + 1,
+    );
+
+    // Double-click empty pane opens popover and Escape closes it
+    const paneEl = container.querySelector('.react-flow__pane');
+    expect(paneEl).not.toBeNull();
+    if (paneEl !== null) {
+      fireEvent.doubleClick(paneEl, { clientX: 420, clientY: 320 });
+      expect(screen.getByTestId('flow-canvas-quick-add-popover')).toBeTruthy();
+      fireEvent.keyDown(screen.getByTestId('flow-quick-add-search'), {
+        key: 'Escape',
+      });
+      expect(screen.queryByTestId('flow-canvas-quick-add-popover')).toBeNull();
+    }
+
+    // Turn Container: + Agent quick-add & inline rename
+    const countBeforeTurnAdd = useFlowGraphStore.getState().nodes.length;
+    fireEvent.click(screen.getByTestId('turn-group-add-agent-turn_1_spec'));
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(
+      countBeforeTurnAdd + 1,
+    );
+    const addedInTurn1 = useFlowGraphStore
+      .getState()
+      .nodes.find((node) => node.id === useFlowGraphStore.getState().selectedNodeId);
+    expect(addedInTurn1?.ui_meta?.turn_id).toBe('turn_1_spec');
+
+    fireEvent.click(screen.getByTestId('turn-group-rename-btn-turn_1_spec'));
+    const renameInput = screen.getByTestId(
+      'turn-group-rename-input-turn_1_spec',
+    );
+    fireEvent.change(renameInput, { target: { value: '1 Product Spec' } });
+    fireEvent.keyDown(renameInput, { key: 'Enter' });
+    const renamedTurn = useFlowGraphStore
+      .getState()
+      .flowUiMeta?.turns.find((turn) => turn.id === 'turn_1_spec');
+    expect(renamedTurn?.title).toBe('1 Product Spec');
+
+    // Select node on canvas -> floating quick-bar + Add connected agent
+    const countBeforeQuickConnect = useFlowGraphStore.getState().nodes.length;
+    const edgesBeforeQuickConnect = useFlowGraphStore.getState().edges.length;
+    fireEvent.click(screen.getByTestId('node-card-agent-pm'));
+    expect(screen.getByTestId('flow-node-quick-bar')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('node-quick-connect-agent'));
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(
+      countBeforeQuickConnect + 1,
+    );
+    expect(useFlowGraphStore.getState().edges).toHaveLength(
+      edgesBeforeQuickConnect + 1,
+    );
+
+    // Switch to List view via Graph | List toggle, edit edge mode & node turn, and switch back
+    fireEvent.click(screen.getByTestId('flow-view-mode-list'));
+    expect(screen.getByTestId('flow-graph-list-view')).toBeTruthy();
+    expect(screen.queryByTestId('flow-canvas')).toBeNull();
+
+    // Update a node's Turn in List view
+    fireEvent.change(screen.getByTestId('flow-list-node-turn-agent-pm'), {
+      target: { value: 'turn_2_plan' },
+    });
+    const pmAfterListEdit = useFlowGraphStore
+      .getState()
+      .nodes.find((node) => node.id === 'agent-pm');
+    expect(pmAfterListEdit?.ui_meta?.turn_id).toBe('turn_2_plan');
+
+    // Update a Forward OutputHandoff edge to Conversation (Talk line) in List view
+    if (handoffEdge !== undefined) {
+      fireEvent.change(
+        screen.getByTestId(`flow-list-edge-mode-${handoffEdge.id}`),
+        { target: { value: 'Conversation' } },
+      );
+      const updatedEdge = useFlowGraphStore
+        .getState()
+        .edges.find((edge) => edge.id === handoffEdge.id);
+      expect(updatedEdge?.kind).toBe('Forward');
+      expect(updatedEdge?.interaction).toBe('Conversation');
+    }
+
+    // Switch back to Graph view
+    fireEvent.click(screen.getByTestId('flow-list-back-to-graph'));
+    expect(screen.getByTestId('flow-canvas')).toBeTruthy();
+    expect(screen.queryByTestId('flow-graph-list-view')).toBeNull();
+  });
+});

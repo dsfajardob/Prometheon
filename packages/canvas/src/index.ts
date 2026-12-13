@@ -23,17 +23,53 @@ export type {
   PrometheonNodeData,
   PrometheonStandardFlowNode,
   PrometheonStandardNodeData,
+  PrometheonTurnGroupFlowNode,
+  PrometheonTurnGroupNodeData,
   ToReactFlowEdgeOptions,
 } from './FlowCanvas';
 
 export { WorkbenchToolbar } from './WorkbenchToolbar';
 export type { WorkbenchToolbarProps } from './WorkbenchToolbar';
 
+export {
+  DedicatedFlowGraphView,
+  FLOW_PALETTE_MIME_TYPE,
+  FlowConfigModal,
+  FlowConfirmModal,
+  FlowGraphPaletteSidebar,
+  FlowTurnsStrip,
+  FlowUpperTimelineHeader,
+  FlowsDirectoryShelf,
+  FlowsOverviewPage,
+  MiniFlowGraphPreview,
+} from './flows';
+export type {
+  DedicatedFlowGraphViewProps,
+  FlowConfigModalProps,
+  FlowConfirmAction,
+  FlowConfirmModalProps,
+  FlowConfirmTargetKind,
+  FlowGraphPaletteSidebarProps,
+  FlowPaletteDropPayload,
+  FlowPaletteNodeKind,
+  FlowTurnsStripProps,
+  FlowUpperTimelineHeaderProps,
+  FlowsDirectoryShelfProps,
+  FlowsOverviewPageProps,
+  MiniFlowGraphPreviewProps,
+} from './flows';
+
 export { LazyInspectorHost } from './LazyInspectorHost';
 export type { LazyInspectorHostProps } from './LazyInspectorHost';
 
 export { createDefaultPluginRegistry } from './registry';
 export { resolveApiBaseUrl } from './origin';
+
+export { HomeOverviewPage } from './home';
+export type { HomeOverviewPageProps } from './home';
+
+export { NewSessionModal, SessionWorkspace } from './session';
+export type { NewSessionModalProps, SessionWorkspaceProps } from './session';
 
 export {
   AgentsTab,
@@ -47,7 +83,9 @@ export {
   buildBaseFlowTopology,
 } from './workspace';
 export type {
+  AgentCategoryFilter,
   AgentScopeFilter,
+  AgentViewMode,
   AgentsTabProps,
   BaseFlowCanvasNode,
   BaseFlowCanvasProps,

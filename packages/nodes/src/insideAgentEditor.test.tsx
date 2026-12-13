@@ -1,0 +1,591 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import type {
+  AgentConfigFileDocument,
+  AgentId,
+  AgentProfile,
+  CreateAgentProfileRequest,
+  DetectedProvider,
+  EffortLevel,
+  ExecuteHarnessCommandRequest,
+  ExecuteHarnessCommandResponse,
+  UpdateAgentProfileRequest,
+} from '@prometheon/contracts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AgentCard, InsideAgentEditor } from './index';
+
+afterEach(() => {
+  cleanup();
+});
+
+function makeProvidersFixture(): readonly DetectedProvider[] {
+  return [
+    {
+      id: 'ClaudeCode',
+      display_name: 'Claude Code',
+      binary_name: 'claude',
+      installed: true,
+      version: '2.1.0',
+      resolved_path: '/usr/local/bin/claude',
+      catalog_models: [
+        {
+          id: 'claude-opus-4-6',
+          label: 'Claude Opus 4.6',
+          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
+        },
+        {
+          id: 'claude-sonnet-4-6',
+          label: 'Claude Sonnet 4.6',
+          supported_efforts: ['Low', 'Medium', 'High'],
+        },
+        {
+          id: 'claude-haiku-4-5',
+          label: 'Claude Haiku 4.5',
+          supported_efforts: [],
+        },
+      ],
+    },
+    {
+      id: 'Antigravity',
+      display_name: 'Antigravity',
+      binary_name: 'agy',
+      installed: true,
+      version: '1.4.2',
+      resolved_path: '/usr/local/bin/agy',
+      catalog_models: [
+        {
+          id: 'gemini-3.1-pro',
+          label: 'Gemini 3.1 Pro',
+          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
+        },
+      ],
+    },
+  ];
+}
+
+function makeRichAgentFixture(
+  overrides: Partial<AgentProfile> = {},
+): AgentProfile {
+  return {
+    id: 'agt_01JRICH0000000000000000001',
+    project_id: null,
+    name: 'Antigravity',
+    role: 'Raw Antigravity CLI with its default behavior and no custom prompt',
+    avatar_cas_hash: null,
+    runtime: {
+      runtime_kind: 'cli_harness',
+      provider: 'ClaudeCode',
+      model: 'claude-opus-4-6',
+      effort: 'High',
+      system_prompt: '',
+      main_prompt: '',
+      tools: {
+        read: true,
+        edit: true,
+        shell: true,
+        web: true,
+        library_item_ids: [],
+      },
+    },
+    output_contract: {
+      kind: 'code',
+      check_command: null,
+    },
+    budgets: {
+      timeout_secs: 1800,
+      max_turns: 100,
+      max_consults: 10,
+    },
+    ui_meta: {
+      category: 'Cli',
+      archived: false,
+      icon_glyph: '*',
+      icon_color: 'rose',
+      brain_write: false,
+      stop_on_repeat: true,
+      fallback_models: [],
+      fallback_when_judging: false,
+      quota_windows: [
+        { label: '5 hours', used_percent: 0, reset_note: 'reset since' },
+        {
+          label: 'Week',
+          used_percent: 96,
+          reset_note: 'resets in 1 d 11 h · read 1 d 13 h ago',
+        },
+      ],
+    },
+    created_at_utc_ms: 1735689600000,
+    updated_at_utc_ms: 1735689600000,
+    ...overrides,
+  };
+}
+
+describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', () => {
+  it('AgentCard renders category badge, Raw CLI pill, shell warning pill, quota bars, list mode, and quick model/effort changes', () => {
+    const providers = makeProvidersFixture();
+    const agent = makeRichAgentFixture();
+    const onSelect = vi.fn<(a: AgentProfile) => void>();
+    const onQuickModelChange =
+      vi.fn<
+        (a: AgentProfile, nextModel: string, nextEffort: EffortLevel | null) => void
+      >();
+
+    const { rerender } = render(
+      <AgentCard
+        agent={agent}
+        providers={providers}
+        viewMode="cards"
+        onSelect={onSelect}
+        onQuickModelChange={onQuickModelChange}
+      />,
+    );
+
+    expect(
+      screen.getByTestId(`agent-category-badge-${agent.id}`).textContent,
+    ).toBe('>_ CLI');
+    expect(
+      screen.getByTestId(`agent-raw-cli-badge-${agent.id}`).textContent,
+    ).toBe('>_ Raw CLI');
+    expect(
+      screen.getByTestId(`agent-shell-badge-${agent.id}`).textContent,
+    ).toContain('shell');
+
+    const quotaContainer = screen.getByTestId(
+      `agent-quota-windows-${agent.id}`,
+    );
+    expect(quotaContainer.textContent).toContain('5 hours');
+    expect(quotaContainer.textContent).toContain('Week');
+    expect(quotaContainer.textContent).toContain('96%');
+
+    // Click agent name triggers onSelect
+    fireEvent.click(screen.getByRole('button', { name: 'Antigravity' }));
+    expect(onSelect).toHaveBeenCalledWith(agent);
+
+    // Quick model select normalizes effort when switching to haiku (no effort support)
+    const modelSelect = screen.getByTestId(
+      `agent-card-model-select-${agent.id}`,
+    );
+    fireEvent.change(modelSelect, { target: { value: 'claude-haiku-4-5' } });
+    expect(onQuickModelChange).toHaveBeenCalledWith(
+      agent,
+      'claude-haiku-4-5',
+      null,
+    );
+
+    // Quick effort select
+    const effortSelect = screen.getByTestId(
+      `agent-card-effort-select-${agent.id}`,
+    );
+    fireEvent.change(effortSelect, { target: { value: 'Max' } });
+    expect(onQuickModelChange).toHaveBeenCalledWith(
+      agent,
+      'claude-opus-4-6',
+      'Max',
+    );
+
+    // List view mode attribute
+    rerender(
+      <AgentCard
+        agent={agent}
+        providers={providers}
+        viewMode="list"
+        onSelect={onSelect}
+        onQuickModelChange={onQuickModelChange}
+      />,
+    );
+    expect(
+      screen.getByTestId(`agent-card-${agent.id}`).getAttribute('data-view-mode'),
+    ).toBe('list');
+  });
+
+  it('InsideAgentEditor edits category, icon, fallbacks, prompts, shell warning, brain_write, stop_on_repeat, and submits ui_meta', () => {
+    const providers = makeProvidersFixture();
+    const agent = makeRichAgentFixture();
+    const onSubmit =
+      vi.fn<
+        (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
+      >();
+    const onCancel = vi.fn<() => void>();
+    const onDelete = vi.fn<(a: AgentProfile) => void>();
+
+    render(
+      <InsideAgentEditor
+        agent={agent}
+        providers={providers}
+        existingAgents={[agent]}
+        onSubmit={onSubmit}
+        onCancel={onCancel}
+        onDelete={onDelete}
+      />,
+    );
+
+    // Empty prompts notice visible initially
+    expect(screen.getByTestId('agent-empty-prompts-notice')).toBeDefined();
+
+    // Shell warning visible initially (agent.runtime.tools.shell = true)
+    expect(screen.getByTestId('agent-shell-warning').textContent).toContain(
+      'not in a sandbox on any CLI',
+    );
+
+    // Choose picture glyph & color
+    fireEvent.click(screen.getByTestId('agent-choose-picture-btn'));
+    fireEvent.click(screen.getByTestId('agent-glyph-⬡'));
+    fireEvent.click(screen.getByTestId('agent-icon-color-emerald'));
+
+    // Change category pill to Dev
+    fireEvent.click(screen.getByTestId('agent-category-pill-Dev'));
+
+    // Add fallback chip + custom fallback + Also when it judges
+    fireEvent.click(
+      screen.getByRole('button', { name: /Claude Haiku 5\.5 \(plan\)/ }),
+    );
+    fireEvent.click(screen.getByTestId('agent-fallback-add-btn'));
+    fireEvent.change(screen.getByTestId('agent-fallback-custom-input'), {
+      target: { value: 'local-coder-7b' },
+    });
+    fireEvent.click(screen.getByTestId('agent-fallback-custom-submit'));
+    fireEvent.click(screen.getByLabelText(/Also when it judges/));
+
+    // Enter a prompt -> hides empty prompt notice, Prompt Lab substitutes variables
+    const mainPrompt = screen.getByLabelText('Main prompt');
+    fireEvent.change(mainPrompt, {
+      target: { value: 'Work on {{card.title}} in {{workspace_path}}' },
+    });
+    expect(screen.queryByTestId('agent-empty-prompts-notice')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('agent-editor-prompt-lab-btn'));
+    expect(screen.getByTestId('agent-prompt-lab-panel').textContent).toContain(
+      'Work on Auth Middleware in /workspace/prometheon',
+    );
+
+    // Toggle Brain write & Archive & Loop guard
+    fireEvent.click(screen.getByLabelText(/May write to the Brain/));
+    fireEvent.click(screen.getByTestId('agent-stop-on-repeat'));
+    fireEvent.click(screen.getByTestId('agent-editor-archive-btn'));
+    expect(screen.getByTestId('agent-archived-badge')).toBeDefined();
+
+    // Dry-run Test button
+    fireEvent.click(screen.getByTestId('agent-editor-test-btn'));
+    expect(screen.getByTestId('agent-editor-test-banner').textContent).toContain(
+      'Ready to run',
+    );
+
+    // Delete button callback
+    fireEvent.click(screen.getByTestId('agent-editor-delete-btn'));
+    expect(onDelete).toHaveBeenCalledWith(agent);
+
+    // Submit form
+    fireEvent.submit(screen.getByTestId('agent-profile-form'));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const submitted = onSubmit.mock.calls[0]?.[0];
+    expect(submitted).toBeDefined();
+    if (submitted !== undefined) {
+      expect(submitted.ui_meta).toEqual({
+        category: 'Dev',
+        archived: true,
+        icon_glyph: '⬡',
+        icon_color: 'emerald',
+        brain_write: true,
+        stop_on_repeat: false,
+        fallback_models: ['Claude Haiku 5.5 (plan)', 'local-coder-7b'],
+        fallback_when_judging: true,
+        quota_windows: agent.ui_meta?.quota_windows ?? [],
+      });
+    }
+  });
+
+  it('InsideAgentEditor supports Builder presets and Custom Program (Source File) runtime submission', () => {
+    const providers = makeProvidersFixture();
+    const onSubmit =
+      vi.fn<
+        (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
+      >();
+
+    render(
+      <InsideAgentEditor
+        providers={providers}
+        existingAgents={[]}
+        onSubmit={onSubmit}
+        onCancel={vi.fn<() => void>()}
+      />,
+    );
+
+    // Apply Builder preset
+    fireEvent.click(screen.getByTestId('agent-editor-builder-btn'));
+    fireEvent.click(screen.getByTestId('agent-builder-preset-qa-reviewer'));
+    const nameInput = screen.getByLabelText(/^Name/);
+    expect(nameInput instanceof HTMLInputElement).toBe(true);
+    if (nameInput instanceof HTMLInputElement) {
+      expect(nameInput.value).toBe('QA Reviewer');
+    }
+
+    // Switch to Custom Program (Source File)
+    fireEvent.click(screen.getByTestId('agent-kind-custom-program'));
+    fireEvent.change(screen.getByLabelText('Source File Path'), {
+      target: { value: 'workers/langgraph_qa.py' },
+    });
+    fireEvent.change(screen.getByLabelText('Recognized Framework'), {
+      target: { value: 'LangGraph' },
+    });
+    fireEvent.click(screen.getByLabelText('I have read this code, enable'));
+
+    fireEvent.submit(screen.getByTestId('agent-profile-form'));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const payload = onSubmit.mock.calls[0]?.[0];
+    expect(payload?.runtime).toEqual({
+      runtime_kind: 'custom_program',
+      source_path: 'workers/langgraph_qa.py',
+      approved_hash: null,
+      recognized_framework: 'LangGraph',
+      enabled: true,
+    });
+  });
+
+  it('InsideAgentEditor renders personalized CLI harness commands, executes /status, /usage & /nano-banana, toggles Config JSON, and shows Cards placeholder notice', async () => {
+    const providers = makeProvidersFixture();
+    const nanoArtist = makeRichAgentFixture({
+      id: 'agt_01JNANOBANANA0000000000001',
+      name: 'Nano Banana Artist',
+      role: 'Visual & Asset Artist',
+      runtime: {
+        runtime_kind: 'cli_harness',
+        provider: 'Antigravity',
+        model: 'gemini-3.1-pro',
+        effort: 'High',
+        system_prompt: 'Create high-craft visual assets.',
+        main_prompt: 'Generate asset for {{brief}}.',
+        tools: {
+          read: true,
+          edit: true,
+          shell: false,
+          web: true,
+          library_item_ids: [],
+        },
+      },
+      output_contract: {
+        kind: 'asset',
+        accepted_mimes: ['image/png', 'model/gltf-binary'],
+      },
+      ui_meta: {
+        category: 'Artist',
+        archived: false,
+        icon_glyph: '*',
+        icon_color: 'amber',
+        brain_write: false,
+        stop_on_repeat: true,
+        fallback_models: [],
+        fallback_when_judging: false,
+        quota_windows: [],
+        backing_kind: 'ConfigFile',
+        harness_class: 'AntigravityHarness',
+        config_file_path: 'agents/agt_01JNANOBANANA0000000000001.json',
+        capabilities: ['nano-banana'],
+      },
+    });
+
+    const configDoc: AgentConfigFileDocument = {
+      agent_id: nanoArtist.id,
+      backing_kind: 'ConfigFile',
+      harness_class: 'AntigravityHarness',
+      file_path: 'agents/agt_01JNANOBANANA0000000000001.json',
+      config: null,
+      raw_json: JSON.stringify(
+        {
+          schema_version: 1,
+          harness_class: 'AntigravityHarness',
+          capabilities: ['nano-banana'],
+        },
+        null,
+        2,
+      ),
+    };
+
+    const onExecuteHarnessCommand = vi.fn<
+      (
+        agentId: AgentId,
+        req: ExecuteHarnessCommandRequest,
+      ) => Promise<ExecuteHarnessCommandResponse>
+    >(async (agentId, req) => ({
+      agent_id: agentId,
+      provider: 'Antigravity',
+      harness_class: 'AntigravityHarness',
+      command: req.command,
+      invoked_cli: `agy ${req.command}`,
+      live_host_output: true,
+      exit_code: 0,
+      stdout: `Live output for ${req.command}`,
+      executed_at_utc_ms: 1735689600000,
+    }));
+
+    const { rerender } = render(
+      <InsideAgentEditor
+        agent={nanoArtist}
+        providers={providers}
+        existingAgents={[nanoArtist]}
+        configDocument={configDoc}
+        onExecuteHarnessCommand={onExecuteHarnessCommand}
+        onSubmit={vi.fn<
+          (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
+        >()}
+        onCancel={vi.fn<() => void>()}
+      />,
+    );
+
+    const panel = screen.getByTestId('agent-personalized-commands');
+    expect(panel.textContent).toContain('AntigravityHarness (agy)');
+    expect(panel.textContent).toContain('Config File -> AntigravityHarness');
+    expect(panel.textContent).toContain(
+      'agents/agt_01JNANOBANANA0000000000001.json',
+    );
+
+    // Toggle declarative Config JSON preview
+    expect(screen.queryByTestId('agent-config-json-preview')).toBeNull();
+    fireEvent.click(screen.getByTestId('agent-toggle-config-json'));
+    const jsonPreview = screen.getByTestId('agent-config-json-preview');
+    expect(jsonPreview.textContent).toContain('"AntigravityHarness"');
+    expect(jsonPreview.textContent).toContain('"nano-banana"');
+
+    // Execute /status, /usage, and /nano-banana
+    expect(screen.getByTestId('harness-cmd-/status')).toBeDefined();
+    expect(screen.getByTestId('harness-cmd-/usage')).toBeDefined();
+    expect(screen.getByTestId('harness-cmd-/nano-banana')).toBeDefined();
+
+    fireEvent.click(screen.getByTestId('harness-cmd-/nano-banana'));
+    await waitFor(() => {
+      expect(screen.getByTestId('harness-command-output').textContent).toContain(
+        'Live output for /nano-banana',
+      );
+    });
+    expect(onExecuteHarnessCommand).toHaveBeenCalledWith(nanoArtist.id, {
+      command: '/nano-banana',
+    });
+
+    // Switch Output type to Cards -> displays Kanban placeholder notice
+    fireEvent.change(screen.getByLabelText('Output type'), {
+      target: { value: 'Cards' },
+    });
+    expect(screen.getByTestId('cards-placeholder-notice').textContent).toContain(
+      'Kanban Cards placeholder',
+    );
+
+    // Rerender as Direct CLI Harness Class without async callback -> uses fallback preview
+    const rawAgy = makeRichAgentFixture({
+      id: 'agt_01JRAWAGY0000000000000001',
+      name: 'Antigravity',
+      runtime: {
+        runtime_kind: 'cli_harness',
+        provider: 'Antigravity',
+        model: 'gemini-3.1-pro',
+        effort: 'High',
+        system_prompt: '',
+        main_prompt: '',
+        tools: {
+          read: true,
+          edit: true,
+          shell: true,
+          web: true,
+          library_item_ids: [],
+        },
+      },
+      output_contract: { kind: 'any' },
+      ui_meta: {
+        category: 'Cli',
+        archived: false,
+        icon_glyph: '*',
+        icon_color: 'sky',
+        brain_write: false,
+        stop_on_repeat: true,
+        fallback_models: [],
+        fallback_when_judging: false,
+        quota_windows: [],
+        backing_kind: 'CliHarnessClass',
+        harness_class: 'AntigravityHarness',
+        capabilities: ['nano-banana'],
+      },
+    });
+
+    rerender(
+      <InsideAgentEditor
+        agent={rawAgy}
+        providers={providers}
+        existingAgents={[rawAgy]}
+        onSubmit={vi.fn<
+          (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
+        >()}
+        onCancel={vi.fn<() => void>()}
+      />,
+    );
+
+    expect(
+      screen.getByTestId('agent-personalized-commands').textContent,
+    ).toContain('Direct CLI Harness Class');
+    expect(screen.queryByTestId('agent-toggle-config-json')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('harness-cmd-/status'));
+    expect(screen.getByTestId('harness-command-output').textContent).toContain(
+      'AntigravityHarness',
+    );
+  });
+
+  it('AgentCard renders Nano Banana pill, Cards · Placeholder badge, and Class indicator', () => {
+    const providers = makeProvidersFixture();
+    const pmAgent = makeRichAgentFixture({
+      id: 'agt_01JPM00000000000000000001',
+      name: 'PM',
+      role: 'Product Manager',
+      runtime: {
+        runtime_kind: 'cli_harness',
+        provider: 'Antigravity',
+        model: 'gemini-3.1-pro',
+        effort: 'High',
+        system_prompt: 'Plan milestones.',
+        main_prompt: 'Break down {{brief}}.',
+        tools: {
+          read: true,
+          edit: false,
+          shell: false,
+          web: true,
+          library_item_ids: [],
+        },
+      },
+      output_contract: {
+        kind: 'cards',
+        placeholder_note: 'Kanban board cards output placeholder',
+      },
+      ui_meta: {
+        category: 'Product',
+        archived: false,
+        icon_glyph: '✦',
+        icon_color: 'violet',
+        brain_write: false,
+        stop_on_repeat: true,
+        fallback_models: [],
+        fallback_when_judging: false,
+        quota_windows: [],
+        backing_kind: 'CliHarnessClass',
+        harness_class: 'AntigravityHarness',
+        capabilities: ['nano-banana'],
+      },
+    });
+
+    render(<AgentCard agent={pmAgent} providers={providers} />);
+
+    expect(
+      screen.getByTestId(`agent-nano-banana-badge-${pmAgent.id}`).textContent,
+    ).toBe('Nano Banana');
+    expect(
+      screen.getByTestId(`agent-output-badge-${pmAgent.id}`).textContent,
+    ).toBe('Cards · Placeholder');
+    expect(
+      screen.getByTestId(`agent-backing-class-badge-${pmAgent.id}`).textContent,
+    ).toBe('Class');
+    expect(
+      screen.getByTestId(`agent-raw-cli-badge-${pmAgent.id}`).textContent,
+    ).toBe('>_ Raw CLI');
+  });
+});

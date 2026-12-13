@@ -8,7 +8,7 @@ use flow_contracts::{
     AgentId, AgentProfile, AgentRuntimeConfig, CatalogModel, ComposedPromptPart,
     ComposedSystemPrompt, DetectedProvider, EdgeKind, FLOW_TEMPLATE_SINGLE_AGENT,
     FieldValidationError, FlowEdge, FlowGraph, FlowId, FlowNode, FlowTemplate, FlowValue,
-    FolderAccessMode, NodeId, NodeKind, NodePosition, OutputContract, PortId, Project,
+    FolderAccessMode, NodeId, NodeKind, NodePosition, OutputContract, OutputKind, PortId, Project,
     PromptPartOrigin, SlotReadiness, default_ports_for_kind, ports,
 };
 
@@ -413,7 +413,11 @@ pub fn validate_agent_profile_fields(
                 }
             }
         }
-        OutputContract::Code { .. } | OutputContract::Data { .. } | OutputContract::Verdict => {}
+        OutputContract::Any
+        | OutputContract::Code { .. }
+        | OutputContract::Data { .. }
+        | OutputContract::Verdict
+        | OutputContract::Cards { .. } => {}
     }
 
     errors
@@ -506,7 +510,7 @@ pub fn evaluate_flow_binding(
 
         if let Some(required_kind) = slot.required_output {
             let actual_kind = agent.output_contract.kind();
-            if actual_kind != required_kind {
+            if actual_kind != required_kind && actual_kind != OutputKind::Any {
                 let err = FieldValidationError {
                     field: field.clone(),
                     code: "incompatible_output_contract".to_owned(),
@@ -629,10 +633,12 @@ pub fn build_single_agent_flow_graph(
             .filter(|entry| is_safe_relative_path(entry))
             .map(str::to_owned)
             .collect(),
-        OutputContract::Code { .. }
+        OutputContract::Any
+        | OutputContract::Code { .. }
         | OutputContract::Data { .. }
         | OutputContract::Verdict
-        | OutputContract::Asset { .. } => Vec::new(),
+        | OutputContract::Asset { .. }
+        | OutputContract::Cards { .. } => Vec::new(),
     };
 
     let input_kind = NodeKind::Input {
@@ -662,6 +668,7 @@ pub fn build_single_agent_flow_graph(
                 kind: input_kind,
                 inputs: input_in,
                 outputs: input_out,
+                ui_meta: None,
             },
             FlowNode {
                 id: worker_node_id.clone(),
@@ -670,6 +677,7 @@ pub fn build_single_agent_flow_graph(
                 kind: worker_kind,
                 inputs: worker_in,
                 outputs: worker_out,
+                ui_meta: None,
             },
         ],
         edges: vec![FlowEdge {
@@ -679,7 +687,9 @@ pub fn build_single_agent_flow_graph(
             target_node: worker_node_id,
             target_port: PortId::from(ports::HARNESS_IN_PROMPT),
             kind: EdgeKind::Forward,
+            interaction: None,
         }],
+        ui_meta: None,
     }
 }
 
@@ -792,6 +802,7 @@ mod tests {
                 max_turns: None,
                 max_consults: None,
             },
+            ui_meta: None,
             created_at_utc_ms: 1_700_000_000_000,
             updated_at_utc_ms: 1_700_000_000_000,
         }
@@ -1405,7 +1416,10 @@ mod tests {
                 assert!(prompt_template.contains("Draft architecture notes"));
                 assert_eq!(output_globs, &vec!["docs/output.md".to_owned()]);
             }
-            NodeKind::Input { .. } | NodeKind::LoopController { .. } => {
+            NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::LoopController { .. } => {
                 panic!("expected Harness worker node");
             }
         }
@@ -1441,7 +1455,10 @@ mod tests {
                 assert!(prompt_template.contains("Fix parser edge case"));
                 assert!(output_globs.is_empty());
             }
-            NodeKind::Input { .. } | NodeKind::LoopController { .. } => {
+            NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::LoopController { .. } => {
                 panic!("expected Harness worker node");
             }
         }

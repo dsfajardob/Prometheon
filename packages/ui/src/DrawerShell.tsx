@@ -17,15 +17,15 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
     <aside
       aria-label={title}
       data-testid={testId}
-      className="w-[480px] max-w-[45vw] h-full border-l border-slate-800 bg-slate-950 flex flex-col text-slate-100 shadow-2xl"
+      className="w-[480px] max-w-[45vw] h-full border-l border-zinc-800 bg-[#0b0b0d] flex flex-col text-zinc-100 shadow-2xl"
     >
-      <header className="flex items-start justify-between gap-3 border-b border-slate-800 bg-slate-900/60 px-4 py-3">
+      <header className="flex items-start justify-between gap-3 border-b border-zinc-800 bg-[#121215] px-4 py-3">
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-sm font-semibold tracking-tight text-slate-100">
+          <h2 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
             {title}
           </h2>
           {subtitle !== undefined && subtitle.length > 0 ? (
-            <p className="mt-0.5 truncate font-mono text-xs text-slate-400">
+            <p className="mt-0.5 truncate font-mono text-xs text-zinc-400">
               {subtitle}
             </p>
           ) : null}
