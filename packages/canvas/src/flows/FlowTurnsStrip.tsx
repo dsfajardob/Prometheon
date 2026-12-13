@@ -23,6 +23,8 @@ import {
 export interface FlowTurnsStripProps {
   readonly activeTurnFilter: string | null;
   readonly onChangeTurnFilter: (turnId: string | null) => void;
+  readonly activeRoundFilter?: string | null | undefined;
+  readonly onChangeRoundFilter?: ((roundId: string | null) => void) | undefined;
   readonly edgeMode?: EdgeKind | undefined;
   readonly edgeInteraction?: EdgeInteraction | undefined;
   readonly onChangeEdgeMode?: ((mode: EdgeKind) => void) | undefined;
@@ -34,10 +36,21 @@ export interface FlowTurnsStripProps {
   readonly showRightViewControls?: boolean | undefined;
 }
 
+function formatNumberedTurnTitle(turn: FlowTurnDef, fallbackIndex: number): string {
+  const trimmed = turn.title.trim();
+  if (/^\d+\b/.test(trimmed)) {
+    return trimmed;
+  }
+  const num = turn.order_index > 0 ? turn.order_index : fallbackIndex + 1;
+  return `${String(num)} ${trimmed}`;
+}
+
 export function FlowTurnsStrip(props: FlowTurnsStripProps): ReactElement {
   const {
     activeTurnFilter,
     onChangeTurnFilter,
+    activeRoundFilter,
+    onChangeRoundFilter,
     edgeMode = 'Forward',
     edgeInteraction = 'OutputHandoff',
     onChangeEdgeMode,
@@ -70,16 +83,13 @@ export function FlowTurnsStrip(props: FlowTurnsStripProps): ReactElement {
 
   const activeRoundId = flowUiMeta?.active_round_id ?? null;
 
-  const nodeCountsByTurn = useMemo<ReadonlyMap<string, number>>(() => {
-    const counts = new Map<string, number>();
-    for (const node of nodes) {
-      const turnId = node.ui_meta?.turn_id;
-      if (turnId !== undefined && turnId !== null && turnId.length > 0) {
-        counts.set(turnId, (counts.get(turnId) ?? 0) + 1);
-      }
-    }
-    return counts;
-  }, [nodes]);
+  const turnLabelById = useMemo<ReadonlyMap<string, string>>(() => {
+    const map = new Map<string, string>();
+    orderedTurns.forEach((turn, idx) => {
+      map.set(turn.id, formatNumberedTurnTitle(turn, idx));
+    });
+    return map;
+  }, [orderedTurns]);
 
   const selectedNode: FlowNode | null = useMemo(
     () =>
@@ -114,6 +124,10 @@ export function FlowTurnsStrip(props: FlowTurnsStripProps): ReactElement {
     }
   }
 
+  const hasRoundFilter =
+    activeRoundFilter !== undefined && activeRoundFilter !== null;
+  const isAllTurnsSelected = activeTurnFilter === null && !hasRoundFilter;
+
   return (
     <div
       data-testid="flow-turns-strip"
@@ -123,31 +137,33 @@ export function FlowTurnsStrip(props: FlowTurnsStripProps): ReactElement {
         <button
           type="button"
           data-testid="flow-turn-filter-all"
-          aria-pressed={activeTurnFilter === null}
+          aria-pressed={isAllTurnsSelected}
           onClick={(): void => {
             onChangeTurnFilter(null);
+            onChangeRoundFilter?.(null);
           }}
           className={
-            activeTurnFilter === null
+            isAllTurnsSelected
               ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-zinc-100 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-950 transition-colors'
               : 'inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-zinc-800 bg-[#121215] px-2.5 py-0.5 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-700'
           }
         >
           <span>All turns</span>
           <span
+            data-testid="flow-turn-filter-all-count"
             className={
-              activeTurnFilter === null
+              isAllTurnsSelected
                 ? 'rounded-full bg-zinc-300/80 px-1.5 font-mono text-[10px] text-zinc-800'
                 : 'rounded-full bg-zinc-900 px-1.5 font-mono text-[10px] text-zinc-400'
             }
           >
-            {String(nodes.length)}
+            {String(orderedTurns.length)}
           </span>
         </button>
 
-        {orderedTurns.map((turn) => {
+        {orderedTurns.map((turn, idx) => {
           const isSelected = activeTurnFilter === turn.id;
-          const count = nodeCountsByTurn.get(turn.id) ?? 0;
+          const pillLabel = formatNumberedTurnTitle(turn, idx);
           return (
             <div
               key={turn.id}
@@ -162,17 +178,17 @@ export function FlowTurnsStrip(props: FlowTurnsStripProps): ReactElement {
                 data-testid={`flow-turn-pill-${turn.id}`}
                 aria-pressed={isSelected}
                 title={
-                  turn.description.length > 0 ? turn.description : turn.title
+                  turn.description.length > 0 ? turn.description : pillLabel
                 }
                 onClick={(): void => {
                   onChangeTurnFilter(isSelected ? null : turn.id);
+                  if (!isSelected) {
+                    onChangeRoundFilter?.(null);
+                  }
                 }}
-                className="inline-flex cursor-pointer items-center gap-1.5 py-0.5 pl-2.5 pr-1 text-[11px] font-medium"
+                className="inline-flex cursor-pointer items-center py-0.5 pl-2.5 pr-1.5 text-[11px] font-medium"
               >
-                <span>{turn.title}</span>
-                <span className="rounded-full bg-[#0b0b0d] px-1.5 font-mono text-[10px] text-zinc-400">
-                  {String(count)}
-                </span>
+                <span>{pillLabel}</span>
               </button>
               <button
                 type="button"
@@ -192,21 +208,37 @@ export function FlowTurnsStrip(props: FlowTurnsStripProps): ReactElement {
         {orderedRounds.length > 0 ? (
           <div className="ml-1 flex items-center gap-1 border-l border-zinc-800 pl-2">
             {orderedRounds.map((round) => {
-              const isRoundActive = activeRoundId === round.id;
+              const isRoundActive =
+                activeRoundFilter !== undefined
+                  ? activeRoundFilter === round.id
+                  : activeRoundId === round.id;
+              const groupedTurnTitles = round.turn_ids
+                .map((id) => turnLabelById.get(id))
+                .filter((title): title is string => title !== undefined);
+              const roundTooltip =
+                groupedTurnTitles.length > 0
+                  ? `${round.title} · Turns: ${groupedTurnTitles.join(' → ')}`
+                  : `${round.title} · No turns assigned`;
               return (
                 <button
                   key={round.id}
                   type="button"
                   data-testid={`flow-round-pill-${round.id}`}
                   aria-pressed={isRoundActive}
-                  title={round.title}
+                  title={roundTooltip}
                   onClick={(): void => {
-                    useFlowGraphStore.getState().setActiveFlowRound(round.id);
+                    const next =
+                      activeRoundFilter === round.id ? null : round.id;
+                    onChangeRoundFilter?.(next);
+                    if (next !== null) {
+                      useFlowGraphStore.getState().setActiveFlowRound(next);
+                      onChangeTurnFilter(null);
+                    }
                   }}
                   className={
                     isRoundActive
-                      ? 'inline-flex cursor-pointer items-center rounded-md border border-zinc-500 bg-zinc-800 px-2 py-0.5 font-mono text-[11px] font-semibold text-zinc-100'
-                      : 'inline-flex cursor-pointer items-center rounded-md border border-zinc-800 bg-[#121215] px-2 py-0.5 font-mono text-[11px] font-medium text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                      ? 'inline-flex cursor-pointer items-center rounded-md border border-amber-400/70 bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-200 transition-colors'
+                      : 'inline-flex cursor-pointer items-center rounded-md border border-zinc-800 bg-[#121215] px-2 py-0.5 font-mono text-[11px] font-medium text-zinc-400 transition-colors hover:border-zinc-700 hover:text-zinc-200'
                   }
                 >
                   {round.short_label}

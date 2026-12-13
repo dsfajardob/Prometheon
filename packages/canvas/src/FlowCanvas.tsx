@@ -13,6 +13,7 @@ import type {
   FlowEdge,
   FlowGraph,
   FlowNode,
+  FlowRoundDef,
   FlowTurnDef,
   NodeId,
   NodePosition,
@@ -40,8 +41,10 @@ import {
   Background,
   BackgroundVariant,
   Controls,
+  Handle,
   MarkerType,
   MiniMap,
+  Position,
   ReactFlow,
   ReactFlowProvider,
 } from '@xyflow/react';
@@ -133,6 +136,7 @@ export interface FlowCanvasProps {
   readonly edgeMode: EdgeKind;
   readonly edgeInteraction?: EdgeInteraction | undefined;
   readonly activeTurnFilter?: string | null | undefined;
+  readonly activeRoundFilter?: string | null | undefined;
   readonly hideTalkLines?: boolean | undefined;
   readonly paletteAgents?: readonly AgentProfile[] | undefined;
   readonly onChangeTurnFilter?: ((turnId: string | null) => void) | undefined;
@@ -303,18 +307,38 @@ const PrometheonTurnGroupNode: ComponentType<
   const { layout, active, onSelectTurn, onAddAgentToTurn, onRenameTurn } = data;
 
   return (
-    <TurnGroupContainer
-      turn={layout.turn}
-      tone={layout.tone}
-      width={layout.width}
-      height={layout.height}
-      memberCount={layout.memberNodeIds.length}
-      consultAgentNames={layout.consultAgentNames}
-      active={active}
-      onSelectTurn={onSelectTurn}
-      onAddAgentToTurn={onAddAgentToTurn}
-      onRenameTurn={onRenameTurn}
-    />
+    <div
+      className="relative"
+      style={{
+        width: `${String(layout.width)}px`,
+        height: `${String(layout.height)}px`,
+      }}
+    >
+      <Handle
+        type="target"
+        position={Position.Left}
+        id="turn-entry"
+        className="!h-2 !w-2 !border-0 !bg-transparent !opacity-0 !pointer-events-none"
+      />
+      <TurnGroupContainer
+        turn={layout.turn}
+        tone={layout.tone}
+        width={layout.width}
+        height={layout.height}
+        memberCount={layout.memberNodeIds.length}
+        consultAgentNames={layout.consultAgentNames}
+        active={active}
+        onSelectTurn={onSelectTurn}
+        onAddAgentToTurn={onAddAgentToTurn}
+        onRenameTurn={onRenameTurn}
+      />
+      <Handle
+        type="source"
+        position={Position.Right}
+        id="turn-exit"
+        className="!h-2 !w-2 !border-0 !bg-transparent !opacity-0 !pointer-events-none"
+      />
+    </div>
   );
 });
 
@@ -600,6 +624,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     edgeMode,
     edgeInteraction,
     activeTurnFilter,
+    activeRoundFilter,
     hideTalkLines = false,
     paletteAgents,
     onChangeTurnFilter,
@@ -643,6 +668,15 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     readonly flowId: FlowNode['id'];
     readonly positions: ReadonlyMap<string, NodePosition>;
   }>(() => ({ flowId: '', positions: new Map() }));
+  const [flowCheckNotice, setFlowCheckNotice] = useState<{
+    readonly flowId: FlowNode['id'];
+    readonly label: string;
+  } | null>(null);
+
+  const activeFlowCheckLabel =
+    flowCheckNotice !== null && flowCheckNotice.flowId === flowId
+      ? flowCheckNotice.label
+      : null;
 
   const selectedEdgeId =
     selectedEdgeSelection !== null && selectedEdgeSelection.flowId === flowId
@@ -680,6 +714,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const prevTurnFilterRef = useRef<string | null | undefined>(activeTurnFilter);
+  const prevRoundFilterRef = useRef<string | null | undefined>(
+    activeRoundFilter,
+  );
 
   const currentGraph = useMemo<FlowGraph>(
     () => ({
@@ -707,6 +744,21 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     const turns = flowUiMeta?.turns ?? [];
     return [...turns].sort((a, b) => a.order_index - b.order_index);
   }, [flowUiMeta]);
+
+  const activeRound = useMemo<FlowRoundDef | null>(() => {
+    if (activeRoundFilter === undefined || activeRoundFilter === null) {
+      return null;
+    }
+    return (
+      flowUiMeta?.rounds?.find((round) => round.id === activeRoundFilter) ??
+      null
+    );
+  }, [activeRoundFilter, flowUiMeta]);
+
+  const roundTurnSet = useMemo<ReadonlySet<string>>(
+    () => new Set(activeRound?.turn_ids ?? []),
+    [activeRound],
+  );
 
   const availableAgents = useMemo<readonly AgentProfile[]>(() => {
     if (paletteAgents !== undefined && paletteAgents.length > 0) {
@@ -745,10 +797,47 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         padding: 0.25,
         duration: 240,
       });
-    } else if (previous !== undefined && previous !== null) {
+    } else if (
+      previous !== undefined &&
+      previous !== null &&
+      activeRound === null
+    ) {
       void rfInstance.fitView({ padding: 0.16, duration: 220 });
     }
-  }, [rfInstance, activeTurnFilter]);
+  }, [rfInstance, activeTurnFilter, activeRound]);
+
+  // Auto-frame viewport when activeRoundFilter changes
+  useEffect(() => {
+    const previous = prevRoundFilterRef.current;
+    prevRoundFilterRef.current = activeRoundFilter;
+
+    if (rfInstance === null || typeof rfInstance.fitView !== 'function') {
+      return;
+    }
+
+    if (
+      activeRoundFilter !== undefined &&
+      activeRoundFilter !== null &&
+      activeRound !== null
+    ) {
+      const targetNodes = activeRound.turn_ids.map((turnId) => ({
+        id: `${TURN_BG_PREFIX}${turnId}`,
+      }));
+      if (targetNodes.length > 0) {
+        void rfInstance.fitView({
+          nodes: targetNodes,
+          padding: 0.24,
+          duration: 240,
+        });
+      }
+    } else if (
+      previous !== undefined &&
+      previous !== null &&
+      (activeTurnFilter === undefined || activeTurnFilter === null)
+    ) {
+      void rfInstance.fitView({ padding: 0.16, duration: 220 });
+    }
+  }, [rfInstance, activeRoundFilter, activeRound, activeTurnFilter]);
 
   const loopGroups = useMemo<readonly LoopExecutionGroup[]>(
     () => detectLoopExecutionGroups(nodes, edges),
@@ -874,10 +963,23 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const rfNodes = useMemo<PrometheonFlowNode[]>(() => {
     const hasTurnFilter =
       activeTurnFilter !== undefined && activeTurnFilter !== null;
+    const hasRoundFilter = activeRound !== null;
+    const matchesFocusTurn = (turnId: string | null | undefined): boolean => {
+      if (hasTurnFilter) {
+        return turnId === activeTurnFilter;
+      }
+      if (hasRoundFilter) {
+        return (
+          turnId !== undefined && turnId !== null && roundTurnSet.has(turnId)
+        );
+      }
+      return true;
+    };
 
     const turnGroupNodes: PrometheonTurnGroupFlowNode[] = turnContainers.map(
       (layout) => {
         const livePosition = liveTurnPositions.get(layout.turn.id);
+        const matchesTurn = matchesFocusTurn(layout.turn.id);
         return {
           id: `${TURN_BG_PREFIX}${layout.turn.id}`,
           type: 'prometheon-turn-group',
@@ -887,13 +989,14 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           draggable: true,
           dragHandle: '.turn-group-drag-handle',
           focusable: false,
-          className:
-            !hasTurnFilter || activeTurnFilter === layout.turn.id
-              ? 'transition-opacity'
-              : 'opacity-40 transition-opacity',
+          className: matchesTurn
+            ? 'transition-opacity'
+            : 'opacity-35 transition-opacity',
           data: {
             layout,
-            active: activeTurnFilter === layout.turn.id,
+            active:
+              activeTurnFilter === layout.turn.id ||
+              roundTurnSet.has(layout.turn.id),
             onSelectTurn: handleSelectTurn,
             onAddAgentToTurn: handleAddAgentToTurn,
             onRenameTurn: handleRenameTurn,
@@ -906,7 +1009,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     const topLevelNodes: PrometheonStandardFlowNode[] = [];
     const packagedChildNodes: PrometheonStandardFlowNode[] = [];
     const nodeTurnById = new Map<NodeId, string | null>();
-    if (hasTurnFilter) {
+    if (hasTurnFilter || hasRoundFilter) {
       for (const node of nodes) {
         nodeTurnById.set(node.id, node.ui_meta?.turn_id ?? null);
       }
@@ -916,10 +1019,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       const loopGroup = loopGroupByControllerId.get(flowNode.id);
       if (loopGroup !== undefined) {
         const matchesTurn =
-          !hasTurnFilter ||
-          flowNode.ui_meta?.turn_id === activeTurnFilter ||
-          loopGroup.memberNodeIds.some(
-            (memberId) => nodeTurnById.get(memberId) === activeTurnFilter,
+          matchesFocusTurn(flowNode.ui_meta?.turn_id) ||
+          loopGroup.memberNodeIds.some((memberId) =>
+            matchesFocusTurn(nodeTurnById.get(memberId)),
           );
         loopPackageNodes.push({
           id: flowNode.id,
@@ -934,7 +1036,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           },
           className: matchesTurn
             ? 'transition-opacity'
-            : 'opacity-40 transition-opacity',
+            : 'opacity-35 transition-opacity',
           zIndex: 0,
           selected: flowNode.id === selectedNodeId,
           data: {
@@ -946,8 +1048,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         continue;
       }
 
-      const matchesTurn =
-        !hasTurnFilter || flowNode.ui_meta?.turn_id === activeTurnFilter;
+      const matchesTurn = matchesFocusTurn(flowNode.ui_meta?.turn_id);
       const parentGroup = loopParentMap.get(flowNode.id);
       if (parentGroup !== undefined) {
         packagedChildNodes.push({
@@ -960,7 +1061,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           },
           className: matchesTurn
             ? 'transition-opacity'
-            : 'opacity-40 transition-opacity',
+            : 'opacity-35 transition-opacity',
           zIndex: 10,
           selected: flowNode.id === selectedNodeId,
           data: {
@@ -981,7 +1082,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         },
         className: matchesTurn
           ? 'transition-opacity'
-          : 'opacity-40 transition-opacity',
+          : 'opacity-35 transition-opacity',
         zIndex: 5,
         selected: flowNode.id === selectedNodeId,
         data: {
@@ -1012,27 +1113,99 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     handleAddAgentToTurn,
     handleRenameTurn,
     activeTurnFilter,
+    activeRound,
+    roundTurnSet,
   ]);
 
-  const rfEdges = useMemo<Edge[]>(
-    () =>
-      edges
-        .filter(
-          (edge) =>
-            !(
-              hideTalkLines &&
-              edge.kind === 'Forward' &&
-              edge.interaction === 'Conversation'
-            ),
-        )
-        .map((edge) =>
-          toReactFlowEdge(edge, {
-            isInternalLoopEdge: internalLoopEdgeIds.has(edge.id),
-            selected: edge.id === selectedEdgeId,
-          }),
-        ),
-    [edges, hideTalkLines, internalLoopEdgeIds, selectedEdgeId],
-  );
+  const rfEdges = useMemo<Edge[]>(() => {
+    const mappedEdges = edges
+      .filter(
+        (edge) =>
+          !(
+            hideTalkLines &&
+            edge.kind === 'Forward' &&
+            edge.interaction === 'Conversation'
+          ),
+      )
+      .map((edge) =>
+        toReactFlowEdge(edge, {
+          isInternalLoopEdge: internalLoopEdgeIds.has(edge.id),
+          selected: edge.id === selectedEdgeId,
+        }),
+      );
+
+    const startNode = nodes.find((node) => 'Start' in node.kind);
+    const endNode = nodes.find((node) => 'End' in node.kind);
+    const initialTurnContainer = turnContainers[0];
+    const terminalTurnContainer = turnContainers[turnContainers.length - 1];
+
+    if (
+      startNode !== undefined &&
+      initialTurnContainer !== undefined &&
+      !edges.some((edge) => edge.source_node === startNode.id)
+    ) {
+      mappedEdges.push({
+        id: '__visual_start_to_initial_turn__',
+        source: startNode.id,
+        sourceHandle: 'out',
+        target: `${TURN_BG_PREFIX}${initialTurnContainer.turn.id}`,
+        targetHandle: 'turn-entry',
+        type: 'smoothstep',
+        selectable: false,
+        deletable: false,
+        zIndex: 4,
+        style: {
+          stroke: '#52525b',
+          strokeWidth: 1.75,
+          strokeDasharray: '5 4',
+        },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: '#71717a',
+          width: 14,
+          height: 14,
+        },
+      });
+    }
+
+    if (
+      endNode !== undefined &&
+      terminalTurnContainer !== undefined &&
+      !edges.some((edge) => edge.target_node === endNode.id)
+    ) {
+      mappedEdges.push({
+        id: '__visual_turn_to_end__',
+        source: `${TURN_BG_PREFIX}${terminalTurnContainer.turn.id}`,
+        sourceHandle: 'turn-exit',
+        target: endNode.id,
+        targetHandle: 'in',
+        type: 'smoothstep',
+        selectable: false,
+        deletable: false,
+        zIndex: 4,
+        style: {
+          stroke: '#52525b',
+          strokeWidth: 1.75,
+          strokeDasharray: '5 4',
+        },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: '#10b981',
+          width: 14,
+          height: 14,
+        },
+      });
+    }
+
+    return mappedEdges;
+  }, [
+    edges,
+    nodes,
+    turnContainers,
+    hideTalkLines,
+    internalLoopEdgeIds,
+    selectedEdgeId,
+  ]);
 
   const onNodesChange = useCallback<OnNodesChange<PrometheonFlowNode>>(
     (changes) => {
@@ -1207,15 +1380,55 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       if (node.type === 'prometheon-turn-group') {
         return;
       }
+      if (
+        node.type === 'prometheon-node' &&
+        ('Start' in node.data.flowNode.kind ||
+          'End' in node.data.flowNode.kind)
+      ) {
+        selectNode(null);
+        setSelectedEdgeId(null);
+        setQuickAddState(null);
+        const initialTurnContainer = turnContainers[0];
+        if (initialTurnContainer !== undefined) {
+          onChangeTurnFilter?.(initialTurnContainer.turn.id);
+          if (rfInstance !== null && typeof rfInstance.fitView === 'function') {
+            void rfInstance.fitView({
+              nodes: [
+                { id: node.id },
+                { id: `${TURN_BG_PREFIX}${initialTurnContainer.turn.id}` },
+              ],
+              padding: 0.24,
+              duration: 260,
+            });
+          }
+          setFlowCheckNotice({
+            flowId,
+            label: `Checking flow from ${initialTurnContainer.turn.title}`,
+          });
+        }
+        return;
+      }
+      setFlowCheckNotice(null);
       setSelectedEdgeId(null);
       setQuickAddState(null);
       selectNode(node.id);
     },
-    [selectNode, setSelectedEdgeId, setQuickAddState],
+    [
+      selectNode,
+      setSelectedEdgeId,
+      setQuickAddState,
+      turnContainers,
+      onChangeTurnFilter,
+      rfInstance,
+      flowId,
+    ],
   );
 
   const onEdgeClick = useCallback(
     (_event: unknown, edge: Edge): void => {
+      if (edge.id.startsWith('__visual_')) {
+        return;
+      }
       setSelectedEdgeId(edge.id);
       setQuickAddState(null);
       selectNode(null);
@@ -1227,6 +1440,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     selectNode(null);
     setSelectedEdgeId(null);
     setQuickAddState(null);
+    setFlowCheckNotice(null);
   }, [selectNode, setSelectedEdgeId, setQuickAddState]);
 
   const handleDragOver = useCallback(
@@ -1496,6 +1710,26 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           <Plus className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
           <span>Quick add</span>
         </button>
+
+        {activeFlowCheckLabel !== null ? (
+          <div
+            data-testid="flow-canvas-check-chip"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-[11px] font-medium text-emerald-200 shadow-lg backdrop-blur-md"
+          >
+            <span>{activeFlowCheckLabel}</span>
+            <button
+              type="button"
+              aria-label="Clear flow check focus"
+              onClick={(): void => {
+                setFlowCheckNotice(null);
+                onChangeTurnFilter?.(null);
+              }}
+              className="inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded text-emerald-300/80 hover:bg-emerald-500/20 hover:text-emerald-100"
+            >
+              <X className="h-2.5 w-2.5" aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {/* Top-Right Floating Canvas HUD Toolbar */}
@@ -1936,6 +2170,7 @@ export function FlowCanvas(props: FlowCanvasProps): ReactElement {
         edgeMode={props.edgeMode}
         edgeInteraction={props.edgeInteraction}
         activeTurnFilter={props.activeTurnFilter}
+        activeRoundFilter={props.activeRoundFilter}
         hideTalkLines={props.hideTalkLines}
         paletteAgents={props.paletteAgents}
         onChangeTurnFilter={props.onChangeTurnFilter}
