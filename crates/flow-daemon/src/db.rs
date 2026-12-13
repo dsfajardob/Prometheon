@@ -1,0 +1,841 @@
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use async_trait::async_trait;
+use flow_contracts::{
+    AssetHandle, AssetKind, AssetStore, Blake3Hash, BreakReason, ContractError, ContractResult,
+    FlowGraph, FlowId, FlowSummary, FlowValue, NodeExecutionSnapshot, NodeId, NodeRunStatus,
+    PortId, QuotaStatus, RunDetailsResponse, RunId, RunStatus, RunSummary, TokenUsage,
+};
+use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
+use sqlx::{
+    Row, SqlitePool,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous},
+};
+
+use crate::error::DaemonError;
+
+const DB_FILENAME: &str = "state.db";
+const DEFAULT_MAX_CONNECTIONS: u32 = 8;
+const BUSY_TIMEOUT_SECS: u64 = 5;
+
+/// Returns the current wall-clock timestamp in Unix epoch milliseconds.
+#[must_use]
+pub fn now_unix_ms() -> u64 {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0_u128, |d| d.as_millis());
+    u64::try_from(millis).unwrap_or(u64::MAX)
+}
+
+#[must_use]
+fn u64_to_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+#[must_use]
+fn i64_to_u64(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
+}
+
+#[must_use]
+fn usize_to_u32(value: usize) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+#[must_use]
+fn i64_to_u32(value: i64) -> u32 {
+    u32::try_from(value).unwrap_or(0)
+}
+
+/// Pure serialization of [`RunStatus`] to its canonical SQLite text representation.
+#[must_use]
+pub const fn run_status_to_str(status: RunStatus) -> &'static str {
+    match status {
+        RunStatus::Queued => "Queued",
+        RunStatus::Running => "Running",
+        RunStatus::Succeeded => "Succeeded",
+        RunStatus::Failed => "Failed",
+        RunStatus::Cancelled => "Cancelled",
+    }
+}
+
+/// Pure parser from SQLite text representation to [`RunStatus`].
+pub fn run_status_from_str(raw: &str) -> Result<RunStatus, DaemonError> {
+    match raw {
+        "Queued" => Ok(RunStatus::Queued),
+        "Running" => Ok(RunStatus::Running),
+        "Succeeded" => Ok(RunStatus::Succeeded),
+        "Failed" => Ok(RunStatus::Failed),
+        "Cancelled" => Ok(RunStatus::Cancelled),
+        other => Err(DaemonError::Database(format!(
+            "unrecognized RunStatus in database: '{other}'"
+        ))),
+    }
+}
+
+/// Pure serialization of [`NodeRunStatus`] to its canonical SQLite text representation.
+#[must_use]
+pub const fn node_run_status_to_str(status: NodeRunStatus) -> &'static str {
+    match status {
+        NodeRunStatus::Pending => "Pending",
+        NodeRunStatus::Running => "Running",
+        NodeRunStatus::Succeeded => "Succeeded",
+        NodeRunStatus::Skipped => "Skipped",
+        NodeRunStatus::Failed => "Failed",
+        NodeRunStatus::Cancelled => "Cancelled",
+        NodeRunStatus::RolledBack => "RolledBack",
+    }
+}
+
+/// Pure parser from SQLite text representation to [`NodeRunStatus`].
+pub fn node_run_status_from_str(raw: &str) -> Result<NodeRunStatus, DaemonError> {
+    match raw {
+        "Pending" => Ok(NodeRunStatus::Pending),
+        "Running" => Ok(NodeRunStatus::Running),
+        "Succeeded" => Ok(NodeRunStatus::Succeeded),
+        "Skipped" => Ok(NodeRunStatus::Skipped),
+        "Failed" => Ok(NodeRunStatus::Failed),
+        "Cancelled" => Ok(NodeRunStatus::Cancelled),
+        "RolledBack" => Ok(NodeRunStatus::RolledBack),
+        other => Err(DaemonError::Database(format!(
+            "unrecognized NodeRunStatus in database: '{other}'"
+        ))),
+    }
+}
+
+/// Pure serialization of [`AssetKind`] to its canonical SQLite text representation.
+#[must_use]
+pub const fn asset_kind_to_str(kind: AssetKind) -> &'static str {
+    match kind {
+        AssetKind::Text => "Text",
+        AssetKind::Code => "Code",
+        AssetKind::Image => "Image",
+        AssetKind::Video => "Video",
+        AssetKind::Model3d => "Model3d",
+        AssetKind::Log => "Log",
+        AssetKind::Binary => "Binary",
+    }
+}
+
+/// Pure parser from SQLite text representation to [`AssetKind`].
+pub fn asset_kind_from_str(raw: &str) -> Result<AssetKind, DaemonError> {
+    match raw {
+        "Text" => Ok(AssetKind::Text),
+        "Code" => Ok(AssetKind::Code),
+        "Image" => Ok(AssetKind::Image),
+        "Video" => Ok(AssetKind::Video),
+        "Model3d" => Ok(AssetKind::Model3d),
+        "Log" => Ok(AssetKind::Log),
+        "Binary" => Ok(AssetKind::Binary),
+        other => Err(DaemonError::Database(format!(
+            "unrecognized AssetKind in database: '{other}'"
+        ))),
+    }
+}
+
+/// SQLite WAL persistence adapter rooted at `{data_dir}/state.db`.
+#[derive(Clone, Debug)]
+pub struct DaemonDb {
+    pool: SqlitePool,
+}
+
+impl DaemonDb {
+    /// Opens (or creates) `{data_dir}/state.db` in WAL mode with `synchronous = NORMAL` and
+    /// `foreign_keys = ON`, and runs idempotent SPEC-001 schema migrations.
+    pub async fn connect(data_dir: &Path) -> Result<Self, DaemonError> {
+        tokio::fs::create_dir_all(data_dir).await?;
+        let db_path = data_dir.join(DB_FILENAME);
+
+        let options = SqliteConnectOptions::new()
+            .filename(&db_path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true)
+            .busy_timeout(Duration::from_secs(BUSY_TIMEOUT_SECS));
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(DEFAULT_MAX_CONNECTIONS)
+            .connect_with(options)
+            .await?;
+
+        run_migrations(&pool).await?;
+
+        Ok(Self { pool })
+    }
+
+    /// Returns a reference to the underlying `SqlitePool`.
+    #[must_use]
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    /// Lists all persisted flow summaries ordered by most recently updated first.
+    pub async fn list_flows(&self) -> Result<Vec<FlowSummary>, DaemonError> {
+        let rows = sqlx::query(
+            "SELECT id, name, description, node_count, edge_count, updated_at_ms
+             FROM flows
+             ORDER BY updated_at_ms DESC, id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.iter().map(row_to_flow_summary).collect()
+    }
+
+    /// Loads a full [`FlowGraph`] by [`FlowId`], or `None` if absent.
+    pub async fn get_flow(&self, id: &FlowId) -> Result<Option<FlowGraph>, DaemonError> {
+        let row = sqlx::query("SELECT graph_json FROM flows WHERE id = ?1")
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
+
+        match row {
+            Some(r) => {
+                let graph_json: String = r.try_get("graph_json")?;
+                let graph: FlowGraph = serde_json::from_str(&graph_json)?;
+                Ok(Some(graph))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Inserts or updates a validated [`FlowGraph`] and returns its updated [`FlowSummary`].
+    pub async fn upsert_flow(&self, graph: &FlowGraph) -> Result<FlowSummary, DaemonError> {
+        let graph_json = serde_json::to_string(graph)?;
+        let node_count = usize_to_u32(graph.nodes.len());
+        let edge_count = usize_to_u32(graph.edges.len());
+        let updated_at_ms = now_unix_ms();
+
+        sqlx::query(
+            "INSERT INTO flows (
+                id, name, description, graph_json, node_count, edge_count, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                description = excluded.description,
+                graph_json = excluded.graph_json,
+                node_count = excluded.node_count,
+                edge_count = excluded.edge_count,
+                updated_at_ms = excluded.updated_at_ms",
+        )
+        .bind(graph.id.as_str())
+        .bind(&graph.name)
+        .bind(&graph.description)
+        .bind(&graph_json)
+        .bind(i64::from(node_count))
+        .bind(i64::from(edge_count))
+        .bind(u64_to_i64(updated_at_ms))
+        .execute(&self.pool)
+        .await?;
+
+        Ok(FlowSummary {
+            id: graph.id.clone(),
+            name: graph.name.clone(),
+            description: graph.description.clone(),
+            node_count,
+            edge_count,
+            updated_at_ms,
+        })
+    }
+
+    /// Inserts a new run snapshot row and initializes `Pending` rows in `node_runs` for all nodes.
+    pub async fn insert_run(
+        &self,
+        run_id: &RunId,
+        flow: &FlowGraph,
+        status: RunStatus,
+        started_at_ms: u64,
+    ) -> Result<(), DaemonError> {
+        let flow_snapshot_json = serde_json::to_string(flow)?;
+        let healthy_quota_json = serde_json::to_string(&QuotaStatus::Healthy)?;
+        let empty_outputs_json = "{}";
+
+        let mut tx = self.pool.begin().await?;
+
+        sqlx::query(
+            "INSERT INTO runs (
+                id, flow_id, flow_snapshot_json, status, started_at_ms,
+                finished_at_ms, input_tokens, output_tokens, error
+             ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, 0, 0, NULL)",
+        )
+        .bind(run_id.as_str())
+        .bind(flow.id.as_str())
+        .bind(&flow_snapshot_json)
+        .bind(run_status_to_str(status))
+        .bind(u64_to_i64(started_at_ms))
+        .execute(&mut *tx)
+        .await?;
+
+        for node in &flow.nodes {
+            sqlx::query(
+                "INSERT INTO node_runs (
+                    run_id, node_id, status, iteration, input_tokens, output_tokens,
+                    quota_json, break_reason_json, outputs_json, log_asset_json, error
+                 ) VALUES (?1, ?2, ?3, 0, 0, 0, ?4, NULL, ?5, NULL, NULL)
+                 ON CONFLICT(run_id, node_id) DO NOTHING",
+            )
+            .bind(run_id.as_str())
+            .bind(node.id.as_str())
+            .bind(node_run_status_to_str(NodeRunStatus::Pending))
+            .bind(&healthy_quota_json)
+            .bind(empty_outputs_json)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Updates a run's non-terminal lifecycle status (e.g., `Queued -> Running`).
+    pub async fn update_run_status(
+        &self,
+        run_id: &RunId,
+        status: RunStatus,
+        error: Option<&str>,
+    ) -> Result<(), DaemonError> {
+        sqlx::query("UPDATE runs SET status = ?1, error = ?2 WHERE id = ?3")
+            .bind(run_status_to_str(status))
+            .bind(error)
+            .bind(run_id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Updates cumulative token usage on a run row during live execution.
+    pub async fn update_run_tokens(
+        &self,
+        run_id: &RunId,
+        total_tokens: TokenUsage,
+    ) -> Result<(), DaemonError> {
+        sqlx::query("UPDATE runs SET input_tokens = ?1, output_tokens = ?2 WHERE id = ?3")
+            .bind(u64_to_i64(total_tokens.input_tokens))
+            .bind(u64_to_i64(total_tokens.output_tokens))
+            .bind(run_id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Persists terminal run status, completion timestamp, cumulative tokens, and optional error.
+    pub async fn update_run_terminal(
+        &self,
+        run_id: &RunId,
+        status: RunStatus,
+        finished_at_ms: u64,
+        total_tokens: TokenUsage,
+        error: Option<&str>,
+    ) -> Result<(), DaemonError> {
+        sqlx::query(
+            "UPDATE runs
+             SET status = ?1,
+                 finished_at_ms = ?2,
+                 input_tokens = ?3,
+                 output_tokens = ?4,
+                 error = ?5
+             WHERE id = ?6",
+        )
+        .bind(run_status_to_str(status))
+        .bind(u64_to_i64(finished_at_ms))
+        .bind(u64_to_i64(total_tokens.input_tokens))
+        .bind(u64_to_i64(total_tokens.output_tokens))
+        .bind(error)
+        .bind(run_id.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Upserts a single node's execution snapshot inside `node_runs`.
+    pub async fn upsert_node_run(
+        &self,
+        run_id: &RunId,
+        snapshot: &NodeExecutionSnapshot,
+    ) -> Result<(), DaemonError> {
+        let quota_json = serde_json::to_string(&snapshot.quota_status)?;
+        let break_reason_json = match &snapshot.break_reason {
+            Some(reason) => Some(serde_json::to_string(reason)?),
+            None => None,
+        };
+        let outputs_json = serde_json::to_string(&snapshot.outputs)?;
+        let log_asset_json = match &snapshot.log_asset {
+            Some(asset) => Some(serde_json::to_string(asset)?),
+            None => None,
+        };
+
+        sqlx::query(
+            "INSERT INTO node_runs (
+                run_id, node_id, status, iteration, input_tokens, output_tokens,
+                quota_json, break_reason_json, outputs_json, log_asset_json, error
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(run_id, node_id) DO UPDATE SET
+                status = excluded.status,
+                iteration = excluded.iteration,
+                input_tokens = excluded.input_tokens,
+                output_tokens = excluded.output_tokens,
+                quota_json = excluded.quota_json,
+                break_reason_json = excluded.break_reason_json,
+                outputs_json = excluded.outputs_json,
+                log_asset_json = excluded.log_asset_json,
+                error = excluded.error",
+        )
+        .bind(run_id.as_str())
+        .bind(snapshot.node_id.as_str())
+        .bind(node_run_status_to_str(snapshot.status))
+        .bind(i64::from(snapshot.iteration))
+        .bind(u64_to_i64(snapshot.token_usage.input_tokens))
+        .bind(u64_to_i64(snapshot.token_usage.output_tokens))
+        .bind(&quota_json)
+        .bind(break_reason_json.as_deref())
+        .bind(&outputs_json)
+        .bind(log_asset_json.as_deref())
+        .bind(snapshot.error.as_deref())
+        .execute(&self.pool)
+        .await?;
+
+        Ok(())
+    }
+
+    /// Loads the complete [`RunDetailsResponse`] (summary + all node snapshots) for a run.
+    pub async fn get_run_details(
+        &self,
+        run_id: &RunId,
+    ) -> Result<Option<RunDetailsResponse>, DaemonError> {
+        let run_row = sqlx::query(
+            "SELECT id, flow_id, status, started_at_ms, finished_at_ms, input_tokens, output_tokens
+             FROM runs
+             WHERE id = ?1",
+        )
+        .bind(run_id.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let Some(run_row) = run_row else {
+            return Ok(None);
+        };
+
+        let summary = row_to_run_summary(&run_row)?;
+
+        let node_rows = sqlx::query(
+            "SELECT node_id, status, iteration, input_tokens, output_tokens,
+                    quota_json, break_reason_json, outputs_json, log_asset_json, error
+             FROM node_runs
+             WHERE run_id = ?1
+             ORDER BY node_id ASC",
+        )
+        .bind(run_id.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+
+        let nodes = node_rows
+            .iter()
+            .map(row_to_node_snapshot)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(Some(RunDetailsResponse { summary, nodes }))
+    }
+
+    /// Returns `true` if a run record with `run_id` exists in SQLite.
+    pub async fn run_exists(&self, run_id: &RunId) -> Result<bool, DaemonError> {
+        let row = sqlx::query("SELECT 1 AS present FROM runs WHERE id = ?1 LIMIT 1")
+            .bind(run_id.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.is_some())
+    }
+
+    /// Persists an [`AssetHandle`]'s metadata row into the `assets` table (idempotent on `hash`).
+    pub async fn insert_asset(&self, handle: &AssetHandle) -> Result<(), DaemonError> {
+        let created_at_ms = now_unix_ms();
+
+        sqlx::query(
+            "INSERT INTO assets (
+                hash, kind, mime, size_bytes, filename, producer_node, created_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(hash) DO NOTHING",
+        )
+        .bind(handle.hash.as_str())
+        .bind(asset_kind_to_str(handle.kind))
+        .bind(&handle.mime)
+        .bind(u64_to_i64(handle.size_bytes))
+        .bind(&handle.filename)
+        .bind(handle.producer_node.as_str())
+        .bind(u64_to_i64(created_at_ms))
+        .execute(&self.pool)
+        .await?;
+
+        Ok(())
+    }
+
+    /// Retrieves persisted metadata for a CAS asset hash, if recorded in the `assets` table.
+    pub async fn get_asset_metadata(
+        &self,
+        hash: &Blake3Hash,
+    ) -> Result<Option<AssetHandle>, DaemonError> {
+        let row = sqlx::query(
+            "SELECT hash, kind, mime, size_bytes, filename, producer_node
+             FROM assets
+             WHERE hash = ?1",
+        )
+        .bind(hash.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+
+        match row {
+            Some(ref r) => Ok(Some(row_to_asset_handle(r)?)),
+            None => Ok(None),
+        }
+    }
+}
+
+async fn run_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS flows (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL,
+            graph_json TEXT NOT NULL,
+            node_count INTEGER NOT NULL,
+            edge_count INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS runs (
+            id TEXT PRIMARY KEY,
+            flow_id TEXT NOT NULL,
+            flow_snapshot_json TEXT NOT NULL,
+            status TEXT NOT NULL,
+            started_at_ms INTEGER NOT NULL,
+            finished_at_ms INTEGER,
+            input_tokens INTEGER NOT NULL DEFAULT 0,
+            output_tokens INTEGER NOT NULL DEFAULT 0,
+            error TEXT
+        )",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_runs_flow_id ON runs (flow_id)")
+        .execute(pool)
+        .await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS node_runs (
+            run_id TEXT NOT NULL,
+            node_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            iteration INTEGER NOT NULL,
+            input_tokens INTEGER NOT NULL DEFAULT 0,
+            output_tokens INTEGER NOT NULL DEFAULT 0,
+            quota_json TEXT NOT NULL,
+            break_reason_json TEXT,
+            outputs_json TEXT NOT NULL,
+            log_asset_json TEXT,
+            error TEXT,
+            PRIMARY KEY (run_id, node_id)
+        )",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS assets (
+            hash TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            filename TEXT NOT NULL,
+            producer_node TEXT NOT NULL,
+            created_at_ms INTEGER NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await?;
+
+    init_worktree_leases_schema(pool).await?;
+
+    Ok(())
+}
+
+fn row_to_flow_summary(row: &SqliteRow) -> Result<FlowSummary, DaemonError> {
+    let id: String = row.try_get("id")?;
+    let name: String = row.try_get("name")?;
+    let description: String = row.try_get("description")?;
+    let node_count: i64 = row.try_get("node_count")?;
+    let edge_count: i64 = row.try_get("edge_count")?;
+    let updated_at_ms: i64 = row.try_get("updated_at_ms")?;
+
+    Ok(FlowSummary {
+        id: FlowId::new(id),
+        name,
+        description,
+        node_count: i64_to_u32(node_count),
+        edge_count: i64_to_u32(edge_count),
+        updated_at_ms: i64_to_u64(updated_at_ms),
+    })
+}
+
+fn row_to_run_summary(row: &SqliteRow) -> Result<RunSummary, DaemonError> {
+    let id: String = row.try_get("id")?;
+    let flow_id: String = row.try_get("flow_id")?;
+    let status_raw: String = row.try_get("status")?;
+    let started_at_ms: i64 = row.try_get("started_at_ms")?;
+    let finished_at_ms: Option<i64> = row.try_get("finished_at_ms")?;
+    let input_tokens: i64 = row.try_get("input_tokens")?;
+    let output_tokens: i64 = row.try_get("output_tokens")?;
+
+    Ok(RunSummary {
+        run_id: RunId::new(id),
+        flow_id: FlowId::new(flow_id),
+        status: run_status_from_str(&status_raw)?,
+        started_at_ms: i64_to_u64(started_at_ms),
+        finished_at_ms: finished_at_ms.map(i64_to_u64),
+        total_tokens: TokenUsage {
+            input_tokens: i64_to_u64(input_tokens),
+            output_tokens: i64_to_u64(output_tokens),
+        },
+    })
+}
+
+fn row_to_node_snapshot(row: &SqliteRow) -> Result<NodeExecutionSnapshot, DaemonError> {
+    let node_id: String = row.try_get("node_id")?;
+    let status_raw: String = row.try_get("status")?;
+    let iteration: i64 = row.try_get("iteration")?;
+    let input_tokens: i64 = row.try_get("input_tokens")?;
+    let output_tokens: i64 = row.try_get("output_tokens")?;
+    let quota_json: String = row.try_get("quota_json")?;
+    let break_reason_json: Option<String> = row.try_get("break_reason_json")?;
+    let outputs_json: String = row.try_get("outputs_json")?;
+    let log_asset_json: Option<String> = row.try_get("log_asset_json")?;
+    let error: Option<String> = row.try_get("error")?;
+
+    let quota_status: QuotaStatus = serde_json::from_str(&quota_json)?;
+    let break_reason: Option<BreakReason> = match break_reason_json {
+        Some(raw) => Some(serde_json::from_str(&raw)?),
+        None => None,
+    };
+    let outputs: BTreeMap<PortId, FlowValue> = serde_json::from_str(&outputs_json)?;
+    let log_asset: Option<AssetHandle> = match log_asset_json {
+        Some(raw) => Some(serde_json::from_str(&raw)?),
+        None => None,
+    };
+
+    Ok(NodeExecutionSnapshot {
+        node_id: NodeId::new(node_id),
+        status: node_run_status_from_str(&status_raw)?,
+        iteration: i64_to_u32(iteration),
+        token_usage: TokenUsage {
+            input_tokens: i64_to_u64(input_tokens),
+            output_tokens: i64_to_u64(output_tokens),
+        },
+        quota_status,
+        break_reason,
+        outputs,
+        log_asset,
+        error,
+    })
+}
+
+fn row_to_asset_handle(row: &SqliteRow) -> Result<AssetHandle, DaemonError> {
+    let hash: String = row.try_get("hash")?;
+    let kind_raw: String = row.try_get("kind")?;
+    let mime: String = row.try_get("mime")?;
+    let size_bytes: i64 = row.try_get("size_bytes")?;
+    let filename: String = row.try_get("filename")?;
+    let producer_node: String = row.try_get("producer_node")?;
+
+    Ok(AssetHandle {
+        hash: Blake3Hash::new(hash),
+        kind: asset_kind_from_str(&kind_raw)?,
+        mime,
+        size_bytes: i64_to_u64(size_bytes),
+        filename,
+        producer_node: NodeId::new(producer_node),
+    })
+}
+
+/// Thin [`AssetStore`] wrapper around [`FsAssetStore`] that persists sealed asset metadata rows
+/// into the SQLite `assets` table whenever `put_file` or `put_bytes` stores a blob.
+#[derive(Clone, Debug)]
+pub struct PersistingAssetStore {
+    inner: FsAssetStore,
+    db: DaemonDb,
+}
+
+impl PersistingAssetStore {
+    /// Creates a new [`PersistingAssetStore`] storing blobs under `{data_dir}/cas` and recording
+    /// metadata rows in `db`.
+    #[must_use]
+    pub fn new(data_dir: impl AsRef<Path>, db: DaemonDb) -> Self {
+        Self {
+            inner: FsAssetStore::new(data_dir),
+            db,
+        }
+    }
+
+    /// Returns a reference to the underlying [`FsAssetStore`].
+    #[must_use]
+    pub fn inner(&self) -> &FsAssetStore {
+        &self.inner
+    }
+}
+
+#[async_trait]
+impl AssetStore for PersistingAssetStore {
+    async fn put_file(
+        &self,
+        path: &Path,
+        kind: AssetKind,
+        mime: &str,
+        producer: &NodeId,
+    ) -> ContractResult<AssetHandle> {
+        let handle = self.inner.put_file(path, kind, mime, producer).await?;
+        self.db
+            .insert_asset(&handle)
+            .await
+            .map_err(|err| ContractError::Database(err.to_string()))?;
+        Ok(handle)
+    }
+
+    async fn put_bytes(
+        &self,
+        bytes: &[u8],
+        filename: &str,
+        kind: AssetKind,
+        mime: &str,
+        producer: &NodeId,
+    ) -> ContractResult<AssetHandle> {
+        let handle = self
+            .inner
+            .put_bytes(bytes, filename, kind, mime, producer)
+            .await?;
+        self.db
+            .insert_asset(&handle)
+            .await
+            .map_err(|err| ContractError::Database(err.to_string()))?;
+        Ok(handle)
+    }
+
+    async fn open_read(&self, hash: &Blake3Hash) -> ContractResult<tokio::fs::File> {
+        self.inner.open_read(hash).await
+    }
+
+    fn blob_path(&self, hash: &Blake3Hash) -> ContractResult<PathBuf> {
+        self.inner.blob_path(hash)
+    }
+
+    async fn materialize(&self, hash: &Blake3Hash, dest_path: &Path) -> ContractResult<()> {
+        self.inner.materialize(hash, dest_path).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flow_contracts::{FlowNode, NodeKind, NodePosition, default_ports_for_kind};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn enum_str_round_trips() -> Result<(), DaemonError> {
+        for status in [
+            RunStatus::Queued,
+            RunStatus::Running,
+            RunStatus::Succeeded,
+            RunStatus::Failed,
+            RunStatus::Cancelled,
+        ] {
+            assert_eq!(run_status_from_str(run_status_to_str(status))?, status);
+        }
+
+        for status in [
+            NodeRunStatus::Pending,
+            NodeRunStatus::Running,
+            NodeRunStatus::Succeeded,
+            NodeRunStatus::Skipped,
+            NodeRunStatus::Failed,
+            NodeRunStatus::Cancelled,
+            NodeRunStatus::RolledBack,
+        ] {
+            assert_eq!(
+                node_run_status_from_str(node_run_status_to_str(status))?,
+                status
+            );
+        }
+
+        for kind in [
+            AssetKind::Text,
+            AssetKind::Code,
+            AssetKind::Image,
+            AssetKind::Video,
+            AssetKind::Model3d,
+            AssetKind::Log,
+            AssetKind::Binary,
+        ] {
+            assert_eq!(asset_kind_from_str(asset_kind_to_str(kind))?, kind);
+        }
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wal_schema_and_persisting_asset_store_work() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let db = DaemonDb::connect(tmp.path()).await?;
+
+        let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(db.pool())
+            .await?;
+        assert_eq!(journal_mode.to_lowercase(), "wal");
+
+        let (inputs, outputs) = default_ports_for_kind(&NodeKind::Input {
+            value: FlowValue::Text("hello".to_owned()),
+        });
+        let graph = FlowGraph {
+            id: FlowId::from("flow-db-test"),
+            name: "DB Test".to_owned(),
+            description: "Persisted flow".to_owned(),
+            nodes: vec![FlowNode {
+                id: NodeId::from("in_1"),
+                label: "Input".to_owned(),
+                position: NodePosition::default(),
+                kind: NodeKind::Input {
+                    value: FlowValue::Text("hello".to_owned()),
+                },
+                inputs,
+                outputs,
+            }],
+            edges: Vec::new(),
+        };
+
+        let summary = db.upsert_flow(&graph).await?;
+        assert_eq!(summary.node_count, 1);
+        assert_eq!(db.list_flows().await?.len(), 1);
+        assert_eq!(db.get_flow(&graph.id).await?, Some(graph.clone()));
+
+        let store = PersistingAssetStore::new(tmp.path(), db.clone());
+        let handle = store
+            .put_bytes(
+                b"hello cas",
+                "note.txt",
+                AssetKind::Text,
+                "text/plain",
+                &NodeId::from("in_1"),
+            )
+            .await?;
+        let fetched = db.get_asset_metadata(&handle.hash).await?;
+        assert_eq!(fetched, Some(handle));
+
+        Ok(())
+    }
+}
