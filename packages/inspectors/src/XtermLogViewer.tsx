@@ -77,6 +77,7 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
 
     let terminal: Terminal | null = null;
     let resizeObserver: ResizeObserver | null = null;
+    let cancelled = false;
 
     try {
       const nextTerminal = new Terminal({
@@ -140,11 +141,18 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
       mountedNodeIdRef.current = null;
       writtenCountRef.current = 0;
       firstEntryRef.current = undefined;
-      setXtermFallback(true);
-      return undefined;
+      queueMicrotask(() => {
+        if (!cancelled) {
+          setXtermFallback(true);
+        }
+      });
+      return (): void => {
+        cancelled = true;
+      };
     }
 
     return (): void => {
+      cancelled = true;
       if (resizeObserver !== null) {
         resizeObserver.disconnect();
       }
@@ -181,7 +189,9 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
       try {
         terminal.reset();
       } catch {
-        setXtermFallback(true);
+        queueMicrotask(() => {
+          setXtermFallback(true);
+        });
         return;
       }
       writtenCountRef.current = 0;
@@ -196,7 +206,9 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
       try {
         terminal.write(formatLogChunkForXterm(entry));
       } catch {
-        setXtermFallback(true);
+        queueMicrotask(() => {
+          setXtermFallback(true);
+        });
         return;
       }
     }

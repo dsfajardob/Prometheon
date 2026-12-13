@@ -244,18 +244,17 @@ function WorkspaceSnapshotCard(
   const diffUrl =
     diffAsset !== null ? buildAssetUrl(apiBaseUrl, diffAsset.hash) : null;
 
-  const [fetchState, setFetchState] = useState<AssetFetchState>({
-    kind: 'idle',
-  });
+  const [resolvedFetch, setResolvedFetch] = useState<{
+    readonly url: string;
+    readonly state: AssetFetchState;
+  } | null>(null);
 
   useEffect(() => {
     if (diffUrl === null) {
-      setFetchState({ kind: 'idle' });
       return undefined;
     }
 
     const controller = new AbortController();
-    setFetchState({ kind: 'loading' });
 
     fetch(diffUrl, { signal: controller.signal })
       .then((response: Response): Promise<string> => {
@@ -270,7 +269,10 @@ function WorkspaceSnapshotCard(
       })
       .then((content: string): void => {
         if (!controller.signal.aborted) {
-          setFetchState({ kind: 'loaded', content });
+          setResolvedFetch({
+            url: diffUrl,
+            state: { kind: 'loaded', content },
+          });
         }
       })
       .catch((err: unknown): void => {
@@ -279,13 +281,23 @@ function WorkspaceSnapshotCard(
         }
         const message =
           err instanceof Error ? err.message : 'Failed to load diff patch';
-        setFetchState({ kind: 'error', message });
+        setResolvedFetch({
+          url: diffUrl,
+          state: { kind: 'error', message },
+        });
       });
 
     return (): void => {
       controller.abort();
     };
   }, [diffUrl]);
+
+  const fetchState: AssetFetchState =
+    diffUrl === null
+      ? { kind: 'idle' }
+      : resolvedFetch !== null && resolvedFetch.url === diffUrl
+        ? resolvedFetch.state
+        : { kind: 'loading' };
 
   const renderDiffBody = (): ReactElement => {
     switch (fetchState.kind) {
@@ -429,9 +441,10 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
   const canPreviewText = isTextPreviewableAsset(handle.kind, handle.mime);
 
   const [previewOpen, setPreviewOpen] = useState<boolean>(false);
-  const [previewState, setPreviewState] = useState<AssetFetchState>({
-    kind: 'idle',
-  });
+  const [resolvedPreview, setResolvedPreview] = useState<{
+    readonly url: string;
+    readonly state: AssetFetchState;
+  } | null>(null);
 
   useEffect(() => {
     if (!previewOpen) {
@@ -439,7 +452,6 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
     }
 
     const controller = new AbortController();
-    setPreviewState({ kind: 'loading' });
 
     fetch(assetUrl, { signal: controller.signal })
       .then((response: Response): Promise<string> => {
@@ -454,7 +466,10 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
       })
       .then((content: string): void => {
         if (!controller.signal.aborted) {
-          setPreviewState({ kind: 'loaded', content });
+          setResolvedPreview({
+            url: assetUrl,
+            state: { kind: 'loaded', content },
+          });
         }
       })
       .catch((err: unknown): void => {
@@ -463,7 +478,10 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
         }
         const message =
           err instanceof Error ? err.message : 'Failed to load asset preview';
-        setPreviewState({ kind: 'error', message });
+        setResolvedPreview({
+          url: assetUrl,
+          state: { kind: 'error', message },
+        });
       });
 
     return (): void => {
@@ -471,8 +489,20 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
     };
   }, [previewOpen, assetUrl]);
 
+  const previewState: AssetFetchState = !previewOpen
+    ? { kind: 'idle' }
+    : resolvedPreview !== null && resolvedPreview.url === assetUrl
+      ? resolvedPreview.state
+      : { kind: 'loading' };
+
   const handleTogglePreview = (): void => {
-    setPreviewOpen((prev) => !prev);
+    setPreviewOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setResolvedPreview(null);
+      }
+      return next;
+    });
   };
 
   const renderInlinePreview = (): ReactElement | null => {
