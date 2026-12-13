@@ -4,13 +4,14 @@
 Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, `claude`, `codex`, `pi`, `opencode`, `hermes`) and declarative role/user agents.
 - **Core Concept:** Everything executes as a **Flow** (state-guarded directed graph supporting bounded cycles, **Rounds**, and personalized **Turns**, always anchored by `Start` and `End` nodes).
   - **Flow Nodes (`[Start, Input, Agent, Loop, End]`):**
-    - **`Start` / `End`:** Explicit entry (`▷ Start`) and terminal (`□ End`) anchors present on every flow graph.
+    - **`Start` / `End`:** Explicit entry (`▷ Start`) and terminal (`□ End`) anchors present on every flow graph. `End` (`□ End`) is a strict visual-only termination anchor derived from the final turn (zero ports `inputs: []` / `outputs: []`, non-executable, and disallowed as a connection endpoint).
     - **`Input`:** Feeds workspace repositories or media/context (`Workspace`, `Text`, `Code`, `Image`, `Video`).
-    - **`Agent`:** Binds to any pre-configured CLI harness or config-backed agent (or `AutoDecision` / `LoopRouter` / `HumanReview` gate), belongs to a visual **Turn** container, visibly displays its typed **Output** (`Any`, `Code`, `Asset`, `Cards` Kanban placeholder, `Verdict`, `Text`, `Data`), and connects via **Output Handoff**, **Conversation (Talk-Line)**, or **Next Round** edges.
+    - **`Agent`:** Binds to any pre-configured CLI harness or config-backed agent (or `AutoDecision` / `LoopRouter` / `HumanReview` gate), belongs to a visual **Turn** container, visibly displays its typed **Output** (`Any`, `Code`, `Asset`, `Cards`, `Verdict`, `Text`, `Data`), and connects via **Output Handoff**, **Conversation (Talk-Line)**, or **Next Round** edges. Session `Board` (Kanban) availability is strictly contract-driven by `OutputContract::Cards` / `OutputKind::Cards` (on any agent, turn `output_spec`, turn outputs, or linked flow)—never hardcoded agent names.
     - **`Loop`:** Packages agents in a bounded iterative cycle via explicit `LoopBack` edges.
-- **Pure Code Classes vs. Declarative Config Definitions (Agents & Flows):**
-  - **Harnesses & Agents:** Every CLI harness (`AntigravityHarness` / `agy` including Nano Banana asset generation, `ClaudeCodeHarness` / `claude`, `CodexHarness` / `codex`, `PiHarness` / `pi`, `OpenCodeHarness` / `opencode`, `HermesHarness` / `hermes`) MUST be a concrete struct/class implementing `CliHarnessBackend`, while user/preset agents are declarative JSON config files (`{FLOW_DATA_DIR}/agents/<id>.json`) pointing to those harness classes.
-  - **Flow Engine & Flow Definitions:** Core flow compilation, `Start`/`End` invariants, turn/round grouping, and cycle execution MUST live in pure code classes (`TurnRoundFlowEngine` implementing `FlowEngineBackend`), while Created Flows (`{FLOW_DATA_DIR}/flows/<id>.json`) and Templates (`{FLOW_DATA_DIR}/flow-templates/<id>.json`) are declarative `FlowConfigFile` JSON definitions describing how `Start`, `End`, rounds, turns, inputs, agents, loops, and connections are wired.
+- **Pure Code Classes vs. External File Definitions (Agents, Flows & Sessions):**
+  - **Harnesses & Agents:** Every CLI harness (`AntigravityHarness` / `agy` including Nano Banana asset generation, `ClaudeCodeHarness` / `claude`, `CodexHarness` / `codex`, `PiHarness` / `pi`, `OpenCodeHarness` / `opencode`, `HermesHarness` / `hermes`) MUST be a concrete struct/class implementing `CliHarnessBackend`, while user/preset agents are declarative JSON config files (`definitions/agents/*.json` + `{FLOW_DATA_DIR}/agents/<id>.json`) pointing to those harness classes.
+  - **Flow Engine, Flow & Session Definitions:** Core flow compilation, `Start`/`End` invariants, turn/round grouping, and cycle execution MUST live in pure code classes (`TurnRoundFlowEngine` implementing `FlowEngineBackend`), while Created Flows (`{FLOW_DATA_DIR}/flows/<id>.json`), Flow Templates (`definitions/flows/*.json` + `{FLOW_DATA_DIR}/flow-templates/<id>.json`), and Session Templates (`definitions/sessions/*.json` + `{FLOW_DATA_DIR}/session-templates/<id>.json`) are declarative JSON definitions.
+  - **Versioned Definitions Bundle & Schema-Validated Import/Export:** Versioned defaults in `definitions/{agents,flows,sessions}/*.json` are validated and synced to the offline bundle (`packages/domain/src/generatedDefinitions.ts`) via `scripts/sync-definitions.mjs` and loaded at runtime by `flow-daemon` (`FLOW_DEFINITIONS_DIR` / embedded fallback) and `DefinitionRegistry` (`@prometheon/domain`) alongside `{FLOW_DATA_DIR}/{agents,flows,flow-templates,session-templates}/*.json`. Both Rust (`flow-daemon`) and TypeScript (`DefinitionRegistry`) enforce schema-validated JSON import/export (schema version, safe IDs, `harness_class` / `engine_class` alignment, visual-only `End` checks, and zero-credential secret scanning).
 - **Bounded Cycles:** Every cycle MUST declare a `LoopPolicy` that breaks deterministically on **ExecutionContext** signals: **data predicates**, **iteration caps (`NonZeroU32`)**, **wall-clock timeouts**, **token budgets**, or **CLI subscription quota warnings/exhaustion**.
 - **Target Platforms:** **macOS** (primary), **Windows**, **Linux**, and modern **Desktop Web Browsers**.
 
@@ -63,16 +64,23 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
 ├── AGENTS.md                 # Single source of truth for all coding agents
 ├── CLAUDE.md                 # Contains "@AGENTS.md"
 ├── tsconfig.base.json        # TypeScript 7 (Go native compiler) strict config
+├── definitions/              # Versioned external JSON definitions (synced + runtime-loaded)
+│   ├── agents/               # Built-in raw CLI & role agent config JSONs (*.json)
+│   ├── flows/                # Built-in FlowConfigFile template JSONs (*.json)
+│   └── sessions/             # Built-in SessionTemplateConfigFile JSONs (*.json)
+├── scripts/
+│   ├── sync-definitions.mjs  # Validates definitions/*.json & generates offline TS bundle
+│   └── verify-types.mjs      # Verifies Specta TypeScript contract parity
 ├── crates/
 │   ├── flow-contracts/       # Branded IDs, FlowValue, LoopPolicy, CliHarnessBackend + specta
 │   ├── flow-engine/          # Pure functional graph typechecker, SCC loop & DAG scheduler
 │   ├── flow-harnesses/       # Concrete CLI harness classes, adapters + token/quota parsers
 │   ├── flow-git-cas/         # Git worktree driver (iter_N refs) + BLAKE3/reflink CAS
-│   ├── flow-daemon/          # Axum HTTP/WS server, SQLite WAL & agents/<id>.json config store
+│   ├── flow-daemon/          # Axum HTTP/WS server, SQLite WAL & definitions/FLOW_DATA_DIR JSON store
 │   └── flow-tauri/           # Thin Tauri v2 desktop wrapper booting flow-daemon
 ├── packages/
 │   ├── contracts/            # specta-generated TS types + UI plugin interfaces
-│   ├── domain/               # Harness classes, flow templates, port validator & Zustand stores
+│   ├── domain/               # Harness classes, DefinitionRegistry, generatedDefinitions & Zustand stores
 │   ├── ui/                   # Reusable stateless UI primitives & folder picker modal
 │   ├── canvas/               # Home, 9-view Sessions, Flows directory/turn-graph & Workspaces
 │   ├── nodes/                # [Input, Agent, Loop] node plugins + AgentCard & InsideAgentEditor
@@ -95,7 +103,7 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
      - **Flows:** Keep the **Flows Directory Page** strictly focused on **Created Flows** (at the beginning, `+ New Flow`) and **Templates** (at the end) with miniature graph previews and confirmation modals on every `Duplicate` and `Delete` action; open the **Dedicated Flow Graph View** as a separate screen featuring an upper Turn & Round timeline, a left drag-and-drop Agents & Nodes palette, `▷ Start` and `□ End` nodes, and visual Turn containers framing the graph.
 3. **Visible Capabilities, Commands & Outputs:**
    - Every Agent page MUST surface its backing CLI harness class, interactive personalized commands (`/status`, `/usage`, etc.), and—for non-raw agents—its declarative config JSON (`agents/<id>.json`).
-   - Every Agent node on a flow graph MUST visibly display its assigned **Turn** and declared **Output Type** (`code`, `asset`, `any`, `cards · placeholder`, `verdict`, `text`, `data`).
+   - Every Agent node on a flow graph MUST visibly display its assigned **Turn** and declared **Output Type** (`code`, `asset`, `any`, `cards`, `verdict`, `text`, `data`).
 4. **Progressive Disclosure & Native Ergonomics:**
    - Keep node cards lightweight on the canvas; mount heavy editors, logs, config JSON previews, and media viewers lazily on demand. Always provide browsable host folder pickers rather than forcing users to type raw filesystem paths.
 
@@ -112,9 +120,9 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
 ## 8. Branching & Parallel Multi-Agent Way of Work
 
 ### Role Split & Quota Discipline
-- **Orchestrator & Reviewer (Carbon / High-Reasoning Model):** Owns architectural synthesis, `crates/flow-contracts` + `specta` design, backward-compatibility audits against existing test suites, worktree merge integration, and final UX/code review.
-- **Parallel Implementers (Neon / Fast Coding Subagents):** Fan out across non-overlapping crate or `packages/*` slices in isolated git worktrees. Use parallel subagents aggressively where slices are independent, keep every slice anchored on shared interfaces, and terminate subagents promptly once merged.
-- **95% Subscription Quota Guard:** Monitor rolling CLI/model usage windows continuously. If usage reaches **95%**, pause new agent waves until the quota window refreshes, then resume cleanly from committed checkpoints.
+- **Carbon (Primary Orchestrator & Validator):** Owns specification discovery, shared `crates/flow-contracts` + `specta` schema commits (`packages/contracts/src/bindings.ts`), architectural audits of subagent definition/registry code, worktree merge gates, and final E2E validation. Leaves implementation edits exclusively to parallel worktree implementers.
+- **High-Reasoning Worktree Workforce (`Model: "pro"` / `xhigh` tier):** Fan out across 3–4+ fine-grained, non-overlapping crate or `packages/<slice>` git worktrees per wave. Decouple sibling UI worktrees at compile time by defaulting new optional component props to Zustand store / `DefinitionRegistry` selectors so sibling slices compile and test independently without merge conflicts.
+- **Prompt Subagent Termination & 95% Quota Guard:** Terminate each subagent immediately upon worktree merge to free active sessions, keep subagent briefs scoped to exact file lists rather than full repo dumps, and monitor rolling CLI/model usage windows continuously—pausing new waves at **95%** rolling quota usage until the window refreshes, then resuming cleanly from committed checkpoints.
 
 ### Branch Hierarchy
 1. `main` — Protected trunk. **Agents MUST NEVER commit or push directly to `main`.**
