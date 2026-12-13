@@ -413,7 +413,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             data-testid={`agent-output-badge-${agent.id}`}
             title={
               outputKind === 'Cards'
-                ? 'Kanban board cards output placeholder'
+                ? 'Structured Kanban board cards output'
                 : undefined
             }
             className={joinClassNames(
@@ -421,9 +421,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
               outputBadge.className,
             )}
           >
-            {outputKind === 'Cards'
-              ? `${outputBadge.label} · Placeholder`
-              : outputBadge.label}
+            {outputBadge.label}
           </span>
 
           {hasShell ? (

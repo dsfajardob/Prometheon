@@ -701,7 +701,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       { outputKind: 'Any', expectedLabel: 'Output: Any', turnId: null },
       {
         outputKind: 'Cards',
-        expectedLabel: 'Output: Cards (Placeholder)',
+        expectedLabel: 'Output: Cards',
         turnId: 'turn-pm',
       },
       { outputKind: 'Verdict', expectedLabel: 'Output: Verdict', turnId: 'turn-qa' },
@@ -797,7 +797,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     ).toContain('5 rounds');
   });
 
-  it('registers Start and End plugins in PluginRegistry, renders capsule nodes with canonical handles, and supports label editing', () => {
+  it('registers Start and End plugins in PluginRegistry, renders capsule nodes, enforces visual-only End node, and supports Start label editing', () => {
     const registry = createPluginRegistry(STARTER_NODE_PLUGINS, []);
     expect(registry.nodes.Start.kind).toBe('Start');
     expect(registry.nodes.Start.displayName).toBe('Start');
@@ -835,30 +835,33 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     cleanup();
 
     const endNode = endNodePlugin.createDefaultNode('end_1', { x: 500, y: 0 });
+    expect(endNode.inputs).toHaveLength(0);
+    expect(endNode.outputs).toHaveLength(0);
     const endPorts = endNodePlugin.getPorts(endNode);
-    expect(endPorts.inputs).toHaveLength(1);
-    expect(endPorts.inputs[0]?.id).toBe(CANONICAL_PORTS.END_IN);
+    expect(endPorts.inputs).toHaveLength(0);
     expect(endPorts.outputs).toHaveLength(0);
+    expect(endNodePlugin.ConfigEditorComponent).toBeUndefined();
 
     const EndCard = endNodePlugin.CardComponent;
     const { container: endContainer } = renderInReactFlow(
       <EndCard node={endNode} selected={false} runtime={undefined} />,
     );
-    expect(screen.getByTestId('node-card-end_1').textContent).toContain('End');
+    const endCardElement = screen.getByTestId('node-card-end_1');
+    expect(endCardElement.textContent).toContain('End');
+    expect(endCardElement.getAttribute('title')).toBe(
+      'Visual flow termination — derived from the final turn',
+    );
+    const visualEndHandle = endContainer.querySelector(
+      '[data-handleid="visual-end-in"]',
+    );
+    expect(visualEndHandle).not.toBeNull();
+    expect(visualEndHandle?.className).toContain('!pointer-events-none');
+    expect(
+      visualEndHandle?.classList.contains('connectable') ?? false,
+    ).toBe(false);
     expect(
       endContainer.querySelector(`[data-handleid="${CANONICAL_PORTS.END_IN}"]`),
-    ).not.toBeNull();
-
-    const EndEditor = endNodePlugin.ConfigEditorComponent;
-    expect(EndEditor).toBeDefined();
-    if (EndEditor !== undefined) {
-      const onEndChange = vi.fn<(updated: FlowNode) => void>();
-      render(<EndEditor node={endNode} onChange={onEndChange} />);
-      fireEvent.change(screen.getByTestId('end-node-label-input-end_1'), {
-        target: { value: 'Ship It' },
-      });
-      expect(onEndChange.mock.calls[0]?.[0]?.label).toBe('Ship It');
-    }
+    ).toBeNull();
   });
 
   it('renders TurnGroupContainer with title, completion indicator, subtitle/member count, tones, and consultAgentNames pills', () => {
