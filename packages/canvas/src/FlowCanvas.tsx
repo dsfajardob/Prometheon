@@ -1,18 +1,24 @@
-import { memo, useCallback, useMemo } from 'react';
-import type { ComponentType, ReactElement } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
+import type { ComponentType, DragEvent, ReactElement } from 'react';
 import { getNodeKindTag } from '@prometheon/contracts';
 import type {
+  AgentProfile,
   EdgeInteraction,
   EdgeKind,
   FlowEdge,
+  FlowGraph,
   FlowNode,
   NodeId,
+  NodePosition,
   PluginRegistry,
 } from '@prometheon/contracts';
 import {
+  createStarterAgents,
   detectLoopExecutionGroups,
   getLoopParentMap,
   selectNodeRuntime,
+  turnRoundFlowEngine,
+  useAgentRosterStore,
   useFlowGraphStore,
   useRunTelemetryStore,
 } from '@prometheon/domain';
@@ -20,8 +26,9 @@ import type {
   ConnectEdgeResult,
   LoopExecutionGroup,
   NodePositionUpdate,
+  TurnContainerLayout,
 } from '@prometheon/domain';
-import { LoopPackageContainer } from '@prometheon/nodes';
+import { LoopPackageContainer, TurnGroupContainer } from '@prometheon/nodes';
 import {
   Background,
   BackgroundVariant,
@@ -39,7 +46,13 @@ import type {
   NodeTypes,
   OnEdgesChange,
   OnNodesChange,
+  ReactFlowInstance,
 } from '@xyflow/react';
+import { FLOW_PALETTE_MIME_TYPE } from './flows/FlowGraphPaletteSidebar';
+import {
+  createPaletteFlowNode,
+  parseFlowPaletteDropPayload,
+} from './flows/paletteHelpers';
 
 export type PrometheonStandardNodeData = {
   readonly flowNode: FlowNode;
@@ -52,9 +65,15 @@ export type PrometheonLoopPackageNodeData = {
   readonly onAddStepInsideLoop: (loopNodeId: NodeId) => void;
 };
 
+export type PrometheonTurnGroupNodeData = {
+  readonly layout: TurnContainerLayout;
+  readonly active: boolean;
+};
+
 export type PrometheonNodeData =
   | PrometheonStandardNodeData
-  | PrometheonLoopPackageNodeData;
+  | PrometheonLoopPackageNodeData
+  | PrometheonTurnGroupNodeData;
 
 export type PrometheonStandardFlowNode = Node<
   PrometheonStandardNodeData,
@@ -66,15 +85,23 @@ export type PrometheonLoopPackageFlowNode = Node<
   'prometheon-loop-package'
 >;
 
+export type PrometheonTurnGroupFlowNode = Node<
+  PrometheonTurnGroupNodeData,
+  'prometheon-turn-group'
+>;
+
 export type PrometheonFlowNode =
   | PrometheonStandardFlowNode
-  | PrometheonLoopPackageFlowNode;
+  | PrometheonLoopPackageFlowNode
+  | PrometheonTurnGroupFlowNode;
 
 export interface FlowCanvasProps {
   readonly registry: PluginRegistry;
   readonly edgeMode: EdgeKind;
   readonly edgeInteraction?: EdgeInteraction | undefined;
   readonly activeTurnFilter?: string | null | undefined;
+  readonly hideTalkLines?: boolean | undefined;
+  readonly paletteAgents?: readonly AgentProfile[] | undefined;
 }
 
 export interface ToReactFlowEdgeOptions {
@@ -83,6 +110,7 @@ export interface ToReactFlowEdgeOptions {
 
 const PRO_OPTIONS = { hideAttribution: true } as const;
 const SNAP_GRID: [number, number] = [20, 20];
+const TURN_BG_PREFIX = 'turn-bg-';
 
 const PrometheonCanvasNode: ComponentType<
   NodeProps<PrometheonStandardFlowNode>
@@ -122,9 +150,31 @@ const PrometheonLoopPackageNode: ComponentType<
   );
 });
 
+const PrometheonTurnGroupNode: ComponentType<
+  NodeProps<PrometheonTurnGroupFlowNode>
+> = memo(function PrometheonTurnGroupNodeInner(
+  props: NodeProps<PrometheonTurnGroupFlowNode>,
+): ReactElement {
+  const { data } = props;
+  const { layout, active } = data;
+
+  return (
+    <TurnGroupContainer
+      turn={layout.turn}
+      tone={layout.tone}
+      width={layout.width}
+      height={layout.height}
+      memberCount={layout.memberNodeIds.length}
+      consultAgentNames={layout.consultAgentNames}
+      active={active}
+    />
+  );
+});
+
 const NODE_TYPES: NodeTypes = {
   'prometheon-node': PrometheonCanvasNode,
   'prometheon-loop-package': PrometheonLoopPackageNode,
+  'prometheon-turn-group': PrometheonTurnGroupNode,
 };
 
 function allocateLoopStepNodeId(existingNodes: readonly FlowNode[]): NodeId {
@@ -156,31 +206,70 @@ export function toReactFlowEdge(
           className: 'prometheon-edge-conversation',
           label: 'Talk',
           labelStyle: {
-            fill: '#ddd6fe',
+            fill: '#fde047',
             fontSize: 10,
             fontWeight: 600,
             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
           },
           labelBgStyle: {
-            fill: '#0f172a',
+            fill: '#0b0b0d',
             fillOpacity: 0.92,
-            stroke: '#a78bfa',
+            stroke: '#eab308',
             strokeWidth: 1,
           },
           labelBgPadding: [6, 3],
           labelBgBorderRadius: 4,
           style: {
-            stroke: '#a78bfa',
+            stroke: '#eab308',
             strokeWidth: 1.75,
-            strokeDasharray: '3 3',
+            strokeDasharray: '3 4',
           },
           markerEnd: {
             type: MarkerType.ArrowClosed,
-            color: '#a78bfa',
+            color: '#eab308',
             width: 15,
             height: 15,
           },
           data: { edgeKind: 'Forward', interaction: 'Conversation' },
+        };
+      }
+      if (edge.interaction === 'NextRound') {
+        return {
+          id: edge.id,
+          source: edge.source_node,
+          sourceHandle: edge.source_port,
+          target: edge.target_node,
+          targetHandle: edge.target_port,
+          animated: false,
+          zIndex: isInternalLoopEdge ? 20 : 15,
+          className: 'prometheon-edge-next-round',
+          label: 'next round',
+          labelStyle: {
+            fill: '#cbd5e1',
+            fontSize: 10,
+            fontWeight: 600,
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          },
+          labelBgStyle: {
+            fill: '#0b0b0d',
+            fillOpacity: 0.92,
+            stroke: '#94a3b8',
+            strokeWidth: 1,
+          },
+          labelBgPadding: [6, 3],
+          labelBgBorderRadius: 4,
+          style: {
+            stroke: '#94a3b8',
+            strokeWidth: 1.75,
+            strokeDasharray: '6 4',
+          },
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            color: '#94a3b8',
+            width: 15,
+            height: 15,
+          },
+          data: { edgeKind: 'Forward', interaction: 'NextRound' },
         };
       }
       return {
@@ -302,6 +391,9 @@ export function handleCanvasConnection(
 }
 
 function getMiniMapNodeColor(node: Node): string {
+  if (node.id.startsWith(TURN_BG_PREFIX)) {
+    return 'transparent';
+  }
   const flowNode = useFlowGraphStore
     .getState()
     .nodes.find((entry) => entry.id === node.id);
@@ -325,11 +417,39 @@ function getMiniMapNodeColor(node: Node): string {
   }
 }
 
+function findContainingTurnId(
+  containers: readonly TurnContainerLayout[],
+  position: NodePosition,
+): string | null {
+  for (const container of containers) {
+    if (
+      position.x >= container.x &&
+      position.x <= container.x + container.width &&
+      position.y >= container.y &&
+      position.y <= container.y + container.height
+    ) {
+      return container.turn.id;
+    }
+  }
+  return null;
+}
+
 function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
-  const { registry, edgeMode, edgeInteraction, activeTurnFilter } = props;
+  const {
+    registry,
+    edgeMode,
+    edgeInteraction,
+    activeTurnFilter,
+    hideTalkLines = false,
+    paletteAgents,
+  } = props;
 
   // CRITICAL DECOUPLED STATE (SPEC-001 Section 3.5):
   // FlowCanvas subscribes strictly to useFlowGraphStore and NEVER to useRunTelemetryStore.
+  const flowId = useFlowGraphStore((state) => state.flowId);
+  const flowName = useFlowGraphStore((state) => state.name);
+  const flowDescription = useFlowGraphStore((state) => state.description);
+  const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
   const nodes = useFlowGraphStore((state) => state.nodes);
   const edges = useFlowGraphStore((state) => state.edges);
   const selectedNodeId = useFlowGraphStore((state) => state.selectedNodeId);
@@ -342,6 +462,21 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const removeNode = useFlowGraphStore((state) => state.removeNode);
   const removeEdge = useFlowGraphStore((state) => state.removeEdge);
   const selectNode = useFlowGraphStore((state) => state.selectNode);
+
+  const [rfInstance, setRfInstance] =
+    useState<ReactFlowInstance<PrometheonFlowNode> | null>(null);
+
+  const turnContainers = useMemo<readonly TurnContainerLayout[]>(() => {
+    const graph: FlowGraph = {
+      id: flowId,
+      name: flowName,
+      description: flowDescription,
+      nodes: [...nodes],
+      edges: [...edges],
+      ...(flowUiMeta !== null ? { ui_meta: flowUiMeta } : {}),
+    };
+    return turnRoundFlowEngine.computeTurnGroupContainers(graph);
+  }, [flowId, flowName, flowDescription, nodes, edges, flowUiMeta]);
 
   const loopGroups = useMemo<readonly LoopExecutionGroup[]>(
     () => detectLoopExecutionGroups(nodes, edges),
@@ -397,11 +532,33 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
   // React Flow v12 subflows require every parent node to precede its children in the nodes array.
   const rfNodes = useMemo<PrometheonFlowNode[]>(() => {
+    const hasTurnFilter =
+      activeTurnFilter !== undefined && activeTurnFilter !== null;
+
+    const turnGroupNodes: PrometheonTurnGroupFlowNode[] = turnContainers.map(
+      (layout) => ({
+        id: `${TURN_BG_PREFIX}${layout.turn.id}`,
+        type: 'prometheon-turn-group',
+        position: { x: layout.x, y: layout.y },
+        zIndex: -5,
+        selectable: false,
+        draggable: false,
+        focusable: false,
+        style: { pointerEvents: 'none' },
+        className:
+          !hasTurnFilter || activeTurnFilter === layout.turn.id
+            ? 'transition-opacity'
+            : 'opacity-40 transition-opacity',
+        data: {
+          layout,
+          active: activeTurnFilter === layout.turn.id,
+        },
+      }),
+    );
+
     const loopPackageNodes: PrometheonLoopPackageFlowNode[] = [];
     const topLevelNodes: PrometheonStandardFlowNode[] = [];
     const packagedChildNodes: PrometheonStandardFlowNode[] = [];
-    const hasTurnFilter =
-      activeTurnFilter !== undefined && activeTurnFilter !== null;
     const nodeTurnById = new Map<NodeId, string | null>();
     if (hasTurnFilter) {
       for (const node of nodes) {
@@ -429,7 +586,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             width: loopGroup.bounds.width,
             height: loopGroup.bounds.height,
           },
-          className: matchesTurn ? 'transition-opacity' : 'opacity-40 transition-opacity',
+          className: matchesTurn
+            ? 'transition-opacity'
+            : 'opacity-40 transition-opacity',
           zIndex: 0,
           selected: flowNode.id === selectedNodeId,
           data: {
@@ -453,7 +612,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             x: flowNode.position.x - parentGroup.bounds.x,
             y: flowNode.position.y - parentGroup.bounds.y,
           },
-          className: matchesTurn ? 'transition-opacity' : 'opacity-40 transition-opacity',
+          className: matchesTurn
+            ? 'transition-opacity'
+            : 'opacity-40 transition-opacity',
           zIndex: 10,
           selected: flowNode.id === selectedNodeId,
           data: {
@@ -471,7 +632,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           x: flowNode.position.x,
           y: flowNode.position.y,
         },
-        className: matchesTurn ? 'transition-opacity' : 'opacity-40 transition-opacity',
+        className: matchesTurn
+          ? 'transition-opacity'
+          : 'opacity-40 transition-opacity',
         zIndex: 5,
         selected: flowNode.id === selectedNodeId,
         data: {
@@ -481,8 +644,14 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       });
     }
 
-    return [...loopPackageNodes, ...topLevelNodes, ...packagedChildNodes];
+    return [
+      ...turnGroupNodes,
+      ...loopPackageNodes,
+      ...topLevelNodes,
+      ...packagedChildNodes,
+    ];
   }, [
+    turnContainers,
     nodes,
     selectedNodeId,
     registry,
@@ -494,12 +663,21 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
   const rfEdges = useMemo<Edge[]>(
     () =>
-      edges.map((edge) =>
-        toReactFlowEdge(edge, {
-          isInternalLoopEdge: internalLoopEdgeIds.has(edge.id),
-        }),
-      ),
-    [edges, internalLoopEdgeIds],
+      edges
+        .filter(
+          (edge) =>
+            !(
+              hideTalkLines &&
+              edge.kind === 'Forward' &&
+              edge.interaction === 'Conversation'
+            ),
+        )
+        .map((edge) =>
+          toReactFlowEdge(edge, {
+            isInternalLoopEdge: internalLoopEdgeIds.has(edge.id),
+          }),
+        ),
+    [edges, hideTalkLines, internalLoopEdgeIds],
   );
 
   const onNodesChange = useCallback<OnNodesChange<PrometheonFlowNode>>(
@@ -512,7 +690,11 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
       // Pass 1: move LoopController packages and all packaged members atomically
       for (const change of changes) {
-        if (change.type !== 'position' || change.position === undefined) {
+        if (
+          change.type !== 'position' ||
+          change.position === undefined ||
+          change.id.startsWith(TURN_BG_PREFIX)
+        ) {
           continue;
         }
         const loopGroup = loopGroupByControllerId.get(change.id);
@@ -542,7 +724,10 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       // Pass 2: handle packaged child drags, top-level drags, and node removals
       for (const change of changes) {
         if (change.type === 'position' && change.position !== undefined) {
-          if (loopGroupByControllerId.has(change.id)) {
+          if (
+            change.id.startsWith(TURN_BG_PREFIX) ||
+            loopGroupByControllerId.has(change.id)
+          ) {
             continue;
           }
           const parentGroup = loopParentMap.get(change.id);
@@ -560,7 +745,10 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             x: change.position.x,
             y: change.position.y,
           });
-        } else if (change.type === 'remove') {
+        } else if (
+          change.type === 'remove' &&
+          !change.id.startsWith(TURN_BG_PREFIX)
+        ) {
           removeNode(change.id);
         }
       }
@@ -607,6 +795,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
   const onNodeClick = useCallback(
     (_event: unknown, node: PrometheonFlowNode): void => {
+      if (node.type === 'prometheon-turn-group') {
+        return;
+      }
       selectNode(node.id);
     },
     [selectNode],
@@ -616,17 +807,97 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     selectNode(null);
   }, [selectNode]);
 
+  const handleDragOver = useCallback(
+    (event: DragEvent<HTMLDivElement>): void => {
+      event.preventDefault();
+      if (event.dataTransfer !== null) {
+        event.dataTransfer.dropEffect = 'copy';
+      }
+    },
+    [],
+  );
+
+  const handleDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>): void => {
+      event.preventDefault();
+      const rawPayload = event.dataTransfer?.getData(FLOW_PALETTE_MIME_TYPE) ?? '';
+      const payload = parseFlowPaletteDropPayload(rawPayload);
+      if (payload === null) {
+        return;
+      }
+
+      let dropPosition: NodePosition = {
+        x: event.clientX > 0 ? event.clientX : 260,
+        y: event.clientY > 0 ? event.clientY : 220,
+      };
+      if (
+        rfInstance !== null &&
+        typeof rfInstance.screenToFlowPosition === 'function'
+      ) {
+        const converted = rfInstance.screenToFlowPosition({
+          x: event.clientX,
+          y: event.clientY,
+        });
+        if (Number.isFinite(converted.x) && Number.isFinite(converted.y)) {
+          dropPosition = converted;
+        }
+      }
+
+      const storeState = useFlowGraphStore.getState();
+      const containingTurnId = findContainingTurnId(
+        turnContainers,
+        dropPosition,
+      );
+      const resolvedTurnId =
+        containingTurnId ??
+        activeTurnFilter ??
+        storeState.flowUiMeta?.turns[0]?.id ??
+        null;
+
+      if (payload.type === 'agent') {
+        const storeRoster = useAgentRosterStore.getState().agents;
+        const candidates =
+          paletteAgents !== undefined && paletteAgents.length > 0
+            ? paletteAgents
+            : storeRoster.length > 0
+              ? storeRoster
+              : createStarterAgents();
+        const agent = candidates.find((item) => item.id === payload.agentId);
+        if (agent !== undefined) {
+          storeState.addAgentProfileNode(agent, dropPosition, resolvedTurnId);
+        }
+        return;
+      }
+
+      const createdNode = createPaletteFlowNode({
+        registry,
+        existingNodes: storeState.nodes,
+        kind: payload.kind,
+        position: dropPosition,
+        turnId: resolvedTurnId,
+        roundId: storeState.flowUiMeta?.active_round_id ?? null,
+      });
+      storeState.addNode(createdNode);
+      storeState.selectNode(createdNode.id);
+    },
+    [rfInstance, turnContainers, activeTurnFilter, paletteAgents, registry],
+  );
+
   return (
     <div
       data-testid="flow-canvas"
       data-edge-mode={edgeMode}
       data-edge-interaction={edgeInteraction ?? 'OutputHandoff'}
-      className="relative h-full w-full bg-slate-950"
+      data-hide-talk-lines={hideTalkLines ? 'true' : 'false'}
+      onDragOver={handleDragOver}
+      onDrop={handleDrop}
+      className="relative h-full w-full bg-[#0b0b0d]"
     >
       <ReactFlow<PrometheonFlowNode>
         nodes={rfNodes}
         edges={rfEdges}
         nodeTypes={NODE_TYPES}
+        onInit={setRfInstance}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={onConnect}
@@ -643,14 +914,14 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           variant={BackgroundVariant.Dots}
           gap={20}
           size={1.2}
-          color="#1e293b"
+          color="#27272a"
         />
         <Controls showInteractive={false} />
         <MiniMap
           pannable
           zoomable
           nodeColor={getMiniMapNodeColor}
-          maskColor="rgba(2, 6, 23, 0.72)"
+          maskColor="rgba(11, 11, 13, 0.75)"
         />
       </ReactFlow>
     </div>
@@ -665,6 +936,8 @@ export function FlowCanvas(props: FlowCanvasProps): ReactElement {
         edgeMode={props.edgeMode}
         edgeInteraction={props.edgeInteraction}
         activeTurnFilter={props.activeTurnFilter}
+        hideTalkLines={props.hideTalkLines}
+        paletteAgents={props.paletteAgents}
       />
     </ReactFlowProvider>
   );

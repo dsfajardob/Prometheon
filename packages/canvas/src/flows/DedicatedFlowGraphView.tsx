@@ -1,0 +1,243 @@
+import { useCallback, useState } from 'react';
+import type { ReactElement } from 'react';
+import type {
+  AgentProfile,
+  EdgeInteraction,
+  EdgeKind,
+  FlowGraph,
+  FlowId,
+  FlowNode,
+  FlowSummary,
+  PluginRegistry,
+} from '@prometheon/contracts';
+import { useFlowGraphStore } from '@prometheon/domain';
+import { ErrorBanner } from '@prometheon/ui';
+import { FlowCanvas } from '../FlowCanvas';
+import { LazyInspectorHost } from '../LazyInspectorHost';
+import { WorkbenchToolbar } from '../WorkbenchToolbar';
+import { FlowConfigModal } from './FlowConfigModal';
+import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
+import type { FlowPaletteNodeKind } from './FlowGraphPaletteSidebar';
+import { FlowTurnsStrip } from './FlowTurnsStrip';
+import { FlowUpperTimelineHeader } from './FlowUpperTimelineHeader';
+import {
+  allocateNextPalettePosition,
+  createPaletteFlowNode,
+} from './paletteHelpers';
+
+export interface DedicatedFlowGraphViewProps {
+  readonly registry: PluginRegistry;
+  readonly apiBaseUrl: string;
+  readonly rosterAgents: readonly AgentProfile[];
+  readonly savedFlows: readonly FlowSummary[];
+  readonly edgeMode: EdgeKind;
+  readonly edgeInteraction: EdgeInteraction;
+  readonly activeTurnFilter: string | null;
+  readonly hideTalkLines: boolean;
+  readonly isSaving: boolean;
+  readonly isStartingRun: boolean;
+  readonly isCancellingRun: boolean;
+  readonly isLoadingFlow: boolean;
+  readonly selectedNode: FlowNode | null;
+  readonly bannerTitle: string;
+  readonly bannerMessages: readonly string[];
+  readonly canDismissBanner: boolean;
+  readonly onBackToFlows: () => void;
+  readonly onChangeEdgeMode: (mode: EdgeKind) => void;
+  readonly onChangeEdgeInteraction: (interaction: EdgeInteraction) => void;
+  readonly onChangeTurnFilter: (turnId: string | null) => void;
+  readonly onToggleHideTalkLines: () => void;
+  readonly onSelectSavedFlow: (flowId: FlowId) => void;
+  readonly onRefreshSavedFlows: () => void;
+  readonly onSave: () => void;
+  readonly onRun: () => void;
+  readonly onCancel: () => void;
+  readonly onCloseInspector: () => void;
+  readonly onUpdateNode: (updated: FlowNode) => void;
+  readonly onDeleteNode: (nodeId: string) => void;
+  readonly onDismissBanner: () => void;
+}
+
+export function DedicatedFlowGraphView(
+  props: DedicatedFlowGraphViewProps,
+): ReactElement {
+  const {
+    registry,
+    apiBaseUrl,
+    rosterAgents,
+    savedFlows,
+    edgeMode,
+    edgeInteraction,
+    activeTurnFilter,
+    hideTalkLines,
+    isSaving,
+    isStartingRun,
+    isCancellingRun,
+    isLoadingFlow,
+    selectedNode,
+    bannerTitle,
+    bannerMessages,
+    canDismissBanner,
+    onBackToFlows,
+    onChangeEdgeMode,
+    onChangeEdgeInteraction,
+    onChangeTurnFilter,
+    onToggleHideTalkLines,
+    onSelectSavedFlow,
+    onRefreshSavedFlows,
+    onSave,
+    onRun,
+    onCancel,
+    onCloseInspector,
+    onUpdateNode,
+    onDeleteNode,
+    onDismissBanner,
+  } = props;
+
+  const [isConfigModalOpen, setIsConfigModalOpen] = useState<boolean>(false);
+
+  const flowId = useFlowGraphStore((state) => state.flowId);
+  const flowName = useFlowGraphStore((state) => state.name);
+  const flowDescription = useFlowGraphStore((state) => state.description);
+  const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
+  const nodes = useFlowGraphStore((state) => state.nodes);
+  const edges = useFlowGraphStore((state) => state.edges);
+
+  const currentGraph: FlowGraph = {
+    id: flowId,
+    name: flowName,
+    description: flowDescription,
+    nodes: [...nodes],
+    edges: [...edges],
+    ...(flowUiMeta !== null ? { ui_meta: flowUiMeta } : {}),
+  };
+
+  const handleAddPaletteNodeKind = useCallback(
+    (kind: FlowPaletteNodeKind): void => {
+      const storeState = useFlowGraphStore.getState();
+      const position = allocateNextPalettePosition(storeState.nodes.length);
+      const resolvedTurnId =
+        activeTurnFilter ?? storeState.flowUiMeta?.turns[0]?.id ?? null;
+      const createdNode = createPaletteFlowNode({
+        registry,
+        existingNodes: storeState.nodes,
+        kind,
+        position,
+        turnId: resolvedTurnId,
+        roundId: storeState.flowUiMeta?.active_round_id ?? null,
+      });
+      storeState.addNode(createdNode);
+      storeState.selectNode(createdNode.id);
+    },
+    [activeTurnFilter, registry],
+  );
+
+  const handleAddPaletteAgent = useCallback(
+    (agent: AgentProfile): void => {
+      const storeState = useFlowGraphStore.getState();
+      const position = allocateNextPalettePosition(storeState.nodes.length);
+      const resolvedTurnId =
+        activeTurnFilter ?? storeState.flowUiMeta?.turns[0]?.id ?? null;
+      storeState.addAgentProfileNode(agent, position, resolvedTurnId);
+    },
+    [activeTurnFilter],
+  );
+
+  return (
+    <div
+      data-testid="dedicated-flow-graph-view"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0b0b0d]"
+    >
+      <WorkbenchToolbar
+        edgeMode={edgeMode}
+        edgeInteraction={edgeInteraction}
+        showBottomRow={false}
+        savedFlows={savedFlows}
+        isSaving={isSaving}
+        isStartingRun={isStartingRun}
+        isCancellingRun={isCancellingRun}
+        isLoadingFlow={isLoadingFlow}
+        onBackToFlows={onBackToFlows}
+        onOpenConfigModal={(): void => {
+          setIsConfigModalOpen(true);
+        }}
+        onChangeEdgeMode={onChangeEdgeMode}
+        onChangeEdgeInteraction={onChangeEdgeInteraction}
+        onSelectSavedFlow={onSelectSavedFlow}
+        onRefreshSavedFlows={onRefreshSavedFlows}
+        onAddNodeKind={(kind): void => {
+          handleAddPaletteNodeKind(kind);
+        }}
+        onSave={onSave}
+        onRun={onRun}
+        onCancel={onCancel}
+      />
+
+      <FlowUpperTimelineHeader
+        activeTurnFilter={activeTurnFilter}
+        onSelectTurn={onChangeTurnFilter}
+      />
+
+      <FlowTurnsStrip
+        activeTurnFilter={activeTurnFilter}
+        onChangeTurnFilter={onChangeTurnFilter}
+        edgeMode={edgeMode}
+        edgeInteraction={edgeInteraction}
+        onChangeEdgeMode={onChangeEdgeMode}
+        onChangeEdgeInteraction={onChangeEdgeInteraction}
+        hideTalkLines={hideTalkLines}
+        onToggleHideTalkLines={onToggleHideTalkLines}
+        showRightViewControls
+      />
+
+      {bannerMessages.length > 0 ? (
+        <div className="shrink-0 border-b border-zinc-800 bg-[#0b0b0d] px-3 py-2">
+          <ErrorBanner
+            title={bannerTitle}
+            messages={bannerMessages}
+            testId="workbench-error-banner"
+            {...(canDismissBanner ? { onDismiss: onDismissBanner } : {})}
+          />
+        </div>
+      ) : null}
+
+      <main className="relative flex min-h-0 flex-1 overflow-hidden">
+        <FlowGraphPaletteSidebar
+          rosterAgents={rosterAgents}
+          onAddNodeKind={handleAddPaletteNodeKind}
+          onAddAgent={handleAddPaletteAgent}
+        />
+
+        <div className="h-full min-w-0 flex-1">
+          <FlowCanvas
+            registry={registry}
+            edgeMode={edgeMode}
+            edgeInteraction={edgeInteraction}
+            activeTurnFilter={activeTurnFilter}
+            hideTalkLines={hideTalkLines}
+            paletteAgents={rosterAgents}
+          />
+        </div>
+
+        {selectedNode !== null ? (
+          <LazyInspectorHost
+            node={selectedNode}
+            registry={registry}
+            apiBaseUrl={apiBaseUrl}
+            onClose={onCloseInspector}
+            onUpdateNode={onUpdateNode}
+            onDeleteNode={onDeleteNode}
+          />
+        ) : null}
+      </main>
+
+      <FlowConfigModal
+        isOpen={isConfigModalOpen}
+        graph={currentGraph}
+        onClose={(): void => {
+          setIsConfigModalOpen(false);
+        }}
+      />
+    </div>
+  );
+}

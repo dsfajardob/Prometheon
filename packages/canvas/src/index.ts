@@ -23,14 +23,41 @@ export type {
   PrometheonNodeData,
   PrometheonStandardFlowNode,
   PrometheonStandardNodeData,
+  PrometheonTurnGroupFlowNode,
+  PrometheonTurnGroupNodeData,
   ToReactFlowEdgeOptions,
 } from './FlowCanvas';
 
 export { WorkbenchToolbar } from './WorkbenchToolbar';
 export type { WorkbenchToolbarProps } from './WorkbenchToolbar';
 
-export { FlowsDirectoryShelf, FlowTurnsStrip } from './flows';
-export type { FlowsDirectoryShelfProps, FlowTurnsStripProps } from './flows';
+export {
+  DedicatedFlowGraphView,
+  FLOW_PALETTE_MIME_TYPE,
+  FlowConfigModal,
+  FlowConfirmModal,
+  FlowGraphPaletteSidebar,
+  FlowTurnsStrip,
+  FlowUpperTimelineHeader,
+  FlowsDirectoryShelf,
+  FlowsOverviewPage,
+  MiniFlowGraphPreview,
+} from './flows';
+export type {
+  DedicatedFlowGraphViewProps,
+  FlowConfigModalProps,
+  FlowConfirmAction,
+  FlowConfirmModalProps,
+  FlowConfirmTargetKind,
+  FlowGraphPaletteSidebarProps,
+  FlowPaletteDropPayload,
+  FlowPaletteNodeKind,
+  FlowTurnsStripProps,
+  FlowUpperTimelineHeaderProps,
+  FlowsDirectoryShelfProps,
+  FlowsOverviewPageProps,
+  MiniFlowGraphPreviewProps,
+} from './flows';
 
 export { LazyInspectorHost } from './LazyInspectorHost';
 export type { LazyInspectorHostProps } from './LazyInspectorHost';

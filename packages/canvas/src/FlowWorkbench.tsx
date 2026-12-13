@@ -10,9 +10,6 @@ import type {
   FlowId,
   FlowNode,
   FlowSummary,
-  NodeId,
-  NodeKindTag,
-  NodePosition,
   PluginRegistry,
   Project,
   ProjectId,
@@ -34,6 +31,7 @@ import {
   instantiateFlowFromTemplate,
   listBuiltInFlowGraphTemplates,
   selectActiveProject,
+  turnRoundFlowEngine,
   useAgentRosterStore,
   useFlowGraphStore,
   useNavigationStore,
@@ -49,12 +47,8 @@ import type {
   Spec003ApiClient,
   WebSocketConnectionState,
 } from '@prometheon/domain';
-import { ErrorBanner } from '@prometheon/ui';
 import { AppSidebar } from './AppSidebar';
-import { FlowCanvas } from './FlowCanvas';
-import { LazyInspectorHost } from './LazyInspectorHost';
-import { WorkbenchToolbar } from './WorkbenchToolbar';
-import { FlowTurnsStrip, FlowsDirectoryShelf } from './flows';
+import { DedicatedFlowGraphView, FlowsOverviewPage } from './flows';
 import { resolveApiBaseUrl } from './origin';
 import { WorkspacePages } from './pages/WorkspacePages';
 import { createDefaultPluginRegistry } from './registry';
@@ -73,6 +67,8 @@ export interface FlowWorkbenchProps {
   readonly onOpenNewSessionModal?: (() => void) | undefined;
 }
 
+type FlowsSubView = 'directory' | 'graph';
+
 function formatApiErrorMessages(err: unknown, fallback: string): string[] {
   if (err instanceof FlowApiError) {
     if (err.validationErrors.length > 0) {
@@ -90,45 +86,6 @@ function formatApiErrorMessages(err: unknown, fallback: string): string[] {
     return [err.message];
   }
   return [fallback];
-}
-
-function getNodeIdPrefix(kind: NodeKindTag): string {
-  switch (kind) {
-    case 'Start':
-      return 'start';
-    case 'End':
-      return 'end';
-    case 'Input':
-      return 'input';
-    case 'Harness':
-      return 'harness';
-    case 'LoopController':
-      return 'loop';
-    default:
-      return kind satisfies never;
-  }
-}
-
-function allocateNodeId(
-  existingNodes: readonly FlowNode[],
-  kind: NodeKindTag,
-): NodeId {
-  const existingIds = new Set<string>(existingNodes.map((node) => node.id));
-  const prefix = getNodeIdPrefix(kind);
-  let index = existingNodes.length + 1;
-  while (existingIds.has(`${prefix}-${String(index)}`)) {
-    index += 1;
-  }
-  return `${prefix}-${String(index)}`;
-}
-
-function allocateNodePosition(existingCount: number): NodePosition {
-  const col = existingCount % 4;
-  const row = Math.floor(existingCount / 4) % 4;
-  return {
-    x: 120 + col * 140,
-    y: 120 + row * 120,
-  };
 }
 
 export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
@@ -205,17 +162,20 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     (state) => state.clearConnectionError,
   );
   const loadFlow = useFlowGraphStore((state) => state.loadFlow);
-  const addNode = useFlowGraphStore((state) => state.addNode);
   const updateNode = useFlowGraphStore((state) => state.updateNode);
   const removeNode = useFlowGraphStore((state) => state.removeNode);
   const selectNode = useFlowGraphStore((state) => state.selectNode);
 
+  const [flowsSubView, setFlowsSubView] = useState<FlowsSubView>('directory');
   const [edgeMode, setEdgeMode] = useState<EdgeKind>('Forward');
   const [edgeInteraction, setEdgeInteraction] =
     useState<EdgeInteraction>('OutputHandoff');
-  const [showCatalog, setShowCatalog] = useState<boolean>(true);
+  const [hideTalkLines, setHideTalkLines] = useState<boolean>(false);
   const [activeTurnFilter, setActiveTurnFilter] = useState<string | null>(null);
   const [createdFlows, setCreatedFlows] = useState<readonly FlowGraph[]>([]);
+  const [deletedFlowIds, setDeletedFlowIds] = useState<ReadonlySet<FlowId>>(
+    () => new Set<FlowId>(),
+  );
   const [flowTemplates, setFlowTemplates] = useState<readonly FlowGraph[]>(() =>
     listBuiltInFlowGraphTemplates(),
   );
@@ -269,6 +229,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     },
     [disconnectRunStream, resolvedApiClient],
   );
+
+  useEffect(() => {
+    return useNavigationStore.subscribe((state, prevState) => {
+      if (prevState.activePage === 'flows' && state.activePage !== 'flows') {
+        setFlowsSubView('directory');
+      }
+    });
+  }, []);
 
   useEffect(() => {
     return (): void => {
@@ -482,6 +450,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
   const handleSelectSavedFlow = useCallback(
     (targetFlowId: FlowId): void => {
+      setFlowsSubView('graph');
       setActivePage('flows');
       setIsLoadingFlow(true);
       setApiErrors([]);
@@ -503,6 +472,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [disconnectRunStream, loadFlow, resolvedApiClient, setActivePage],
   );
 
+  const handleOpenActiveGraph = useCallback((): void => {
+    setFlowsSubView('graph');
+    setActivePage('flows');
+  }, [setActivePage]);
+
+  const handleBackToFlows = useCallback((): void => {
+    setFlowsSubView('directory');
+  }, []);
+
   const handleCreateNewBlankFlow = useCallback((): void => {
     disconnectRunStream();
     useRunTelemetryStore.getState().reset();
@@ -514,49 +492,84 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     ]);
     setActiveTurnFilter(null);
     loadFlow(created);
+    setFlowsSubView('graph');
   }, [disconnectRunStream, loadFlow]);
 
   const handleOpenCreatedFlow = useCallback(
     (flow: FlowGraph): void => {
+      if (flow.id === flowId && (flow.ui_meta?.turns.length ?? 0) === 0) {
+        setFlowsSubView('graph');
+        return;
+      }
       disconnectRunStream();
       useRunTelemetryStore.getState().reset();
       setApiErrors([]);
       setActiveTurnFilter(null);
-      loadFlow(flow);
+      const nextGraph =
+        (flow.ui_meta?.turns.length ?? 0) > 0
+          ? turnRoundFlowEngine.ensureStartAndEndNodes(flow)
+          : flow;
+      loadFlow(nextGraph);
+      setFlowsSubView('graph');
     },
-    [disconnectRunStream, loadFlow],
+    [disconnectRunStream, flowId, loadFlow],
   );
 
   const handleDuplicateFlow = useCallback(
-    (flow: FlowGraph): void => {
-      disconnectRunStream();
-      useRunTelemetryStore.getState().reset();
+    async (flow: FlowGraph | null, targetFlowId: FlowId): Promise<void> => {
       setApiErrors([]);
-      const copy = instantiateFlowFromTemplate(flow, `${flow.name} Copy`);
-      setCreatedFlows((prev) => [copy, ...prev]);
-      setActiveTurnFilter(null);
-      loadFlow(copy);
+      let duplicated: FlowGraph | null = null;
+
+      if (flow === null && resolvedHarnessClient.duplicateFlow !== undefined) {
+        try {
+          duplicated = await resolvedHarnessClient.duplicateFlow(targetFlowId);
+        } catch {
+          duplicated = null;
+        }
+      }
+
+      if (duplicated === null) {
+        let sourceGraph = flow;
+        if (sourceGraph === null) {
+          try {
+            sourceGraph = await resolvedApiClient.getFlow(targetFlowId);
+          } catch {
+            sourceGraph = null;
+          }
+        }
+        if (sourceGraph !== null) {
+          duplicated = turnRoundFlowEngine.duplicateFlowGraph(sourceGraph, {
+            asTemplate: false,
+          });
+        }
+      }
+
+      if (duplicated !== null) {
+        const nextCopy = duplicated;
+        setCreatedFlows((prev) => [nextCopy, ...prev]);
+      }
     },
-    [disconnectRunStream, loadFlow],
+    [resolvedApiClient, resolvedHarnessClient],
   );
 
-  const handleDuplicateSavedFlow = useCallback(
-    (targetFlowId: FlowId): void => {
-      setIsLoadingFlow(true);
-      setApiErrors([]);
-      void resolvedApiClient
-        .getFlow(targetFlowId)
-        .then((graph) => {
-          handleDuplicateFlow(graph);
-        })
-        .catch((err: unknown) => {
-          setApiErrors(formatApiErrorMessages(err, 'Failed to duplicate flow.'));
-        })
-        .finally(() => {
-          setIsLoadingFlow(false);
-        });
+  const handleDeleteFlow = useCallback(
+    async (targetFlowId: FlowId): Promise<void> => {
+      if (resolvedHarnessClient.deleteFlow !== undefined) {
+        try {
+          await resolvedHarnessClient.deleteFlow(targetFlowId);
+        } catch {
+          // Ignore offline network error when removing local flow item.
+        }
+      }
+      setDeletedFlowIds((prev) => {
+        const next = new Set(prev);
+        next.add(targetFlowId);
+        return next;
+      });
+      setCreatedFlows((prev) => prev.filter((item) => item.id !== targetFlowId));
+      setSavedFlows((prev) => prev.filter((item) => item.id !== targetFlowId));
     },
-    [handleDuplicateFlow, resolvedApiClient],
+    [resolvedHarnessClient],
   );
 
   const handleUseFlowTemplate = useCallback(
@@ -568,13 +581,54 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       setCreatedFlows((prev) => [instantiated, ...prev]);
       setActiveTurnFilter(null);
       loadFlow(instantiated);
+      setFlowsSubView('graph');
     },
     [disconnectRunStream, loadFlow],
+  );
+
+  const handleDuplicateTemplate = useCallback(
+    async (template: FlowGraph): Promise<void> => {
+      let duplicated: FlowGraph | null = null;
+      if (resolvedHarnessClient.duplicateFlowTemplate !== undefined) {
+        try {
+          duplicated = await resolvedHarnessClient.duplicateFlowTemplate(
+            template.id,
+          );
+        } catch {
+          duplicated = null;
+        }
+      }
+      if (duplicated === null) {
+        duplicated = turnRoundFlowEngine.duplicateFlowGraph(template, {
+          asTemplate: true,
+        });
+      }
+      const nextTemplate = duplicated;
+      setFlowTemplates((prev) => [...prev, nextTemplate]);
+    },
+    [resolvedHarnessClient],
+  );
+
+  const handleDeleteTemplate = useCallback(
+    async (templateId: FlowId): Promise<void> => {
+      if (resolvedHarnessClient.deleteFlowTemplate !== undefined) {
+        try {
+          await resolvedHarnessClient.deleteFlowTemplate(templateId);
+        } catch {
+          // Ignore offline network error when removing local template item.
+        }
+      }
+      setFlowTemplates((prev) =>
+        prev.filter((template) => template.id !== templateId),
+      );
+    },
+    [resolvedHarnessClient],
   );
 
   const handleApplyProjectRepo = useCallback(
     (project: ProjectEntry): void => {
       useFlowGraphStore.getState().applyProjectRepoPath(project.repoPath);
+      setFlowsSubView('graph');
       setActivePage('flows');
     },
     [setActivePage],
@@ -586,12 +640,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       useRunTelemetryStore.getState().reset();
       setApiErrors([]);
       loadFlow(createBoundedLoopFlow(project.repoPath));
+      setFlowsSubView('graph');
       setActivePage('flows');
     },
     [disconnectRunStream, loadFlow, setActivePage],
   );
 
   const handleOpenFlows = useCallback((): void => {
+    setFlowsSubView('directory');
     setActivePage('flows');
   }, [setActivePage]);
 
@@ -664,28 +720,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       return started;
     },
     [attachRunStream, resolvedSpec002Client],
-  );
-
-  const handleAddNodeKind = useCallback(
-    (kind: NodeKindTag): void => {
-      const currentNodes = useFlowGraphStore.getState().nodes;
-      const plugin = resolvedRegistry.nodes[kind];
-      const nextId = allocateNodeId(currentNodes, kind);
-      const nextPos = allocateNodePosition(currentNodes.length);
-      const createdNode = plugin.createDefaultNode(nextId, nextPos);
-      if (activeTurnFilter !== null) {
-        addNode({
-          ...createdNode,
-          ui_meta: {
-            ...(createdNode.ui_meta ?? {}),
-            turn_id: activeTurnFilter,
-          },
-        });
-        return;
-      }
-      addNode(createdNode);
-    },
-    [activeTurnFilter, addNode, resolvedRegistry],
   );
 
   const handleSave = useCallback((): void => {
@@ -803,6 +837,18 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [nodes, selectedNodeId],
   );
 
+  const activeFlowGraph: FlowGraph = useMemo(
+    () => ({
+      id: flowId,
+      name: flowName,
+      description: flowDescription,
+      nodes: [...nodes],
+      edges: [...edges],
+      ...(flowUiMeta !== null ? { ui_meta: flowUiMeta } : {}),
+    }),
+    [flowId, flowName, flowDescription, nodes, edges, flowUiMeta],
+  );
+
   const bannerMessages = useMemo<readonly string[]>(() => {
     const messages: string[] = [];
     if (lastConnectionError !== null && lastConnectionError.length > 0) {
@@ -881,92 +927,59 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {activePage === 'flows' ? (
-          <>
-            <FlowsDirectoryShelf
+          flowsSubView === 'directory' ? (
+            <FlowsOverviewPage
               savedFlows={savedFlows}
               createdFlows={createdFlows}
-              activeFlowId={flowId}
-              activeFlowName={flowName}
-              activeFlowDescription={flowDescription}
-              activeFlowNodeCount={nodes.length}
-              activeFlowEdgeCount={edges.length}
-              activeFlowTurnCount={flowUiMeta?.turns.length ?? 0}
-              activeFlowIsTemplate={flowUiMeta?.is_template ?? false}
+              deletedFlowIds={deletedFlowIds}
+              activeFlowGraph={activeFlowGraph}
               templates={flowTemplates}
-              collapsed={!showCatalog}
-              onToggleCollapse={(): void => {
-                setShowCatalog((prev) => !prev);
-              }}
+              onOpenActiveGraph={handleOpenActiveGraph}
               onCreateNewFlow={handleCreateNewBlankFlow}
               onOpenCreatedFlow={handleOpenCreatedFlow}
-              onDuplicateFlow={handleDuplicateFlow}
-              onDuplicateSavedFlow={handleDuplicateSavedFlow}
               onOpenSavedFlow={handleSelectSavedFlow}
+              onDuplicateFlow={handleDuplicateFlow}
+              onDeleteFlow={handleDeleteFlow}
               onUseTemplate={handleUseFlowTemplate}
+              onDuplicateTemplate={handleDuplicateTemplate}
+              onDeleteTemplate={handleDeleteTemplate}
             />
-
-            <WorkbenchToolbar
+          ) : (
+            <DedicatedFlowGraphView
+              registry={resolvedRegistry}
+              apiBaseUrl={resolvedApiBaseUrl}
+              rosterAgents={rosterAgents}
+              savedFlows={savedFlows}
               edgeMode={edgeMode}
               edgeInteraction={edgeInteraction}
-              showCatalog={showCatalog}
-              savedFlows={savedFlows}
+              activeTurnFilter={activeTurnFilter}
+              hideTalkLines={hideTalkLines}
               isSaving={isSaving}
               isStartingRun={isStartingRun}
               isCancellingRun={isCancellingRun}
               isLoadingFlow={isLoadingFlow}
+              selectedNode={selectedNode}
+              bannerTitle={bannerTitle}
+              bannerMessages={bannerMessages}
+              canDismissBanner={canDismissBanner}
+              onBackToFlows={handleBackToFlows}
               onChangeEdgeMode={setEdgeMode}
               onChangeEdgeInteraction={setEdgeInteraction}
-              onToggleCatalog={(): void => {
-                setShowCatalog((prev) => !prev);
+              onChangeTurnFilter={setActiveTurnFilter}
+              onToggleHideTalkLines={(): void => {
+                setHideTalkLines((prev) => !prev);
               }}
               onSelectSavedFlow={handleSelectSavedFlow}
               onRefreshSavedFlows={handleRefreshSavedFlows}
-              onAddNodeKind={handleAddNodeKind}
               onSave={handleSave}
               onRun={handleRun}
               onCancel={handleCancel}
+              onCloseInspector={handleCloseInspector}
+              onUpdateNode={updateNode}
+              onDeleteNode={removeNode}
+              onDismissBanner={handleDismissBanner}
             />
-
-            <FlowTurnsStrip
-              activeTurnFilter={activeTurnFilter}
-              onChangeTurnFilter={setActiveTurnFilter}
-            />
-
-            {bannerMessages.length > 0 ? (
-              <div className="shrink-0 border-b border-zinc-800 bg-[#0b0b0d] px-3 py-2">
-                <ErrorBanner
-                  title={bannerTitle}
-                  messages={bannerMessages}
-                  testId="workbench-error-banner"
-                  {...(canDismissBanner
-                    ? { onDismiss: handleDismissBanner }
-                    : {})}
-                />
-              </div>
-            ) : null}
-
-            <main className="relative flex min-h-0 flex-1 overflow-hidden">
-              <div className="h-full min-w-0 flex-1">
-                <FlowCanvas
-                  registry={resolvedRegistry}
-                  edgeMode={edgeMode}
-                  edgeInteraction={edgeInteraction}
-                  activeTurnFilter={activeTurnFilter}
-                />
-              </div>
-
-              {selectedNode !== null ? (
-                <LazyInspectorHost
-                  node={selectedNode}
-                  registry={resolvedRegistry}
-                  apiBaseUrl={resolvedApiBaseUrl}
-                  onClose={handleCloseInspector}
-                  onUpdateNode={updateNode}
-                  onDeleteNode={removeNode}
-                />
-              ) : null}
-            </main>
-          </>
+          )
         ) : (
           <WorkspacePages
             activePage={activePage}

@@ -175,10 +175,14 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     expect(screen.queryByText('Parallel Fan-Out')).toBeNull();
     expect(screen.queryByText('Bounded Loop')).toBeNull();
 
-    // Navigate to Flows canvas
+    // Navigate to Flows directory, then open active Graph View
     fireEvent.click(screen.getByTestId('nav-item-flows'));
+    expect(screen.getByTestId('flows-overview-page')).toBeTruthy();
+    expect(screen.queryByTestId('flow-canvas')).toBeNull();
+    fireEvent.click(screen.getByTestId('flows-open-active-graph'));
 
     expect(screen.getByTestId('flow-workbench')).toBeTruthy();
+    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
     expect(screen.getByTestId('workbench-toolbar')).toBeTruthy();
     expect(screen.queryByTestId('template-parallel-fanout')).toBeNull();
     expect(screen.queryByTestId('template-bounded-loop')).toBeNull();
@@ -232,6 +236,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     });
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
+    fireEvent.click(screen.getByTestId('flows-open-active-graph'));
     expect(screen.queryByTestId('template-bounded-loop')).toBeNull();
     expect(screen.queryByTestId('template-parallel-fanout')).toBeNull();
 
@@ -308,6 +313,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       expect(mockApi.listFlowsMock).toHaveBeenCalledTimes(1);
     });
     fireEvent.click(screen.getByTestId('nav-item-flows'));
+    fireEvent.click(screen.getByTestId('flows-open-active-graph'));
 
     // Add a default Input node (emits Text) via palette button
     fireEvent.click(screen.getByTestId('palette-add-input'));
@@ -418,6 +424,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       />,
     );
     fireEvent.click(screen.getByTestId('nav-item-flows'));
+    fireEvent.click(screen.getByTestId('flows-open-active-graph'));
 
     expect(screen.queryByTestId('lazy-inspector-host')).toBeNull();
     expect(screen.queryByTestId('node-inspector-drawer')).toBeNull();
@@ -468,6 +475,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       />,
     );
     fireEvent.click(screen.getByTestId('nav-item-flows'));
+    fireEvent.click(screen.getByTestId('flows-open-active-graph'));
 
     // 1. Save flow -> PUT /api/flows/{id}
     fireEvent.click(screen.getByTestId('toolbar-save'));
@@ -650,10 +658,12 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       expect(container.querySelector('input[type="password"]')).toBeNull();
     }
 
-    // Click Flows to return to the canvas workbench
+    // Click Flows to open FlowsOverviewPage, then open active Graph View
     fireEvent.click(screen.getByTestId('nav-item-flows'));
-    expect(screen.getByTestId('flow-canvas')).toBeTruthy();
+    expect(screen.getByTestId('flows-overview-page')).toBeTruthy();
     expect(screen.queryByTestId('page-library')).toBeNull();
+    fireEvent.click(screen.getByTestId('flows-open-active-graph'));
+    expect(screen.getByTestId('flow-canvas')).toBeTruthy();
 
     // Toggle sidebar collapse and expand
     const toggleBtn = screen.getByTestId('sidebar-toggle');
@@ -755,6 +765,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       expect(mockApi.listFlowsMock).toHaveBeenCalledTimes(1);
     });
     fireEvent.click(screen.getByTestId('nav-item-flows'));
+    fireEvent.click(screen.getByTestId('flows-open-active-graph'));
 
     // Load Bounded Loop graph
     act(() => {
