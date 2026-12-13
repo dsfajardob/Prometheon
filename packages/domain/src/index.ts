@@ -18,3 +18,6 @@ export * from './harnessClasses';
 export * from './flowEngineClass';
 export * from './flowTemplatesLibrary';
 export * from './harnessApiClient';
+export * from './definitionRegistry';
+export * from './kanbanRules';
+export * from './nodeReplacement';

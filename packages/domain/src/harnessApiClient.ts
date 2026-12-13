@@ -35,6 +35,7 @@ import {
   parseAgentProfile,
   parseCliProviderId,
   parseInvocationBudgets,
+  parseNullableAgentBackingKind,
   parseNullableEffortLevel,
   parseOutputContract,
   parseToolPermissions,
@@ -51,6 +52,7 @@ import {
   fetchVoid,
   normalizeBaseUrl,
   parseOutputKind,
+  Spec002ApiError,
 } from './wireHelpers';
 
 export interface HarnessConfigApiClient {
@@ -72,6 +74,16 @@ export interface HarnessConfigApiClient {
   ) => Promise<FlowConfigFileDocument>;
   readonly duplicateFlowTemplate?: (templateId: FlowId) => Promise<FlowGraph>;
   readonly deleteFlowTemplate?: (templateId: FlowId) => Promise<void>;
+  readonly importFlowConfig?: (
+    config: FlowConfigFile,
+    asTemplate?: boolean,
+  ) => Promise<FlowGraph>;
+  readonly exportFlowConfig?: (
+    flowId: FlowId,
+    isTemplate?: boolean,
+  ) => Promise<FlowConfigFile>;
+  readonly importAgentConfig?: (config: AgentConfigFile) => Promise<AgentProfile>;
+  readonly exportAgentConfig?: (agentId: AgentId) => Promise<AgentConfigFile>;
 }
 
 export interface FullHarnessConfigApiClient extends HarnessConfigApiClient {
@@ -83,6 +95,16 @@ export interface FullHarnessConfigApiClient extends HarnessConfigApiClient {
   ): Promise<FlowConfigFileDocument>;
   duplicateFlowTemplate(templateId: FlowId): Promise<FlowGraph>;
   deleteFlowTemplate(templateId: FlowId): Promise<void>;
+  importFlowConfig(
+    config: FlowConfigFile,
+    asTemplate?: boolean,
+  ): Promise<FlowGraph>;
+  exportFlowConfig(
+    flowId: FlowId,
+    isTemplate?: boolean,
+  ): Promise<FlowConfigFile>;
+  importAgentConfig(config: AgentConfigFile): Promise<AgentProfile>;
+  exportAgentConfig(agentId: AgentId): Promise<AgentConfigFile>;
 }
 
 function parseHarnessCommandSpec(
@@ -126,9 +148,12 @@ function parseHarnessClassDescriptor(
   };
 }
 
-function parseAgentConfigFile(value: unknown, field: string): AgentConfigFile {
+export function parseAgentConfigFile(
+  value: unknown,
+  field: string = 'AgentConfigFile',
+): AgentConfigFile {
   const rec = expectRecord(value, field);
-  return {
+  const base: AgentConfigFile = {
     schema_version: expectNumber(
       rec['schema_version'],
       `${field}.schema_version`,
@@ -161,6 +186,34 @@ function parseAgentConfigFile(value: unknown, field: string): AgentConfigFile {
       `${field}.capabilities`,
     ),
     budgets: parseInvocationBudgets(rec['budgets'], `${field}.budgets`),
+  };
+
+  return {
+    ...base,
+    ...(rec['backing_kind'] !== undefined
+      ? {
+          backing_kind: parseNullableAgentBackingKind(
+            rec['backing_kind'],
+            `${field}.backing_kind`,
+          ),
+        }
+      : {}),
+    ...(rec['icon_glyph'] !== undefined
+      ? {
+          icon_glyph: expectNullableString(
+            rec['icon_glyph'],
+            `${field}.icon_glyph`,
+          ),
+        }
+      : {}),
+    ...(rec['icon_color'] !== undefined
+      ? {
+          icon_color: expectNullableString(
+            rec['icon_color'],
+            `${field}.icon_color`,
+          ),
+        }
+      : {}),
   };
 }
 
@@ -246,6 +299,7 @@ function parseFlowAgentBindingDef(
 ): FlowAgentBindingDef {
   const rec = expectRecord(value, field);
   const rawConsults = rec['consult_agent_names'];
+  const rawOutputGlobs = rec['output_globs'];
   return {
     node_id: expectString(rec['node_id'], `${field}.node_id`),
     label: expectString(rec['label'], `${field}.label`),
@@ -276,6 +330,14 @@ function parseFlowAgentBindingDef(
       rawConsults === undefined || rawConsults === null
         ? null
         : expectStringArray(rawConsults, `${field}.consult_agent_names`),
+    ...(rawOutputGlobs !== undefined
+      ? {
+          output_globs:
+            rawOutputGlobs === null
+              ? null
+              : expectStringArray(rawOutputGlobs, `${field}.output_globs`),
+        }
+      : {}),
     position: parseNodePosition(rec['position'], `${field}.position`),
   };
 }
@@ -497,6 +559,71 @@ export function createHarnessConfigApiClient(
       return fetchVoid(
         `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(templateId)}`,
         { method: 'DELETE' },
+      );
+    },
+
+    importFlowConfig(
+      config: FlowConfigFile,
+      asTemplate?: boolean,
+    ): Promise<FlowGraph> {
+      const targetIsTemplate = asTemplate ?? config.is_template;
+      const endpoint = targetIsTemplate
+        ? `${normalizedBase}/api/flow-graph-templates/import`
+        : `${normalizedBase}/api/flows/import`;
+      return fetchJson(
+        endpoint,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...config, is_template: targetIsTemplate }),
+        },
+        (raw) => parseFlowGraph(raw, 'FlowGraph'),
+      );
+    },
+
+    exportFlowConfig(
+      flowId: FlowId,
+      isTemplate?: boolean,
+    ): Promise<FlowConfigFile> {
+      const endpoint =
+        isTemplate === true
+          ? `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(flowId)}/config-file`
+          : `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/config-file`;
+      return fetchJson(endpoint, { method: 'GET' }, (raw) =>
+        parseFlowConfigFileDocument(raw, 'FlowConfigFileDocument').config,
+      );
+    },
+
+    importAgentConfig(config: AgentConfigFile): Promise<AgentProfile> {
+      return fetchJson(
+        `${normalizedBase}/api/agents/import`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(config),
+        },
+        (raw) => parseAgentProfile(raw, 'AgentProfile'),
+      );
+    },
+
+    exportAgentConfig(agentId: AgentId): Promise<AgentConfigFile> {
+      return fetchJson(
+        `${normalizedBase}/api/agents/${encodeURIComponent(agentId)}/config-file`,
+        { method: 'GET' },
+        (raw) => {
+          const doc = parseAgentConfigFileDocument(
+            raw,
+            'AgentConfigFileDocument',
+          );
+          if (doc.config === null || doc.config === undefined) {
+            throw new Spec002ApiError(
+              404,
+              `Agent "${agentId}" does not have an exportable declarative config file.`,
+              [],
+            );
+          }
+          return doc.config;
+        },
       );
     },
   };

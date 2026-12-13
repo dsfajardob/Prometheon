@@ -298,6 +298,17 @@ function createEndpointNode(
   };
 }
 
+export function deriveEndTerminationTurnId(graph: FlowGraph): string | null {
+  const turns = graph.ui_meta?.turns ?? [];
+  if (turns.length === 0) {
+    return null;
+  }
+  const sortedTurns = [...turns].sort(
+    (a, b) => a.order_index - b.order_index,
+  );
+  return sortedTurns[sortedTurns.length - 1]?.id ?? null;
+}
+
 export function getNodeCardDimensions(node: FlowNode): NodeCardDimensions {
   if ('Start' in node.kind || 'End' in node.kind) {
     return { width: ENDPOINT_WIDTH, height: ENDPOINT_HEIGHT };
@@ -1133,12 +1144,13 @@ export function autoLayoutFlowGraph(graph: FlowGraph): FlowGraph {
       }
     }
 
-    const populatedContainers = turnContainers.filter(
-      (container) => container.memberNodeIds.length > 0,
-    );
+    const finalTurnId = deriveEndTerminationTurnId(intermediateGraph);
+    const finalTurnContainer =
+      finalTurnId !== null
+        ? turnContainers.find((container) => container.turn.id === finalTurnId)
+        : undefined;
     const anchorTurn =
-      populatedContainers[populatedContainers.length - 1] ??
-      turnContainers[turnContainers.length - 1];
+      finalTurnContainer ?? turnContainers[turnContainers.length - 1];
     const endCenterY =
       anchorTurn !== undefined
         ? anchorTurn.y + anchorTurn.height / 2
@@ -1529,6 +1541,10 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
             node.ui_meta.consult_agent_names !== null
               ? [...node.ui_meta.consult_agent_names]
               : null,
+          output_globs:
+            node.kind.Harness.output_globs.length > 0
+              ? [...node.kind.Harness.output_globs]
+              : null,
           position: { ...node.position },
         });
         continue;
@@ -1553,18 +1569,28 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
       throw new Error(`Unsupported node kind: ${String(unreachable)}`);
     }
 
-    const connections: FlowConnectionDef[] = normalized.edges.map((edge) => {
-      const interaction: EdgeInteraction = edge.interaction ?? 'OutputHandoff';
-      return {
-        id: edge.id,
-        from_node: edge.source_node,
-        from_port: edge.source_port,
-        to_node: edge.target_node,
-        to_port: edge.target_port,
-        kind: edge.kind,
-        interaction,
-      };
-    });
+    const endNodeIds = new Set<NodeId>(
+      normalized.nodes
+        .filter((node) => 'End' in node.kind)
+        .map((node) => node.id),
+    );
+    const connections: FlowConnectionDef[] = normalized.edges
+      .filter(
+        (edge) =>
+          !endNodeIds.has(edge.source_node) && !endNodeIds.has(edge.target_node),
+      )
+      .map((edge) => {
+        const interaction: EdgeInteraction = edge.interaction ?? 'OutputHandoff';
+        return {
+          id: edge.id,
+          from_node: edge.source_node,
+          from_port: edge.source_port,
+          to_node: edge.target_node,
+          to_port: edge.target_port,
+          kind: edge.kind,
+          interaction,
+        };
+      });
 
     const isTemplate =
       options?.isTemplate ?? normalized.ui_meta?.is_template ?? false;
@@ -1663,7 +1689,11 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
           cli_bin: agentDef.cli_bin,
           args_template: [...agentDef.args_template],
           prompt_template: agentDef.prompt_template,
-          output_globs: [],
+          output_globs:
+            agentDef.output_globs !== undefined &&
+            agentDef.output_globs !== null
+              ? [...agentDef.output_globs]
+              : [],
         },
       };
       const ports = createDefaultPortsForKind(kind);
@@ -1693,25 +1723,32 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
       });
     }
 
-    nodes.push(
-      createEndpointNode(
+    nodes.push({
+      ...createEndpointNode(
         config.end_node.node_id,
         config.end_node.label,
         config.end_node.position.x,
         config.end_node.position.y,
         { End: {} },
       ),
-    );
+      inputs: [],
+      outputs: [],
+    });
 
-    const edges: FlowEdge[] = config.connections.map((conn) => ({
-      id: conn.id,
-      source_node: conn.from_node,
-      source_port: conn.from_port,
-      target_node: conn.to_node,
-      target_port: conn.to_port,
-      kind: conn.kind,
-      interaction: conn.interaction,
-    }));
+    const endNodeId = config.end_node.node_id;
+    const edges: FlowEdge[] = config.connections
+      .filter(
+        (conn) => conn.from_node !== endNodeId && conn.to_node !== endNodeId,
+      )
+      .map((conn) => ({
+        id: conn.id,
+        source_node: conn.from_node,
+        source_port: conn.from_port,
+        target_node: conn.to_node,
+        target_port: conn.to_port,
+        kind: conn.kind,
+        interaction: conn.interaction,
+      }));
 
     const rounds: FlowRoundDef[] = config.rounds.map((round) => ({
       id: round.id,
