@@ -71,6 +71,7 @@ Compile-time `pnpm` workspace micro-modules wired via TypeScript 7 project refer
 | --- | --- |
 | [`tests/fixtures/`](tests/fixtures) | Cross-platform deterministic fake CLI harness (`fake-harness`, `fake-harness.cmd`, `fake-harness.mjs`) simulating file edits, globbed artifacts, token usage JSON, iteration-gated pass conditions, quota warning/exhaustion signals, log bursts, and grandchild process cleanup. Automated tests never invoke paid CLIs. |
 | [`scripts/`](scripts) | `verify-types.mjs` (runs `export-types --check` for CI/local drift verification) and `vitest.setup.ts` (`1440x900` desktop viewport baseline for frontend tests). |
+| [`Makefile`](Makefile) | One-command shortcuts for running dev (`make dev`), production (`make prod`), desktop (`make dev-desktop` / `make prod-desktop`), builds (`make build`), and full checks (`make check`). |
 
 ---
 
@@ -85,6 +86,27 @@ Compile-time `pnpm` workspace micro-modules wired via TypeScript 7 project refer
 ---
 
 ## Quickstart
+
+### Makefile Shortcuts
+
+After running `pnpm install`, use the root [`Makefile`](Makefile) for day-to-day dev and prod runs:
+
+```bash
+make dev           # Build & run flow-daemon (127.0.0.1:3000) + Vite dev server (http://127.0.0.1:5173)
+make prod          # Build frontend + release flow-daemon serving SPA & API at http://127.0.0.1:3000
+make dev-desktop   # Run Vite dev server + Tauri v2 desktop window
+make prod-desktop  # Build frontend + release Tauri v2 desktop window
+make build         # Build production frontend bundle + release flow-daemon binary
+make check         # Run full Rust + Specta + TS 7 + oxlint + Vitest verification suite
+make help          # List targets and default variables
+```
+
+Override defaults inline to run isolated instances side by side:
+
+```bash
+make dev PORT=3001 VITE_PORT=5174 DATA_DIR=/tmp/prometheon-2
+make prod PORT=4000 DATA_DIR=/tmp/prometheon-prod MAX_CONCURRENCY=8
+```
 
 ### 1. Install Dependencies
 
