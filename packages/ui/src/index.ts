@@ -10,11 +10,29 @@ export type { DrawerShellProps } from './DrawerShell';
 export { ErrorBanner } from './ErrorBanner';
 export type { ErrorBannerProps } from './ErrorBanner';
 
+export { FieldErrorText } from './FieldErrorText';
+export type { FieldErrorTextProps } from './FieldErrorText';
+
+export { IdenticonAvatar, computeIdenticonCells } from './IdenticonAvatar';
+export type {
+  IdenticonAvatarProps,
+  IdenticonCellsResult,
+} from './IdenticonAvatar';
+
+export { NativeSelect } from './NativeSelect';
+export type {
+  NativeSelectOption,
+  NativeSelectProps,
+} from './NativeSelect';
+
 export { Panel } from './Panel';
 export type { PanelProps } from './Panel';
 
 export { PortPill } from './PortPill';
 export type { PortPillProps, UiPortDataType } from './PortPill';
+
+export { PromptTextarea } from './PromptTextarea';
+export type { PromptTextareaProps } from './PromptTextarea';
 
 export {
   NodeStatusBadge,
