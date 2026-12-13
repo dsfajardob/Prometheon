@@ -175,33 +175,33 @@ function getFallbackPortStyle(dataType: PortDataType): PortRailStyle {
   switch (dataType) {
     case 'Text':
       return {
-        handleClass: '!bg-sky-400 !border-2 !border-slate-950',
-        pillClass: 'border-sky-500/45 bg-slate-950/90 text-sky-200',
+        handleClass: '!bg-sky-400 !border-2 !border-zinc-950',
+        pillClass: 'border-sky-500/45 bg-[#0b0b0d]/90 text-sky-200',
         dotClass: 'bg-sky-400',
       };
     case 'Json':
       return {
-        handleClass: '!bg-violet-400 !border-2 !border-slate-950',
-        pillClass: 'border-violet-500/45 bg-slate-950/90 text-violet-200',
+        handleClass: '!bg-violet-400 !border-2 !border-zinc-950',
+        pillClass: 'border-violet-500/45 bg-[#0b0b0d]/90 text-violet-200',
         dotClass: 'bg-violet-400',
       };
     case 'Asset':
       return {
-        handleClass: '!bg-emerald-400 !border-2 !border-slate-950',
-        pillClass: 'border-emerald-500/45 bg-slate-950/90 text-emerald-200',
+        handleClass: '!bg-emerald-400 !border-2 !border-zinc-950',
+        pillClass: 'border-emerald-500/45 bg-[#0b0b0d]/90 text-emerald-200',
         dotClass: 'bg-emerald-400',
       };
     case 'Workspace':
       return {
-        handleClass: '!bg-amber-400 !border-2 !border-slate-950',
-        pillClass: 'border-amber-500/45 bg-slate-950/90 text-amber-200',
+        handleClass: '!bg-amber-400 !border-2 !border-zinc-950',
+        pillClass: 'border-amber-500/45 bg-[#0b0b0d]/90 text-amber-200',
         dotClass: 'bg-amber-400',
       };
     case 'Any':
       return {
-        handleClass: '!bg-slate-400 !border-2 !border-slate-950',
-        pillClass: 'border-slate-600/70 bg-slate-950/90 text-slate-200',
-        dotClass: 'bg-slate-400',
+        handleClass: '!bg-zinc-400 !border-2 !border-zinc-950',
+        pillClass: 'border-zinc-700/80 bg-[#0b0b0d]/90 text-zinc-200',
+        dotClass: 'bg-zinc-400',
       };
     default:
       return dataType satisfies never;
@@ -220,8 +220,8 @@ function getInputPortStyle(port: PortSpec): PortRailStyle {
   }
   if (port.id === CANONICAL_PORTS.LOOP_IN) {
     return {
-      handleClass: '!bg-sky-400 !border-2 !border-slate-950',
-      pillClass: 'border-sky-500/45 bg-slate-950/90 text-sky-200',
+      handleClass: '!bg-sky-400 !border-2 !border-zinc-950',
+      pillClass: 'border-sky-500/45 bg-[#0b0b0d]/90 text-sky-200',
       dotClass: 'bg-sky-400',
     };
   }
@@ -231,22 +231,22 @@ function getInputPortStyle(port: PortSpec): PortRailStyle {
 function getOutputPortStyle(port: PortSpec): PortRailStyle {
   if (port.id === CANONICAL_PORTS.LOOP_CONTINUE) {
     return {
-      handleClass: '!bg-cyan-400 !border-2 !border-slate-950',
-      pillClass: 'border-cyan-500/45 bg-slate-950/90 text-cyan-200',
+      handleClass: '!bg-cyan-400 !border-2 !border-zinc-950',
+      pillClass: 'border-cyan-500/45 bg-[#0b0b0d]/90 text-cyan-200',
       dotClass: 'bg-cyan-400',
     };
   }
   if (port.id === CANONICAL_PORTS.LOOP_EXIT) {
     return {
-      handleClass: '!bg-emerald-400 !border-2 !border-slate-950',
-      pillClass: 'border-emerald-500/45 bg-slate-950/90 text-emerald-200',
+      handleClass: '!bg-emerald-400 !border-2 !border-zinc-950',
+      pillClass: 'border-emerald-500/45 bg-[#0b0b0d]/90 text-emerald-200',
       dotClass: 'bg-emerald-400',
     };
   }
   if (port.id === CANONICAL_PORTS.LOOP_BREAK_REASON) {
     return {
-      handleClass: '!bg-violet-400 !border-2 !border-slate-950',
-      pillClass: 'border-violet-500/45 bg-slate-950/90 text-violet-200',
+      handleClass: '!bg-violet-400 !border-2 !border-zinc-950',
+      pillClass: 'border-violet-500/45 bg-[#0b0b0d]/90 text-violet-200',
       dotClass: 'bg-violet-400',
     };
   }
@@ -391,7 +391,7 @@ export function LoopPackageContainer(
           {/* Center/Right: Iteration progress, runtime telemetry, and + Add Step */}
           <div className="flex flex-wrap items-center justify-end gap-1.5">
             {maxIterations !== undefined ? (
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/35 bg-slate-950/80 px-2 py-0.5">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/35 bg-[#0b0b0d]/85 px-2 py-0.5">
                 <span
                   data-testid={`node-iteration-${node.id}`}
                   className="font-mono text-[11px] font-medium leading-4 whitespace-nowrap tabular-nums text-violet-200"
@@ -405,7 +405,7 @@ export function LoopPackageContainer(
                   aria-valuemax={maxIterations}
                   aria-valuenow={Math.min(currentIteration, maxIterations)}
                   data-testid={`loop-iteration-progress-${node.id}`}
-                  className="h-1.5 w-14 overflow-hidden rounded-full bg-slate-800"
+                  className="h-1.5 w-14 overflow-hidden rounded-full bg-zinc-800"
                 >
                   <div
                     className={joinClassNames(
@@ -483,7 +483,7 @@ export function LoopPackageContainer(
 
         {/* Policy Breaker Metadata Strip */}
         {policy !== null ? (
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 pt-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/80 pt-2 text-[11px]">
             <Badge tone="accent" testId={`loop-max-iters-${node.id}`}>
               <span className="font-mono tabular-nums">
                 max {String(policy.max_iterations)}{' '}
@@ -492,20 +492,20 @@ export function LoopPackageContainer(
             </Badge>
             <Badge tone="neutral" testId={`loop-timeout-${node.id}`}>
               <Clock
-                className="h-3 w-3 shrink-0 text-slate-400"
+                className="h-3 w-3 shrink-0 text-zinc-400"
                 aria-hidden="true"
               />
               <span className="font-mono tabular-nums">{timeoutText}</span>
             </Badge>
             <span
               data-testid={`loop-token-budget-${node.id}`}
-              className="inline-flex items-center rounded-full border border-slate-800 bg-slate-950/75 px-2 py-0.5 font-mono text-[10px] leading-4 text-slate-300"
+              className="inline-flex items-center rounded-full border border-zinc-800 bg-[#0b0b0d]/85 px-2 py-0.5 font-mono text-[10px] leading-4 text-zinc-300"
             >
               {tokenBudgetText}
             </span>
             <span
               data-testid={`loop-predicate-count-${node.id}`}
-              className="inline-flex items-center rounded-full border border-slate-800 bg-slate-950/75 px-2 py-0.5 font-mono text-[10px] leading-4 text-slate-300"
+              className="inline-flex items-center rounded-full border border-zinc-800 bg-[#0b0b0d]/85 px-2 py-0.5 font-mono text-[10px] leading-4 text-zinc-300"
             >
               {String(predicateCount)}{' '}
               {predicateCount === 1 ? 'predicate' : 'predicates'}
@@ -525,7 +525,7 @@ export function LoopPackageContainer(
               <span
                 data-testid={`loop-predicate-preview-${node.id}`}
                 title={formatPredicateSummary(firstPredicate)}
-                className="max-w-[200px] truncate rounded border border-slate-800 bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] leading-4 text-slate-400"
+                className="max-w-[200px] truncate rounded border border-zinc-800 bg-[#0b0b0d]/80 px-1.5 py-0.5 font-mono text-[10px] leading-4 text-zinc-400"
               >
                 {formatPredicateSummary(firstPredicate)}
               </span>
@@ -540,7 +540,7 @@ export function LoopPackageContainer(
             ) : null}
           </div>
         ) : (
-          <p className="border-t border-slate-800/80 pt-1.5 text-xs text-rose-300">
+          <p className="border-t border-zinc-800/80 pt-1.5 text-xs text-rose-300">
             Mismatched node kind for LoopController plugin.
           </p>
         )}

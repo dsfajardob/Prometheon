@@ -399,7 +399,10 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
         </div>
         <p
           data-testid={`input-preview-${node.id}`}
-          className="line-clamp-2 break-words font-mono text-[11px] leading-4 text-zinc-300"
+          className={joinClassNames(
+            'break-words font-mono text-[11px] leading-4 text-zinc-300',
+            selected ? 'line-clamp-3' : 'line-clamp-1',
+          )}
           title={summary.primary}
         >
           {summary.primary}
