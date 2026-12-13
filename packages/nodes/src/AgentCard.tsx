@@ -159,10 +159,14 @@ export function AgentCard(props: AgentCardProps): ReactElement {
   const isArchived = uiMeta?.archived ?? false;
   const quotaWindows = !compact ? (uiMeta?.quota_windows ?? []) : [];
 
+  const isDirectClass = uiMeta?.backing_kind === 'CliHarnessClass';
+  const hasNanoBanana =
+    uiMeta?.capabilities?.includes('nano-banana') ?? false;
   const isRawCli =
-    agent.runtime.runtime_kind === 'cli_harness' &&
-    agent.runtime.system_prompt.trim() === '' &&
-    agent.runtime.main_prompt.trim() === '';
+    isDirectClass ||
+    (agent.runtime.runtime_kind === 'cli_harness' &&
+      agent.runtime.system_prompt.trim() === '' &&
+      agent.runtime.main_prompt.trim() === '');
   const hasShell =
     agent.runtime.runtime_kind === 'cli_harness' && agent.runtime.tools.shell;
 
@@ -386,14 +390,40 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             </span>
           ) : null}
 
+          {isDirectClass ? (
+            <span
+              data-testid={`agent-backing-class-badge-${agent.id}`}
+              title={uiMeta?.harness_class ?? 'Direct CLI Harness Class'}
+              className="inline-flex items-center rounded-full border border-zinc-700 bg-zinc-900/90 px-2 py-0.5 font-mono text-[11px] font-medium leading-4 text-zinc-300 whitespace-nowrap"
+            >
+              Class
+            </span>
+          ) : null}
+
+          {hasNanoBanana ? (
+            <span
+              data-testid={`agent-nano-banana-badge-${agent.id}`}
+              className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium leading-4 text-amber-300 whitespace-nowrap"
+            >
+              Nano Banana
+            </span>
+          ) : null}
+
           <span
             data-testid={`agent-output-badge-${agent.id}`}
+            title={
+              outputKind === 'Cards'
+                ? 'Kanban board cards output placeholder'
+                : undefined
+            }
             className={joinClassNames(
               'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap',
               outputBadge.className,
             )}
           >
-            {outputBadge.label}
+            {outputKind === 'Cards'
+              ? `${outputBadge.label} · Placeholder`
+              : outputBadge.label}
           </span>
 
           {hasShell ? (

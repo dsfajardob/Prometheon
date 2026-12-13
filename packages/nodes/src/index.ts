@@ -56,12 +56,17 @@ export {
   AGENT_CATEGORIES_META,
   AGENT_ICON_COLORS,
   AGENT_ICON_GLYPHS,
+  buildPreviewAgentConfigJson,
   createDefaultAgentUiMetadata,
   getAgentCategoryMeta,
   getAgentIconColorMeta,
+  getDefaultProviderBinaryName,
   getDefaultProviderDisplayName,
+  getHarnessClassNameForProvider,
   getOutputKindBadgeStyle,
+  getPersonalizedCommandsForProvider,
   isAgentCliMissing,
+  runFallbackHarnessCommand,
 } from './agentHelpers';
 export type {
   AgentBuilderPreset,

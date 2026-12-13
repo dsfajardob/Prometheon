@@ -32,8 +32,11 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
 
     const registry = createPluginRegistry(STARTER_NODE_PLUGINS, []);
     expect(registry.nodes.Input.kind).toBe('Input');
+    expect(registry.nodes.Input.displayName).toBe('Input');
     expect(registry.nodes.Harness.kind).toBe('Harness');
+    expect(registry.nodes.Harness.displayName).toBe('Agent');
     expect(registry.nodes.LoopController.kind).toBe('LoopController');
+    expect(registry.nodes.LoopController.displayName).toBe('Loop');
   });
 
   it('extracts QuotaStatus UI props and formats all BreakReason variants exhaustively', () => {
@@ -207,7 +210,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
 
     render(<ConfigEditor node={node} onChange={onChange} />);
 
-    fireEvent.click(screen.getByTestId('input-mode-Workspace'));
+    fireEvent.click(screen.getByTestId('input-media-kind-Workspace'));
 
     expect(onChange).toHaveBeenCalledTimes(1);
     const updated = onChange.mock.calls[0]?.[0];
@@ -222,6 +225,58 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       expect(value !== 'Skip' && 'Workspace' in value).toBe(true);
     }
     expect(updated.outputs[0]?.data_type).toBe('Workspace');
+    expect(updated.ui_meta?.input_media_kind).toBe('Workspace');
+  });
+
+  it('switches InputNode cleanly across Workspace, Text, Code, Image, and Video and renders media-kind badge', () => {
+    const initial = inputNodePlugin.createDefaultNode('in_media', { x: 0, y: 0 });
+    const onChange = vi.fn<(updated: FlowNode) => void>();
+    const ConfigEditor = inputNodePlugin.ConfigEditorComponent;
+    const InputCard = inputNodePlugin.CardComponent;
+
+    expect(ConfigEditor).toBeDefined();
+    if (ConfigEditor === undefined) {
+      return;
+    }
+
+    const { rerender } = render(
+      <ConfigEditor node={initial} onChange={onChange} />,
+    );
+
+    const sequence: Array<{
+      readonly mediaKind: 'Workspace' | 'Code' | 'Image' | 'Video' | 'Text';
+      readonly expectedPortType: 'Workspace' | 'Text' | 'Asset';
+    }> = [
+      { mediaKind: 'Workspace', expectedPortType: 'Workspace' },
+      { mediaKind: 'Code', expectedPortType: 'Text' },
+      { mediaKind: 'Image', expectedPortType: 'Asset' },
+      { mediaKind: 'Video', expectedPortType: 'Asset' },
+      { mediaKind: 'Text', expectedPortType: 'Text' },
+    ];
+
+    let currentNode = initial;
+    for (const step of sequence) {
+      fireEvent.click(
+        screen.getByTestId(`input-media-kind-${step.mediaKind}`),
+      );
+      const latest = onChange.mock.calls[onChange.mock.calls.length - 1]?.[0];
+      expect(latest).toBeDefined();
+      if (latest === undefined) {
+        return;
+      }
+      expect(latest.outputs[0]?.data_type).toBe(step.expectedPortType);
+      expect(latest.ui_meta?.input_media_kind).toBe(step.mediaKind);
+      currentNode = latest;
+      rerender(<ConfigEditor node={currentNode} onChange={onChange} />);
+
+      const { unmount } = renderInReactFlow(
+        <InputCard node={currentNode} selected={false} runtime={undefined} />,
+      );
+      expect(screen.getByTestId('input-node-media-badge').textContent).toBe(
+        step.mediaKind,
+      );
+      unmount();
+    }
   });
 
   it('renders HarnessNode card with handles and RolledBack + QuotaStatus.Exhausted telemetry', () => {
@@ -602,5 +657,118 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     );
     expect(container.querySelector('[data-handleid="metrics"]')).not.toBeNull();
     expect(container.querySelector('input[type="password"]')).toBeNull();
+  });
+
+  it('Agent node card renders visible OutputKind badges (Code, Asset, Any, Cards, Verdict, Text) and Turn badge', () => {
+    const baseAgent = harnessNodePlugin.createDefaultNode('agent_card_1', {
+      x: 100,
+      y: 100,
+    });
+    const AgentCardComp = harnessNodePlugin.CardComponent;
+
+    const cases: Array<{
+      readonly outputKind: 'Code' | 'Asset' | 'Any' | 'Cards' | 'Verdict' | 'Text';
+      readonly expectedLabel: string;
+      readonly turnId: string | null;
+    }> = [
+      { outputKind: 'Code', expectedLabel: 'Output: Code', turnId: 'turn-1' },
+      { outputKind: 'Asset', expectedLabel: 'Output: Asset', turnId: 'turn-2' },
+      { outputKind: 'Any', expectedLabel: 'Output: Any', turnId: null },
+      {
+        outputKind: 'Cards',
+        expectedLabel: 'Output: Cards (Placeholder)',
+        turnId: 'turn-pm',
+      },
+      { outputKind: 'Verdict', expectedLabel: 'Output: Verdict', turnId: 'turn-qa' },
+      { outputKind: 'Text', expectedLabel: 'Output: Text', turnId: 'turn-spec' },
+    ];
+
+    for (const entry of cases) {
+      const node: FlowNode = {
+        ...baseAgent,
+        label: `Agent ${entry.outputKind}`,
+        ui_meta: {
+          agent_role: 'Configured Role',
+          agent_output_kind: entry.outputKind,
+          turn_id: entry.turnId,
+        },
+      };
+      const { unmount } = renderInReactFlow(
+        <AgentCardComp node={node} selected={false} runtime={undefined} />,
+      );
+
+      expect(screen.getByTestId('agent-node-output-kind').textContent).toBe(
+        entry.expectedLabel,
+      );
+      if (entry.turnId !== null) {
+        expect(screen.getByTestId('agent-node-turn-badge').textContent).toContain(
+          entry.turnId,
+        );
+      } else {
+        expect(screen.queryByTestId('agent-node-turn-badge')).toBeNull();
+      }
+      unmount();
+    }
+  });
+
+  it('Agent ConfigEditor updates OutputKind, Turn ID, and Agent Preset / Role', () => {
+    const node = harnessNodePlugin.createDefaultNode('agent_cfg', { x: 0, y: 0 });
+    const onChange = vi.fn<(updated: FlowNode) => void>();
+    const ConfigEditor = harnessNodePlugin.ConfigEditorComponent;
+
+    expect(ConfigEditor).toBeDefined();
+    if (ConfigEditor === undefined) {
+      return;
+    }
+
+    render(<ConfigEditor node={node} onChange={onChange} />);
+
+    fireEvent.click(screen.getByTestId('agent-node-preset-nano-banana-artist'));
+    const presetUpdated = onChange.mock.calls[0]?.[0];
+    expect(presetUpdated?.label).toBe('Nano Banana Artist');
+    expect(presetUpdated?.ui_meta?.agent_output_kind).toBe('Asset');
+    if (presetUpdated !== undefined && 'Harness' in presetUpdated.kind) {
+      expect(presetUpdated.kind.Harness.cli_bin).toBe('agy');
+    }
+
+    fireEvent.change(screen.getByTestId('agent-node-output-select'), {
+      target: { value: 'Cards' },
+    });
+    const outputUpdated = onChange.mock.calls[1]?.[0];
+    expect(outputUpdated?.ui_meta?.agent_output_kind).toBe('Cards');
+
+    fireEvent.change(screen.getByTestId('agent-node-turn-input'), {
+      target: { value: 'turn-42' },
+    });
+    const turnUpdated = onChange.mock.calls[2]?.[0];
+    expect(turnUpdated?.ui_meta?.turn_id).toBe('turn-42');
+  });
+
+  it('LoopPackageContainer shows loop_member_ids agent count and break guard summary', () => {
+    const baseLoop = loopControllerNodePlugin.createDefaultNode('loop_members', {
+      x: 0,
+      y: 0,
+    });
+    const loopWithMembers: FlowNode = {
+      ...baseLoop,
+      ui_meta: {
+        loop_member_ids: ['agent-dev', 'agent-qa'],
+      },
+    };
+
+    renderInReactFlow(
+      <LoopPackageContainer
+        node={loopWithMembers}
+        selected={false}
+        runtime={undefined}
+      />,
+    );
+
+    expect(
+      screen.getByTestId('loop-member-count-loop_members').textContent,
+    ).toBe('2 agents in loop');
+    expect(
+      screen.getByTestId('loop-guards-summary-loop_members').textContent,
+    ).toContain('5 rounds');
   });
 });

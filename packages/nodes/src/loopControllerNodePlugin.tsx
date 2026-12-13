@@ -731,9 +731,9 @@ function LoopControllerNodeConfigEditor(
 
 export const loopControllerNodePlugin: NodePlugin = {
   kind: 'LoopController',
-  displayName: 'Loop Guard',
+  displayName: 'Loop',
   description:
-    'Guards bounded cycle iterations via data predicates, timeouts, token budgets, and quota breaks.',
+    'Guards bounded cycle iterations between agents via max rounds, timeouts, token budgets, data predicates, and quota breaks.',
   accentClass: LOOP_ACCENT_CLASS,
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const policy: LoopPolicy = {
@@ -759,7 +759,7 @@ export const loopControllerNodePlugin: NodePlugin = {
     const ports = createDefaultPortsForKind(kind);
     return {
       id,
-      label: 'Loop Guard',
+      label: 'Loop',
       position,
       kind,
       inputs: ports.inputs,

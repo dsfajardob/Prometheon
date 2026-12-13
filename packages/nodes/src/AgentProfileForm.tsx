@@ -5,7 +5,9 @@ import {
   ALL_OUTPUT_KINDS,
 } from '@prometheon/contracts';
 import type {
+  AgentBackingKind,
   AgentCategory,
+  AgentConfigFileDocument,
   AgentId,
   AgentProfile,
   AgentRuntimeConfig,
@@ -14,6 +16,8 @@ import type {
   CreateAgentProfileRequest,
   DetectedProvider,
   EffortLevel,
+  ExecuteHarnessCommandRequest,
+  ExecuteHarnessCommandResponse,
   OutputContract,
   OutputKind,
   PlanQuotaWindow,
@@ -33,11 +37,13 @@ import {
 import type { NativeSelectOption } from '@prometheon/ui';
 import {
   Archive,
+  Code2,
   FlaskConical,
   History,
   Plus,
   ShieldCheck,
   Sparkles,
+  Terminal,
   Trash2,
   TriangleAlert,
   X,
@@ -47,17 +53,22 @@ import {
   AGENT_CATEGORIES_META,
   AGENT_ICON_COLORS,
   AGENT_ICON_GLYPHS,
+  buildPreviewAgentConfigJson,
   createDefaultAgentUiMetadata,
   getAgentCategoryMeta,
   getAgentIconColorMeta,
   getAllProviderEntries,
   getCatalogModelsForProvider,
+  getDefaultProviderBinaryName,
+  getHarnessClassNameForProvider,
+  getPersonalizedCommandsForProvider,
   getSupportedEffortsForModel,
   isSafeRelativePath,
   parseCliProviderId,
   parseDelimitedList,
   parseEffortLevel,
   resolveProviderDisplayName,
+  runFallbackHarnessCommand,
 } from './agentHelpers';
 import type { AgentBuilderPreset } from './agentHelpers';
 import { joinClassNames } from './classNames';
@@ -187,6 +198,13 @@ export interface AgentProfileFormProps {
   ) => void | Promise<void>;
   readonly onCancel: () => void;
   readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
+  readonly onExecuteHarnessCommand?:
+    | ((
+        agentId: AgentId,
+        req: ExecuteHarnessCommandRequest,
+      ) => Promise<ExecuteHarnessCommandResponse>)
+    | undefined;
+  readonly configDocument?: AgentConfigFileDocument | null | undefined;
   readonly availableFallbackModels?: readonly string[] | undefined;
   readonly librarySkills?: readonly AgentNamedItem[] | undefined;
   readonly mcpServers?: readonly AgentNamedItem[] | undefined;
@@ -665,11 +683,73 @@ function buildRuntimePayload(
   };
 }
 
+function buildPreviewProfileSnapshot(
+  values: AgentFormValues,
+  initialAgent: AgentProfile | null | undefined,
+  effectiveProjectId: ProjectId | null,
+  effectiveEffort: EffortLevel | null,
+): AgentProfile {
+  const parsedTimeout =
+    parseStrictNonNegInt(values.timeoutSecsText) ?? DEFAULT_TIMEOUT_SECS;
+  const parsedMaxTurns =
+    values.maxTurnsText.trim().length > 0
+      ? parseStrictNonNegInt(values.maxTurnsText)
+      : null;
+  const parsedMaxConsults =
+    values.maxConsultsText.trim().length > 0
+      ? parseStrictNonNegInt(values.maxConsultsText)
+      : null;
+
+  const existingMeta = initialAgent?.ui_meta;
+  const uiMeta: AgentUiMetadata = {
+    category: values.category,
+    archived: values.archived,
+    icon_glyph: values.iconGlyph.trim().length > 0 ? values.iconGlyph : null,
+    icon_color: values.iconColor.trim().length > 0 ? values.iconColor : null,
+    brain_write: values.brainWrite,
+    stop_on_repeat: values.stopOnRepeat,
+    fallback_models: [...values.fallbackModels],
+    fallback_when_judging: values.fallbackWhenJudging,
+    quota_windows: [...values.quotaWindows],
+    ...(existingMeta?.backing_kind !== undefined
+      ? { backing_kind: existingMeta.backing_kind }
+      : {}),
+    ...(existingMeta?.harness_class !== undefined
+      ? { harness_class: existingMeta.harness_class }
+      : {}),
+    ...(existingMeta?.config_file_path !== undefined
+      ? { config_file_path: existingMeta.config_file_path }
+      : {}),
+    ...(existingMeta?.capabilities !== undefined
+      ? { capabilities: existingMeta.capabilities }
+      : {}),
+  };
+
+  return {
+    id: initialAgent?.id ?? 'agt_preview_draft',
+    project_id: effectiveProjectId,
+    name: values.name.trim() || 'Draft Agent',
+    role: values.role.trim() || 'Configured Agent',
+    avatar_cas_hash: values.avatarCasHash,
+    runtime: buildRuntimePayload(values, effectiveEffort),
+    output_contract: buildOutputContract(values),
+    budgets: {
+      timeout_secs: parsedTimeout,
+      max_turns: parsedMaxTurns,
+      max_consults: parsedMaxConsults,
+    },
+    ui_meta: uiMeta,
+    created_at_utc_ms: initialAgent?.created_at_utc_ms ?? 0,
+    updated_at_utc_ms: initialAgent?.updated_at_utc_ms ?? 0,
+  };
+}
+
 function buildSubmissionPayload(
   values: AgentFormValues,
   isEditing: boolean,
   effectiveProjectId: ProjectId | null,
   effectiveEffort: EffortLevel | null,
+  existingUiMeta: AgentUiMetadata | null | undefined,
 ): CreateAgentProfileRequest | UpdateAgentProfileRequest {
   const parsedTimeout =
     parseStrictNonNegInt(values.timeoutSecsText) ?? DEFAULT_TIMEOUT_SECS;
@@ -692,6 +772,18 @@ function buildSubmissionPayload(
     fallback_models: [...values.fallbackModels],
     fallback_when_judging: values.fallbackWhenJudging,
     quota_windows: [...values.quotaWindows],
+    ...(existingUiMeta?.backing_kind !== undefined
+      ? { backing_kind: existingUiMeta.backing_kind }
+      : {}),
+    ...(existingUiMeta?.harness_class !== undefined
+      ? { harness_class: existingUiMeta.harness_class }
+      : {}),
+    ...(existingUiMeta?.config_file_path !== undefined
+      ? { config_file_path: existingUiMeta.config_file_path }
+      : {}),
+    ...(existingUiMeta?.capabilities !== undefined
+      ? { capabilities: existingUiMeta.capabilities }
+      : {}),
   };
 
   const shared: UpdateAgentProfileRequest = {
@@ -731,6 +823,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     onSubmit,
     onCancel,
     onDelete,
+    onExecuteHarnessCommand,
+    configDocument,
     availableFallbackModels,
     librarySkills = [],
     mcpServers = [],
@@ -768,6 +862,15 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     readonly ok: boolean;
     readonly summary: string;
   } | null>(null);
+  const [isConfigJsonOpen, setIsConfigJsonOpen] = useState<boolean>(false);
+  const [runningHarnessCmd, setRunningHarnessCmd] = useState<string | null>(
+    null,
+  );
+  const [harnessCommandOutput, setHarnessCommandOutput] =
+    useState<ExecuteHarnessCommandResponse | null>(null);
+  const [harnessCommandError, setHarnessCommandError] = useState<string | null>(
+    null,
+  );
 
   if (lastTrackedKey !== trackedKey) {
     setLastTrackedKey(trackedKey);
@@ -780,6 +883,10 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     setIsBuilderOpen(false);
     setIsVersionsOpen(false);
     setTestResult(null);
+    setIsConfigJsonOpen(false);
+    setRunningHarnessCmd(null);
+    setHarnessCommandOutput(null);
+    setHarnessCommandError(null);
   } else if (!hadProvidersOnInit && providers.length > 0) {
     setHadProvidersOnInit(true);
     if (isEditing && values.provider !== '' && values.isCustomModel) {
@@ -1176,6 +1283,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       isEditing,
       effectiveProjectId,
       resolvedEffortValue,
+      initialAgent?.ui_meta,
     );
     const maybePromise = onSubmit(payload);
     if (maybePromise !== undefined) {
@@ -1223,6 +1331,90 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
   const promptsAreEmpty =
     values.systemPrompt.trim() === '' && values.mainPrompt.trim() === '';
+
+  const activeProvider: CliProviderId | null =
+    values.agentKind === 'cli_harness' && values.provider !== ''
+      ? values.provider
+      : null;
+
+  const backingKind: AgentBackingKind =
+    configDocument?.backing_kind ??
+    initialAgent?.ui_meta?.backing_kind ??
+    'ConfigFile';
+
+  const resolvedHarnessClass: string | null =
+    activeProvider !== null
+      ? (configDocument?.harness_class ??
+        initialAgent?.ui_meta?.harness_class ??
+        getHarnessClassNameForProvider(activeProvider))
+      : null;
+
+  const resolvedBinaryName: string | null =
+    activeProvider !== null ? getDefaultProviderBinaryName(activeProvider) : null;
+
+  const resolvedConfigPath: string =
+    configDocument?.file_path ??
+    initialAgent?.ui_meta?.config_file_path ??
+    (isEditing ? `agents/${initialAgent.id}.json` : 'agents/draft-agent.json');
+
+  const personalizedCommands =
+    activeProvider !== null
+      ? getPersonalizedCommandsForProvider(activeProvider)
+      : [];
+
+  async function handleRunPersonalizedCommand(command: string): Promise<void> {
+    if (activeProvider === null || runningHarnessCmd !== null) {
+      return;
+    }
+    const snapshot = buildPreviewProfileSnapshot(
+      {
+        ...values,
+        effort: resolvedEffortValue,
+      },
+      initialAgent,
+      effectiveProjectId,
+      resolvedEffortValue,
+    );
+
+    if (onExecuteHarnessCommand !== undefined && isEditing) {
+      setRunningHarnessCmd(command);
+      setHarnessCommandError(null);
+      try {
+        const result = await onExecuteHarnessCommand(initialAgent.id, {
+          command,
+        });
+        setHarnessCommandOutput(result);
+      } catch (err: unknown) {
+        const message =
+          err instanceof Error ? err.message : 'Failed to execute harness command.';
+        setHarnessCommandError(message);
+      } finally {
+        setRunningHarnessCmd(null);
+      }
+      return;
+    }
+
+    setHarnessCommandError(null);
+    setHarnessCommandOutput(runFallbackHarnessCommand(snapshot, command));
+  }
+
+  const previewConfigJson: string =
+    configDocument?.raw_json !== undefined &&
+    configDocument.raw_json.trim().length > 0
+      ? configDocument.raw_json
+      : activeProvider !== null
+        ? buildPreviewAgentConfigJson(
+            buildPreviewProfileSnapshot(
+              {
+                ...values,
+                effort: resolvedEffortValue,
+              },
+              initialAgent,
+              effectiveProjectId,
+              resolvedEffortValue,
+            ),
+          )
+        : '';
 
   const displayHeading =
     values.name.trim().length > 0
@@ -2136,6 +2328,128 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
               </span>
             </label>
           </div>
+
+          {/* CLI Harness Class & Personalized Commands Panel */}
+          {activeProvider !== null && resolvedHarnessClass !== null ? (
+            <div
+              data-testid="agent-personalized-commands"
+              className="space-y-3 rounded-xl border border-zinc-800/90 bg-[#121215] p-3.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <Terminal
+                    className="h-3.5 w-3.5 shrink-0 text-zinc-400"
+                    aria-hidden="true"
+                  />
+                  <span className="font-mono text-xs font-medium text-zinc-100">
+                    {`${resolvedHarnessClass} (${resolvedBinaryName ?? ''})`}
+                  </span>
+                  <span
+                    className={joinClassNames(
+                      'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4',
+                      backingKind === 'CliHarnessClass'
+                        ? 'border-sky-500/35 bg-sky-500/10 text-sky-300'
+                        : 'border-zinc-700 bg-zinc-900 text-zinc-300',
+                    )}
+                  >
+                    {backingKind === 'CliHarnessClass'
+                      ? 'Direct CLI Harness Class'
+                      : `Config File -> ${resolvedHarnessClass}`}
+                  </span>
+                  {backingKind !== 'CliHarnessClass' ? (
+                    <span className="font-mono text-[11px] text-zinc-500">
+                      {resolvedConfigPath}
+                    </span>
+                  ) : null}
+                </div>
+
+                {backingKind !== 'CliHarnessClass' ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    testId="agent-toggle-config-json"
+                    onClick={(): void => {
+                      setIsConfigJsonOpen((prev) => !prev);
+                    }}
+                  >
+                    <Code2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {isConfigJsonOpen ? 'Hide Config JSON' : 'View Config JSON'}
+                    </span>
+                  </Button>
+                ) : null}
+              </div>
+
+              {isConfigJsonOpen && previewConfigJson.length > 0 ? (
+                <pre
+                  data-testid="agent-config-json-preview"
+                  className="max-h-64 overflow-auto rounded-lg border border-zinc-800 bg-[#0b0b0d] p-3 font-mono text-[11px] leading-relaxed text-zinc-300"
+                >
+                  {previewConfigJson}
+                </pre>
+              ) : null}
+
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-medium text-zinc-400">
+                  Personalized CLI Commands
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {personalizedCommands.map((cmd) => {
+                    const isRunningThis = runningHarnessCmd === cmd.command;
+                    return (
+                      <button
+                        key={cmd.command}
+                        type="button"
+                        title={cmd.description}
+                        disabled={runningHarnessCmd !== null}
+                        data-testid={`harness-cmd-${cmd.command}`}
+                        onClick={(): void => {
+                          void handleRunPersonalizedCommand(cmd.command);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1 text-xs text-zinc-200 transition-colors hover:border-zinc-600 hover:bg-zinc-800/80 disabled:cursor-wait disabled:opacity-60"
+                      >
+                        <span className="font-mono text-zinc-100">
+                          {cmd.command}
+                        </span>
+                        <span className="text-[11px] text-zinc-400">
+                          {isRunningThis ? 'Running...' : cmd.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {harnessCommandError !== null ? (
+                <div
+                  data-testid="harness-command-output"
+                  className="rounded-lg border border-rose-500/35 bg-rose-950/25 p-2.5 font-mono text-[11px] text-rose-200"
+                >
+                  {harnessCommandError}
+                </div>
+              ) : harnessCommandOutput !== null ? (
+                <div
+                  data-testid="harness-command-output"
+                  className="space-y-1.5 rounded-lg border border-zinc-800 bg-[#0b0b0d] p-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-mono text-zinc-300">
+                      {`${harnessCommandOutput.harness_class} · ${harnessCommandOutput.invoked_cli}`}
+                    </span>
+                    <span className="text-zinc-500">
+                      {harnessCommandOutput.live_host_output
+                        ? 'Live host CLI'
+                        : 'Local preview'}
+                    </span>
+                  </div>
+                  <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-zinc-200">
+                    {harnessCommandOutput.stdout}
+                  </pre>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </section>
       ) : (
         <section className="space-y-4">
@@ -2605,6 +2919,17 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
               id="agent-accepted-mimes-error"
               message={acceptedMimesError}
             />
+          </div>
+        ) : null}
+
+        {values.outputKind === 'Cards' ? (
+          <div
+            role="note"
+            data-testid="cards-placeholder-notice"
+            className="rounded-lg border border-orange-500/30 bg-orange-950/25 px-3 py-2 text-xs text-orange-200"
+          >
+            Kanban Cards placeholder — this PM output contract will materialize
+            board cards once Kanban card output execution is wired.
           </div>
         ) : null}
       </section>

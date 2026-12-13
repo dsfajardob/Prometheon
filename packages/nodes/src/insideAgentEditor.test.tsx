@@ -1,9 +1,19 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import type {
+  AgentConfigFileDocument,
+  AgentId,
   AgentProfile,
   CreateAgentProfileRequest,
   DetectedProvider,
   EffortLevel,
+  ExecuteHarnessCommandRequest,
+  ExecuteHarnessCommandResponse,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -334,5 +344,248 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
       recognized_framework: 'LangGraph',
       enabled: true,
     });
+  });
+
+  it('InsideAgentEditor renders personalized CLI harness commands, executes /status, /usage & /nano-banana, toggles Config JSON, and shows Cards placeholder notice', async () => {
+    const providers = makeProvidersFixture();
+    const nanoArtist = makeRichAgentFixture({
+      id: 'agt_01JNANOBANANA0000000000001',
+      name: 'Nano Banana Artist',
+      role: 'Visual & Asset Artist',
+      runtime: {
+        runtime_kind: 'cli_harness',
+        provider: 'Antigravity',
+        model: 'gemini-3.1-pro',
+        effort: 'High',
+        system_prompt: 'Create high-craft visual assets.',
+        main_prompt: 'Generate asset for {{brief}}.',
+        tools: {
+          read: true,
+          edit: true,
+          shell: false,
+          web: true,
+          library_item_ids: [],
+        },
+      },
+      output_contract: {
+        kind: 'asset',
+        accepted_mimes: ['image/png', 'model/gltf-binary'],
+      },
+      ui_meta: {
+        category: 'Artist',
+        archived: false,
+        icon_glyph: '*',
+        icon_color: 'amber',
+        brain_write: false,
+        stop_on_repeat: true,
+        fallback_models: [],
+        fallback_when_judging: false,
+        quota_windows: [],
+        backing_kind: 'ConfigFile',
+        harness_class: 'AntigravityHarness',
+        config_file_path: 'agents/agt_01JNANOBANANA0000000000001.json',
+        capabilities: ['nano-banana'],
+      },
+    });
+
+    const configDoc: AgentConfigFileDocument = {
+      agent_id: nanoArtist.id,
+      backing_kind: 'ConfigFile',
+      harness_class: 'AntigravityHarness',
+      file_path: 'agents/agt_01JNANOBANANA0000000000001.json',
+      config: null,
+      raw_json: JSON.stringify(
+        {
+          schema_version: 1,
+          harness_class: 'AntigravityHarness',
+          capabilities: ['nano-banana'],
+        },
+        null,
+        2,
+      ),
+    };
+
+    const onExecuteHarnessCommand = vi.fn<
+      (
+        agentId: AgentId,
+        req: ExecuteHarnessCommandRequest,
+      ) => Promise<ExecuteHarnessCommandResponse>
+    >(async (agentId, req) => ({
+      agent_id: agentId,
+      provider: 'Antigravity',
+      harness_class: 'AntigravityHarness',
+      command: req.command,
+      invoked_cli: `agy ${req.command}`,
+      live_host_output: true,
+      exit_code: 0,
+      stdout: `Live output for ${req.command}`,
+      executed_at_utc_ms: 1735689600000,
+    }));
+
+    const { rerender } = render(
+      <InsideAgentEditor
+        agent={nanoArtist}
+        providers={providers}
+        existingAgents={[nanoArtist]}
+        configDocument={configDoc}
+        onExecuteHarnessCommand={onExecuteHarnessCommand}
+        onSubmit={vi.fn<
+          (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
+        >()}
+        onCancel={vi.fn<() => void>()}
+      />,
+    );
+
+    const panel = screen.getByTestId('agent-personalized-commands');
+    expect(panel.textContent).toContain('AntigravityHarness (agy)');
+    expect(panel.textContent).toContain('Config File -> AntigravityHarness');
+    expect(panel.textContent).toContain(
+      'agents/agt_01JNANOBANANA0000000000001.json',
+    );
+
+    // Toggle declarative Config JSON preview
+    expect(screen.queryByTestId('agent-config-json-preview')).toBeNull();
+    fireEvent.click(screen.getByTestId('agent-toggle-config-json'));
+    const jsonPreview = screen.getByTestId('agent-config-json-preview');
+    expect(jsonPreview.textContent).toContain('"AntigravityHarness"');
+    expect(jsonPreview.textContent).toContain('"nano-banana"');
+
+    // Execute /status, /usage, and /nano-banana
+    expect(screen.getByTestId('harness-cmd-/status')).toBeDefined();
+    expect(screen.getByTestId('harness-cmd-/usage')).toBeDefined();
+    expect(screen.getByTestId('harness-cmd-/nano-banana')).toBeDefined();
+
+    fireEvent.click(screen.getByTestId('harness-cmd-/nano-banana'));
+    await waitFor(() => {
+      expect(screen.getByTestId('harness-command-output').textContent).toContain(
+        'Live output for /nano-banana',
+      );
+    });
+    expect(onExecuteHarnessCommand).toHaveBeenCalledWith(nanoArtist.id, {
+      command: '/nano-banana',
+    });
+
+    // Switch Output type to Cards -> displays Kanban placeholder notice
+    fireEvent.change(screen.getByLabelText('Output type'), {
+      target: { value: 'Cards' },
+    });
+    expect(screen.getByTestId('cards-placeholder-notice').textContent).toContain(
+      'Kanban Cards placeholder',
+    );
+
+    // Rerender as Direct CLI Harness Class without async callback -> uses fallback preview
+    const rawAgy = makeRichAgentFixture({
+      id: 'agt_01JRAWAGY0000000000000001',
+      name: 'Antigravity',
+      runtime: {
+        runtime_kind: 'cli_harness',
+        provider: 'Antigravity',
+        model: 'gemini-3.1-pro',
+        effort: 'High',
+        system_prompt: '',
+        main_prompt: '',
+        tools: {
+          read: true,
+          edit: true,
+          shell: true,
+          web: true,
+          library_item_ids: [],
+        },
+      },
+      output_contract: { kind: 'any' },
+      ui_meta: {
+        category: 'Cli',
+        archived: false,
+        icon_glyph: '*',
+        icon_color: 'sky',
+        brain_write: false,
+        stop_on_repeat: true,
+        fallback_models: [],
+        fallback_when_judging: false,
+        quota_windows: [],
+        backing_kind: 'CliHarnessClass',
+        harness_class: 'AntigravityHarness',
+        capabilities: ['nano-banana'],
+      },
+    });
+
+    rerender(
+      <InsideAgentEditor
+        agent={rawAgy}
+        providers={providers}
+        existingAgents={[rawAgy]}
+        onSubmit={vi.fn<
+          (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
+        >()}
+        onCancel={vi.fn<() => void>()}
+      />,
+    );
+
+    expect(
+      screen.getByTestId('agent-personalized-commands').textContent,
+    ).toContain('Direct CLI Harness Class');
+    expect(screen.queryByTestId('agent-toggle-config-json')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('harness-cmd-/status'));
+    expect(screen.getByTestId('harness-command-output').textContent).toContain(
+      'AntigravityHarness',
+    );
+  });
+
+  it('AgentCard renders Nano Banana pill, Cards · Placeholder badge, and Class indicator', () => {
+    const providers = makeProvidersFixture();
+    const pmAgent = makeRichAgentFixture({
+      id: 'agt_01JPM00000000000000000001',
+      name: 'PM',
+      role: 'Product Manager',
+      runtime: {
+        runtime_kind: 'cli_harness',
+        provider: 'Antigravity',
+        model: 'gemini-3.1-pro',
+        effort: 'High',
+        system_prompt: 'Plan milestones.',
+        main_prompt: 'Break down {{brief}}.',
+        tools: {
+          read: true,
+          edit: false,
+          shell: false,
+          web: true,
+          library_item_ids: [],
+        },
+      },
+      output_contract: {
+        kind: 'cards',
+        placeholder_note: 'Kanban board cards output placeholder',
+      },
+      ui_meta: {
+        category: 'Product',
+        archived: false,
+        icon_glyph: '✦',
+        icon_color: 'violet',
+        brain_write: false,
+        stop_on_repeat: true,
+        fallback_models: [],
+        fallback_when_judging: false,
+        quota_windows: [],
+        backing_kind: 'CliHarnessClass',
+        harness_class: 'AntigravityHarness',
+        capabilities: ['nano-banana'],
+      },
+    });
+
+    render(<AgentCard agent={pmAgent} providers={providers} />);
+
+    expect(
+      screen.getByTestId(`agent-nano-banana-badge-${pmAgent.id}`).textContent,
+    ).toBe('Nano Banana');
+    expect(
+      screen.getByTestId(`agent-output-badge-${pmAgent.id}`).textContent,
+    ).toBe('Cards · Placeholder');
+    expect(
+      screen.getByTestId(`agent-backing-class-badge-${pmAgent.id}`).textContent,
+    ).toBe('Class');
+    expect(
+      screen.getByTestId(`agent-raw-cli-badge-${pmAgent.id}`).textContent,
+    ).toBe('>_ Raw CLI');
   });
 });
