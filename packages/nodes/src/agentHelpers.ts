@@ -1,6 +1,8 @@
 import { ALL_CLI_PROVIDER_IDS } from '@prometheon/contracts';
 import type {
+  AgentCategory,
   AgentProfile,
+  AgentUiMetadata,
   CatalogModel,
   CliProviderId,
   DetectedProvider,
@@ -204,3 +206,362 @@ export function isSafeRelativePath(raw: string): boolean {
   }
   return hasContentSegment;
 }
+
+export interface AgentCategoryMeta {
+  readonly id: AgentCategory;
+  readonly label: string;
+  readonly shortIcon: string;
+  readonly displayBadge: string;
+  readonly description: string;
+  readonly badgeClassName: string;
+}
+
+const CATEGORY_META_MAP: Readonly<Record<AgentCategory, AgentCategoryMeta>> = {
+  None: {
+    id: 'None',
+    label: 'None',
+    shortIcon: '',
+    displayBadge: 'None',
+    description: 'Uncategorized agent without a specific library group.',
+    badgeClassName: 'border-zinc-700 bg-zinc-900 text-zinc-300',
+  },
+  Cli: {
+    id: 'Cli',
+    label: 'CLI',
+    shortIcon: '>_',
+    displayBadge: '>_ CLI',
+    description:
+      'Raw coding CLI with its own built-in behavior and no custom prompt.',
+    badgeClassName: 'border-sky-500/35 bg-sky-500/10 text-sky-300',
+  },
+  Dev: {
+    id: 'Dev',
+    label: 'Dev',
+    shortIcon: '</>',
+    displayBadge: '</> Dev',
+    description:
+      'Software engineering, architecture, and implementation agents.',
+    badgeClassName: 'border-indigo-500/35 bg-indigo-500/10 text-indigo-300',
+  },
+  Artist: {
+    id: 'Artist',
+    label: 'Artist',
+    shortIcon: '🎨',
+    displayBadge: '🎨 Artist',
+    description:
+      'Visual assets, 3D models, shaders, UI illustration, and media creation.',
+    badgeClassName: 'border-rose-500/35 bg-rose-500/10 text-rose-300',
+  },
+  Product: {
+    id: 'Product',
+    label: 'Product',
+    shortIcon: '📋',
+    displayBadge: '📋 Product',
+    description:
+      'Product specs, requirements, roadmaps, and acceptance criteria.',
+    badgeClassName: 'border-violet-500/35 bg-violet-500/10 text-violet-300',
+  },
+  Qa: {
+    id: 'Qa',
+    label: 'QA',
+    shortIcon: '🛡',
+    displayBadge: '🛡 QA',
+    description: 'Testing, verification, code review, and quality verdicts.',
+    badgeClassName: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300',
+  },
+  Research: {
+    id: 'Research',
+    label: 'Research',
+    shortIcon: '🔍',
+    displayBadge: '🔍 Research',
+    description: 'Codebase exploration, technical spikes, and synthesis.',
+    badgeClassName: 'border-amber-500/35 bg-amber-500/10 text-amber-300',
+  },
+  Writer: {
+    id: 'Writer',
+    label: 'Writer',
+    shortIcon: '✍',
+    displayBadge: '✍ Writer',
+    description: 'Documentation, changelogs, and technical writing.',
+    badgeClassName: 'border-teal-500/35 bg-teal-500/10 text-teal-300',
+  },
+};
+
+export const AGENT_CATEGORIES_META: readonly AgentCategoryMeta[] = [
+  CATEGORY_META_MAP.None,
+  CATEGORY_META_MAP.Cli,
+  CATEGORY_META_MAP.Dev,
+  CATEGORY_META_MAP.Artist,
+  CATEGORY_META_MAP.Product,
+  CATEGORY_META_MAP.Qa,
+  CATEGORY_META_MAP.Research,
+  CATEGORY_META_MAP.Writer,
+];
+
+export function getAgentCategoryMeta(
+  category: AgentCategory,
+): AgentCategoryMeta {
+  switch (category) {
+    case 'None':
+      return CATEGORY_META_MAP.None;
+    case 'Cli':
+      return CATEGORY_META_MAP.Cli;
+    case 'Dev':
+      return CATEGORY_META_MAP.Dev;
+    case 'Artist':
+      return CATEGORY_META_MAP.Artist;
+    case 'Product':
+      return CATEGORY_META_MAP.Product;
+    case 'Qa':
+      return CATEGORY_META_MAP.Qa;
+    case 'Research':
+      return CATEGORY_META_MAP.Research;
+    case 'Writer':
+      return CATEGORY_META_MAP.Writer;
+    default:
+      return category satisfies never;
+  }
+}
+
+export const AGENT_ICON_GLYPHS: readonly string[] = [
+  '*',
+  '⬡',
+  '>_',
+  'π',
+  '❖',
+  '◈',
+  '✦',
+  '⚙',
+];
+
+export interface AgentIconColorMeta {
+  readonly id: string;
+  readonly label: string;
+  readonly boxClassName: string;
+  readonly swatchClassName: string;
+}
+
+export const AGENT_ICON_COLORS: readonly AgentIconColorMeta[] = [
+  {
+    id: 'rose',
+    label: 'Rose',
+    boxClassName: 'border-rose-500/35 bg-rose-500/15 text-rose-300',
+    swatchClassName: 'bg-rose-500',
+  },
+  {
+    id: 'emerald',
+    label: 'Emerald',
+    boxClassName: 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300',
+    swatchClassName: 'bg-emerald-500',
+  },
+  {
+    id: 'sky',
+    label: 'Sky',
+    boxClassName: 'border-sky-500/35 bg-sky-500/15 text-sky-300',
+    swatchClassName: 'bg-sky-500',
+  },
+  {
+    id: 'indigo',
+    label: 'Indigo',
+    boxClassName: 'border-indigo-500/35 bg-indigo-500/15 text-indigo-300',
+    swatchClassName: 'bg-indigo-500',
+  },
+  {
+    id: 'violet',
+    label: 'Violet',
+    boxClassName: 'border-violet-500/35 bg-violet-500/15 text-violet-300',
+    swatchClassName: 'bg-violet-500',
+  },
+  {
+    id: 'amber',
+    label: 'Amber',
+    boxClassName: 'border-amber-500/35 bg-amber-500/15 text-amber-300',
+    swatchClassName: 'bg-amber-500',
+  },
+  {
+    id: 'zinc',
+    label: 'Carbon',
+    boxClassName: 'border-zinc-700 bg-zinc-800/80 text-zinc-200',
+    swatchClassName: 'bg-zinc-400',
+  },
+];
+
+export function getAgentIconColorMeta(
+  colorId: string | null | undefined,
+): AgentIconColorMeta {
+  const matched = AGENT_ICON_COLORS.find((item) => item.id === colorId);
+  if (matched !== undefined) {
+    return matched;
+  }
+  return {
+    id: 'rose',
+    label: 'Rose',
+    boxClassName: 'border-rose-500/35 bg-rose-500/15 text-rose-300',
+    swatchClassName: 'bg-rose-500',
+  };
+}
+
+export function createDefaultAgentUiMetadata(): AgentUiMetadata {
+  return {
+    category: 'None',
+    archived: false,
+    icon_glyph: null,
+    icon_color: null,
+    brain_write: false,
+    stop_on_repeat: true,
+    fallback_models: [],
+    fallback_when_judging: false,
+    quota_windows: [],
+  };
+}
+
+export function parseCliProviderId(raw: string): CliProviderId | '' {
+  switch (raw) {
+    case 'ClaudeCode':
+    case 'Codex':
+    case 'Antigravity':
+    case 'Pi':
+    case 'Hermes':
+    case 'OpenCode':
+      return raw;
+    default:
+      return '';
+  }
+}
+
+export function parseEffortLevel(raw: string): EffortLevel | null {
+  switch (raw) {
+    case 'Low':
+    case 'Medium':
+    case 'High':
+    case 'Max':
+      return raw;
+    default:
+      return null;
+  }
+}
+
+export interface AgentBuilderPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly name: string;
+  readonly role: string;
+  readonly category: AgentCategory;
+  readonly iconGlyph: string;
+  readonly iconColor: string;
+  readonly systemPrompt: string;
+  readonly mainPrompt: string;
+  readonly outputKind: OutputKind;
+  readonly tools: {
+    readonly read: boolean;
+    readonly edit: boolean;
+    readonly shell: boolean;
+    readonly web: boolean;
+  };
+}
+
+export const AGENT_BUILDER_PRESETS: readonly AgentBuilderPreset[] = [
+  {
+    id: 'raw-cli',
+    label: 'Raw CLI',
+    name: 'Raw CLI',
+    role: 'Raw coding CLI with its default behavior and no custom prompt',
+    category: 'Cli',
+    iconGlyph: '>_',
+    iconColor: 'sky',
+    systemPrompt: '',
+    mainPrompt: '',
+    outputKind: 'Code',
+    tools: { read: true, edit: true, shell: true, web: true },
+  },
+  {
+    id: 'architect',
+    label: 'Architect',
+    name: 'Architect',
+    role: 'Designs system architecture, module boundaries, data model, and API contracts',
+    category: 'Dev',
+    iconGlyph: '❖',
+    iconColor: 'violet',
+    systemPrompt:
+      'You are a Principal Systems Architect. Define strict types, module boundaries, and clear contracts before implementation.',
+    mainPrompt:
+      'Review {{requirement}} and produce an architectural specification in {{workspace_path}}.',
+    outputKind: 'Text',
+    tools: { read: true, edit: true, shell: false, web: false },
+  },
+  {
+    id: 'backend-dev',
+    label: 'Backend Dev',
+    name: 'Backend Dev',
+    role: 'Implements server endpoints, business logic, persistence, and backend tests',
+    category: 'Dev',
+    iconGlyph: '⚙',
+    iconColor: 'rose',
+    systemPrompt:
+      'You are a Senior Backend Engineer. Write strictly typed, deterministic, thoroughly tested server code.',
+    mainPrompt:
+      'Implement {{card.title}}: {{card.brief}}\n\nAcceptance criteria:\n{{card.acceptance_criteria}}',
+    outputKind: 'Code',
+    tools: { read: true, edit: true, shell: true, web: false },
+  },
+  {
+    id: 'frontend-dev',
+    label: 'Frontend Dev',
+    name: 'Frontend Dev',
+    role: 'Builds accessible React 19 + TypeScript UI components and interaction tests',
+    category: 'Dev',
+    iconGlyph: '◈',
+    iconColor: 'indigo',
+    systemPrompt:
+      'You are a Senior Frontend Engineer. Build sober, accessible, strictly typed React components.',
+    mainPrompt:
+      'Implement the UI changes for {{card.title}} inside {{workspace_path}}:\n{{card.brief}}',
+    outputKind: 'Code',
+    tools: { read: true, edit: true, shell: true, web: false },
+  },
+  {
+    id: 'pm',
+    label: 'PM',
+    name: 'Product Manager',
+    role: 'Translates user goals into crisp specs, tasks, and acceptance criteria',
+    category: 'Product',
+    iconGlyph: '✦',
+    iconColor: 'violet',
+    systemPrompt:
+      'You are a Product Manager. Write clear, actionable specifications with unambiguous acceptance criteria.',
+    mainPrompt:
+      'Draft the product specification for {{brief}} and save artifacts as needed.',
+    outputKind: 'Text',
+    tools: { read: true, edit: true, shell: false, web: true },
+  },
+  {
+    id: 'qa-reviewer',
+    label: 'QA Reviewer',
+    name: 'QA Reviewer',
+    role: 'Verifies implementations against specs, runs test suites, and emits verdicts',
+    category: 'Qa',
+    iconGlyph: '⬡',
+    iconColor: 'emerald',
+    systemPrompt:
+      'You are a strict QA Reviewer. Verify all acceptance criteria, edge cases, and tests before approving.',
+    mainPrompt:
+      'Audit {{card.title}} in {{workspace_path}} (iteration {{iteration}}/{{max_iterations}}) against:\n{{card.acceptance_criteria}}',
+    outputKind: 'Verdict',
+    tools: { read: true, edit: false, shell: true, web: false },
+  },
+  {
+    id: 'artist',
+    label: 'Artist',
+    name: 'Artist',
+    role: 'Generates visual assets, icons, illustrations, and 3D models',
+    category: 'Artist',
+    iconGlyph: '*',
+    iconColor: 'rose',
+    systemPrompt:
+      'You are a Creative Technical Artist. Produce clean, cohesive visual assets matching project style.',
+    mainPrompt:
+      'Create the requested visual deliverables for {{brief}} in {{workspace_path}}.',
+    outputKind: 'Asset',
+    tools: { read: true, edit: true, shell: false, web: true },
+  },
+];

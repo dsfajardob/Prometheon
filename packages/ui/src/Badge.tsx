@@ -19,11 +19,11 @@ export interface BadgeProps {
 function getToneClasses(tone: BadgeTone): string {
   switch (tone) {
     case 'neutral':
-      return 'border-slate-700 bg-slate-900/90 text-slate-300';
+      return 'border-zinc-800 bg-zinc-900/90 text-slate-300';
     case 'info':
       return 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300';
     case 'success':
-      return 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300';
+      return 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300';
     case 'warning':
       return 'border-amber-500/40 bg-amber-500/10 text-amber-300';
     case 'danger':
