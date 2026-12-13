@@ -10,9 +10,10 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AssetStore, CancelRunResponse, FlowGraph, HarnessAdapter, LogStream, NodeExecutionSnapshot,
-    NodeId, NodeRunStatus, QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink, RunId,
-    RunStatus, StartRunResponse, TokenUsage, WorktreeDriver,
+    AssetStore, CancelRunResponse, ContractResult, FlowGraph, HarnessAdapter, HarnessOutcome,
+    HarnessRequest, LogStream, NodeExecutionSnapshot, NodeId, NodeRunStatus, QuotaStatus,
+    RawLogChunk, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, StartRunResponse,
+    TokenUsage, WorktreeDriver,
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, validate_flow,
@@ -20,7 +21,7 @@ use flow_engine::{
 use flow_git_cas::list_leases_for_run;
 use flow_harnesses::LOG_COALESCE_INTERVAL_MS;
 use tokio::{
-    sync::{Mutex, RwLock, broadcast, watch},
+    sync::{Mutex, RwLock, broadcast, mpsc, watch},
     time::{Instant, MissedTickBehavior},
 };
 use tokio_util::sync::CancellationToken;
@@ -601,6 +602,27 @@ impl Drop for DoneGuard {
     }
 }
 
+/// Thin [`HarnessAdapter`] wrapper that redirects `req.workdir` into a Project's deliverable
+/// directory (`root_path` or `asset_output_subdir`) while keeping `req.scratch_dir` and
+/// `req.log_file` strictly isolated inside `{FLOW_DATA_DIR}`.
+struct ProjectWorkdirHarnessAdapter {
+    inner: Arc<dyn HarnessAdapter>,
+    target_workdir: PathBuf,
+}
+
+#[async_trait]
+impl HarnessAdapter for ProjectWorkdirHarnessAdapter {
+    async fn execute(
+        &self,
+        mut req: HarnessRequest,
+        log_tx: mpsc::Sender<RawLogChunk>,
+        cancel: CancellationToken,
+    ) -> ContractResult<HarnessOutcome> {
+        req.workdir = self.target_workdir.clone();
+        self.inner.execute(req, log_tx, cancel).await
+    }
+}
+
 #[derive(Default)]
 struct RunRegistry {
     handles: HashMap<RunId, ActiveRunHandle>,
@@ -643,6 +665,30 @@ impl RunManager {
     /// Validates `flow`, persists a `Queued` snapshot in SQLite, spawns [`FlowCoordinator`], and
     /// immediately returns [`StartRunResponse`].
     pub async fn start_run(&self, flow: FlowGraph) -> Result<StartRunResponse, DaemonError> {
+        self.start_run_with_adapter(flow, Arc::clone(&self.harness_adapter))
+            .await
+    }
+
+    /// Starts a validated [`FlowGraph`] whose harness executions materialize deliverables directly
+    /// inside `target_workdir` (e.g., a Project's `root_path` or `asset_output_subdir`) while
+    /// keeping scratch dirs, logs, SQLite state, and CAS blobs strictly inside `{FLOW_DATA_DIR}`.
+    pub async fn start_run_with_workdir(
+        &self,
+        flow: FlowGraph,
+        target_workdir: PathBuf,
+    ) -> Result<StartRunResponse, DaemonError> {
+        let adapter: Arc<dyn HarnessAdapter> = Arc::new(ProjectWorkdirHarnessAdapter {
+            inner: Arc::clone(&self.harness_adapter),
+            target_workdir,
+        });
+        self.start_run_with_adapter(flow, adapter).await
+    }
+
+    async fn start_run_with_adapter(
+        &self,
+        flow: FlowGraph,
+        harness_adapter: Arc<dyn HarnessAdapter>,
+    ) -> Result<StartRunResponse, DaemonError> {
         if let Err(errors) = validate_flow(&flow) {
             return Err(DaemonError::Validation(errors));
         }
@@ -696,7 +742,7 @@ impl RunManager {
             CoordinatorServices {
                 worktree_driver: Arc::clone(&self.worktree_driver),
                 asset_store: Arc::clone(&self.asset_store),
-                harness_adapter: Arc::clone(&self.harness_adapter),
+                harness_adapter,
                 event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
             },
         );

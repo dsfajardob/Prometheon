@@ -1,0 +1,1659 @@
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+
+use std::{
+    collections::HashMap,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use axum::{
+    body::{Body, to_bytes},
+    http::{Method, Request, StatusCode, header},
+};
+use flow_contracts::{
+    AgentProfile, AgentRuntimeConfig, ApiErrorEnvelope, CliProviderId, CopySpecToProjectRequest,
+    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
+    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider, EffortLevel,
+    FLOW_TEMPLATE_SINGLE_AGENT, FLOW_TEMPLATE_SOFTWARE_TEAM, FlowTemplate, FolderAccessMode,
+    InvocationBudgets, LinkedFolderInput, OutputContract, Project, ProjectFlowView, ProjectId,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, RunDetailsResponse,
+    RunSingleAgentFlowRequest, RunStatus, StartRunResponse, ToolPermissions,
+    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
+    UpdateProjectSpecRequest,
+};
+use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
+use flow_harnesses::{DEFAULT_CACHE_TTL, HostCliProviderDetector};
+use serde::de::DeserializeOwned;
+use tempfile::TempDir;
+use tokio::process::Command;
+use tower::ServiceExt;
+
+const MAX_TEST_BODY_BYTES: usize = 16 * 1024 * 1024;
+const ISOLATED_GIT_ENV_KEYS: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+];
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn nz(value: u32) -> NonZeroU32 {
+    NonZeroU32::new(value).unwrap_or(NonZeroU32::MIN)
+}
+
+fn fake_cli_provider_script() -> TestResult<PathBuf> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let script = manifest_dir.join("../../tests/fixtures/fake-cli-provider.mjs");
+    Ok(std::fs::canonicalize(script)?)
+}
+
+fn install_fake_cli_shim(
+    bin_dir: &Path,
+    binary_name: &str,
+    extra_args: &[&str],
+) -> TestResult<PathBuf> {
+    let fixture = fake_cli_provider_script()?;
+    let fixture_str = fixture.to_string_lossy();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let shim_path = bin_dir.join(binary_name);
+        let quoted_extra = extra_args
+            .iter()
+            .map(|arg| format!("'{}'", arg.replace('\'', "'\\''")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let script = if quoted_extra.is_empty() {
+            format!(
+                "#!/usr/bin/env sh\nexec node '{fixture_str}' --provider '{binary_name}' \"$@\"\n"
+            )
+        } else {
+            format!(
+                "#!/usr/bin/env sh\nexec node '{fixture_str}' --provider '{binary_name}' {quoted_extra} \"$@\"\n"
+            )
+        };
+        std::fs::write(&shim_path, script)?;
+        std::fs::set_permissions(&shim_path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(shim_path)
+    }
+
+    #[cfg(windows)]
+    {
+        let shim_path = bin_dir.join(format!("{binary_name}.cmd"));
+        let joined_extra = extra_args.join(" ");
+        let script = if joined_extra.is_empty() {
+            format!("@node \"{fixture_str}\" --provider {binary_name} %*\r\n")
+        } else {
+            format!("@node \"{fixture_str}\" --provider {binary_name} {joined_extra} %*\r\n")
+        };
+        std::fs::write(&shim_path, script)?;
+        Ok(shim_path)
+    }
+}
+
+async fn start_spec002_daemon(data_dir: &Path, bin_dir: &Path) -> TestResult<RunningDaemon> {
+    let detector = Arc::new(HostCliProviderDetector::with_options(
+        Some(vec![bin_dir.to_path_buf()]),
+        DEFAULT_CACHE_TTL,
+        Duration::from_millis(1_500),
+    ));
+
+    let daemon = start_daemon_with_detector(
+        DaemonConfig {
+            data_dir: data_dir.to_path_buf(),
+            host: "127.0.0.1".to_owned(),
+            port: 0,
+            max_concurrency: 4,
+            static_dir: None,
+        },
+        detector,
+    )
+    .await?;
+
+    Ok(daemon)
+}
+
+async fn send_raw(
+    daemon: &RunningDaemon,
+    method: Method,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> TestResult<(StatusCode, Vec<u8>)> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    let request = match body {
+        Some(payload) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            builder.body(Body::from(serde_json::to_vec(&payload)?))?
+        }
+        None => builder.body(Body::empty())?,
+    };
+    let response = daemon.router().oneshot(request).await?;
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), MAX_TEST_BODY_BYTES).await?;
+    Ok((status, bytes.to_vec()))
+}
+
+async fn send_json<T: DeserializeOwned>(
+    daemon: &RunningDaemon,
+    method: Method,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> TestResult<(StatusCode, T)> {
+    let (status, bytes) = send_raw(daemon, method, uri, body).await?;
+    let parsed: T = serde_json::from_slice(&bytes).map_err(|err| {
+        format!(
+            "failed to decode JSON response for {uri} (status {status}): {err}; raw='{}'",
+            String::from_utf8_lossy(&bytes)
+        )
+    })?;
+    Ok((status, parsed))
+}
+
+async fn run_git(cwd: &Path, args: &[&str]) -> TestResult {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(cwd)
+        .args(args)
+        .stdin(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0");
+    for key in ISOLATED_GIT_ENV_KEYS {
+        cmd.env_remove(key);
+    }
+
+    let output = cmd.output().await?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+async fn init_git_repo(dir: &Path, branch: &str) -> TestResult {
+    tokio::fs::create_dir_all(dir).await?;
+    run_git(dir, &["init"]).await?;
+    run_git(dir, &["checkout", "-B", branch]).await?;
+    tokio::fs::write(dir.join("README.md"), "# Spec 002 Repo\n").await?;
+    run_git(dir, &["add", "-A"]).await?;
+    run_git(
+        dir,
+        &[
+            "-c",
+            "user.name=Prometheon Test",
+            "-c",
+            "user.email=test@prometheon.local",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--no-verify",
+            "-m",
+            "initial commit",
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+fn dir_entry_names(dir: &Path) -> TestResult<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        names.push(entry.file_name().to_string_lossy().into_owned());
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn default_tools() -> ToolPermissions {
+    ToolPermissions {
+        read: true,
+        edit: true,
+        shell: true,
+        web: false,
+        library_item_ids: Vec::new(),
+    }
+}
+
+struct AgentDraft<'a> {
+    project_id: Option<ProjectId>,
+    name: &'a str,
+    role: &'a str,
+    provider: CliProviderId,
+    model: &'a str,
+    effort: Option<EffortLevel>,
+    system_prompt: &'a str,
+    main_prompt: &'a str,
+    output_contract: OutputContract,
+}
+
+impl AgentDraft<'_> {
+    fn into_request(self) -> CreateAgentProfileRequest {
+        CreateAgentProfileRequest {
+            project_id: self.project_id,
+            name: self.name.to_owned(),
+            role: self.role.to_owned(),
+            avatar_cas_hash: None,
+            runtime: AgentRuntimeConfig::CliHarness {
+                provider: self.provider,
+                model: self.model.to_owned(),
+                effort: self.effort,
+                system_prompt: self.system_prompt.to_owned(),
+                main_prompt: self.main_prompt.to_owned(),
+                tools: default_tools(),
+            },
+            output_contract: self.output_contract,
+            budgets: InvocationBudgets {
+                timeout_secs: nz(300),
+                max_turns: Some(nz(6)),
+                max_consults: Some(2),
+            },
+        }
+    }
+}
+
+async fn poll_run_until_terminal(
+    daemon: &RunningDaemon,
+    run_id: &str,
+    timeout: Duration,
+) -> TestResult<RunDetailsResponse> {
+    let started = Instant::now();
+    loop {
+        let (status, details): (StatusCode, RunDetailsResponse) =
+            send_json(daemon, Method::GET, &format!("/api/runs/{run_id}"), None).await?;
+        assert_eq!(status, StatusCode::OK);
+        match details.summary.status {
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => return Ok(details),
+            RunStatus::Queued | RunStatus::Running => {
+                if started.elapsed() > timeout {
+                    return Err(format!(
+                        "timed out waiting for run '{run_id}' to finish (last status: {:?})",
+                        details.summary.status
+                    )
+                    .into());
+                }
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("flow-data");
+    let bin_dir = tmp.path().join("fake-bin");
+    tokio::fs::create_dir_all(&bin_dir).await?;
+    let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
+
+    // 1. Writable Git repo project
+    let git_dir = tmp.path().join("git-project");
+    init_git_repo(&git_dir, "feat/ac1-branch").await?;
+
+    let (status, git_project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Git Workspace".to_owned(),
+            description: "Backed by a git repo".to_owned(),
+            root_path: git_dir.clone(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(git_project.id.as_str().starts_with("prj_"));
+    assert_eq!(git_project.root_path, tokio::fs::canonicalize(&git_dir).await?);
+    assert_eq!(git_project.asset_output_subdir, ".");
+    assert_eq!(git_project.core_instruction, DEFAULT_CORE_INSTRUCTION);
+    assert!(git_project.core_instruction.contains("## Global rules"));
+    assert!(git_project.core_instruction.contains("## Architecture guidelines"));
+    assert!(git_project.core_instruction.contains("## Working with the folders"));
+    assert_eq!(git_project.linked_folders.len(), 1);
+    let primary = git_project
+        .linked_folders
+        .first()
+        .ok_or("expected primary linked folder")?;
+    assert!(primary.is_primary_output);
+    assert_eq!(primary.access, FolderAccessMode::ReadWrite);
+    assert!(primary.is_writable_on_disk);
+    assert_eq!(primary.label, "Project Root");
+    assert_eq!(primary.git_branch.as_deref(), Some("feat/ac1-branch"));
+
+    // Clean Repo Guarantee: zero orchestrator files inside git_dir
+    assert_eq!(dir_entry_names(&git_dir)?, vec![".git", "README.md"]);
+
+    // Seeded 2 Base Flow bindings appear for the project
+    let (flows_status, flows): (StatusCode, Vec<ProjectFlowView>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/projects/{}/flows", git_project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(flows_status, StatusCode::OK);
+    assert_eq!(flows.len(), 2);
+    assert_eq!(flows[0].template.id.as_str(), FLOW_TEMPLATE_SINGLE_AGENT);
+    assert_eq!(flows[1].template.id.as_str(), FLOW_TEMPLATE_SOFTWARE_TEAM);
+
+    // Duplicate root_path -> 409 Conflict on root_path
+    let (dup_status, dup_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Duplicate Git Workspace".to_owned(),
+            description: String::new(),
+            root_path: git_dir.clone(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(dup_status, StatusCode::CONFLICT);
+    assert_eq!(dup_err.status, 409);
+    assert!(
+        dup_err
+            .fields
+            .iter()
+            .any(|f| f.field == "root_path" && f.code == "duplicate_root_path"),
+        "expected duplicate_root_path error, got {dup_err:?}"
+    );
+
+    // 2. Non-Git writable asset directory -> git_branch == None, zero clutter
+    let non_git_dir = tmp.path().join("asset-studio");
+    tokio::fs::create_dir_all(&non_git_dir).await?;
+    let (ng_status, non_git_project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Asset Studio".to_owned(),
+            description: "Non-git folder".to_owned(),
+            root_path: non_git_dir.clone(),
+            asset_output_subdir: Some("outputs".to_owned()),
+        })?),
+    )
+    .await?;
+    assert_eq!(ng_status, StatusCode::CREATED);
+    assert_eq!(non_git_project.asset_output_subdir, "outputs");
+    let ng_primary = non_git_project
+        .linked_folders
+        .first()
+        .ok_or("expected non-git primary folder")?;
+    assert!(ng_primary.is_writable_on_disk);
+    assert_eq!(ng_primary.git_branch, None);
+    assert!(
+        dir_entry_names(&non_git_dir)?.is_empty(),
+        "non-git project root must remain completely empty"
+    );
+
+    // 3. Invalid directory & unsafe asset_output_subdir -> 422
+    let (bad_status, bad_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Broken".to_owned(),
+            description: String::new(),
+            root_path: tmp.path().join("missing-dir"),
+            asset_output_subdir: Some("../escape".to_owned()),
+        })?),
+    )
+    .await?;
+    assert_eq!(bad_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        bad_err
+            .fields
+            .iter()
+            .any(|f| f.field == "root_path" && f.code == "invalid_directory")
+    );
+    assert!(
+        bad_err
+            .fields
+            .iter()
+            .any(|f| f.field == "asset_output_subdir" && f.code == "invalid_relative_path")
+    );
+
+    // 4. Read-only directory (0o555 on Unix) -> 422 mapped to root_path (folder_not_writable)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let ro_dir = tmp.path().join("readonly-root");
+        tokio::fs::create_dir_all(&ro_dir).await?;
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555))?;
+
+        let ro_res: TestResult<(StatusCode, ApiErrorEnvelope)> = send_json(
+            &daemon,
+            Method::POST,
+            "/api/projects",
+            Some(serde_json::to_value(CreateProjectRequest {
+                name: "Locked Repo".to_owned(),
+                description: String::new(),
+                root_path: ro_dir.clone(),
+                asset_output_subdir: None,
+            })?),
+        )
+        .await;
+
+        // Also test PATCH linking read-only folder as ReadOnly (allowed) vs ReadWrite (rejected)
+        let patch_ro_ok: TestResult<(StatusCode, Project)> = send_json(
+            &daemon,
+            Method::PATCH,
+            &format!("/api/projects/{}", git_project.id),
+            Some(serde_json::to_value(UpdateProjectRequest {
+                name: Some("Git Workspace Renamed".to_owned()),
+                description: None,
+                asset_output_subdir: None,
+                core_instruction: None,
+                linked_folders: Some(vec![
+                    LinkedFolderInput {
+                        id: Some(primary.id.clone()),
+                        path: git_dir.clone(),
+                        label: "Project Root".to_owned(),
+                        is_primary_output: true,
+                        access: FolderAccessMode::ReadWrite,
+                        description: "Primary".to_owned(),
+                    },
+                    LinkedFolderInput {
+                        id: None,
+                        path: ro_dir.clone(),
+                        label: "Read-Only Reference".to_owned(),
+                        is_primary_output: false,
+                        access: FolderAccessMode::ReadOnly,
+                        description: "Design assets".to_owned(),
+                    },
+                ]),
+            })?),
+        )
+        .await;
+
+        let patch_ro_rw_err: TestResult<(StatusCode, ApiErrorEnvelope)> = send_json(
+            &daemon,
+            Method::PATCH,
+            &format!("/api/projects/{}", git_project.id),
+            Some(serde_json::to_value(UpdateProjectRequest {
+                name: None,
+                description: None,
+                asset_output_subdir: None,
+                core_instruction: None,
+                linked_folders: Some(vec![
+                    LinkedFolderInput {
+                        id: Some(primary.id.clone()),
+                        path: git_dir.clone(),
+                        label: "Project Root".to_owned(),
+                        is_primary_output: true,
+                        access: FolderAccessMode::ReadWrite,
+                        description: String::new(),
+                    },
+                    LinkedFolderInput {
+                        id: None,
+                        path: ro_dir.clone(),
+                        label: "Should Reject".to_owned(),
+                        is_primary_output: false,
+                        access: FolderAccessMode::ReadWrite,
+                        description: String::new(),
+                    },
+                ]),
+            })?),
+        )
+        .await;
+
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755))?;
+
+        let (ro_status, ro_err) = ro_res?;
+        assert_eq!(ro_status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(ro_err.status, 422);
+        assert!(
+            ro_err
+                .fields
+                .iter()
+                .any(|f| f.field == "root_path" && f.code == "folder_not_writable"),
+            "expected folder_not_writable on root_path, got {ro_err:?}"
+        );
+        assert!(dir_entry_names(&ro_dir)?.is_empty());
+
+        let (ok_status, patched_proj) = patch_ro_ok?;
+        assert_eq!(ok_status, StatusCode::OK);
+        assert_eq!(patched_proj.name, "Git Workspace Renamed");
+        assert_eq!(patched_proj.linked_folders.len(), 2);
+        assert!(!patched_proj.linked_folders[1].is_writable_on_disk);
+        assert_eq!(
+            patched_proj.linked_folders[1].access,
+            FolderAccessMode::ReadOnly
+        );
+
+        let (rw_err_status, rw_err) = patch_ro_rw_err?;
+        assert_eq!(rw_err_status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            rw_err
+                .fields
+                .iter()
+                .any(|f| f.code == "folder_not_writable"),
+            "expected folder_not_writable when linking RO dir as ReadWrite, got {rw_err:?}"
+        );
+    }
+
+    // 5. GET /api/projects returns both projects with refreshed folder status
+    let (list_status, projects): (StatusCode, Vec<Project>) =
+        send_json(&daemon, Method::GET, "/api/projects", None).await?;
+    assert_eq!(list_status, StatusCode::OK);
+    assert_eq!(projects.len(), 2);
+
+    // 6. DELETE /api/projects/{id} deletes DB row ONLY and never touches user files on disk
+    let (del_status, _) = send_raw(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/projects/{}", git_project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(del_status, StatusCode::NO_CONTENT);
+    assert!(
+        git_dir.join("README.md").is_file(),
+        "deleting project metadata must never delete user files on disk"
+    );
+
+    let (missing_status, missing_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/projects/{}", git_project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(missing_status, StatusCode::NOT_FOUND);
+    assert_eq!(missing_err.status, 404);
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ac2_spec_versioning_copy_to_project_and_archived_guard() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("flow-data");
+    let bin_dir = tmp.path().join("fake-bin");
+    let project_dir = tmp.path().join("spec-project");
+    tokio::fs::create_dir_all(&bin_dir).await?;
+    tokio::fs::create_dir_all(&project_dir).await?;
+    let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
+
+    let (proj_status, project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Spec Demo".to_owned(),
+            description: String::new(),
+            root_path: project_dir.clone(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(proj_status, StatusCode::CREATED);
+
+    // Create v1 spec
+    let (create_status, created): (StatusCode, ProjectSpecDetail) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/specs", project.id),
+        Some(serde_json::to_value(CreateProjectSpecRequest {
+            title: "Product Spec".to_owned(),
+            markdown_body: "# Product Spec v1\nInitial requirements.\n".to_owned(),
+            author_label: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(create_status, StatusCode::CREATED);
+    assert!(created.spec.id.as_str().starts_with("spc_"));
+    assert_eq!(created.spec.status, ProjectSpecStatus::Draft);
+    assert_eq!(created.spec.current_version, 1);
+    assert_eq!(created.versions.len(), 1);
+    assert_eq!(created.versions[0].author_label, "user");
+
+    // Zero files written to root_path before clicking "Copy to project"
+    assert!(
+        dir_entry_names(&project_dir)?.is_empty(),
+        "creating a spec must not touch root_path"
+    );
+
+    // Edit markdown appends v2 while keeping v1 intact
+    let (patch_status, updated): (StatusCode, ProjectSpecDetail) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/specs/{}", created.spec.id),
+        Some(serde_json::to_value(UpdateProjectSpecRequest {
+            title: Some("Product Spec Revised".to_owned()),
+            status: Some(ProjectSpecStatus::InProgress),
+            markdown_body: Some("# Product Spec v2\nExpanded technical details.\n".to_owned()),
+            author_label: Some("reviewer".to_owned()),
+        })?),
+    )
+    .await?;
+    assert_eq!(patch_status, StatusCode::OK);
+    assert_eq!(updated.spec.current_version, 2);
+    assert_eq!(updated.spec.status, ProjectSpecStatus::InProgress);
+    assert_eq!(updated.versions.len(), 2);
+    assert_eq!(
+        updated.versions[0].markdown_body,
+        "# Product Spec v1\nInitial requirements.\n"
+    );
+    assert_eq!(
+        updated.versions[1].markdown_body,
+        "# Product Spec v2\nExpanded technical details.\n"
+    );
+    assert_eq!(updated.versions[1].author_label, "reviewer");
+    assert!(
+        dir_entry_names(&project_dir)?.is_empty(),
+        "editing a spec must not touch root_path"
+    );
+
+    // Copy latest version (v2) to project -> {root_path}/docs/product-spec.md
+    let (copy_status, copied): (StatusCode, CopySpecToProjectResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/specs/{}/copy-to-project", created.spec.id),
+        Some(serde_json::json!({})),
+    )
+    .await?;
+    assert_eq!(copy_status, StatusCode::OK);
+    assert_eq!(copied.version, 2);
+    let expected_path = project.root_path.join("docs").join("product-spec.md");
+    assert_eq!(copied.written_path, expected_path);
+    assert_eq!(
+        tokio::fs::read_to_string(&expected_path).await?,
+        "# Product Spec v2\nExpanded technical details.\n"
+    );
+    assert_eq!(
+        copied.bytes_written,
+        u64::try_from("# Product Spec v2\nExpanded technical details.\n".len())?
+    );
+
+    // Copy explicit v1 version -> replaces atomically with v1 markdown
+    let (copy_v1_status, copied_v1): (StatusCode, CopySpecToProjectResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/specs/{}/copy-to-project", created.spec.id),
+        Some(serde_json::to_value(CopySpecToProjectRequest {
+            version: Some(1),
+        })?),
+    )
+    .await?;
+    assert_eq!(copy_v1_status, StatusCode::OK);
+    assert_eq!(copied_v1.version, 1);
+    assert_eq!(
+        tokio::fs::read_to_string(&expected_path).await?,
+        "# Product Spec v1\nInitial requirements.\n"
+    );
+
+    // Copy with empty HTTP body (no JSON payload) defaults to latest version (v2)
+    let (copy_empty_status, copied_empty): (StatusCode, CopySpecToProjectResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/specs/{}/copy-to-project", created.spec.id),
+        None,
+    )
+    .await?;
+    assert_eq!(copy_empty_status, StatusCode::OK);
+    assert_eq!(copied_empty.version, 2);
+    assert_eq!(
+        tokio::fs::read_to_string(&expected_path).await?,
+        "# Product Spec v2\nExpanded technical details.\n"
+    );
+
+    // Archive spec -> excluded by default, included with ?include_archived=true, rejected on run launch
+    let (arch_status, archived): (StatusCode, ProjectSpecDetail) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/specs/{}", created.spec.id),
+        Some(serde_json::to_value(UpdateProjectSpecRequest {
+            title: None,
+            status: Some(ProjectSpecStatus::Archived),
+            markdown_body: None,
+            author_label: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(arch_status, StatusCode::OK);
+    assert_eq!(archived.spec.status, ProjectSpecStatus::Archived);
+    assert_eq!(archived.spec.current_version, 2);
+
+    let (active_status, active_specs): (StatusCode, Vec<ProjectSpecSummary>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/projects/{}/specs", project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(active_status, StatusCode::OK);
+    assert!(active_specs.is_empty());
+
+    let (all_status, all_specs): (StatusCode, Vec<ProjectSpecSummary>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/projects/{}/specs?include_archived=true", project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(all_status, StatusCode::OK);
+    assert_eq!(all_specs.len(), 1);
+    assert_eq!(all_specs[0].id, created.spec.id);
+
+    let (run_arch_status, run_arch_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/flows/flw_single_agent/runs", project.id),
+        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+            brief: "Implement archived spec".to_owned(),
+            spec_id: Some(created.spec.id.clone()),
+        })?),
+    )
+    .await?;
+    assert_eq!(run_arch_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        run_arch_err
+            .fields
+            .iter()
+            .any(|f| f.field == "spec_id" && f.code == "archived_spec"),
+        "expected archived_spec rejection, got {run_arch_err:?}"
+    );
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("flow-data");
+    let bin_dir = tmp.path().join("fake-bin");
+    let project_dir = tmp.path().join("code-project");
+    let asset_project_dir = tmp.path().join("asset-project");
+    tokio::fs::create_dir_all(&bin_dir).await?;
+    tokio::fs::create_dir_all(&project_dir).await?;
+    tokio::fs::create_dir_all(&asset_project_dir).await?;
+
+    install_fake_cli_shim(
+        &bin_dir,
+        "claude",
+        &[
+            "--deliverable",
+            "agent-output.md",
+            "--tokens-in",
+            "210",
+            "--tokens-out",
+            "75",
+        ],
+    )?;
+
+    let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
+
+    // Verify GET /api/providers detects fake claude and honors ?refresh=true
+    let (prov_status, providers): (StatusCode, Vec<DetectedProvider>) =
+        send_json(&daemon, Method::GET, "/api/providers", None).await?;
+    assert_eq!(prov_status, StatusCode::OK);
+    assert_eq!(providers.len(), 6);
+    let claude_prov = providers
+        .iter()
+        .find(|p| p.id == CliProviderId::ClaudeCode)
+        .ok_or("missing ClaudeCode provider")?;
+    assert!(claude_prov.installed);
+    assert_eq!(claude_prov.version.as_deref(), Some("claude 2.1.0-fake"));
+
+    // Create project with custom core_instruction prose
+    let (_, project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Prometheon Core".to_owned(),
+            description: "Primary code workspace".to_owned(),
+            root_path: project_dir.clone(),
+            asset_output_subdir: Some("outputs".to_owned()),
+        })?),
+    )
+    .await?;
+
+    let (_, project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/projects/{}", project.id),
+        Some(serde_json::to_value(UpdateProjectRequest {
+            name: None,
+            description: None,
+            asset_output_subdir: None,
+            core_instruction: Some(
+                "## Global rules\nAlways keep types strictly verified.\n".to_owned(),
+            ),
+            linked_folders: None,
+        })?),
+    )
+    .await?;
+
+    // Create Code worker agent
+    let (agent_status, worker): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: "Code Builder",
+                role: "Senior Engineer",
+                provider: CliProviderId::ClaudeCode,
+                model: "claude-sonnet-4-6",
+                effort: Some(EffortLevel::High),
+                system_prompt: "You are a disciplined Rust engineer.",
+                main_prompt: "Workspace {{project.name}} task: {{brief}}",
+                output_contract: OutputContract::Code {
+                    check_command: Some("cargo test".to_owned()),
+                },
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+    assert_eq!(agent_status, StatusCode::CREATED);
+
+    // Bind worker to Single Agent Flow
+    let mut slots = HashMap::new();
+    slots.insert("worker".to_owned(), worker.id.clone());
+    let (bind_status, bound_view): (StatusCode, ProjectFlowView) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!(
+            "/api/projects/{}/flows/{FLOW_TEMPLATE_SINGLE_AGENT}",
+            project.id
+        ),
+        Some(serde_json::to_value(UpdateFlowBindingRequest {
+            slot_assignments: slots,
+        })?),
+    )
+    .await?;
+    assert_eq!(bind_status, StatusCode::OK);
+    assert!(bound_view.ready_to_run);
+
+    // Run Single Agent Flow into project root_path
+    let (run_status, started): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!(
+            "/api/projects/{}/flows/{FLOW_TEMPLATE_SINGLE_AGENT}/runs",
+            project.id
+        ),
+        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+            brief: "Implement folder inspector".to_owned(),
+            spec_id: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(run_status, StatusCode::ACCEPTED);
+
+    let details = poll_run_until_terminal(&daemon, started.run_id.as_str(), Duration::from_secs(15))
+        .await?;
+    assert_eq!(details.summary.status, RunStatus::Succeeded);
+    assert_eq!(details.summary.total_tokens.input_tokens, 210);
+    assert_eq!(details.summary.total_tokens.output_tokens, 75);
+
+    // Deliverable materialized directly inside project.root_path, zero orchestrator clutter!
+    assert_eq!(dir_entry_names(&project_dir)?, vec!["agent-output.md"]);
+    let deliverable = tokio::fs::read_to_string(project_dir.join("agent-output.md")).await?;
+    assert!(deliverable.contains("- Model: claude-sonnet-4-6"));
+    assert!(deliverable.contains("- Effort: high"));
+    assert!(
+        deliverable.contains("Workspace Prometheon Core task: Implement folder inspector"),
+        "expected rendered main prompt in deliverable:\n{deliverable}"
+    );
+
+    // Verify exact 3-layer system prompt composition order:
+    // [agent.system_prompt, project.core_instruction, generated_folders_block]
+    let pos_agent = deliverable
+        .find("You are a disciplined Rust engineer.")
+        .ok_or("missing layer 1 (agent_system)")?;
+    let pos_project_instruction = deliverable
+        .find("Always keep types strictly verified.")
+        .ok_or("missing layer 2 (project_instruction)")?;
+    let pos_folders = deliverable
+        .find("## Project Folders")
+        .ok_or("missing layer 3 (project_folders)")?;
+    assert!(
+        pos_agent < pos_project_instruction && pos_project_instruction < pos_folders,
+        "system prompt layers must appear in exact 3-layer order:\n{deliverable}"
+    );
+
+    // Also launch with an active spec_id and confirm spec body flows into the CLI prompt!
+    let (active_spec_status, active_spec): (StatusCode, ProjectSpecDetail) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/specs", project.id),
+        Some(serde_json::to_value(CreateProjectSpecRequest {
+            title: "Inspector Spec".to_owned(),
+            markdown_body: "Requirement: zero orchestrator metadata in root_path.".to_owned(),
+            author_label: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(active_spec_status, StatusCode::CREATED);
+
+    let (spec_run_status, spec_started): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!(
+            "/api/projects/{}/flows/{FLOW_TEMPLATE_SINGLE_AGENT}/runs",
+            project.id
+        ),
+        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+            brief: "Execute spec".to_owned(),
+            spec_id: Some(active_spec.spec.id),
+        })?),
+    )
+    .await?;
+    assert_eq!(spec_run_status, StatusCode::ACCEPTED);
+    let spec_run_details =
+        poll_run_until_terminal(&daemon, spec_started.run_id.as_str(), Duration::from_secs(15))
+            .await?;
+    assert_eq!(spec_run_details.summary.status, RunStatus::Succeeded);
+    let spec_deliverable = tokio::fs::read_to_string(project_dir.join("agent-output.md")).await?;
+    assert!(spec_deliverable.contains("Requirement: zero orchestrator metadata in root_path."));
+
+    // Second run: empty default core_instruction headings must omit project_instruction,
+    // and OutputKind::Asset writes into asset_output_subdir!
+    let (_, asset_project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Media Lab".to_owned(),
+            description: String::new(),
+            root_path: asset_project_dir.clone(),
+            asset_output_subdir: Some("generated-assets".to_owned()),
+        })?),
+    )
+    .await?;
+
+    let (_, asset_worker): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: "Asset Maker",
+                role: "3D Artist",
+                provider: CliProviderId::ClaudeCode,
+                model: "claude-sonnet-4-6",
+                effort: None,
+                system_prompt: "Produce clean standalone assets.",
+                main_prompt: "Generate {{brief}}",
+                output_contract: OutputContract::Asset {
+                    accepted_mimes: vec!["image/png".to_owned()],
+                },
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+
+    let mut asset_slots = HashMap::new();
+    asset_slots.insert("worker".to_owned(), asset_worker.id.clone());
+    let (asset_bind_status, _): (StatusCode, ProjectFlowView) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!(
+            "/api/projects/{}/flows/{FLOW_TEMPLATE_SINGLE_AGENT}",
+            asset_project.id
+        ),
+        Some(serde_json::to_value(UpdateFlowBindingRequest {
+            slot_assignments: asset_slots,
+        })?),
+    )
+    .await?;
+    assert_eq!(asset_bind_status, StatusCode::OK);
+
+    let (asset_run_status, asset_started): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!(
+            "/api/projects/{}/flows/{FLOW_TEMPLATE_SINGLE_AGENT}/runs",
+            asset_project.id
+        ),
+        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+            brief: "hero banner".to_owned(),
+            spec_id: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(asset_run_status, StatusCode::ACCEPTED);
+
+    let asset_details =
+        poll_run_until_terminal(&daemon, asset_started.run_id.as_str(), Duration::from_secs(15))
+            .await?;
+    assert_eq!(asset_details.summary.status, RunStatus::Succeeded);
+
+    assert_eq!(dir_entry_names(&asset_project_dir)?, vec!["generated-assets"]);
+    let asset_output_path = asset_project_dir
+        .join("generated-assets")
+        .join("agent-output.md");
+    let asset_deliverable = tokio::fs::read_to_string(&asset_output_path).await?;
+    assert!(asset_deliverable.contains("Produce clean standalone assets."));
+    assert!(asset_deliverable.contains("## Project Folders"));
+    assert!(
+        !asset_deliverable.contains("## Global rules"),
+        "default empty headings must be omitted from composed system prompt:\n{asset_deliverable}"
+    );
+
+    // Add fake codex binary on disk and verify ?refresh=true observes it immediately
+    install_fake_cli_shim(&bin_dir, "codex", &[])?;
+    let (_, refreshed): (StatusCode, Vec<DetectedProvider>) =
+        send_json(&daemon, Method::GET, "/api/providers?refresh=true", None).await?;
+    let codex = refreshed
+        .iter()
+        .find(|p| p.id == CliProviderId::Codex)
+        .ok_or("missing Codex provider")?;
+    assert!(codex.installed);
+    assert_eq!(codex.version.as_deref(), Some("codex 0.114.0-fake"));
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_traversal() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("flow-data");
+    let bin_dir = tmp.path().join("fake-bin");
+    let project_dir = tmp.path().join("agent-scope-proj");
+    tokio::fs::create_dir_all(&bin_dir).await?;
+    tokio::fs::create_dir_all(&project_dir).await?;
+
+    // Only `claude` is installed; `codex` and others are missing.
+    install_fake_cli_shim(&bin_dir, "claude", &[])?;
+    let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
+
+    // 1. Uninstalled CLI provider rejected with 422 on runtime.provider
+    let (uninst_status, uninst_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: "Codex Worker",
+                role: "Engineer",
+                provider: CliProviderId::Codex,
+                model: "gpt-5.4",
+                effort: Some(EffortLevel::High),
+                system_prompt: "System",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Code {
+                    check_command: None,
+                },
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+    assert_eq!(uninst_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        uninst_err
+            .fields
+            .iter()
+            .any(|f| f.field == "runtime.provider" && f.code == "provider_not_installed"),
+        "expected provider_not_installed, got {uninst_err:?}"
+    );
+
+    // 2. Catalog model without Max (`claude-sonnet-4-6`) rejects EffortLevel::Max with 422 on runtime.effort
+    let (effort_status, effort_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: "Overpowered Sonnet",
+                role: "Engineer",
+                provider: CliProviderId::ClaudeCode,
+                model: "claude-sonnet-4-6",
+                effort: Some(EffortLevel::Max),
+                system_prompt: "System",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Code {
+                    check_command: None,
+                },
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+    assert_eq!(effort_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        effort_err
+            .fields
+            .iter()
+            .any(|f| f.field == "runtime.effort" && f.code == "unsupported_effort"),
+        "expected unsupported_effort, got {effort_err:?}"
+    );
+
+    // 3. Custom free-text model allows EffortLevel::Max
+    let (custom_status, custom_agent): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: "Custom Model Agent",
+                role: "Researcher",
+                provider: CliProviderId::ClaudeCode,
+                model: "claude-experimental-preview-2026",
+                effort: Some(EffortLevel::Max),
+                system_prompt: "System",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Text {
+                    expected_files: vec!["docs/report.md".to_owned()],
+                },
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+    assert_eq!(custom_status, StatusCode::CREATED);
+    assert!(custom_agent.id.as_str().starts_with("agt_"));
+
+    // 4. Path traversal in expected_files rejected with 422
+    let (trav_status, trav_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: "Unsafe Writer",
+                role: "Writer",
+                provider: CliProviderId::ClaudeCode,
+                model: "claude-sonnet-4-6",
+                effort: Some(EffortLevel::Medium),
+                system_prompt: "System",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Text {
+                    expected_files: vec!["../outside.md".to_owned()],
+                },
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+    assert_eq!(trav_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        trav_err
+            .fields
+            .iter()
+            .any(|f| f.field == "output_contract.expected_files"
+                && f.code == "invalid_relative_path"),
+        "expected invalid_relative_path, got {trav_err:?}"
+    );
+
+    // 5. Case-insensitive name uniqueness ("Architect" vs "architect") -> 409 on name
+    let (arch_status, architect): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: " Architect ",
+                role: " Principal Architect ",
+                provider: CliProviderId::ClaudeCode,
+                model: "claude-opus-4-6",
+                effort: Some(EffortLevel::Max),
+                system_prompt: "Design cleanly.",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Text {
+                    expected_files: Vec::new(),
+                },
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+    assert_eq!(arch_status, StatusCode::CREATED);
+    assert_eq!(architect.name, "Architect");
+    assert_eq!(architect.role, "Principal Architect");
+
+    let (dup_status, dup_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: "architect",
+                role: "Duplicate Role",
+                provider: CliProviderId::ClaudeCode,
+                model: "claude-opus-4-6",
+                effort: Some(EffortLevel::High),
+                system_prompt: "Design cleanly.",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Text {
+                    expected_files: Vec::new(),
+                },
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+    assert_eq!(dup_status, StatusCode::CONFLICT);
+    assert_eq!(dup_err.status, 409);
+    assert!(
+        dup_err
+            .fields
+            .iter()
+            .any(|f| f.field == "name" && f.code == "duplicate_name"),
+        "expected duplicate_name on name, got {dup_err:?}"
+    );
+
+    // PUT renaming custom_agent to collide with "Architect" returns 409 on name
+    let (upd_dup_status, upd_dup_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/agents/{}", custom_agent.id),
+        Some(serde_json::to_value(UpdateAgentProfileRequest {
+            name: "ARCHITECT".to_owned(),
+            role: "Researcher".to_owned(),
+            avatar_cas_hash: None,
+            runtime: custom_agent.runtime.clone(),
+            output_contract: custom_agent.output_contract.clone(),
+            budgets: custom_agent.budgets.clone(),
+        })?),
+    )
+    .await?;
+    assert_eq!(upd_dup_status, StatusCode::CONFLICT);
+    assert!(
+        upd_dup_err
+            .fields
+            .iter()
+            .any(|f| f.field == "name" && f.code == "duplicate_name")
+    );
+
+    // Project-scoped agent visibility via GET /api/agents?project_id=...
+    let (_, project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Scoped Proj".to_owned(),
+            description: String::new(),
+            root_path: project_dir,
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+
+    let (proj_agent_status, proj_agent): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: Some(project.id.clone()),
+                name: "Local Helper",
+                role: "Helper",
+                provider: CliProviderId::ClaudeCode,
+                model: "claude-sonnet-4-6",
+                effort: Some(EffortLevel::Low),
+                system_prompt: "Help",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Data { json_schema: None },
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+    assert_eq!(proj_agent_status, StatusCode::CREATED);
+
+    let (_, globals_only): (StatusCode, Vec<AgentProfile>) =
+        send_json(&daemon, Method::GET, "/api/agents", None).await?;
+    assert_eq!(globals_only.len(), 2);
+    assert!(!globals_only.iter().any(|a| a.id == proj_agent.id));
+
+    let (_, with_project): (StatusCode, Vec<AgentProfile>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/agents?project_id={}", project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(with_project.len(), 3);
+    assert!(with_project.iter().any(|a| a.id == proj_agent.id));
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("flow-data");
+    let bin_dir = tmp.path().join("fake-bin");
+    let project_dir = tmp.path().join("team-project");
+    tokio::fs::create_dir_all(&bin_dir).await?;
+    tokio::fs::create_dir_all(&project_dir).await?;
+
+    install_fake_cli_shim(&bin_dir, "claude", &[])?;
+    let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
+
+    // 1. Seeded flow templates catalog returns both Base Flows
+    let (tpl_status, templates): (StatusCode, Vec<FlowTemplate>) =
+        send_json(&daemon, Method::GET, "/api/flow-templates", None).await?;
+    assert_eq!(tpl_status, StatusCode::OK);
+    assert_eq!(templates.len(), 2);
+    assert_eq!(templates[0].id.as_str(), FLOW_TEMPLATE_SINGLE_AGENT);
+    assert!(templates[0].runnable_in_current_tier);
+    assert_eq!(templates[1].id.as_str(), FLOW_TEMPLATE_SOFTWARE_TEAM);
+    assert!(!templates[1].runnable_in_current_tier);
+
+    // 2. Create project and verify both Base Flows appear
+    let (_, project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Apollo Engineering".to_owned(),
+            description: String::new(),
+            root_path: project_dir,
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+
+    let (_, initial_flows): (StatusCode, Vec<ProjectFlowView>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/projects/{}/flows", project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(initial_flows.len(), 2);
+    assert!(!initial_flows[0].ready_to_run);
+    assert!(!initial_flows[1].ready_to_run);
+
+    // Create a Text agent and a Code agent
+    let (_, text_agent): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: "Spec Author",
+                role: "Technical Writer",
+                provider: CliProviderId::ClaudeCode,
+                model: "claude-sonnet-4-6",
+                effort: Some(EffortLevel::Medium),
+                system_prompt: "Write specs.",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Text {
+                    expected_files: vec!["docs/spec.md".to_owned()],
+                },
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+
+    let (_, code_agent): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: "Rust Developer",
+                role: "Systems Engineer",
+                provider: CliProviderId::ClaudeCode,
+                model: "claude-opus-4-6",
+                effort: Some(EffortLevel::High),
+                system_prompt: "Write Rust.",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Code {
+                    check_command: Some("cargo test".to_owned()),
+                },
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+
+    // 3. Assigning Text agent to Software Team Flow's `developer` slot (requires Code) fails with 422
+    let mut invalid_slots = HashMap::new();
+    invalid_slots.insert("developer".to_owned(), text_agent.id.clone());
+    let (bad_bind_status, bad_bind_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!(
+            "/api/projects/{}/flows/{FLOW_TEMPLATE_SOFTWARE_TEAM}",
+            project.id
+        ),
+        Some(serde_json::to_value(UpdateFlowBindingRequest {
+            slot_assignments: invalid_slots,
+        })?),
+    )
+    .await?;
+    assert_eq!(bad_bind_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        bad_bind_err.fields.iter().any(|f| {
+            f.field == "slot_assignments.developer" && f.code == "incompatible_output_contract"
+        }),
+        "expected incompatible_output_contract on developer slot, got {bad_bind_err:?}"
+    );
+
+    // 4. Assigning valid Code agent to `developer` slot succeeds
+    let mut valid_slots = HashMap::new();
+    valid_slots.insert("developer".to_owned(), code_agent.id.clone());
+    let (ok_bind_status, updated_view): (StatusCode, ProjectFlowView) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!(
+            "/api/projects/{}/flows/{FLOW_TEMPLATE_SOFTWARE_TEAM}",
+            project.id
+        ),
+        Some(serde_json::to_value(UpdateFlowBindingRequest {
+            slot_assignments: valid_slots,
+        })?),
+    )
+    .await?;
+    assert_eq!(ok_bind_status, StatusCode::OK);
+    assert_eq!(
+        updated_view.binding.slot_assignments.get("developer"),
+        Some(&code_agent.id)
+    );
+    assert!(
+        !updated_view.ready_to_run,
+        "Software Team Flow must remain non-runnable in SPEC-002"
+    );
+
+    // Software Team Flow run attempt is rejected with 422 flow_not_runnable
+    let (team_run_status, team_run_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        &format!(
+            "/api/projects/{}/flows/{FLOW_TEMPLATE_SOFTWARE_TEAM}/runs",
+            project.id
+        ),
+        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+            brief: "Run software team".to_owned(),
+            spec_id: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(team_run_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        team_run_err
+            .fields
+            .iter()
+            .any(|f| f.field == "flow_id" && f.code == "flow_not_runnable")
+    );
+
+    // 5. Deleting assigned agent fails with 409 (agent_in_use) naming project, flow template & slot
+    let (del_blocked_status, del_blocked_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/agents/{}", code_agent.id),
+        None,
+    )
+    .await?;
+    assert_eq!(del_blocked_status, StatusCode::CONFLICT);
+    assert_eq!(del_blocked_err.status, 409);
+    let usage_field = del_blocked_err
+        .fields
+        .iter()
+        .find(|f| f.field == "id" && f.code == "agent_in_use")
+        .ok_or("expected agent_in_use field error")?;
+    assert!(
+        usage_field.message.contains("Apollo Engineering"),
+        "error message must name affected project: {}",
+        usage_field.message
+    );
+    assert!(
+        usage_field.message.contains(FLOW_TEMPLATE_SOFTWARE_TEAM),
+        "error message must name affected flow template: {}",
+        usage_field.message
+    );
+    assert!(
+        usage_field.message.contains("developer"),
+        "error message must name affected slot: {}",
+        usage_field.message
+    );
+
+    // 6. Unassign agent, then delete succeeds with 204 No Content
+    let (unbind_status, _): (StatusCode, ProjectFlowView) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!(
+            "/api/projects/{}/flows/{FLOW_TEMPLATE_SOFTWARE_TEAM}",
+            project.id
+        ),
+        Some(serde_json::to_value(UpdateFlowBindingRequest {
+            slot_assignments: HashMap::new(),
+        })?),
+    )
+    .await?;
+    assert_eq!(unbind_status, StatusCode::OK);
+
+    let (del_ok_status, _) = send_raw(
+        &daemon,
+        Method::DELETE,
+        &format!("/api/agents/{}", code_agent.id),
+        None,
+    )
+    .await?;
+    assert_eq!(del_ok_status, StatusCode::NO_CONTENT);
+
+    let (get_deleted_status, _): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/agents/{}", code_agent.id),
+        None,
+    )
+    .await?;
+    assert_eq!(get_deleted_status, StatusCode::NOT_FOUND);
+
+    // 7. If an assigned agent's CLI is later uninstalled, GET /flows stays inspectable (200)
+    //    with `provider_not_installed` warning and run launch is blocked with 422.
+    let mut single_slots = HashMap::new();
+    single_slots.insert("worker".to_owned(), text_agent.id.clone());
+    let (bind_single_status, bound_single): (StatusCode, ProjectFlowView) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!(
+            "/api/projects/{}/flows/{FLOW_TEMPLATE_SINGLE_AGENT}",
+            project.id
+        ),
+        Some(serde_json::to_value(UpdateFlowBindingRequest {
+            slot_assignments: single_slots,
+        })?),
+    )
+    .await?;
+    assert_eq!(bind_single_status, StatusCode::OK);
+    assert!(bound_single.ready_to_run);
+
+    // Uninstall fake `claude` binary and force provider refresh
+    let claude_bin = if cfg!(windows) {
+        bin_dir.join("claude.cmd")
+    } else {
+        bin_dir.join("claude")
+    };
+    tokio::fs::remove_file(&claude_bin).await?;
+    let (_, refreshed_providers): (StatusCode, Vec<DetectedProvider>) =
+        send_json(&daemon, Method::GET, "/api/providers?refresh=true", None).await?;
+    assert!(
+        refreshed_providers
+            .iter()
+            .all(|provider| !provider.installed)
+    );
+
+    let (flows_after_status, flows_after): (StatusCode, Vec<ProjectFlowView>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/projects/{}/flows", project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(flows_after_status, StatusCode::OK);
+    let single_after = flows_after
+        .iter()
+        .find(|f| f.template.id.as_str() == FLOW_TEMPLATE_SINGLE_AGENT)
+        .ok_or("missing Single Agent Flow view")?;
+    assert!(!single_after.ready_to_run);
+    assert!(
+        single_after
+            .slot_readiness
+            .iter()
+            .flat_map(|s| s.issues.iter())
+            .any(|issue| issue.code == "provider_not_installed"),
+        "expected provider_not_installed in slot_readiness: {:?}",
+        single_after.slot_readiness
+    );
+
+    let (blocked_run_status, blocked_run_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        &format!(
+            "/api/projects/{}/flows/{FLOW_TEMPLATE_SINGLE_AGENT}/runs",
+            project.id
+        ),
+        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+            brief: "Should be blocked because CLI is missing".to_owned(),
+            spec_id: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(blocked_run_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        blocked_run_err
+            .fields
+            .iter()
+            .any(|f| f.code == "provider_not_installed"),
+        "expected provider_not_installed blocking run launch: {blocked_run_err:?}"
+    );
+
+    daemon.shutdown().await;
+    Ok(())
+}

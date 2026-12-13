@@ -9,21 +9,27 @@
 
 pub mod db;
 pub mod error;
+pub mod folder_probe;
 pub mod projects_db;
+pub mod projects_routes;
 pub mod routes;
 pub mod run_manager;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::Router;
-use flow_contracts::{AssetStore, HarnessAdapter, WorktreeDriver};
+use flow_contracts::{AssetStore, CliProviderDetector, HarnessAdapter, WorktreeDriver};
 use flow_git_cas::GitWorktreeDriver;
-use flow_harnesses::HeadlessHarnessAdapter;
+use flow_harnesses::{HeadlessHarnessAdapter, HostCliProviderDetector};
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 pub use db::{DaemonDb, PersistingAssetStore};
-pub use error::DaemonError;
+pub use error::{DaemonError, Spec002ApiError};
+pub use folder_probe::{
+    FolderInspection, atomic_write_spec_to_project, detect_git_branch, inspect_folder,
+    inspect_folder_for_field, probe_existing_folder_status,
+};
 pub use projects_db::ProjectsDbError;
 pub use routes::{AppState, build_router};
 pub use run_manager::{DaemonEventSink, LogCoalesceBuffer, RunManager, RunSubscription};
@@ -104,8 +110,18 @@ impl RunningDaemon {
 }
 
 /// Initializes isolated daemon state (`data_dir`, SQLite WAL, CAS, Git worktree lease pruning),
-/// binds the configured TCP listener (including `127.0.0.1:0`), and spawns the Axum HTTP/WS server.
+/// binds the configured TCP listener (including `127.0.0.1:0`), and spawns the Axum HTTP/WS server
+/// using the default host-native [`HostCliProviderDetector`].
 pub async fn start_daemon(config: DaemonConfig) -> Result<RunningDaemon, DaemonError> {
+    start_daemon_with_detector(config, Arc::new(HostCliProviderDetector::new())).await
+}
+
+/// Same as [`start_daemon`], accepting a custom [`CliProviderDetector`] implementation (e.g.,
+/// deterministic fake-`PATH` detectors in automated tests).
+pub async fn start_daemon_with_detector(
+    config: DaemonConfig,
+    provider_detector: Arc<dyn CliProviderDetector>,
+) -> Result<RunningDaemon, DaemonError> {
     tokio::fs::create_dir_all(&config.data_dir).await?;
 
     let db = DaemonDb::connect(&config.data_dir).await?;
@@ -134,6 +150,7 @@ pub async fn start_daemon(config: DaemonConfig) -> Result<RunningDaemon, DaemonE
         db,
         asset_store,
         run_manager,
+        provider_detector,
     };
 
     let router = build_router(state.clone(), config.static_dir.as_deref());

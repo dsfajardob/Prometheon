@@ -12,8 +12,8 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    AssetStore, Blake3Hash, CancelRunResponse, FlowGraph, FlowId, FlowSummary, RunDetailsResponse,
-    RunEvent, RunId, StartRunResponse,
+    AssetStore, Blake3Hash, CancelRunResponse, CliProviderDetector, FlowGraph, FlowId, FlowSummary,
+    RunDetailsResponse, RunEvent, RunId, StartRunResponse,
 };
 use flow_engine::validate_flow;
 use flow_git_cas::validate_blake3_hash;
@@ -30,6 +30,7 @@ use tower_http::{
 use crate::{
     db::{DaemonDb, PersistingAssetStore},
     error::DaemonError,
+    projects_routes::spec002_router,
     run_manager::{RunManager, RunSubscription, is_terminal_run_event},
 };
 
@@ -41,6 +42,7 @@ pub struct AppState {
     pub db: DaemonDb,
     pub asset_store: Arc<PersistingAssetStore>,
     pub run_manager: Arc<RunManager>,
+    pub provider_detector: Arc<dyn CliProviderDetector>,
 }
 
 #[derive(Serialize)]
@@ -48,8 +50,8 @@ struct HealthResponse {
     status: &'static str,
 }
 
-/// Builds the complete Axum router for the SPEC-001 HTTP/WS API, optional SPA static fallback,
-/// permissive local CORS, and HTTP tracing.
+/// Builds the complete Axum router for the SPEC-001 & SPEC-002 HTTP/WS API, optional SPA static
+/// fallback, permissive local CORS, and HTTP tracing.
 pub fn build_router(state: AppState, static_dir: Option<&Path>) -> Router {
     let api_router = Router::new()
         .route("/health", get(health_check))
@@ -61,6 +63,7 @@ pub fn build_router(state: AppState, static_dir: Option<&Path>) -> Router {
         .route("/runs/{id}/ws", get(ws_run_events))
         .route("/runs/{id}/events", get(ws_run_events))
         .route("/assets/{hash}", get(get_asset))
+        .merge(spec002_router())
         .fallback(api_not_found)
         .with_state(state);
 

@@ -3,9 +3,13 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use flow_contracts::{ApiErrorResponse, ContractError, ValidationError};
+use flow_contracts::{
+    ApiErrorEnvelope, ApiErrorResponse, ContractError, FieldValidationError, ValidationError,
+};
 use flow_engine::EngineError;
 use thiserror::Error;
+
+use crate::projects_db::ProjectsDbError;
 
 /// Unified error type for `flow-daemon` persistence, orchestration, and HTTP/WS boundaries.
 #[derive(Debug, Error)]
@@ -135,5 +139,112 @@ impl IntoResponse for DaemonError {
             tracing::error!(error = %self, status = %status, "daemon request failed");
         }
         (status, Json(body)).into_response()
+    }
+}
+
+/// Typed HTTP error response for all SPEC-002 REST endpoints, serializing [`ApiErrorEnvelope`]
+/// with the matching HTTP status code (`400`, `404`, `409`, `422`, `500`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spec002ApiError(pub ApiErrorEnvelope);
+
+impl Spec002ApiError {
+    #[must_use]
+    pub fn new(
+        status: StatusCode,
+        detail: impl Into<String>,
+        fields: Vec<FieldValidationError>,
+    ) -> Self {
+        Self(ApiErrorEnvelope {
+            status: status.as_u16(),
+            detail: detail.into(),
+            fields,
+        })
+    }
+
+    #[must_use]
+    pub fn bad_request(detail: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, detail, Vec::new())
+    }
+
+    #[must_use]
+    pub fn not_found(detail: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, detail, Vec::new())
+    }
+
+    #[must_use]
+    pub fn conflict(detail: impl Into<String>, fields: Vec<FieldValidationError>) -> Self {
+        Self::new(StatusCode::CONFLICT, detail, fields)
+    }
+
+    #[must_use]
+    pub fn unprocessable(detail: impl Into<String>, fields: Vec<FieldValidationError>) -> Self {
+        Self::new(StatusCode::UNPROCESSABLE_ENTITY, detail, fields)
+    }
+
+    #[must_use]
+    pub fn internal(detail: impl Into<String>) -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, detail, Vec::new())
+    }
+}
+
+impl From<ProjectsDbError> for Spec002ApiError {
+    fn from(err: ProjectsDbError) -> Self {
+        match err {
+            ProjectsDbError::DuplicateProjectRootPath => Self::conflict(
+                "A project with this root folder already exists",
+                vec![FieldValidationError {
+                    field: "root_path".to_owned(),
+                    code: "duplicate_root_path".to_owned(),
+                    message: "A project with this root folder already exists".to_owned(),
+                }],
+            ),
+            ProjectsDbError::DuplicateAgentName => Self::conflict(
+                "An agent with this name already exists in this scope",
+                vec![FieldValidationError {
+                    field: "name".to_owned(),
+                    code: "duplicate_name".to_owned(),
+                    message: "An agent with this name already exists in this scope".to_owned(),
+                }],
+            ),
+            ProjectsDbError::NotFound(message) => Self::not_found(message),
+            ProjectsDbError::Database(db_err) => Self::internal(format!("database error: {db_err}")),
+            ProjectsDbError::Serialization(ser_err) => {
+                Self::internal(format!("serialization error: {ser_err}"))
+            }
+        }
+    }
+}
+
+impl From<DaemonError> for Spec002ApiError {
+    fn from(err: DaemonError) -> Self {
+        match err {
+            DaemonError::NotFound(message) => Self::not_found(message),
+            DaemonError::BadRequest(message) => Self::bad_request(message),
+            DaemonError::Validation(errors) => Self::unprocessable(
+                format!("Flow validation failed with {} error(s)", errors.len()),
+                Vec::new(),
+            ),
+            DaemonError::Database(_)
+            | DaemonError::Contract(_)
+            | DaemonError::Engine(_)
+            | DaemonError::Io(_)
+            | DaemonError::Serialization(_)
+            | DaemonError::Internal(_) => Self::internal(err.to_string()),
+        }
+    }
+}
+
+impl IntoResponse for Spec002ApiError {
+    fn into_response(self) -> Response {
+        let status =
+            StatusCode::from_u16(self.0.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        if status.is_server_error() {
+            tracing::error!(
+                detail = %self.0.detail,
+                status = %status,
+                "SPEC-002 daemon request failed"
+            );
+        }
+        (status, Json(self.0)).into_response()
     }
 }
