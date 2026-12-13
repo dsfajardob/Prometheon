@@ -21,11 +21,12 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
   return (
     <div
       data-testid={`node-card-${node.id}`}
+      title="Visual flow completion placeholder — click to check flow"
       className={joinClassNames(
-        'relative flex items-center gap-2 rounded-full border bg-[#121215]/95 px-3.5 py-1.5 text-xs font-medium shadow-[0_8px_20px_rgba(0,0,0,0.4)] backdrop-blur-xs transition-all',
+        'relative inline-flex items-center gap-2 rounded-full border border-dashed px-3.5 py-1.5 text-xs font-medium shadow-md backdrop-blur-xs transition-all',
         selected
-          ? 'border-zinc-200 bg-[#18181d] text-zinc-100 ring-2 ring-zinc-200/20 shadow-[0_10px_24px_rgba(0,0,0,0.55)]'
-          : 'border-zinc-800 text-zinc-200 hover:border-zinc-600',
+          ? 'border-emerald-400/75 bg-[#18181d] text-zinc-100 ring-2 ring-emerald-400/20'
+          : 'border-zinc-700/90 bg-[#121215]/90 text-zinc-200 hover:border-zinc-500',
       )}
     >
       <Handle
@@ -37,7 +38,7 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
       <Square
         className={joinClassNames(
           'h-3.5 w-3.5 shrink-0',
-          isSucceeded ? 'text-emerald-400' : 'text-zinc-400',
+          isSucceeded ? 'text-emerald-400' : 'text-emerald-400/80',
         )}
         aria-hidden="true"
       />

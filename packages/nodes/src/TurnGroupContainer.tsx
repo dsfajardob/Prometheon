@@ -78,6 +78,29 @@ function getToneStyles(tone: TurnGroupTone): ToneStyles {
   }
 }
 
+interface TurnHeaderParts {
+  readonly numberLabel: string;
+  readonly cleanTitle: string;
+}
+
+const LEADING_TURN_NUMBER_PATTERN: RegExp = /^(\d+)\s+(.+)$/;
+
+function extractTurnHeaderParts(turn: FlowTurnDef): TurnHeaderParts {
+  const trimmedTitle = turn.title.trim();
+  const match = LEADING_TURN_NUMBER_PATTERN.exec(trimmedTitle);
+  if (match !== null && match[1] !== undefined && match[2] !== undefined) {
+    return {
+      numberLabel: match[1],
+      cleanTitle: match[2].trim(),
+    };
+  }
+  const fallbackNumber = turn.order_index > 0 ? turn.order_index : 1;
+  return {
+    numberLabel: String(fallbackNumber),
+    cleanTitle: trimmedTitle,
+  };
+}
+
 function getConsultDotClass(index: number): string {
   const paletteLength = CONSULT_DOT_CLASSES.length;
   const normalizedIndex = ((index % paletteLength) + paletteLength) % paletteLength;
@@ -107,6 +130,7 @@ export function TurnGroupContainer(
   const skipNextBlurCommitRef = useRef<boolean>(false);
 
   const toneStyles = getToneStyles(tone);
+  const { numberLabel, cleanTitle } = extractTurnHeaderParts(turn);
   const isCompleted =
     completedCount !== undefined &&
     completedCount >= memberCount &&
@@ -184,7 +208,7 @@ export function TurnGroupContainer(
                 isCompleted ? toneStyles.checkClass : 'text-zinc-400',
               )}
             >
-              {isCompleted ? '✓' : String(turn.order_index)}
+              {isCompleted ? '✓' : numberLabel}
             </span>
 
             {isEditing ? (
@@ -227,7 +251,7 @@ export function TurnGroupContainer(
                   }}
                   className="truncate"
                 >
-                  {turn.title}
+                  {cleanTitle}
                 </span>
                 <span
                   aria-hidden="true"
@@ -289,6 +313,18 @@ export function TurnGroupContainer(
           {secondaryLine}
         </p>
       </div>
+
+      {/* Empty-Turn Placeholder Body */}
+      {memberCount === 0 ? (
+        <div
+          data-testid={`turn-group-empty-${turn.id}`}
+          className="flex flex-1 items-center justify-center py-3"
+        >
+          <div className="rounded-xl border border-dashed border-zinc-700/75 bg-[#0b0b0d]/55 px-3.5 py-2.5 text-center text-[11px] leading-4 text-zinc-400">
+            Drop an agent here or click + Agent
+          </div>
+        </div>
+      ) : null}
 
       {/* Bottom Consultation Footer */}
       {hasConsultAgents ? (

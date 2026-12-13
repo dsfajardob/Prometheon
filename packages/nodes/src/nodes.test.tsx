@@ -586,6 +586,25 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       ).not.toBeNull();
     }
 
+    // `continue` is mounted on the inner-left dispatch rail (left-2, top: 42%)
+    const continueRow = screen.getByTestId('port-row-out-continue');
+    expect(continueRow.getAttribute('data-port-rail')).toBe('inner-left');
+    expect(continueRow.className).toContain('left-2');
+    expect(continueRow.style.top).toBe('42%');
+    expect(
+      continueRow.querySelector('[data-handleid="continue"]'),
+    ).not.toBeNull();
+
+    // `exit` and `break_reason` remain on the outer-right rail
+    expect(
+      screen.getByTestId('port-row-out-exit').getAttribute('data-port-rail'),
+    ).toBe('outer-right');
+    expect(
+      screen
+        .getByTestId('port-row-out-break_reason')
+        .getAttribute('data-port-rail'),
+    ).toBe('outer-right');
+
     // Clicking + Add Step invokes callback with loopNodeId and stops propagation
     fireEvent.click(screen.getByTestId('loop-add-step-loop_pkg'));
     expect(onAddStepInsideLoop).toHaveBeenCalledTimes(1);
@@ -1085,5 +1104,39 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     expect(onRenameTurn).toHaveBeenCalledTimes(1);
     expect(onRenameTurn).toHaveBeenCalledWith('turn-build', 'Backend Build');
     expect(screen.queryByTestId('turn-group-rename-input-turn-build')).toBeNull();
+  });
+
+  it('TurnGroupContainer strips duplicate leading numbers and renders empty-turn placeholder when memberCount === 0', () => {
+    const numberedTurn: FlowTurnDef = {
+      id: 'turn-numbered',
+      order_index: 3,
+      title: '3 Implementation',
+      description: 'Numbered implementation turn',
+    };
+
+    render(
+      <TurnGroupContainer
+        turn={numberedTurn}
+        tone="emerald"
+        width={320}
+        height={240}
+        memberCount={0}
+      />,
+    );
+
+    const container = screen.getByTestId('turn-group-container-turn-numbered');
+    expect(
+      screen.getByTestId('turn-group-indicator-turn-numbered').textContent,
+    ).toBe('3');
+    expect(container.textContent).toContain('Implementation');
+    expect(container.textContent).not.toContain('3 Implementation');
+    expect(container.textContent).not.toContain('3 3 Implementation');
+
+    const emptyPlaceholder = screen.getByTestId(
+      'turn-group-empty-turn-numbered',
+    );
+    expect(emptyPlaceholder.textContent).toContain(
+      'Drop an agent here or click + Agent',
+    );
   });
 });
