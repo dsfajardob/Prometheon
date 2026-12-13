@@ -11,10 +11,11 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentId, AgentProfile, AgentRuntimeConfig, AgentUsageReference, FLOW_TEMPLATE_SINGLE_AGENT,
-    FLOW_TEMPLATE_SOFTWARE_TEAM, FlowTemplateId, FolderAccessMode, InvocationBudgets, LinkedFolder,
-    OutputContract, Project, ProjectFlowBinding, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecSummary, ProjectSpecVersion, SpecId, generate_spec_version_id,
+    AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference,
+    FLOW_TEMPLATE_SINGLE_AGENT, FLOW_TEMPLATE_SOFTWARE_TEAM, FlowTemplateId, FolderAccessMode,
+    InvocationBudgets, LinkedFolder, OutputContract, Project, ProjectFlowBinding, ProjectId,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, SpecId,
+    generate_spec_version_id,
 };
 use sqlx::{Row, sqlite::SqliteRow};
 use thiserror::Error;
@@ -231,12 +232,17 @@ fn row_to_agent_profile(row: &SqliteRow) -> Result<AgentProfile, ProjectsDbError
     let runtime_json: String = row.try_get("runtime_json")?;
     let output_contract_json: String = row.try_get("output_contract_json")?;
     let budgets_json: String = row.try_get("budgets_json")?;
+    let ui_meta_json: Option<String> = row.try_get("ui_meta_json")?;
     let created_at_utc_ms: i64 = row.try_get("created_at_utc_ms")?;
     let updated_at_utc_ms: i64 = row.try_get("updated_at_utc_ms")?;
 
     let runtime: AgentRuntimeConfig = serde_json::from_str(&runtime_json)?;
     let output_contract: OutputContract = serde_json::from_str(&output_contract_json)?;
     let budgets: InvocationBudgets = serde_json::from_str(&budgets_json)?;
+    let ui_meta: Option<AgentUiMetadata> = match ui_meta_json {
+        Some(raw) => Some(serde_json::from_str(&raw)?),
+        None => None,
+    };
 
     Ok(AgentProfile {
         id: AgentId::new(id),
@@ -247,7 +253,7 @@ fn row_to_agent_profile(row: &SqliteRow) -> Result<AgentProfile, ProjectsDbError
         runtime,
         output_contract,
         budgets,
-        ui_meta: None,
+        ui_meta,
         created_at_utc_ms,
         updated_at_utc_ms,
     })
@@ -780,24 +786,26 @@ impl DaemonDb {
         let rows = match project_id {
             None => {
                 sqlx::query(
-                    "SELECT id, project_id, name, role, avatar_cas_hash,
-                            runtime_json, output_contract_json, budgets_json,
-                            created_at_utc_ms, updated_at_utc_ms
-                     FROM agent_profiles
-                     WHERE project_id IS NULL
-                     ORDER BY name_lower ASC, id ASC",
+                    "SELECT a.id, a.project_id, a.name, a.role, a.avatar_cas_hash,
+                            a.runtime_json, a.output_contract_json, a.budgets_json,
+                            m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
+                     FROM agent_profiles AS a
+                     LEFT JOIN agent_ui_metadata AS m ON m.agent_id = a.id
+                     WHERE a.project_id IS NULL
+                     ORDER BY a.name_lower ASC, a.id ASC",
                 )
                 .fetch_all(self.pool())
                 .await?
             }
             Some(pid) => {
                 sqlx::query(
-                    "SELECT id, project_id, name, role, avatar_cas_hash,
-                            runtime_json, output_contract_json, budgets_json,
-                            created_at_utc_ms, updated_at_utc_ms
-                     FROM agent_profiles
-                     WHERE project_id IS NULL OR project_id = ?1
-                     ORDER BY name_lower ASC, id ASC",
+                    "SELECT a.id, a.project_id, a.name, a.role, a.avatar_cas_hash,
+                            a.runtime_json, a.output_contract_json, a.budgets_json,
+                            m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
+                     FROM agent_profiles AS a
+                     LEFT JOIN agent_ui_metadata AS m ON m.agent_id = a.id
+                     WHERE a.project_id IS NULL OR a.project_id = ?1
+                     ORDER BY a.name_lower ASC, a.id ASC",
                 )
                 .bind(pid.as_str())
                 .fetch_all(self.pool())
@@ -811,11 +819,12 @@ impl DaemonDb {
     /// Loads an [`AgentProfile`] by [`AgentId`], or `None` if absent.
     pub async fn get_agent(&self, id: &AgentId) -> Result<Option<AgentProfile>, ProjectsDbError> {
         let row = sqlx::query(
-            "SELECT id, project_id, name, role, avatar_cas_hash,
-                    runtime_json, output_contract_json, budgets_json,
-                    created_at_utc_ms, updated_at_utc_ms
-             FROM agent_profiles
-             WHERE id = ?1",
+            "SELECT a.id, a.project_id, a.name, a.role, a.avatar_cas_hash,
+                    a.runtime_json, a.output_contract_json, a.budgets_json,
+                    m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
+             FROM agent_profiles AS a
+             LEFT JOIN agent_ui_metadata AS m ON m.agent_id = a.id
+             WHERE a.id = ?1",
         )
         .bind(id.as_str())
         .fetch_optional(self.pool())
@@ -836,6 +845,12 @@ impl DaemonDb {
         let runtime_json = serde_json::to_string(&profile.runtime)?;
         let output_contract_json = serde_json::to_string(&profile.output_contract)?;
         let budgets_json = serde_json::to_string(&profile.budgets)?;
+        let ui_meta_json = match &profile.ui_meta {
+            Some(meta) => Some(serde_json::to_string(meta)?),
+            None => None,
+        };
+
+        let mut tx = self.pool().begin().await?;
 
         sqlx::query(
             "INSERT INTO agent_profiles (
@@ -854,10 +869,23 @@ impl DaemonDb {
         .bind(&budgets_json)
         .bind(profile.created_at_utc_ms)
         .bind(profile.updated_at_utc_ms)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(map_agent_write_error)?;
 
+        if let Some(ref meta_json) = ui_meta_json {
+            sqlx::query(
+                "INSERT INTO agent_ui_metadata (agent_id, ui_meta_json)
+                 VALUES (?1, ?2)
+                 ON CONFLICT(agent_id) DO UPDATE SET ui_meta_json = excluded.ui_meta_json",
+            )
+            .bind(profile.id.as_str())
+            .bind(meta_json)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
         Ok(profile.clone())
     }
 
@@ -870,6 +898,10 @@ impl DaemonDb {
         let runtime_json = serde_json::to_string(&profile.runtime)?;
         let output_contract_json = serde_json::to_string(&profile.output_contract)?;
         let budgets_json = serde_json::to_string(&profile.budgets)?;
+        let ui_meta_json = match &profile.ui_meta {
+            Some(meta) => Some(serde_json::to_string(meta)?),
+            None => None,
+        };
 
         let mut tx = self.pool().begin().await?;
 
@@ -907,6 +939,26 @@ impl DaemonDb {
         .execute(&mut *tx)
         .await
         .map_err(map_agent_write_error)?;
+
+        match ui_meta_json {
+            Some(ref meta_json) => {
+                sqlx::query(
+                    "INSERT INTO agent_ui_metadata (agent_id, ui_meta_json)
+                     VALUES (?1, ?2)
+                     ON CONFLICT(agent_id) DO UPDATE SET ui_meta_json = excluded.ui_meta_json",
+                )
+                .bind(profile.id.as_str())
+                .bind(meta_json)
+                .execute(&mut *tx)
+                .await?;
+            }
+            None => {
+                sqlx::query("DELETE FROM agent_ui_metadata WHERE agent_id = ?1")
+                    .bind(profile.id.as_str())
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
 
         tx.commit().await?;
 

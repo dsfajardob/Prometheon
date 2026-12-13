@@ -10,10 +10,13 @@
 pub mod db;
 pub mod error;
 pub mod folder_probe;
+pub mod fs_browse;
 pub mod projects_db;
 pub mod projects_routes;
 pub mod routes;
 pub mod run_manager;
+pub mod sessions_db;
+pub mod sessions_routes;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 

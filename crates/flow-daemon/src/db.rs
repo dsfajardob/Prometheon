@@ -22,6 +22,7 @@ const DB_FILENAME: &str = "state.db";
 const DEFAULT_MAX_CONNECTIONS: u32 = 8;
 const BUSY_TIMEOUT_SECS: u64 = 5;
 const MIGRATION_0002_PROJECTS_AGENTS: &str = include_str!("../migrations/0002_projects_agents.sql");
+const MIGRATION_0003_SESSIONS_TURNS: &str = include_str!("../migrations/0003_sessions_turns.sql");
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -566,6 +567,10 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
     init_worktree_leases_schema(pool).await?;
 
     sqlx::raw_sql(MIGRATION_0002_PROJECTS_AGENTS)
+        .execute(pool)
+        .await?;
+
+    sqlx::raw_sql(MIGRATION_0003_SESSIONS_TURNS)
         .execute(pool)
         .await?;
 

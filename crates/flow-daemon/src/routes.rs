@@ -30,8 +30,10 @@ use tower_http::{
 use crate::{
     db::{DaemonDb, PersistingAssetStore},
     error::DaemonError,
+    fs_browse::fs_browse_router,
     projects_routes::spec002_router,
     run_manager::{RunManager, RunSubscription, is_terminal_run_event},
+    sessions_routes::sessions_router,
 };
 
 const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
@@ -64,6 +66,8 @@ pub fn build_router(state: AppState, static_dir: Option<&Path>) -> Router {
         .route("/runs/{id}/events", get(ws_run_events))
         .route("/assets/{hash}", get(get_asset))
         .merge(spec002_router())
+        .merge(fs_browse_router())
+        .merge(sessions_router())
         .fallback(api_not_found)
         .with_state(state);
 
