@@ -1,0 +1,261 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FlowNode } from '@prometheon/contracts';
+import {
+  createSoftwareFactoryTemplateFlow,
+  createStarterAgents,
+  useAgentRosterStore,
+  useFlowGraphStore,
+  useRunTelemetryStore,
+} from '@prometheon/domain';
+import { LazyInspectorHost } from './LazyInspectorHost';
+import { createDefaultPluginRegistry } from './registry';
+
+function findNodeOrThrow(nodes: readonly FlowNode[], id: string): FlowNode {
+  const found = nodes.find((node) => node.id === id);
+  if (found === undefined) {
+    throw new Error(`Expected node "${id}" in Software Factory flow graph.`);
+  }
+  return found;
+}
+
+beforeEach(() => {
+  useRunTelemetryStore.getState().reset();
+  useFlowGraphStore.getState().loadFlow(createSoftwareFactoryTemplateFlow());
+  useAgentRosterStore.setState({
+    agents: [...createStarterAgents(1_700_000_000_000)],
+    errorMessage: null,
+    fieldErrors: {},
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe('@prometheon/canvas LazyInspectorHost node replacement integration (1440x900 baseline)', () => {
+  it('replaces agent-backend-dev with Frontend Dev via Replace mode tab while preserving ID, position, turn, loop membership, and edges', () => {
+    const registry = createDefaultPluginRegistry();
+    const initialGraph = useFlowGraphStore.getState().toFlowGraph();
+    const backendNode = findNodeOrThrow(initialGraph.nodes, 'agent-backend-dev');
+    const initialPosition = { ...backendNode.position };
+    const initialIncomingIds = initialGraph.edges
+      .filter((edge) => edge.target_node === 'agent-backend-dev')
+      .map((edge) => edge.id)
+      .sort();
+    const initialOutgoingIds = initialGraph.edges
+      .filter((edge) => edge.source_node === 'agent-backend-dev')
+      .map((edge) => edge.id)
+      .sort();
+
+    const onClose = vi.fn<() => void>();
+    const onUpdateNode = vi.fn<(updated: FlowNode) => void>();
+    const onDeleteNode = vi.fn<(nodeId: string) => void>();
+
+    const { rerender } = render(
+      <LazyInspectorHost
+        node={backendNode}
+        registry={registry}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={onClose}
+        onUpdateNode={onUpdateNode}
+        onDeleteNode={onDeleteNode}
+      />,
+    );
+
+    const replaceTab = screen.getByTestId('inspector-host-tab-replace');
+    expect(replaceTab.textContent).toContain('Replace');
+    expect(screen.getByTestId('inspector-delete-node')).toBeTruthy();
+
+    fireEvent.click(replaceTab);
+    expect(screen.getByTestId('node-replace-drawer')).toBeTruthy();
+
+    const summary = screen.getByTestId('replace-current-summary');
+    expect(summary.textContent).toContain('Backend Dev');
+    expect(summary.textContent).toContain('3 Implementation');
+
+    // Compatible agents include Frontend Dev and Systems Dev with lost-config warnings
+    const frontendCard = screen.getByTestId(
+      'replace-candidate-agent:agt_starter_frontend',
+    );
+    expect(frontendCard.textContent).toContain('Frontend Dev');
+    expect(frontendCard.textContent).toContain('Code');
+    expect(
+      screen.getByTestId('replace-candidate-agent:agt_starter_systems')
+        .textContent,
+    ).toContain('Systems Dev');
+
+    const lostConfig = screen.getByTestId(
+      'replace-lost-config-agent:agt_starter_frontend',
+    );
+    expect(lostConfig.textContent).toContain('prompt template');
+    expect(lostConfig.textContent).toContain('crates/**/*.rs');
+
+    // Expand incompatible candidates and verify Input nodes are disabled with explanations
+    fireEvent.click(screen.getByTestId('replace-incompatible-toggle'));
+    const disabledTextInput = screen.getByTestId('replace-disabled-input:Text');
+    expect(disabledTextInput.hasAttribute('disabled')).toBe(true);
+    expect(disabledTextInput.getAttribute('aria-disabled')).toBe('true');
+    expect(
+      screen.getByTestId('replace-incompatible-input:Text').textContent,
+    ).toContain('has no input ports');
+
+    // Apply replacement to Frontend Dev
+    fireEvent.click(
+      screen.getByTestId('replace-apply-agent:agt_starter_frontend'),
+    );
+
+    const updatedState = useFlowGraphStore.getState();
+    expect(updatedState.validationErrors).toEqual([]);
+    const replacedNode = findNodeOrThrow(
+      updatedState.nodes,
+      'agent-backend-dev',
+    );
+    expect(replacedNode.id).toBe('agent-backend-dev');
+    expect(replacedNode.label).toBe('Frontend Dev');
+    expect(replacedNode.position).toEqual(initialPosition);
+    expect(replacedNode.ui_meta?.turn_id).toBe('turn_3_impl');
+    expect(replacedNode.ui_meta?.parent_loop_id).toBe('dev-loop');
+    expect(replacedNode.ui_meta?.consult_agent_names).toEqual([
+      'Architect',
+      'PM',
+    ]);
+    expect(replacedNode.ui_meta?.agent_id).toBe('agt_starter_frontend');
+
+    const updatedIncomingIds = updatedState.edges
+      .filter((edge) => edge.target_node === 'agent-backend-dev')
+      .map((edge) => edge.id)
+      .sort();
+    const updatedOutgoingIds = updatedState.edges
+      .filter((edge) => edge.source_node === 'agent-backend-dev')
+      .map((edge) => edge.id)
+      .sort();
+    expect(updatedIncomingIds).toEqual(initialIncomingIds);
+    expect(updatedOutgoingIds).toEqual(initialOutgoingIds);
+
+    rerender(
+      <LazyInspectorHost
+        node={replacedNode}
+        registry={registry}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={onClose}
+        onUpdateNode={onUpdateNode}
+        onDeleteNode={onDeleteNode}
+      />,
+    );
+    expect(
+      screen.getByTestId('replace-confirmation-banner').textContent,
+    ).toContain('Frontend Dev');
+  });
+
+  it('shows disabled incompatible Text/Asset agents with until_data explanations when inspecting agent-qa', () => {
+    const registry = createDefaultPluginRegistry();
+    const qaNode = findNodeOrThrow(
+      useFlowGraphStore.getState().nodes,
+      'agent-qa',
+    );
+
+    render(
+      <LazyInspectorHost
+        node={qaNode}
+        registry={registry}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={vi.fn()}
+        onUpdateNode={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('inspector-host-tab-replace'));
+    fireEvent.click(screen.getByTestId('replace-incompatible-toggle'));
+
+    const writerBtn = screen.getByTestId(
+      'replace-disabled-agent:agt_starter_writer',
+    );
+    expect(writerBtn.hasAttribute('disabled')).toBe(true);
+    expect(writerBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(
+      screen.getByTestId('replace-incompatible-agent:agt_starter_writer')
+        .textContent,
+    ).toContain('until_data');
+
+    const artistBtn = screen.getByTestId(
+      'replace-disabled-agent:agt_starter_artist',
+    );
+    expect(artistBtn.hasAttribute('disabled')).toBe(true);
+    expect(
+      screen.getByTestId('replace-incompatible-agent:agt_starter_artist')
+        .textContent,
+    ).toContain('until_data');
+  });
+
+  it('shows Text Input and Image Input as disabled incompatible candidates explaining Workspace port mismatch for input-workspace', () => {
+    const registry = createDefaultPluginRegistry();
+    const wsNode = findNodeOrThrow(
+      useFlowGraphStore.getState().nodes,
+      'input-workspace',
+    );
+
+    render(
+      <LazyInspectorHost
+        node={wsNode}
+        registry={registry}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={vi.fn()}
+        onUpdateNode={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('inspector-host-tab-replace'));
+    fireEvent.click(screen.getByTestId('replace-incompatible-toggle'));
+
+    const textInputBtn = screen.getByTestId('replace-disabled-input:Text');
+    expect(textInputBtn.hasAttribute('disabled')).toBe(true);
+    expect(textInputBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(
+      screen.getByTestId('replace-incompatible-input:Text').textContent,
+    ).toContain('Workspace');
+
+    const imageInputBtn = screen.getByTestId('replace-disabled-input:Image');
+    expect(imageInputBtn.hasAttribute('disabled')).toBe(true);
+    expect(imageInputBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(
+      screen.getByTestId('replace-incompatible-input:Image').textContent,
+    ).toContain('Workspace');
+  });
+
+  it('hides Replace tab and Delete button for Start and End boundary anchors', () => {
+    const registry = createDefaultPluginRegistry();
+    const nodes = useFlowGraphStore.getState().nodes;
+    const startNode = findNodeOrThrow(nodes, 'node-start');
+    const endNode = findNodeOrThrow(nodes, 'node-end');
+
+    const { rerender } = render(
+      <LazyInspectorHost
+        node={startNode}
+        registry={registry}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={vi.fn()}
+        onUpdateNode={vi.fn()}
+        onDeleteNode={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId('inspector-host-tab-replace')).toBeNull();
+    expect(screen.queryByTestId('inspector-delete-node')).toBeNull();
+
+    rerender(
+      <LazyInspectorHost
+        node={endNode}
+        registry={registry}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={vi.fn()}
+        onUpdateNode={vi.fn()}
+        onDeleteNode={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId('inspector-host-tab-replace')).toBeNull();
+    expect(screen.queryByTestId('inspector-delete-node')).toBeNull();
+  });
+});
