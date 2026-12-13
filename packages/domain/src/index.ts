@@ -7,3 +7,7 @@ export * from './navigationStore';
 export * from './flowGraphStore';
 export * from './runTelemetryStore';
 export * from './apiClient';
+export * from './agentFormRules';
+export * from './spec002ApiClient';
+export * from './projectStore';
+export * from './agentRosterStore';
