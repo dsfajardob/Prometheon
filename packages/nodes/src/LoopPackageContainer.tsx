@@ -142,33 +142,45 @@ function positionInputPorts(
 
 function positionOutputPorts(
   outputs: readonly PortSpec[],
-): readonly PositionedPort[] {
+): {
+  readonly innerLeftOutputs: readonly PositionedPort[];
+  readonly outerRightOutputs: readonly PositionedPort[];
+} {
+  const innerLeftOutputs: PositionedPort[] = [];
+  const rightCandidates: PortSpec[] = [];
+
+  for (const port of outputs) {
+    if (port.id === CANONICAL_PORTS.LOOP_CONTINUE) {
+      innerLeftOutputs.push({ port, topPercent: 42 });
+    } else {
+      rightCandidates.push(port);
+    }
+  }
+
   const seen = new Set<string>();
-  const allCanonical = outputs.every((port) => {
+  const allRightCanonical = rightCandidates.every((port) => {
     if (seen.has(port.id)) {
       return false;
     }
     seen.add(port.id);
     return (
-      port.id === CANONICAL_PORTS.LOOP_CONTINUE ||
       port.id === CANONICAL_PORTS.LOOP_EXIT ||
       port.id === CANONICAL_PORTS.LOOP_BREAK_REASON
     );
   });
 
-  if (allCanonical) {
-    return outputs.map((port) => {
-      if (port.id === CANONICAL_PORTS.LOOP_CONTINUE) {
-        return { port, topPercent: 28 };
-      }
-      if (port.id === CANONICAL_PORTS.LOOP_EXIT) {
-        return { port, topPercent: 56 };
-      }
-      return { port, topPercent: 80 };
-    });
+  if (allRightCanonical) {
+    const outerRightOutputs = rightCandidates.map((port) => ({
+      port,
+      topPercent: port.id === CANONICAL_PORTS.LOOP_EXIT ? 38 : 68,
+    }));
+    return { innerLeftOutputs, outerRightOutputs };
   }
 
-  return distributePortsEvenly(outputs);
+  return {
+    innerLeftOutputs,
+    outerRightOutputs: distributePortsEvenly(rightCandidates),
+  };
 }
 
 function getFallbackPortStyle(dataType: PortDataType): PortRailStyle {
@@ -265,7 +277,9 @@ export function LoopPackageContainer(
       : { inputs: node.inputs, outputs: node.outputs };
 
   const positionedInputs = positionInputPorts(resolvedPorts.inputs);
-  const positionedOutputs = positionOutputPorts(resolvedPorts.outputs);
+  const { innerLeftOutputs, outerRightOutputs } = positionOutputPorts(
+    resolvedPorts.outputs,
+  );
 
   const policy =
     'LoopController' in node.kind ? node.kind.LoopController.policy : null;
@@ -336,7 +350,7 @@ export function LoopPackageContainer(
       data-selected={selected ? 'true' : 'false'}
       data-testid={`node-card-${node.id}`}
       className={joinClassNames(
-        'relative flex h-full w-full min-h-[300px] min-w-[460px] flex-col rounded-2xl border-2 bg-[#0d1514]/80 text-zinc-100 shadow-2xl backdrop-blur-xs transition-colors',
+        'group/loop relative flex h-full w-full min-h-[300px] min-w-[460px] flex-col rounded-2xl border-2 bg-[#0d1514]/80 text-zinc-100 shadow-2xl backdrop-blur-xs transition-colors',
         borderClass,
       )}
     >
@@ -349,32 +363,38 @@ export function LoopPackageContainer(
         lineClassName="!border-emerald-400/50"
       />
 
-      {/* Top Package Header */}
-      <header className="space-y-2 rounded-t-2xl border-b border-emerald-500/20 bg-[#101a18]/90 px-3.5 py-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* Top Package Header (strictly < 84px height budget so y=112px child nodes never clip) */}
+      <header className="max-h-[82px] space-y-1 overflow-hidden rounded-t-2xl border-b border-emerald-500/20 bg-[#0f1716]/95 px-3 py-1.5">
+        <div className="flex min-w-0 items-center justify-between gap-2">
           {/* Left: Identity & packaged step count */}
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
             <span
               aria-hidden="true"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-500/35 bg-emerald-500/15 text-emerald-300"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-emerald-500/35 bg-emerald-500/15 text-emerald-300"
             >
               <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
-            <span className="truncate text-sm font-semibold leading-5 tracking-tight text-zinc-100">
+            <span className="truncate text-xs font-semibold leading-4 tracking-tight text-zinc-100">
               {node.label}
             </span>
             {isLoopDone ? (
               <span
                 aria-hidden="true"
-                className="text-xs font-semibold text-emerald-400"
+                className="shrink-0 text-xs font-semibold text-emerald-400"
               >
                 ✓
               </span>
             ) : null}
-            <Badge tone="accent">Loop</Badge>
+            <Badge
+              tone="accent"
+              className="px-1.5 py-0 text-[10px] leading-4"
+            >
+              Loop
+            </Badge>
             <Badge
               tone={stepCount > 0 ? 'info' : 'neutral'}
               testId={`loop-step-count-${node.id}`}
+              className="px-1.5 py-0 text-[10px] leading-4"
             >
               {formatPackagedStepLabel(stepCount)}
             </Badge>
@@ -382,19 +402,20 @@ export function LoopPackageContainer(
               <Badge
                 tone="neutral"
                 testId={`loop-member-count-${node.id}`}
+                className="px-1.5 py-0 text-[10px] leading-4"
               >
                 {`${String(loopMemberCount)} ${loopMemberCount === 1 ? 'agent' : 'agents'} in loop`}
               </Badge>
             ) : null}
           </div>
 
-          {/* Center/Right: Iteration progress, runtime telemetry, and + Add Step */}
-          <div className="flex flex-wrap items-center justify-end gap-1.5">
+          {/* Right: Iteration progress, runtime telemetry, and + Add Step */}
+          <div className="flex shrink-0 items-center gap-1.5">
             {maxIterations !== undefined ? (
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/35 bg-[#0b0b0d]/85 px-2 py-0.5">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700/80 bg-[#0b0b0d]/85 px-2 py-0.5">
                 <span
                   data-testid={`node-iteration-${node.id}`}
-                  className="font-mono text-[11px] font-medium leading-4 whitespace-nowrap tabular-nums text-violet-200"
+                  className="font-mono text-[10px] font-medium leading-4 whitespace-nowrap tabular-nums text-zinc-200"
                 >
                   {`iter ${String(currentIteration)} / ${String(maxIterations)}`}
                 </span>
@@ -405,21 +426,25 @@ export function LoopPackageContainer(
                   aria-valuemax={maxIterations}
                   aria-valuenow={Math.min(currentIteration, maxIterations)}
                   data-testid={`loop-iteration-progress-${node.id}`}
-                  className="h-1.5 w-14 overflow-hidden rounded-full bg-zinc-800"
+                  className="h-1.5 w-12 overflow-hidden rounded-full bg-zinc-800"
                 >
                   <div
                     className={joinClassNames(
                       'h-full rounded-full transition-all duration-300',
                       runtime !== undefined && runtime.breakReason !== null
                         ? 'bg-emerald-400'
-                        : 'bg-violet-400',
+                        : 'bg-emerald-400/80',
                     )}
                     style={{ width: `${String(progressPercent)}%` }}
                   />
                 </div>
               </div>
             ) : runtime !== undefined ? (
-              <Badge tone="neutral" testId={`node-iteration-${node.id}`}>
+              <Badge
+                tone="neutral"
+                testId={`node-iteration-${node.id}`}
+                className="px-1.5 py-0 text-[10px] leading-4"
+              >
                 <span className="font-mono tabular-nums">
                   {`iter ${String(currentIteration)}`}
                 </span>
@@ -456,6 +481,7 @@ export function LoopPackageContainer(
               <Badge
                 tone={getBreakReasonTone(runtime.breakReason)}
                 testId={`node-break-reason-${node.id}`}
+                className="px-1.5 py-0 text-[10px] leading-4"
               >
                 {formatBreakReason(runtime.breakReason)}
               </Badge>
@@ -472,7 +498,7 @@ export function LoopPackageContainer(
                   event.stopPropagation();
                   onAddStepInsideLoop(node.id);
                 }}
-                className="nodrag nopan inline-flex cursor-pointer items-center gap-1 rounded-md border border-violet-400/50 bg-violet-500/20 px-2 py-0.5 text-[11px] font-medium leading-4 text-violet-100 transition-colors hover:border-violet-300 hover:bg-violet-500/35 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-violet-400"
+                className="nodrag nopan inline-flex cursor-pointer items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium leading-4 text-emerald-200 transition-colors hover:border-emerald-400/55 hover:bg-emerald-500/25 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-emerald-400"
               >
                 <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span>Add Step</span>
@@ -481,31 +507,39 @@ export function LoopPackageContainer(
           </div>
         </div>
 
-        {/* Policy Breaker Metadata Strip */}
+        {/* Policy Breaker Metadata Strip (single non-wrapping line) */}
         {policy !== null ? (
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/80 pt-2 text-[11px]">
-            <Badge tone="accent" testId={`loop-max-iters-${node.id}`}>
+          <div className="scrollbar-none flex items-center gap-1.5 overflow-x-auto whitespace-nowrap border-t border-zinc-800/70 pt-1 text-[10px]">
+            <Badge
+              tone="accent"
+              testId={`loop-max-iters-${node.id}`}
+              className="px-1.5 py-0 text-[10px] leading-4"
+            >
               <span className="font-mono tabular-nums">
                 max {String(policy.max_iterations)}{' '}
                 {policy.max_iterations === 1 ? 'iter' : 'iters'}
               </span>
             </Badge>
-            <Badge tone="neutral" testId={`loop-timeout-${node.id}`}>
+            <Badge
+              tone="neutral"
+              testId={`loop-timeout-${node.id}`}
+              className="px-1.5 py-0 text-[10px] leading-4"
+            >
               <Clock
-                className="h-3 w-3 shrink-0 text-zinc-400"
+                className="h-2.5 w-2.5 shrink-0 text-zinc-400"
                 aria-hidden="true"
               />
               <span className="font-mono tabular-nums">{timeoutText}</span>
             </Badge>
             <span
               data-testid={`loop-token-budget-${node.id}`}
-              className="inline-flex items-center rounded-full border border-zinc-800 bg-[#0b0b0d]/85 px-2 py-0.5 font-mono text-[10px] leading-4 text-zinc-300"
+              className="inline-flex shrink-0 items-center rounded-full border border-zinc-800 bg-[#0b0b0d]/85 px-1.5 py-0 font-mono text-[10px] leading-4 text-zinc-300"
             >
               {tokenBudgetText}
             </span>
             <span
               data-testid={`loop-predicate-count-${node.id}`}
-              className="inline-flex items-center rounded-full border border-zinc-800 bg-[#0b0b0d]/85 px-2 py-0.5 font-mono text-[10px] leading-4 text-zinc-300"
+              className="inline-flex shrink-0 items-center rounded-full border border-zinc-800 bg-[#0b0b0d]/85 px-1.5 py-0 font-mono text-[10px] leading-4 text-zinc-300"
             >
               {String(predicateCount)}{' '}
               {predicateCount === 1 ? 'predicate' : 'predicates'}
@@ -513,6 +547,7 @@ export function LoopPackageContainer(
             <Badge
               tone={policy.break_on_quota_warning ? 'warning' : 'neutral'}
               testId={`loop-quota-warn-policy-${node.id}`}
+              className="px-1.5 py-0 text-[10px] leading-4"
             >
               <Shield className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
               <span>
@@ -525,7 +560,7 @@ export function LoopPackageContainer(
               <span
                 data-testid={`loop-predicate-preview-${node.id}`}
                 title={formatPredicateSummary(firstPredicate)}
-                className="max-w-[200px] truncate rounded border border-zinc-800 bg-[#0b0b0d]/80 px-1.5 py-0.5 font-mono text-[10px] leading-4 text-zinc-400"
+                className="max-w-[180px] shrink-0 truncate rounded border border-zinc-800 bg-[#0b0b0d]/80 px-1.5 py-0 font-mono text-[10px] leading-4 text-zinc-400"
               >
                 {formatPredicateSummary(firstPredicate)}
               </span>
@@ -533,27 +568,17 @@ export function LoopPackageContainer(
             {activeBreakGuards.length > 0 ? (
               <span
                 data-testid={`loop-guards-summary-${node.id}`}
-                className="text-[10px] text-zinc-400"
+                className="shrink-0 text-[10px] leading-4 text-zinc-400"
               >
                 {`Guards: ${activeBreakGuards.join(' · ')}`}
               </span>
             ) : null}
           </div>
         ) : (
-          <p className="border-t border-zinc-800/80 pt-1.5 text-xs text-rose-300">
+          <p className="border-t border-zinc-800/70 pt-1 text-[10px] leading-4 text-rose-300">
             Mismatched node kind for LoopController plugin.
           </p>
         )}
-
-        {trimmedError.length > 0 ? (
-          <p
-            data-testid={`node-error-${node.id}`}
-            title={trimmedError}
-            className="truncate rounded border border-rose-500/40 bg-rose-950/40 px-2 py-1 font-mono text-[10px] text-rose-300"
-          >
-            {trimmedError}
-          </p>
-        ) : null}
       </header>
 
       {/* Recessed Execution Grid & Edge Handle Rails */}
@@ -563,8 +588,8 @@ export function LoopPackageContainer(
           style={LOOP_GRID_STYLE}
           className="prometheon-loop-grid relative flex-1 overflow-hidden rounded-b-2xl bg-[#0a100f]/75 shadow-inner"
         >
-          {/* Top-left grid HUD chip */}
-          <div className="pointer-events-none absolute top-2.5 left-3 z-10 inline-flex items-center gap-1.5 rounded border border-emerald-500/25 bg-[#0d1514]/85 px-2 py-0.5 font-mono text-[10px] tracking-wider text-emerald-300/80">
+          {/* Top-right grid HUD chip (kept out of x=48px left child-card zone) */}
+          <div className="pointer-events-none absolute top-1.5 right-3 z-10 inline-flex items-center gap-1 rounded border border-emerald-500/25 bg-[#0d1514]/85 px-1.5 py-0 font-mono text-[9px] leading-4 tracking-wider text-emerald-300/80 opacity-75">
             <span
               aria-hidden="true"
               className="h-1.5 w-1.5 rounded-full bg-emerald-400/80"
@@ -585,10 +610,20 @@ export function LoopPackageContainer(
             </div>
           ) : null}
 
-          {/* Bottom-left LoopBack feedback indicator chip */}
-          <div className="pointer-events-none absolute bottom-2.5 left-3 z-10 inline-flex items-center gap-1.5 rounded border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] tracking-wide text-amber-300/90">
+          {trimmedError.length > 0 ? (
+            <p
+              data-testid={`node-error-${node.id}`}
+              title={trimmedError}
+              className="pointer-events-none absolute bottom-1.5 left-3 z-10 max-w-[320px] truncate rounded border border-rose-500/40 bg-rose-950/60 px-2 py-0.5 font-mono text-[10px] leading-4 text-rose-300"
+            >
+              {trimmedError}
+            </p>
+          ) : null}
+
+          {/* Bottom-right LoopBack feedback indicator chip (kept out of x=48px left child-card zone) */}
+          <div className="pointer-events-none absolute bottom-1.5 right-3 z-10 inline-flex items-center gap-1 rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0 font-mono text-[9px] leading-4 tracking-wide text-amber-300/90 opacity-80">
             <CornerDownLeft
-              className="h-3 w-3 shrink-0"
+              className="h-2.5 w-2.5 shrink-0"
               aria-hidden="true"
             />
             <span>LoopBack → feedback</span>
@@ -602,6 +637,7 @@ export function LoopPackageContainer(
             <div
               key={port.id}
               data-testid={`port-row-in-${port.id}`}
+              data-port-rail="outer-left"
               style={{ top: `${String(topPercent)}%` }}
               className="pointer-events-none absolute left-0 z-20 flex -translate-y-1/2 items-center"
             >
@@ -614,61 +650,119 @@ export function LoopPackageContainer(
                   portStyle.handleClass,
                 )}
               />
-              <span
-                data-port-type={port.data_type}
-                data-direction="Input"
-                data-loop-feedback={port.is_loop_feedback ? 'true' : 'false'}
-                className={joinClassNames(
-                  'ml-3 inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium leading-4 shadow-sm backdrop-blur-xs',
-                  portStyle.pillClass,
-                )}
-              >
+              <div className="pointer-events-none absolute left-0 -translate-x-full pr-2">
                 <span
-                  aria-hidden="true"
+                  data-port-type={port.data_type}
+                  data-direction="Input"
+                  data-loop-feedback={port.is_loop_feedback ? 'true' : 'false'}
                   className={joinClassNames(
-                    'h-1.5 w-1.5 shrink-0 rounded-full',
-                    portStyle.dotClass,
+                    'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium leading-4 shadow-sm backdrop-blur-xs transition-opacity',
+                    selected
+                      ? 'opacity-100'
+                      : 'opacity-0 group-hover/loop:opacity-100',
+                    portStyle.pillClass,
                   )}
-                />
-                <span className="whitespace-nowrap">{port.label}</span>
-                {port.is_loop_feedback ? (
-                  <span className="rounded border border-amber-400/50 bg-amber-500/20 px-1 font-mono text-[9px] uppercase tracking-wider text-amber-300">
-                    Loop
-                  </span>
-                ) : null}
-              </span>
+                >
+                  <span
+                    aria-hidden="true"
+                    className={joinClassNames(
+                      'h-1.5 w-1.5 shrink-0 rounded-full',
+                      portStyle.dotClass,
+                    )}
+                  />
+                  <span className="whitespace-nowrap">{port.label}</span>
+                  {port.is_loop_feedback ? (
+                    <span className="rounded border border-amber-400/50 bg-amber-500/20 px-1 font-mono text-[9px] uppercase tracking-wider text-amber-300">
+                      Loop
+                    </span>
+                  ) : null}
+                </span>
+              </div>
             </div>
           );
         })}
 
-        {/* Outer Right Output Handles */}
-        {positionedOutputs.map(({ port, topPercent }) => {
+        {/* Inner Left Dispatch Output Handle (continue -> leftmost packaged step) */}
+        {innerLeftOutputs.map(({ port, topPercent }) => {
           const portStyle = getOutputPortStyle(port);
           return (
             <div
               key={port.id}
               data-testid={`port-row-out-${port.id}`}
+              data-port-rail="inner-left"
+              style={{ top: `${String(topPercent)}%` }}
+              className="pointer-events-none absolute left-2 z-20 flex -translate-y-1/2 items-center"
+            >
+              <div className="pointer-events-none absolute left-0 -translate-x-full pr-3">
+                <span
+                  data-port-type={port.data_type}
+                  data-direction="Output"
+                  data-loop-feedback={port.is_loop_feedback ? 'true' : 'false'}
+                  className={joinClassNames(
+                    'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium leading-4 shadow-sm backdrop-blur-xs transition-opacity',
+                    selected
+                      ? 'opacity-100'
+                      : 'opacity-0 group-hover/loop:opacity-100',
+                    portStyle.pillClass,
+                  )}
+                >
+                  <span className="whitespace-nowrap">{port.label}</span>
+                  <span
+                    aria-hidden="true"
+                    className={joinClassNames(
+                      'h-1.5 w-1.5 shrink-0 rounded-full',
+                      portStyle.dotClass,
+                    )}
+                  />
+                </span>
+              </div>
+              <Handle
+                type="source"
+                position={Position.Right}
+                id={port.id}
+                className={joinClassNames(
+                  '!pointer-events-auto !h-3 !w-3',
+                  portStyle.handleClass,
+                )}
+              />
+            </div>
+          );
+        })}
+
+        {/* Outer Right Output Handles */}
+        {outerRightOutputs.map(({ port, topPercent }) => {
+          const portStyle = getOutputPortStyle(port);
+          return (
+            <div
+              key={port.id}
+              data-testid={`port-row-out-${port.id}`}
+              data-port-rail="outer-right"
               style={{ top: `${String(topPercent)}%` }}
               className="pointer-events-none absolute right-0 z-20 flex -translate-y-1/2 items-center justify-end"
             >
-              <span
-                data-port-type={port.data_type}
-                data-direction="Output"
-                data-loop-feedback={port.is_loop_feedback ? 'true' : 'false'}
-                className={joinClassNames(
-                  'mr-3 inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium leading-4 shadow-sm backdrop-blur-xs',
-                  portStyle.pillClass,
-                )}
-              >
-                <span className="whitespace-nowrap">{port.label}</span>
+              <div className="pointer-events-none absolute right-0 translate-x-full pl-2">
                 <span
-                  aria-hidden="true"
+                  data-port-type={port.data_type}
+                  data-direction="Output"
+                  data-loop-feedback={port.is_loop_feedback ? 'true' : 'false'}
                   className={joinClassNames(
-                    'h-1.5 w-1.5 shrink-0 rounded-full',
-                    portStyle.dotClass,
+                    'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium leading-4 shadow-sm backdrop-blur-xs transition-opacity',
+                    selected
+                      ? 'opacity-100'
+                      : 'opacity-0 group-hover/loop:opacity-100',
+                    portStyle.pillClass,
                   )}
-                />
-              </span>
+                >
+                  <span className="whitespace-nowrap">{port.label}</span>
+                  <span
+                    aria-hidden="true"
+                    className={joinClassNames(
+                      'h-1.5 w-1.5 shrink-0 rounded-full',
+                      portStyle.dotClass,
+                    )}
+                  />
+                </span>
+              </div>
               <Handle
                 type="source"
                 position={Position.Right}
