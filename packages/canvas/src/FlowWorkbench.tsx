@@ -29,6 +29,7 @@ import {
   createSpec002ApiClient,
   createSpec003ApiClient,
   createStarterAgents,
+  defaultDefinitionRegistry,
   formatValidationError,
   instantiateFlowFromTemplate,
   listBuiltInFlowGraphTemplates,
@@ -907,6 +908,24 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [flowId, flowName, flowDescription, nodes, edges, flowUiMeta],
   );
 
+  const knownFlows = useMemo<readonly FlowGraph[]>(() => {
+    const byId = new Map<FlowId, FlowGraph>();
+    for (const flow of defaultDefinitionRegistry.listFlowTemplates()) {
+      byId.set(flow.id, flow);
+    }
+    for (const flow of defaultDefinitionRegistry.listCreatedFlows()) {
+      byId.set(flow.id, flow);
+    }
+    for (const flow of flowTemplates) {
+      byId.set(flow.id, flow);
+    }
+    for (const flow of createdFlows) {
+      byId.set(flow.id, flow);
+    }
+    byId.set(activeFlowGraph.id, activeFlowGraph);
+    return [...byId.values()];
+  }, [activeFlowGraph, createdFlows, flowTemplates]);
+
   const bannerMessages = useMemo<readonly string[]>(() => {
     const messages: string[] = [];
     if (lastConnectionError !== null && lastConnectionError.length > 0) {
@@ -943,6 +962,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         session={session}
         activeTab={activeSessionTab}
         agents={rosterAgents}
+        flows={knownFlows}
         spec003Client={resolvedSpec003Client}
         onChangeTab={setActiveSessionTab}
         onBackToHome={closeSession}
@@ -955,6 +975,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [
       activeSessionTab,
       closeSession,
+      knownFlows,
       resolvedSpec003Client,
       rosterAgents,
       setActivePage,
