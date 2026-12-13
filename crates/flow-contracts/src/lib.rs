@@ -1,0 +1,716 @@
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+
+pub mod export;
+pub mod traits;
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use std::{
+    collections::BTreeMap,
+    fmt,
+    num::NonZeroU32,
+    path::PathBuf,
+};
+
+pub use traits::{
+    AssetStore, ContractError, ContractResult, HarnessAdapter, HarnessOutcome, HarnessRequest,
+    NodeExecutionRequest, NodeExecutionResult, NodeExecutor, RunEventSink, WorktreeDriver,
+};
+
+macro_rules! impl_branded_id {
+    ($name:ident) => {
+        impl $name {
+            #[must_use]
+            pub fn new(value: impl Into<String>) -> Self {
+                Self(value.into())
+            }
+
+            #[must_use]
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl AsRef<str> for $name {
+            fn as_ref(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl From<&str> for $name {
+            fn from(value: &str) -> Self {
+                Self(value.to_owned())
+            }
+        }
+
+        impl From<String> for $name {
+            fn from(value: String) -> Self {
+                Self(value)
+            }
+        }
+    };
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct FlowId(pub String);
+impl_branded_id!(FlowId);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct NodeId(pub String);
+impl_branded_id!(NodeId);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct PortId(pub String);
+impl_branded_id!(PortId);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct RunId(pub String);
+impl_branded_id!(RunId);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct Blake3Hash(pub String);
+impl_branded_id!(Blake3Hash);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum PortDataType {
+    Text,
+    Json,
+    Asset,
+    Workspace,
+    Any,
+}
+
+impl PortDataType {
+    /// Returns `true` if a source output port of type `self` may connect to `target`.
+    /// Follows SPEC-001: `source == target` or `target == PortDataType::Any`.
+    #[must_use]
+    pub const fn is_compatible_with(self, target: Self) -> bool {
+        match (self, target) {
+            (_, Self::Any) => true,
+            (Self::Text, Self::Text)
+            | (Self::Json, Self::Json)
+            | (Self::Asset, Self::Asset)
+            | (Self::Workspace, Self::Workspace) => true,
+            (
+                Self::Any,
+                Self::Text | Self::Json | Self::Asset | Self::Workspace,
+            )
+            | (
+                Self::Text,
+                Self::Json | Self::Asset | Self::Workspace,
+            )
+            | (
+                Self::Json,
+                Self::Text | Self::Asset | Self::Workspace,
+            )
+            | (
+                Self::Asset,
+                Self::Text | Self::Json | Self::Workspace,
+            )
+            | (
+                Self::Workspace,
+                Self::Text | Self::Json | Self::Asset,
+            ) => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum EdgeKind {
+    Forward,
+    LoopBack,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum AssetKind {
+    Text,
+    Code,
+    Image,
+    Video,
+    Model3d,
+    Log,
+    Binary,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AssetHandle {
+    pub hash: Blake3Hash,
+    pub kind: AssetKind,
+    pub mime: String,
+    #[specta(type = specta_typescript::Number)]
+    pub size_bytes: u64,
+    pub filename: String,
+    pub producer_node: NodeId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GitSnapshot {
+    pub repo_root: PathBuf,
+    pub commit_sha: String,
+    pub hidden_ref: String,
+    pub diff_asset: Option<AssetHandle>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TokenUsage {
+    #[specta(type = specta_typescript::Number)]
+    pub input_tokens: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub output_tokens: u64,
+}
+
+impl TokenUsage {
+    #[must_use]
+    pub const fn total(&self) -> u64 {
+        self.input_tokens.saturating_add(self.output_tokens)
+    }
+
+    #[must_use]
+    pub const fn saturating_add(&self, other: &Self) -> Self {
+        Self {
+            input_tokens: self.input_tokens.saturating_add(other.input_tokens),
+            output_tokens: self.output_tokens.saturating_add(other.output_tokens),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum QuotaStatus {
+    #[default]
+    Healthy,
+    Warning {
+        message: String,
+    },
+    Exhausted {
+        provider: String,
+        #[specta(type = Option<specta_typescript::Number>)]
+        reset_unix_ms: Option<u64>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ExecutionContext {
+    pub iteration: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub elapsed_ms: u64,
+    pub loop_tokens: TokenUsage,
+    pub run_tokens: TokenUsage,
+    pub quota: QuotaStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub enum DataPredicate {
+    Equals {
+        port: PortId,
+        expected: serde_json::Value,
+    },
+    JsonPointerTruthy {
+        port: PortId,
+        pointer: String,
+    },
+    NumberAtLeast {
+        port: PortId,
+        pointer: String,
+        #[specta(type = specta_typescript::Number)]
+        min: f64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct LoopPolicy {
+    pub max_iterations: NonZeroU32,
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub max_duration_ms: Option<u64>,
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub max_loop_tokens: Option<u64>,
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub max_run_tokens: Option<u64>,
+    pub break_on_quota_warning: bool,
+    pub until_data: Vec<DataPredicate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum BreakReason {
+    DataConditionMet {
+        #[specta(type = specta_typescript::Number)]
+        predicate_index: usize,
+    },
+    MaxIterationsReached,
+    TimeoutReached,
+    LoopTokenBudgetReached,
+    RunTokenBudgetReached,
+    QuotaTriggered { status: QuotaStatus },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub enum FlowValue {
+    Text(String),
+    Json(serde_json::Value),
+    Asset(AssetHandle),
+    Workspace(GitSnapshot),
+    Skip,
+}
+
+impl FlowValue {
+    #[must_use]
+    pub const fn data_type(&self) -> Option<PortDataType> {
+        match self {
+            Self::Text(_) => Some(PortDataType::Text),
+            Self::Json(_) => Some(PortDataType::Json),
+            Self::Asset(_) => Some(PortDataType::Asset),
+            Self::Workspace(_) => Some(PortDataType::Workspace),
+            Self::Skip => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_skip(&self) -> bool {
+        matches!(self, Self::Skip)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub enum NodeKind {
+    Input {
+        value: FlowValue,
+    },
+    Harness {
+        cli_bin: String,
+        args_template: Vec<String>,
+        prompt_template: String,
+        output_globs: Vec<String>,
+    },
+    LoopController {
+        policy: LoopPolicy,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum PortDirection {
+    Input,
+    Output,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PortSpec {
+    pub id: PortId,
+    pub label: String,
+    pub data_type: PortDataType,
+    pub required: bool,
+    pub is_loop_feedback: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+pub struct NodePosition {
+    #[specta(type = specta_typescript::Number)]
+    pub x: f64,
+    #[specta(type = specta_typescript::Number)]
+    pub y: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct FlowNode {
+    pub id: NodeId,
+    pub label: String,
+    pub position: NodePosition,
+    pub kind: NodeKind,
+    pub inputs: Vec<PortSpec>,
+    pub outputs: Vec<PortSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FlowEdge {
+    pub id: String,
+    pub source_node: NodeId,
+    pub source_port: PortId,
+    pub target_node: NodeId,
+    pub target_port: PortId,
+    pub kind: EdgeKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct FlowGraph {
+    pub id: FlowId,
+    pub name: String,
+    pub description: String,
+    pub nodes: Vec<FlowNode>,
+    pub edges: Vec<FlowEdge>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FlowSummary {
+    pub id: FlowId,
+    pub name: String,
+    pub description: String,
+    pub node_count: u32,
+    pub edge_count: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum ValidationError {
+    DuplicateNodeId {
+        node_id: NodeId,
+    },
+    DuplicateEdgeId {
+        edge_id: String,
+    },
+    MissingNode {
+        edge_id: String,
+        node_id: NodeId,
+    },
+    MissingPort {
+        edge_id: String,
+        node_id: NodeId,
+        port_id: PortId,
+        direction: PortDirection,
+    },
+    IncompatiblePortTypes {
+        edge_id: String,
+        source_type: PortDataType,
+        target_type: PortDataType,
+    },
+    InvalidLoopBackTarget {
+        edge_id: String,
+        target_node: NodeId,
+        target_port: PortId,
+    },
+    UnguardedCycle {
+        nodes: Vec<NodeId>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum RunStatus {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum NodeRunStatus {
+    Pending,
+    Running,
+    Succeeded,
+    Skipped,
+    Failed,
+    Cancelled,
+    RolledBack,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum LogStream {
+    Stdout,
+    Stderr,
+    System,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawLogChunk {
+    pub node_id: NodeId,
+    pub stream: LogStream,
+    pub bytes: Vec<u8>,
+    pub timestamp_unix_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct NodeExecutionSnapshot {
+    pub node_id: NodeId,
+    pub status: NodeRunStatus,
+    pub iteration: u32,
+    pub token_usage: TokenUsage,
+    pub quota_status: QuotaStatus,
+    pub break_reason: Option<BreakReason>,
+    pub outputs: BTreeMap<PortId, FlowValue>,
+    pub log_asset: Option<AssetHandle>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RunSummary {
+    pub run_id: RunId,
+    pub flow_id: FlowId,
+    pub status: RunStatus,
+    #[specta(type = specta_typescript::Number)]
+    pub started_at_ms: u64,
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub finished_at_ms: Option<u64>,
+    pub total_tokens: TokenUsage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StartRunResponse {
+    pub run_id: RunId,
+    pub flow_id: FlowId,
+    pub status: RunStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CancelRunResponse {
+    pub run_id: RunId,
+    pub cancelled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct RunDetailsResponse {
+    pub summary: RunSummary,
+    pub nodes: Vec<NodeExecutionSnapshot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub enum RunEvent {
+    RunStateChanged {
+        run_id: RunId,
+        status: RunStatus,
+        #[specta(type = specta_typescript::Number)]
+        timestamp_unix_ms: u64,
+        error: Option<String>,
+    },
+    NodeStateChanged {
+        run_id: RunId,
+        node_id: NodeId,
+        status: NodeRunStatus,
+        iteration: u32,
+        #[specta(type = specta_typescript::Number)]
+        timestamp_unix_ms: u64,
+        error: Option<String>,
+    },
+    NodeTelemetry {
+        run_id: RunId,
+        node_id: NodeId,
+        iteration: u32,
+        token_usage: TokenUsage,
+        run_tokens: TokenUsage,
+        quota_status: QuotaStatus,
+    },
+    NodeLogChunk {
+        run_id: RunId,
+        node_id: NodeId,
+        stream: LogStream,
+        text: String,
+        #[specta(type = specta_typescript::Number)]
+        timestamp_unix_ms: u64,
+    },
+    NodeOutputProduced {
+        run_id: RunId,
+        node_id: NodeId,
+        port_id: PortId,
+        value: FlowValue,
+    },
+    LoopBreakTriggered {
+        run_id: RunId,
+        node_id: NodeId,
+        iteration: u32,
+        reason: BreakReason,
+        rolled_back_to_ref: Option<String>,
+    },
+    NodeLogSealed {
+        run_id: RunId,
+        node_id: NodeId,
+        log_asset: AssetHandle,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ApiErrorResponse {
+    pub code: String,
+    pub message: String,
+    pub validation_errors: Vec<ValidationError>,
+}
+
+/// Canonical port IDs shared by engine, harnesses, daemon, and UI plugins.
+pub mod ports {
+    pub const INPUT_OUT: &str = "out";
+
+    pub const HARNESS_IN_WORKSPACE: &str = "workspace";
+    pub const HARNESS_IN_PROMPT: &str = "prompt";
+    pub const HARNESS_IN_ASSET: &str = "asset";
+    pub const HARNESS_IN_FEEDBACK: &str = "feedback";
+
+    pub const HARNESS_OUT_WORKSPACE: &str = "workspace";
+    pub const HARNESS_OUT_RESULT: &str = "result";
+    pub const HARNESS_OUT_TEXT: &str = "text";
+    pub const HARNESS_OUT_ASSET: &str = "asset";
+
+    pub const LOOP_IN: &str = "in";
+    pub const LOOP_FEEDBACK: &str = "feedback";
+    pub const LOOP_CONTINUE: &str = "continue";
+    pub const LOOP_EXIT: &str = "exit";
+    pub const LOOP_BREAK_REASON: &str = "break_reason";
+}
+
+/// Constructs canonical default input/output port specifications for a given `NodeKind`.
+#[must_use]
+pub fn default_ports_for_kind(kind: &NodeKind) -> (Vec<PortSpec>, Vec<PortSpec>) {
+    match kind {
+        NodeKind::Input { value } => {
+            let data_type = value.data_type().unwrap_or(PortDataType::Any);
+            (
+                Vec::new(),
+                vec![PortSpec {
+                    id: PortId::from(ports::INPUT_OUT),
+                    label: "Output".to_owned(),
+                    data_type,
+                    required: false,
+                    is_loop_feedback: false,
+                }],
+            )
+        }
+        NodeKind::Harness { .. } => (
+            vec![
+                PortSpec {
+                    id: PortId::from(ports::HARNESS_IN_WORKSPACE),
+                    label: "Workspace".to_owned(),
+                    data_type: PortDataType::Workspace,
+                    required: false,
+                    is_loop_feedback: false,
+                },
+                PortSpec {
+                    id: PortId::from(ports::HARNESS_IN_PROMPT),
+                    label: "Prompt".to_owned(),
+                    data_type: PortDataType::Text,
+                    required: false,
+                    is_loop_feedback: false,
+                },
+                PortSpec {
+                    id: PortId::from(ports::HARNESS_IN_ASSET),
+                    label: "Asset".to_owned(),
+                    data_type: PortDataType::Asset,
+                    required: false,
+                    is_loop_feedback: false,
+                },
+                PortSpec {
+                    id: PortId::from(ports::HARNESS_IN_FEEDBACK),
+                    label: "Feedback".to_owned(),
+                    data_type: PortDataType::Any,
+                    required: false,
+                    is_loop_feedback: false,
+                },
+            ],
+            vec![
+                PortSpec {
+                    id: PortId::from(ports::HARNESS_OUT_WORKSPACE),
+                    label: "Workspace".to_owned(),
+                    data_type: PortDataType::Workspace,
+                    required: false,
+                    is_loop_feedback: false,
+                },
+                PortSpec {
+                    id: PortId::from(ports::HARNESS_OUT_RESULT),
+                    label: "Result JSON".to_owned(),
+                    data_type: PortDataType::Json,
+                    required: false,
+                    is_loop_feedback: false,
+                },
+                PortSpec {
+                    id: PortId::from(ports::HARNESS_OUT_TEXT),
+                    label: "Stdout Text".to_owned(),
+                    data_type: PortDataType::Text,
+                    required: false,
+                    is_loop_feedback: false,
+                },
+                PortSpec {
+                    id: PortId::from(ports::HARNESS_OUT_ASSET),
+                    label: "Output Asset".to_owned(),
+                    data_type: PortDataType::Asset,
+                    required: false,
+                    is_loop_feedback: false,
+                },
+            ],
+        ),
+        NodeKind::LoopController { .. } => (
+            vec![
+                PortSpec {
+                    id: PortId::from(ports::LOOP_IN),
+                    label: "Entry".to_owned(),
+                    data_type: PortDataType::Any,
+                    required: false,
+                    is_loop_feedback: false,
+                },
+                PortSpec {
+                    id: PortId::from(ports::LOOP_FEEDBACK),
+                    label: "Loop Feedback".to_owned(),
+                    data_type: PortDataType::Any,
+                    required: false,
+                    is_loop_feedback: true,
+                },
+            ],
+            vec![
+                PortSpec {
+                    id: PortId::from(ports::LOOP_CONTINUE),
+                    label: "Continue".to_owned(),
+                    data_type: PortDataType::Any,
+                    required: false,
+                    is_loop_feedback: false,
+                },
+                PortSpec {
+                    id: PortId::from(ports::LOOP_EXIT),
+                    label: "Exit".to_owned(),
+                    data_type: PortDataType::Any,
+                    required: false,
+                    is_loop_feedback: false,
+                },
+                PortSpec {
+                    id: PortId::from(ports::LOOP_BREAK_REASON),
+                    label: "Break Reason".to_owned(),
+                    data_type: PortDataType::Json,
+                    required: false,
+                    is_loop_feedback: false,
+                },
+            ],
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn port_compatibility_matches_spec() {
+        assert!(PortDataType::Text.is_compatible_with(PortDataType::Text));
+        assert!(PortDataType::Text.is_compatible_with(PortDataType::Any));
+        assert!(PortDataType::Workspace.is_compatible_with(PortDataType::Any));
+        assert!(!PortDataType::Text.is_compatible_with(PortDataType::Workspace));
+        assert!(!PortDataType::Any.is_compatible_with(PortDataType::Workspace));
+    }
+
+    #[test]
+    fn token_usage_saturates() {
+        let a = TokenUsage {
+            input_tokens: u64::MAX,
+            output_tokens: 10,
+        };
+        assert_eq!(a.total(), u64::MAX);
+    }
+
+    #[test]
+    fn typescript_export_renders_core_contracts() {
+        let rendered = export::render_typescript();
+        assert!(rendered.is_ok());
+        if let Ok(ts) = rendered {
+            assert!(ts.contains("export type FlowGraph"));
+            assert!(ts.contains("export type LoopPolicy"));
+            assert!(ts.contains("export type RunEvent"));
+        }
+    }
+}

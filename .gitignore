@@ -1,2 +1,11 @@
 product-decomposition/*
 dev_docs/*
+.DS_Store
+target/
+node_modules/
+dist/
+*.tsbuildinfo
+.worktrees/
+crates/flow-tauri/gen/
+.env
+.env.*

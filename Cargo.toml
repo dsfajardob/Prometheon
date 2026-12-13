@@ -1,0 +1,47 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/flow-contracts",
+    "crates/flow-engine",
+    "crates/flow-git-cas",
+    "crates/flow-harnesses",
+    "crates/flow-daemon",
+    "crates/flow-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+async-trait = "0.1.92"
+axum = { version = "0.8.9", features = ["ws", "macros"] }
+blake3 = "1.8.9"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+futures-util = "0.3.32"
+glob = "0.3.4"
+petgraph = "0.8.3"
+reflink-copy = "0.1.34"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+specta = { version = "=2.0.0-rc.29", features = ["derive", "collect", "serde_json1", "std"] }
+specta-serde = "=0.0.16"
+specta-typescript = "=0.0.16"
+specta-util = "=0.0.16"
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite", "migrate"] }
+tempfile = "3.20"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["full"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+tower = "0.5"
+tower-http = { version = "0.7.1", features = ["cors", "fs", "trace"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+
+flow-contracts = { path = "crates/flow-contracts" }
+flow-engine = { path = "crates/flow-engine" }
+flow-git-cas = { path = "crates/flow-git-cas" }
+flow-harnesses = { path = "crates/flow-harnesses" }
+flow-daemon = { path = "crates/flow-daemon" }

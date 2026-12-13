@@ -1,0 +1,28 @@
+{
+  "name": "prometheon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "types:export": "cargo run --manifest-path crates/flow-contracts/Cargo.toml --bin export-types -- packages/contracts/src/bindings.ts",
+    "types:verify": "node scripts/verify-types.mjs",
+    "typecheck": "pnpm exec tsc --build --checkers 4",
+    "lint": "pnpm exec oxlint --type-aware",
+    "build": "pnpm --filter @prometheon/canvas build",
+    "dev": "pnpm --filter @prometheon/canvas dev",
+    "test": "pnpm exec vitest run"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "^10.4.0",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "happy-dom": "^21.0.4",
+    "oxlint": "^1.97.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "typescript": "7.1.1-rc",
+    "vitest": "^5.1.2"
+  }
+}

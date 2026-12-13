@@ -1,0 +1,11 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/contracts" },
+    { "path": "./packages/domain" },
+    { "path": "./packages/ui" },
+    { "path": "./packages/nodes" },
+    { "path": "./packages/inspectors" },
+    { "path": "./packages/canvas" }
+  ]
+}
