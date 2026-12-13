@@ -1,25 +1,11 @@
-import {
-  CANONICAL_PORTS,
-  createDefaultPortsForKind,
-} from '@prometheon/contracts';
+import { CANONICAL_PORTS } from '@prometheon/contracts';
 import type {
-  AgentId,
-  EdgeInteraction,
-  EdgeKind,
-  FlowEdge,
+  FlowConfigFile,
   FlowGraph,
-  FlowInputMediaKind,
-  FlowNode,
-  FlowNodeUiMeta,
-  FlowTurnDef,
   FlowValue,
   LoopPolicy,
-  NodeId,
-  NodeKind,
-  NodePosition,
-  OutputKind,
-  PortId,
 } from '@prometheon/contracts';
+import { turnRoundFlowEngine } from './flowEngineClass';
 import { getHarnessClass } from './harnessClasses';
 
 let generatedIdCounter = 0;
@@ -37,132 +23,6 @@ function makeWorkspaceValue(repoPath: string): FlowValue {
       hidden_ref: 'HEAD',
       diff_asset: null,
     },
-  };
-}
-
-function makeInputNode(fields: {
-  readonly id: NodeId;
-  readonly label: string;
-  readonly position: NodePosition;
-  readonly mediaKind: FlowInputMediaKind;
-  readonly value: FlowValue;
-  readonly turnId: string | null;
-}): FlowNode {
-  const kind: NodeKind = { Input: { value: fields.value } };
-  const ports = createDefaultPortsForKind(kind);
-  const uiMeta: FlowNodeUiMeta = {
-    turn_id: fields.turnId,
-    agent_id: null,
-    agent_name: null,
-    agent_role: null,
-    agent_output_kind: null,
-    input_media_kind: fields.mediaKind,
-    loop_member_ids: null,
-  };
-  return {
-    id: fields.id,
-    label: fields.label,
-    position: fields.position,
-    kind,
-    inputs: ports.inputs,
-    outputs: ports.outputs,
-    ui_meta: uiMeta,
-  };
-}
-
-function makeAgentNode(fields: {
-  readonly id: NodeId;
-  readonly label: string;
-  readonly position: NodePosition;
-  readonly cliBin: string;
-  readonly promptTemplate: string;
-  readonly outputGlobs: readonly string[];
-  readonly turnId: string | null;
-  readonly agentId: AgentId;
-  readonly agentName: string;
-  readonly agentRole: string;
-  readonly outputKind: OutputKind;
-}): FlowNode {
-  const kind: NodeKind = {
-    Harness: {
-      cli_bin: fields.cliBin,
-      args_template: ['--prompt', '{{prompt}}'],
-      prompt_template: fields.promptTemplate,
-      output_globs: [...fields.outputGlobs],
-    },
-  };
-  const ports = createDefaultPortsForKind(kind);
-  const uiMeta: FlowNodeUiMeta = {
-    turn_id: fields.turnId,
-    agent_id: fields.agentId,
-    agent_name: fields.agentName,
-    agent_role: fields.agentRole,
-    agent_output_kind: fields.outputKind,
-    input_media_kind: null,
-    loop_member_ids: null,
-  };
-  return {
-    id: fields.id,
-    label: fields.label,
-    position: fields.position,
-    kind,
-    inputs: ports.inputs,
-    outputs: ports.outputs,
-    ui_meta: uiMeta,
-  };
-}
-
-function makeLoopNode(fields: {
-  readonly id: NodeId;
-  readonly label: string;
-  readonly position: NodePosition;
-  readonly turnId: string | null;
-  readonly memberIds: readonly NodeId[];
-  readonly policy: LoopPolicy;
-}): FlowNode {
-  const kind: NodeKind = {
-    LoopController: {
-      policy: fields.policy,
-    },
-  };
-  const ports = createDefaultPortsForKind(kind);
-  const uiMeta: FlowNodeUiMeta = {
-    turn_id: fields.turnId,
-    agent_id: null,
-    agent_name: null,
-    agent_role: null,
-    agent_output_kind: null,
-    input_media_kind: null,
-    loop_member_ids: [...fields.memberIds],
-  };
-  return {
-    id: fields.id,
-    label: fields.label,
-    position: fields.position,
-    kind,
-    inputs: ports.inputs,
-    outputs: ports.outputs,
-    ui_meta: uiMeta,
-  };
-}
-
-function makeEdge(fields: {
-  readonly id: string;
-  readonly sourceNode: NodeId;
-  readonly sourcePort: PortId;
-  readonly targetNode: NodeId;
-  readonly targetPort: PortId;
-  readonly kind: EdgeKind;
-  readonly interaction: EdgeInteraction;
-}): FlowEdge {
-  return {
-    id: fields.id,
-    source_node: fields.sourceNode,
-    source_port: fields.sourcePort,
-    target_node: fields.targetNode,
-    target_port: fields.targetPort,
-    kind: fields.kind,
-    interaction: fields.interaction,
   };
 }
 
@@ -184,931 +44,1276 @@ function createDefaultVerdictLoopPolicy(maxIterations: number = 4): LoopPolicy {
   };
 }
 
-export function createSoftwareFactoryTemplateFlow(
+export function createSoftwareFactoryConfigDefinition(
   repoPath?: string,
-): FlowGraph {
+): FlowConfigFile {
   const resolvedRepoPath = repoPath ?? '.';
   const claudeBin = getHarnessClass('ClaudeCode').binaryName;
   const codexBin = getHarnessClass('Codex').binaryName;
   const agyBin = getHarnessClass('Antigravity').binaryName;
 
-  const turns: FlowTurnDef[] = [
-    {
-      id: 'turn_1_spec',
-      order_index: 1,
-      title: '1 Spec',
-      description: 'Clarify brief and architecture boundaries',
-    },
-    {
-      id: 'turn_2_plan',
-      order_index: 2,
-      title: '2 Planning',
-      description: 'Emit Kanban task cards placeholder',
-    },
-    {
-      id: 'turn_3_impl',
-      order_index: 3,
-      title: '3 Implementation',
-      description: 'Dev & QA bounded loop with conversation',
-    },
-    {
-      id: 'turn_4_assets',
-      order_index: 4,
-      title: '4 Visual Assets',
-      description: 'Nano Banana visual polish',
-    },
-    {
-      id: 'turn_5_ship',
-      order_index: 5,
-      title: '5 Integration',
-      description: 'Final docs and delivery',
-    },
-  ];
-
-  const inputWorkspace = makeInputNode({
-    id: 'input-workspace',
-    label: 'Workspace',
-    position: { x: 60, y: 160 },
-    mediaKind: 'Workspace',
-    value: makeWorkspaceValue(resolvedRepoPath),
-    turnId: 'turn_1_spec',
-  });
-
-  const inputBrief = makeInputNode({
-    id: 'input-brief',
-    label: 'Product Brief',
-    position: { x: 60, y: 400 },
-    mediaKind: 'Text',
-    value: {
-      Text: 'Build the requested feature end-to-end with verified tests, visual polish, and concise operator docs.',
-    },
-    turnId: 'turn_1_spec',
-  });
-
-  const architect = makeAgentNode({
-    id: 'agent-architect',
-    label: 'Architect',
-    position: { x: 420, y: 240 },
-    cliBin: claudeBin,
-    promptTemplate:
-      'Clarify product brief and define crate/module boundaries in docs/architecture.md.',
-    outputGlobs: ['docs/architecture.md'],
-    turnId: 'turn_1_spec',
-    agentId: 'agt_starter_architect',
-    agentName: 'Architect',
-    agentRole: 'System Architect',
-    outputKind: 'Text',
-  });
-
-  const pm = makeAgentNode({
-    id: 'agent-pm',
-    label: 'PM',
-    position: { x: 780, y: 240 },
-    cliBin: claudeBin,
-    promptTemplate:
-      'Break the architecture spec into dependency-ordered Kanban cards (placeholder).',
-    outputGlobs: ['docs/plan-cards.json'],
-    turnId: 'turn_2_plan',
-    agentId: 'agt_starter_pm',
-    agentName: 'PM',
-    agentRole: 'Product Manager',
-    outputKind: 'Cards',
-  });
-
-  const devLoop = makeLoopNode({
-    id: 'dev-loop',
-    label: 'dev-loop',
-    position: { x: 1120, y: 120 },
-    turnId: 'turn_3_impl',
-    memberIds: ['agent-backend-dev', 'agent-frontend-dev', 'agent-qa'],
-    policy: createDefaultVerdictLoopPolicy(5),
-  });
-
-  const backendDev = makeAgentNode({
-    id: 'agent-backend-dev',
-    label: 'Backend Dev',
-    position: { x: 1180, y: 240 },
-    cliBin: codexBin,
-    promptTemplate:
-      'Implement backend contracts, domain logic, and persistence in an isolated git worktree.',
-    outputGlobs: ['crates/**/*.rs', 'packages/domain/src/**/*.ts'],
-    turnId: 'turn_3_impl',
-    agentId: 'agt_starter_backend',
-    agentName: 'Backend Dev',
-    agentRole: 'Backend Engineer',
-    outputKind: 'Code',
-  });
-
-  const frontendDev = makeAgentNode({
-    id: 'agent-frontend-dev',
-    label: 'Frontend Dev',
-    position: { x: 1540, y: 240 },
-    cliBin: claudeBin,
-    promptTemplate:
-      'Implement frontend views and wire them cleanly to Backend Dev contracts.',
-    outputGlobs: ['packages/**/*.tsx', 'packages/**/*.ts'],
-    turnId: 'turn_3_impl',
-    agentId: 'agt_starter_frontend',
-    agentName: 'Frontend Dev',
-    agentRole: 'Frontend Engineer',
-    outputKind: 'Code',
-  });
-
-  const qa = makeAgentNode({
-    id: 'agent-qa',
-    label: 'QA',
-    position: { x: 1900, y: 240 },
-    cliBin: claudeBin,
-    promptTemplate:
-      'Run workspace tests and linters; emit JSON verdict with /tests_passed.',
-    outputGlobs: [],
-    turnId: 'turn_3_impl',
-    agentId: 'agt_starter_qa',
-    agentName: 'QA',
-    agentRole: 'Quality Assurance',
-    outputKind: 'Verdict',
-  });
-
-  const artist = makeAgentNode({
-    id: 'agent-artist',
-    label: 'Nano Banana Artist',
-    position: { x: 2340, y: 240 },
-    cliBin: agyBin,
-    promptTemplate:
-      'Run /nano-banana to polish visual assets, icons, and 3D viewport props.',
-    outputGlobs: ['assets/**/*.png', 'assets/**/*.webp', 'assets/**/*.glb'],
-    turnId: 'turn_4_assets',
-    agentId: 'agt_starter_artist',
-    agentName: 'Nano Banana Artist',
-    agentRole: 'Visual & Asset Artist',
-    outputKind: 'Asset',
-  });
-
-  const writer = makeAgentNode({
-    id: 'agent-writer',
-    label: 'Technical Writer',
-    position: { x: 2700, y: 240 },
-    cliBin: claudeBin,
-    promptTemplate:
-      'Synthesize architecture, verification results, and asset inventory into docs/guide.md.',
-    outputGlobs: ['docs/guide.md'],
-    turnId: 'turn_5_ship',
-    agentId: 'agt_starter_writer',
-    agentName: 'Technical Writer',
-    agentRole: 'Specs & Documentation Writer',
-    outputKind: 'Text',
-  });
-
   return {
-    id: 'tpl-software-factory',
+    schema_version: 1,
+    flow_id: 'tpl-software-factory',
     name: 'Software Factory',
     description:
-      'Multi-turn Software Factory graph with spec, planning cards, bounded Dev/QA implementation loop, Nano Banana visual polish, and integration docs.',
-    nodes: [
-      inputWorkspace,
-      inputBrief,
-      architect,
-      pm,
-      devLoop,
-      backendDev,
-      frontendDev,
-      qa,
-      artist,
-      writer,
+      'Multi-turn Software Factory graph with spec, planning cards, bounded Dev/QA implementation loop, human review, and integration delivery.',
+    is_template: true,
+    template_badge: 'Multi-Turn Factory',
+    engine_class: turnRoundFlowEngine.className,
+    start_node: {
+      node_id: 'node-start',
+      label: 'Start',
+      position: { x: 40, y: 210 },
+    },
+    end_node: {
+      node_id: 'node-end',
+      label: 'End',
+      position: { x: 1920, y: 630 },
+    },
+    rounds: [
+      {
+        id: 'round_1',
+        order_index: 1,
+        short_label: 'R1',
+        title: 'Round 1',
+        turn_ids: ['turn_1_spec', 'turn_2_plan'],
+        auto_advance: true,
+      },
+      {
+        id: 'round_2',
+        order_index: 2,
+        short_label: 'R2',
+        title: 'Round 2',
+        turn_ids: ['turn_3_impl'],
+        auto_advance: true,
+      },
+      {
+        id: 'round_3',
+        order_index: 3,
+        short_label: 'R3',
+        title: 'Round 3',
+        turn_ids: ['turn_3_impl', 'turn_4_assets', 'turn_5_ship'],
+        auto_advance: true,
+      },
     ],
-    edges: [
-      makeEdge({
+    turns: [
+      {
+        id: 'turn_1_spec',
+        order_index: 1,
+        title: '1 Spec',
+        description: 'Clarify brief and architecture boundaries',
+      },
+      {
+        id: 'turn_2_plan',
+        order_index: 2,
+        title: '2 Planning',
+        description: 'Emit Kanban task cards placeholder',
+      },
+      {
+        id: 'turn_3_impl',
+        order_index: 3,
+        title: '3 Implementation',
+        description: 'Dev & QA bounded loop with conversation',
+      },
+      {
+        id: 'turn_4_assets',
+        order_index: 4,
+        title: '4 Review',
+        description: 'Human review gate and visual polish checks',
+      },
+      {
+        id: 'turn_5_ship',
+        order_index: 5,
+        title: '5 Integration',
+        description: 'Final docs, integration checks, and delivery',
+      },
+    ],
+    inputs: [
+      {
+        node_id: 'input-workspace',
+        label: 'Workspace',
+        media_kind: 'Workspace',
+        value: makeWorkspaceValue(resolvedRepoPath),
+        turn_id: null,
+        position: { x: 40, y: 20 },
+      },
+      {
+        node_id: 'input-brief',
+        label: 'Product Brief',
+        media_kind: 'Text',
+        value: {
+          Text: 'Build the requested feature end-to-end with verified tests, visual polish, and concise operator docs.',
+        },
+        turn_id: null,
+        position: { x: 40, y: 360 },
+      },
+    ],
+    agents: [
+      {
+        node_id: 'agent-architect',
+        label: 'Architect',
+        agent_id: 'agt_starter_architect',
+        agent_name: 'Architect',
+        agent_role: 'System Architect',
+        cli_bin: claudeBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Clarify product brief and define crate/module boundaries in docs/architecture.md.',
+        output_kind: 'Text',
+        turn_id: 'turn_1_spec',
+        round_id: 'round_1',
+        parent_loop_id: null,
+        gate_role: null,
+        consult_agent_names: ['Backend Dev', 'Frontend Dev'],
+        position: { x: 210, y: 120 },
+      },
+      {
+        node_id: 'agent-pm-spec',
+        label: 'PM',
+        agent_id: 'agt_starter_pm',
+        agent_name: 'PM',
+        agent_role: 'Product Manager',
+        cli_bin: claudeBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Validate acceptance criteria and scope alignment with Architect.',
+        output_kind: 'Text',
+        turn_id: 'turn_1_spec',
+        round_id: 'round_1',
+        parent_loop_id: null,
+        gate_role: null,
+        consult_agent_names: null,
+        position: { x: 210, y: 310 },
+      },
+      {
+        node_id: 'agent-pm',
+        label: 'PM (Planning)',
+        agent_id: 'agt_starter_pm',
+        agent_name: 'PM',
+        agent_role: 'Product Manager',
+        cli_bin: claudeBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Break the architecture spec into dependency-ordered Kanban cards (placeholder).',
+        output_kind: 'Cards',
+        turn_id: 'turn_2_plan',
+        round_id: 'round_1',
+        parent_loop_id: null,
+        gate_role: null,
+        consult_agent_names: ['Architect', 'Backend Dev', 'Frontend Dev'],
+        position: { x: 580, y: 210 },
+      },
+      {
+        node_id: 'gate-select-cards',
+        label: 'select cards · auto',
+        agent_id: null,
+        agent_name: 'select cards · auto',
+        agent_role: 'Auto Decision Gate',
+        cli_bin: claudeBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Select ready Kanban cards and dispatch them into the implementation loop.',
+        output_kind: 'Verdict',
+        turn_id: null,
+        round_id: 'round_1',
+        parent_loop_id: null,
+        gate_role: 'AutoDecision',
+        consult_agent_names: null,
+        position: { x: 920, y: 220 },
+      },
+      {
+        node_id: 'agent-backend-dev',
+        label: 'Backend Dev',
+        agent_id: 'agt_starter_backend',
+        agent_name: 'Backend Dev',
+        agent_role: 'Backend Engineer',
+        cli_bin: codexBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Implement backend contracts, domain logic, and persistence in an isolated git worktree.',
+        output_kind: 'Code',
+        turn_id: 'turn_3_impl',
+        round_id: 'round_3',
+        parent_loop_id: 'dev-loop',
+        gate_role: null,
+        consult_agent_names: ['Architect', 'PM'],
+        position: { x: 1520, y: 120 },
+      },
+      {
+        node_id: 'agent-frontend-dev',
+        label: 'Frontend Dev',
+        agent_id: 'agt_starter_frontend',
+        agent_name: 'Frontend Dev',
+        agent_role: 'Frontend Engineer',
+        cli_bin: claudeBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Implement frontend views and wire them cleanly to Backend Dev contracts.',
+        output_kind: 'Code',
+        turn_id: 'turn_3_impl',
+        round_id: 'round_3',
+        parent_loop_id: 'dev-loop',
+        gate_role: null,
+        consult_agent_names: null,
+        position: { x: 1520, y: 320 },
+      },
+      {
+        node_id: 'agent-qa',
+        label: 'QA',
+        agent_id: 'agt_starter_qa',
+        agent_name: 'QA',
+        agent_role: 'Quality Assurance',
+        cli_bin: claudeBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Run workspace tests and linters; emit JSON verdict with /tests_passed.',
+        output_kind: 'Verdict',
+        turn_id: 'turn_3_impl',
+        round_id: 'round_3',
+        parent_loop_id: 'dev-loop',
+        gate_role: null,
+        consult_agent_names: null,
+        position: { x: 1840, y: 220 },
+      },
+      {
+        node_id: 'agent-review-gate',
+        label: 'Review Gate',
+        agent_id: 'agt_starter_artist',
+        agent_name: 'Review Gate',
+        agent_role: 'Human Review Gate',
+        cli_bin: agyBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Verify visual polish and diff quality before human sign-off.',
+        output_kind: 'Verdict',
+        turn_id: 'turn_4_assets',
+        round_id: 'round_3',
+        parent_loop_id: null,
+        gate_role: 'HumanReview',
+        consult_agent_names: null,
+        position: { x: 2200, y: 220 },
+      },
+      {
+        node_id: 'agent-writer',
+        label: 'Technical Writer',
+        agent_id: 'agt_starter_writer',
+        agent_name: 'Technical Writer',
+        agent_role: 'Integration & Docs',
+        cli_bin: claudeBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Synthesize architecture, verification results, and integration notes into docs/guide.md.',
+        output_kind: 'Text',
+        turn_id: 'turn_5_ship',
+        round_id: 'round_3',
+        parent_loop_id: null,
+        gate_role: null,
+        consult_agent_names: null,
+        position: { x: 1240, y: 630 },
+      },
+      {
+        node_id: 'gate-approve-fixes',
+        label: 'approve fixes · auto',
+        agent_id: null,
+        agent_name: 'approve fixes · auto',
+        agent_role: 'Auto Decision Gate',
+        cli_bin: claudeBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Verify all integration checks pass and approve final round delivery.',
+        output_kind: 'Verdict',
+        turn_id: null,
+        round_id: 'round_3',
+        parent_loop_id: null,
+        gate_role: 'AutoDecision',
+        consult_agent_names: null,
+        position: { x: 1600, y: 630 },
+      },
+    ],
+    loops: [
+      {
+        node_id: 'dev-loop',
+        label: 'dev-loop',
+        turn_id: 'turn_3_impl',
+        round_id: 'round_3',
+        member_node_ids: [
+          'agent-backend-dev',
+          'agent-frontend-dev',
+          'agent-qa',
+        ],
+        policy: createDefaultVerdictLoopPolicy(5),
+        position: { x: 1240, y: 220 },
+      },
+    ],
+    connections: [
+      {
+        id: 'edge-sf-start-arch',
+        from_node: 'node-start',
+        from_port: CANONICAL_PORTS.START_OUT,
+        to_node: 'agent-architect',
+        to_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-sf-start-pm-spec',
+        from_node: 'node-start',
+        from_port: CANONICAL_PORTS.START_OUT,
+        to_node: 'agent-pm-spec',
+        to_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
         id: 'edge-sf-ws-arch',
-        sourceNode: inputWorkspace.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: architect.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
+        from_node: 'input-workspace',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-architect',
+        to_port: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
         kind: 'Forward',
         interaction: 'OutputHandoff',
-      }),
-      makeEdge({
+      },
+      {
         id: 'edge-sf-brief-arch',
-        sourceNode: inputBrief.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: architect.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+        from_node: 'input-brief',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-architect',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
         kind: 'Forward',
         interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-sf-arch-pm',
-        sourceNode: architect.id,
-        sourcePort: CANONICAL_PORTS.HARNESS_OUT_TEXT,
-        targetNode: pm.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+      },
+      {
+        id: 'edge-sf-brief-pm-spec',
+        from_node: 'input-brief',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-pm-spec',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
         kind: 'Forward',
         interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-sf-pm-loop',
-        sourceNode: pm.id,
-        sourcePort: CANONICAL_PORTS.HARNESS_OUT_RESULT,
-        targetNode: devLoop.id,
-        targetPort: CANONICAL_PORTS.LOOP_IN,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-sf-ws-backend',
-        sourceNode: inputWorkspace.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: backendDev.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-sf-ws-frontend',
-        sourceNode: inputWorkspace.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: frontendDev.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-sf-ws-qa',
-        sourceNode: inputWorkspace.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: qa.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-sf-loop-backend',
-        sourceNode: devLoop.id,
-        sourcePort: CANONICAL_PORTS.LOOP_CONTINUE,
-        targetNode: backendDev.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-sf-loop-frontend',
-        sourceNode: devLoop.id,
-        sourcePort: CANONICAL_PORTS.LOOP_CONTINUE,
-        targetNode: frontendDev.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-sf-backend-frontend-chat',
-        sourceNode: backendDev.id,
-        sourcePort: CANONICAL_PORTS.HARNESS_OUT_TEXT,
-        targetNode: frontendDev.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+      },
+      {
+        id: 'edge-sf-arch-pm-spec-chat',
+        from_node: 'agent-architect',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        to_node: 'agent-pm-spec',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
         kind: 'Forward',
         interaction: 'Conversation',
-      }),
-      makeEdge({
+      },
+      {
+        id: 'edge-sf-arch-pm',
+        from_node: 'agent-architect',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        to_node: 'agent-pm',
+        to_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-sf-pm-spec-pm',
+        from_node: 'agent-pm-spec',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        to_node: 'agent-pm',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-sf-pm-gate',
+        from_node: 'agent-pm',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_RESULT,
+        to_node: 'gate-select-cards',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-sf-gate-loop',
+        from_node: 'gate-select-cards',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_RESULT,
+        to_node: 'dev-loop',
+        to_port: CANONICAL_PORTS.LOOP_IN,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-sf-ws-backend',
+        from_node: 'input-workspace',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-backend-dev',
+        to_port: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-sf-ws-frontend',
+        from_node: 'input-workspace',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-frontend-dev',
+        to_port: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-sf-ws-qa',
+        from_node: 'input-workspace',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-qa',
+        to_port: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-sf-loop-backend',
+        from_node: 'dev-loop',
+        from_port: CANONICAL_PORTS.LOOP_CONTINUE,
+        to_node: 'agent-backend-dev',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-sf-loop-frontend',
+        from_node: 'dev-loop',
+        from_port: CANONICAL_PORTS.LOOP_CONTINUE,
+        to_node: 'agent-frontend-dev',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-sf-backend-frontend-chat',
+        from_node: 'agent-backend-dev',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        to_node: 'agent-frontend-dev',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+        kind: 'Forward',
+        interaction: 'Conversation',
+      },
+      {
         id: 'edge-sf-backend-qa',
-        sourceNode: backendDev.id,
-        sourcePort: CANONICAL_PORTS.HARNESS_OUT_TEXT,
-        targetNode: qa.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+        from_node: 'agent-backend-dev',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        to_node: 'agent-qa',
+        to_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
         kind: 'Forward',
         interaction: 'OutputHandoff',
-      }),
-      makeEdge({
+      },
+      {
         id: 'edge-sf-frontend-qa',
-        sourceNode: frontendDev.id,
-        sourcePort: CANONICAL_PORTS.HARNESS_OUT_TEXT,
-        targetNode: qa.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+        from_node: 'agent-frontend-dev',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        to_node: 'agent-qa',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
         kind: 'Forward',
         interaction: 'OutputHandoff',
-      }),
-      makeEdge({
+      },
+      {
         id: 'edge-sf-qa-loopback',
-        sourceNode: qa.id,
-        sourcePort: CANONICAL_PORTS.HARNESS_OUT_RESULT,
-        targetNode: devLoop.id,
-        targetPort: CANONICAL_PORTS.LOOP_FEEDBACK,
+        from_node: 'agent-qa',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_RESULT,
+        to_node: 'dev-loop',
+        to_port: CANONICAL_PORTS.LOOP_FEEDBACK,
         kind: 'LoopBack',
         interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-sf-loop-artist',
-        sourceNode: devLoop.id,
-        sourcePort: CANONICAL_PORTS.LOOP_EXIT,
-        targetNode: artist.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+      },
+      {
+        id: 'edge-sf-loop-review',
+        from_node: 'dev-loop',
+        from_port: CANONICAL_PORTS.LOOP_EXIT,
+        to_node: 'agent-review-gate',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
         kind: 'Forward',
         interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-sf-ws-artist',
-        sourceNode: inputWorkspace.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: artist.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
+      },
+      {
+        id: 'edge-sf-ws-review',
+        from_node: 'input-workspace',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-review-gate',
+        to_port: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
         kind: 'Forward',
         interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-sf-artist-writer',
-        sourceNode: artist.id,
-        sourcePort: CANONICAL_PORTS.HARNESS_OUT_TEXT,
-        targetNode: writer.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+      },
+      {
+        id: 'edge-sf-review-writer',
+        from_node: 'agent-review-gate',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        to_node: 'agent-writer',
+        to_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
         kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
+        interaction: 'NextRound',
+      },
+      {
         id: 'edge-sf-ws-writer',
-        sourceNode: inputWorkspace.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: writer.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
+        from_node: 'input-workspace',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-writer',
+        to_port: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
         kind: 'Forward',
         interaction: 'OutputHandoff',
-      }),
+      },
+      {
+        id: 'edge-sf-writer-approve',
+        from_node: 'agent-writer',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        to_node: 'gate-approve-fixes',
+        to_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-sf-approve-end',
+        from_node: 'gate-approve-fixes',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        to_node: 'node-end',
+        to_port: CANONICAL_PORTS.END_IN,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
     ],
-    ui_meta: {
-      is_template: true,
-      template_badge: 'Multi-Turn Factory',
-      turns,
-    },
   };
+}
+
+export function createNanoBananaStudioConfigDefinition(
+  repoPath?: string,
+): FlowConfigFile {
+  const resolvedRepoPath = repoPath ?? '.';
+  const claudeBin = getHarnessClass('ClaudeCode').binaryName;
+  const agyBin = getHarnessClass('Antigravity').binaryName;
+
+  return {
+    schema_version: 1,
+    flow_id: 'tpl-nano-banana-studio',
+    name: 'Nano Banana Asset Studio',
+    description:
+      'Reference-image driven asset creation loop powered by Antigravity Nano Banana, QA verification, and frontend integration.',
+    is_template: true,
+    template_badge: 'Nano Banana Pipeline',
+    engine_class: turnRoundFlowEngine.className,
+    start_node: {
+      node_id: 'node-start',
+      label: 'Start',
+      position: { x: 40, y: 240 },
+    },
+    end_node: {
+      node_id: 'node-end',
+      label: 'End',
+      position: { x: 2000, y: 240 },
+    },
+    rounds: [
+      {
+        id: 'round_1',
+        order_index: 1,
+        short_label: 'R1',
+        title: 'Round 1',
+        turn_ids: ['turn_1_brief', 'turn_2_studio', 'turn_3_integrate'],
+        auto_advance: true,
+      },
+    ],
+    turns: [
+      {
+        id: 'turn_1_brief',
+        order_index: 1,
+        title: '1 Art Direction',
+        description: 'Organize reference art and Kanban asset deliverables',
+      },
+      {
+        id: 'turn_2_studio',
+        order_index: 2,
+        title: '2 Asset Loop',
+        description: 'Iterate with Nano Banana and QA visual quality checks',
+      },
+      {
+        id: 'turn_3_integrate',
+        order_index: 3,
+        title: '3 UI Integration',
+        description: 'Wire generated assets into frontend components',
+      },
+    ],
+    inputs: [
+      {
+        node_id: 'input-workspace',
+        label: 'Workspace',
+        media_kind: 'Workspace',
+        value: makeWorkspaceValue(resolvedRepoPath),
+        turn_id: null,
+        position: { x: 40, y: 40 },
+      },
+      {
+        node_id: 'input-reference-image',
+        label: 'Reference Image',
+        media_kind: 'Image',
+        value: {
+          Asset: {
+            hash: 'blake3-ref-image-placeholder',
+            kind: 'Image',
+            mime: 'image/png',
+            size_bytes: 0,
+            filename: 'reference-moodboard.png',
+            producer_node: 'input-reference-image',
+          },
+        },
+        turn_id: null,
+        position: { x: 40, y: 380 },
+      },
+    ],
+    agents: [
+      {
+        node_id: 'agent-pm',
+        label: 'PM',
+        agent_id: 'agt_starter_pm',
+        agent_name: 'PM',
+        agent_role: 'Product Manager',
+        cli_bin: claudeBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Break the visual direction into asset cards and acceptance criteria.',
+        output_kind: 'Cards',
+        turn_id: 'turn_1_brief',
+        round_id: 'round_1',
+        parent_loop_id: null,
+        gate_role: null,
+        consult_agent_names: ['Nano Banana Artist'],
+        position: { x: 240, y: 240 },
+      },
+      {
+        node_id: 'agent-artist',
+        label: 'Nano Banana Artist',
+        agent_id: 'agt_starter_artist',
+        agent_name: 'Nano Banana Artist',
+        agent_role: 'Visual & Asset Artist',
+        cli_bin: agyBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Generate PNG, WebP, or GLB assets via /nano-banana matching the reference moodboard.',
+        output_kind: 'Asset',
+        turn_id: 'turn_2_studio',
+        round_id: 'round_1',
+        parent_loop_id: 'asset-loop',
+        gate_role: null,
+        consult_agent_names: null,
+        position: { x: 920, y: 240 },
+      },
+      {
+        node_id: 'agent-qa',
+        label: 'QA',
+        agent_id: 'agt_starter_qa',
+        agent_name: 'QA',
+        agent_role: 'Quality Assurance',
+        cli_bin: claudeBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Validate asset resolution, contrast, and MIME conformance; emit /tests_passed verdict.',
+        output_kind: 'Verdict',
+        turn_id: 'turn_2_studio',
+        round_id: 'round_1',
+        parent_loop_id: 'asset-loop',
+        gate_role: null,
+        consult_agent_names: null,
+        position: { x: 1260, y: 240 },
+      },
+      {
+        node_id: 'agent-frontend-dev',
+        label: 'Frontend Dev',
+        agent_id: 'agt_starter_frontend',
+        agent_name: 'Frontend Dev',
+        agent_role: 'Frontend Engineer',
+        cli_bin: claudeBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Integrate verified visual assets into the application UI and scene components.',
+        output_kind: 'Code',
+        turn_id: 'turn_3_integrate',
+        round_id: 'round_1',
+        parent_loop_id: null,
+        gate_role: null,
+        consult_agent_names: null,
+        position: { x: 1640, y: 240 },
+      },
+    ],
+    loops: [
+      {
+        node_id: 'asset-loop',
+        label: 'asset-loop',
+        turn_id: 'turn_2_studio',
+        round_id: 'round_1',
+        member_node_ids: ['agent-artist', 'agent-qa'],
+        policy: createDefaultVerdictLoopPolicy(4),
+        position: { x: 620, y: 240 },
+      },
+    ],
+    connections: [
+      {
+        id: 'edge-nb-start-pm',
+        from_node: 'node-start',
+        from_port: CANONICAL_PORTS.START_OUT,
+        to_node: 'agent-pm',
+        to_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-nb-ws-pm',
+        from_node: 'input-workspace',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-pm',
+        to_port: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-nb-ref-pm',
+        from_node: 'input-reference-image',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-pm',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-nb-pm-loop',
+        from_node: 'agent-pm',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_RESULT,
+        to_node: 'asset-loop',
+        to_port: CANONICAL_PORTS.LOOP_IN,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-nb-ws-artist',
+        from_node: 'input-workspace',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-artist',
+        to_port: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-nb-ref-artist',
+        from_node: 'input-reference-image',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-artist',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-nb-loop-artist',
+        from_node: 'asset-loop',
+        from_port: CANONICAL_PORTS.LOOP_CONTINUE,
+        to_node: 'agent-artist',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-nb-ws-qa',
+        from_node: 'input-workspace',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-qa',
+        to_port: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-nb-artist-qa',
+        from_node: 'agent-artist',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        to_node: 'agent-qa',
+        to_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-nb-qa-loopback',
+        from_node: 'agent-qa',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_RESULT,
+        to_node: 'asset-loop',
+        to_port: CANONICAL_PORTS.LOOP_FEEDBACK,
+        kind: 'LoopBack',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-nb-ws-frontend',
+        from_node: 'input-workspace',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-frontend-dev',
+        to_port: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-nb-loop-frontend',
+        from_node: 'asset-loop',
+        from_port: CANONICAL_PORTS.LOOP_EXIT,
+        to_node: 'agent-frontend-dev',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-nb-frontend-end',
+        from_node: 'agent-frontend-dev',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        to_node: 'node-end',
+        to_port: CANONICAL_PORTS.END_IN,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+    ],
+  };
+}
+
+export function createCodeVerificationLoopConfigDefinition(
+  repoPath?: string,
+): FlowConfigFile {
+  const resolvedRepoPath = repoPath ?? '.';
+  const claudeBin = getHarnessClass('ClaudeCode').binaryName;
+  const codexBin = getHarnessClass('Codex').binaryName;
+
+  return {
+    schema_version: 1,
+    flow_id: 'tpl-code-verification-loop',
+    name: 'Code Verification Loop',
+    description:
+      'Architecture-guided code refinement loop combining Backend Dev and QA verdict checks before technical documentation.',
+    is_template: true,
+    template_badge: 'Bounded Code Loop',
+    engine_class: turnRoundFlowEngine.className,
+    start_node: {
+      node_id: 'node-start',
+      label: 'Start',
+      position: { x: 40, y: 240 },
+    },
+    end_node: {
+      node_id: 'node-end',
+      label: 'End',
+      position: { x: 2000, y: 240 },
+    },
+    rounds: [
+      {
+        id: 'round_1',
+        order_index: 1,
+        short_label: 'R1',
+        title: 'Round 1',
+        turn_ids: ['turn_1_design', 'turn_2_verify', 'turn_3_docs'],
+        auto_advance: true,
+      },
+    ],
+    turns: [
+      {
+        id: 'turn_1_design',
+        order_index: 1,
+        title: '1 Architecture',
+        description: 'Review code snippet and define implementation invariants',
+      },
+      {
+        id: 'turn_2_verify',
+        order_index: 2,
+        title: '2 Verify Loop',
+        description: 'Iterative Backend Dev and QA test verification loop',
+      },
+      {
+        id: 'turn_3_docs',
+        order_index: 3,
+        title: '3 Documentation',
+        description: 'Document verified changes and usage guide',
+      },
+    ],
+    inputs: [
+      {
+        node_id: 'input-workspace',
+        label: 'Workspace',
+        media_kind: 'Workspace',
+        value: makeWorkspaceValue(resolvedRepoPath),
+        turn_id: null,
+        position: { x: 40, y: 40 },
+      },
+      {
+        node_id: 'input-code-snippet',
+        label: 'Code Snippet',
+        media_kind: 'Code',
+        value: {
+          Text: 'pub fn evaluate_loop_break(ctx: &ExecutionContext) -> Option<BreakReason> {\n  None\n}',
+        },
+        turn_id: null,
+        position: { x: 40, y: 380 },
+      },
+    ],
+    agents: [
+      {
+        node_id: 'agent-architect',
+        label: 'Architect',
+        agent_id: 'agt_starter_architect',
+        agent_name: 'Architect',
+        agent_role: 'System Architect',
+        cli_bin: claudeBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Review the input code snippet and write strict boundary specifications.',
+        output_kind: 'Text',
+        turn_id: 'turn_1_design',
+        round_id: 'round_1',
+        parent_loop_id: null,
+        gate_role: null,
+        consult_agent_names: ['Backend Dev'],
+        position: { x: 240, y: 240 },
+      },
+      {
+        node_id: 'agent-backend-dev',
+        label: 'Backend Dev',
+        agent_id: 'agt_starter_backend',
+        agent_name: 'Backend Dev',
+        agent_role: 'Backend Engineer',
+        cli_bin: codexBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Implement the specified module changes and unit tests cleanly.',
+        output_kind: 'Code',
+        turn_id: 'turn_2_verify',
+        round_id: 'round_1',
+        parent_loop_id: 'verify-loop',
+        gate_role: null,
+        consult_agent_names: null,
+        position: { x: 920, y: 240 },
+      },
+      {
+        node_id: 'agent-qa',
+        label: 'QA',
+        agent_id: 'agt_starter_qa',
+        agent_name: 'QA',
+        agent_role: 'Quality Assurance',
+        cli_bin: claudeBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Execute `cargo test --workspace` and emit JSON /tests_passed verdict.',
+        output_kind: 'Verdict',
+        turn_id: 'turn_2_verify',
+        round_id: 'round_1',
+        parent_loop_id: 'verify-loop',
+        gate_role: null,
+        consult_agent_names: null,
+        position: { x: 1260, y: 240 },
+      },
+      {
+        node_id: 'agent-writer',
+        label: 'Technical Writer',
+        agent_id: 'agt_starter_writer',
+        agent_name: 'Technical Writer',
+        agent_role: 'Specs & Documentation Writer',
+        cli_bin: claudeBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template:
+          'Summarize verified code changes and test evidence into docs/guide.md.',
+        output_kind: 'Text',
+        turn_id: 'turn_3_docs',
+        round_id: 'round_1',
+        parent_loop_id: null,
+        gate_role: null,
+        consult_agent_names: null,
+        position: { x: 1640, y: 240 },
+      },
+    ],
+    loops: [
+      {
+        node_id: 'verify-loop',
+        label: 'verify-loop',
+        turn_id: 'turn_2_verify',
+        round_id: 'round_1',
+        member_node_ids: ['agent-backend-dev', 'agent-qa'],
+        policy: createDefaultVerdictLoopPolicy(5),
+        position: { x: 620, y: 240 },
+      },
+    ],
+    connections: [
+      {
+        id: 'edge-cv-start-arch',
+        from_node: 'node-start',
+        from_port: CANONICAL_PORTS.START_OUT,
+        to_node: 'agent-architect',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-cv-ws-arch',
+        from_node: 'input-workspace',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-architect',
+        to_port: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-cv-code-arch',
+        from_node: 'input-code-snippet',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-architect',
+        to_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-cv-arch-loop',
+        from_node: 'agent-architect',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        to_node: 'verify-loop',
+        to_port: CANONICAL_PORTS.LOOP_IN,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-cv-ws-backend',
+        from_node: 'input-workspace',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-backend-dev',
+        to_port: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-cv-loop-backend',
+        from_node: 'verify-loop',
+        from_port: CANONICAL_PORTS.LOOP_CONTINUE,
+        to_node: 'agent-backend-dev',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-cv-ws-qa',
+        from_node: 'input-workspace',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-qa',
+        to_port: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-cv-backend-qa',
+        from_node: 'agent-backend-dev',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        to_node: 'agent-qa',
+        to_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-cv-qa-loopback',
+        from_node: 'agent-qa',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_RESULT,
+        to_node: 'verify-loop',
+        to_port: CANONICAL_PORTS.LOOP_FEEDBACK,
+        kind: 'LoopBack',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-cv-ws-writer',
+        from_node: 'input-workspace',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-writer',
+        to_port: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-cv-loop-writer',
+        from_node: 'verify-loop',
+        from_port: CANONICAL_PORTS.LOOP_EXIT,
+        to_node: 'agent-writer',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-cv-writer-end',
+        from_node: 'agent-writer',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        to_node: 'node-end',
+        to_port: CANONICAL_PORTS.END_IN,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+    ],
+  };
+}
+
+export function createDirectCliHarnessConfigDefinition(
+  repoPath?: string,
+): FlowConfigFile {
+  const resolvedRepoPath = repoPath ?? '.';
+  const agyBin = getHarnessClass('Antigravity').binaryName;
+
+  return {
+    schema_version: 1,
+    flow_id: 'tpl-direct-cli-harness',
+    name: 'Direct CLI Harness',
+    description:
+      'Minimal Workspace + Prompt graph invoking the raw Antigravity CLI harness directly.',
+    is_template: true,
+    template_badge: 'Raw CLI',
+    engine_class: turnRoundFlowEngine.className,
+    start_node: {
+      node_id: 'node-start',
+      label: 'Start',
+      position: { x: 40, y: 240 },
+    },
+    end_node: {
+      node_id: 'node-end',
+      label: 'End',
+      position: { x: 680, y: 240 },
+    },
+    rounds: [
+      {
+        id: 'round_1',
+        order_index: 1,
+        short_label: 'R1',
+        title: 'Round 1',
+        turn_ids: ['turn_1_exec'],
+        auto_advance: true,
+      },
+    ],
+    turns: [
+      {
+        id: 'turn_1_exec',
+        order_index: 1,
+        title: '1 Execute',
+        description:
+          'Run raw Antigravity CLI harness directly against workspace',
+      },
+    ],
+    inputs: [
+      {
+        node_id: 'input-workspace',
+        label: 'Workspace',
+        media_kind: 'Workspace',
+        value: makeWorkspaceValue(resolvedRepoPath),
+        turn_id: null,
+        position: { x: 40, y: 40 },
+      },
+      {
+        node_id: 'input-prompt',
+        label: 'Prompt',
+        media_kind: 'Text',
+        value: {
+          Text: 'Inspect the repository and execute the requested task directly.',
+        },
+        turn_id: null,
+        position: { x: 40, y: 380 },
+      },
+    ],
+    agents: [
+      {
+        node_id: 'agent-antigravity',
+        label: 'Antigravity',
+        agent_id: 'agt_cli_antigravity',
+        agent_name: 'Antigravity',
+        agent_role: 'CLI Harness',
+        cli_bin: agyBin,
+        args_template: ['--prompt', '{{prompt}}'],
+        prompt_template: '{{prompt}}',
+        output_kind: 'Any',
+        turn_id: 'turn_1_exec',
+        round_id: 'round_1',
+        parent_loop_id: null,
+        gate_role: null,
+        consult_agent_names: null,
+        position: { x: 300, y: 240 },
+      },
+    ],
+    loops: [],
+    connections: [
+      {
+        id: 'edge-cli-start-agy',
+        from_node: 'node-start',
+        from_port: CANONICAL_PORTS.START_OUT,
+        to_node: 'agent-antigravity',
+        to_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-cli-ws-agy',
+        from_node: 'input-workspace',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-antigravity',
+        to_port: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-cli-prompt-agy',
+        from_node: 'input-prompt',
+        from_port: CANONICAL_PORTS.INPUT_OUT,
+        to_node: 'agent-antigravity',
+        to_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+      {
+        id: 'edge-cli-agy-end',
+        from_node: 'agent-antigravity',
+        from_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        to_node: 'node-end',
+        to_port: CANONICAL_PORTS.END_IN,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      },
+    ],
+  };
+}
+
+export function createSoftwareFactoryTemplateFlow(
+  repoPath?: string,
+): FlowGraph {
+  return turnRoundFlowEngine.compileConfigToGraph(
+    createSoftwareFactoryConfigDefinition(repoPath),
+  );
 }
 
 export function createNanoBananaStudioTemplateFlow(
   repoPath?: string,
 ): FlowGraph {
-  const resolvedRepoPath = repoPath ?? '.';
-  const claudeBin = getHarnessClass('ClaudeCode').binaryName;
-  const agyBin = getHarnessClass('Antigravity').binaryName;
-
-  const turns: FlowTurnDef[] = [
-    {
-      id: 'turn_1_brief',
-      order_index: 1,
-      title: '1 Art Direction',
-      description: 'Organize reference art and Kanban asset deliverables',
-    },
-    {
-      id: 'turn_2_studio',
-      order_index: 2,
-      title: '2 Asset Loop',
-      description: 'Iterate with Nano Banana and QA visual quality checks',
-    },
-    {
-      id: 'turn_3_integrate',
-      order_index: 3,
-      title: '3 UI Integration',
-      description: 'Wire generated assets into frontend components',
-    },
-  ];
-
-  const inputWorkspace = makeInputNode({
-    id: 'input-workspace',
-    label: 'Workspace',
-    position: { x: 60, y: 140 },
-    mediaKind: 'Workspace',
-    value: makeWorkspaceValue(resolvedRepoPath),
-    turnId: 'turn_1_brief',
-  });
-
-  const inputRefImage = makeInputNode({
-    id: 'input-reference-image',
-    label: 'Reference Image',
-    position: { x: 60, y: 380 },
-    mediaKind: 'Image',
-    value: {
-      Asset: {
-        hash: 'blake3-ref-image-placeholder',
-        kind: 'Image',
-        mime: 'image/png',
-        size_bytes: 0,
-        filename: 'reference-moodboard.png',
-        producer_node: 'input-reference-image',
-      },
-    },
-    turnId: 'turn_1_brief',
-  });
-
-  const pm = makeAgentNode({
-    id: 'agent-pm',
-    label: 'PM',
-    position: { x: 420, y: 240 },
-    cliBin: claudeBin,
-    promptTemplate:
-      'Break the visual direction into asset cards and acceptance criteria.',
-    outputGlobs: ['docs/asset-cards.json'],
-    turnId: 'turn_1_brief',
-    agentId: 'agt_starter_pm',
-    agentName: 'PM',
-    agentRole: 'Product Manager',
-    outputKind: 'Cards',
-  });
-
-  const assetLoop = makeLoopNode({
-    id: 'asset-loop',
-    label: 'asset-loop',
-    position: { x: 760, y: 120 },
-    turnId: 'turn_2_studio',
-    memberIds: ['agent-artist', 'agent-qa'],
-    policy: createDefaultVerdictLoopPolicy(4),
-  });
-
-  const artist = makeAgentNode({
-    id: 'agent-artist',
-    label: 'Nano Banana Artist',
-    position: { x: 820, y: 240 },
-    cliBin: agyBin,
-    promptTemplate:
-      'Generate PNG, WebP, or GLB assets via /nano-banana matching the reference moodboard.',
-    outputGlobs: ['assets/**/*.png', 'assets/**/*.webp', 'assets/**/*.glb'],
-    turnId: 'turn_2_studio',
-    agentId: 'agt_starter_artist',
-    agentName: 'Nano Banana Artist',
-    agentRole: 'Visual & Asset Artist',
-    outputKind: 'Asset',
-  });
-
-  const qa = makeAgentNode({
-    id: 'agent-qa',
-    label: 'QA',
-    position: { x: 1180, y: 240 },
-    cliBin: claudeBin,
-    promptTemplate:
-      'Validate asset resolution, contrast, and MIME conformance; emit /tests_passed verdict.',
-    outputGlobs: [],
-    turnId: 'turn_2_studio',
-    agentId: 'agt_starter_qa',
-    agentName: 'QA',
-    agentRole: 'Quality Assurance',
-    outputKind: 'Verdict',
-  });
-
-  const frontendDev = makeAgentNode({
-    id: 'agent-frontend-dev',
-    label: 'Frontend Dev',
-    position: { x: 1620, y: 240 },
-    cliBin: claudeBin,
-    promptTemplate:
-      'Integrate verified visual assets into the application UI and scene components.',
-    outputGlobs: ['packages/**/*.tsx'],
-    turnId: 'turn_3_integrate',
-    agentId: 'agt_starter_frontend',
-    agentName: 'Frontend Dev',
-    agentRole: 'Frontend Engineer',
-    outputKind: 'Code',
-  });
-
-  return {
-    id: 'tpl-nano-banana-studio',
-    name: 'Nano Banana Asset Studio',
-    description:
-      'Reference-image driven asset creation loop powered by Antigravity Nano Banana, QA verification, and frontend integration.',
-    nodes: [
-      inputWorkspace,
-      inputRefImage,
-      pm,
-      assetLoop,
-      artist,
-      qa,
-      frontendDev,
-    ],
-    edges: [
-      makeEdge({
-        id: 'edge-nb-ws-pm',
-        sourceNode: inputWorkspace.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: pm.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-nb-ref-pm',
-        sourceNode: inputRefImage.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: pm.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-nb-pm-loop',
-        sourceNode: pm.id,
-        sourcePort: CANONICAL_PORTS.HARNESS_OUT_RESULT,
-        targetNode: assetLoop.id,
-        targetPort: CANONICAL_PORTS.LOOP_IN,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-nb-ws-artist',
-        sourceNode: inputWorkspace.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: artist.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-nb-ref-artist',
-        sourceNode: inputRefImage.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: artist.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-nb-loop-artist',
-        sourceNode: assetLoop.id,
-        sourcePort: CANONICAL_PORTS.LOOP_CONTINUE,
-        targetNode: artist.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-nb-ws-qa',
-        sourceNode: inputWorkspace.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: qa.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-nb-artist-qa',
-        sourceNode: artist.id,
-        sourcePort: CANONICAL_PORTS.HARNESS_OUT_TEXT,
-        targetNode: qa.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_PROMPT,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-nb-qa-loopback',
-        sourceNode: qa.id,
-        sourcePort: CANONICAL_PORTS.HARNESS_OUT_RESULT,
-        targetNode: assetLoop.id,
-        targetPort: CANONICAL_PORTS.LOOP_FEEDBACK,
-        kind: 'LoopBack',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-nb-ws-frontend',
-        sourceNode: inputWorkspace.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: frontendDev.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-nb-loop-frontend',
-        sourceNode: assetLoop.id,
-        sourcePort: CANONICAL_PORTS.LOOP_EXIT,
-        targetNode: frontendDev.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-    ],
-    ui_meta: {
-      is_template: true,
-      template_badge: 'Nano Banana Pipeline',
-      turns,
-    },
-  };
+  return turnRoundFlowEngine.compileConfigToGraph(
+    createNanoBananaStudioConfigDefinition(repoPath),
+  );
 }
 
 export function createCodeVerificationLoopTemplateFlow(
   repoPath?: string,
 ): FlowGraph {
-  const resolvedRepoPath = repoPath ?? '.';
-  const claudeBin = getHarnessClass('ClaudeCode').binaryName;
-  const codexBin = getHarnessClass('Codex').binaryName;
-
-  const turns: FlowTurnDef[] = [
-    {
-      id: 'turn_1_design',
-      order_index: 1,
-      title: '1 Architecture',
-      description: 'Review code snippet and define implementation invariants',
-    },
-    {
-      id: 'turn_2_verify',
-      order_index: 2,
-      title: '2 Verify Loop',
-      description: 'Iterative Backend Dev and QA test verification loop',
-    },
-    {
-      id: 'turn_3_docs',
-      order_index: 3,
-      title: '3 Documentation',
-      description: 'Document verified changes and usage guide',
-    },
-  ];
-
-  const inputWorkspace = makeInputNode({
-    id: 'input-workspace',
-    label: 'Workspace',
-    position: { x: 60, y: 140 },
-    mediaKind: 'Workspace',
-    value: makeWorkspaceValue(resolvedRepoPath),
-    turnId: 'turn_1_design',
-  });
-
-  const inputCode = makeInputNode({
-    id: 'input-code-snippet',
-    label: 'Code Snippet',
-    position: { x: 60, y: 380 },
-    mediaKind: 'Code',
-    value: {
-      Text: 'pub fn evaluate_loop_break(ctx: &ExecutionContext) -> Option<BreakReason> {\n  None\n}',
-    },
-    turnId: 'turn_1_design',
-  });
-
-  const architect = makeAgentNode({
-    id: 'agent-architect',
-    label: 'Architect',
-    position: { x: 420, y: 240 },
-    cliBin: claudeBin,
-    promptTemplate:
-      'Review the input code snippet and write strict boundary specifications.',
-    outputGlobs: ['docs/architecture.md'],
-    turnId: 'turn_1_design',
-    agentId: 'agt_starter_architect',
-    agentName: 'Architect',
-    agentRole: 'System Architect',
-    outputKind: 'Text',
-  });
-
-  const verifyLoop = makeLoopNode({
-    id: 'verify-loop',
-    label: 'verify-loop',
-    position: { x: 760, y: 120 },
-    turnId: 'turn_2_verify',
-    memberIds: ['agent-backend-dev', 'agent-qa'],
-    policy: createDefaultVerdictLoopPolicy(5),
-  });
-
-  const backendDev = makeAgentNode({
-    id: 'agent-backend-dev',
-    label: 'Backend Dev',
-    position: { x: 820, y: 240 },
-    cliBin: codexBin,
-    promptTemplate:
-      'Implement the specified module changes and unit tests cleanly.',
-    outputGlobs: ['crates/**/*.rs'],
-    turnId: 'turn_2_verify',
-    agentId: 'agt_starter_backend',
-    agentName: 'Backend Dev',
-    agentRole: 'Backend Engineer',
-    outputKind: 'Code',
-  });
-
-  const qa = makeAgentNode({
-    id: 'agent-qa',
-    label: 'QA',
-    position: { x: 1180, y: 240 },
-    cliBin: claudeBin,
-    promptTemplate:
-      'Execute `cargo test --workspace` and emit JSON /tests_passed verdict.',
-    outputGlobs: [],
-    turnId: 'turn_2_verify',
-    agentId: 'agt_starter_qa',
-    agentName: 'QA',
-    agentRole: 'Quality Assurance',
-    outputKind: 'Verdict',
-  });
-
-  const writer = makeAgentNode({
-    id: 'agent-writer',
-    label: 'Technical Writer',
-    position: { x: 1620, y: 240 },
-    cliBin: claudeBin,
-    promptTemplate:
-      'Summarize verified code changes and test evidence into docs/guide.md.',
-    outputGlobs: ['docs/guide.md'],
-    turnId: 'turn_3_docs',
-    agentId: 'agt_starter_writer',
-    agentName: 'Technical Writer',
-    agentRole: 'Specs & Documentation Writer',
-    outputKind: 'Text',
-  });
-
-  return {
-    id: 'tpl-code-verification-loop',
-    name: 'Code Verification Loop',
-    description:
-      'Architecture-guided code refinement loop combining Backend Dev and QA verdict checks before technical documentation.',
-    nodes: [
-      inputWorkspace,
-      inputCode,
-      architect,
-      verifyLoop,
-      backendDev,
-      qa,
-      writer,
-    ],
-    edges: [
-      makeEdge({
-        id: 'edge-cv-ws-arch',
-        sourceNode: inputWorkspace.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: architect.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-cv-code-arch',
-        sourceNode: inputCode.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: architect.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_PROMPT,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-cv-arch-loop',
-        sourceNode: architect.id,
-        sourcePort: CANONICAL_PORTS.HARNESS_OUT_TEXT,
-        targetNode: verifyLoop.id,
-        targetPort: CANONICAL_PORTS.LOOP_IN,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-cv-ws-backend',
-        sourceNode: inputWorkspace.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: backendDev.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-cv-loop-backend',
-        sourceNode: verifyLoop.id,
-        sourcePort: CANONICAL_PORTS.LOOP_CONTINUE,
-        targetNode: backendDev.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-cv-ws-qa',
-        sourceNode: inputWorkspace.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: qa.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-cv-backend-qa',
-        sourceNode: backendDev.id,
-        sourcePort: CANONICAL_PORTS.HARNESS_OUT_TEXT,
-        targetNode: qa.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_PROMPT,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-cv-qa-loopback',
-        sourceNode: qa.id,
-        sourcePort: CANONICAL_PORTS.HARNESS_OUT_RESULT,
-        targetNode: verifyLoop.id,
-        targetPort: CANONICAL_PORTS.LOOP_FEEDBACK,
-        kind: 'LoopBack',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-cv-ws-writer',
-        sourceNode: inputWorkspace.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: writer.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-cv-loop-writer',
-        sourceNode: verifyLoop.id,
-        sourcePort: CANONICAL_PORTS.LOOP_EXIT,
-        targetNode: writer.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-    ],
-    ui_meta: {
-      is_template: true,
-      template_badge: 'Bounded Code Loop',
-      turns,
-    },
-  };
+  return turnRoundFlowEngine.compileConfigToGraph(
+    createCodeVerificationLoopConfigDefinition(repoPath),
+  );
 }
 
 export function createDirectCliHarnessTemplateFlow(
   repoPath?: string,
 ): FlowGraph {
-  const resolvedRepoPath = repoPath ?? '.';
-  const agyBin = getHarnessClass('Antigravity').binaryName;
+  return turnRoundFlowEngine.compileConfigToGraph(
+    createDirectCliHarnessConfigDefinition(repoPath),
+  );
+}
 
-  const turns: FlowTurnDef[] = [
-    {
-      id: 'turn_1_exec',
-      order_index: 1,
-      title: '1 Execute',
-      description: 'Run raw Antigravity CLI harness directly against workspace',
-    },
+export function listBuiltInFlowConfigDefinitions(
+  repoPath?: string,
+): readonly FlowConfigFile[] {
+  return [
+    createSoftwareFactoryConfigDefinition(repoPath),
+    createNanoBananaStudioConfigDefinition(repoPath),
+    createCodeVerificationLoopConfigDefinition(repoPath),
+    createDirectCliHarnessConfigDefinition(repoPath),
   ];
-
-  const inputWorkspace = makeInputNode({
-    id: 'input-workspace',
-    label: 'Workspace',
-    position: { x: 80, y: 140 },
-    mediaKind: 'Workspace',
-    value: makeWorkspaceValue(resolvedRepoPath),
-    turnId: 'turn_1_exec',
-  });
-
-  const inputPrompt = makeInputNode({
-    id: 'input-prompt',
-    label: 'Prompt',
-    position: { x: 80, y: 360 },
-    mediaKind: 'Text',
-    value: {
-      Text: 'Inspect the repository and execute the requested task directly.',
-    },
-    turnId: 'turn_1_exec',
-  });
-
-  const antigravity = makeAgentNode({
-    id: 'agent-antigravity',
-    label: 'Antigravity',
-    position: { x: 460, y: 240 },
-    cliBin: agyBin,
-    promptTemplate: '{{prompt}}',
-    outputGlobs: [],
-    turnId: 'turn_1_exec',
-    agentId: 'agt_cli_antigravity',
-    agentName: 'Antigravity',
-    agentRole: 'CLI Harness',
-    outputKind: 'Any',
-  });
-
-  return {
-    id: 'tpl-direct-cli-harness',
-    name: 'Direct CLI Harness',
-    description:
-      'Minimal Workspace + Prompt graph invoking the raw Antigravity CLI harness directly.',
-    nodes: [inputWorkspace, inputPrompt, antigravity],
-    edges: [
-      makeEdge({
-        id: 'edge-cli-ws-agy',
-        sourceNode: inputWorkspace.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: antigravity.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_WORKSPACE,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-      makeEdge({
-        id: 'edge-cli-prompt-agy',
-        sourceNode: inputPrompt.id,
-        sourcePort: CANONICAL_PORTS.INPUT_OUT,
-        targetNode: antigravity.id,
-        targetPort: CANONICAL_PORTS.HARNESS_IN_PROMPT,
-        kind: 'Forward',
-        interaction: 'OutputHandoff',
-      }),
-    ],
-    ui_meta: {
-      is_template: true,
-      template_badge: 'Raw CLI',
-      turns,
-    },
-  };
 }
 
 export function listBuiltInFlowGraphTemplates(
   repoPath?: string,
 ): readonly FlowGraph[] {
-  return [
-    createSoftwareFactoryTemplateFlow(repoPath),
-    createNanoBananaStudioTemplateFlow(repoPath),
-    createCodeVerificationLoopTemplateFlow(repoPath),
-    createDirectCliHarnessTemplateFlow(repoPath),
-  ];
+  return listBuiltInFlowConfigDefinitions(repoPath).map((config) =>
+    turnRoundFlowEngine.compileConfigToGraph(config),
+  );
 }
 
 export function instantiateFlowFromTemplate(
@@ -1116,40 +1321,42 @@ export function instantiateFlowFromTemplate(
   customName?: string,
 ): FlowGraph {
   const trimmedName = customName?.trim() ?? '';
-  const name = trimmedName.length > 0 ? trimmedName : template.name;
-  const turns =
-    template.ui_meta !== undefined && template.ui_meta !== null
-      ? template.ui_meta.turns.map((turn) => ({ ...turn }))
-      : [];
-  const badge = template.ui_meta?.template_badge ?? null;
+  const resolvedName = trimmedName.length > 0 ? trimmedName : template.name;
+  const normalized = turnRoundFlowEngine.ensureStartAndEndNodes(template);
+  const duplicated = turnRoundFlowEngine.duplicateFlowGraph(normalized, {
+    asTemplate: false,
+    customName: resolvedName,
+  });
+
+  const existingRounds = duplicated.ui_meta?.rounds ?? [];
+  if (existingRounds.length > 0) {
+    return duplicated;
+  }
+
+  const starterTurnIds = (duplicated.ui_meta?.turns ?? []).map(
+    (turn) => turn.id,
+  );
+  const defaultRound = {
+    id: 'round_1',
+    order_index: 1,
+    short_label: 'R1',
+    title: 'Round 1',
+    turn_ids: starterTurnIds,
+    auto_advance: true,
+  };
 
   return {
-    id: `flow-${nextUniqueSuffix()}`,
-    name,
-    description: template.description,
-    nodes: template.nodes.map((node) => ({
-      ...node,
-      position: { ...node.position },
-      inputs: node.inputs.map((port) => ({ ...port })),
-      outputs: node.outputs.map((port) => ({ ...port })),
-      ...(node.ui_meta !== undefined && node.ui_meta !== null
-        ? {
-            ui_meta: {
-              ...node.ui_meta,
-              loop_member_ids:
-                node.ui_meta.loop_member_ids !== undefined &&
-                node.ui_meta.loop_member_ids !== null
-                  ? [...node.ui_meta.loop_member_ids]
-                  : null,
-            },
-          }
-        : {}),
-    })),
-    edges: template.edges.map((edge) => ({ ...edge })),
+    ...duplicated,
     ui_meta: {
-      turns,
+      turns: duplicated.ui_meta?.turns ?? [],
       is_template: false,
-      template_badge: badge,
+      template_badge: duplicated.ui_meta?.template_badge ?? null,
+      rounds: [defaultRound],
+      active_round_id: defaultRound.id,
+      engine_class:
+        duplicated.ui_meta?.engine_class ?? turnRoundFlowEngine.className,
+      config_file_path:
+        duplicated.ui_meta?.config_file_path ?? `flows/${duplicated.id}.json`,
     },
   };
 }
@@ -1157,39 +1364,64 @@ export function instantiateFlowFromTemplate(
 export function createBlankTurnAwareFlow(name?: string): FlowGraph {
   const trimmedName = name?.trim() ?? '';
   const resolvedName = trimmedName.length > 0 ? trimmedName : 'Untitled Flow';
-  const starterTurns: FlowTurnDef[] = [
-    {
-      id: 'turn_1_plan',
-      order_index: 1,
-      title: '1 Plan',
-      description: 'Gather workspace inputs and plan execution',
-    },
-    {
-      id: 'turn_2_execute',
-      order_index: 2,
-      title: '2 Execute',
-      description: 'Run agents and produce deliverables',
-    },
-  ];
-  const workspaceNode = makeInputNode({
-    id: 'input-workspace',
-    label: 'Workspace',
-    position: { x: 80, y: 200 },
-    mediaKind: 'Workspace',
-    value: makeWorkspaceValue('.'),
-    turnId: 'turn_1_plan',
-  });
+  const flowId = `flow-${nextUniqueSuffix()}`;
 
-  return {
-    id: `flow-${nextUniqueSuffix()}`,
+  const config: FlowConfigFile = {
+    schema_version: 1,
+    flow_id: flowId,
     name: resolvedName,
     description: 'Custom turn-aware flow graph.',
-    nodes: [workspaceNode],
-    edges: [],
-    ui_meta: {
-      turns: starterTurns,
-      is_template: false,
-      template_badge: null,
+    is_template: false,
+    template_badge: null,
+    engine_class: turnRoundFlowEngine.className,
+    start_node: {
+      node_id: 'node-start',
+      label: 'Start',
+      position: { x: 40, y: 200 },
     },
+    end_node: {
+      node_id: 'node-end',
+      label: 'End',
+      position: { x: 760, y: 200 },
+    },
+    rounds: [
+      {
+        id: 'round_1',
+        order_index: 1,
+        short_label: 'R1',
+        title: 'Round 1',
+        turn_ids: ['turn_1_spec', 'turn_2_impl'],
+        auto_advance: true,
+      },
+    ],
+    turns: [
+      {
+        id: 'turn_1_spec',
+        order_index: 1,
+        title: '1 Spec',
+        description: 'Gather workspace inputs and plan execution',
+      },
+      {
+        id: 'turn_2_impl',
+        order_index: 2,
+        title: '2 Implementation',
+        description: 'Run agents and produce deliverables',
+      },
+    ],
+    inputs: [
+      {
+        node_id: 'input-workspace',
+        label: 'Workspace',
+        media_kind: 'Workspace',
+        value: makeWorkspaceValue('.'),
+        turn_id: 'turn_1_spec',
+        position: { x: 240, y: 200 },
+      },
+    ],
+    agents: [],
+    loops: [],
+    connections: [],
   };
+
+  return turnRoundFlowEngine.compileConfigToGraph(config);
 }
