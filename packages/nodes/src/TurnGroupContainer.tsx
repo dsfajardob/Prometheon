@@ -22,8 +22,6 @@ export interface TurnGroupContainerProps {
 }
 
 interface ToneStyles {
-  readonly containerClass: string;
-  readonly activeRingClass: string;
   readonly checkClass: string;
   readonly dotClass: string;
 }
@@ -40,42 +38,49 @@ function getToneStyles(tone: TurnGroupTone): ToneStyles {
   switch (tone) {
     case 'slate':
       return {
-        containerClass: 'border-indigo-500/25 bg-[#121521]/80',
-        activeRingClass: 'border-indigo-400/50 ring-1 ring-indigo-400/25',
         checkClass: 'text-emerald-400',
-        dotClass: 'text-indigo-300/80',
+        dotClass: 'text-zinc-400',
       };
     case 'violet':
       return {
-        containerClass: 'border-violet-500/25 bg-[#171321]/80',
-        activeRingClass: 'border-violet-400/50 ring-1 ring-violet-400/25',
         checkClass: 'text-emerald-400',
         dotClass: 'text-violet-300/80',
       };
     case 'emerald':
       return {
-        containerClass: 'border-emerald-500/25 bg-[#101c17]/80',
-        activeRingClass: 'border-emerald-400/50 ring-1 ring-emerald-400/25',
         checkClass: 'text-emerald-400',
         dotClass: 'text-emerald-300/80',
       };
     case 'amber':
       return {
-        containerClass: 'border-amber-500/25 bg-[#1e1811]/80',
-        activeRingClass: 'border-amber-400/50 ring-1 ring-amber-400/25',
         checkClass: 'text-emerald-400',
         dotClass: 'text-amber-300/80',
       };
     case 'sky':
       return {
-        containerClass: 'border-sky-500/25 bg-[#111922]/80',
-        activeRingClass: 'border-sky-400/50 ring-1 ring-sky-400/25',
         checkClass: 'text-emerald-400',
         dotClass: 'text-sky-300/80',
       };
     default:
       return tone satisfies never;
   }
+}
+
+function getContainerSurfaceClass(
+  tone: TurnGroupTone,
+  isCompleted: boolean,
+  active: boolean,
+): string {
+  if (active) {
+    return 'border-zinc-500 bg-[#121317]/90 ring-1 ring-zinc-500/20';
+  }
+  if (tone === 'amber') {
+    return 'border-amber-500/25 bg-[#121317]/90';
+  }
+  if (isCompleted) {
+    return 'border-emerald-500/25 bg-[#121317]/90';
+  }
+  return 'border-zinc-800/90 bg-[#121317]/90';
 }
 
 interface TurnHeaderParts {
@@ -183,8 +188,7 @@ export function TurnGroupContainer(
       }}
       className={joinClassNames(
         'pointer-events-none select-none flex flex-col justify-between rounded-2xl border px-3.5 py-2.5 backdrop-blur-xs transition-colors',
-        toneStyles.containerClass,
-        active === true ? toneStyles.activeRingClass : '',
+        getContainerSurfaceClass(tone, isCompleted, active === true),
       )}
     >
       {/* Top Turn Header */}

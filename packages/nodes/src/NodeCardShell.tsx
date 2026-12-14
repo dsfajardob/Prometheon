@@ -3,17 +3,15 @@ import type {
   NodeId,
   NodeRunStatus,
   NodeRuntimeState,
-  PortDataType,
   PortSpec,
 } from '@prometheon/contracts';
 import {
   Badge,
   NodeStatusBadge,
-  PortPill,
   QuotaStatusBadge,
   TokenChip,
 } from '@prometheon/ui';
-import type { BadgeTone } from '@prometheon/ui';
+import type { BadgeTone, UiQuotaKind } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import { joinClassNames } from './classNames';
 import {
@@ -36,104 +34,121 @@ export interface NodeCardShellProps {
   readonly maxIterations?: number;
   readonly children: ReactNode;
   readonly testId?: string;
+  readonly widthClass?: string | undefined;
+  readonly minHeightClass?: string | undefined;
+  readonly agentId?: string | null | undefined;
+  readonly headerRight?: ReactNode | undefined;
 }
 
-function getStatusBorderClass(status: NodeRunStatus): string {
+function getQuotaBorderOverride(
+  quotaKind: UiQuotaKind | undefined,
+): string | null {
+  if (quotaKind === undefined) {
+    return null;
+  }
+  switch (quotaKind) {
+    case 'Exhausted':
+      return 'border-rose-500/50';
+    case 'Warning':
+      return 'border-amber-500/45';
+    case 'Healthy':
+      return null;
+    default:
+      return quotaKind satisfies never;
+  }
+}
+
+function getStatusBorderClass(
+  status: NodeRunStatus,
+  quotaKind: UiQuotaKind | undefined,
+): string {
   switch (status) {
+    case 'Failed':
+    case 'RolledBack':
+      return 'border-rose-500/50';
+    case 'Running':
+      return getQuotaBorderOverride(quotaKind) ?? 'border-sky-500/45';
+    case 'Succeeded':
+      return getQuotaBorderOverride(quotaKind) ?? 'border-emerald-500/35';
     case 'Pending':
     case 'Skipped':
     case 'Cancelled':
-      return 'border-zinc-800 hover:border-zinc-700';
-    case 'Running':
-      return 'border-zinc-300';
-    case 'Succeeded':
-      return 'border-emerald-500/55';
-    case 'Failed':
-      return 'border-rose-500/75';
-    case 'RolledBack':
-      return 'border-amber-500/75';
+      return (
+        getQuotaBorderOverride(quotaKind) ??
+        'border-zinc-800/95 hover:border-zinc-700'
+      );
     default:
       return status satisfies never;
   }
 }
 
-function getHandleColorClass(
-  dataType: PortDataType,
-  isLoopFeedback: boolean,
-): string {
-  if (isLoopFeedback) {
-    return '!bg-amber-400';
+function computePortTopPercent(index: number, count: number): number {
+  if (count <= 1) {
+    return 50;
   }
-  switch (dataType) {
-    case 'Text':
-      return '!bg-sky-400';
-    case 'Json':
-      return '!bg-violet-400';
-    case 'Asset':
-      return '!bg-emerald-400';
-    case 'Workspace':
-      return '!bg-amber-400';
-    case 'Any':
-      return '!bg-zinc-400';
-    default:
-      return dataType satisfies never;
-  }
+  return Math.round((22 + (index / (count - 1)) * 56) * 10) / 10;
 }
 
-function renderInputPortRow(port: PortSpec): ReactElement {
+function renderInputMicroHandle(
+  port: PortSpec,
+  index: number,
+  count: number,
+): ReactElement {
+  const portTitle = `${port.label} (${port.data_type})`;
+  const topPercent = computePortTopPercent(index, count);
+
   return (
     <div
       key={port.id}
       data-testid={`port-row-in-${port.id}`}
-      className="relative flex items-center justify-start py-0.5 pl-2.5 pr-1"
+      style={{ top: `${String(topPercent)}%` }}
+      className="pointer-events-none absolute left-0 z-20 flex h-2 w-2 -translate-y-1/2 items-center"
     >
       <Handle
         type="target"
         position={Position.Left}
         id={port.id}
+        title={portTitle}
         className={joinClassNames(
-          '!h-2.5 !w-2.5 !border-2 !border-zinc-950 transition-transform hover:scale-125',
-          getHandleColorClass(port.data_type, port.is_loop_feedback),
+          '!pointer-events-auto !h-1.5 !w-1.5 !min-h-0 !min-w-0 !border !border-zinc-950 transition-transform hover:!scale-150',
+          port.is_loop_feedback
+            ? '!bg-amber-400 hover:!bg-amber-300'
+            : '!bg-zinc-500 hover:!bg-zinc-200',
         )}
       />
-      <div className="min-w-0 truncate">
-        <PortPill
-          label={port.label}
-          dataType={port.data_type}
-          direction="Input"
-          isLoopFeedback={port.is_loop_feedback}
-          className="max-w-full"
-        />
-      </div>
+      <span className="sr-only">{portTitle}</span>
     </div>
   );
 }
 
-function renderOutputPortRow(port: PortSpec): ReactElement {
+function renderOutputMicroHandle(
+  port: PortSpec,
+  index: number,
+  count: number,
+): ReactElement {
+  const portTitle = `${port.label} (${port.data_type})`;
+  const topPercent = computePortTopPercent(index, count);
+
   return (
     <div
       key={port.id}
       data-testid={`port-row-out-${port.id}`}
-      className="relative flex items-center justify-end py-0.5 pl-1 pr-2.5"
+      style={{ top: `${String(topPercent)}%` }}
+      className="pointer-events-none absolute right-0 z-20 flex h-2 w-2 -translate-y-1/2 items-center justify-end"
     >
-      <div className="min-w-0 truncate">
-        <PortPill
-          label={port.label}
-          dataType={port.data_type}
-          direction="Output"
-          isLoopFeedback={port.is_loop_feedback}
-          className="max-w-full"
-        />
-      </div>
       <Handle
         type="source"
         position={Position.Right}
         id={port.id}
+        title={portTitle}
         className={joinClassNames(
-          '!h-2.5 !w-2.5 !border-2 !border-zinc-950 transition-transform hover:scale-125',
-          getHandleColorClass(port.data_type, port.is_loop_feedback),
+          '!pointer-events-auto !h-1.5 !w-1.5 !min-h-0 !min-w-0 !border !border-zinc-950 transition-transform hover:!scale-150',
+          port.is_loop_feedback
+            ? '!bg-amber-400 hover:!bg-amber-300'
+            : '!bg-zinc-500 hover:!bg-zinc-200',
         )}
       />
+      <span className="sr-only">{portTitle}</span>
     </div>
   );
 }
@@ -143,7 +158,6 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
     nodeId,
     title,
     kindLabel,
-    kindBadgeTone,
     accentClass,
     icon,
     selected,
@@ -153,81 +167,102 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
     maxIterations,
     children,
     testId,
+    widthClass,
+    minHeightClass,
+    agentId,
+    headerRight,
   } = props;
-
-  const borderClass = selected
-    ? 'border-zinc-200 ring-2 ring-zinc-200/20 shadow-[0_12px_32px_rgba(0,0,0,0.6)]'
-    : runtime !== undefined
-      ? getStatusBorderClass(runtime.status)
-      : 'border-zinc-800 hover:border-zinc-700';
 
   const quotaUi =
     runtime !== undefined
       ? extractQuotaUiProps(runtime.quotaStatus)
       : undefined;
 
+  const borderClass = selected
+    ? 'border-zinc-400 ring-1 ring-zinc-400/25 shadow-[0_8px_24px_rgba(0,0,0,0.55)]'
+    : runtime !== undefined
+      ? getStatusBorderClass(runtime.status, quotaUi?.kind)
+      : 'border-zinc-800/95 hover:border-zinc-700';
+
   const trimmedError =
     runtime !== undefined && runtime.error !== null
       ? runtime.error.trim()
       : '';
 
-  const hasInputs = inputs.length > 0;
-  const hasOutputs = outputs.length > 0;
+  const trimmedAgentId = agentId?.trim() ?? '';
 
   return (
     <div
       data-node-id={nodeId}
+      data-node-kind={kindLabel}
       data-selected={selected ? 'true' : 'false'}
       data-testid={testId ?? `node-card-${nodeId}`}
+      {...(trimmedAgentId.length > 0 ? { 'data-agent-id': trimmedAgentId } : {})}
       className={joinClassNames(
-        'w-[280px] rounded-xl border bg-[#121215]/95 text-zinc-100 shadow-[0_10px_28px_rgba(0,0,0,0.45)] backdrop-blur-xs transition-all',
+        'relative flex flex-col justify-between gap-1 rounded-xl border bg-[#16171c] px-2.5 py-2 text-zinc-100 shadow-[0_6px_18px_rgba(0,0,0,0.4)] transition-colors',
+        widthClass ?? 'w-[212px]',
+        minHeightClass ?? 'min-h-[88px]',
         borderClass,
       )}
     >
-      <header className="flex items-start justify-between gap-2 border-b border-zinc-800/90 px-3 py-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+      {inputs.map((port, index) =>
+        renderInputMicroHandle(port, index, inputs.length),
+      )}
+      {outputs.map((port, index) =>
+        renderOutputMicroHandle(port, index, outputs.length),
+      )}
+
+      <header className="flex min-w-0 items-center justify-between gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <span
             aria-hidden="true"
             className={joinClassNames(
-              'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border',
+              'flex h-4 w-4 shrink-0 items-center justify-center rounded border',
               accentClass,
             )}
           >
             {icon}
           </span>
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-semibold leading-5 tracking-tight text-zinc-100">
-              {title}
-            </div>
-            <div className="mt-0.5 flex items-center gap-1.5">
-              <Badge tone={kindBadgeTone}>{kindLabel}</Badge>
-            </div>
-          </div>
+          <span
+            title={title}
+            className="truncate text-xs font-semibold leading-4 tracking-tight text-zinc-100"
+          >
+            {title}
+          </span>
         </div>
-        {runtime !== undefined ? (
-          <div className="shrink-0 pt-0.5">
-            <NodeStatusBadge
-              status={runtime.status}
-              testId={`node-status-${nodeId}`}
-            />
-          </div>
+        {headerRight !== undefined ? (
+          headerRight
+        ) : runtime?.status === 'Succeeded' ? (
+          <span
+            aria-hidden="true"
+            className="shrink-0 text-[11px] font-semibold leading-none text-emerald-400"
+          >
+            ✓
+          </span>
         ) : null}
       </header>
 
-      <div className="px-3 py-2 text-xs text-zinc-300">{children}</div>
+      <div className="min-w-0 text-[10px] leading-4 text-zinc-400">
+        {children}
+      </div>
 
       {runtime !== undefined ? (
         <div
           data-testid={`node-telemetry-${nodeId}`}
-          className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/80 bg-[#0d0d10]/90 px-3 py-1.5"
+          className="flex flex-wrap items-center gap-1 pt-0.5 text-[10px] leading-4"
         >
-          <Badge tone="neutral" testId={`node-iteration-${nodeId}`}>
-            <span className="font-mono tabular-nums">
-              {maxIterations !== undefined
-                ? `iter ${String(runtime.iteration)} / ${String(maxIterations)}`
-                : `iter ${String(runtime.iteration)}`}
-            </span>
-          </Badge>
+          <NodeStatusBadge
+            status={runtime.status}
+            testId={`node-status-${nodeId}`}
+          />
+          <span
+            data-testid={`node-iteration-${nodeId}`}
+            className="rounded border border-zinc-800/90 bg-[#101116] px-1 py-0 font-mono text-[9px] leading-4 tabular-nums text-zinc-400"
+          >
+            {maxIterations !== undefined
+              ? `iter ${String(runtime.iteration)} / ${String(maxIterations)}`
+              : `iter ${String(runtime.iteration)}`}
+          </span>
           <TokenChip
             inputTokens={runtime.tokenUsage.input_tokens}
             outputTokens={runtime.tokenUsage.output_tokens}
@@ -247,6 +282,7 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
             <Badge
               tone={getBreakReasonTone(runtime.breakReason)}
               testId={`node-break-reason-${nodeId}`}
+              className="px-1.5 py-0 text-[9px] leading-4"
             >
               {formatBreakReason(runtime.breakReason)}
             </Badge>
@@ -255,30 +291,11 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
             <p
               data-testid={`node-error-${nodeId}`}
               title={trimmedError}
-              className="w-full truncate font-mono text-[11px] text-rose-300"
+              className="w-full truncate font-mono text-[10px] leading-3.5 text-rose-300"
             >
               {trimmedError}
             </p>
           ) : null}
-        </div>
-      ) : null}
-
-      {hasInputs && hasOutputs ? (
-        <div className="grid grid-cols-2 gap-x-1 border-t border-zinc-800/80 bg-[#0d0d10]/90 py-1.5">
-          <div className="min-w-0 space-y-0.5">
-            {inputs.map(renderInputPortRow)}
-          </div>
-          <div className="min-w-0 space-y-0.5">
-            {outputs.map(renderOutputPortRow)}
-          </div>
-        </div>
-      ) : hasInputs ? (
-        <div className="space-y-0.5 border-t border-zinc-800/80 bg-[#0d0d10]/90 py-1.5">
-          {inputs.map(renderInputPortRow)}
-        </div>
-      ) : hasOutputs ? (
-        <div className="space-y-0.5 border-t border-zinc-800/80 bg-[#0d0d10]/90 py-1.5">
-          {outputs.map(renderOutputPortRow)}
         </div>
       ) : null}
     </div>
