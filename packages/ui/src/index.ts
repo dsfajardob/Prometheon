@@ -31,6 +31,21 @@ export type {
   NativeSelectProps,
 } from './NativeSelect';
 
+export {
+  PageContainer,
+  PageHeader,
+  SectionHeading,
+  StatTile,
+} from './PageLayout';
+export type {
+  PageContainerProps,
+  PageContainerWidth,
+  PageHeaderProps,
+  SectionHeadingProps,
+  StatTileProps,
+  StatTileTone,
+} from './PageLayout';
+
 export { Panel } from './Panel';
 export type { PanelProps } from './Panel';
 
@@ -106,6 +121,7 @@ export type {
 } from './ShadcnLayout';
 
 export {
+  ActionMenu,
   AlertDialog,
   AlertDialogContent,
   AlertDialogDescription,
@@ -151,6 +167,7 @@ export {
   toast,
 } from './ShadcnOverlays';
 export type {
+  ActionMenuProps,
   CommandDialogProps,
   CommandGroupProps,
   CommandInputProps,

@@ -11,38 +11,43 @@
 :root {
   --radius: 0.5rem;
 
-  /* 4-Tier Machined Titanium Surface Hierarchy (Light Mode Default) */
-  --canvas: oklch(0.968 0.004 260);             /* #F4F5F7 - Recessed infinite graph viewport */
-  --canvas-dots: oklch(0.855 0.008 260);        /* #CBD0DC - Subtle spatial dot grid */
-  --background: oklch(0.982 0.003 260);         /* #F9FAFB - App shell, top bar, & side rails */
-  --foreground: oklch(0.185 0.008 265);         /* #111318 - Deep charcoal primary ink */
+  /* Machined Titanium (light default): cool-gray recessed canvas, white elevated cards */
+  --canvas: oklch(0.962 0.005 268);             /* Recessed infinite graph viewport */
+  --canvas-dots: oklch(0.850 0.010 268);        /* Subtle spatial dot grid */
+  --background: oklch(0.985 0.003 268);         /* App page & inspector body */
+  --foreground: oklch(0.190 0.012 270);         /* Deep charcoal primary ink */
 
-  --card: oklch(1.000 0 0);                     /* #FFFFFF - Elevated agent node cards */
-  --card-foreground: oklch(0.185 0.008 265);
-  --popover: oklch(1.000 0 0);                  /* #FFFFFF - Floating HUD toolbars, menus, modals */
-  --popover-foreground: oklch(0.185 0.008 265);
+  --card: oklch(1.000 0 0);                     /* Elevated cards & node surfaces */
+  --card-foreground: oklch(0.190 0.012 270);
+  --popover: oklch(1.000 0 0);                  /* Floating HUD toolbars, menus, modals */
+  --popover-foreground: oklch(0.190 0.012 270);
 
-  --sidebar: oklch(0.982 0.003 260);
-  --sidebar-foreground: oklch(0.185 0.008 265);
-  --sidebar-border: oklch(0.915 0.006 260);
-  --sidebar-accent: oklch(0.942 0.006 260);
-  --sidebar-accent-foreground: oklch(0.185 0.008 265);
+  --sidebar: oklch(0.968 0.005 268);            /* Navigation rail sits one step below the page */
+  --sidebar-foreground: oklch(0.190 0.012 270);
+  --sidebar-border: oklch(0.250 0.020 270 / 0.08);
+  --sidebar-accent: oklch(0.250 0.020 270 / 0.06);
+  --sidebar-accent-foreground: oklch(0.190 0.012 270);
 
-  --secondary: oklch(0.948 0.005 260);          /* #ECEEF2 - Technical pills & recessed controls */
-  --secondary-foreground: oklch(0.245 0.010 265);
-  --muted: oklch(0.955 0.004 260);              /* #F0F2F5 - Recessed code/log/terminal wells */
-  --muted-foreground: oklch(0.505 0.012 260);   /* #5E6472 - Secondary labels, port types, metadata */
-  --accent: oklch(0.942 0.006 260);             /* Interactive hover fill */
-  --accent-foreground: oklch(0.185 0.008 265);
+  --secondary: oklch(0.948 0.006 268);          /* Technical pills & quiet buttons */
+  --secondary-foreground: oklch(0.250 0.012 270);
+  --muted: oklch(0.958 0.005 268);              /* Recessed code/log/terminal wells */
+  --muted-foreground: oklch(0.490 0.016 268);   /* Secondary labels, port types, metadata */
+  --accent: oklch(0.928 0.008 268);             /* Interactive hover fill */
+  --accent-foreground: oklch(0.190 0.012 270);
 
-  --border: oklch(0.915 0.006 260);             /* #E2E5EC - Crisp 1px hairline border */
-  --border-strong: oklch(0.835 0.010 260);      /* Hovered card / active input border */
-  --input: oklch(0.915 0.006 260);
+  /* Hairlines are translucent ink so they recede on every surface tier */
+  --border: oklch(0.250 0.020 270 / 0.10);
+  --border-strong: oklch(0.250 0.020 270 / 0.22);
+  --input: oklch(0.250 0.020 270 / 0.14);
+  --field: oklch(1.000 0 0);                    /* Text inputs, selects & textareas */
+  --scrim: oklch(0.250 0.030 270 / 0.32);       /* Modal backdrop veil */
 
-  /* Precision Electric Indigo Signal Accent (restrained: focus, selection, active signal only) */
-  --primary: oklch(0.520 0.230 272);            /* #4F46E5 */
+  /* Electric Indigo signal: --primary for ink, rings & tints; --primary-solid for filled controls */
+  --primary: oklch(0.520 0.230 274);
   --primary-foreground: oklch(0.985 0 0);
-  --ring: oklch(0.520 0.230 272);
+  --primary-solid: oklch(0.520 0.230 274);
+  --primary-solid-foreground: oklch(0.985 0 0);
+  --ring: oklch(0.520 0.230 274);
 
   /* Semantic Execution Status Signals (for 8px dots, 1px active rings, & compact status pills) */
   --status-idle: oklch(0.620 0.012 260);
@@ -56,14 +61,23 @@
   --destructive-foreground: oklch(0.985 0 0);
 
   /* Graph Edge & Port Tokens */
-  --edge-default: oklch(0.760 0.010 260);
-  --edge-hover: oklch(0.480 0.015 260);
-  --edge-active: oklch(0.520 0.230 272);
-  --edge-internal: oklch(0.620 0.014 260);
+  --edge-default: oklch(0.760 0.012 268);
+  --edge-hover: oklch(0.480 0.016 268);
+  --edge-active: oklch(0.520 0.230 274);
+  --edge-internal: oklch(0.620 0.014 268);
   --port-bg: oklch(1.000 0 0);
-  --port-border: oklch(0.700 0.014 260);
-  --node-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.03);
-  --node-shadow-selected: 0 0 0 2px oklch(0.520 0.230 272 / 0.22), 0 8px 20px rgba(15, 23, 42, 0.07);
+  --port-border: oklch(0.700 0.014 268);
+
+  /* Elevation: depth comes from soft layered shadows, never from extra borders */
+  --elevation-card: 0 1px 2px oklch(0.250 0.030 270 / 0.05);
+  --elevation-raised: 0 1px 2px oklch(0.250 0.030 270 / 0.06), 0 6px 16px oklch(0.250 0.030 270 / 0.06);
+  --elevation-pop: 0 2px 4px oklch(0.250 0.030 270 / 0.06), 0 16px 40px oklch(0.250 0.030 270 / 0.14);
+  --elevation-primary: 0 1px 2px oklch(0.520 0.230 274 / 0.30);
+  --node-shadow: 0 1px 2px oklch(0.250 0.030 270 / 0.05), 0 4px 12px oklch(0.250 0.030 270 / 0.04);
+  --node-shadow-selected: 0 0 0 2px oklch(0.520 0.230 274 / 0.22), 0 8px 20px oklch(0.250 0.030 270 / 0.08);
+
+  /* Ambient signal wash behind page content (single hue, never a multi-color gradient) */
+  --ambient: radial-gradient(ellipse 70% 42% at 50% -14%, oklch(0.520 0.230 274 / 0.055), transparent 72%);
 
   /* Native React Flow (@xyflow/react) Variable Sync */
   --xy-background-color: var(--canvas);
@@ -72,8 +86,8 @@
   --xy-edge-stroke-selected: var(--edge-active);
   --xy-connectionline-stroke-default: var(--primary);
   --xy-minimap-background-color: var(--card);
-  --xy-minimap-mask-background-color: oklch(0.920 0.006 260 / 0.65);
-  --xy-minimap-node-background-color: oklch(0.835 0.010 260);
+  --xy-minimap-mask-background-color: oklch(0.920 0.006 268 / 0.65);
+  --xy-minimap-node-background-color: oklch(0.835 0.010 268);
   --xy-controls-button-background-color: var(--popover);
   --xy-controls-button-background-color-hover: var(--accent);
   --xy-controls-button-color: var(--foreground);
@@ -83,59 +97,75 @@
 }
 
 .dark {
-  /* 4-Tier Carbon Graphite Luminance Ladder (Never pure #000000) */
-  --canvas: oklch(0.142 0.008 265);             /* #090A0D - Deep carbon infinite viewport */
-  --canvas-dots: oklch(0.275 0.013 265);        /* #232834 - Low-glare spatial dot grid */
-  --background: oklch(0.172 0.009 265);         /* #0E1015 - App shell, top bar, & side rails */
-  --foreground: oklch(0.962 0.005 260);         /* #F1F3F7 - Crisp off-white ink (zero halation) */
+  /* Carbon Graphite: ink-violet carbon ladder (never pure #000000). Each tier is a clear
+     luminance step, so surfaces separate by fill and hairlines can stay almost invisible. */
+  --canvas: oklch(0.128 0.012 274);             /* Deepest tier: infinite graph viewport */
+  --canvas-dots: oklch(0.262 0.018 274);        /* Low-glare spatial dot grid */
+  --background: oklch(0.160 0.014 274);         /* App page & inspector body */
+  --foreground: oklch(0.966 0.005 274);         /* Crisp off-white ink (zero halation) */
 
-  --card: oklch(0.208 0.011 265);               /* #14171F - Elevated graphite agent node surface */
-  --card-foreground: oklch(0.962 0.005 260);
-  --popover: oklch(0.245 0.013 265);            /* #1C202B - Highest-tier floating HUD & menus */
-  --popover-foreground: oklch(0.962 0.005 260);
+  --card: oklch(0.198 0.017 274);               /* Elevated cards & node surfaces */
+  --card-foreground: oklch(0.966 0.005 274);
+  --popover: oklch(0.228 0.020 274);            /* Highest tier: floating HUDs, menus, modals */
+  --popover-foreground: oklch(0.966 0.005 274);
 
-  --sidebar: oklch(0.172 0.009 265);
-  --sidebar-foreground: oklch(0.962 0.005 260);
-  --sidebar-border: oklch(0.285 0.013 265);
-  --sidebar-accent: oklch(0.255 0.014 265);
-  --sidebar-accent-foreground: oklch(0.962 0.005 260);
+  --sidebar: oklch(0.143 0.013 274);            /* Navigation rail sits one step below the page */
+  --sidebar-foreground: oklch(0.966 0.005 274);
+  --sidebar-border: oklch(1 0 0 / 0.055);
+  --sidebar-accent: oklch(1 0 0 / 0.06);
+  --sidebar-accent-foreground: oklch(0.966 0.005 274);
 
-  --secondary: oklch(0.240 0.012 265);
-  --secondary-foreground: oklch(0.920 0.006 260);
-  --muted: oklch(0.158 0.009 265);              /* Recessed dark terminal/log well */
-  --muted-foreground: oklch(0.665 0.014 260);   /* #8D95A5 - Technical metadata & ports */
-  --accent: oklch(0.255 0.014 265);
-  --accent-foreground: oklch(0.962 0.005 260);
+  --secondary: oklch(0.256 0.020 274);          /* Technical pills & quiet buttons */
+  --secondary-foreground: oklch(0.925 0.008 274);
+  --muted: oklch(0.142 0.012 274);              /* Recessed dark terminal/log well */
+  --muted-foreground: oklch(0.690 0.020 274);   /* Technical metadata & ports */
+  --accent: oklch(0.288 0.024 274);             /* Interactive hover fill */
+  --accent-foreground: oklch(0.966 0.005 274);
 
-  --border: oklch(0.285 0.013 265);             /* #252A36 - Machined hairline border */
-  --border-strong: oklch(0.385 0.016 265);
-  --input: oklch(0.285 0.013 265);
+  /* Hairlines are translucent light so they recede on every surface tier */
+  --border: oklch(1 0 0 / 0.075);
+  --border-strong: oklch(1 0 0 / 0.16);
+  --input: oklch(1 0 0 / 0.10);
+  --field: oklch(0 0 0 / 0.26);                 /* Inputs recess below whichever surface holds them */
+  --scrim: oklch(0.080 0.015 274 / 0.68);       /* Modal backdrop veil (dark, never a light haze) */
 
-  /* Desaturated, higher-luminance dark signal accent (prevents optical vibration) */
-  --primary: oklch(0.675 0.175 272);            /* #7C86FF */
-  --primary-foreground: oklch(0.150 0.010 265);
-  --ring: oklch(0.675 0.175 272);
+  /* Electric Indigo signal: a luminous --primary for ink, rings & tints on carbon,
+     and a deeper saturated --primary-solid for filled controls with white labels */
+  --primary: oklch(0.730 0.150 278);
+  --primary-foreground: oklch(0.160 0.014 274);
+  --primary-solid: oklch(0.560 0.215 277);
+  --primary-solid-foreground: oklch(0.990 0 0);
+  --ring: oklch(0.730 0.150 278);
 
   /* Semantic Execution Status Signals */
-  --status-idle: oklch(0.550 0.012 260);
-  --status-running: oklch(0.755 0.138 235);
-  --status-success: oklch(0.775 0.150 162);
-  --status-warning: oklch(0.825 0.155 80);
-  --status-error: oklch(0.705 0.185 25);
-  --status-accent: oklch(0.755 0.155 292);
+  --status-idle: oklch(0.560 0.016 274);
+  --status-running: oklch(0.765 0.135 232);
+  --status-success: oklch(0.790 0.155 162);
+  --status-warning: oklch(0.830 0.150 80);
+  --status-error: oklch(0.715 0.185 24);
+  --status-accent: oklch(0.765 0.150 300);
 
-  --destructive: oklch(0.705 0.185 25);
-  --destructive-foreground: oklch(0.150 0.010 265);
+  --destructive: oklch(0.715 0.185 24);
+  --destructive-foreground: oklch(0.160 0.014 274);
 
   /* Graph Edge & Port Tokens */
-  --edge-default: oklch(0.370 0.014 265);
-  --edge-hover: oklch(0.650 0.015 260);
-  --edge-active: oklch(0.675 0.175 272);
-  --edge-internal: oklch(0.520 0.015 265);
-  --port-bg: oklch(0.208 0.011 265);
-  --port-border: oklch(0.520 0.015 265);
-  --node-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 4px 16px rgba(0, 0, 0, 0.35);
-  --node-shadow-selected: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 2px oklch(0.675 0.175 272 / 0.32), 0 8px 24px rgba(0, 0, 0, 0.5);
+  --edge-default: oklch(0.400 0.024 274);
+  --edge-hover: oklch(0.660 0.020 274);
+  --edge-active: oklch(0.730 0.150 278);
+  --edge-internal: oklch(0.520 0.022 274);
+  --port-bg: oklch(0.198 0.017 274);
+  --port-border: oklch(0.540 0.022 274);
+
+  /* Elevation: top-edge inner highlight + deep soft shadow instead of visible borders */
+  --elevation-card: inset 0 1px 0 oklch(1 0 0 / 0.035), 0 1px 2px oklch(0 0 0 / 0.24);
+  --elevation-raised: inset 0 1px 0 oklch(1 0 0 / 0.05), 0 6px 18px oklch(0 0 0 / 0.32);
+  --elevation-pop: inset 0 1px 0 oklch(1 0 0 / 0.07), 0 0 0 1px oklch(0 0 0 / 0.35), 0 18px 48px oklch(0 0 0 / 0.55);
+  --elevation-primary: inset 0 1px 0 oklch(1 0 0 / 0.18), 0 1px 2px oklch(0 0 0 / 0.4), 0 4px 14px oklch(0.560 0.215 277 / 0.28);
+  --node-shadow: inset 0 1px 0 oklch(1 0 0 / 0.05), 0 4px 16px oklch(0 0 0 / 0.35);
+  --node-shadow-selected: inset 0 1px 0 oklch(1 0 0 / 0.08), 0 0 0 2px oklch(0.730 0.150 278 / 0.34), 0 8px 24px oklch(0 0 0 / 0.5);
+
+  /* Ambient signal wash behind page content (single hue, never a multi-color gradient) */
+  --ambient: radial-gradient(ellipse 70% 46% at 50% -16%, oklch(0.560 0.215 277 / 0.17), transparent 72%);
 
   /* Native React Flow (@xyflow/react) Variable Sync */
   --xy-background-color: var(--canvas);
@@ -144,8 +174,8 @@
   --xy-edge-stroke-selected: var(--edge-active);
   --xy-connectionline-stroke-default: var(--primary);
   --xy-minimap-background-color: var(--card);
-  --xy-minimap-mask-background-color: oklch(0.142 0.008 265 / 0.72);
-  --xy-minimap-node-background-color: oklch(0.320 0.014 265);
+  --xy-minimap-mask-background-color: oklch(0.128 0.012 274 / 0.72);
+  --xy-minimap-node-background-color: oklch(0.330 0.022 274);
   --xy-controls-button-background-color: var(--popover);
   --xy-controls-button-background-color-hover: var(--accent);
   --xy-controls-button-color: var(--foreground);
@@ -188,8 +218,12 @@
   --color-border: var(--border);
   --color-border-strong: var(--border-strong);
   --color-input: var(--input);
+  --color-field: var(--field);
+  --color-scrim: var(--scrim);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  --color-primary-solid: var(--primary-solid);
+  --color-primary-solid-foreground: var(--primary-solid-foreground);
   --color-ring: var(--ring);
   --color-status-idle: var(--status-idle);
   --color-status-running: var(--status-running);
@@ -205,6 +239,11 @@
   --color-edge-internal: var(--edge-internal);
   --color-port-bg: var(--port-bg);
   --color-port-border: var(--port-border);
+
+  --shadow-card: var(--elevation-card);
+  --shadow-raised: var(--elevation-raised);
+  --shadow-pop: var(--elevation-pop);
+  --shadow-primary: var(--elevation-primary);
 }
 
 html,
@@ -217,6 +256,29 @@ body,
   background-color: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans);
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background-color: color-mix(in oklab, var(--primary) 32%, transparent);
+}
+
+/* Thin, quiet scrollbars everywhere (not only inside the sidebar) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+/* Ambient signal wash: one soft single-hue light behind page content. Applied to the
+   non-scrolling page frame so content scrolls over it. */
+.prometheon-ambient {
+  background-image: var(--ambient);
+  background-repeat: no-repeat;
 }
 
 .prometheon-node-card {

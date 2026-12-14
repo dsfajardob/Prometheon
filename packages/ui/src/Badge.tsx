@@ -23,17 +23,17 @@ export interface BadgeProps {
 function getToneClasses(tone: BadgeTone): string {
   switch (tone) {
     case 'neutral':
-      return 'border-border bg-secondary text-secondary-foreground';
+      return 'border-transparent bg-secondary text-secondary-foreground';
     case 'info':
-      return 'border-status-running/35 bg-status-running/12 text-status-running';
+      return 'border-transparent bg-status-running/14 text-status-running';
     case 'success':
-      return 'border-status-success/35 bg-status-success/12 text-status-success';
+      return 'border-transparent bg-status-success/14 text-status-success';
     case 'warning':
-      return 'border-status-warning/40 bg-status-warning/12 text-status-warning';
+      return 'border-transparent bg-status-warning/14 text-status-warning';
     case 'danger':
-      return 'border-status-error/40 bg-status-error/12 text-status-error';
+      return 'border-transparent bg-status-error/14 text-status-error';
     case 'accent':
-      return 'border-status-accent/40 bg-status-accent/12 text-status-accent';
+      return 'border-transparent bg-status-accent/14 text-status-accent';
     default:
       return tone satisfies never;
   }
@@ -42,13 +42,13 @@ function getToneClasses(tone: BadgeTone): string {
 function getVariantClasses(variant: BadgeVariant): string {
   switch (variant) {
     case 'default':
-      return 'border-primary/35 bg-primary/12 text-primary';
+      return 'border-transparent bg-primary/14 text-primary';
     case 'secondary':
-      return 'border-border bg-secondary text-secondary-foreground';
+      return 'border-transparent bg-secondary text-secondary-foreground';
     case 'outline':
       return 'border-border bg-transparent text-foreground';
     case 'destructive':
-      return 'border-destructive/40 bg-destructive/12 text-destructive';
+      return 'border-transparent bg-destructive/14 text-destructive';
     default:
       return variant satisfies never;
   }

@@ -81,7 +81,7 @@ export function FlowRoundsManagerPopover(
       aria-modal="true"
       aria-label="Define Rounds"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-foreground/35 p-4 pt-16 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-scrim p-4 pt-16 backdrop-blur-xs"
     >
       <div
         data-testid="flow-rounds-manager-popover"
@@ -346,7 +346,7 @@ export function FlowRoundsManagerPopover(
             type="button"
             data-testid="round-editor-close"
             onClick={onClose}
-            className="inline-flex h-7 cursor-pointer items-center rounded-md bg-primary px-3 text-[11px] font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
+            className="inline-flex h-7 cursor-pointer items-center rounded-md bg-primary-solid px-3 text-[11px] font-semibold text-primary-solid-foreground transition-colors hover:bg-primary/90"
           >
             Done
           </button>

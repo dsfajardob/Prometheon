@@ -233,7 +233,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
         {...(name !== undefined ? { name } : {})}
         {...(testId !== undefined ? { 'data-testid': testId } : {})}
         className={cn(
-          'w-full resize-y rounded-md border bg-muted/65 px-3 py-2 font-mono text-xs leading-relaxed text-foreground placeholder:text-muted-foreground transition-colors focus:border-ring focus:bg-card focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground',
+          'w-full resize-y rounded-md border bg-field px-3 py-2 font-mono text-xs leading-relaxed text-foreground placeholder:text-muted-foreground transition-colors focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground',
           hasError
             ? 'border-destructive focus:border-destructive focus:ring-destructive/25'
             : 'border-input hover:border-border-strong',
@@ -254,7 +254,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
               onClick={(): void => {
                 handleInsertVariable(entry.token);
               }}
-              className="inline-flex items-center rounded-sm border border-border bg-secondary px-2 py-0.5 font-mono text-[11px] text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex items-center rounded-sm bg-secondary px-2 py-0.5 font-mono text-[11px] text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45"
             >
               {entry.token}
             </button>

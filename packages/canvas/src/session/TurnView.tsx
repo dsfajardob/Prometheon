@@ -533,7 +533,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             <button
               type="submit"
               data-testid="turn-complete-with-output"
-              className="col-span-2 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90"
+              className="col-span-2 rounded-lg bg-primary-solid px-3 py-1.5 text-xs font-semibold text-primary-solid-foreground hover:opacity-90"
             >
               Complete with output
             </button>
@@ -613,7 +613,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               onClick={() => {
                 void handleSyncCards();
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary-solid px-3 py-1.5 text-xs font-semibold text-primary-solid-foreground hover:opacity-90 disabled:opacity-40"
             >
               Sync cards to Board
             </button>

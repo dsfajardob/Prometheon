@@ -123,7 +123,7 @@ export function TabsList(props: TabsListProps): ReactElement {
         : {})}
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
       className={cn(
-        'inline-flex h-8 items-center gap-0.5 rounded-md border border-border bg-muted p-0.5',
+        'inline-flex h-8 items-center gap-0.5 rounded-md bg-muted p-0.5',
         props.className,
       )}
     >
@@ -165,7 +165,7 @@ export function TabsTrigger(props: TabsTriggerProps): ReactElement {
       className={cn(
         'inline-flex h-7 items-center justify-center gap-1.5 rounded-sm px-2.5 text-xs font-medium transition-colors select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45',
         selected
-          ? 'bg-card text-card-foreground shadow-2xs'
+          ? 'bg-card text-card-foreground shadow-card'
           : 'text-muted-foreground hover:text-foreground',
         className,
       )}
@@ -279,7 +279,7 @@ export function DialogContent(props: DialogContentProps): ReactElement {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
       onClick={(event): void => {
         if (event.target === event.currentTarget && role !== 'alertdialog') {
           ctx?.onOpenChange(false);
@@ -296,7 +296,7 @@ export function DialogContent(props: DialogContentProps): ReactElement {
             : {})}
         {...(testId !== undefined ? { 'data-testid': testId } : {})}
         className={cn(
-          'relative flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl',
+          'relative flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop',
           className,
         )}
       >
@@ -337,7 +337,7 @@ export function DialogHeader(props: DialogSectionProps): ReactElement {
   return (
     <div
       className={cn(
-        'flex flex-col gap-1 border-b border-border bg-card px-4 py-3 pr-10',
+        'flex flex-col gap-1 border-b border-border px-5 py-4 pr-10',
         props.className,
       )}
     >
@@ -377,7 +377,7 @@ export function DialogFooter(props: DialogSectionProps): ReactElement {
   return (
     <div
       className={cn(
-        'flex items-center justify-end gap-2 border-t border-border bg-card px-4 py-3',
+        'flex items-center justify-end gap-2 border-t border-border px-5 py-3',
         props.className,
       )}
     >
@@ -503,7 +503,7 @@ export function PopoverTrigger(props: PopoverTriggerProps): ReactElement {
         ctx?.setOpen(!ctx.open);
       }}
       className={cn(
-        'inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-secondary px-2.5 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+        'inline-flex h-8 items-center gap-1.5 rounded-md border border-transparent bg-secondary px-2.5 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
         props.className,
       )}
     >
@@ -531,7 +531,7 @@ export function PopoverContent(
     <div
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       className={cn(
-        'absolute top-full z-40 mt-1.5 min-w-48 rounded-lg border border-border bg-popover p-2 text-popover-foreground shadow-lg',
+        'absolute top-full z-40 mt-1.5 min-w-48 rounded-lg border border-border bg-popover p-2 text-popover-foreground shadow-pop',
         align === 'end' ? 'right-0' : 'left-0',
         className,
       )}
@@ -623,6 +623,81 @@ export function DropdownMenuItem(props: DropdownMenuItemProps): ReactElement {
     >
       {children}
     </button>
+  );
+}
+
+export interface ActionMenuProps {
+  /** Accessible name for the trigger, e.g. "More actions for Software Factory". */
+  readonly ariaLabel: string;
+  readonly align?: 'start' | 'end' | undefined;
+  readonly className?: string | undefined;
+  readonly testId?: string | undefined;
+  readonly contentTestId?: string | undefined;
+  /** `DropdownMenuItem` / `DropdownMenuSeparator` / `DropdownMenuLabel` children. */
+  readonly children: ReactNode;
+}
+
+function ActionMenuTrigger(props: {
+  readonly ariaLabel: string;
+  readonly testId?: string | undefined;
+}): ReactElement {
+  const ctx = useContext(PopoverContext);
+  const open = ctx?.open ?? false;
+  return (
+    <button
+      type="button"
+      aria-haspopup="menu"
+      aria-expanded={open}
+      aria-label={props.ariaLabel}
+      title={props.ariaLabel}
+      {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
+      onClick={(event): void => {
+        event.stopPropagation();
+        ctx?.setOpen(!open);
+      }}
+      className={cn(
+        'inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+        open
+          ? 'bg-accent text-accent-foreground'
+          : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+      )}
+    >
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 16 16"
+        fill="currentColor"
+        className="size-4"
+      >
+        <circle cx="3" cy="8" r="1.25" />
+        <circle cx="8" cy="8" r="1.25" />
+        <circle cx="13" cy="8" r="1.25" />
+      </svg>
+    </button>
+  );
+}
+
+/**
+ * Quiet "more actions" overflow menu. Keep one primary action visible on a row or
+ * card and move the secondary / destructive ones in here.
+ */
+export function ActionMenu(props: ActionMenuProps): ReactElement {
+  const { ariaLabel, align = 'end', className, testId, contentTestId, children } =
+    props;
+  return (
+    <Popover {...(className !== undefined ? { className } : {})}>
+      <ActionMenuTrigger
+        ariaLabel={ariaLabel}
+        {...(testId !== undefined ? { testId } : {})}
+      />
+      <PopoverContent
+        align={align}
+        {...(contentTestId !== undefined ? { testId: contentTestId } : {})}
+      >
+        <div role="menu" className="flex flex-col gap-0.5">
+          {children}
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -930,7 +1005,7 @@ export function TooltipContent(
     <span
       role="tooltip"
       className={cn(
-        'pointer-events-none absolute left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-md border border-border bg-popover px-2 py-1 text-[11px] font-medium whitespace-nowrap text-popover-foreground shadow-md',
+        'pointer-events-none absolute left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-md border border-border bg-popover px-2 py-1 text-[11px] font-medium whitespace-nowrap text-popover-foreground shadow-pop',
         side === 'top' ? 'bottom-full mb-1.5' : 'top-full mt-1.5',
         className,
       )}
@@ -1104,7 +1179,7 @@ export function Toaster(): ReactElement | null {
             key={entry.id}
             role="status"
             data-testid={`toast-item-${entry.id}`}
-            className="pointer-events-auto flex items-start justify-between gap-3 rounded-lg border border-border bg-popover/95 px-3.5 py-2.5 text-popover-foreground shadow-lg backdrop-blur-md"
+            className="pointer-events-auto flex items-start justify-between gap-3 rounded-lg border border-border bg-popover/95 px-3.5 py-2.5 text-popover-foreground shadow-pop backdrop-blur-md"
           >
             <div className="flex min-w-0 flex-1 items-start gap-2">
               <span

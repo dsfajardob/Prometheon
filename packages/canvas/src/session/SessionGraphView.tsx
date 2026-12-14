@@ -1698,7 +1698,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
             }}
             className={
               filterMode === 'ALL'
-                ? 'cursor-pointer rounded-lg bg-primary px-2.5 py-1 text-xs font-semibold text-primary-foreground'
+                ? 'cursor-pointer rounded-lg bg-primary-solid px-2.5 py-1 text-xs font-semibold text-primary-solid-foreground'
                 : 'cursor-pointer rounded-lg border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-secondary-foreground hover:border-border-strong hover:bg-accent'
             }
           >

@@ -35,8 +35,9 @@ Prometheon is a host-native **AI Agents Flow Orchestrator**. Its aesthetic proje
    - Every surface, ink tier, hairline border, port handle, graph wire, and execution status indicator MUST reference semantic `OKLCH` CSS variables registered in `packages/canvas/src/styles.css` (`@theme inline`).
    - Never write manual `dark:` color overrides in JSX; semantic tokens resolve light and dark themes automatically.
 3. **Dual-Theme Architecture (Light Default + First-Class Dark Mode):**
-   - **Machined Titanium (`:root` default):** Recessed low-glare cool-gray infinite graph viewport (`--canvas`) paired with pure white (`--card`) elevated node cards, crisp `1px` `--border` hairlines, deep charcoal ink (`--foreground`), and subtle multi-layered ambient node shadows. Never place white cards on a pure `#FFFFFF` canvas.
-   - **Carbon Graphite (`.dark`):** 4-tier cool-carbon luminance ladder (`--canvas` -> `--background` -> `--card` -> `--popover`) where depth comes from progressive surface elevation and top-edge inner highlights (`inset 0 1px 0 rgba(255, 255, 255, 0.05)`). Never use pure `#000000` (prevents text halation on dense ports and streaming terminal logs).
+   - **Machined Titanium (`:root` default):** Recessed low-glare cool-gray infinite graph viewport (`--canvas`) paired with pure white (`--card`) elevated node cards, translucent `1px` `--border` hairlines, deep charcoal ink (`--foreground`), and subtle multi-layered ambient node shadows. Never place white cards on a pure `#FFFFFF` canvas.
+   - **Carbon Graphite (`.dark`):** Ink-violet carbon luminance ladder (`--canvas` -> `--sidebar` -> `--background` -> `--card` -> `--popover` -> `--secondary` -> `--accent`) with clearly separated steps, so surfaces read by **fill and elevation** (`shadow-card` / `shadow-raised` / `shadow-pop` top-edge inner highlight + deep soft shadow) while hairlines stay nearly invisible. Never use pure `#000000` (prevents text halation on dense ports and streaming terminal logs).
+   - **Signal, not decoration:** Electric Indigo is the single brand signal. `--primary` (luminous on carbon) is for ink, focus rings, selection and `bg-primary/14` active tints; `--primary-solid` (deeper, saturated, white label) is for the one filled primary control per view. A single soft single-hue **ambient wash** (`.prometheon-ambient`, `--ambient`) sits behind page content on the non-scrolling page frame; it is never a multi-color gradient and never applied to cards or borders.
 4. **Zero-Flash Persisted Theme Control:**
    - User theme preference (`'light' | 'dark' | 'system'`, default `'light'`) is persisted under `localStorage['prometheon.theme.v1']`.
    - `packages/canvas/index.html` executes a synchronous blocking inline script in `<head>` before first paint to set `.dark`, `data-theme`, `data-theme-preference`, and `color-scheme`.
@@ -54,7 +55,13 @@ Prometheon is a host-native **AI Agents Flow Orchestrator**. Its aesthetic proje
   - Reserved strictly for CLI harness identifiers, model slugs, port data types, file/worktree paths, BLAKE3 hashes, keyboard shortcut `<Kbd>` pills, and streaming terminal logs.
 
 ### 2.2 Machined Radius & Hairline Scale
-- **Borders:** `1px` solid hairlines (`border-border`, `hover:border-border-strong`, `focus:border-ring`) across all panels, cards, inputs, and floating HUD chrome; `border-dashed` reserved for iterative `Loop` containers, `Round` groupings, and empty drop zones.
+- **Borders:** `1px` translucent hairlines (`border-border`, `hover:border-border-strong`, `focus:border-ring`). `--border` is an alpha ink/light value, so the same hairline recedes on every surface tier. `border-dashed` is reserved for iterative `Loop` containers, `Round` groupings, and empty drop zones.
+- **Calm-surface rules (fewer lines, fewer boxes):**
+  - **One outline per surface.** A card or panel gets one hairline; nothing inside it gets another box. Group inner content with spacing, a `bg-muted/50` recess, or a single `border-t` separator at most.
+  - **Fills over outlines for small things.** Badges, pills, chips, counts, secondary buttons, and icon buttons are borderless tinted fills (`bg-secondary`, `bg-status-*/14`) or ghost (`hover:bg-accent`). Only inputs, cards, overlays, and `outline` buttons keep a hairline.
+  - **No header rules.** Page titles, panel titles and toolbar rows separate from content by spacing, not by a `border-b` under every heading. Stacked toolbar rows share one surface without rules between them.
+  - **Empty states are a quiet line of text**, not a bordered box, unless they are a real drop zone.
+  - **Paths, IDs and counts are plain text** (`font-mono text-muted-foreground`), not boxed pills.
 - **Radii (`@theme inline`):**
   - `--radius-xs` (`3px`): Micro port-type tags.
   - `--radius-sm` (`4px`): Technical badges, `<Kbd>` shortcut pills, segmented toggle items.
@@ -69,31 +76,37 @@ Prometheon is a host-native **AI Agents Flow Orchestrator**. Its aesthetic proje
 
 | Token | Machined Titanium (`:root`) | Carbon Graphite (`.dark`) | Role |
 | :--- | :--- | :--- | :--- |
-| `--canvas` | `oklch(0.968 0.004 260)` | `oklch(0.142 0.008 265)` | Recessed infinite React Flow viewport |
-| `--canvas-dots` | `oklch(0.855 0.008 260)` | `oklch(0.275 0.013 265)` | Spatial 20px background dot grid |
-| `--background` | `oklch(0.982 0.003 260)` | `oklch(0.172 0.009 265)` | App shell, top toolbars, inspector body |
-| `--foreground` | `oklch(0.185 0.008 265)` | `oklch(0.962 0.005 260)` | Primary charcoal / crisp off-white ink |
-| `--card` | `oklch(1.000 0 0)` | `oklch(0.208 0.011 265)` | Elevated node cards, panels, form inputs |
-| `--popover` | `oklch(1.000 0 0)` | `oklch(0.245 0.013 265)` | Highest-tier floating HUDs, menus, modals |
-| `--sidebar` | `oklch(0.982 0.003 260)` | `oklch(0.172 0.009 265)` | Navigation & drag-and-drop palette rails |
-| `--secondary` | `oklch(0.948 0.005 260)` | `oklch(0.240 0.012 265)` | Technical pills & secondary buttons |
-| `--muted` | `oklch(0.955 0.004 260)` | `oklch(0.158 0.009 265)` | Recessed code, diff, & terminal log wells |
-| `--muted-foreground` | `oklch(0.505 0.012 260)` | `oklch(0.665 0.014 260)` | Secondary metadata, subtitles, port types |
-| `--accent` | `oklch(0.942 0.006 260)` | `oklch(0.255 0.014 265)` | Interactive hover & active item fill |
-| `--border` | `oklch(0.915 0.006 260)` | `oklch(0.285 0.013 265)` | Default `1px` structural hairline |
-| `--border-strong` | `oklch(0.835 0.010 260)` | `oklch(0.385 0.016 265)` | Hovered card / input / dashed loop border |
-| `--primary` / `--ring` | `oklch(0.520 0.230 272)` | `oklch(0.675 0.175 272)` | Precision Electric Indigo focus & selection |
-| `--status-idle` | `oklch(0.620 0.012 260)` | `oklch(0.550 0.012 260)` | Queued, Pending, Paused, Skipped |
-| `--status-running` | `oklch(0.585 0.145 238)` | `oklch(0.755 0.138 235)` | Active execution signal & Text/Code badges |
-| `--status-success` | `oklch(0.600 0.145 162)` | `oklch(0.775 0.150 162)` | Valid, Succeeded, Quota Healthy, Verdict |
-| `--status-warning` | `oklch(0.660 0.165 68)` | `oklch(0.825 0.155 80)` | LoopBack, Needs You, Workspace, Nano Banana |
-| `--status-error` / `--destructive` | `oklch(0.575 0.215 27)` | `oklch(0.705 0.185 25)` | Failed, Quota Exhausted, validation errors |
-| `--status-accent` | `oklch(0.525 0.210 292)` | `oklch(0.755 0.155 292)` | `"Can talk"` Consult chips & Structured Data |
-| `--edge-default` | `oklch(0.760 0.010 260)` | `oklch(0.370 0.014 265)` | Unselected forward handoff wire stroke |
-| `--edge-hover` | `oklch(0.480 0.015 260)` | `oklch(0.650 0.015 260)` | Hovered wire stroke |
-| `--edge-active` | `oklch(0.520 0.230 272)` | `oklch(0.675 0.175 272)` | Selected wire & live connection line |
-| `--edge-internal` | `oklch(0.620 0.014 260)` | `oklch(0.520 0.015 265)` | Intra-loop & Next-Round wire stroke |
-| `--port-bg` / `--port-border` | `oklch(1 0 0)` / `oklch(0.700 0.014 260)` | `oklch(0.208 0.011 265)` / `oklch(0.520 0.015 265)` | Visible `8px` port handle fill & stroke |
+| `--canvas` | `oklch(0.962 0.005 268)` | `oklch(0.128 0.012 274)` | Recessed infinite React Flow viewport (deepest tier) |
+| `--canvas-dots` | `oklch(0.850 0.010 268)` | `oklch(0.262 0.018 274)` | Spatial 20px background dot grid |
+| `--sidebar` | `oklch(0.968 0.005 268)` | `oklch(0.143 0.013 274)` | Navigation & palette rails, one step below the page |
+| `--background` | `oklch(0.985 0.003 268)` | `oklch(0.160 0.014 274)` | App page, top toolbars, inspector body |
+| `--foreground` | `oklch(0.190 0.012 270)` | `oklch(0.966 0.005 274)` | Primary charcoal / crisp off-white ink |
+| `--card` | `oklch(1.000 0 0)` | `oklch(0.198 0.017 274)` | Elevated node cards & panels |
+| `--popover` | `oklch(1.000 0 0)` | `oklch(0.228 0.020 274)` | Highest-tier floating HUDs, menus, modals |
+| `--secondary` | `oklch(0.948 0.006 268)` | `oklch(0.256 0.020 274)` | Borderless pills & quiet buttons |
+| `--accent` | `oklch(0.928 0.008 268)` | `oklch(0.288 0.024 274)` | Interactive hover & active item fill |
+| `--muted` | `oklch(0.958 0.005 268)` | `oklch(0.142 0.012 274)` | Recessed code, diff, & terminal log wells |
+| `--muted-foreground` | `oklch(0.490 0.016 268)` | `oklch(0.690 0.020 274)` | Secondary metadata, subtitles, port types |
+| `--field` | `oklch(1.000 0 0)` | `oklch(0 0 0 / 0.26)` | Text inputs, selects, textareas (recess below their surface in dark) |
+| `--border` | `oklch(0.250 0.020 270 / 0.10)` | `oklch(1 0 0 / 0.075)` | Default translucent `1px` hairline |
+| `--border-strong` | `oklch(0.250 0.020 270 / 0.22)` | `oklch(1 0 0 / 0.16)` | Hovered card / input / dashed loop border |
+| `--input` | `oklch(0.250 0.020 270 / 0.14)` | `oklch(1 0 0 / 0.10)` | Form control hairline |
+| `--scrim` | `oklch(0.250 0.030 270 / 0.32)` | `oklch(0.080 0.015 274 / 0.68)` | Modal backdrop veil (`bg-scrim`, always darkens) |
+| `--primary` / `--ring` | `oklch(0.520 0.230 274)` | `oklch(0.730 0.150 278)` | Electric Indigo ink, focus ring, selection & `/14` tints |
+| `--primary-solid` | `oklch(0.520 0.230 274)` | `oklch(0.560 0.215 277)` | Filled primary control (`--primary-solid-foreground` label) |
+| `--status-idle` | `oklch(0.620 0.012 260)` | `oklch(0.560 0.016 274)` | Queued, Pending, Paused, Skipped |
+| `--status-running` | `oklch(0.585 0.145 238)` | `oklch(0.765 0.135 232)` | Active execution signal & Text/Code badges |
+| `--status-success` | `oklch(0.600 0.145 162)` | `oklch(0.790 0.155 162)` | Valid, Succeeded, Quota Healthy, Verdict |
+| `--status-warning` | `oklch(0.660 0.165 68)` | `oklch(0.830 0.150 80)` | LoopBack, Needs You, Workspace, Nano Banana |
+| `--status-error` / `--destructive` | `oklch(0.575 0.215 27)` | `oklch(0.715 0.185 24)` | Failed, Quota Exhausted, validation errors |
+| `--status-accent` | `oklch(0.525 0.210 292)` | `oklch(0.765 0.150 300)` | `"Can talk"` Consult chips & Structured Data |
+| `--edge-default` | `oklch(0.760 0.012 268)` | `oklch(0.400 0.024 274)` | Unselected forward handoff wire stroke |
+| `--edge-hover` | `oklch(0.480 0.016 268)` | `oklch(0.660 0.020 274)` | Hovered wire stroke |
+| `--edge-active` | `oklch(0.520 0.230 274)` | `oklch(0.730 0.150 278)` | Selected wire & live connection line |
+| `--edge-internal` | `oklch(0.620 0.014 268)` | `oklch(0.520 0.022 274)` | Intra-loop & Next-Round wire stroke |
+| `--port-bg` / `--port-border` | `oklch(1 0 0)` / `oklch(0.700 0.014 268)` | `oklch(0.198 0.017 274)` / `oklch(0.540 0.022 274)` | Visible `8px` port handle fill & stroke |
+
+**Elevation utilities** (theme-aware; defined as `--elevation-*` and exposed as Tailwind `shadow-*`): `shadow-card` (cards, panels, stat tiles), `shadow-raised` (hovered / lifted cards), `shadow-pop` (menus, popovers, modals, drawers, floating HUD), `shadow-primary` (the filled primary button only). In dark they carry the top-edge inner highlight that replaces a visible border.
 
 All native `@xyflow/react` CSS variables (`--xy-background-color`, `--xy-background-pattern-dots-color`, `--xy-edge-stroke-default`, `--xy-edge-stroke-selected`, `--xy-connectionline-stroke-default`, `--xy-minimap-*`, `--xy-controls-button-*`) are bound directly to these tokens in `styles.css`.
 
@@ -106,8 +119,9 @@ Configured via root `components.json` (`style: "nova"`, Tailwind CSS v4 `@theme 
 - **Theme & Focus Utilities:** `ThemeProvider`, `useTheme`, `ThemeToggle` (`Light / Dark / System` full segmented pill or `compact` icon button), `cn()`, `isEditableElementFocused()`.
 - **Actions & Telemetry:** `Button` (`primary | default | secondary | outline | danger | destructive | ghost | link`, sizes `xs | sm | md | icon | icon-sm`), `Badge` (`neutral | info | success | warning | danger | accent`), `ToggleGroup` + `ToggleGroupItem`, `Kbd`, `RunStatusBadge`, `NodeStatusBadge`, `QuotaStatusBadge`, `TokenChip`, `PortPill`.
 - **Forms & Inputs:** `Input`, `Textarea`, `PromptTextarea` (with cursor-preserving variable insertion & token estimation), `Select` (`SelectGroup`, `SelectItem`), `NativeSelect`, `FieldGroup`, `Field`, `FieldLabel`, `FieldDescription`, `FieldErrorText`.
+- **Page Scaffolding:** `PageContainer` (one shared centered gutter: `default | wide | full`), `PageHeader` (title + optional `meta`, `description`, `actions`, `eyebrow`; no icon tile, no divider rule), `SectionHeading` (sentence-case title + quiet inline `count` + trailing `actions`), `StatTile` (quiet label, large sans `tabular-nums` value, one-line hint).
 - **Layout & Feedback:** `Card` (`CardHeader`, `CardTitle`, `CardDescription`, `CardContent`, `CardFooter`), `Panel`, `Separator`, `ScrollArea`, `ResizablePanelGroup` (`ResizablePanel`, `ResizableHandle`), `Skeleton`, `Empty` (`EmptyHeader`, `EmptyMedia`, `EmptyTitle`, `EmptyDescription`, `EmptyContent`), `Alert` (`AlertTitle`, `AlertDescription`), `ErrorBanner`, `Toaster` + `toast` (supports 1-click `Undo` actions).
-- **Overlays & Drawers:** `Tabs` (`TabsList`, `TabsTrigger`, `TabsContent` with `ArrowLeft`/`ArrowRight` roving focus), `Dialog`, `AlertDialog` (destructive confirmations), `Popover`, `DropdownMenu`, `Command` + `CommandDialog`, `Tooltip` (`TooltipProvider`, `TooltipTrigger`, `TooltipContent`), `DrawerShell` (drag-resizable `320px–560px` + `Escape` dismiss), `FolderPickerModal`.
+- **Overlays & Drawers:** `Tabs` (`TabsList`, `TabsTrigger`, `TabsContent` with `ArrowLeft`/`ArrowRight` roving focus), `Dialog`, `AlertDialog` (destructive confirmations), `Popover`, `DropdownMenu`, `ActionMenu` (quiet `···` overflow for secondary and destructive row/card actions), `Command` + `CommandDialog`, `Tooltip` (`TooltipProvider`, `TooltipTrigger`, `TooltipContent`), `DrawerShell` (drag-resizable `320px–560px` + `Escape` dismiss), `FolderPickerModal`.
 
 ---
 
@@ -124,7 +138,7 @@ Configured via root `components.json` (`style: "nova"`, Tailwind CSS v4 `@theme 
    - **Pure Step-DAG Spine + Named Step Output Pills:** The outer Flow executes as a pure DAG of **Steps** (`▷ Start` → `Inputs` → `Step 1` → `Step 2` → … → `□ End`, with no redundant outer `TurnRound` or `Data wires` toggle). Step-to-Step spine arrows carry compact monospace payload pills (`spec · Text`, `cards · Cards`, `implementation · Code`, `review_verdict · Verdict`) matching each Step's declared output, while bounded iterative **Loops** live strictly inside Steps and express iterations as **`Rounds`** (`5 rounds`, `round 2 / 5`) wired with local `OutputHandoff` and `LoopBack` edges.
    - Directional dash animation (`.prometheon-edge-executing`) activates **exclusively** on edges attached to currently `Running` nodes.
 3. **Floating Matte HUD & Responsive Split-Screen Stability (`1024px–1440px`):**
-   - Floating canvas HUD toolbars use `bg-popover/90 backdrop-blur-md border border-border shadow-sm` with live `tabular-nums` zoom `%` reset, `Fit`, `Tidy`, `Undo`, Heat overlay, and `Graph / List` toggle.
+   - Floating canvas HUD toolbars use `bg-popover/90 backdrop-blur-md border border-border shadow-pop` with live `tabular-nums` zoom `%` reset, `Fit`, `Tidy`, `Undo`, Heat overlay, and `Graph / List` toggle.
    - Validation/connection alerts float cleanly over the top canvas edge (`workbench-error-banner`) without shifting canvas layout vertically.
    - On `< 1280px` (`1024px` split-screen) viewports, `LazyInspectorHost` overlays the right edge (`max-xl:absolute max-xl:right-0 max-xl:inset-y-0 max-xl:z-30`) so opening or resizing the inspector never crushes the React Flow viewport.
 4. **Smart Streaming Terminal Logs (`XtermLogViewer`):**
@@ -140,6 +154,14 @@ Configured via root `components.json` (`style: "nova"`, Tailwind CSS v4 `@theme 
 - **DO** specify explicit CSS transition properties (`transition-colors`, `transition-[border-color,box-shadow]`) and honor `@media (prefers-reduced-motion: reduce)`.
 - **DON'T** introduce `bg-zinc-*`, `bg-slate-*`, `bg-gray-*`, `bg-neutral-*`, `bg-black`, `bg-white`, `#hex` literals, `dark:` overrides, or `transition-all` in UI/node/inspector/canvas components.
 - **DON'T** add redundant `<Plus />` icons inside buttons whose label already begins with `"+ "`.
+- **DO** keep **one filled primary action per view** (`Button variant="primary"`); everything else is `secondary` (borderless fill), `ghost`, or lives in an `ActionMenu`.
+- **DO** keep **one visible action per card or row** and move secondary / destructive ones (`Duplicate`, `Export`, `Delete`, …) into an `ActionMenu`; destructive actions never sit as a red button on every card.
+- **DO** use sentence-case headings (`SectionHeading`, `PageHeader`); no uppercase tracked labels and no decorative icon tiles beside titles.
+- **DO** render metrics with `StatTile`: sans `tabular-nums` numerals. Monospace stays reserved for the technical identifiers listed in §2.1.
+- **DON'T** nest bordered boxes, box empty states, box file paths or counts, or put a `border-b` under headings (see §2.2 calm-surface rules).
+- **DON'T** show the same control twice on one screen (e.g. two "add step" affordances, or a filter strip that repeats a timeline).
+- **DON'T** use `bg-foreground/*` as a modal backdrop (it turns into a light haze in dark mode); use `bg-scrim`.
+- **DON'T** fill buttons with `bg-primary`; filled controls use `bg-primary-solid text-primary-solid-foreground`.
 
 ### Mandatory Token Compliance Command
 ```bash

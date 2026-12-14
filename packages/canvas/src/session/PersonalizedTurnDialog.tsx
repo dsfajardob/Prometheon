@@ -182,7 +182,7 @@ function PersonalizedTurnDialogBody(
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
       onClick={(event): void => {
         if (event.target === event.currentTarget && !submitting) {
           onClose();
@@ -454,7 +454,7 @@ function PersonalizedTurnDialogBody(
               type="submit"
               data-testid="turn-dialog-submit"
               disabled={submitting || title.trim().length === 0}
-              className="rounded-lg bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
+              className="rounded-lg bg-primary-solid px-4 py-1.5 text-xs font-semibold text-primary-solid-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
             >
               {isEditing ? 'Save turn' : 'Add turn'}
             </button>

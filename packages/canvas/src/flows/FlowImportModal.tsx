@@ -168,7 +168,7 @@ export function FlowImportModal(
       role="dialog"
       aria-modal="true"
       aria-labelledby="flow-import-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
     >
       <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl">
         <div className="flex items-center justify-between gap-3 border-b border-border bg-card px-5 py-3.5">

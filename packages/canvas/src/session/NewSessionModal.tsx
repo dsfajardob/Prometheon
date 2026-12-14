@@ -354,7 +354,7 @@ function NewSessionModalBody(
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
       onClick={(event): void => {
         if (event.target === event.currentTarget && !submitting) {
           onClose();
@@ -563,7 +563,7 @@ function NewSessionModalBody(
                     type="button"
                     data-testid="new-session-import-template-submit"
                     onClick={handleImportTemplate}
-                    className="rounded-md bg-primary px-3 py-1 text-[11px] font-semibold text-primary-foreground hover:opacity-90"
+                    className="rounded-md bg-primary-solid px-3 py-1 text-[11px] font-semibold text-primary-solid-foreground hover:opacity-90"
                   >
                     Import template
                   </button>
@@ -749,7 +749,7 @@ function NewSessionModalBody(
               type="submit"
               data-testid="new-session-submit"
               disabled={submitting || title.trim().length === 0}
-              className="rounded-lg bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
+              className="rounded-lg bg-primary-solid px-4 py-1.5 text-xs font-semibold text-primary-solid-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
             >
               Start session
             </button>

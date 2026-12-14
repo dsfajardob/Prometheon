@@ -456,7 +456,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
           </select>
           <button
             type="submit"
-            className="col-span-1 rounded-lg bg-primary px-2.5 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90"
+            className="col-span-1 rounded-lg bg-primary-solid px-2.5 py-1.5 text-xs font-semibold text-primary-solid-foreground hover:opacity-90"
           >
             Create
           </button>

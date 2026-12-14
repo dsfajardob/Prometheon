@@ -276,7 +276,7 @@ export function ThemeToggle(props: ThemeToggleProps): ReactElement {
           setPreference(nextPref);
         }}
         className={cn(
-          'inline-flex size-8 items-center justify-center rounded-md border border-border bg-secondary text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+          'inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
           className,
         )}
       >
@@ -293,7 +293,7 @@ export function ThemeToggle(props: ThemeToggleProps): ReactElement {
       data-theme-preference={preference}
       data-resolved-theme={resolvedTheme}
       className={cn(
-        'inline-flex items-center gap-0.5 rounded-md border border-border bg-muted p-0.5',
+        'inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5',
         className,
       )}
     >
@@ -312,7 +312,7 @@ export function ThemeToggle(props: ThemeToggleProps): ReactElement {
             className={cn(
               'inline-flex h-6 items-center gap-1 rounded-sm px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
               active
-                ? 'bg-card text-card-foreground shadow-2xs'
+                ? 'bg-card text-card-foreground shadow-card'
                 : 'text-muted-foreground hover:text-foreground',
             )}
           >

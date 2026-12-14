@@ -1390,7 +1390,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               }}
               className={
                 categoryFilter === 'All'
-                  ? 'inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary px-3 py-1 text-xs font-medium text-primary-foreground shadow-2xs transition-colors'
+                  ? 'inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary-solid px-3 py-1 text-xs font-medium text-primary-solid-foreground shadow-2xs transition-colors'
                   : 'inline-flex cursor-pointer items-center gap-2 rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:text-foreground'
               }
             >
@@ -1398,7 +1398,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               <span
                 className={
                   categoryFilter === 'All'
-                    ? 'rounded-full bg-primary-foreground/20 px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-primary-foreground'
+                    ? 'rounded-full bg-primary-solid-foreground/20 px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-primary-foreground'
                     : 'rounded-full bg-muted px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-muted-foreground'
                 }
               >
@@ -1420,7 +1420,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   }}
                   className={
                     isSelected
-                      ? 'inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary px-3 py-1 text-xs font-medium text-primary-foreground shadow-2xs transition-colors'
+                      ? 'inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary-solid px-3 py-1 text-xs font-medium text-primary-solid-foreground shadow-2xs transition-colors'
                       : 'inline-flex cursor-pointer items-center gap-2 rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:text-foreground'
                   }
                 >
@@ -1428,7 +1428,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   <span
                     className={
                       isSelected
-                        ? 'rounded-full bg-primary-foreground/20 px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-primary-foreground'
+                        ? 'rounded-full bg-primary-solid-foreground/20 px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-primary-foreground'
                         : 'rounded-full bg-muted px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-muted-foreground'
                     }
                   >
@@ -1718,7 +1718,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       {/* Import Declarative Agent JSON Modal */}
       {isImportModalOpen ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
           onClick={(event): void => {
             if (event.target === event.currentTarget) {
               handleCloseImportModal();
@@ -1865,7 +1865,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       {/* New Agent by Chat Modal */}
       {isChatModalOpen ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
           onClick={(event): void => {
             if (event.target === event.currentTarget) {
               setIsChatModalOpen(false);
