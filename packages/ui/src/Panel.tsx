@@ -1,29 +1,33 @@
 import type { ReactElement, ReactNode } from 'react';
-import { joinClassNames } from './classNames';
+import { cn } from './classNames';
 
 export interface PanelProps {
-  readonly title?: string;
+  readonly title?: string | undefined;
+  readonly headerRight?: ReactNode | undefined;
   readonly children: ReactNode;
-  readonly className?: string;
-  readonly testId?: string;
+  readonly className?: string | undefined;
+  readonly testId?: string | undefined;
 }
 
 export function Panel(props: PanelProps): ReactElement {
-  const { title, children, className, testId } = props;
+  const { title, headerRight, children, className, testId } = props;
 
   return (
     <section
-      data-testid={testId}
-      className={joinClassNames(
-        'rounded-xl border border-zinc-800/90 bg-[#121215] text-zinc-100',
+      {...(testId !== undefined ? { 'data-testid': testId } : {})}
+      className={cn(
+        'rounded-lg border border-border bg-card text-card-foreground',
         className,
       )}
     >
       {title !== undefined && title.length > 0 ? (
-        <header className="border-b border-zinc-800/90 px-3 py-2">
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+        <header className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
+          <h3 className="text-xs font-semibold tracking-tight text-muted-foreground">
             {title}
           </h3>
+          {headerRight !== undefined ? (
+            <div className="flex items-center gap-1.5">{headerRight}</div>
+          ) : null}
         </header>
       ) : null}
       <div className="p-3">{children}</div>

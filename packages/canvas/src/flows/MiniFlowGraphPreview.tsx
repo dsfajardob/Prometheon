@@ -14,11 +14,31 @@ interface TonePalette {
 }
 
 const PREVIEW_TONES: readonly TonePalette[] = [
-  { stroke: 'rgba(255, 255, 255, 0.12)', fill: '#131418', label: '#a1a1aa' },
-  { stroke: 'rgba(255, 255, 255, 0.12)', fill: '#131418', label: '#a1a1aa' },
-  { stroke: 'rgba(16, 185, 129, 0.3)', fill: '#131418', label: '#6ee7b7' },
-  { stroke: 'rgba(217, 119, 6, 0.3)', fill: '#131418', label: '#fbbf24' },
-  { stroke: 'rgba(255, 255, 255, 0.12)', fill: '#131418', label: '#a1a1aa' },
+  {
+    stroke: 'var(--border-strong)',
+    fill: 'var(--card)',
+    label: 'var(--muted-foreground)',
+  },
+  {
+    stroke: 'var(--border-strong)',
+    fill: 'var(--card)',
+    label: 'var(--muted-foreground)',
+  },
+  {
+    stroke: 'var(--status-success)',
+    fill: 'var(--card)',
+    label: 'var(--status-success)',
+  },
+  {
+    stroke: 'var(--status-warning)',
+    fill: 'var(--card)',
+    label: 'var(--status-warning)',
+  },
+  {
+    stroke: 'var(--border-strong)',
+    fill: 'var(--card)',
+    label: 'var(--muted-foreground)',
+  },
 ];
 
 function getTonePalette(index: number): TonePalette {
@@ -26,9 +46,9 @@ function getTonePalette(index: number): TonePalette {
   const idx = ((index % len) + len) % len;
   return (
     PREVIEW_TONES[idx] ?? {
-      stroke: 'rgba(255, 255, 255, 0.12)',
-      fill: '#131418',
-      label: '#a1a1aa',
+      stroke: 'var(--border-strong)',
+      fill: 'var(--card)',
+      label: 'var(--muted-foreground)',
     }
   );
 }
@@ -86,9 +106,9 @@ export function MiniFlowGraphPreview(
       height={68}
       role="img"
       aria-label={`Mini graph preview for ${flowId}`}
-      className="h-[68px] w-full rounded-lg border border-zinc-800/80 bg-[#0b0b0d]"
+      className="h-[68px] w-full rounded-lg border border-border bg-canvas"
     >
-      <rect x="0" y="0" width="320" height="68" rx="6" fill="#0b0b0d" />
+      <rect x="0" y="0" width="320" height="68" rx="6" fill="var(--canvas)" />
 
       {/* Left Start anchor */}
       <rect
@@ -97,17 +117,17 @@ export function MiniFlowGraphPreview(
         width="26"
         height="22"
         rx="5"
-        fill="#141418"
-        stroke="#3f3f46"
+        fill="var(--card)"
+        stroke="var(--border-strong)"
         strokeWidth="1"
       />
       <text
         x="21"
         y="37"
         textAnchor="middle"
-        fill="#d4d4d8"
+        fill="var(--foreground)"
         fontSize="10"
-        fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+        fontFamily="var(--font-mono)"
       >
         ▷
       </text>
@@ -118,7 +138,7 @@ export function MiniFlowGraphPreview(
         y1="34"
         x2={String(areaStartX)}
         y2="34"
-        stroke="#52525b"
+        stroke="var(--edge-default)"
         strokeWidth="1.2"
       />
 
@@ -157,7 +177,7 @@ export function MiniFlowGraphPreview(
                 fill={palette.label}
                 fontSize="8"
                 fontWeight="600"
-                fontFamily="ui-sans-serif, system-ui, sans-serif"
+                fontFamily="var(--font-sans)"
               >
                 {String(turn.order_index)}
               </text>
@@ -170,8 +190,8 @@ export function MiniFlowGraphPreview(
                 width={String(Math.max(8, boxWidth - 10))}
                 height="20"
                 rx="3"
-                fill="rgba(217, 119, 6, 0.08)"
-                stroke="rgba(217, 119, 6, 0.65)"
+                fill="transparent"
+                stroke="var(--status-warning)"
                 strokeWidth="1"
                 strokeDasharray="3 2"
               />
@@ -182,8 +202,8 @@ export function MiniFlowGraphPreview(
                 width={String(Math.max(8, boxWidth - 12))}
                 height={turnNodesCount > 1 ? '14' : '10'}
                 rx="3"
-                fill="#18181b"
-                stroke="#27272a"
+                fill="var(--secondary)"
+                stroke="var(--border)"
                 strokeWidth="0.9"
               />
             )}
@@ -194,7 +214,7 @@ export function MiniFlowGraphPreview(
                 y1="34"
                 x2={String(nextX + gap)}
                 y2="34"
-                stroke="#52525b"
+                stroke="var(--edge-default)"
                 strokeWidth="1.2"
               />
             ) : null}
@@ -207,7 +227,7 @@ export function MiniFlowGraphPreview(
         <path
           d="M 88 58 Q 160 65 232 58"
           fill="none"
-          stroke="#d97706"
+          stroke="var(--status-warning)"
           strokeWidth="1"
           strokeDasharray="2 3"
           opacity="0.7"
@@ -216,11 +236,13 @@ export function MiniFlowGraphPreview(
 
       {/* Connector from last box to End */}
       <line
-        x1={String(areaStartX + segmentCount * boxWidth + (segmentCount - 1) * gap)}
+        x1={String(
+          areaStartX + segmentCount * boxWidth + (segmentCount - 1) * gap,
+        )}
         y1="34"
         x2="286"
         y2="34"
-        stroke="#52525b"
+        stroke="var(--edge-default)"
         strokeWidth="1.2"
       />
 
@@ -231,17 +253,17 @@ export function MiniFlowGraphPreview(
         width="26"
         height="22"
         rx="5"
-        fill="#141418"
-        stroke="#3f3f46"
+        fill="var(--card)"
+        stroke="var(--border-strong)"
         strokeWidth="1"
       />
       <text
         x="299"
         y="37"
         textAnchor="middle"
-        fill="#6ee7b7"
+        fill="var(--status-success)"
         fontSize="10"
-        fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+        fontFamily="var(--font-mono)"
       >
         □
       </text>

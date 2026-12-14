@@ -90,7 +90,7 @@ describe('@prometheon/canvas LazyInspectorHost node replacement integration (144
       'replace-lost-config-agent:agt_starter_frontend',
     );
     expect(lostConfig.textContent).toContain('prompt template');
-    expect(lostConfig.textContent).toContain('crates/**/*.rs');
+    expect(lostConfig.textContent).toContain('crates/**/*');
 
     // Expand incompatible candidates and verify Input nodes are disabled with explanations
     fireEvent.click(screen.getByTestId('replace-incompatible-toggle'));

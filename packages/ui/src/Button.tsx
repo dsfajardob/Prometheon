@@ -1,32 +1,48 @@
-import type { ReactElement, ReactNode } from 'react';
-import { joinClassNames } from './classNames';
+import type { MouseEvent, ReactElement, ReactNode } from 'react';
+import { cn } from './classNames';
 
-export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost';
-export type ButtonSize = 'sm' | 'md';
+export type ButtonVariant =
+  | 'primary'
+  | 'secondary'
+  | 'danger'
+  | 'ghost'
+  | 'default'
+  | 'outline'
+  | 'destructive'
+  | 'link';
+
+export type ButtonSize = 'xs' | 'sm' | 'md' | 'icon' | 'icon-sm';
 
 export interface ButtonProps {
-  readonly variant?: ButtonVariant;
-  readonly size?: ButtonSize;
-  readonly disabled?: boolean;
-  readonly type?: 'button' | 'submit' | 'reset';
-  readonly onClick?: () => void;
-  readonly ariaLabel?: string;
-  readonly title?: string;
-  readonly className?: string;
+  readonly variant?: ButtonVariant | undefined;
+  readonly size?: ButtonSize | undefined;
+  readonly disabled?: boolean | undefined;
+  readonly type?: 'button' | 'submit' | 'reset' | undefined;
+  readonly onClick?: ((event: MouseEvent<HTMLButtonElement>) => void) | undefined;
+  readonly ariaLabel?: string | undefined;
+  readonly ariaPressed?: boolean | undefined;
+  readonly title?: string | undefined;
+  readonly className?: string | undefined;
   readonly children: ReactNode;
-  readonly testId?: string;
+  readonly testId?: string | undefined;
 }
 
 function getVariantClasses(variant: ButtonVariant): string {
   switch (variant) {
     case 'primary':
-      return 'border-zinc-200 bg-zinc-100 text-zinc-950 hover:bg-white active:bg-zinc-200 font-medium';
+    case 'default':
+      return 'border-primary bg-primary text-primary-foreground hover:opacity-92 active:opacity-85 shadow-2xs';
     case 'secondary':
-      return 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700 hover:bg-zinc-800 active:bg-zinc-800/80';
+      return 'border-border bg-secondary text-secondary-foreground hover:border-border-strong hover:bg-accent hover:text-accent-foreground active:opacity-90';
+    case 'outline':
+      return 'border-border bg-card text-card-foreground hover:border-border-strong hover:bg-accent hover:text-accent-foreground';
     case 'danger':
-      return 'border-rose-500/40 bg-rose-500/10 text-rose-300 hover:border-rose-500/70 hover:bg-rose-500/20 active:bg-rose-500/25';
+    case 'destructive':
+      return 'border-destructive/45 bg-destructive/12 text-destructive hover:border-destructive/75 hover:bg-destructive/20 active:bg-destructive/25';
     case 'ghost':
-      return 'border-transparent bg-transparent text-zinc-300 hover:bg-zinc-800/80 hover:text-zinc-100 active:bg-zinc-800';
+      return 'border-transparent bg-transparent text-muted-foreground hover:bg-accent hover:text-accent-foreground active:opacity-90';
+    case 'link':
+      return 'border-transparent bg-transparent text-primary underline-offset-4 hover:underline';
     default:
       return variant satisfies never;
   }
@@ -34,10 +50,16 @@ function getVariantClasses(variant: ButtonVariant): string {
 
 function getSizeClasses(size: ButtonSize): string {
   switch (size) {
+    case 'xs':
+      return 'h-6 px-2 text-xs rounded-sm';
     case 'sm':
-      return 'h-7 px-2.5 text-xs';
+      return 'h-7 px-2.5 text-xs rounded-md';
     case 'md':
-      return 'h-8 px-3 text-xs tracking-wide';
+      return 'h-8 px-3 text-xs rounded-md';
+    case 'icon-sm':
+      return 'size-7 p-0 rounded-md';
+    case 'icon':
+      return 'size-8 p-0 rounded-md';
     default:
       return size satisfies never;
   }
@@ -51,6 +73,7 @@ export function Button(props: ButtonProps): ReactElement {
     type = 'button',
     onClick,
     ariaLabel,
+    ariaPressed,
     title,
     className,
     children,
@@ -61,16 +84,17 @@ export function Button(props: ButtonProps): ReactElement {
     <button
       type={type}
       disabled={disabled}
-      data-testid={testId}
-      className={joinClassNames(
-        'inline-flex items-center justify-center gap-1.5 rounded-lg border font-medium select-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/70 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0b0b0d] disabled:cursor-not-allowed disabled:opacity-45',
+      {...(testId !== undefined ? { 'data-testid': testId } : {})}
+      {...(onClick !== undefined ? { onClick } : {})}
+      {...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {})}
+      {...(ariaPressed !== undefined ? { 'aria-pressed': ariaPressed } : {})}
+      {...(title !== undefined ? { title } : {})}
+      className={cn(
+        'inline-flex items-center justify-center gap-1.5 border font-medium select-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45 [&_svg]:size-3.5 [&_svg]:shrink-0',
         getVariantClasses(variant),
         getSizeClasses(size),
         className,
       )}
-      {...(onClick !== undefined ? { onClick } : {})}
-      {...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {})}
-      {...(title !== undefined ? { title } : {})}
     >
       {children}
     </button>

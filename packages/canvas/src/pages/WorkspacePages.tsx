@@ -179,7 +179,7 @@ function HomePage(props: {
     return (
       <div
         data-testid="page-home"
-        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0b0b0d]"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
       >
         {renderSessionWorkspace(activeSession)}
       </div>
@@ -316,7 +316,7 @@ function HomePage(props: {
     return (
       <div
         data-testid="page-home"
-        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0b0b0d]"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
       >
         <ProjectWorkspaceView
           project={activeBackendProject}
@@ -384,7 +384,7 @@ function HomePage(props: {
   return (
     <div
       data-testid="page-home"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0b0b0d]"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
     >
       <HomeOverviewPage
         sessions={sessions}
@@ -423,7 +423,7 @@ function DashboardActiveRunCard(props: {
     <Panel title="Active Run Telemetry" testId="dashboard-active-run">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <span className="font-mono text-xs text-zinc-300">
+          <span className="font-mono text-xs tabular-nums text-secondary-foreground">
             {activeRunId}
           </span>
           {runStatus !== null ? <RunStatusBadge status={runStatus} /> : null}
@@ -451,24 +451,24 @@ function DashboardPage(props: {
   return (
     <main
       data-testid="page-dashboard"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-[#0b0b0d] p-8 text-zinc-100"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background p-8 text-foreground"
     >
       <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800/80 pb-6">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-6">
           <div className="space-y-2">
             <div className="flex items-center gap-2.5">
               <span
                 aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-[#121215] text-zinc-300"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-secondary-foreground shadow-2xs"
               >
                 <LayoutDashboard className="h-4 w-4" />
               </span>
-              <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+              <h1 className="text-xl font-semibold tracking-tight text-foreground">
                 Dashboard
               </h1>
               <Badge tone="neutral">Last 30 days</Badge>
             </div>
-            <p className="max-w-2xl text-sm text-zinc-400">
+            <p className="max-w-2xl text-sm text-muted-foreground">
               Cross-session usage, turn progress, and zero-credential host CLI
               consumption across your projects.
             </p>
@@ -482,62 +482,66 @@ function DashboardPage(props: {
         <DashboardActiveRunCard onOpenFlows={props.onOpenFlows} />
 
         <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
-          <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4">
-            <div className="text-[11px] font-medium text-zinc-400">Sessions</div>
-            <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+          <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
+            <div className="text-[11px] font-medium text-muted-foreground">
+              Sessions
+            </div>
+            <div className="mt-1 text-xl font-semibold tabular-nums text-card-foreground">
               {`${String(overview.completedSessions)} / ${String(overview.totalSessions)}`}
             </div>
-            <div className="mt-0.5 text-[11px] text-zinc-500">
+            <div className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
               {`${String(overview.activeSessions)} active · ${String(overview.needsYouCount)} waiting`}
             </div>
           </div>
 
-          <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4">
-            <div className="text-[11px] font-medium text-zinc-400">
+          <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
+            <div className="text-[11px] font-medium text-muted-foreground">
               Turns Completed
             </div>
-            <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+            <div className="mt-1 text-xl font-semibold tabular-nums text-card-foreground">
               {String(overview.turnsCompleted)}
             </div>
-            <div className="mt-0.5 text-[11px] text-zinc-500">
+            <div className="mt-0.5 text-[11px] text-muted-foreground">
               Personalized turns
             </div>
           </div>
 
-          <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4">
-            <div className="text-[11px] font-medium text-zinc-400">
+          <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
+            <div className="text-[11px] font-medium text-muted-foreground">
               Cards Done
             </div>
-            <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+            <div className="mt-1 text-xl font-semibold tabular-nums text-card-foreground">
               {`${String(overview.cardsDone)} / ${String(overview.cardsTotal)}`}
             </div>
-            <div className="mt-0.5 text-[11px] text-zinc-500">
+            <div className="mt-0.5 text-[11px] text-muted-foreground">
               Board deliverables
             </div>
           </div>
 
-          <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4">
-            <div className="text-[11px] font-medium text-zinc-400">Tokens</div>
-            <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+          <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
+            <div className="text-[11px] font-medium text-muted-foreground">
+              Tokens
+            </div>
+            <div className="mt-1 text-xl font-semibold tabular-nums text-card-foreground">
               {totalTokens >= 1_000_000
                 ? `${(totalTokens / 1_000_000).toFixed(1)}M`
                 : totalTokens >= 1_000
                   ? `${(totalTokens / 1_000).toFixed(1)}k`
                   : String(totalTokens)}
             </div>
-            <div className="mt-0.5 text-[11px] text-zinc-500">
+            <div className="mt-0.5 text-[11px] text-muted-foreground">
               Host CLI telemetry
             </div>
           </div>
 
-          <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4">
-            <div className="text-[11px] font-medium text-zinc-400">
+          <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
+            <div className="text-[11px] font-medium text-muted-foreground">
               Billed · API-eq
             </div>
-            <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-100">
+            <div className="mt-1 text-xl font-semibold tabular-nums text-card-foreground">
               $0.00
             </div>
-            <div className="mt-0.5 text-[11px] text-zinc-500">
+            <div className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
               {`$${overview.apiEquivalentUsd.toFixed(2)} API-equivalent`}
             </div>
           </div>
@@ -545,7 +549,7 @@ function DashboardPage(props: {
 
         <Panel title="Sessions Usage Breakdown">
           {sessions.length === 0 ? (
-            <p className="text-xs text-zinc-400">
+            <p className="text-xs text-muted-foreground">
               No sessions recorded yet. Start a session from Home to track
               per-turn and per-agent consumption.
             </p>
@@ -553,7 +557,7 @@ function DashboardPage(props: {
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
-                  <tr className="border-b border-zinc-800 text-[10px] uppercase tracking-wider text-zinc-500">
+                  <tr className="border-b border-border text-[10px] uppercase tracking-wider text-muted-foreground">
                     <th className="py-2 pr-4 font-medium">Session</th>
                     <th className="py-2 pr-4 font-medium">Project</th>
                     <th className="py-2 pr-4 font-medium">Status</th>
@@ -563,7 +567,7 @@ function DashboardPage(props: {
                     <th className="py-2 text-right font-medium">Inspect</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-zinc-800/70">
+                <tbody className="divide-y divide-border">
                   {sessions.map((session) => {
                     const usage = computeSessionUsage(session);
                     const doneTurns = session.turns.filter(
@@ -572,10 +576,10 @@ function DashboardPage(props: {
                     ).length;
                     return (
                       <tr key={session.id}>
-                        <td className="py-2.5 pr-4 font-medium text-zinc-100">
+                        <td className="py-2.5 pr-4 font-medium text-foreground">
                           {session.title}
                         </td>
-                        <td className="py-2.5 pr-4 text-zinc-400">
+                        <td className="py-2.5 pr-4 text-muted-foreground">
                           {session.project_name}
                         </td>
                         <td className="py-2.5 pr-4">
@@ -593,13 +597,13 @@ function DashboardPage(props: {
                             {session.status}
                           </Badge>
                         </td>
-                        <td className="py-2.5 pr-4 font-mono tabular-nums text-zinc-300">
+                        <td className="py-2.5 pr-4 font-mono tabular-nums text-secondary-foreground">
                           {`${String(doneTurns)} / ${String(session.turns.length)}`}
                         </td>
-                        <td className="py-2.5 pr-4 font-mono tabular-nums text-zinc-300">
+                        <td className="py-2.5 pr-4 font-mono tabular-nums text-secondary-foreground">
                           {`${String(usage.cardsDone)} / ${String(usage.cardsTotal)}`}
                         </td>
-                        <td className="py-2.5 pr-4 font-mono tabular-nums text-zinc-300">
+                        <td className="py-2.5 pr-4 font-mono tabular-nums text-secondary-foreground">
                           {`$${usage.apiEquivalentUsd.toFixed(2)}`}
                         </td>
                         <td className="py-2.5 text-right">
@@ -657,19 +661,19 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
   return (
     <main
       data-testid="page-watch"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-[#0b0b0d] p-8 text-zinc-100"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background p-8 text-foreground"
     >
       <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800/80 pb-6">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-6">
           <div className="space-y-2">
             <div className="flex items-center gap-2.5">
               <span
                 aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-[#121215] text-zinc-300"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-secondary-foreground shadow-2xs"
               >
                 <Eye className="h-4 w-4" />
               </span>
-              <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+              <h1 className="text-xl font-semibold tracking-tight text-foreground">
                 Watch
               </h1>
               {activeRunId !== null ? (
@@ -678,7 +682,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                 <Badge tone="neutral">Idle</Badge>
               )}
             </div>
-            <p className="max-w-2xl text-sm text-zinc-400">
+            <p className="max-w-2xl text-sm text-muted-foreground">
               Live execution monitor for active node telemetry, loop iterations,
               and host CLI session streams.
             </p>
@@ -697,10 +701,10 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <Activity
-                    className="h-4 w-4 text-emerald-400"
+                    className="h-4 w-4 text-status-success"
                     aria-hidden="true"
                   />
-                  <span className="font-mono text-xs text-zinc-200">
+                  <span className="font-mono text-xs tabular-nums text-foreground">
                     {activeRunId}
                   </span>
                   {runStatus !== null ? (
@@ -717,14 +721,14 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
 
             <Panel title="Per-Node Runtime Status">
               {nodeSnapshots.length === 0 ? (
-                <p className="text-xs text-zinc-400">
+                <p className="text-xs text-muted-foreground">
                   Waiting for node execution events...
                 </p>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
-                      <tr className="border-b border-zinc-800 text-[10px] uppercase tracking-wider text-zinc-400">
+                      <tr className="border-b border-border text-[10px] uppercase tracking-wider text-muted-foreground">
                         <th className="py-2 pr-4 font-semibold">Node</th>
                         <th className="py-2 pr-4 font-semibold">Status</th>
                         <th className="py-2 pr-4 font-semibold">Iteration</th>
@@ -732,16 +736,16 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                         <th className="py-2 font-semibold">Break Reason</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-zinc-800/70">
+                    <tbody className="divide-y divide-border">
                       {nodeSnapshots.map((snapshot) => (
                         <tr key={snapshot.nodeId}>
-                          <td className="py-2 pr-4 font-mono text-zinc-200">
+                          <td className="py-2 pr-4 font-mono text-foreground">
                             {snapshot.nodeId}
                           </td>
                           <td className="py-2 pr-4">
                             <NodeStatusBadge status={snapshot.status} />
                           </td>
-                          <td className="py-2 pr-4 font-mono tabular-nums text-zinc-300">
+                          <td className="py-2 pr-4 font-mono tabular-nums text-secondary-foreground">
                             {String(snapshot.iteration)}
                           </td>
                           <td className="py-2 pr-4">
@@ -751,7 +755,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                               compact
                             />
                           </td>
-                          <td className="py-2 text-zinc-400">
+                          <td className="py-2 text-muted-foreground">
                             {snapshot.breakReason !== null
                               ? formatBreakReason(snapshot.breakReason)
                               : '—'}
@@ -766,21 +770,21 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
 
             {logEntries.length > 0 ? (
               <Panel title="Live Stream Logs" testId="watch-live-logs">
-                <div className="max-h-64 space-y-1 overflow-y-auto rounded-md border border-zinc-800 bg-[#0b0b0d] p-3 font-mono text-[11px] leading-relaxed text-zinc-200">
+                <div className="max-h-64 space-y-1 overflow-y-auto rounded-md border border-border bg-muted p-3 font-mono text-[11px] leading-relaxed text-foreground">
                   {logEntries.map((entry) => (
                     <div key={entry.key} className="flex items-start gap-2">
                       <Terminal
-                        className="mt-0.5 h-3 w-3 shrink-0 text-zinc-400"
+                        className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground"
                         aria-hidden="true"
                       />
-                      <span className="shrink-0 text-zinc-500">
+                      <span className="shrink-0 text-muted-foreground">
                         {`[${entry.nodeId}]`}
                       </span>
                       <span
                         className={
                           entry.stream === 'Stderr'
-                            ? 'text-amber-300'
-                            : 'text-zinc-200'
+                            ? 'text-status-warning'
+                            : 'text-foreground'
                         }
                       >
                         {entry.text}
@@ -794,7 +798,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
         ) : (
           <Panel title="Multi-Run Watch Stream" testId="watch-idle-placeholder">
             <div className="flex flex-col items-start gap-3 py-2">
-              <p className="text-xs leading-relaxed text-zinc-400">
+              <p className="text-xs leading-relaxed text-muted-foreground">
                 No raw flow graph run is streaming right now. Start a flow from
                 a Project Workspace or the Flows editor, or inspect an active
                 turn-based session below.
@@ -804,13 +808,13 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                   {liveSessions.map((session) => (
                     <div
                       key={session.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-[#0b0b0d] px-3.5 py-2.5"
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted px-3.5 py-2.5"
                     >
                       <div className="min-w-0 space-y-0.5">
-                        <div className="truncate text-xs font-medium text-zinc-100">
+                        <div className="truncate text-xs font-medium text-foreground">
                           {session.title}
                         </div>
-                        <div className="truncate text-[11px] text-zinc-400">
+                        <div className="truncate text-[11px] text-muted-foreground">
                           {describeSessionStand(session)}
                         </div>
                       </div>
@@ -902,7 +906,7 @@ function AgentsPage(props: {
   return (
     <div
       data-testid="page-agents"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0b0b0d]"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
     >
       <AgentsTab
         projectId={null}
@@ -956,24 +960,24 @@ function LibraryPage(props: {
   return (
     <main
       data-testid="page-library"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-[#0b0b0d] p-8 text-zinc-100"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background p-8 text-foreground"
     >
       <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800/80 pb-6">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-6">
           <div className="space-y-2">
             <div className="flex items-center gap-2.5">
               <span
                 aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-[#121215] text-zinc-300"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-secondary-foreground shadow-2xs"
               >
                 <BookOpen className="h-4 w-4" />
               </span>
-              <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+              <h1 className="text-xl font-semibold tracking-tight text-foreground">
                 Library
               </h1>
               <Badge tone="neutral">Starter Packs</Badge>
             </div>
-            <p className="max-w-2xl text-sm text-zinc-400">
+            <p className="max-w-2xl text-sm text-muted-foreground">
               Built-in flow and agent starter packs ready to use in your
               sessions and project workspaces, plus reusable subflows and CAS
               asset catalogs.
@@ -985,20 +989,20 @@ function LibraryPage(props: {
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <div
               data-testid="library-pack-single-agent"
-              className="flex flex-col justify-between gap-4 rounded-xl border border-zinc-800 bg-[#0b0b0d] p-4"
+              className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-muted/60 p-4"
             >
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
                     <Workflow
-                      className="h-4 w-4 text-zinc-300"
+                      className="h-4 w-4 text-secondary-foreground"
                       aria-hidden="true"
                     />
                     <span>Single Agent Flow</span>
                   </span>
                   <Badge tone="neutral">1 Role</Badge>
                 </div>
-                <p className="text-xs leading-relaxed text-zinc-400">
+                <p className="text-xs leading-relaxed text-muted-foreground">
                   Run one configured CLI or specialist agent against a brief or
                   spec and write deliverables directly into your project folder.
                 </p>
@@ -1017,20 +1021,20 @@ function LibraryPage(props: {
 
             <div
               data-testid="library-pack-software-team"
-              className="flex flex-col justify-between gap-4 rounded-xl border border-zinc-800 bg-[#0b0b0d] p-4"
+              className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-muted/60 p-4"
             >
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
                     <Users
-                      className="h-4 w-4 text-zinc-300"
+                      className="h-4 w-4 text-secondary-foreground"
                       aria-hidden="true"
                     />
                     <span>Turn-Based Software Team</span>
                   </span>
                   <Badge tone="info">4 Roles</Badge>
                 </div>
-                <p className="text-xs leading-relaxed text-zinc-400">
+                <p className="text-xs leading-relaxed text-muted-foreground">
                   Coordinated Spec, Planning, Implementation, Review, and
                   Integration turns backed by a Kanban board and human review
                   gates.
@@ -1056,20 +1060,20 @@ function LibraryPage(props: {
 
             <div
               data-testid="library-pack-starter-agents"
-              className="flex flex-col justify-between gap-4 rounded-xl border border-zinc-800 bg-[#0b0b0d] p-4"
+              className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-muted/60 p-4"
             >
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
                     <Bot
-                      className="h-4 w-4 text-zinc-300"
+                      className="h-4 w-4 text-secondary-foreground"
                       aria-hidden="true"
                     />
                     <span>Starter CLI &amp; Role Agents</span>
                   </span>
                   <Badge tone="success">Zero Credentials</Badge>
                 </div>
-                <p className="text-xs leading-relaxed text-zinc-400">
+                <p className="text-xs leading-relaxed text-muted-foreground">
                   Preconfigured host CLI harnesses plus Architect, Backend Dev,
                   Frontend Dev, PM, QA, and Artist templates.
                 </p>
@@ -1093,24 +1097,24 @@ function LibraryPage(props: {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <Panel title="Reusable Subflows">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs text-zinc-400">
+              <p className="text-xs text-muted-foreground">
                 Save and share parameterized turn sequences and verification
                 pipelines across local projects.
               </p>
               <Layers
-                className="h-4 w-4 shrink-0 text-zinc-600"
+                className="h-4 w-4 shrink-0 text-muted-foreground"
                 aria-hidden="true"
               />
             </div>
           </Panel>
           <Panel title="CAS Asset Catalog">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs text-zinc-400">
+              <p className="text-xs text-muted-foreground">
                 Browse content-addressed diffs, logs, images, and 3D models
                 produced by prior sessions and runs.
               </p>
               <Boxes
-                className="h-4 w-4 shrink-0 text-zinc-600"
+                className="h-4 w-4 shrink-0 text-muted-foreground"
                 aria-hidden="true"
               />
             </div>

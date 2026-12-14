@@ -259,26 +259,30 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
   return (
     <main
       data-testid="project-home-page"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-[#0b0b0d] p-8 text-zinc-100"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background p-8 text-foreground"
     >
       <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800/80 pb-6">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-6">
           <div className="space-y-2">
             <div className="flex items-center gap-2.5">
               <span
                 aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-[#121215] text-zinc-300"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-secondary-foreground shadow-2xs"
               >
                 <FolderGit2 className="h-4 w-4" />
               </span>
-              <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
+              <h1 className="text-xl font-semibold tracking-tight text-foreground">
                 Project Workspaces
               </h1>
-              <Badge tone="neutral" testId="project-count-badge">
+              <Badge
+                tone="neutral"
+                testId="project-count-badge"
+                className="tabular-nums"
+              >
                 {`${String(sortedProjects.length)} saved`}
               </Badge>
             </div>
-            <p className="max-w-2xl text-sm text-slate-400">
+            <p className="max-w-2xl text-sm text-muted-foreground">
               Bind a local folder as your deliverable sink, configure built-in
               Base Flows and Agent profiles, and keep workspace history neatly
               isolated from your repository.
@@ -332,10 +336,10 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                 <div className="flex flex-col gap-1">
                   <label
                     htmlFor="new-project-name"
-                    className="flex items-center gap-1 text-xs font-medium text-slate-200"
+                    className="flex items-center gap-1 text-xs font-medium text-foreground"
                   >
                     <span>Project Name</span>
-                    <span aria-hidden="true" className="text-rose-400">
+                    <span aria-hidden="true" className="text-status-error">
                       *
                     </span>
                   </label>
@@ -367,10 +371,10 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                 <div className="flex flex-col gap-1">
                   <label
                     htmlFor="new-project-root-path"
-                    className="flex items-center gap-1 text-xs font-medium text-slate-200"
+                    className="flex items-center gap-1 text-xs font-medium text-foreground"
                   >
                     <span>Workspace Root Folder</span>
-                    <span aria-hidden="true" className="text-rose-400">
+                    <span aria-hidden="true" className="text-status-error">
                       *
                     </span>
                   </label>
@@ -414,7 +418,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                   </div>
                   <p
                     id="new-project-root-path-hint"
-                    className="text-[11px] leading-4 text-slate-400"
+                    className="text-[11px] leading-4 text-muted-foreground"
                   >
                     Absolute path to an existing, writable local directory (Git
                     or non-Git).
@@ -429,7 +433,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                 <div className="flex flex-col gap-1">
                   <label
                     htmlFor="new-project-description"
-                    className="text-xs font-medium text-slate-200"
+                    className="text-xs font-medium text-foreground"
                   >
                     Description
                   </label>
@@ -462,7 +466,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                 <div className="flex flex-col gap-1">
                   <label
                     htmlFor="new-project-subdir"
-                    className="text-xs font-medium text-slate-200"
+                    className="text-xs font-medium text-foreground"
                   >
                     Asset Output Subfolder
                   </label>
@@ -490,11 +494,11 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                   />
                   <p
                     id="new-project-subdir-hint"
-                    className="text-[11px] leading-4 text-slate-400"
+                    className="text-[11px] leading-4 text-muted-foreground"
                   >
                     Relative subfolder for generated assets (use{' '}
-                    <code className="font-mono text-slate-300">.</code> or{' '}
-                    <code className="font-mono text-slate-300">outputs</code>).
+                    <code className="font-mono text-foreground">.</code> or{' '}
+                    <code className="font-mono text-foreground">outputs</code>).
                   </p>
                   <FieldErrorText
                     id="new-project-subdir-error"
@@ -506,10 +510,10 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
 
               <div
                 data-testid="clean-repo-guarantee-note"
-                className="flex items-start gap-2.5 rounded-md border border-zinc-800 bg-[#0e0e11] px-3 py-2 text-xs text-zinc-300"
+                className="flex items-start gap-2.5 rounded-md border border-border bg-muted px-3 py-2 text-xs text-secondary-foreground"
               >
                 <ShieldCheck
-                  className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400"
+                  className="mt-0.5 h-4 w-4 shrink-0 text-status-success"
                   aria-hidden="true"
                 />
                 <span>{CLEAN_REPO_GUARANTEE_NOTE}</span>
@@ -536,7 +540,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
 
         <Panel title="Recent & Saved Projects" testId="recent-projects-panel">
           <div className="space-y-3">
-            <p className="text-[11px] text-slate-400">
+            <p className="text-[11px] text-muted-foreground">
               Ordered by most recently updated. Removing a project removes only
               Prometheon metadata — files on disk are never deleted.
             </p>
@@ -544,19 +548,19 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
             {loading ? (
               <p
                 data-testid="projects-loading"
-                className="py-4 text-xs text-slate-400"
+                className="py-4 text-xs text-muted-foreground"
               >
                 Loading saved project workspaces...
               </p>
             ) : sortedProjects.length === 0 ? (
               <div
                 data-testid="projects-empty-state"
-                className="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-6 text-center space-y-2"
+                className="space-y-2 rounded-lg border border-dashed border-border bg-muted/60 p-6 text-center"
               >
-                <p className="text-sm font-medium text-slate-200">
+                <p className="text-sm font-medium text-foreground">
                   No project workspaces yet
                 </p>
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-muted-foreground">
                   Bind any local writable folder above to launch your first Base
                   Flow workspace.
                 </p>
@@ -579,18 +583,18 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                       data-testid={`project-card-${project.id}`}
                       className={
                         isActive
-                          ? 'rounded-lg border border-cyan-500/45 bg-slate-950/85 p-4 transition-colors'
-                          : 'rounded-lg border border-slate-800 bg-slate-950/70 p-4 transition-colors hover:border-slate-700'
+                          ? 'rounded-lg border border-primary/50 bg-card p-4 shadow-2xs transition-colors'
+                          : 'rounded-lg border border-border bg-muted/40 p-4 transition-colors hover:border-border-strong'
                       }
                     >
                       <div className="flex flex-wrap items-start justify-between gap-4">
                         <div className="min-w-0 flex-1 space-y-2">
                           <div className="flex flex-wrap items-center gap-2">
                             <FolderGit2
-                              className="h-4 w-4 shrink-0 text-cyan-400"
+                              className="h-4 w-4 shrink-0 text-primary"
                               aria-hidden="true"
                             />
-                            <h2 className="truncate text-sm font-semibold text-slate-100">
+                            <h2 className="truncate text-sm font-semibold text-foreground">
                               {project.name}
                             </h2>
                             {isActive ? (
@@ -599,7 +603,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                           </div>
 
                           {project.description.trim().length > 0 ? (
-                            <p className="text-xs leading-relaxed text-slate-400">
+                            <p className="text-xs leading-relaxed text-muted-foreground">
                               {project.description}
                             </p>
                           ) : null}
@@ -608,10 +612,10 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                             <Badge
                               tone="neutral"
                               testId={`project-root-badge-${project.id}`}
-                              className="max-w-full font-mono text-[11px] text-cyan-200"
+                              className="max-w-full font-mono text-[11px] text-secondary-foreground"
                             >
                               <Folder
-                                className="h-3 w-3 shrink-0 text-cyan-400"
+                                className="h-3 w-3 shrink-0 text-primary"
                                 aria-hidden="true"
                               />
                               <span className="truncate">
@@ -652,10 +656,10 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
 
                             <span
                               data-testid={`project-updated-${project.id}`}
-                              className="inline-flex items-center gap-1 text-[11px] text-slate-400"
+                              className="inline-flex items-center gap-1 text-[11px] tabular-nums text-muted-foreground"
                             >
                               <Clock
-                                className="h-3 w-3 shrink-0 text-slate-500"
+                                className="h-3 w-3 shrink-0 text-muted-foreground"
                                 aria-hidden="true"
                               />
                               <span>

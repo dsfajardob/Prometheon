@@ -1,5 +1,10 @@
 export { NodeInspectorDrawer, formatBreakReason } from './NodeInspectorDrawer';
-export { XtermLogViewer, formatLogChunkForXterm } from './XtermLogViewer';
+export {
+  XtermLogViewer,
+  buildTerminalPalette,
+  formatLogChunkForXterm,
+  formatLogsForClipboard,
+} from './XtermLogViewer';
 export type { XtermLogViewerProps } from './XtermLogViewer';
 export {
   AssetAndDiffPanel,

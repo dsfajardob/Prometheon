@@ -3,8 +3,8 @@ import type { ReactElement } from 'react';
 export interface TokenChipProps {
   readonly inputTokens: number;
   readonly outputTokens: number;
-  readonly compact?: boolean;
-  readonly testId?: string;
+  readonly compact?: boolean | undefined;
+  readonly testId?: string | undefined;
 }
 
 const TOKEN_FORMATTER = new Intl.NumberFormat('en-US');
@@ -34,25 +34,25 @@ export function TokenChip(props: TokenChipProps): ReactElement {
 
   return (
     <span
-      data-testid={testId}
+      {...(testId !== undefined ? { 'data-testid': testId } : {})}
       title={breakdownTitle}
-      className="inline-flex items-center gap-1.5 rounded border border-slate-800 bg-slate-900/90 px-2 py-0.5 font-mono text-[11px] leading-4 tabular-nums text-slate-300"
+      className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-muted px-2 py-0.5 font-mono text-[11px] leading-4 tabular-nums text-muted-foreground"
     >
       {compact ? (
-        <span className="font-semibold text-cyan-300">
+        <span className="font-semibold text-foreground">
           {formattedTotal} tok
         </span>
       ) : (
         <>
-          <span className="text-slate-400">{formattedInput} in</span>
-          <span aria-hidden="true" className="text-slate-600">
+          <span>{formattedInput} in</span>
+          <span aria-hidden="true" className="opacity-50">
             /
           </span>
-          <span className="text-slate-400">{formattedOutput} out</span>
-          <span aria-hidden="true" className="text-slate-600">
+          <span>{formattedOutput} out</span>
+          <span aria-hidden="true" className="opacity-50">
             ·
           </span>
-          <span className="font-semibold text-cyan-300">
+          <span className="font-semibold text-foreground">
             {formattedTotal} tok
           </span>
         </>

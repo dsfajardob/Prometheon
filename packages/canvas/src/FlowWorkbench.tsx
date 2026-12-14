@@ -50,6 +50,7 @@ import type {
   Spec003ApiClient,
   WebSocketConnectionState,
 } from '@prometheon/domain';
+import { ThemeProvider, Toaster, TooltipProvider } from '@prometheon/ui';
 import { AppSidebar } from './AppSidebar';
 import { DedicatedFlowGraphView, FlowsOverviewPage } from './flows';
 import { resolveApiBaseUrl } from './origin';
@@ -89,6 +90,45 @@ function formatApiErrorMessages(err: unknown, fallback: string): string[] {
     return [err.message];
   }
   return [fallback];
+}
+
+function normalizeLoadedFlowLayout(graph: FlowGraph): FlowGraph {
+  const withAnchors =
+    (graph.ui_meta?.turns.length ?? 0) > 0
+      ? turnRoundFlowEngine.ensureStartAndEndNodes(graph)
+      : graph;
+  if (
+    (withAnchors.ui_meta?.turns.length ?? 0) > 0 &&
+    turnRoundFlowEngine.hasNodeCardOverlap(withAnchors)
+  ) {
+    return turnRoundFlowEngine.autoLayoutFlowGraph(withAnchors);
+  }
+  return withAnchors;
+}
+
+function normalizeLoadedTemplates(
+  remoteTemplates: readonly FlowGraph[],
+): readonly FlowGraph[] {
+  const builtInsById = new Map<string, FlowGraph>(
+    listBuiltInFlowGraphTemplates().map((tpl) => [tpl.id, tpl]),
+  );
+  return remoteTemplates.map((remote) => {
+    const builtIn = builtInsById.get(remote.id);
+    if (builtIn !== undefined) {
+      const hasLegacyRounds = (remote.ui_meta?.rounds?.length ?? 0) > 0;
+      const hasStepOutputs =
+        remote.ui_meta?.turns.some(
+          (turn) =>
+            turn.output_name !== undefined &&
+            turn.output_name !== null &&
+            turn.output_name.trim().length > 0,
+        ) ?? false;
+      if (hasLegacyRounds || !hasStepOutputs) {
+        return builtIn;
+      }
+    }
+    return normalizeLoadedFlowLayout(remote);
+  });
 }
 
 export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
@@ -270,7 +310,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       .listFlowGraphTemplates()
       .then((templates) => {
         if (!cancelled && templates.length > 0) {
-          setFlowTemplates(templates);
+          setFlowTemplates(normalizeLoadedTemplates(templates));
         }
       })
       .catch((): void => {
@@ -463,7 +503,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           disconnectRunStream();
           useRunTelemetryStore.getState().reset();
           setActiveTurnFilter(null);
-          loadFlow(graph);
+          loadFlow(normalizeLoadedFlowLayout(graph));
         })
         .catch((err: unknown) => {
           setApiErrors(formatApiErrorMessages(err, 'Failed to load flow.'));
@@ -508,11 +548,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       useRunTelemetryStore.getState().reset();
       setApiErrors([]);
       setActiveTurnFilter(null);
-      const nextGraph =
-        (flow.ui_meta?.turns.length ?? 0) > 0
-          ? turnRoundFlowEngine.ensureStartAndEndNodes(flow)
-          : flow;
-      loadFlow(nextGraph);
+      loadFlow(normalizeLoadedFlowLayout(flow));
       setFlowsSubView('graph');
     },
     [disconnectRunStream, flowId, loadFlow],
@@ -580,7 +616,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       disconnectRunStream();
       useRunTelemetryStore.getState().reset();
       setApiErrors([]);
-      const instantiated = instantiateFlowFromTemplate(template);
+      const instantiated = normalizeLoadedFlowLayout(
+        instantiateFlowFromTemplate(template),
+      );
       setCreatedFlows((prev) => [instantiated, ...prev]);
       setActiveTurnFilter(null);
       loadFlow(instantiated);
@@ -722,13 +760,20 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     (projectId: ProjectId | null): void => {
       useNavigationStore.getState().closeSession();
       if (projectId === null) {
+        const hadActiveProject =
+          useProjectStore.getState().activeProjectId !== null;
         lastWorkspaceLoadRef.current = null;
         void useProjectStore
           .getState()
           .selectProject(resolvedSpec002Client, null);
-        void useAgentRosterStore
-          .getState()
-          .loadAgents(resolvedSpec002Client);
+        if (hadActiveProject) {
+          void useAgentRosterStore
+            .getState()
+            .loadAgents(resolvedSpec002Client)
+            .catch((): void => {
+              // Silent fallback if daemon is unavailable.
+            });
+        }
         setActivePage('home');
         return;
       }
@@ -987,114 +1032,119 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     renderSessionWorkspace ?? defaultRenderSessionWorkspace;
 
   return (
-    <div
-      data-testid="flow-workbench"
-      className="flex h-screen w-screen overflow-hidden bg-[#0b0b0d] text-zinc-100"
-    >
-      <AppSidebar
-        savedFlows={savedFlows}
-        activeFlowId={flowId}
-        flowNodeCount={nodes.length}
-        onSelectFlow={handleSelectSavedFlow}
-        onCreateNewFlowForProject={handleCreateNewFlowForProject}
-        onApplyProjectRepo={handleApplyProjectRepo}
-        onSelectWorkspaceProject={handleSelectWorkspaceProject}
-        onOpenAgentLibrary={handleOpenAgentLibrary}
-        onBrowseDirectory={handleBrowseDirectory}
-        onCreateDirectory={handleCreateDirectory}
-      />
-
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {activePage === 'flows' ? (
-          flowsSubView === 'directory' ? (
-            <FlowsOverviewPage
-              savedFlows={savedFlows}
-              createdFlows={createdFlows}
-              deletedFlowIds={deletedFlowIds}
-              activeFlowGraph={activeFlowGraph}
-              templates={flowTemplates}
-              onOpenActiveGraph={handleOpenActiveGraph}
-              onCreateNewFlow={handleCreateNewBlankFlow}
-              onOpenCreatedFlow={handleOpenCreatedFlow}
-              onOpenSavedFlow={handleSelectSavedFlow}
-              onDuplicateFlow={handleDuplicateFlow}
-              onDeleteFlow={handleDeleteFlow}
-              onUseTemplate={handleUseFlowTemplate}
-              onDuplicateTemplate={handleDuplicateTemplate}
-              onDeleteTemplate={handleDeleteTemplate}
-              onImportFlow={handleImportFlow}
-            />
-          ) : (
-            <DedicatedFlowGraphView
-              registry={resolvedRegistry}
-              apiBaseUrl={resolvedApiBaseUrl}
-              rosterAgents={rosterAgents}
-              savedFlows={savedFlows}
-              edgeMode={edgeMode}
-              edgeInteraction={edgeInteraction}
-              activeTurnFilter={activeTurnFilter}
-              hideTalkLines={hideTalkLines}
-              isSaving={isSaving}
-              isStartingRun={isStartingRun}
-              isCancellingRun={isCancellingRun}
-              isLoadingFlow={isLoadingFlow}
-              selectedNode={selectedNode}
-              bannerTitle={bannerTitle}
-              bannerMessages={bannerMessages}
-              canDismissBanner={canDismissBanner}
-              onBackToFlows={handleBackToFlows}
-              onChangeEdgeMode={setEdgeMode}
-              onChangeEdgeInteraction={setEdgeInteraction}
-              onChangeTurnFilter={setActiveTurnFilter}
-              onToggleHideTalkLines={(): void => {
-                setHideTalkLines((prev) => !prev);
-              }}
-              onSelectSavedFlow={handleSelectSavedFlow}
-              onRefreshSavedFlows={handleRefreshSavedFlows}
-              onSave={handleSave}
-              onRun={handleRun}
-              onCancel={handleCancel}
-              onCloseInspector={handleCloseInspector}
-              onUpdateNode={updateNode}
-              onDeleteNode={removeNode}
-              onDismissBanner={handleDismissBanner}
-            />
-          )
-        ) : (
-          <WorkspacePages
-            activePage={activePage}
-            activeProject={activeProject}
+    <ThemeProvider>
+      <TooltipProvider>
+        <div
+          data-testid="flow-workbench"
+          className="flex h-screen w-screen overflow-hidden bg-background text-foreground"
+        >
+          <AppSidebar
             savedFlows={savedFlows}
-            spec002Client={resolvedSpec002Client}
-            spec003Client={resolvedSpec003Client}
-            harnessClient={resolvedHarnessClient}
-            onOpenFlows={handleOpenFlows}
-            onOpenWatch={handleOpenWatch}
+            activeFlowId={flowId}
+            flowNodeCount={nodes.length}
             onSelectFlow={handleSelectSavedFlow}
+            onCreateNewFlowForProject={handleCreateNewFlowForProject}
+            onApplyProjectRepo={handleApplyProjectRepo}
             onSelectWorkspaceProject={handleSelectWorkspaceProject}
-            onRunSingleAgentFlow={handleRunSingleAgentFlow}
+            onOpenAgentLibrary={handleOpenAgentLibrary}
             onBrowseDirectory={handleBrowseDirectory}
             onCreateDirectory={handleCreateDirectory}
-            renderSessionWorkspace={effectiveRenderSessionWorkspace}
-            onOpenNewSessionModal={effectiveOpenNewSessionModal}
           />
-        )}
-      </div>
 
-      <NewSessionModal
-        isOpen={isNewSessionModalOpen}
-        projects={workspaceProjects}
-        defaultProjectId={activeBackendProjectId}
-        agents={rosterAgents}
-        spec003Client={resolvedSpec003Client}
-        onClose={(): void => {
-          setIsNewSessionModalOpen(false);
-        }}
-        onCreated={(created): void => {
-          setIsNewSessionModalOpen(false);
-          openSession(created.id, 'graph');
-        }}
-      />
-    </div>
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            {activePage === 'flows' ? (
+              flowsSubView === 'directory' ? (
+                <FlowsOverviewPage
+                  savedFlows={savedFlows}
+                  createdFlows={createdFlows}
+                  deletedFlowIds={deletedFlowIds}
+                  activeFlowGraph={activeFlowGraph}
+                  templates={flowTemplates}
+                  onOpenActiveGraph={handleOpenActiveGraph}
+                  onCreateNewFlow={handleCreateNewBlankFlow}
+                  onOpenCreatedFlow={handleOpenCreatedFlow}
+                  onOpenSavedFlow={handleSelectSavedFlow}
+                  onDuplicateFlow={handleDuplicateFlow}
+                  onDeleteFlow={handleDeleteFlow}
+                  onUseTemplate={handleUseFlowTemplate}
+                  onDuplicateTemplate={handleDuplicateTemplate}
+                  onDeleteTemplate={handleDeleteTemplate}
+                  onImportFlow={handleImportFlow}
+                />
+              ) : (
+                <DedicatedFlowGraphView
+                  registry={resolvedRegistry}
+                  apiBaseUrl={resolvedApiBaseUrl}
+                  rosterAgents={rosterAgents}
+                  savedFlows={savedFlows}
+                  edgeMode={edgeMode}
+                  edgeInteraction={edgeInteraction}
+                  activeTurnFilter={activeTurnFilter}
+                  hideTalkLines={hideTalkLines}
+                  isSaving={isSaving}
+                  isStartingRun={isStartingRun}
+                  isCancellingRun={isCancellingRun}
+                  isLoadingFlow={isLoadingFlow}
+                  selectedNode={selectedNode}
+                  bannerTitle={bannerTitle}
+                  bannerMessages={bannerMessages}
+                  canDismissBanner={canDismissBanner}
+                  onBackToFlows={handleBackToFlows}
+                  onChangeEdgeMode={setEdgeMode}
+                  onChangeEdgeInteraction={setEdgeInteraction}
+                  onChangeTurnFilter={setActiveTurnFilter}
+                  onToggleHideTalkLines={(): void => {
+                    setHideTalkLines((prev) => !prev);
+                  }}
+                  onSelectSavedFlow={handleSelectSavedFlow}
+                  onRefreshSavedFlows={handleRefreshSavedFlows}
+                  onSave={handleSave}
+                  onRun={handleRun}
+                  onCancel={handleCancel}
+                  onCloseInspector={handleCloseInspector}
+                  onUpdateNode={updateNode}
+                  onDeleteNode={removeNode}
+                  onDismissBanner={handleDismissBanner}
+                />
+              )
+            ) : (
+              <WorkspacePages
+                activePage={activePage}
+                activeProject={activeProject}
+                savedFlows={savedFlows}
+                spec002Client={resolvedSpec002Client}
+                spec003Client={resolvedSpec003Client}
+                harnessClient={resolvedHarnessClient}
+                onOpenFlows={handleOpenFlows}
+                onOpenWatch={handleOpenWatch}
+                onSelectFlow={handleSelectSavedFlow}
+                onSelectWorkspaceProject={handleSelectWorkspaceProject}
+                onRunSingleAgentFlow={handleRunSingleAgentFlow}
+                onBrowseDirectory={handleBrowseDirectory}
+                onCreateDirectory={handleCreateDirectory}
+                renderSessionWorkspace={effectiveRenderSessionWorkspace}
+                onOpenNewSessionModal={effectiveOpenNewSessionModal}
+              />
+            )}
+          </div>
+
+          <NewSessionModal
+            isOpen={isNewSessionModalOpen}
+            projects={workspaceProjects}
+            defaultProjectId={activeBackendProjectId}
+            agents={rosterAgents}
+            spec003Client={resolvedSpec003Client}
+            onClose={(): void => {
+              setIsNewSessionModalOpen(false);
+            }}
+            onCreated={(created): void => {
+              setIsNewSessionModalOpen(false);
+              openSession(created.id, 'graph');
+            }}
+          />
+          <Toaster />
+        </div>
+      </TooltipProvider>
+    </ThemeProvider>
   );
 }

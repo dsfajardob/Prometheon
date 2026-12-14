@@ -34,7 +34,7 @@ use crate::{
 pub const FLOWS_SUBDIR: &str = "flows";
 pub const FLOW_TEMPLATES_SUBDIR: &str = "flow-templates";
 const FLOW_TEMPLATES_SEEDED_MARKER: &str = ".seeded";
-const FLOW_TEMPLATES_LAYOUT_V4_MARKER: &str = ".layout-v4";
+const FLOW_TEMPLATES_LAYOUT_V5_MARKER: &str = ".layout-v5";
 
 const CANONICAL_TEMPLATE_ORDER: [&str; 4] = [
     "tpl_software_factory",
@@ -206,7 +206,7 @@ pub async fn ensure_flow_templates_seeded_from(
 ) -> Result<(), DaemonError> {
     let templates_dir = data_dir.join(FLOW_TEMPLATES_SUBDIR);
     let marker_path = templates_dir.join(FLOW_TEMPLATES_SEEDED_MARKER);
-    let layout_v4_path = templates_dir.join(FLOW_TEMPLATES_LAYOUT_V4_MARKER);
+    let layout_v5_path = templates_dir.join(FLOW_TEMPLATES_LAYOUT_V5_MARKER);
     let engine = TurnRoundFlowEngine;
 
     if !marker_path.exists() {
@@ -219,11 +219,11 @@ pub async fn ensure_flow_templates_seeded_from(
         }
 
         atomic_write_text(&marker_path, "seeded\n").await?;
-        atomic_write_text(&layout_v4_path, "layout-v4\n").await?;
+        atomic_write_text(&layout_v5_path, "layout-v5\n").await?;
         return Ok(());
     }
 
-    if !layout_v4_path.exists() {
+    if !layout_v5_path.exists() {
         for template in preconfigured_flow_graph_templates_from(custom_definitions_root) {
             let path = flow_template_config_path(data_dir, &template.id);
             if path.exists() {
@@ -232,7 +232,7 @@ pub async fn ensure_flow_templates_seeded_from(
                 atomic_write_text(&path, &format!("{pretty}\n")).await?;
             }
         }
-        atomic_write_text(&layout_v4_path, "layout-v4\n").await?;
+        atomic_write_text(&layout_v5_path, "layout-v5\n").await?;
     }
 
     Ok(())
@@ -865,7 +865,7 @@ mod tests {
         let templates = list_flow_template_graphs(tmp.path()).await?;
         assert_eq!(templates.len(), 4);
         assert!(tmp.path().join(FLOW_TEMPLATES_SUBDIR).join(FLOW_TEMPLATES_SEEDED_MARKER).exists());
-        assert!(tmp.path().join(FLOW_TEMPLATES_SUBDIR).join(FLOW_TEMPLATES_LAYOUT_V4_MARKER).exists());
+        assert!(tmp.path().join(FLOW_TEMPLATES_SUBDIR).join(FLOW_TEMPLATES_LAYOUT_V5_MARKER).exists());
 
         delete_flow_template_on_disk(tmp.path(), &FlowId::from("tpl_direct_cli_harness")).await?;
         let remaining = list_flow_template_graphs(tmp.path()).await?;
@@ -911,7 +911,7 @@ mod tests {
                 .iter()
                 .any(|t| t.id.as_str() == "tpl_direct_cli_harness")
         );
-        assert!(templates_dir.join(FLOW_TEMPLATES_LAYOUT_V4_MARKER).exists());
+        assert!(templates_dir.join(FLOW_TEMPLATES_LAYOUT_V5_MARKER).exists());
 
         let sf = migrated
             .iter()

@@ -39,6 +39,9 @@ export type { FlowUpperTimelineHeaderProps } from './FlowUpperTimelineHeader';
 export { MiniFlowGraphPreview } from './MiniFlowGraphPreview';
 export type { MiniFlowGraphPreviewProps } from './MiniFlowGraphPreview';
 
+export { StepInspectorDrawer } from './StepInspectorDrawer';
+export type { StepInspectorDrawerProps } from './StepInspectorDrawer';
+
 export {
   allocateNextPalettePosition,
   allocatePaletteNodeId,

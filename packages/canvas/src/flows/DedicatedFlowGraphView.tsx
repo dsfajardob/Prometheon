@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AgentProfile,
@@ -8,10 +8,12 @@ import type {
   FlowId,
   FlowNode,
   FlowSummary,
+  FlowTurnDef,
+  NodeId,
   PluginRegistry,
 } from '@prometheon/contracts';
-import { useFlowGraphStore } from '@prometheon/domain';
-import { ErrorBanner } from '@prometheon/ui';
+import { createStarterAgents, useFlowGraphStore } from '@prometheon/domain';
+import { ErrorBanner, isEditableElementFocused } from '@prometheon/ui';
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { FlowCanvas } from '../FlowCanvas';
 import { LazyInspectorHost } from '../LazyInspectorHost';
@@ -22,6 +24,7 @@ import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
 import type { FlowPaletteNodeKind } from './FlowGraphPaletteSidebar';
 import { FlowTurnsStrip } from './FlowTurnsStrip';
 import { FlowUpperTimelineHeader } from './FlowUpperTimelineHeader';
+import { StepInspectorDrawer } from './StepInspectorDrawer';
 import {
   allocateNextPalettePosition,
   createPaletteFlowNode,
@@ -102,6 +105,10 @@ export function DedicatedFlowGraphView(
   const [activeRoundFilter, setActiveRoundFilter] = useState<string | null>(
     null,
   );
+  const [selectedStepSelection, setSelectedStepSelection] = useState<{
+    readonly flowId: FlowId;
+    readonly stepId: string;
+  } | null>(null);
 
   const flowId = useFlowGraphStore((state) => state.flowId);
   const flowName = useFlowGraphStore((state) => state.name);
@@ -110,11 +117,97 @@ export function DedicatedFlowGraphView(
   const nodes = useFlowGraphStore((state) => state.nodes);
   const edges = useFlowGraphStore((state) => state.edges);
 
+  const orderedSteps = useMemo<readonly FlowTurnDef[]>(
+    () =>
+      [...(flowUiMeta?.turns ?? [])].sort(
+        (left, right) => left.order_index - right.order_index,
+      ),
+    [flowUiMeta],
+  );
+
   const effectiveRoundFilter =
     activeRoundFilter !== null &&
     (flowUiMeta?.rounds ?? []).some((round) => round.id === activeRoundFilter)
       ? activeRoundFilter
       : null;
+
+  const inspectableNode =
+    selectedNode !== null &&
+    !('Start' in selectedNode.kind) &&
+    !('End' in selectedNode.kind)
+      ? selectedNode
+      : null;
+
+  const selectedStepId =
+    inspectableNode === null &&
+    selectedStepSelection !== null &&
+    selectedStepSelection.flowId === flowId
+      ? selectedStepSelection.stepId
+      : null;
+
+  const selectedStep = useMemo<FlowTurnDef | null>(
+    () =>
+      selectedStepId !== null
+        ? (orderedSteps.find((step) => step.id === selectedStepId) ?? null)
+        : null,
+    [orderedSteps, selectedStepId],
+  );
+
+  useEffect(() => {
+    if (viewMode !== 'list') {
+      return undefined;
+    }
+    function handleListKeyDown(event: globalThis.KeyboardEvent): void {
+      if (isEditableElementFocused(event.target)) {
+        return;
+      }
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector('[role="dialog"], [role="alertdialog"]') !== null
+      ) {
+        return;
+      }
+      const keyLower = event.key.toLowerCase();
+      const hasPrimaryMod = (event.metaKey || event.ctrlKey) && !event.altKey;
+
+      if (event.key === 'Escape' && inspectableNode !== null) {
+        event.preventDefault();
+        onCloseInspector();
+        return;
+      }
+      if (hasPrimaryMod && keyLower === 's') {
+        event.preventDefault();
+        onSave();
+        return;
+      }
+      if (hasPrimaryMod && !event.shiftKey && keyLower === 'z') {
+        event.preventDefault();
+        useFlowGraphStore.getState().undoGraphMutation();
+        return;
+      }
+      if (hasPrimaryMod && keyLower === 'd' && inspectableNode !== null) {
+        event.preventDefault();
+        useFlowGraphStore.getState().duplicateNode(inspectableNode.id);
+      }
+    }
+
+    window.addEventListener('keydown', handleListKeyDown);
+    return (): void => {
+      window.removeEventListener('keydown', handleListKeyDown);
+    };
+  }, [viewMode, inspectableNode, onCloseInspector, onSave]);
+
+  const handleSelectStep = useCallback(
+    (stepId: string | null): void => {
+      if (stepId !== null) {
+        useFlowGraphStore.getState().selectNode(null);
+        setSelectedStepSelection({ flowId, stepId });
+      } else {
+        setSelectedStepSelection(null);
+      }
+    },
+    [flowId],
+  );
 
   const handleSelectTurnFilter = useCallback(
     (turnId: string | null): void => {
@@ -124,6 +217,20 @@ export function DedicatedFlowGraphView(
       onChangeTurnFilter(turnId);
     },
     [onChangeTurnFilter],
+  );
+
+  const handleTimelineSelectStep = useCallback(
+    (turnId: string | null): void => {
+      if (turnId !== null) {
+        setActiveRoundFilter(null);
+        useFlowGraphStore.getState().selectNode(null);
+        setSelectedStepSelection({ flowId, stepId: turnId });
+      } else {
+        setSelectedStepSelection(null);
+      }
+      onChangeTurnFilter(turnId);
+    },
+    [flowId, onChangeTurnFilter],
   );
 
   const handleSelectRoundFilter = useCallback(
@@ -170,16 +277,75 @@ export function DedicatedFlowGraphView(
       const storeState = useFlowGraphStore.getState();
       const position = allocateNextPalettePosition(storeState.nodes.length);
       const resolvedTurnId =
-        activeTurnFilter ?? storeState.flowUiMeta?.turns[0]?.id ?? null;
+        selectedStepId ??
+        activeTurnFilter ??
+        storeState.flowUiMeta?.turns[0]?.id ??
+        null;
+      setSelectedStepSelection(null);
       storeState.addAgentProfileNode(agent, position, resolvedTurnId);
     },
-    [activeTurnFilter],
+    [activeTurnFilter, selectedStepId],
+  );
+
+  const handleAddAgentToStep = useCallback(
+    (stepId: string, preferredAgent?: AgentProfile): void => {
+      const storeState = useFlowGraphStore.getState();
+      const fallbackAgents =
+        rosterAgents.length > 0 ? rosterAgents : createStarterAgents();
+      const agent = preferredAgent ?? fallbackAgents[0];
+      if (agent === undefined) {
+        return;
+      }
+      const stepMembers = storeState.nodes.filter(
+        (node) => node.ui_meta?.turn_id === stepId,
+      );
+      let candidateX = 480;
+      let candidateY = 140;
+      if (stepMembers.length > 0) {
+        const bottomMost = stepMembers.reduce((best, node) =>
+          node.position.y > best.position.y ? node : best,
+        );
+        candidateX = bottomMost.position.x;
+        candidateY = bottomMost.position.y + 140;
+      } else {
+        const position = allocateNextPalettePosition(storeState.nodes.length);
+        candidateX = position.x;
+        candidateY = position.y;
+      }
+      setSelectedStepSelection(null);
+      const created = storeState.addAgentProfileNode(
+        agent,
+        { x: candidateX, y: candidateY },
+        stepId,
+      );
+      storeState.selectNode(created.id);
+    },
+    [rosterAgents],
+  );
+
+  const handleDeleteStep = useCallback(
+    (stepId: string): void => {
+      useFlowGraphStore.getState().removeFlowTurn(stepId);
+      setSelectedStepSelection(null);
+      if (activeTurnFilter === stepId) {
+        onChangeTurnFilter(null);
+      }
+    },
+    [activeTurnFilter, onChangeTurnFilter],
+  );
+
+  const handleSelectNodeFromStepDrawer = useCallback(
+    (nodeId: NodeId): void => {
+      setSelectedStepSelection(null);
+      useFlowGraphStore.getState().selectNode(nodeId);
+    },
+    [],
   );
 
   return (
     <div
       data-testid="dedicated-flow-graph-view"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0b0b0d]"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
     >
       <WorkbenchToolbar
         edgeMode={edgeMode}
@@ -208,7 +374,8 @@ export function DedicatedFlowGraphView(
 
       <FlowUpperTimelineHeader
         activeTurnFilter={activeTurnFilter}
-        onSelectTurn={handleSelectTurnFilter}
+        selectedStepId={selectedStepId}
+        onSelectTurn={handleTimelineSelectStep}
         activeRoundFilter={effectiveRoundFilter}
         onSelectRound={handleSelectRoundFilter}
       />
@@ -227,18 +394,20 @@ export function DedicatedFlowGraphView(
         showRightViewControls
       />
 
-      {bannerMessages.length > 0 ? (
-        <div className="shrink-0 border-b border-zinc-800 bg-[#0b0b0d] px-3 py-2">
-          <ErrorBanner
-            title={bannerTitle}
-            messages={bannerMessages}
-            testId="workbench-error-banner"
-            {...(canDismissBanner ? { onDismiss: onDismissBanner } : {})}
-          />
-        </div>
-      ) : null}
-
       <main className="relative flex min-h-0 flex-1 overflow-hidden">
+        {bannerMessages.length > 0 ? (
+          <div className="pointer-events-none absolute inset-x-0 top-3 z-40 flex justify-center px-4">
+            <div className="pointer-events-auto w-full max-w-xl shadow-lg">
+              <ErrorBanner
+                title={bannerTitle}
+                messages={bannerMessages}
+                testId="workbench-error-banner"
+                {...(canDismissBanner ? { onDismiss: onDismissBanner } : {})}
+              />
+            </div>
+          </div>
+        ) : null}
+
         {viewMode === 'graph' && !isPaletteCollapsed ? (
           <FlowGraphPaletteSidebar
             rosterAgents={rosterAgents}
@@ -265,7 +434,7 @@ export function DedicatedFlowGraphView(
             onClick={(): void => {
               setIsPaletteCollapsed((prev) => !prev);
             }}
-            className="flex h-full w-5 shrink-0 cursor-pointer items-center justify-center border-r border-zinc-800/90 bg-[#101013] text-zinc-400 transition-colors hover:bg-zinc-900 hover:text-zinc-100"
+            className="flex h-full w-5 shrink-0 cursor-pointer items-center justify-center border-r border-border bg-sidebar text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
           >
             {isPaletteCollapsed ? (
               <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
@@ -283,12 +452,15 @@ export function DedicatedFlowGraphView(
                 edgeMode={edgeMode}
                 edgeInteraction={edgeInteraction}
                 activeTurnFilter={activeTurnFilter}
+                selectedStepId={selectedStepId}
                 activeRoundFilter={effectiveRoundFilter}
                 hideTalkLines={hideTalkLines}
                 paletteAgents={rosterAgents}
                 onChangeTurnFilter={handleSelectTurnFilter}
+                onSelectStep={handleSelectStep}
                 viewMode={viewMode}
                 onChangeViewMode={setViewMode}
+                onSave={onSave}
               />
             </div>
           ) : (
@@ -303,15 +475,38 @@ export function DedicatedFlowGraphView(
           )}
         </div>
 
-        {selectedNode !== null ? (
-          <LazyInspectorHost
-            node={selectedNode}
-            registry={registry}
-            apiBaseUrl={apiBaseUrl}
-            onClose={onCloseInspector}
-            onUpdateNode={onUpdateNode}
-            onDeleteNode={onDeleteNode}
-          />
+        {inspectableNode !== null ? (
+          <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-2xl xl:contents">
+            <LazyInspectorHost
+              node={inspectableNode}
+              registry={registry}
+              apiBaseUrl={apiBaseUrl}
+              onClose={onCloseInspector}
+              onUpdateNode={onUpdateNode}
+              onDeleteNode={onDeleteNode}
+            />
+          </div>
+        ) : selectedStep !== null ? (
+          <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-2xl xl:contents">
+            <StepInspectorDrawer
+              step={selectedStep}
+              orderedSteps={orderedSteps}
+              nodes={nodes}
+              edges={edges}
+              rosterAgents={
+                rosterAgents.length > 0 ? rosterAgents : createStarterAgents()
+              }
+              onClose={(): void => {
+                setSelectedStepSelection(null);
+              }}
+              onSelectStep={(nextStepId): void => {
+                handleSelectStep(nextStepId);
+              }}
+              onSelectNode={handleSelectNodeFromStepDrawer}
+              onAddAgentToStep={handleAddAgentToStep}
+              onDeleteStep={handleDeleteStep}
+            />
+          </div>
         ) : null}
       </main>
 

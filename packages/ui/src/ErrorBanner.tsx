@@ -2,10 +2,10 @@ import type { ReactElement } from 'react';
 import { Button } from './Button';
 
 export interface ErrorBannerProps {
-  readonly title?: string;
+  readonly title?: string | undefined;
   readonly messages: readonly string[];
-  readonly onDismiss?: () => void;
-  readonly testId?: string;
+  readonly onDismiss?: (() => void) | undefined;
+  readonly testId?: string | undefined;
 }
 
 interface KeyedMessage {
@@ -43,8 +43,8 @@ export function ErrorBanner(props: ErrorBannerProps): ReactElement | null {
   return (
     <div
       role="alert"
-      data-testid={testId}
-      className="rounded-lg border border-rose-500/40 bg-rose-950/55 px-3.5 py-2.5 text-rose-100"
+      {...(testId !== undefined ? { 'data-testid': testId } : {})}
+      className="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-foreground"
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 flex-1 items-start gap-2">
@@ -56,17 +56,17 @@ export function ErrorBanner(props: ErrorBannerProps): ReactElement | null {
             strokeWidth={1.75}
             strokeLinecap="round"
             strokeLinejoin="round"
-            className="mt-0.5 h-4 w-4 shrink-0 text-rose-400"
+            className="mt-0.5 size-4 shrink-0 text-destructive"
           >
             <circle cx={8} cy={8} r={6.25} />
             <path d="M8 4.75V8.5" />
             <circle cx={8} cy={11.25} r={0.5} fill="currentColor" />
           </svg>
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold tracking-wide text-rose-200">
+            <p className="text-xs font-semibold tracking-tight text-destructive">
               {title}
             </p>
-            <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs leading-relaxed text-rose-200/90">
+            <ul className="mt-1 flex list-disc flex-col gap-0.5 pl-4 text-xs leading-relaxed text-foreground/90">
               {keyedMessages.map((entry) => (
                 <li key={entry.key} className="break-words">
                   {entry.text}
@@ -78,11 +78,13 @@ export function ErrorBanner(props: ErrorBannerProps): ReactElement | null {
         {onDismiss !== undefined ? (
           <Button
             variant="ghost"
-            size="sm"
-            onClick={onDismiss}
+            size="icon-sm"
+            onClick={(): void => {
+              onDismiss();
+            }}
             ariaLabel="Dismiss error"
             title="Dismiss"
-            className="shrink-0 px-1.5 text-rose-300 hover:bg-rose-500/20 hover:text-rose-100"
+            className="shrink-0 text-destructive hover:bg-destructive/15 hover:text-destructive"
           >
             <svg
               aria-hidden="true"
@@ -91,7 +93,6 @@ export function ErrorBanner(props: ErrorBannerProps): ReactElement | null {
               stroke="currentColor"
               strokeWidth={1.75}
               strokeLinecap="round"
-              className="h-3.5 w-3.5"
             >
               <path d="M4 4l8 8M12 4l-8 8" />
             </svg>

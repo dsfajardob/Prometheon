@@ -26,7 +26,13 @@ import { joinClassNames } from './classNames';
 import { NodeCardShell } from './NodeCardShell';
 
 const HARNESS_ACCENT_CLASS: string =
-  'border-cyan-500/40 bg-cyan-500/15 text-cyan-300';
+  'border-status-running/35 bg-status-running/12 text-status-running';
+
+const EDITOR_INPUT_CLASS: string =
+  'w-full rounded-md border border-input bg-muted px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring';
+
+const EDITOR_MONO_TEXTAREA_CLASS: string =
+  'w-full rounded-md border border-input bg-muted px-2.5 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring';
 
 interface HarnessProfilePreset {
   readonly id: string;
@@ -309,14 +315,14 @@ function stringArraysEqual(
 function getAgentRoleAccentClass(node: FlowNode): string {
   const combined = `${node.ui_meta?.agent_role ?? ''} ${node.label}`.toLowerCase();
   if (/\bpm\b/.test(combined) || combined.includes('product')) {
-    return 'border-violet-500/35 bg-violet-500/12 text-violet-300';
+    return 'border-status-accent/35 bg-status-accent/12 text-status-accent';
   }
   if (
     /\bqa\b/.test(combined) ||
     combined.includes('review') ||
     combined.includes('test')
   ) {
-    return 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300';
+    return 'border-status-success/35 bg-status-success/12 text-status-success';
   }
   if (
     /\bart\b/.test(combined) ||
@@ -324,7 +330,7 @@ function getAgentRoleAccentClass(node: FlowNode): string {
     combined.includes('banana') ||
     combined.includes('design')
   ) {
-    return 'border-amber-500/35 bg-amber-500/12 text-amber-300';
+    return 'border-status-warning/35 bg-status-warning/12 text-status-warning';
   }
   if (
     combined.includes('backend') ||
@@ -332,7 +338,7 @@ function getAgentRoleAccentClass(node: FlowNode): string {
     /\bdev\b/.test(combined) ||
     combined.includes('engineer')
   ) {
-    return 'border-sky-500/35 bg-sky-500/12 text-sky-300';
+    return 'border-status-running/35 bg-status-running/12 text-status-running';
   }
   return HARNESS_ACCENT_CLASS;
 }
@@ -349,6 +355,7 @@ interface GateVariantCardProps {
 }
 
 function renderGateHandles(
+  nodeId: NodeId,
   side: 'in' | 'out',
   ports: readonly PortSchema[],
   topClass: string,
@@ -360,7 +367,7 @@ function renderGateHandles(
   return (
     <div
       className={joinClassNames(
-        'pointer-events-none absolute z-10 flex -translate-y-1/2 flex-col gap-1',
+        'pointer-events-none absolute z-10 flex -translate-y-1/2 flex-col gap-0.5',
         topClass,
         isInput ? 'left-0' : 'right-0',
       )}
@@ -373,19 +380,19 @@ function renderGateHandles(
             data-testid={
               isInput ? `port-row-in-${port.id}` : `port-row-out-${port.id}`
             }
-            className="relative h-2 w-2"
+            className="relative flex h-3.5 w-3.5 items-center justify-center"
           >
             <Handle
               type={isInput ? 'target' : 'source'}
               position={isInput ? Position.Left : Position.Right}
               id={port.id}
               title={portTitle}
-              className={joinClassNames(
-                '!pointer-events-auto !h-1.5 !w-1.5 !min-h-0 !min-w-0 !border !border-zinc-950 transition-transform hover:!scale-150',
-                port.is_loop_feedback
-                  ? '!bg-amber-400 hover:!bg-amber-300'
-                  : '!bg-zinc-500 hover:!bg-zinc-200',
-              )}
+              data-port-type={port.data_type}
+              data-port-direction={isInput ? 'Input' : 'Output'}
+              data-port-node-id={nodeId}
+              data-port-id={port.id}
+              {...(port.is_loop_feedback ? { 'data-port-feedback': 'true' } : {})}
+              className="prometheon-port-handle !pointer-events-auto"
             />
             <span className="sr-only">{portTitle}</span>
           </div>
@@ -424,28 +431,37 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
           <div className="flex h-[40px] w-full items-center justify-center">
             <span
               aria-hidden="true"
+              data-selected={selected ? 'true' : 'false'}
               className={joinClassNames(
-                'flex h-[34px] w-[34px] rotate-45 items-center justify-center rounded-md border bg-[#15161b] shadow-sm transition-colors',
+                'prometheon-node-card flex h-[34px] w-[34px] rotate-45 items-center justify-center rounded-md border bg-card transition-[border-color,box-shadow,background-color]',
                 selected
-                  ? 'border-zinc-400 ring-1 ring-zinc-400/25'
+                  ? 'border-primary'
                   : runtime?.status === 'Succeeded'
-                    ? 'border-emerald-500/45'
+                    ? 'border-status-success/55'
                     : runtime?.status === 'Running'
-                      ? 'border-sky-500/50'
-                      : runtime?.status === 'Failed' ||
-                          runtime?.status === 'RolledBack'
-                        ? 'border-rose-500/50'
-                        : 'border-zinc-700 hover:border-zinc-500',
+                      ? 'border-status-running'
+                      : runtime?.status === 'RolledBack'
+                        ? 'border-status-warning/60'
+                        : runtime?.status === 'Failed'
+                          ? 'border-status-error/65'
+                          : 'border-border hover:border-border-strong',
               )}
             >
-              <span className="-rotate-45 text-[10px] leading-none text-zinc-400">
+              <span
+                className={joinClassNames(
+                  '-rotate-45 text-[10px] leading-none',
+                  runtime?.status === 'Succeeded'
+                    ? 'text-status-success'
+                    : 'text-muted-foreground',
+                )}
+              >
                 {runtime?.status === 'Succeeded' ? '✓' : ''}
               </span>
             </span>
           </div>
           <span
             title={displayLabel}
-            className="max-w-full truncate text-[10px] font-medium leading-tight text-zinc-400"
+            className="max-w-full truncate text-[10px] font-medium leading-tight text-muted-foreground"
           >
             {displayLabel}
           </span>
@@ -460,25 +476,23 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
       const displayLabel =
         node.label.trim().length > 0 ? node.label : 'Router';
       wrapperClass = joinClassNames(
-        'w-[124px] rounded-lg border px-2.5 py-1.5 shadow-sm transition-colors',
-        selected
-          ? 'border-zinc-400 bg-[#181920] ring-1 ring-zinc-400/25'
-          : 'border-zinc-700/90 bg-[#15161b] hover:border-zinc-600',
+        'prometheon-node-card w-[124px] rounded-lg border bg-card px-2.5 py-1.5 text-card-foreground transition-[border-color,box-shadow,background-color]',
+        selected ? 'border-primary' : 'border-border hover:border-border-strong',
       );
       handleTopClass = 'top-1/2';
       gateContent = (
         <div className="flex min-w-0 items-center justify-center gap-1.5">
           <ArrowLeftRight
-            className="h-3 w-3 shrink-0 text-zinc-400"
+            className="h-3 w-3 shrink-0 text-muted-foreground"
             aria-hidden="true"
           />
           <Play
-            className="h-2.5 w-2.5 shrink-0 text-zinc-300"
+            className="h-2.5 w-2.5 shrink-0 text-card-foreground"
             aria-hidden="true"
           />
           <span
             data-testid="agent-node-gate-badge"
-            className="truncate text-[11px] font-semibold leading-4 text-zinc-200"
+            className="truncate text-[11px] font-semibold leading-4 text-card-foreground"
           >
             <span className="sr-only">⇄ ▷ </span>
             {displayLabel}
@@ -498,10 +512,10 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
             ? 'Human review gate'
             : 'You · auto';
       wrapperClass = joinClassNames(
-        'w-[184px] rounded-xl border px-3 py-2 shadow-sm transition-colors',
+        'prometheon-node-card w-[184px] rounded-lg border bg-card px-3 py-2 text-card-foreground transition-[border-color,box-shadow,background-color]',
         selected
-          ? 'border-amber-400/75 bg-[#1b1813] ring-1 ring-amber-400/25'
-          : 'border-amber-500/30 bg-[#171512] hover:border-amber-500/45',
+          ? 'border-primary'
+          : 'border-status-warning/45 hover:border-status-warning/70',
       );
       handleTopClass = 'top-1/2';
       gateContent = (
@@ -510,13 +524,13 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
             <div className="flex min-w-0 items-center gap-1.5">
               <span
                 aria-hidden="true"
-                className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-amber-400"
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded bg-status-warning/12 text-status-warning"
               >
                 <User className="h-3 w-3" aria-hidden="true" />
               </span>
               <span
                 data-testid="agent-node-gate-badge"
-                className="truncate text-xs font-medium leading-4 text-amber-100"
+                className="truncate text-xs font-medium leading-4 text-card-foreground"
               >
                 {displayLabel}
                 {displayLabel !== 'You · auto' ? (
@@ -527,13 +541,13 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
             {runtime?.status === 'Succeeded' ? (
               <span
                 aria-hidden="true"
-                className="shrink-0 text-[11px] font-semibold leading-none text-emerald-400"
+                className="shrink-0 text-[11px] font-semibold leading-none text-status-success"
               >
                 ✓
               </span>
             ) : null}
           </div>
-          <p className="truncate pl-5.5 text-[10px] leading-4 text-zinc-400">
+          <p className="truncate pl-5.5 text-[10px] leading-4 text-muted-foreground">
             {sublineText}
           </p>
         </div>
@@ -551,10 +565,10 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
       data-gate-role={gateRole}
       data-testid={`node-card-${node.id}`}
       {...(trimmedAgentId.length > 0 ? { 'data-agent-id': trimmedAgentId } : {})}
-      className={joinClassNames('relative text-zinc-100', wrapperClass)}
+      className={joinClassNames('relative text-card-foreground', wrapperClass)}
     >
-      {renderGateHandles('in', inputs, handleTopClass)}
-      {renderGateHandles('out', outputs, handleTopClass)}
+      {renderGateHandles(node.id, 'in', inputs, handleTopClass)}
+      {renderGateHandles(node.id, 'out', outputs, handleTopClass)}
 
       {gateContent}
 
@@ -564,7 +578,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
           {outputStyle.label}
         </span>
         {turnId.length > 0 ? (
-          <span data-testid="agent-node-turn-badge">{`Turn: ${turnId}`}</span>
+          <span data-testid="agent-node-turn-badge">{`Step: ${turnId}`}</span>
         ) : null}
         {runtime !== undefined ? (
           <NodeStatusBadge
@@ -578,7 +592,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
 }
 
 function HarnessNodeCard(props: NodeCardProps): ReactElement {
-  const { node, selected, runtime } = props;
+  const { node, selected, runtime, footerSlot } = props;
   const ports = harnessNodePlugin.getPorts(node);
 
   if (!('Harness' in node.kind)) {
@@ -596,7 +610,9 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
         outputs={ports.outputs}
         agentId={node.ui_meta?.agent_id}
       >
-        <p className="text-rose-300">Mismatched node kind for Agent plugin.</p>
+        <p className="text-status-error">
+          Mismatched node kind for Agent plugin.
+        </p>
       </NodeCardShell>
     );
   }
@@ -643,45 +659,32 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
       inputs={ports.inputs}
       outputs={ports.outputs}
       widthClass="w-[212px]"
-      minHeightClass="min-h-[88px]"
+      minHeightClass="min-h-[82px]"
       agentId={node.ui_meta?.agent_id}
       headerRight={
-        <div className="flex shrink-0 items-center gap-1">
-          {runtime?.status === 'Succeeded' ? (
-            <span
-              aria-hidden="true"
-              className="text-[11px] font-semibold leading-none text-emerald-400"
-            >
-              ✓
-            </span>
-          ) : null}
-          <span
-            data-testid="agent-node-output-kind"
-            className={joinClassNames(
-              'inline-flex items-center rounded border px-1.5 py-0 text-[9px] font-medium leading-4 whitespace-nowrap',
-              outputStyle.className,
-            )}
-          >
-            <span className="sr-only">Output: </span>
-            {outputStyle.label}
-          </span>
-        </div>
+        <span
+          title={`Produces ${outputStyle.label}`}
+          className="font-mono text-[10px] font-medium leading-none text-muted-foreground"
+        >
+          {`→ ${outputStyle.label}`}
+        </span>
       }
+      footerSlot={footerSlot}
     >
       <div className="space-y-0.5">
-        <div className="flex min-w-0 items-center gap-1 text-[10px] leading-4 text-zinc-400">
-          <span
-            data-testid={`harness-profile-${node.id}`}
-            className="shrink-0 font-mono text-zinc-300"
-          >
-            {profile.label}
-          </span>
+        <div className="flex min-w-0 items-center justify-between gap-1.5 text-[10px] leading-3.5 text-muted-foreground">
           <span
             data-testid={`agent-node-subtitle-${node.id}`}
             title={subtitle}
-            className="truncate text-zinc-500"
+            className="min-w-0 truncate"
           >
-            {`· ${roleLabel}`}
+            {roleLabel}
+          </span>
+          <span
+            data-testid={`harness-profile-${node.id}`}
+            className="shrink-0 font-mono text-[9.5px] text-muted-foreground/85"
+          >
+            {profile.label}
           </span>
         </div>
 
@@ -689,20 +692,21 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
           <p
             data-testid={`harness-prompt-preview-${node.id}`}
             title={harness.prompt_template}
-            className="line-clamp-1 text-[10px] leading-4 text-zinc-500"
+            className="line-clamp-1 text-[10px] leading-3.5 text-card-foreground/75"
           >
             {truncatePrompt(harness.prompt_template, 72)}
           </p>
         ) : null}
 
-        <span data-testid={`harness-globs-${node.id}`} className="sr-only">
-          {globLabel}
-        </span>
-        {turnId.length > 0 ? (
-          <span data-testid="agent-node-turn-badge" className="sr-only">
-            {`Turn: ${turnId}`}
+        <div className="sr-only">
+          <span data-testid="agent-node-output-kind">
+            {`Output: ${outputStyle.label}`}
           </span>
-        ) : null}
+          {turnId.length > 0 ? (
+            <span data-testid="agent-node-turn-badge">{`Step: ${turnId}`}</span>
+          ) : null}
+          <span data-testid={`harness-globs-${node.id}`}>{globLabel}</span>
+        </div>
       </div>
     </NodeCardShell>
   );
@@ -749,7 +753,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
 
   if (harness === null) {
     return (
-      <p className="text-xs text-rose-300">
+      <p className="text-xs text-status-error">
         Mismatched node kind for Agent config editor.
       </p>
     );
@@ -822,7 +826,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       <div className="space-y-1">
         <label
           htmlFor={`harness-label-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
         >
           Node Label
         </label>
@@ -836,13 +840,13 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               label: event.target.value,
             });
           }}
-          className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 focus:outline-none"
+          className={EDITOR_INPUT_CLASS}
         />
       </div>
 
       {/* Agent Preset / Role Quick Selector */}
       <div className="space-y-1.5">
-        <span className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+        <span className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
           Agent Preset / Role
         </span>
         <div className="flex flex-wrap gap-1.5">
@@ -862,12 +866,12 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                 className={joinClassNames(
                   'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors',
                   isActive
-                    ? 'border-zinc-400 bg-zinc-800 text-zinc-100'
-                    : 'border-zinc-800 bg-[#121215] text-zinc-300 hover:border-zinc-700 hover:text-zinc-100',
+                    ? 'border-primary bg-primary/12 text-primary'
+                    : 'border-border bg-card text-foreground hover:border-border-strong hover:bg-accent',
                 )}
               >
                 <span>{preset.label}</span>
-                <span className="font-mono text-[10px] text-zinc-500">
+                <span className="font-mono text-[10px] text-muted-foreground">
                   {preset.outputKind}
                 </span>
               </button>
@@ -881,7 +885,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         <div className="space-y-1">
           <label
             htmlFor={`agent-node-output-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
           >
             Output Type
           </label>
@@ -895,7 +899,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                 updateUiMeta({ agent_output_kind: parsed });
               }
             }}
-            className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 focus:outline-none"
+            className={EDITOR_INPUT_CLASS}
           >
             {ALL_OUTPUT_KINDS.map((kind) => (
               <option key={kind} value={kind}>
@@ -908,7 +912,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         <div className="space-y-1">
           <label
             htmlFor={`agent-node-turn-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
           >
             Turn ID
           </label>
@@ -919,10 +923,12 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             value={currentTurnId}
             onChange={(event) => {
               const nextVal = event.target.value;
-              updateUiMeta({ turn_id: nextVal.trim().length > 0 ? nextVal : null });
+              updateUiMeta({
+                turn_id: nextVal.trim().length > 0 ? nextVal : null,
+              });
             }}
             placeholder="e.g. turn-1"
-            className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+            className={joinClassNames(EDITOR_INPUT_CLASS, 'font-mono')}
           />
         </div>
       </div>
@@ -931,7 +937,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       <div className="space-y-1">
         <label
           htmlFor={`agent-node-gate-role-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
         >
           Gate Role
         </label>
@@ -943,7 +949,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             const parsed = parseGateRole(event.target.value);
             updateUiMeta({ gate_role: parsed });
           }}
-          className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 focus:outline-none"
+          className={EDITOR_INPUT_CLASS}
         >
           <option value="">None (Standard Agent)</option>
           <option value="AutoDecision">AutoDecision</option>
@@ -952,8 +958,38 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         </select>
       </div>
 
+      {/* Can Talk To (Consult Peers) */}
+      <div className="space-y-1">
+        <label
+          htmlFor={`agent-node-consults-${node.id}`}
+          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+        >
+          Can Talk To (Consult Agents)
+        </label>
+        <input
+          id={`agent-node-consults-${node.id}`}
+          data-testid="agent-node-consults-input"
+          type="text"
+          value={(node.ui_meta?.consult_agent_names ?? []).join(', ')}
+          onChange={(event) => {
+            const parsed = event.target.value
+              .split(',')
+              .map((entry) => entry.trim())
+              .filter((entry) => entry.length > 0);
+            updateUiMeta({
+              consult_agent_names: parsed.length > 0 ? parsed : null,
+            });
+          }}
+          placeholder="e.g. Architect, Backend Dev"
+          className={EDITOR_INPUT_CLASS}
+        />
+        <p className="text-[11px] text-muted-foreground">
+          Peers this agent may consult ad-hoc without transferring turn ownership.
+        </p>
+      </div>
+
       <div className="space-y-1.5">
-        <span className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+        <span className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
           CLI Profile Preset
         </span>
         <div className="flex flex-wrap gap-1.5">
@@ -991,7 +1027,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       <div className="space-y-1">
         <label
           htmlFor={`harness-cli-bin-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
         >
           CLI Binary
         </label>
@@ -1003,9 +1039,9 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             emitHarnessUpdate({ cli_bin: event.target.value });
           }}
           placeholder="claude"
-          className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+          className={joinClassNames(EDITOR_INPUT_CLASS, 'font-mono')}
         />
-        <p className="text-[11px] text-zinc-400">
+        <p className="text-[11px] text-muted-foreground">
           Inherits local host CLI session — zero credentials stored.
         </p>
       </div>
@@ -1013,7 +1049,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       <div className="space-y-1">
         <label
           htmlFor={`harness-args-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
         >
           Args Template (one per line)
         </label>
@@ -1027,14 +1063,14 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             emitHarnessUpdate({ args_template: parseArgsLines(nextText) });
           }}
           placeholder={'--print\n{{prompt}}'}
-          className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+          className={EDITOR_MONO_TEXTAREA_CLASS}
         />
       </div>
 
       <div className="space-y-1">
         <label
           htmlFor={`harness-prompt-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
         >
           Prompt Template
         </label>
@@ -1046,14 +1082,14 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             emitHarnessUpdate({ prompt_template: event.target.value });
           }}
           placeholder="Inspect workspace and apply task."
-          className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+          className={EDITOR_MONO_TEXTAREA_CLASS}
         />
       </div>
 
       <div className="space-y-1">
         <label
           htmlFor={`harness-globs-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
         >
           Output Globs (comma or newline separated)
         </label>
@@ -1067,7 +1103,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             emitHarnessUpdate({ output_globs: parseGlobList(nextText) });
           }}
           placeholder="dist/*.png, artifacts/*.glb"
-          className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+          className={EDITOR_MONO_TEXTAREA_CLASS}
         />
       </div>
     </div>

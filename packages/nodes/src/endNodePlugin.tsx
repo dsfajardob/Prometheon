@@ -19,13 +19,15 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
 
   return (
     <div
+      data-node-id={node.id}
+      data-selected={selected ? 'true' : 'false'}
       data-testid={`node-card-${node.id}`}
       title="Visual flow termination — derived from the final turn"
       className={joinClassNames(
-        'relative inline-flex h-[36px] items-center gap-1.5 rounded-full border px-3 text-xs font-medium shadow-sm transition-colors',
+        'prometheon-node-card relative inline-flex h-[36px] items-center gap-1.5 rounded-full border bg-card px-3 text-xs font-medium text-card-foreground transition-[border-color,box-shadow,background-color]',
         selected
-          ? 'border-zinc-400 bg-[#1a1b21] text-zinc-100 ring-1 ring-zinc-400/25'
-          : 'border-zinc-700/80 bg-[#16171c] text-zinc-200 hover:border-zinc-500',
+          ? 'border-primary'
+          : 'border-border hover:border-border-strong',
       )}
     >
       <Handle
@@ -33,12 +35,12 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
         position={Position.Left}
         id="visual-end-in"
         isConnectable={false}
-        className="!pointer-events-none !h-1.5 !w-1.5 !min-h-0 !min-w-0 !border-0 !bg-emerald-400/70"
+        className="!pointer-events-none !h-2 !w-2 !min-h-0 !min-w-0 !border !border-status-success/60 !bg-card"
       />
       <Square
         className={joinClassNames(
           'h-3 w-3 shrink-0',
-          isSucceeded ? 'text-emerald-400' : 'text-zinc-400',
+          isSucceeded ? 'text-status-success' : 'text-muted-foreground',
         )}
         aria-hidden="true"
       />
@@ -52,7 +54,7 @@ export const endNodePlugin: NodePlugin = {
   displayName: 'End',
   description:
     'Non-executable visual termination anchor derived from the final turn.',
-  accentClass: 'border-emerald-500/40',
+  accentClass: 'border-status-success/40',
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = { End: {} };
     const ports = createDefaultPortsForKind(kind);

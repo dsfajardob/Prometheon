@@ -18,6 +18,7 @@ import type {
   DeliveryPolicy,
   FlowGraph,
   Session,
+  SessionStatus,
   SessionTurn,
   SyncTurnCardsRequest,
   TurnId,
@@ -42,7 +43,6 @@ import { BoardView } from './BoardView';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { PlanView } from './PlanView';
 import { ReplayView } from './ReplayView';
-import { formatSessionStatusDotClass } from './sessionFormatters';
 import { SessionGraphView } from './SessionGraphView';
 import { SessionTurnLine } from './SessionTurnLine';
 import { SummaryView } from './SummaryView';
@@ -84,6 +84,24 @@ const ALL_COMMIT_AUTHOR_MODES: readonly CommitAuthorMode[] = [
   'KeepAgentName',
   'UseGitConfig',
 ];
+
+function getSessionStatusDotClass(status: SessionStatus): string {
+  switch (status) {
+    case 'Completed':
+    case 'Running':
+      return 'bg-status-success';
+    case 'NeedsYou':
+      return 'bg-status-warning';
+    case 'Paused':
+      return 'bg-status-idle';
+    case 'Failed':
+      return 'bg-status-error';
+    default: {
+      const unreachable: never = status;
+      return unreachable;
+    }
+  }
+}
 
 function formatTabLabel(tab: SessionViewTab): string {
   switch (tab) {
@@ -353,23 +371,23 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   return (
     <div
       data-testid="session-workspace"
-      className="flex min-h-screen flex-col bg-[#0b0b0d] text-zinc-100"
+      className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background text-foreground"
     >
       {/* Row 1: Session Header */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 bg-[#0b0b0d] px-4 py-2.5">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-background px-4 py-2.5">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <button
             type="button"
             data-testid="session-back-home"
             onClick={onBackToHome}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-xs font-medium text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:text-foreground"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             Home
           </button>
 
           <span
-            className={`h-2.5 w-2.5 shrink-0 rounded-full ${formatSessionStatusDotClass(session.status)}`}
+            className={`h-2.5 w-2.5 shrink-0 rounded-full ${getSessionStatusDotClass(session.status)}`}
             title={session.status}
           />
 
@@ -386,12 +404,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   setTitleDraft(e.target.value);
                 }}
                 autoFocus
-                className="w-72 rounded border border-zinc-700 bg-[#121215] px-2 py-0.5 text-sm font-semibold text-zinc-100 focus:outline-none"
+                className="w-72 rounded border border-input bg-card px-2 py-0.5 text-sm font-semibold text-card-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
               />
               <button
                 type="submit"
                 aria-label="Save session title"
-                className="rounded border border-zinc-700 bg-zinc-900 p-1 text-emerald-400 hover:bg-zinc-800"
+                className="rounded border border-border bg-secondary p-1 text-status-success hover:bg-accent"
               >
                 <Check className="h-3.5 w-3.5" />
               </button>
@@ -400,7 +418,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             <div className="flex min-w-0 items-center gap-1.5">
               <h1
                 data-testid="session-title"
-                className="truncate text-sm font-semibold text-zinc-100"
+                className="truncate text-sm font-semibold text-foreground"
               >
                 {session.title}
               </h1>
@@ -412,22 +430,22 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   setTitleDraft(session.title);
                   setEditingTitle(true);
                 }}
-                className="shrink-0 rounded p-1 text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
+                className="shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
               >
                 <Pencil className="h-3 w-3" />
               </button>
             </div>
           )}
 
-          <span className="hidden shrink-0 text-xs text-zinc-400 xl:inline">
+          <span className="hidden shrink-0 text-xs tabular-nums text-muted-foreground xl:inline">
             {progressSummaryText}
           </span>
 
-          <span className="shrink-0 rounded border border-zinc-800 bg-[#121215] px-2 py-0.5 text-[11px] font-medium text-zinc-300">
+          <span className="shrink-0 rounded border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-secondary-foreground">
             {session.project_name}
           </span>
 
-          <span className="hidden max-w-xs truncate text-xs text-zinc-500 lg:inline">
+          <span className="hidden max-w-xs truncate text-xs text-muted-foreground lg:inline">
             Spec: {session.brief}
           </span>
         </div>
@@ -440,8 +458,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               onClick={handleTogglePauseResume}
               className={
                 session.status === 'Paused'
-                  ? 'inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20'
-                  : 'inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-xs font-medium text-zinc-200 hover:border-zinc-700 hover:bg-zinc-900'
+                  ? 'inline-flex items-center gap-1 rounded-lg border border-status-success/40 bg-status-success/10 px-2.5 py-1 text-xs font-medium text-status-success hover:bg-status-success/20'
+                  : 'inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-medium text-card-foreground hover:border-border-strong hover:bg-accent'
               }
             >
               {session.status === 'Paused' ? (
@@ -464,15 +482,15 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             onClick={handleToggleYolo}
             className={
               session.yolo_enabled
-                ? 'inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-300'
-                : 'inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-xs font-medium text-zinc-300 hover:border-zinc-700'
+                ? 'inline-flex items-center gap-1 rounded-lg border border-status-warning/40 bg-status-warning/12 px-2.5 py-1 text-xs font-medium text-status-warning'
+                : 'inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-medium text-secondary-foreground hover:border-border-strong hover:text-foreground'
             }
           >
             <Zap className="h-3 w-3" />
             {session.yolo_enabled ? 'YOLO on' : 'YOLO off'}
           </button>
 
-          <span className="rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-xs text-zinc-300">
+          <span className="rounded-lg border border-border bg-card px-2.5 py-1 text-xs tabular-nums text-secondary-foreground">
             {waitingItemsCount > 0
               ? `Review later: ${String(waitingItemsCount)}`
               : 'Review later'}
@@ -484,7 +502,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             onClick={() => {
               setTurnDialogState({ open: true, mode: 'create', turn: null });
             }}
-            className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-800"
+            className="inline-flex items-center gap-1 rounded-lg border border-border-strong bg-secondary px-2.5 py-1 text-xs font-medium text-secondary-foreground hover:bg-accent hover:text-accent-foreground"
           >
             <Plus className="h-3.5 w-3.5" />
             Add turn
@@ -493,9 +511,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       </header>
 
       {/* Row 2: Delivery Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-[#0d0d10] px-4 py-2 text-xs">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/60 px-4 py-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-zinc-400">
+          <span className="tabular-nums text-muted-foreground">
             Delivered, round {String(session.delivered_round)}
           </span>
 
@@ -503,9 +521,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             type="button"
             data-testid="session-deliver-now"
             onClick={handleDeliverNow}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-xs font-medium text-zinc-200 hover:border-zinc-700 hover:bg-zinc-900"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-medium text-card-foreground hover:border-border-strong hover:bg-accent"
           >
-            <GitBranch className="h-3 w-3 text-zinc-400" />
+            <GitBranch className="h-3 w-3 text-muted-foreground" />
             Deliver now
           </button>
 
@@ -528,7 +546,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   );
               }
             }}
-            className="rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-xs text-zinc-200 focus:outline-none"
+            className="rounded-lg border border-input bg-card px-2.5 py-1 text-xs text-card-foreground focus:border-ring focus:outline-none"
           >
             {ALL_DELIVERY_POLICIES.map((policy) => (
               <option key={policy} value={policy}>
@@ -552,7 +570,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   );
               }
             }}
-            className="rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-xs text-zinc-200 focus:outline-none"
+            className="rounded-lg border border-input bg-card px-2.5 py-1 text-xs text-card-foreground focus:border-ring focus:outline-none"
           >
             {ALL_COMMIT_AUTHOR_MODES.map((mode) => (
               <option key={mode} value={mode}>
@@ -572,24 +590,26 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 );
               }
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-xs text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1 text-xs text-secondary-foreground hover:border-border-strong hover:text-foreground"
           >
-            <Copy className="h-3 w-3 text-zinc-400" />
+            <Copy className="h-3 w-3 text-muted-foreground" />
             Copy to project...
           </button>
 
           <button
             type="button"
             onClick={handleTakeBackDelivery}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-xs text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1 text-xs text-secondary-foreground hover:border-border-strong hover:text-foreground"
           >
-            <Undo2 className="h-3 w-3 text-zinc-400" />
+            <Undo2 className="h-3 w-3 text-muted-foreground" />
             Take back the delivery of {session.project_name}
           </button>
         </div>
 
         {deliveryNotice !== null ? (
-          <span className="text-[11px] text-emerald-300">{deliveryNotice}</span>
+          <span className="text-[11px] tabular-nums text-status-success">
+            {deliveryNotice}
+          </span>
         ) : null}
       </div>
 
@@ -609,7 +629,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       <nav
         aria-label="Session views"
         data-testid="session-menu-tabs"
-        className="flex items-center gap-5 border-b border-zinc-800/80 bg-[#0b0b0d] px-6"
+        className="flex shrink-0 items-center gap-5 border-b border-border bg-background px-6"
       >
         {visibleTabs.map((tab) => {
           const isActive = effectiveTab === tab;
@@ -624,8 +644,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               }}
               className={
                 isActive
-                  ? 'border-b-2 border-zinc-100 py-2.5 text-xs font-medium text-zinc-100'
-                  : 'border-b-2 border-transparent py-2.5 text-xs text-zinc-400 transition-colors hover:text-zinc-200'
+                  ? 'border-b-2 border-primary py-2.5 text-xs font-semibold text-foreground'
+                  : 'border-b-2 border-transparent py-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground'
               }
             >
               {formatTabLabel(tab)}
@@ -635,7 +655,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       </nav>
 
       {/* Active View Panel */}
-      <main className="flex-1 overflow-y-auto bg-[#0b0b0d]">
+      <main className="flex-1 bg-background">
         {effectiveTab === 'summary' ? (
           <SummaryView session={session} onRemoveCard={handleRemoveCard} />
         ) : effectiveTab === 'turn' ? (

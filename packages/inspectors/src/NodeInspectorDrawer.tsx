@@ -1,11 +1,12 @@
-import { useState } from 'react';
-import type { ReactElement } from 'react';
+import { useId, useRef, useState } from 'react';
+import type { KeyboardEvent, ReactElement } from 'react';
 import { getNodeKindTag } from '@prometheon/contracts';
 import type {
   BreakReason,
   DataPredicate,
   InspectorPanelProps,
   NodeKind,
+  NodeKindTag,
   QuotaStatus,
 } from '@prometheon/contracts';
 import {
@@ -17,6 +18,7 @@ import {
   PortPill,
   QuotaStatusBadge,
   TokenChip,
+  cn,
 } from '@prometheon/ui';
 import type { UiQuotaKind } from '@prometheon/ui';
 import {
@@ -28,9 +30,32 @@ import { XtermLogViewer } from './XtermLogViewer';
 
 type InspectorTab = 'logs' | 'assets' | 'details';
 
+const INSPECTOR_TAB_ORDER: readonly InspectorTab[] = [
+  'logs',
+  'assets',
+  'details',
+];
+
 interface QuotaPresentation {
   readonly kind: UiQuotaKind;
   readonly detail: string | undefined;
+}
+
+function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
+  switch (tag) {
+    case 'Start':
+      return 'Start';
+    case 'End':
+      return 'End';
+    case 'Input':
+      return 'Input';
+    case 'Harness':
+      return 'Agent';
+    case 'LoopController':
+      return 'Loop';
+    default:
+      return tag satisfies never;
+  }
 }
 
 function presentQuotaStatus(quota: QuotaStatus): QuotaPresentation {
@@ -97,7 +122,7 @@ function formatDataPredicate(predicate: DataPredicate): string {
 function renderNodeKindMetadata(kind: NodeKind): ReactElement {
   if ('Start' in kind) {
     return (
-      <p className="text-xs text-zinc-400">
+      <p className="text-xs text-muted-foreground">
         Flow entry anchor (`▷ Start`). Initiates the first turn of the flow.
       </p>
     );
@@ -105,8 +130,9 @@ function renderNodeKindMetadata(kind: NodeKind): ReactElement {
 
   if ('End' in kind) {
     return (
-      <p className="text-xs text-zinc-400">
-        Flow terminal anchor (`□ End`). Marks completion after all turns and rounds pass.
+      <p className="text-xs text-muted-foreground">
+        Flow terminal anchor (`□ End`). Marks completion after all turns and
+        rounds pass.
       </p>
     );
   }
@@ -114,8 +140,10 @@ function renderNodeKindMetadata(kind: NodeKind): ReactElement {
   if ('Input' in kind) {
     return (
       <div className="space-y-2">
-        <p className="text-xs text-slate-400">Configured input payload:</p>
-        <pre className="max-h-48 overflow-auto rounded-md border border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px] leading-5 text-slate-200">
+        <p className="text-xs text-muted-foreground">
+          Configured input payload:
+        </p>
+        <pre className="max-h-48 overflow-auto rounded-md border border-border bg-muted p-2.5 font-mono text-[11px] leading-5 text-foreground">
           {JSON.stringify(kind.Input.value, null, 2)}
         </pre>
       </div>
@@ -128,25 +156,25 @@ function renderNodeKindMetadata(kind: NodeKind): ReactElement {
     return (
       <dl className="space-y-2 text-xs">
         <div>
-          <dt className="text-slate-400">CLI Harness Binary</dt>
-          <dd className="mt-0.5 font-mono text-cyan-300">{cli_bin}</dd>
+          <dt className="text-muted-foreground">CLI Harness Binary</dt>
+          <dd className="mt-0.5 font-mono text-status-running">{cli_bin}</dd>
         </div>
         <div>
-          <dt className="text-slate-400">Arguments Template</dt>
-          <dd className="mt-0.5 font-mono text-slate-200">
+          <dt className="text-muted-foreground">Arguments Template</dt>
+          <dd className="mt-0.5 font-mono text-card-foreground">
             {args_template.length > 0 ? args_template.join(' ') : '(none)'}
           </dd>
         </div>
         <div>
-          <dt className="text-slate-400">Prompt Template</dt>
+          <dt className="text-muted-foreground">Prompt Template</dt>
           <dd className="mt-0.5">
-            <pre className="max-h-36 overflow-auto rounded-md border border-slate-800 bg-slate-950 p-2 font-mono text-[11px] leading-5 text-slate-200 whitespace-pre-wrap break-words">
+            <pre className="max-h-36 overflow-auto rounded-md border border-border bg-muted p-2 font-mono text-[11px] leading-5 text-foreground whitespace-pre-wrap break-words">
               {prompt_template.length > 0 ? prompt_template : '(empty)'}
             </pre>
           </dd>
         </div>
         <div>
-          <dt className="text-slate-400">Output Globs</dt>
+          <dt className="text-muted-foreground">Output Globs</dt>
           <dd className="mt-1 flex flex-wrap gap-1.5">
             {output_globs.length > 0 ? (
               output_globs.map((glob, index) => (
@@ -159,7 +187,7 @@ function renderNodeKindMetadata(kind: NodeKind): ReactElement {
                 </Badge>
               ))
             ) : (
-              <span className="font-mono text-slate-500">(none)</span>
+              <span className="font-mono text-muted-foreground">(none)</span>
             )}
           </dd>
         </div>
@@ -172,49 +200,51 @@ function renderNodeKindMetadata(kind: NodeKind): ReactElement {
     return (
       <div className="space-y-2.5 text-xs">
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
-          <dt className="text-slate-400">Max Iterations</dt>
-          <dd className="font-mono text-slate-200">
+          <dt className="text-muted-foreground">Max Iterations</dt>
+          <dd className="font-mono tabular-nums text-card-foreground">
             {String(policy.max_iterations)}
           </dd>
-          <dt className="text-slate-400">Max Duration</dt>
-          <dd className="font-mono text-slate-200">
+          <dt className="text-muted-foreground">Max Duration</dt>
+          <dd className="font-mono tabular-nums text-card-foreground">
             {policy.max_duration_ms !== undefined &&
             policy.max_duration_ms !== null
               ? `${String(policy.max_duration_ms)} ms`
               : 'Unlimited'}
           </dd>
-          <dt className="text-slate-400">Max Loop Tokens</dt>
-          <dd className="font-mono text-slate-200">
+          <dt className="text-muted-foreground">Max Loop Tokens</dt>
+          <dd className="font-mono tabular-nums text-card-foreground">
             {policy.max_loop_tokens !== undefined &&
             policy.max_loop_tokens !== null
               ? String(policy.max_loop_tokens)
               : 'Unlimited'}
           </dd>
-          <dt className="text-slate-400">Max Run Tokens</dt>
-          <dd className="font-mono text-slate-200">
+          <dt className="text-muted-foreground">Max Run Tokens</dt>
+          <dd className="font-mono tabular-nums text-card-foreground">
             {policy.max_run_tokens !== undefined &&
             policy.max_run_tokens !== null
               ? String(policy.max_run_tokens)
               : 'Unlimited'}
           </dd>
-          <dt className="text-slate-400">Break on Quota Warning</dt>
-          <dd className="font-mono text-slate-200">
+          <dt className="text-muted-foreground">Break on Quota Warning</dt>
+          <dd className="font-mono text-card-foreground">
             {policy.break_on_quota_warning ? 'Yes' : 'No'}
           </dd>
         </dl>
 
-        <div className="border-t border-slate-800/80 pt-2">
-          <p className="text-slate-400">
+        <div className="border-t border-border pt-2">
+          <p className="tabular-nums text-muted-foreground">
             Data Predicates ({String(policy.until_data.length)})
           </p>
           {policy.until_data.length === 0 ? (
-            <p className="mt-1 font-mono text-slate-500">None configured</p>
+            <p className="mt-1 font-mono text-muted-foreground">
+              None configured
+            </p>
           ) : (
             <ul className="mt-1 space-y-1">
               {policy.until_data.map((predicate, index) => (
                 <li
                   key={`predicate-${String(index)}`}
-                  className="rounded border border-slate-800 bg-slate-950 px-2 py-1 font-mono text-[11px] text-slate-200"
+                  className="rounded border border-border bg-muted px-2 py-1 font-mono text-[11px] tabular-nums text-foreground"
                 >
                   #{String(index)}: {formatDataPredicate(predicate)}
                 </li>
@@ -232,11 +262,58 @@ function renderNodeKindMetadata(kind: NodeKind): ReactElement {
 export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
   const { node, runtime, logs, apiBaseUrl, onClose } = props;
   const [activeTab, setActiveTab] = useState<InspectorTab>('logs');
+  const instanceId = useId();
+  const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
+    logs: null,
+    assets: null,
+    details: null,
+  });
 
   const nodeKindTag = getNodeKindTag(node.kind);
+  const nodeKindLabel = formatNodeKindDisplayLabel(nodeKindTag);
   const snapshots = extractWorkspaceSnapshots(runtime);
   const assets = extractAssetHandles(runtime);
   const artifactCount = snapshots.length + assets.length;
+
+  const getTabId = (tab: InspectorTab): string => `${instanceId}-tab-${tab}`;
+  const getPanelId = (tab: InspectorTab): string =>
+    `${instanceId}-panel-${tab}`;
+
+  const handleTabKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    currentTab: InspectorTab,
+  ): void => {
+    const currentIndex = INSPECTOR_TAB_ORDER.indexOf(currentTab);
+    if (currentIndex < 0) {
+      return;
+    }
+
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (currentIndex + 1) % INSPECTOR_TAB_ORDER.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex =
+        (currentIndex - 1 + INSPECTOR_TAB_ORDER.length) %
+        INSPECTOR_TAB_ORDER.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = INSPECTOR_TAB_ORDER.length - 1;
+    }
+
+    if (nextIndex === null) {
+      return;
+    }
+
+    const nextTab = INSPECTOR_TAB_ORDER[nextIndex];
+    if (nextTab === undefined) {
+      return;
+    }
+
+    event.preventDefault();
+    setActiveTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  };
 
   const headerActions: ReactElement =
     runtime !== undefined ? (
@@ -253,7 +330,7 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
             <Badge tone="neutral" testId="inspector-node-status">
               Idle
             </Badge>
-            <span className="text-xs text-slate-400">
+            <span className="text-xs text-muted-foreground">
               Run this flow to stream live telemetry and terminal logs.
             </span>
           </div>
@@ -278,7 +355,11 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
                 : {})}
               testId="inspector-quota-status"
             />
-            <Badge tone="info" testId="inspector-iteration">
+            <Badge
+              tone="info"
+              className="tabular-nums"
+              testId="inspector-iteration"
+            >
               {`Iteration ${String(runtime.iteration)}`}
             </Badge>
             <TokenChip
@@ -291,12 +372,12 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
           {runtime.breakReason !== null ? (
             <div
               data-testid="inspector-break-reason"
-              className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-200"
+              className="flex flex-wrap items-center gap-2 rounded-md border border-status-warning/35 bg-status-warning/12 px-2.5 py-1.5 text-xs text-foreground"
             >
-              <span className="font-semibold uppercase tracking-wider text-[10px] text-amber-300">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-status-warning">
                 Break Reason
               </span>
-              <span className="font-mono">
+              <span className="font-mono tabular-nums">
                 {formatBreakReason(runtime.breakReason)}
               </span>
             </div>
@@ -311,8 +392,9 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
       case 'logs':
         return (
           <div
+            id={getPanelId('logs')}
             role="tabpanel"
-            aria-label="Logs & Telemetry"
+            aria-labelledby={getTabId('logs')}
             className="space-y-3"
           >
             {renderTelemetryHeader()}
@@ -335,7 +417,11 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
 
       case 'assets':
         return (
-          <div role="tabpanel" aria-label="Diffs & Assets">
+          <div
+            id={getPanelId('assets')}
+            role="tabpanel"
+            aria-labelledby={getTabId('assets')}
+          >
             <AssetAndDiffPanel runtime={runtime} apiBaseUrl={apiBaseUrl} />
           </div>
         );
@@ -346,26 +432,33 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
             ? JSON.stringify(runtime.outputs, null, 2)
             : null;
         return (
-          <div role="tabpanel" aria-label="Details" className="space-y-3">
+          <div
+            id={getPanelId('details')}
+            role="tabpanel"
+            aria-labelledby={getTabId('details')}
+            className="space-y-3"
+          >
             <Panel title="Node Metadata" testId="inspector-node-metadata">
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
-                <dt className="text-slate-400">Node ID</dt>
-                <dd className="truncate font-mono text-slate-200">{node.id}</dd>
-                <dt className="text-slate-400">Label</dt>
-                <dd className="truncate text-slate-200">{node.label}</dd>
-                <dt className="text-slate-400">Kind</dt>
-                <dd>
-                  <Badge tone="accent">{nodeKindTag}</Badge>
+                <dt className="text-muted-foreground">Node ID</dt>
+                <dd className="truncate font-mono text-card-foreground">
+                  {node.id}
                 </dd>
-                <dt className="text-slate-400">Position</dt>
-                <dd className="font-mono text-slate-300">
+                <dt className="text-muted-foreground">Label</dt>
+                <dd className="truncate text-card-foreground">{node.label}</dd>
+                <dt className="text-muted-foreground">Kind</dt>
+                <dd>
+                  <Badge tone="accent">{nodeKindLabel}</Badge>
+                </dd>
+                <dt className="text-muted-foreground">Position</dt>
+                <dd className="font-mono tabular-nums text-muted-foreground">
                   {`(${String(Math.round(node.position.x))}, ${String(Math.round(node.position.y))})`}
                 </dd>
               </dl>
             </Panel>
 
             <Panel
-              title={`${nodeKindTag} Configuration`}
+              title={`${nodeKindLabel} Configuration`}
               testId="inspector-kind-metadata"
             >
               {renderNodeKindMetadata(node.kind)}
@@ -374,11 +467,11 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
             <Panel title="Ports" testId="inspector-ports-panel">
               <div className="space-y-2.5 text-xs">
                 <div>
-                  <p className="mb-1.5 text-slate-400">
+                  <p className="mb-1.5 tabular-nums text-muted-foreground">
                     Inputs ({String(node.inputs.length)})
                   </p>
                   {node.inputs.length === 0 ? (
-                    <p className="font-mono text-slate-500">None</p>
+                    <p className="font-mono text-muted-foreground">None</p>
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
                       {node.inputs.map((port) => (
@@ -393,12 +486,12 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
                     </div>
                   )}
                 </div>
-                <div className="border-t border-slate-800/80 pt-2">
-                  <p className="mb-1.5 text-slate-400">
+                <div className="border-t border-border pt-2">
+                  <p className="mb-1.5 tabular-nums text-muted-foreground">
                     Outputs ({String(node.outputs.length)})
                   </p>
                   {node.outputs.length === 0 ? (
-                    <p className="font-mono text-slate-500">None</p>
+                    <p className="font-mono text-muted-foreground">None</p>
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
                       {node.outputs.map((port) => (
@@ -420,12 +513,12 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
               {outputsJson !== null ? (
                 <pre
                   data-testid="inspector-raw-outputs"
-                  className="max-h-64 overflow-auto rounded-md border border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px] leading-5 text-slate-200"
+                  className="max-h-64 overflow-auto rounded-md border border-border bg-muted p-2.5 font-mono text-[11px] leading-5 text-foreground"
                 >
                   {outputsJson}
                 </pre>
               ) : (
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-muted-foreground">
                   No outputs produced yet.
                 </p>
               )}
@@ -442,7 +535,7 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
   return (
     <DrawerShell
       title={node.label}
-      subtitle={`${nodeKindTag} · ${node.id}`}
+      subtitle={`${nodeKindLabel} · ${node.id}`}
       onClose={onClose}
       headerActions={headerActions}
       testId="node-inspector-drawer"
@@ -451,42 +544,63 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
         <div
           role="tablist"
           aria-label="Node inspector sections"
-          className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#121215] p-1"
+          className="flex items-center gap-1 rounded-lg border border-border bg-muted p-1"
         >
           <button
+            ref={(element): void => {
+              tabRefs.current.logs = element;
+            }}
+            id={getTabId('logs')}
             type="button"
             role="tab"
+            tabIndex={activeTab === 'logs' ? 0 : -1}
             aria-selected={activeTab === 'logs'}
+            aria-controls={getPanelId('logs')}
             data-testid="inspector-tab-logs"
             onClick={(): void => {
               setActiveTab('logs');
             }}
-            className={
+            onKeyDown={(event): void => {
+              handleTabKeyDown(event, 'logs');
+            }}
+            className={cn(
+              'flex-1 rounded-md px-2.5 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
               activeTab === 'logs'
-                ? 'flex-1 rounded-md bg-zinc-800 px-2.5 py-1.5 text-xs font-semibold text-zinc-100 transition-colors'
-                : 'flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-zinc-400 transition-colors hover:bg-zinc-800/50 hover:text-zinc-200'
-            }
+                ? 'bg-card font-semibold text-card-foreground shadow-2xs'
+                : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+            )}
           >
             Logs &amp; Telemetry
           </button>
 
           <button
+            ref={(element): void => {
+              tabRefs.current.assets = element;
+            }}
+            id={getTabId('assets')}
             type="button"
             role="tab"
+            tabIndex={activeTab === 'assets' ? 0 : -1}
             aria-selected={activeTab === 'assets'}
+            aria-controls={getPanelId('assets')}
             data-testid="inspector-tab-assets"
             onClick={(): void => {
               setActiveTab('assets');
             }}
-            className={
+            onKeyDown={(event): void => {
+              handleTabKeyDown(event, 'assets');
+            }}
+            className={cn(
+              'inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
               activeTab === 'assets'
-                ? 'inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-zinc-800 px-2.5 py-1.5 text-xs font-semibold text-zinc-100 transition-colors'
-                : 'inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-zinc-400 transition-colors hover:bg-zinc-800/50 hover:text-zinc-200'
-            }
+                ? 'bg-card font-semibold text-card-foreground shadow-2xs'
+                : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+            )}
           >
             <span>Diffs &amp; Assets</span>
             <Badge
               tone={artifactCount > 0 ? 'info' : 'neutral'}
+              className="tabular-nums"
               testId="inspector-assets-count"
             >
               {String(artifactCount)}
@@ -494,18 +608,28 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
           </button>
 
           <button
+            ref={(element): void => {
+              tabRefs.current.details = element;
+            }}
+            id={getTabId('details')}
             type="button"
             role="tab"
+            tabIndex={activeTab === 'details' ? 0 : -1}
             aria-selected={activeTab === 'details'}
+            aria-controls={getPanelId('details')}
             data-testid="inspector-tab-details"
             onClick={(): void => {
               setActiveTab('details');
             }}
-            className={
+            onKeyDown={(event): void => {
+              handleTabKeyDown(event, 'details');
+            }}
+            className={cn(
+              'flex-1 rounded-md px-2.5 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
               activeTab === 'details'
-                ? 'flex-1 rounded-md bg-zinc-800 px-2.5 py-1.5 text-xs font-semibold text-zinc-100 transition-colors'
-                : 'flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-zinc-400 transition-colors hover:bg-zinc-800/50 hover:text-zinc-200'
-            }
+                ? 'bg-card font-semibold text-card-foreground shadow-2xs'
+                : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+            )}
           >
             Details
           </button>

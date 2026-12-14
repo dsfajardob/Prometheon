@@ -27,7 +27,6 @@ import {
   Copy,
   FileText,
   History,
-  Plus,
   Save,
   X,
 } from 'lucide-react';
@@ -446,32 +445,31 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
   return (
     <section
       data-testid="specs-tab"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-[#0b0b0d] p-6"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background p-6 text-foreground"
     >
       <div className="mx-auto max-w-6xl space-y-5">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800/80 pb-4">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2">
               <span
                 aria-hidden="true"
-                className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-[#121215] text-zinc-300"
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-border bg-card text-secondary-foreground shadow-2xs"
               >
                 <FileText className="h-4 w-4" />
               </span>
-              <h2 className="text-lg font-semibold tracking-tight text-zinc-100">
+              <h2 className="text-lg font-semibold tracking-tight text-foreground">
                 Project Specifications
               </h2>
-              <Badge tone="neutral">{`${String(visibleSpecs.length)} specs`}</Badge>
+              <Badge tone="neutral" className="tabular-nums">
+                {`${String(visibleSpecs.length)} specs`}
+              </Badge>
             </div>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-muted-foreground">
               Append-only versioned Markdown specs stored in{' '}
-              <code className="font-mono text-slate-300">FLOW_DATA_DIR</code>.
-              Use <strong className="text-slate-200">Copy to project</strong> to
-              materialize a chosen version into{' '}
-              <code className="font-mono text-cyan-300/90">
-                {targetCopyPath}
-              </code>
-              .
+              <code className="font-mono text-foreground">FLOW_DATA_DIR</code>.
+              Use <strong className="text-foreground">Copy to project</strong>{' '}
+              to materialize a chosen version into{' '}
+              <code className="font-mono text-primary">{targetCopyPath}</code>.
             </p>
           </div>
 
@@ -481,7 +479,6 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
             onClick={handleOpenNewSpecForm}
             testId="new-spec-button"
           >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>+ New Spec</span>
           </Button>
         </header>
@@ -497,10 +494,10 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
           <div className="lg:col-span-4">
             <Panel title="Specifications" testId="specs-list-panel">
               <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5">
+                <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
                   <label
                     htmlFor="specs-show-archived"
-                    className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300 select-none"
+                    className="inline-flex cursor-pointer items-center gap-2 text-xs text-secondary-foreground select-none hover:text-foreground"
                   >
                     <input
                       id="specs-show-archived"
@@ -513,28 +510,28 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                           event.currentTarget.checked,
                         );
                       }}
-                      className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 text-cyan-400 focus:ring-2 focus:ring-cyan-400/40"
+                      className="h-3.5 w-3.5 rounded border-input bg-card accent-primary focus:ring-2 focus:ring-ring/40"
                     />
                     <span>Show Archived</span>
                   </label>
-                  <span className="text-[11px] text-slate-500">
+                  <span className="text-[11px] text-muted-foreground">
                     {includeArchived ? 'All statuses' : 'Active only'}
                   </span>
                 </div>
 
                 {loading ? (
-                  <p className="py-3 text-xs text-slate-400">
+                  <p className="py-3 text-xs text-muted-foreground">
                     Loading specifications...
                   </p>
                 ) : visibleSpecs.length === 0 ? (
                   <div
                     data-testid="specs-list-empty"
-                    className="rounded-md border border-dashed border-slate-800 bg-slate-950/60 p-4 text-center space-y-2"
+                    className="space-y-2 rounded-md border border-dashed border-border bg-muted/60 p-4 text-center"
                   >
-                    <p className="text-xs font-medium text-slate-300">
+                    <p className="text-xs font-medium text-foreground">
                       No specifications found
                     </p>
-                    <p className="text-[11px] text-slate-500">
+                    <p className="text-[11px] text-muted-foreground">
                       Create a v1 spec to version requirements and export to
                       your repository on demand.
                     </p>
@@ -559,17 +556,18 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                             aria-current={isSelected ? 'true' : undefined}
                             className={
                               isSelected
-                                ? 'w-full cursor-pointer rounded-md border border-cyan-500/50 bg-cyan-500/10 p-3 text-left transition-colors'
-                                : 'w-full cursor-pointer rounded-md border border-slate-800 bg-slate-950/70 p-3 text-left transition-colors hover:border-slate-700 hover:bg-slate-900/70'
+                                ? 'w-full cursor-pointer rounded-md border border-primary/50 bg-primary/10 p-3 text-left transition-colors'
+                                : 'w-full cursor-pointer rounded-md border border-border bg-muted/40 p-3 text-left transition-colors hover:border-border-strong hover:bg-accent/50'
                             }
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <span className="truncate text-xs font-semibold text-slate-100">
+                              <span className="truncate text-xs font-semibold text-foreground">
                                 {item.title}
                               </span>
                               <Badge
                                 tone="info"
                                 testId={`spec-version-pill-${item.id}`}
+                                className="tabular-nums"
                               >
                                 {`v${String(item.current_version)}`}
                               </Badge>
@@ -581,7 +579,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                               >
                                 {statusMeta.label}
                               </Badge>
-                              <span className="text-[10px] text-slate-500">
+                              <span className="text-[10px] tabular-nums text-muted-foreground">
                                 {formatUtcTimestamp(item.updated_at_utc_ms)}
                               </span>
                             </div>
@@ -607,10 +605,10 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                   <div className="flex flex-col gap-1">
                     <label
                       htmlFor="new-spec-title"
-                      className="flex items-center gap-1 text-xs font-medium text-slate-200"
+                      className="flex items-center gap-1 text-xs font-medium text-foreground"
                     >
                       <span>Title</span>
-                      <span aria-hidden="true" className="text-rose-400">
+                      <span aria-hidden="true" className="text-status-error">
                         *
                       </span>
                     </label>
@@ -691,10 +689,10 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                     <div
                       role="status"
                       data-testid="spec-archived-banner"
-                      className="flex items-start gap-2.5 rounded-md border border-amber-500/45 bg-amber-950/45 px-3 py-2.5 text-xs text-amber-200"
+                      className="flex items-start gap-2.5 rounded-md border border-status-warning/45 bg-status-warning/10 px-3 py-2.5 text-xs text-status-warning"
                     >
                       <AlertTriangle
-                        className="mt-0.5 h-4 w-4 shrink-0 text-amber-400"
+                        className="mt-0.5 h-4 w-4 shrink-0 text-status-warning"
                         aria-hidden="true"
                       />
                       <span>Archived specs cannot be launched in a Flow run</span>
@@ -705,21 +703,21 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                     <div
                       role="status"
                       data-testid="spec-copy-confirmation"
-                      className="flex items-start justify-between gap-3 rounded-md border border-emerald-500/45 bg-emerald-950/45 px-3 py-2.5 text-xs text-emerald-100"
+                      className="flex items-start justify-between gap-3 rounded-md border border-status-success/45 bg-status-success/10 px-3 py-2.5 text-xs text-foreground"
                     >
                       <div className="flex items-start gap-2">
                         <CheckCircle2
-                          className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400"
+                          className="mt-0.5 h-4 w-4 shrink-0 text-status-success"
                           aria-hidden="true"
                         />
                         <div className="space-y-0.5">
-                          <p className="font-semibold text-emerald-200">
+                          <p className="font-semibold tabular-nums text-status-success">
                             {`Copied v${String(copyResult.version)} to project`}
                           </p>
-                          <p className="font-mono text-[11px] text-emerald-100 break-all">
+                          <p className="font-mono text-[11px] text-foreground break-all">
                             {copyResult.written_path}
                           </p>
-                          <p className="text-[11px] text-emerald-300/90">
+                          <p className="text-[11px] tabular-nums text-muted-foreground">
                             {`${String(copyResult.bytes_written)} bytes written`}
                           </p>
                         </div>
@@ -731,7 +729,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                         onClick={(): void => {
                           setCopyBanner(null);
                         }}
-                        className="shrink-0 px-1.5 text-emerald-300 hover:bg-emerald-500/20 hover:text-emerald-100"
+                        className="shrink-0 px-1.5 text-status-success hover:bg-status-success/20"
                       >
                         <X className="h-3.5 w-3.5" aria-hidden="true" />
                       </Button>
@@ -748,10 +746,13 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       <div className="flex flex-col gap-1 md:col-span-6">
                         <label
                           htmlFor="spec-editor-title"
-                          className="flex items-center gap-1 text-xs font-medium text-slate-200"
+                          className="flex items-center gap-1 text-xs font-medium text-foreground"
                         >
                           <span>Title</span>
-                          <span aria-hidden="true" className="text-rose-400">
+                          <span
+                            aria-hidden="true"
+                            className="text-status-error"
+                          >
                             *
                           </span>
                         </label>
@@ -814,10 +815,10 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                     </div>
 
                     {selectedVersionRecord !== undefined ? (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-800 bg-slate-950/70 px-3 py-2 text-[11px] text-slate-400">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted px-3 py-2 text-[11px] tabular-nums text-muted-foreground">
                         <span className="inline-flex items-center gap-1.5">
                           <History
-                            className="h-3.5 w-3.5 text-cyan-400"
+                            className="h-3.5 w-3.5 text-primary"
                             aria-hidden="true"
                           />
                           <span>
@@ -828,6 +829,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                           <Badge
                             tone="warning"
                             testId="spec-historical-version-badge"
+                            className="tabular-nums"
                           >
                             {`Historical snapshot (latest is v${String(activeSpecDetail.spec.current_version)})`}
                           </Badge>
@@ -852,7 +854,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       testId="spec-editor-body"
                     />
 
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
                       <Button
                         type="button"
                         variant="secondary"
@@ -870,7 +872,7 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                       </Button>
 
                       <div className="flex items-center gap-2">
-                        <Badge tone="neutral">
+                        <Badge tone="neutral" className="tabular-nums">
                           {`Next: v${String(activeSpecDetail.spec.current_version + 1)}`}
                         </Badge>
                         <Button
@@ -895,10 +897,10 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
             ) : (
               <Panel title="Active Spec Editor" testId="spec-editor-empty">
                 <div className="flex flex-col items-start gap-3 py-4">
-                  <p className="text-xs leading-relaxed text-slate-400">
+                  <p className="text-xs leading-relaxed text-muted-foreground">
                     Select a specification from the left list to inspect version
                     history, edit Markdown, or materialize{' '}
-                    <code className="font-mono text-slate-300">
+                    <code className="font-mono text-foreground">
                       docs/product-spec.md
                     </code>{' '}
                     into this project folder.
@@ -908,7 +910,6 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
                     size="sm"
                     onClick={handleOpenNewSpecForm}
                   >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>+ New Spec</span>
                   </Button>
                 </div>

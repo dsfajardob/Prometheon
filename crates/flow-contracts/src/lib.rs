@@ -413,6 +413,12 @@ pub struct FlowTurnDef {
     pub order_index: u32,
     pub title: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_kind: Option<OutputKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_turns: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -522,6 +528,7 @@ pub struct FlowConfigFile {
     pub engine_class: String,
     pub start_node: FlowEndpointNodeDef,
     pub end_node: FlowEndpointNodeDef,
+    #[serde(default)]
     pub rounds: Vec<FlowRoundDef>,
     pub turns: Vec<FlowTurnDef>,
     pub inputs: Vec<FlowInputBindingDef>,

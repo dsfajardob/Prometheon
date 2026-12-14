@@ -60,6 +60,63 @@ export interface TurnContainerLayout {
   readonly consultAgentNames: readonly string[];
 }
 
+export interface FlowStepOutputSpec {
+  readonly name: string;
+  readonly kind: OutputKind;
+  readonly isExplicit: boolean;
+}
+
+export function deriveDefaultStepOutputName(
+  title: string,
+  orderIndex: number,
+): string {
+  const withoutLeadingNumber = title.trim().replace(/^\d+\s*[.:)\-·]?\s*/, '');
+  const slug = withoutLeadingNumber
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (slug.length > 0) {
+    return slug;
+  }
+  return `step_${String(Math.max(1, orderIndex))}_out`;
+}
+
+export function resolveFlowStepOutputSpec(
+  turn: FlowTurnDef,
+  memberNodes: readonly FlowNode[],
+): FlowStepOutputSpec {
+  const explicitName = turn.output_name?.trim() ?? '';
+  const explicitKind = turn.output_kind ?? null;
+  let inferredKind: OutputKind = 'Text';
+  for (let i = memberNodes.length - 1; i >= 0; i -= 1) {
+    const member = memberNodes[i];
+    if (
+      member !== undefined &&
+      'Harness' in member.kind &&
+      member.ui_meta?.agent_output_kind !== undefined &&
+      member.ui_meta.agent_output_kind !== null
+    ) {
+      inferredKind = member.ui_meta.agent_output_kind;
+      break;
+    }
+  }
+  return {
+    name:
+      explicitName.length > 0
+        ? explicitName
+        : deriveDefaultStepOutputName(turn.title, turn.order_index),
+    kind: explicitKind ?? inferredKind,
+    isExplicit: explicitName.length > 0 || explicitKind !== null,
+  };
+}
+
+export function formatFlowStepOutputBadge(spec: {
+  readonly name: string;
+  readonly kind: OutputKind;
+}): string {
+  return `${spec.name} · ${spec.kind}`;
+}
+
 export interface FlowEngineBackendInterface {
   readonly className: string;
   ensureStartAndEndNodes(graph: FlowGraph): FlowGraph;
@@ -1558,6 +1615,27 @@ function computeTurnGroupContainersInternal(
     };
   }
 
+  let initialEmptyTurnX = EMPTY_TURN_DEFAULT_X;
+  for (const node of graph.nodes) {
+    const turnId = node.ui_meta?.turn_id ?? null;
+    if (turnId !== null && turnId.trim().length > 0) {
+      continue;
+    }
+    if ('Start' in node.kind) {
+      const dims = getNodeCardDimensions(node);
+      initialEmptyTurnX = Math.max(
+        initialEmptyTurnX,
+        node.position.x + dims.width + LAYOUT_ENDPOINT_GAP_X,
+      );
+    } else if ('Input' in node.kind) {
+      const dims = getNodeCardDimensions(node);
+      initialEmptyTurnX = Math.max(
+        initialEmptyTurnX,
+        node.position.x + dims.width + INTER_BLOCK_GAP_X,
+      );
+    }
+  }
+
   for (let index = 0; index < sortedTurns.length; index += 1) {
     if (slots[index] !== null) {
       continue;
@@ -1571,12 +1649,12 @@ function computeTurnGroupContainersInternal(
       (slot): slot is TurnContainerLayout => slot !== null,
     );
     const prevLayout = index > 0 ? (slots[index - 1] ?? undefined) : undefined;
-    const rowStartX = firstLayout?.x ?? EMPTY_TURN_DEFAULT_X;
+    const rowStartX = firstLayout?.x ?? initialEmptyTurnX;
 
     let preferredX =
       prevLayout !== undefined
         ? prevLayout.x + prevLayout.width + EMPTY_TURN_GAP_X
-        : EMPTY_TURN_DEFAULT_X;
+        : initialEmptyTurnX;
     let preferredY =
       prevLayout !== undefined ? prevLayout.y : EMPTY_TURN_DEFAULT_Y;
 
@@ -1762,6 +1840,9 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
         order_index: turn.order_index,
         title: turn.title,
         description: turn.description,
+        output_name: turn.output_name ?? null,
+        output_kind: turn.output_kind ?? null,
+        conversation_turns: turn.conversation_turns ?? null,
       }),
     );
 
@@ -2015,7 +2096,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
         interaction: conn.interaction,
       }));
 
-    const rounds: FlowRoundDef[] = config.rounds.map((round) => ({
+    const rounds: FlowRoundDef[] = (config.rounds ?? []).map((round) => ({
       id: round.id,
       order_index: round.order_index,
       short_label: round.short_label,
@@ -2029,6 +2110,9 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
       order_index: turn.order_index,
       title: turn.title,
       description: turn.description,
+      output_name: turn.output_name ?? null,
+      output_kind: turn.output_kind ?? null,
+      conversation_turns: turn.conversation_turns ?? null,
     }));
 
     const activeRoundId =

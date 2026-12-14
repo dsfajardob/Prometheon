@@ -1,12 +1,17 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { FlowRoundDef, FlowTurnDef } from '@prometheon/contracts';
-import { useFlowGraphStore } from '@prometheon/domain';
-import { Diamond, HelpCircle, Plus, Repeat } from 'lucide-react';
+import type { FlowNode, FlowRoundDef, FlowTurnDef } from '@prometheon/contracts';
+import {
+  formatFlowStepOutputBadge,
+  resolveFlowStepOutputSpec,
+  useFlowGraphStore,
+} from '@prometheon/domain';
+import { ArrowRight, HelpCircle, Repeat } from 'lucide-react';
 import { FlowRoundsManagerPopover } from './FlowRoundsManagerPopover';
 
 export interface FlowUpperTimelineHeaderProps {
   readonly activeTurnFilter: string | null;
+  readonly selectedStepId?: string | null | undefined;
   readonly onSelectTurn: (turnId: string | null) => void;
   readonly activeRoundFilter?: string | null | undefined;
   readonly onSelectRound?: ((roundId: string | null) => void) | undefined;
@@ -41,16 +46,14 @@ function parseTurnShortName(turn: FlowTurnDef): string {
   return stripped.length > 0 ? stripped : trimmed;
 }
 
-function AutoConnector(): ReactElement {
+function StepDagConnector(): ReactElement {
   return (
     <div
       aria-hidden="true"
-      className="flex shrink-0 items-center gap-1 px-1 text-zinc-600"
+      className="flex shrink-0 items-center gap-0.5 px-1 text-muted-foreground"
     >
-      <span className="h-px w-4 bg-zinc-800" />
-      <Diamond className="h-2.5 w-2.5 text-zinc-500" />
-      <span className="text-[10px] text-zinc-500">auto</span>
-      <span className="h-px w-4 bg-zinc-800" />
+      <span className="h-px w-3 bg-border-strong" />
+      <ArrowRight className="h-3 w-3 text-muted-foreground" />
     </div>
   );
 }
@@ -60,6 +63,7 @@ export function FlowUpperTimelineHeader(
 ): ReactElement {
   const {
     activeTurnFilter,
+    selectedStepId,
     onSelectTurn,
     activeRoundFilter,
     onSelectRound,
@@ -92,6 +96,25 @@ export function FlowUpperTimelineHeader(
     }
     return set;
   }, [nodes]);
+
+  const membersByTurnId = useMemo<ReadonlyMap<string, readonly FlowNode[]>>(
+    () => {
+      const map = new Map<string, FlowNode[]>();
+      for (const node of nodes) {
+        const turnId = node.ui_meta?.turn_id;
+        if (turnId !== undefined && turnId !== null && turnId.length > 0) {
+          const list = map.get(turnId);
+          if (list === undefined) {
+            map.set(turnId, [node]);
+          } else {
+            list.push(node);
+          }
+        }
+      }
+      return map;
+    },
+    [nodes],
+  );
 
   const turnIndexById = useMemo<ReadonlyMap<string, number>>(() => {
     const map = new Map<string, number>();
@@ -151,10 +174,16 @@ export function FlowUpperTimelineHeader(
     turn: FlowTurnDef,
     fallbackIndex: number,
   ): ReactElement => {
-    const isSelected = activeTurnFilter === turn.id;
+    const isSelected =
+      activeTurnFilter === turn.id || selectedStepId === turn.id;
     const isPopulated = isSelected || populatedTurnIds.has(turn.id);
     const badgeNum = parseTurnNumber(turn, fallbackIndex);
     const shortName = parseTurnShortName(turn);
+    const stepOutputSpec = resolveFlowStepOutputSpec(
+      turn,
+      membersByTurnId.get(turn.id) ?? [],
+    );
+    const stepOutputLabel = formatFlowStepOutputBadge(stepOutputSpec);
 
     return (
       <button
@@ -163,26 +192,39 @@ export function FlowUpperTimelineHeader(
         data-testid={`timeline-turn-${turn.id}`}
         aria-pressed={isSelected}
         onClick={(): void => {
-          onSelectTurn(isSelected ? null : turn.id);
+          onSelectTurn(isSelected && activeTurnFilter === turn.id ? null : turn.id);
         }}
-        title={turn.description.length > 0 ? turn.description : turn.title}
+        title={`${turn.title} → out ${stepOutputLabel}${turn.description.length > 0 ? ` — ${turn.description}` : ''}`}
         className={
           isSelected
-            ? 'group flex min-w-[76px] max-w-[116px] cursor-pointer flex-col items-center rounded-lg border border-emerald-400/60 bg-emerald-500/10 px-2 py-1 text-center transition-colors'
-            : 'group flex min-w-[72px] max-w-[116px] cursor-pointer flex-col items-center rounded-lg border border-transparent px-2 py-1 text-center transition-colors hover:border-zinc-800 hover:bg-zinc-900/60'
+            ? 'group flex min-w-[84px] max-w-[148px] cursor-pointer flex-col items-start rounded-md bg-primary/10 px-2.5 py-1 text-left transition-colors'
+            : 'group flex min-w-[84px] max-w-[148px] cursor-pointer flex-col items-start rounded-md px-2.5 py-1 text-left transition-colors hover:bg-accent/60'
         }
       >
-        <span
-          className={
-            isPopulated
-              ? 'flex h-6 w-6 items-center justify-center rounded-full border border-emerald-400 bg-emerald-500 text-[11px] font-semibold text-zinc-950'
-              : 'flex h-6 w-6 items-center justify-center rounded-full border border-zinc-700 bg-zinc-900 text-[11px] font-semibold text-zinc-400'
-          }
-        >
-          {badgeNum}
-        </span>
-        <span className="mt-1 line-clamp-1 text-[11px] font-medium text-zinc-200">
-          {shortName}
+        <div className="flex w-full items-center gap-1.5">
+          <span
+            className={
+              isSelected
+                ? 'shrink-0 font-mono text-[10.5px] font-semibold tabular-nums text-primary'
+                : isPopulated
+                  ? 'shrink-0 font-mono text-[10.5px] font-medium tabular-nums text-muted-foreground'
+                  : 'shrink-0 font-mono text-[10.5px] tabular-nums text-muted-foreground/60'
+            }
+          >
+            {badgeNum}
+          </span>
+          <span
+            className={
+              isSelected
+                ? 'line-clamp-1 text-xs font-semibold text-primary'
+                : 'line-clamp-1 text-xs font-medium text-foreground'
+            }
+          >
+            {shortName}
+          </span>
+        </div>
+        <span className="line-clamp-1 font-mono text-[9.5px] text-muted-foreground">
+          {stepOutputLabel}
         </span>
       </button>
     );
@@ -192,20 +234,19 @@ export function FlowUpperTimelineHeader(
     <>
       <div
         data-testid="flow-upper-timeline"
-        className="flex shrink-0 items-center justify-between gap-3 overflow-x-auto border-b border-zinc-800/80 bg-[#0b0b0d] px-4 py-2"
+        className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-4 py-1"
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span className="shrink-0 rounded border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold tracking-wider text-amber-300">
-            TurnRound
+        <div className="prometheon-sidebar-scroll flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-0.5">
+          <span className="shrink-0 pr-1 text-[11px] font-medium text-muted-foreground">
+            Step DAG
           </span>
 
           {timelineSegments.length === 0 ? (
-            <span className="px-2 text-xs text-zinc-500">
-              No turns configured yet — add a turn or round to structure this
-              flow.
+            <span className="px-2 text-xs text-muted-foreground">
+              No steps configured yet — click + Step to structure this flow.
             </span>
           ) : (
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-0.5">
               {timelineSegments.map((segment, segIndex) => (
                 <div
                   key={
@@ -215,15 +256,15 @@ export function FlowUpperTimelineHeader(
                   }
                   className="flex items-center"
                 >
-                  {segIndex > 0 ? <AutoConnector /> : null}
+                  {segIndex > 0 ? <StepDagConnector /> : null}
 
                   {segment.kind === 'round' ? (
                     <div
                       data-testid={`timeline-round-container-${segment.round.id}`}
                       className={
                         activeRoundFilter === segment.round.id
-                          ? 'flex flex-col gap-1 rounded-xl border border-dashed border-amber-400/70 bg-amber-500/10 px-2.5 pb-1.5 pt-1.5 transition-colors'
-                          : 'flex flex-col gap-1 rounded-xl border border-dashed border-zinc-700/80 bg-[#101013] px-2.5 pb-1.5 pt-1.5 transition-colors'
+                          ? 'flex flex-col gap-1 rounded-xl border border-dashed border-status-warning/65 bg-status-warning/10 px-2.5 pb-1.5 pt-1.5 transition-colors'
+                          : 'flex flex-col gap-1 rounded-xl border border-dashed border-border-strong bg-muted/60 px-2.5 pb-1.5 pt-1.5 transition-colors'
                       }
                     >
                       <div className="flex items-center justify-between gap-2 px-0.5">
@@ -244,16 +285,16 @@ export function FlowUpperTimelineHeader(
                           title={`Focus ${segment.round.short_label} · ${segment.round.title}`}
                           className={
                             activeRoundFilter === segment.round.id
-                              ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-amber-400/60 bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-200 transition-colors'
-                              : 'inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 py-0.5 text-[10px] font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:text-zinc-100'
+                              ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-status-warning/60 bg-status-warning/15 px-2 py-0.5 text-[10px] font-semibold text-status-warning transition-colors'
+                              : 'inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-card px-2 py-0.5 text-[10px] font-medium text-card-foreground transition-colors hover:border-border-strong hover:bg-accent'
                           }
                         >
-                          <span className="font-mono font-semibold text-amber-300">
+                          <span className="font-mono font-semibold text-status-warning">
                             {`${segment.round.short_label} · ${segment.round.title}`}
                           </span>
-                          <span className="inline-flex items-center gap-0.5 text-[9px] text-zinc-400">
+                          <span className="inline-flex items-center gap-0.5 text-[9px] text-muted-foreground">
                             <Repeat
-                              className="h-2.5 w-2.5 text-amber-400/80"
+                              className="h-2.5 w-2.5 text-status-warning"
                               aria-hidden="true"
                             />
                             <span>
@@ -274,7 +315,7 @@ export function FlowUpperTimelineHeader(
                             >
                               {innerIdx > 0 ? (
                                 <span
-                                  className="h-px w-3 border-t border-dashed border-zinc-700"
+                                  className="h-px w-3 border-t border-dashed border-border-strong"
                                   aria-hidden="true"
                                 />
                               ) : null}
@@ -292,7 +333,7 @@ export function FlowUpperTimelineHeader(
                             setFocusedRoundId(segment.round.id);
                             setIsRoundsManagerOpen(true);
                           }}
-                          className="cursor-pointer rounded-lg border border-dashed border-zinc-800 px-2.5 py-2 text-[10px] text-zinc-400 transition-colors hover:border-zinc-700 hover:text-zinc-200"
+                          className="cursor-pointer rounded-lg border border-dashed border-border px-2.5 py-2 text-[10px] text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground"
                         >
                           No turns assigned — click Define rounds
                         </button>
@@ -318,45 +359,35 @@ export function FlowUpperTimelineHeader(
               const nextIndex = sortedTurns.length + 1;
               useFlowGraphStore
                 .getState()
-                .addFlowTurn(`${String(nextIndex)} Turn ${String(nextIndex)}`);
+                .addFlowTurn(`${String(nextIndex)} Step ${String(nextIndex)}`);
             }}
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-zinc-800 bg-[#121215] px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-zinc-700 hover:bg-zinc-800"
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
-            <Plus className="h-3 w-3" aria-hidden="true" />
-            <span>+ Turn</span>
+            <span>+ Step</span>
           </button>
 
-          <button
-            type="button"
-            data-testid="timeline-add-round"
-            onClick={(): void => {
-              const created = useFlowGraphStore.getState().addFlowRound();
-              setFocusedRoundId(created.id);
-              setIsRoundsManagerOpen(true);
-            }}
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-zinc-800 bg-[#121215] px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-zinc-700 hover:bg-zinc-800"
-          >
-            <Repeat className="h-3 w-3 text-amber-400" aria-hidden="true" />
-            <span>+ Round</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="timeline-define-rounds"
-            aria-expanded={isRoundsManagerOpen}
-            onClick={(): void => {
-              setFocusedRoundId(null);
-              setIsRoundsManagerOpen((prev) => !prev);
-            }}
-            className={
-              isRoundsManagerOpen
-                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-amber-500/50 bg-amber-500/15 px-2.5 text-[11px] font-medium text-amber-200 transition-colors'
-                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-zinc-800 bg-[#121215] px-2.5 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100'
-            }
-          >
-            <HelpCircle className="h-3 w-3 text-amber-400" aria-hidden="true" />
-            <span>Define rounds</span>
-          </button>
+          {sortedRounds.length > 0 ? (
+            <button
+              type="button"
+              data-testid="timeline-define-rounds"
+              aria-expanded={isRoundsManagerOpen}
+              onClick={(): void => {
+                setFocusedRoundId(null);
+                setIsRoundsManagerOpen((prev) => !prev);
+              }}
+              className={
+                isRoundsManagerOpen
+                  ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-status-warning/50 bg-status-warning/15 px-2.5 text-[11px] font-semibold text-status-warning transition-colors'
+                  : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-secondary px-2.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground'
+              }
+            >
+              <HelpCircle
+                className="h-3 w-3 text-status-warning"
+                aria-hidden="true"
+              />
+              <span>Legacy rounds</span>
+            </button>
+          ) : null}
         </div>
       </div>
 

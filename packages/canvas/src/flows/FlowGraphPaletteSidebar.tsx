@@ -7,18 +7,17 @@ import type {
   OutputKind,
 } from '@prometheon/contracts';
 import { createStarterAgents, useFlowGraphStore } from '@prometheon/domain';
-import { getOutputKindBadgeStyle } from '@prometheon/nodes';
 import {
   Bot,
   Diamond,
   FileInput,
-  GripVertical,
   Plus,
   Repeat,
   Search,
 } from 'lucide-react';
 
-export const FLOW_PALETTE_MIME_TYPE: string = 'application/prometheon-flow-palette';
+export const FLOW_PALETTE_MIME_TYPE: string =
+  'application/prometheon-flow-palette';
 
 export type FlowPaletteNodeKind = NodeKindTag | 'AutoGate';
 
@@ -53,28 +52,43 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
     label: 'Input',
     subtitle: 'Workspace / Text / Code / Image / Video',
     testId: 'palette-add-input',
-    icon: <FileInput className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />,
+    icon: (
+      <FileInput
+        className="h-3.5 w-3.5 text-status-running"
+        aria-hidden="true"
+      />
+    ),
   },
   {
     kind: 'Harness',
     label: 'Agent',
     subtitle: 'Generic CLI harness node',
     testId: 'palette-add-harness',
-    icon: <Bot className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />,
+    icon: <Bot className="h-3.5 w-3.5 text-primary" aria-hidden="true" />,
   },
   {
     kind: 'LoopController',
     label: '⇄ Loop',
     subtitle: 'Bounded cycle package',
     testId: 'palette-add-loop',
-    icon: <Repeat className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />,
+    icon: (
+      <Repeat
+        className="h-3.5 w-3.5 text-status-warning"
+        aria-hidden="true"
+      />
+    ),
   },
   {
     kind: 'AutoGate',
     label: '◇ Auto Gate',
     subtitle: 'select · auto decision gate',
     testId: 'palette-add-gate',
-    icon: <Diamond className="h-3.5 w-3.5 text-zinc-300" aria-hidden="true" />,
+    icon: (
+      <Diamond
+        className="h-3.5 w-3.5 text-muted-foreground"
+        aria-hidden="true"
+      />
+    ),
   },
 ];
 
@@ -102,28 +116,36 @@ function resolveOutputKind(contract: OutputContract): OutputKind {
 }
 
 function resolveAgentDotColor(iconColor: string | null | undefined): string {
-  if (iconColor === undefined || iconColor === null || iconColor.trim().length === 0) {
-    return '#64748b';
+  if (
+    iconColor === undefined ||
+    iconColor === null ||
+    iconColor.trim().length === 0
+  ) {
+    return 'var(--muted-foreground)';
   }
-  const trimmed = iconColor.trim();
-  if (trimmed.startsWith('#')) {
-    return trimmed;
-  }
-  switch (trimmed.toLowerCase()) {
+  switch (iconColor.trim().toLowerCase()) {
     case 'rose':
-      return '#f43f5e';
+    case 'pink':
+      return 'var(--status-error)';
     case 'emerald':
-      return '#10b981';
+    case 'green':
+    case 'teal':
+      return 'var(--status-success)';
     case 'sky':
-      return '#0ea5e9';
+    case 'cyan':
+    case 'blue':
+      return 'var(--status-running)';
     case 'indigo':
-      return '#6366f1';
+      return 'var(--primary)';
     case 'violet':
-      return '#8b5cf6';
+    case 'purple':
+      return 'var(--status-accent)';
     case 'amber':
-      return '#f59e0b';
+    case 'orange':
+    case 'yellow':
+      return 'var(--status-warning)';
     default:
-      return '#94a3b8';
+      return 'var(--muted-foreground)';
   }
 }
 
@@ -203,20 +225,17 @@ export function FlowGraphPaletteSidebar(
   }, [availableAgents, normalizedQuery]);
 
   const cliHarnesses = useMemo<readonly AgentProfile[]>(
-    () =>
-      filteredAgents.filter((agent) => agent.ui_meta?.category === 'Cli'),
+    () => filteredAgents.filter((agent) => agent.ui_meta?.category === 'Cli'),
     [filteredAgents],
   );
 
   const roleAndCustomAgents = useMemo<readonly AgentProfile[]>(
-    () =>
-      filteredAgents.filter((agent) => agent.ui_meta?.category !== 'Cli'),
+    () => filteredAgents.filter((agent) => agent.ui_meta?.category !== 'Cli'),
     [filteredAgents],
   );
 
   const renderAgentRow = (agent: AgentProfile): ReactElement => {
     const outputKind = resolveOutputKind(agent.output_contract);
-    const outputStyle = getOutputKindBadgeStyle(outputKind);
     const dotColor = resolveAgentDotColor(agent.ui_meta?.icon_color);
     const usedTurnCount = activeTurnCountByAgentId.get(agent.id) ?? 0;
     const runtimeSummary =
@@ -232,40 +251,38 @@ export function FlowGraphPaletteSidebar(
         onDragStart={(event): void => {
           setPaletteDragPayload(event, { type: 'agent', agentId: agent.id });
         }}
-        className="group flex items-center justify-between gap-2 rounded-lg border border-zinc-800/90 bg-[#121215] px-2.5 py-2 transition-colors hover:border-zinc-700 hover:bg-zinc-900/90 cursor-grab active:cursor-grabbing"
+        className="group flex cursor-grab items-center justify-between gap-1.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent/65 active:cursor-grabbing"
       >
         <div className="flex min-w-0 flex-1 items-start gap-2">
           <span
             aria-hidden="true"
             style={{ backgroundColor: dotColor }}
-            className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+            className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
           />
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="flex items-center justify-between gap-1">
-              <span className="truncate text-xs font-medium text-zinc-100">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="truncate text-xs font-medium text-sidebar-foreground">
                 {agent.name}
               </span>
-              <span
-                className={`inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[9px] font-medium leading-none ${outputStyle.className}`}
-              >
-                {outputStyle.label}
+              <span className="shrink-0 font-mono text-[9.5px] text-muted-foreground">
+                {outputKind}
               </span>
             </div>
             <div className="flex items-center justify-between gap-1.5">
               <p
                 title={runtimeSummary}
-                className="min-w-0 truncate font-mono text-[10px] text-zinc-400"
+                className="min-w-0 truncate font-mono text-[10px] text-muted-foreground/85"
               >
                 {runtimeSummary}
               </p>
               {usedTurnCount > 0 ? (
                 <span
                   data-testid={`palette-agent-turns-${agent.id}`}
-                  className="inline-flex shrink-0 items-center rounded border border-amber-500/30 bg-amber-500/10 px-1 py-0.5 text-[9px] font-medium leading-none text-amber-200/90"
+                  className="shrink-0 text-[9.5px] tabular-nums text-muted-foreground"
                 >
                   {usedTurnCount === 1
-                    ? 'In 1 turn'
-                    : `In ${String(usedTurnCount)} turns`}
+                    ? 'In 1 step'
+                    : `In ${String(usedTurnCount)} steps`}
                 </span>
               ) : null}
             </div>
@@ -280,7 +297,7 @@ export function FlowGraphPaletteSidebar(
           onClick={(): void => {
             onAddAgent(agent);
           }}
-          className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded border border-zinc-800 bg-[#0b0b0d] text-zinc-300 transition-colors hover:border-zinc-600 hover:bg-zinc-800 hover:text-zinc-100"
+          className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground opacity-55 transition-[opacity,background-color,color] group-hover:opacity-100 hover:bg-card hover:text-foreground"
         >
           <Plus className="h-3 w-3" aria-hidden="true" />
         </button>
@@ -292,18 +309,20 @@ export function FlowGraphPaletteSidebar(
     <aside
       data-testid="flow-graph-palette-sidebar"
       aria-label="Flow nodes and agents palette"
-      className="prometheon-sidebar-scroll flex h-full w-64 shrink-0 flex-col overflow-y-auto border-r border-zinc-800/90 bg-[#101013] p-3 text-zinc-100"
+      className="prometheon-sidebar-scroll flex h-full w-56 shrink-0 flex-col overflow-y-auto border-r border-sidebar-border bg-sidebar p-2.5 text-sidebar-foreground"
     >
       {/* Section A: Nodes */}
-      <section aria-label="Nodes palette" className="space-y-2">
-        <div className="flex items-center justify-between">
-          <h2 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
+      <section aria-label="Nodes palette" className="space-y-1.5">
+        <div className="flex items-center justify-between px-1">
+          <h2 className="text-[11px] font-medium text-muted-foreground">
             Nodes
           </h2>
-          <span className="text-[10px] text-zinc-500">Drag or click +</span>
+          <span className="text-[10px] text-muted-foreground/75">
+            Drag or +
+          </span>
         </div>
 
-        <div className="grid grid-cols-1 gap-1.5">
+        <div className="space-y-0.5">
           {PALETTE_NODE_OPTIONS.map((option) => (
             <button
               key={option.kind}
@@ -319,25 +338,21 @@ export function FlowGraphPaletteSidebar(
               onClick={(): void => {
                 onAddNodeKind(option.kind);
               }}
-              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-800/90 bg-[#121215] px-2.5 py-1.5 text-left transition-colors hover:border-zinc-700 hover:bg-zinc-900"
+              className="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/65"
             >
               <div className="flex min-w-0 items-center gap-2">
-                <GripVertical
-                  className="h-3 w-3 shrink-0 text-zinc-600"
-                  aria-hidden="true"
-                />
                 {option.icon}
                 <div className="min-w-0">
-                  <div className="truncate text-xs font-medium text-zinc-100">
+                  <div className="truncate text-xs font-medium text-sidebar-foreground">
                     {option.label}
                   </div>
-                  <div className="truncate text-[10px] text-zinc-500">
+                  <div className="truncate text-[10px] text-muted-foreground">
                     {option.subtitle}
                   </div>
                 </div>
               </div>
               <Plus
-                className="h-3.5 w-3.5 shrink-0 text-zinc-400"
+                className="h-3 w-3 shrink-0 text-muted-foreground opacity-55 transition-opacity group-hover:opacity-100"
                 aria-hidden="true"
               />
             </button>
@@ -345,22 +360,25 @@ export function FlowGraphPaletteSidebar(
         </div>
       </section>
 
-      <div className="my-3 h-px bg-zinc-800/80" aria-hidden="true" />
+      <div className="my-2.5 h-px bg-sidebar-border" aria-hidden="true" />
 
       {/* Section B: Agents */}
-      <section aria-label="Agents palette" className="flex min-h-0 flex-1 flex-col space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
+      <section
+        aria-label="Agents palette"
+        className="flex min-h-0 flex-1 flex-col space-y-2"
+      >
+        <div className="flex items-center justify-between px-1">
+          <h2 className="text-[11px] font-medium text-muted-foreground">
             Agents
           </h2>
-          <span className="text-[10px] text-zinc-500">
-            {`${String(availableAgents.length)} available`}
+          <span className="text-[10px] tabular-nums text-muted-foreground/80">
+            {String(availableAgents.length)}
           </span>
         </div>
 
         <div className="relative flex items-center">
           <Search
-            className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-zinc-500"
+            className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground"
             aria-hidden="true"
           />
           <input
@@ -371,37 +389,37 @@ export function FlowGraphPaletteSidebar(
             onChange={(event): void => {
               setSearchQuery(event.target.value);
             }}
-            placeholder="Filter harnesses & agents..."
-            className="h-7 w-full rounded-md border border-zinc-800 bg-[#0b0b0d] pr-2 pl-8 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
+            placeholder="Filter agents..."
+            className="h-7 w-full rounded-md border border-input bg-card pr-2 pl-8 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
           />
         </div>
 
         <div className="space-y-3 pb-2">
           {cliHarnesses.length > 0 ? (
-            <div className="space-y-1.5">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                CLI Harnesses
+            <div className="space-y-0.5">
+              <div className="px-1 text-[10.5px] font-medium text-muted-foreground">
+                CLI harnesses
               </div>
-              <div className="space-y-1.5">
+              <div>
                 {cliHarnesses.map((agent) => renderAgentRow(agent))}
               </div>
             </div>
           ) : null}
 
           {roleAndCustomAgents.length > 0 ? (
-            <div className="space-y-1.5">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                Agents
+            <div className="space-y-0.5">
+              <div className="px-1 text-[10.5px] font-medium text-muted-foreground">
+                Role agents
               </div>
-              <div className="space-y-1.5">
+              <div>
                 {roleAndCustomAgents.map((agent) => renderAgentRow(agent))}
               </div>
             </div>
           ) : null}
 
           {cliHarnesses.length === 0 && roleAndCustomAgents.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-zinc-800 px-2.5 py-3 text-center text-[11px] text-zinc-500">
-              No agents match "{searchQuery.trim()}".
+            <p className="rounded-lg border border-dashed border-border px-2.5 py-3 text-center text-[11px] text-muted-foreground">
+              No agents match &ldquo;{searchQuery.trim()}&rdquo;.
             </p>
           ) : null}
         </div>

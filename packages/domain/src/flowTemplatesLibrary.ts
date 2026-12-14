@@ -120,31 +120,14 @@ export function instantiateFlowFromTemplate(
     customName: resolvedName,
   });
 
-  const existingRounds = duplicated.ui_meta?.rounds ?? [];
-  if (existingRounds.length > 0) {
-    return duplicated;
-  }
-
-  const starterTurnIds = (duplicated.ui_meta?.turns ?? []).map(
-    (turn) => turn.id,
-  );
-  const defaultRound = {
-    id: 'round_1',
-    order_index: 1,
-    short_label: 'R1',
-    title: 'Round 1',
-    turn_ids: starterTurnIds,
-    auto_advance: true,
-  };
-
   return {
     ...duplicated,
     ui_meta: {
       turns: duplicated.ui_meta?.turns ?? [],
       is_template: false,
       template_badge: duplicated.ui_meta?.template_badge ?? null,
-      rounds: [defaultRound],
-      active_round_id: defaultRound.id,
+      rounds: duplicated.ui_meta?.rounds ?? [],
+      active_round_id: duplicated.ui_meta?.active_round_id ?? null,
       engine_class:
         duplicated.ui_meta?.engine_class ?? turnRoundFlowEngine.className,
       config_file_path:
@@ -162,7 +145,7 @@ export function createBlankTurnAwareFlow(name?: string): FlowGraph {
     schema_version: 1,
     flow_id: flowId,
     name: resolvedName,
-    description: 'Custom turn-aware flow graph.',
+    description: 'Custom step-DAG flow graph.',
     is_template: false,
     template_badge: null,
     engine_class: turnRoundFlowEngine.className,
@@ -174,24 +157,18 @@ export function createBlankTurnAwareFlow(name?: string): FlowGraph {
     end_node: {
       node_id: 'node-end',
       label: 'End',
-      position: { x: 500, y: 120 },
+      position: { x: 744, y: 120 },
     },
-    rounds: [
-      {
-        id: 'round_1',
-        order_index: 1,
-        short_label: 'R1',
-        title: 'Round 1 · Initial Pass',
-        turn_ids: ['turn_1_spec'],
-        auto_advance: true,
-      },
-    ],
+    rounds: [],
     turns: [
       {
         id: 'turn_1_spec',
         order_index: 1,
         title: '1 Spec',
-        description: 'Initial turn — add inputs or agents here',
+        description: 'Initial step — add agents or loops here',
+        output_name: 'spec',
+        output_kind: 'Text',
+        conversation_turns: null,
       },
     ],
     inputs: [
@@ -200,8 +177,8 @@ export function createBlankTurnAwareFlow(name?: string): FlowGraph {
         label: 'Workspace',
         media_kind: 'Workspace',
         value: makeWorkspaceValue('.'),
-        turn_id: 'turn_1_spec',
-        position: { x: 200, y: 100 },
+        turn_id: null,
+        position: { x: 164, y: 96 },
       },
     ],
     agents: [],

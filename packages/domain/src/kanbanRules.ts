@@ -62,6 +62,12 @@ export function isFlowCardProducing(
   graph: FlowGraph,
   agents?: readonly AgentProfile[],
 ): boolean {
+  if (
+    graph.ui_meta?.turns.some((turn) => turn.output_kind === 'Cards') === true
+  ) {
+    return true;
+  }
+
   const agentById = new Map<string, AgentProfile>();
   if (agents !== undefined) {
     for (const agent of agents) {

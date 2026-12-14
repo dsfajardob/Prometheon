@@ -190,14 +190,15 @@ export function formatTurnStatusLabel(status: TurnStatus): string {
 export function formatSessionStatusDotClass(status: SessionStatus): string {
   switch (status) {
     case 'Completed':
+      return 'bg-status-success';
     case 'Running':
-      return 'bg-emerald-400';
+      return 'bg-status-running';
     case 'NeedsYou':
-      return 'bg-amber-400';
+      return 'bg-status-warning';
     case 'Paused':
-      return 'bg-zinc-400';
+      return 'bg-status-idle';
     case 'Failed':
-      return 'bg-rose-400';
+      return 'bg-status-error';
     default: {
       const unreachable: never = status;
       return unreachable;

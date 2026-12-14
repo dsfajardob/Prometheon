@@ -19,13 +19,13 @@ export interface ExtractedSubmissionError {
 }
 
 export const TEXT_INPUT_BASE_CLASS: string =
-  'h-9 w-full rounded-lg border bg-[#0e0e11] px-3 text-sm text-zinc-100 placeholder:text-zinc-500 transition-colors focus:border-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-400/20 disabled:cursor-not-allowed disabled:border-zinc-800 disabled:bg-zinc-950/70 disabled:text-zinc-500';
+  'h-9 w-full rounded-lg border bg-card px-3 text-sm text-card-foreground placeholder:text-muted-foreground transition-colors focus:outline-none focus:ring-2 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground';
 
 export const TEXT_INPUT_NORMAL_BORDER: string =
-  'border-zinc-800 hover:border-zinc-700';
+  'border-input hover:border-border-strong focus:border-ring focus:ring-ring/25';
 
 export const TEXT_INPUT_ERROR_BORDER: string =
-  'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25';
+  'border-status-error/70 focus:border-status-error focus:ring-status-error/25';
 
 export function buildInputClassName(
   hasError: boolean,

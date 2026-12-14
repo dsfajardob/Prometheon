@@ -1,0 +1,379 @@
+import { useCallback, useRef, useState } from 'react';
+import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
+import { cn } from './classNames';
+
+export interface CardProps {
+  readonly className?: string | undefined;
+  readonly testId?: string | undefined;
+  readonly children: ReactNode;
+}
+
+export function Card(props: CardProps): ReactElement {
+  return (
+    <div
+      {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
+      className={cn(
+        'flex flex-col rounded-lg border border-border bg-card text-card-foreground shadow-2xs',
+        props.className,
+      )}
+    >
+      {props.children}
+    </div>
+  );
+}
+
+export function CardHeader(props: CardProps): ReactElement {
+  return (
+    <div
+      {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
+      className={cn('flex flex-col gap-1 border-b border-border px-4 py-3', props.className)}
+    >
+      {props.children}
+    </div>
+  );
+}
+
+export function CardTitle(props: CardProps): ReactElement {
+  return (
+    <h3
+      {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
+      className={cn('text-sm font-semibold tracking-tight text-card-foreground', props.className)}
+    >
+      {props.children}
+    </h3>
+  );
+}
+
+export function CardDescription(props: CardProps): ReactElement {
+  return (
+    <p
+      {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
+      className={cn('text-xs leading-relaxed text-muted-foreground', props.className)}
+    >
+      {props.children}
+    </p>
+  );
+}
+
+export function CardContent(props: CardProps): ReactElement {
+  return (
+    <div
+      {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
+      className={cn('p-4', props.className)}
+    >
+      {props.children}
+    </div>
+  );
+}
+
+export function CardFooter(props: CardProps): ReactElement {
+  return (
+    <div
+      {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
+      className={cn('flex items-center gap-2 border-t border-border px-4 py-3', props.className)}
+    >
+      {props.children}
+    </div>
+  );
+}
+
+export interface SeparatorProps {
+  readonly orientation?: 'horizontal' | 'vertical' | undefined;
+  readonly className?: string | undefined;
+}
+
+export function Separator(props: SeparatorProps): ReactElement {
+  const { orientation = 'horizontal', className } = props;
+  return (
+    <div
+      role="separator"
+      aria-orientation={orientation}
+      className={cn(
+        'shrink-0 bg-border',
+        orientation === 'horizontal' ? 'h-px w-full' : 'h-full w-px',
+        className,
+      )}
+    />
+  );
+}
+
+export interface SkeletonProps {
+  readonly className?: string | undefined;
+  readonly testId?: string | undefined;
+}
+
+export function Skeleton(props: SkeletonProps): ReactElement {
+  return (
+    <div
+      {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
+      className={cn('animate-pulse rounded-md bg-muted', props.className)}
+    />
+  );
+}
+
+export interface KbdProps {
+  readonly className?: string | undefined;
+  readonly children: ReactNode;
+}
+
+export function Kbd(props: KbdProps): ReactElement {
+  return (
+    <kbd
+      className={cn(
+        'inline-flex h-5 min-w-5 items-center justify-center rounded-sm border border-border bg-secondary px-1.5 font-mono text-[10px] font-medium text-secondary-foreground select-none',
+        props.className,
+      )}
+    >
+      {props.children}
+    </kbd>
+  );
+}
+
+export interface ScrollAreaProps {
+  readonly className?: string | undefined;
+  readonly testId?: string | undefined;
+  readonly children: ReactNode;
+}
+
+export function ScrollArea(props: ScrollAreaProps): ReactElement {
+  return (
+    <div
+      {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
+      className={cn('prometheon-sidebar-scroll overflow-auto', props.className)}
+    >
+      {props.children}
+    </div>
+  );
+}
+
+export interface EmptyProps {
+  readonly className?: string | undefined;
+  readonly testId?: string | undefined;
+  readonly children: ReactNode;
+}
+
+export function Empty(props: EmptyProps): ReactElement {
+  return (
+    <div
+      {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
+      className={cn(
+        'flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border bg-card/60 px-6 py-8 text-center',
+        props.className,
+      )}
+    >
+      {props.children}
+    </div>
+  );
+}
+
+export function EmptyHeader(props: EmptyProps): ReactElement {
+  return (
+    <div className={cn('flex flex-col items-center gap-1.5', props.className)}>
+      {props.children}
+    </div>
+  );
+}
+
+export interface EmptyMediaProps {
+  readonly variant?: 'default' | 'icon' | undefined;
+  readonly className?: string | undefined;
+  readonly children: ReactNode;
+}
+
+export function EmptyMedia(props: EmptyMediaProps): ReactElement {
+  const { variant = 'icon', className, children } = props;
+  return (
+    <div
+      className={cn(
+        variant === 'icon'
+          ? 'flex size-10 items-center justify-center rounded-lg border border-border bg-secondary text-muted-foreground [&_svg]:size-5'
+          : 'flex items-center justify-center',
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function EmptyTitle(props: EmptyProps): ReactElement {
+  return (
+    <h3 className={cn('text-sm font-semibold tracking-tight text-foreground', props.className)}>
+      {props.children}
+    </h3>
+  );
+}
+
+export function EmptyDescription(props: EmptyProps): ReactElement {
+  return (
+    <p className={cn('max-w-md text-xs leading-relaxed text-muted-foreground', props.className)}>
+      {props.children}
+    </p>
+  );
+}
+
+export function EmptyContent(props: EmptyProps): ReactElement {
+  return (
+    <div className={cn('flex flex-wrap items-center justify-center gap-2', props.className)}>
+      {props.children}
+    </div>
+  );
+}
+
+export interface AlertProps {
+  readonly variant?: 'default' | 'destructive' | 'warning' | 'success' | undefined;
+  readonly className?: string | undefined;
+  readonly testId?: string | undefined;
+  readonly children: ReactNode;
+}
+
+export function Alert(props: AlertProps): ReactElement {
+  const { variant = 'default', className, testId, children } = props;
+  const variantClass =
+    variant === 'destructive'
+      ? 'border-destructive/40 bg-destructive/10 text-destructive'
+      : variant === 'warning'
+        ? 'border-status-warning/40 bg-status-warning/10 text-status-warning'
+        : variant === 'success'
+          ? 'border-status-success/40 bg-status-success/10 text-status-success'
+          : 'border-border bg-card text-card-foreground';
+
+  return (
+    <div
+      role="alert"
+      {...(testId !== undefined ? { 'data-testid': testId } : {})}
+      className={cn('flex flex-col gap-1 rounded-lg border px-3.5 py-2.5 text-xs', variantClass, className)}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function AlertTitle(props: CardProps): ReactElement {
+  return (
+    <h4 className={cn('text-xs font-semibold tracking-tight', props.className)}>
+      {props.children}
+    </h4>
+  );
+}
+
+export function AlertDescription(props: CardProps): ReactElement {
+  return (
+    <div className={cn('text-xs leading-relaxed text-foreground/90', props.className)}>
+      {props.children}
+    </div>
+  );
+}
+
+export interface ResizablePanelGroupProps {
+  readonly orientation?: 'horizontal' | 'vertical' | undefined;
+  readonly className?: string | undefined;
+  readonly children: ReactNode;
+}
+
+export function ResizablePanelGroup(
+  props: ResizablePanelGroupProps,
+): ReactElement {
+  const { orientation = 'horizontal', className, children } = props;
+  return (
+    <div
+      data-orientation={orientation}
+      className={cn(
+        'flex min-h-0 min-w-0 flex-1 overflow-hidden',
+        orientation === 'vertical' ? 'flex-col' : 'flex-row',
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+export interface ResizablePanelProps {
+  readonly defaultSizePx?: number | undefined;
+  readonly minSizePx?: number | undefined;
+  readonly maxSizePx?: number | undefined;
+  readonly flex?: boolean | undefined;
+  readonly className?: string | undefined;
+  readonly children: ReactNode;
+}
+
+export function ResizablePanel(props: ResizablePanelProps): ReactElement {
+  const { defaultSizePx, flex = true, className, children } = props;
+  return (
+    <div
+      style={
+        defaultSizePx !== undefined
+          ? { width: `${String(defaultSizePx)}px` }
+          : undefined
+      }
+      className={cn(
+        'min-h-0 min-w-0 overflow-hidden',
+        flex && defaultSizePx === undefined ? 'flex-1' : 'shrink-0',
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+export interface ResizableHandleProps {
+  readonly orientation?: 'horizontal' | 'vertical' | undefined;
+  readonly onDelta?: ((deltaPx: number) => void) | undefined;
+  readonly className?: string | undefined;
+}
+
+export function ResizableHandle(props: ResizableHandleProps): ReactElement {
+  const { orientation = 'vertical', onDelta, className } = props;
+  const [dragging, setDragging] = useState<boolean>(false);
+  const lastPosRef = useRef<number>(0);
+
+  const handleMouseDown = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>): void => {
+      if (onDelta === undefined) {
+        return;
+      }
+      event.preventDefault();
+      setDragging(true);
+      lastPosRef.current =
+        orientation === 'vertical' ? event.clientX : event.clientY;
+
+      function onMove(moveEvent: globalThis.MouseEvent): void {
+        const current =
+          orientation === 'vertical' ? moveEvent.clientX : moveEvent.clientY;
+        const delta = current - lastPosRef.current;
+        lastPosRef.current = current;
+        if (delta !== 0 && onDelta !== undefined) {
+          onDelta(delta);
+        }
+      }
+
+      function onUp(): void {
+        setDragging(false);
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      }
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    [onDelta, orientation],
+  );
+
+  return (
+    <div
+      role="separator"
+      aria-orientation={orientation}
+      onMouseDown={handleMouseDown}
+      className={cn(
+        'shrink-0 bg-border transition-colors hover:bg-primary/45',
+        orientation === 'vertical'
+          ? 'w-1 cursor-col-resize'
+          : 'h-1 cursor-row-resize',
+        dragging ? 'bg-primary' : undefined,
+        className,
+      )}
+    />
+  );
+}

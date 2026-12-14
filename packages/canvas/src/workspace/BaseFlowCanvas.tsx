@@ -14,6 +14,7 @@ import type {
   BaseFlowSlotFlowNode,
   BaseFlowTerminalFlowNode,
 } from '@prometheon/nodes';
+import { useTheme } from '@prometheon/ui';
 import {
   Background,
   BackgroundVariant,
@@ -44,7 +45,7 @@ export interface BaseFlowCanvasProps {
   readonly className?: string | undefined;
 }
 
-const PRO_OPTIONS = { hideAttribution: true } as const;
+const PRO_OPTIONS = { hideAttribution: false } as const;
 
 const BASE_FLOW_NODE_TYPES: NodeTypes = {
   'base-flow-slot': BaseFlowSlotNode,
@@ -78,12 +79,12 @@ function createForwardEdge(
     animated: false,
     className: 'prometheon-edge-forward',
     style: {
-      stroke: '#38bdf8',
+      stroke: 'var(--edge-default)',
       strokeWidth: 2,
     },
     markerEnd: {
       type: MarkerType.ArrowClosed,
-      color: '#38bdf8',
+      color: 'var(--edge-default)',
       width: 16,
       height: 16,
     },
@@ -94,15 +95,15 @@ function createForwardEdge(
       ...edge,
       label,
       labelStyle: {
-        fill: '#bae6fd',
+        fill: 'var(--foreground)',
         fontSize: 10,
         fontWeight: 600,
-        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        fontFamily: 'var(--font-mono)',
       },
       labelBgStyle: {
-        fill: '#0f172a',
-        fillOpacity: 0.92,
-        stroke: '#38bdf8',
+        fill: 'var(--card)',
+        fillOpacity: 0.94,
+        stroke: 'var(--edge-active)',
         strokeWidth: 1,
       },
       labelBgPadding: [6, 3],
@@ -128,28 +129,28 @@ function createReviewLoopEdge(
     animated: true,
     className: 'prometheon-edge-loopback',
     style: {
-      stroke: '#f59e0b',
+      stroke: 'var(--status-warning)',
       strokeWidth: 2,
       strokeDasharray: '6 4',
     },
     label,
     labelStyle: {
-      fill: '#fcd34d',
+      fill: 'var(--foreground)',
       fontSize: 10,
       fontWeight: 600,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+      fontFamily: 'var(--font-mono)',
     },
     labelBgStyle: {
-      fill: '#0f172a',
-      fillOpacity: 0.92,
-      stroke: '#f59e0b',
+      fill: 'var(--card)',
+      fillOpacity: 0.94,
+      stroke: 'var(--status-warning)',
       strokeWidth: 1,
     },
     labelBgPadding: [6, 3],
     labelBgBorderRadius: 4,
     markerEnd: {
       type: MarkerType.ArrowClosed,
-      color: '#f59e0b',
+      color: 'var(--status-warning)',
       width: 16,
       height: 16,
     },
@@ -441,6 +442,8 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
     className,
   } = props;
 
+  const { resolvedTheme } = useTheme();
+
   const topology = useMemo<BaseFlowTopology>(
     () =>
       buildBaseFlowTopology({
@@ -467,8 +470,8 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
       data-flow-kind={flowView.template.kind}
       className={
         className !== undefined && className.length > 0
-          ? `relative h-[430px] w-full overflow-hidden rounded-xl border border-slate-800 bg-slate-950 ${className}`
-          : 'relative h-[430px] w-full overflow-hidden rounded-xl border border-slate-800 bg-slate-950'
+          ? `relative h-[430px] w-full overflow-hidden rounded-xl border border-border bg-canvas ${className}`
+          : 'relative h-[430px] w-full overflow-hidden rounded-xl border border-border bg-canvas'
       }
     >
       <ReactFlow<BaseFlowCanvasNode>
@@ -480,14 +483,14 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
         nodesConnectable={false}
         elementsSelectable={false}
         fitView
-        colorMode="dark"
+        colorMode={resolvedTheme}
         proOptions={PRO_OPTIONS}
       >
         <Background
           variant={BackgroundVariant.Dots}
           gap={20}
           size={1.2}
-          color="#1e293b"
+          color="var(--canvas-dots)"
         />
         <Controls showInteractive={false} />
       </ReactFlow>

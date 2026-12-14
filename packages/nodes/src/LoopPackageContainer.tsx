@@ -8,6 +8,7 @@ import type {
   FlowNode,
   LoopPolicy,
   NodeId,
+  NodeRunStatus,
   NodeRuntimeState,
   PortSpec,
 } from '@prometheon/contracts';
@@ -17,6 +18,7 @@ import {
   QuotaStatusBadge,
   TokenChip,
 } from '@prometheon/ui';
+import type { UiQuotaKind } from '@prometheon/ui';
 import { Handle, NodeResizer, Position } from '@xyflow/react';
 import { ArrowLeftRight, Plus } from 'lucide-react';
 import { joinClassNames } from './classNames';
@@ -165,21 +167,39 @@ function positionOutputPorts(
   };
 }
 
-function getInputHandleClass(port: PortSpec): string {
-  if (port.is_loop_feedback || port.id === CANONICAL_PORTS.LOOP_FEEDBACK) {
-    return '!bg-amber-400 hover:!bg-amber-300';
+function getLoopProgressFillClass(
+  status: NodeRunStatus | undefined,
+  quotaKind: UiQuotaKind | undefined,
+): string {
+  if (status === 'Failed' || quotaKind === 'Exhausted') {
+    return 'bg-status-error';
   }
-  return '!bg-zinc-500 hover:!bg-zinc-200';
+  if (status === 'RolledBack' || quotaKind === 'Warning') {
+    return 'bg-status-warning';
+  }
+  if (status === 'Running') {
+    return 'bg-status-running';
+  }
+  return 'bg-status-success';
 }
 
-function getOutputHandleClass(port: PortSpec): string {
-  if (port.id === CANONICAL_PORTS.LOOP_EXIT) {
-    return '!bg-emerald-400/85 hover:!bg-emerald-300';
+function getLoopStatusDotClass(
+  status: NodeRunStatus | undefined,
+  quotaKind: UiQuotaKind | undefined,
+): string {
+  if (status === 'Failed' || quotaKind === 'Exhausted') {
+    return 'bg-status-error';
   }
-  if (port.id === CANONICAL_PORTS.LOOP_CONTINUE) {
-    return '!bg-zinc-400 hover:!bg-zinc-200';
+  if (status === 'RolledBack' || quotaKind === 'Warning') {
+    return 'bg-status-warning';
   }
-  return '!bg-zinc-500 hover:!bg-zinc-200';
+  if (status === 'Running') {
+    return 'bg-status-running ring-2 ring-status-running/30 animate-pulse';
+  }
+  if (status === 'Succeeded') {
+    return 'bg-status-success';
+  }
+  return 'bg-status-idle';
 }
 
 export function LoopPackageContainer(
@@ -207,11 +227,15 @@ export function LoopPackageContainer(
   const activeBreakGuards: string[] = [];
   if (policy !== null) {
     activeBreakGuards.push(`${String(policy.max_iterations)} rounds`);
-    if (policy.max_duration_ms !== null && policy.max_duration_ms !== undefined) {
+    if (
+      policy.max_duration_ms !== null &&
+      policy.max_duration_ms !== undefined
+    ) {
       activeBreakGuards.push('timeout');
     }
     if (
-      (policy.max_loop_tokens !== null && policy.max_loop_tokens !== undefined) ||
+      (policy.max_loop_tokens !== null &&
+        policy.max_loop_tokens !== undefined) ||
       (policy.max_run_tokens !== null && policy.max_run_tokens !== undefined)
     ) {
       activeBreakGuards.push('token cap');
@@ -232,20 +256,18 @@ export function LoopPackageContainer(
       : undefined;
 
   const borderClass = selected
-    ? 'border-zinc-400 ring-1 ring-zinc-400/25'
-    : runtime?.status === 'Failed' ||
-        runtime?.status === 'RolledBack' ||
-        quotaUi?.kind === 'Exhausted'
-      ? 'border-rose-500/50'
-      : quotaUi?.kind === 'Warning'
-        ? 'border-amber-500/45'
+    ? 'border-primary'
+    : runtime?.status === 'Failed' || quotaUi?.kind === 'Exhausted'
+      ? 'border-status-error/65'
+      : runtime?.status === 'RolledBack' || quotaUi?.kind === 'Warning'
+        ? 'border-status-warning/60'
         : runtime?.status === 'Running'
-          ? 'border-sky-500/45'
-          : 'border-zinc-700/80 hover:border-zinc-600';
+          ? 'border-status-running'
+          : runtime?.status === 'Succeeded'
+            ? 'border-status-success/55'
+            : 'border-border hover:border-border-strong';
 
-  const isLoopDone =
-    runtime !== undefined &&
-    (runtime.status === 'Succeeded' || runtime.breakReason !== null);
+  const isLoopSucceeded = runtime?.status === 'Succeeded';
 
   const trimmedError =
     runtime !== undefined && runtime.error !== null ? runtime.error.trim() : '';
@@ -256,7 +278,10 @@ export function LoopPackageContainer(
     runtime !== undefined ? Math.max(0, runtime.iteration) : 0;
   const progressPercent =
     maxIterations !== undefined
-      ? Math.min(100, Math.max(0, Math.round((currentIteration / maxIterations) * 100)))
+      ? Math.min(
+          100,
+          Math.max(0, Math.round((currentIteration / maxIterations) * 100)),
+        )
       : 0;
 
   const predicateCount = policy !== null ? policy.until_data.length : 0;
@@ -276,7 +301,7 @@ export function LoopPackageContainer(
       data-selected={selected ? 'true' : 'false'}
       data-testid={`node-card-${node.id}`}
       className={joinClassNames(
-        'group/loop relative flex h-full w-full min-h-[300px] min-w-[460px] flex-col rounded-xl border border-dashed bg-[#0d0e12]/90 text-zinc-100 transition-colors',
+        'prometheon-node-card group/loop relative flex h-full w-full min-h-[300px] min-w-[460px] flex-col rounded-xl border border-dashed bg-card/95 text-card-foreground transition-[border-color,box-shadow,background-color]',
         borderClass,
       )}
     >
@@ -284,25 +309,25 @@ export function LoopPackageContainer(
         isVisible={selected}
         minWidth={460}
         minHeight={300}
-        color="#71717a"
-        handleClassName="!h-2 !w-2 !rounded-sm !border-zinc-400 !bg-[#121317]"
-        lineClassName="!border-zinc-500/50"
+        color="var(--border-strong)"
+        handleClassName="!h-2 !w-2 !rounded-sm !border-border-strong !bg-card"
+        lineClassName="!border-border-strong/60"
       />
 
       {/* Compact Single-Row 40px Header */}
-      <header className="flex h-[40px] shrink-0 items-center justify-between gap-2 overflow-hidden rounded-t-xl border-b border-zinc-800/80 px-3">
+      <header className="flex h-[40px] shrink-0 items-center justify-between gap-2 overflow-hidden rounded-t-xl border-b border-border px-3">
         <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
           <ArrowLeftRight
-            className="h-3.5 w-3.5 shrink-0 text-zinc-400"
+            className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
             aria-hidden="true"
           />
-          <span className="truncate text-xs font-semibold leading-4 tracking-tight text-zinc-100">
+          <span className="truncate text-xs font-semibold leading-4 tracking-tight text-card-foreground">
             {node.label}
           </span>
-          {isLoopDone ? (
+          {isLoopSucceeded ? (
             <span
               aria-hidden="true"
-              className="shrink-0 text-xs font-semibold text-emerald-400"
+              className="shrink-0 text-xs font-semibold text-status-success"
             >
               ✓
             </span>
@@ -313,7 +338,7 @@ export function LoopPackageContainer(
           {activeBreakGuards.length > 0 ? (
             <span
               data-testid={`loop-guards-summary-${node.id}`}
-              className="truncate font-mono text-[10px] leading-4 text-zinc-400"
+              className="truncate font-mono text-[10px] leading-4 tabular-nums text-muted-foreground"
             >
               {activeBreakGuards.join(' · ')}
             </span>
@@ -322,12 +347,12 @@ export function LoopPackageContainer(
           {runtime !== undefined ? (
             <div className="flex shrink-0 items-center gap-1.5">
               {maxIterations !== undefined ? (
-                <div className="inline-flex items-center gap-1.5 rounded border border-zinc-800 bg-[#14151a] px-1.5 py-0.5">
+                <div className="inline-flex items-center gap-1.5 rounded border border-border bg-muted px-1.5 py-0.5">
                   <span
                     data-testid={`node-iteration-${node.id}`}
-                    className="font-mono text-[10px] font-medium leading-4 whitespace-nowrap tabular-nums text-zinc-300"
+                    className="font-mono text-[10px] font-medium leading-4 whitespace-nowrap tabular-nums text-foreground"
                   >
-                    {`iter ${String(currentIteration)} / ${String(maxIterations)}`}
+                    {`round ${String(currentIteration)} / ${String(maxIterations)}`}
                   </span>
                   <div
                     role="progressbar"
@@ -336,10 +361,13 @@ export function LoopPackageContainer(
                     aria-valuemax={maxIterations}
                     aria-valuenow={Math.min(currentIteration, maxIterations)}
                     data-testid={`loop-iteration-progress-${node.id}`}
-                    className="h-1 w-10 overflow-hidden rounded-full bg-zinc-800"
+                    className="h-1 w-10 overflow-hidden rounded-full bg-secondary"
                   >
                     <div
-                      className="h-full rounded-full bg-emerald-400/80 transition-all duration-300"
+                      className={joinClassNames(
+                        'h-full rounded-full transition-[width] duration-300',
+                        getLoopProgressFillClass(runtime.status, quotaUi?.kind),
+                      )}
                       style={{ width: `${String(progressPercent)}%` }}
                     />
                   </div>
@@ -347,9 +375,9 @@ export function LoopPackageContainer(
               ) : (
                 <span
                   data-testid={`node-iteration-${node.id}`}
-                  className="rounded border border-zinc-800 bg-[#14151a] px-1.5 py-0.5 font-mono text-[10px] leading-4 tabular-nums text-zinc-300"
+                  className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] leading-4 tabular-nums text-foreground"
                 >
-                  {`iter ${String(currentIteration)}`}
+                  {`round ${String(currentIteration)}`}
                 </span>
               )}
 
@@ -386,12 +414,21 @@ export function LoopPackageContainer(
                 event.stopPropagation();
                 onAddStepInsideLoop(node.id);
               }}
-              className="nodrag nopan inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-zinc-700/80 bg-[#14151a] px-2 py-0.5 text-[10px] font-medium leading-4 text-zinc-300 transition-colors hover:border-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
+              className="nodrag nopan inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-border bg-secondary px-2 py-0.5 text-[10px] font-medium leading-4 text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
             >
               <Plus className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-              <span>Step</span>
+              <span>Agent</span>
             </button>
           ) : null}
+
+          <span
+            aria-hidden="true"
+            data-testid={`node-status-dot-${node.id}`}
+            className={joinClassNames(
+              'size-2 shrink-0 rounded-full',
+              getLoopStatusDotClass(runtime?.status, quotaUi?.kind),
+            )}
+          />
         </div>
 
         {/* Accessible screen-reader metadata preserving full policy & contract selectors */}
@@ -407,7 +444,7 @@ export function LoopPackageContainer(
           {runtime === undefined && maxIterations !== undefined ? (
             <>
               <span data-testid={`node-iteration-${node.id}`}>
-                {`iter ${String(currentIteration)} / ${String(maxIterations)}`}
+                {`round ${String(currentIteration)} / ${String(maxIterations)}`}
               </span>
               <div
                 role="progressbar"
@@ -430,7 +467,7 @@ export function LoopPackageContainer(
           {policy !== null ? (
             <>
               <span data-testid={`loop-max-iters-${node.id}`}>
-                {`max ${String(policy.max_iterations)} ${policy.max_iterations === 1 ? 'iter' : 'iters'}`}
+                {`max ${String(policy.max_iterations)} ${policy.max_iterations === 1 ? 'round' : 'rounds'}`}
               </span>
               <span data-testid={`loop-timeout-${node.id}`}>{timeoutText}</span>
               <span data-testid={`loop-token-budget-${node.id}`}>
@@ -456,18 +493,18 @@ export function LoopPackageContainer(
         </div>
       </header>
 
-      {/* Sober Inner Container & Edge Micro-Handle Rails */}
+      {/* Recessed Inner Execution Well & Accessible 14px Port Handle Rails */}
       <div className="relative flex min-h-[200px] flex-1">
         <div
           data-testid={`loop-package-grid-${node.id}`}
-          className="relative flex-1 overflow-hidden rounded-b-xl bg-[#0d0e12]/90"
+          className="relative flex-1 overflow-hidden rounded-b-xl bg-muted/65"
         >
           {stepCount === 0 ? (
             <div
               data-testid={`loop-empty-grid-hint-${node.id}`}
               className="pointer-events-none absolute inset-0 flex items-center justify-center px-16 py-10"
             >
-              <div className="max-w-sm rounded-xl border border-dashed border-zinc-700/75 bg-[#121317]/85 px-4 py-3 text-center text-xs leading-relaxed text-zinc-400">
+              <div className="max-w-sm rounded-xl border border-dashed border-border bg-card/90 px-4 py-3 text-center text-xs leading-relaxed text-muted-foreground">
                 No steps packaged in this loop yet — click + Add Step or wire
                 continue → Harness → feedback
               </div>
@@ -478,33 +515,37 @@ export function LoopPackageContainer(
             <p
               data-testid={`node-error-${node.id}`}
               title={trimmedError}
-              className="pointer-events-none absolute bottom-1.5 left-3 z-10 max-w-[320px] truncate rounded border border-rose-500/40 bg-rose-950/60 px-2 py-0.5 font-mono text-[10px] leading-4 text-rose-300"
+              className="pointer-events-none absolute bottom-1.5 left-3 z-10 max-w-[320px] truncate rounded border border-status-error/40 bg-status-error/12 px-2 py-0.5 font-mono text-[10px] leading-4 text-status-error"
             >
               {trimmedError}
             </p>
           ) : null}
         </div>
 
-        {/* Outer Left Input Micro-Handles */}
+        {/* Outer Left Input Handles */}
         {positionedInputs.map(({ port, topPercent }) => {
           const portTitle = `${port.label} (${port.data_type})`;
+          const isFeedback =
+            port.is_loop_feedback || port.id === CANONICAL_PORTS.LOOP_FEEDBACK;
           return (
             <div
               key={port.id}
               data-testid={`port-row-in-${port.id}`}
               data-port-rail="outer-left"
               style={{ top: `${String(topPercent)}%` }}
-              className="pointer-events-none absolute left-0 z-20 flex h-2 w-2 -translate-y-1/2 items-center"
+              className="pointer-events-none absolute left-0 z-20 flex h-3.5 w-3.5 -translate-y-1/2 items-center"
             >
               <Handle
                 type="target"
                 position={Position.Left}
                 id={port.id}
                 title={portTitle}
-                className={joinClassNames(
-                  '!pointer-events-auto !h-1.5 !w-1.5 !min-h-0 !min-w-0 !border !border-zinc-950 transition-transform hover:!scale-150',
-                  getInputHandleClass(port),
-                )}
+                data-port-type={port.data_type}
+                data-port-direction="Input"
+                data-port-node-id={node.id}
+                data-port-id={port.id}
+                {...(isFeedback ? { 'data-port-feedback': 'true' } : {})}
+                className="prometheon-port-handle !pointer-events-auto"
               />
               <span
                 className="sr-only"
@@ -518,7 +559,7 @@ export function LoopPackageContainer(
           );
         })}
 
-        {/* Inner Left Dispatch Output Micro-Handle (continue -> leftmost packaged step) */}
+        {/* Inner Left Dispatch Output Handle (continue -> leftmost packaged step) */}
         {innerLeftOutputs.map(({ port, topPercent }) => {
           const portTitle = `${port.label} (${port.data_type})`;
           return (
@@ -527,17 +568,18 @@ export function LoopPackageContainer(
               data-testid={`port-row-out-${port.id}`}
               data-port-rail="inner-left"
               style={{ top: `${String(topPercent)}%` }}
-              className="pointer-events-none absolute left-2 z-20 flex h-2 w-2 -translate-y-1/2 items-center"
+              className="pointer-events-none absolute left-2 z-20 flex h-3.5 w-3.5 -translate-y-1/2 items-center"
             >
               <Handle
                 type="source"
                 position={Position.Right}
                 id={port.id}
                 title={portTitle}
-                className={joinClassNames(
-                  '!pointer-events-auto !h-1.5 !w-1.5 !min-h-0 !min-w-0 !border !border-zinc-950 transition-transform hover:!scale-150',
-                  getOutputHandleClass(port),
-                )}
+                data-port-type={port.data_type}
+                data-port-direction="Output"
+                data-port-node-id={node.id}
+                data-port-id={port.id}
+                className="prometheon-port-handle !pointer-events-auto"
               />
               <span
                 className="sr-only"
@@ -551,26 +593,29 @@ export function LoopPackageContainer(
           );
         })}
 
-        {/* Outer Right Output Micro-Handles */}
+        {/* Outer Right Output Handles */}
         {outerRightOutputs.map(({ port, topPercent }) => {
           const portTitle = `${port.label} (${port.data_type})`;
+          const isExit = port.id === CANONICAL_PORTS.LOOP_EXIT;
           return (
             <div
               key={port.id}
               data-testid={`port-row-out-${port.id}`}
               data-port-rail="outer-right"
               style={{ top: `${String(topPercent)}%` }}
-              className="pointer-events-none absolute right-0 z-20 flex h-2 w-2 -translate-y-1/2 items-center justify-end"
+              className="pointer-events-none absolute right-0 z-20 flex h-3.5 w-3.5 -translate-y-1/2 items-center justify-end"
             >
               <Handle
                 type="source"
                 position={Position.Right}
                 id={port.id}
                 title={portTitle}
-                className={joinClassNames(
-                  '!pointer-events-auto !h-1.5 !w-1.5 !min-h-0 !min-w-0 !border !border-zinc-950 transition-transform hover:!scale-150',
-                  getOutputHandleClass(port),
-                )}
+                data-port-type={port.data_type}
+                data-port-direction="Output"
+                data-port-node-id={node.id}
+                data-port-id={port.id}
+                {...(isExit ? { 'data-port-exit': 'true' } : {})}
+                className="prometheon-port-handle !pointer-events-auto"
               />
               <span
                 className="sr-only"

@@ -123,10 +123,32 @@ function validateFlows(flowEntries, knownAgentIds, errors) {
     if (!Array.isArray(data.loops)) errors.push(`${fileName}: loops must be an array`);
     if (!Array.isArray(data.connections)) errors.push(`${fileName}: connections must be an array`);
 
+    const VALID_OUTPUT_KINDS = new Set(['Any', 'Code', 'Asset', 'Cards', 'Verdict', 'Text', 'Data']);
     const turnIds = new Set();
     for (const turn of turns) {
       if (isNonNullObject(turn) && typeof turn.id === 'string' && turn.id.length > 0) {
         turnIds.add(turn.id);
+        if (
+          turn.output_name !== undefined &&
+          turn.output_name !== null &&
+          (typeof turn.output_name !== 'string' || turn.output_name.trim().length === 0)
+        ) {
+          errors.push(`${fileName}: turn '${turn.id}' output_name must be a non-empty string when present`);
+        }
+        if (
+          turn.output_kind !== undefined &&
+          turn.output_kind !== null &&
+          !VALID_OUTPUT_KINDS.has(turn.output_kind)
+        ) {
+          errors.push(`${fileName}: turn '${turn.id}' has invalid output_kind '${String(turn.output_kind)}'`);
+        }
+        if (
+          turn.conversation_turns !== undefined &&
+          turn.conversation_turns !== null &&
+          (!Number.isInteger(turn.conversation_turns) || turn.conversation_turns < 1)
+        ) {
+          errors.push(`${fileName}: turn '${turn.id}' conversation_turns must be an integer >= 1 when present`);
+        }
       } else {
         errors.push(`${fileName}: turn missing valid string id`);
       }

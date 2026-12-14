@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { joinClassNames } from './classNames';
+import { cn } from './classNames';
 
 export interface IdenticonCellsResult {
   readonly color: string;
@@ -20,19 +20,19 @@ const FNV1A_32_PRIME = 0x01000193;
 const GRID_SIZE = 5;
 const CENTER_CELL_INDEX = 12;
 const DEFAULT_SIZE = 36;
-const DEFAULT_COLOR = '#22d3ee';
+const DEFAULT_COLOR = 'oklch(0.585 0.145 238)';
 
 const IDENTICON_PALETTE: readonly string[] = [
-  '#22d3ee', // cyan-400
-  '#34d399', // emerald-400
-  '#a78bfa', // violet-400
-  '#fbbf24', // amber-400
-  '#fb7185', // rose-400
-  '#38bdf8', // sky-400
-  '#2dd4bf', // teal-400
-  '#818cf8', // indigo-400
-  '#f472b6', // pink-400
-  '#a3e635', // lime-400
+  'oklch(0.585 0.145 238)',
+  'oklch(0.600 0.145 162)',
+  'oklch(0.555 0.185 288)',
+  'oklch(0.660 0.165 68)',
+  'oklch(0.575 0.200 22)',
+  'oklch(0.540 0.195 268)',
+  'oklch(0.610 0.135 185)',
+  'oklch(0.520 0.230 272)',
+  'oklch(0.590 0.175 340)',
+  'oklch(0.640 0.160 132)',
 ];
 
 function fnv1a32(input: string): number {
@@ -100,8 +100,8 @@ export function IdenticonAvatar(props: IdenticonAvatarProps): ReactElement {
         height={safeSize}
         data-seed={seed}
         {...(testId !== undefined ? { 'data-testid': testId } : {})}
-        className={joinClassNames(
-          'shrink-0 rounded-lg border border-slate-700/80 bg-slate-900 object-cover',
+        className={cn(
+          'shrink-0 rounded-md border border-border bg-muted object-cover',
           className,
         )}
       />
@@ -119,12 +119,12 @@ export function IdenticonAvatar(props: IdenticonAvatarProps): ReactElement {
       width={safeSize}
       height={safeSize}
       viewBox="0 0 60 60"
-      className={joinClassNames(
-        'shrink-0 rounded-lg border border-slate-700/80 bg-slate-900',
+      className={cn(
+        'shrink-0 rounded-md border border-border bg-muted',
         className,
       )}
     >
-      <rect x={0} y={0} width={60} height={60} fill="#0f172a" />
+      <rect x={0} y={0} width={60} height={60} fill="var(--muted)" />
       {cells.map((active, index) => {
         if (!active) {
           return null;

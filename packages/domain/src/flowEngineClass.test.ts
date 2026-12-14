@@ -4,11 +4,14 @@ import type { AgentProfile, FlowGraph } from '@prometheon/contracts';
 import { useFlowGraphStore } from './flowGraphStore';
 import {
   autoLayoutFlowGraph,
+  deriveDefaultStepOutputName,
+  formatFlowStepOutputBadge,
   getFlowEngineClass,
   getNodeCardDimensions,
   hasNodeCardOverlap,
   INTER_BLOCK_GAP_X,
   INTER_ROW_CORRIDOR_Y,
+  resolveFlowStepOutputSpec,
   TURN_GROUP_CONSULT_FOOTER_HEIGHT,
   TURN_GROUP_MIN_HEIGHT,
   TURN_GROUP_MIN_WIDTH,
@@ -93,9 +96,15 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     expect(config.is_template).toBe(true);
     expect(config.start_node.node_id).toBe('node-start');
     expect(config.end_node.node_id).toBe('node-end');
-    expect(config.rounds).toHaveLength(3);
+    expect(config.rounds).toHaveLength(0);
     expect(config.turns).toHaveLength(5);
+    expect(config.turns[0]?.output_name).toBe('spec');
+    expect(config.turns[0]?.output_kind).toBe('Text');
+    expect(config.turns[0]?.conversation_turns).toBe(4);
+    expect(config.turns[1]?.output_name).toBe('cards');
+    expect(config.turns[1]?.output_kind).toBe('Cards');
     expect(config.loops).toHaveLength(1);
+    expect(config.loops[0]?.node_id).toBe('dev-loop');
     expect(turnRoundFlowEngine.validateConfigFile(config)).toEqual([]);
 
     const tplDoc = turnRoundFlowEngine.buildConfigFileDocument(sf);
@@ -144,31 +153,22 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     const turn4 = containers[3]!;
     const turn5 = containers[4]!;
 
-    expect(turn1.consultAgentNames).toEqual(['Backend Dev', 'Frontend Dev']);
-    expect(turn2.consultAgentNames).toEqual([
-      'Architect',
-      'Backend Dev',
-      'Frontend Dev',
-    ]);
+    expect(turn1.consultAgentNames).toEqual([]);
+    expect(turn2.consultAgentNames).toEqual([]);
     expect(turn3.consultAgentNames).toEqual(['Architect', 'PM']);
     expect(turn4.consultAgentNames).toEqual([]);
     expect(turn5.consultAgentNames).toEqual(['Architect', 'PM']);
 
     // Footer height adds TURN_GROUP_CONSULT_FOOTER_HEIGHT (48px) when consultAgentNames.length > 0
+    expect(turn2.height).toBe(TURN_GROUP_MIN_HEIGHT);
     expect(turn4.height).toBe(TURN_GROUP_MIN_HEIGHT);
-    expect(turn2.height).toBe(
-      TURN_GROUP_PAD_TOP +
-        96 +
-        TURN_GROUP_PAD_BOTTOM +
-        TURN_GROUP_CONSULT_FOOTER_HEIGHT,
-    );
     expect(turn5.height).toBe(
       TURN_GROUP_PAD_TOP +
         96 +
         TURN_GROUP_PAD_BOTTOM +
         TURN_GROUP_CONSULT_FOOTER_HEIGHT,
     );
-    expect(turn2.height - turn4.height).toBe(38);
+    expect(turn5.height - turn4.height).toBe(38);
 
     for (let i = 0; i < containers.length; i += 1) {
       for (let j = i + 1; j < containers.length; j += 1) {
@@ -204,15 +204,17 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     const startNode = sf.nodes.find((n) => 'Start' in n.kind)!;
     const inputNode = sf.nodes.find((n) => 'Input' in n.kind)!;
     const loopNode = sf.nodes.find((n) => 'LoopController' in n.kind)!;
-    const autoGateNode = sf.nodes.find(
-      (n) => 'Harness' in n.kind && n.ui_meta?.gate_role === 'AutoDecision',
-    )!;
     const reviewGateNode = sf.nodes.find(
       (n) => 'Harness' in n.kind && n.ui_meta?.gate_role === 'HumanReview',
     )!;
     const agentNode = sf.nodes.find(
       (n) => 'Harness' in n.kind && n.ui_meta?.gate_role === null,
     )!;
+    const autoGateNode = {
+      ...reviewGateNode,
+      id: 'synthetic-auto-gate',
+      ui_meta: { ...reviewGateNode.ui_meta, gate_role: 'AutoDecision' as const },
+    };
 
     expect(getNodeCardDimensions(startNode)).toEqual({ width: 96, height: 38 });
     expect(getNodeCardDimensions(inputNode)).toEqual({
@@ -272,7 +274,8 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     expect(copy.id).not.toBe(sf.id);
     expect(copy.name).toBe('Software Factory Copy');
     expect(copy.ui_meta?.is_template).toBe(false);
-    expect(copy.ui_meta?.active_round_id).toBe('round_3');
+    expect(copy.ui_meta?.active_round_id).toBeNull();
+    expect(copy.ui_meta?.turns[0]?.output_name).toBe('spec');
     expect(validateFlowGraph(copy)).toEqual([]);
 
     const templateCopy = turnRoundFlowEngine.duplicateFlowGraph(copy, {
@@ -298,8 +301,13 @@ describe('Declarative built-in FlowConfigFile templates and blank flows', () => 
     for (const def of defs) {
       expect(def.schema_version).toBe(1);
       expect(def.engine_class).toBe('TurnRoundFlowEngine');
-      expect(def.rounds.length).toBeGreaterThanOrEqual(1);
+      expect(def.rounds).toEqual([]);
       expect(def.turns.length).toBeGreaterThanOrEqual(1);
+      for (const step of def.turns) {
+        expect(step.output_name?.trim().length).toBeGreaterThan(0);
+        expect(step.output_kind).toBeTruthy();
+      }
+      expect(def.inputs.every((inp) => inp.turn_id === null)).toBe(true);
       expect(def.start_node.node_id).toBe('node-start');
       expect(
         def.connections.some(
@@ -312,32 +320,33 @@ describe('Declarative built-in FlowConfigFile templates and blank flows', () => 
     }
 
     const sfGraph = graphs[0]!;
-    expect(sfGraph.ui_meta?.active_round_id).toBe('round_3');
-    expect(sfGraph.ui_meta?.rounds?.map((r) => r.short_label)).toEqual([
-      'R1',
-      'R2',
-      'R3',
+    expect(sfGraph.ui_meta?.active_round_id).toBeNull();
+    expect(sfGraph.ui_meta?.rounds).toEqual([]);
+    expect(
+      sfGraph.ui_meta?.turns.map((step) =>
+        formatFlowStepOutputBadge(resolveFlowStepOutputSpec(step, [])),
+      ),
+    ).toEqual([
+      'spec · Text',
+      'cards · Cards',
+      'implementation · Code',
+      'review_verdict · Verdict',
+      'release_docs · Text',
     ]);
-    expect(sfGraph.ui_meta?.rounds?.[0]?.turn_ids).toEqual([
-      'turn_1_spec',
-      'turn_2_plan',
-    ]);
-    expect(sfGraph.ui_meta?.rounds?.[1]?.turn_ids).toEqual([
-      'turn_3_impl',
-      'turn_4_assets',
-    ]);
-    expect(sfGraph.ui_meta?.rounds?.[2]?.turn_ids).toEqual(['turn_5_ship']);
-    expect(sfGraph.ui_meta?.rounds?.[2]?.auto_advance).toBe(true);
+    expect(deriveDefaultStepOutputName('2 Planning & Cards', 2)).toBe(
+      'planning_cards',
+    );
     expect(
       sfGraph.edges.some((e) => e.interaction === 'NextRound'),
-    ).toBe(true);
+    ).toBe(false);
 
     const blank = createBlankTurnAwareFlow('My Blank Flow');
     expect(blank.name).toBe('My Blank Flow');
     expect(blank.nodes.some((n) => 'Start' in n.kind)).toBe(true);
     expect(blank.nodes.some((n) => 'End' in n.kind)).toBe(true);
     expect(blank.ui_meta?.turns.map((t) => t.title)).toEqual(['1 Spec']);
-    expect(blank.ui_meta?.rounds?.map((r) => r.short_label)).toEqual(['R1']);
+    expect(blank.ui_meta?.turns[0]?.output_name).toBe('spec');
+    expect(blank.ui_meta?.rounds).toEqual([]);
     expect(validateFlowGraph(blank)).toEqual([]);
 
     const instantiated = instantiateFlowFromTemplate(
@@ -346,7 +355,7 @@ describe('Declarative built-in FlowConfigFile templates and blank flows', () => 
     );
     expect(instantiated.nodes.some((n) => 'Start' in n.kind)).toBe(true);
     expect(instantiated.nodes.some((n) => 'End' in n.kind)).toBe(true);
-    expect(instantiated.ui_meta?.rounds?.length).toBeGreaterThanOrEqual(1);
+    expect(instantiated.ui_meta?.rounds).toEqual([]);
     expect(validateFlowGraph(instantiated)).toEqual([]);
   });
 });
@@ -358,8 +367,10 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
 
   it('supports addFlowRound, setActiveFlowRound, removeFlowRound, and ensureStartAndEndNodes', () => {
     const initialRounds = useFlowGraphStore.getState().flowUiMeta?.rounds ?? [];
-    expect(initialRounds).toHaveLength(1);
+    expect(initialRounds).toHaveLength(0);
 
+    const r1 = useFlowGraphStore.getState().addFlowRound('Round 1', ['turn_1_spec']);
+    expect(r1.short_label).toBe('R1');
     const r2 = useFlowGraphStore.getState().addFlowRound();
     expect(r2.short_label).toBe('R2');
     expect(r2.title).toBe('Round 2');
@@ -368,15 +379,37 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
       r2.id,
     );
 
-    useFlowGraphStore.getState().setActiveFlowRound('round_1');
+    useFlowGraphStore.getState().setActiveFlowRound(r1.id);
     expect(useFlowGraphStore.getState().flowUiMeta?.active_round_id).toBe(
-      'round_1',
+      r1.id,
     );
 
-    // Add a second turn and test addFlowRound(title, turnIds) + updateFlowRound + empty turn container
+    // Add a second step and test updateFlowStep + Undo + addFlowRound + empty step container
     const addedTurn = useFlowGraphStore
       .getState()
       .addFlowTurn('2 Build', 'Build deliverables');
+    expect(addedTurn.output_name).toBe('build');
+    expect(addedTurn.output_kind).toBe('Text');
+
+    useFlowGraphStore.getState().updateFlowStep(addedTurn.id, {
+      output_name: 'release bundle',
+      output_kind: 'Code',
+      conversation_turns: 3,
+    });
+    const patchedStep = useFlowGraphStore
+      .getState()
+      .flowUiMeta?.turns.find((t) => t.id === addedTurn.id);
+    expect(patchedStep?.output_name).toBe('release_bundle');
+    expect(patchedStep?.output_kind).toBe('Code');
+    expect(patchedStep?.conversation_turns).toBe(3);
+
+    expect(useFlowGraphStore.getState().undoGraphMutation()).toBe(true);
+    const undoneStep = useFlowGraphStore
+      .getState()
+      .flowUiMeta?.turns.find((t) => t.id === addedTurn.id);
+    expect(undoneStep?.output_name).toBe('build');
+    expect(undoneStep?.output_kind).toBe('Text');
+    expect(undoneStep?.conversation_turns).toBeNull();
     const containersWithEmpty = turnRoundFlowEngine.computeTurnGroupContainers(
       useFlowGraphStore.getState().toFlowGraph(),
     );
@@ -443,7 +476,7 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
     expect(firstNode.ui_meta?.agent_name).toBe('Backend Dev');
     expect(firstNode.ui_meta?.agent_output_kind).toBe('Code');
     expect(firstNode.ui_meta?.turn_id).toBe('turn_2_impl');
-    expect(firstNode.ui_meta?.round_id).toBe('round_1');
+    expect(firstNode.ui_meta?.round_id).toBeNull();
     if ('Harness' in firstNode.kind) {
       expect(firstNode.kind.Harness.cli_bin).toBe('codex');
     }
@@ -549,7 +582,7 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
     // 4. updateEdgeModeAndInteraction: allow valid Forward interaction change & reject invalid LoopBack target
     const handoffEdge = useFlowGraphStore
       .getState()
-      .edges.find((e) => e.id === 'edge-sf-arch-pm')!;
+      .edges.find((e) => e.id === 'edge-sf-spec-to-pm')!;
     const invalidLoopBack = useFlowGraphStore
       .getState()
       .updateEdgeModeAndInteraction(handoffEdge.id, 'LoopBack');

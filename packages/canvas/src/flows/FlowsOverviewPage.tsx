@@ -18,7 +18,6 @@ import {
   FileCode2,
   FolderOpen,
   Layers,
-  Plus,
   Sparkles,
   Trash2,
   Upload,
@@ -87,7 +86,9 @@ type PendingConfirmState =
       readonly template: FlowGraph;
     };
 
-function extractTemplateOutputKinds(template: FlowGraph): readonly OutputKind[] {
+function extractTemplateOutputKinds(
+  template: FlowGraph,
+): readonly OutputKind[] {
   const seen = new Set<OutputKind>();
   const ordered: OutputKind[] = [];
   for (const node of template.nodes) {
@@ -105,12 +106,16 @@ function extractTemplateOutputKinds(template: FlowGraph): readonly OutputKind[] 
 
 function getOrderedTurns(graph: FlowGraph): readonly FlowTurnDef[] {
   const turns = graph.ui_meta?.turns ?? [];
-  return [...turns].sort((left, right) => left.order_index - right.order_index);
+  return [...turns].sort(
+    (left, right) => left.order_index - right.order_index,
+  );
 }
 
 function getOrderedRounds(graph: FlowGraph): readonly FlowRoundDef[] {
   const rounds = graph.ui_meta?.rounds ?? [];
-  return [...rounds].sort((left, right) => left.order_index - right.order_index);
+  return [...rounds].sort(
+    (left, right) => left.order_index - right.order_index,
+  );
 }
 
 export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
@@ -265,19 +270,22 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
   return (
     <div
       data-testid="flows-overview-page"
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-[#0b0b0d] text-zinc-100"
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-background text-foreground"
     >
       <div className="mx-auto w-full max-w-7xl space-y-8 px-6 py-6">
         {/* Page Header */}
-        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800/80 pb-5">
+        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-5">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <Layers className="h-4 w-4 text-zinc-400" aria-hidden="true" />
-              <h1 className="text-lg font-semibold tracking-tight text-zinc-100">
+              <Layers
+                className="h-4 w-4 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <h1 className="text-lg font-semibold tracking-tight text-foreground">
                 Flows
               </h1>
             </div>
-            <p className="text-xs text-zinc-400">
+            <p className="text-xs text-muted-foreground">
               Open a created flow or instantiate a pre-configured multi-turn
               template into the dedicated graph editor.
             </p>
@@ -304,7 +312,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-200">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-foreground">
                 Created Flows
               </h2>
               <Badge tone="neutral" testId="flows-created-count">
@@ -331,17 +339,16 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                 onClick={onCreateNewFlow}
                 testId="flows-create-new"
               >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>+ New Flow</span>
               </Button>
             </div>
           </div>
 
           {createdItems.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-zinc-800 bg-[#121215]/70 px-4 py-6 text-center text-xs text-zinc-400">
+            <div className="rounded-xl border border-dashed border-border bg-card/70 px-4 py-6 text-center text-xs text-muted-foreground">
               No created or saved flows yet. Click{' '}
-              <span className="font-semibold text-zinc-200">+ New Flow</span> or
-              instantiate a template below.
+              <span className="font-semibold text-foreground">+ New Flow</span>{' '}
+              or instantiate a template below.
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -354,17 +361,17 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                     data-testid={`created-flow-card-${item.id}`}
                     className={
                       isActive
-                        ? 'flex flex-col justify-between gap-3 rounded-xl border border-zinc-600 bg-[#121215] p-4 shadow-sm'
-                        : 'flex flex-col justify-between gap-3 rounded-xl border border-zinc-800/90 bg-[#121215] p-4 transition-colors hover:border-zinc-700'
+                        ? 'flex flex-col justify-between gap-3 rounded-xl border border-primary/50 bg-card p-4 text-card-foreground shadow-xs ring-1 ring-primary/15'
+                        : 'flex flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4 text-card-foreground shadow-2xs transition-colors hover:border-border-strong'
                     }
                   >
                     <div className="space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 space-y-0.5">
-                          <h3 className="truncate text-sm font-semibold text-zinc-100">
+                          <h3 className="truncate text-sm font-semibold text-card-foreground">
                             {item.name}
                           </h3>
-                          <p className="line-clamp-2 text-xs leading-relaxed text-zinc-400">
+                          <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
                             {item.description.trim().length > 0
                               ? item.description
                               : 'Turn-aware flow graph definition.'}
@@ -380,9 +387,9 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                         ) : null}
                       </div>
 
-                      <div className="inline-flex max-w-full items-center gap-1.5 rounded border border-zinc-800/90 bg-[#0b0b0d] px-2 py-0.5 font-mono text-[10px] text-zinc-400">
+                      <div className="inline-flex max-w-full items-center gap-1.5 rounded border border-border bg-muted px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
                         <FileCode2
-                          className="h-3 w-3 shrink-0 text-sky-400"
+                          className="h-3 w-3 shrink-0 text-status-running"
                           aria-hidden="true"
                         />
                         <span className="truncate">{configBadge}</span>
@@ -394,12 +401,12 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                         fallbackNodeCount={item.nodeCount}
                       />
 
-                      <p className="font-mono text-[11px] text-zinc-400">
+                      <p className="font-mono text-[11px] tabular-nums text-muted-foreground">
                         {`${String(item.turnCount)} ${item.turnCount === 1 ? 'turn' : 'turns'} · ${String(item.roundCount)} ${item.roundCount === 1 ? 'round' : 'rounds'} · ${String(item.nodeCount)} ${item.nodeCount === 1 ? 'node' : 'nodes'} · ${String(item.edgeCount)} ${item.edgeCount === 1 ? 'edge' : 'edges'}`}
                       </p>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 border-t border-zinc-800/80 pt-3">
+                    <div className="flex flex-wrap items-center gap-1.5 border-t border-border pt-3">
                       <Button
                         variant="secondary"
                         size="sm"
@@ -461,7 +468,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                           });
                         }}
                         testId={`delete-created-flow-${item.id}`}
-                        className="ml-auto text-rose-300 hover:bg-rose-500/15 hover:text-rose-200"
+                        className="ml-auto text-destructive hover:bg-destructive/12 hover:text-destructive"
                       >
                         <Trash2 className="h-3 w-3" aria-hidden="true" />
                         <span>Delete</span>
@@ -478,24 +485,27 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
         <section
           data-testid="flows-templates-section"
           aria-label="Flow templates"
-          className="space-y-3 border-t border-zinc-800/80 pt-6"
+          className="space-y-3 border-t border-border pt-6"
         >
           <div className="flex flex-wrap items-center gap-2">
-            <Sparkles className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-200">
+            <Sparkles
+              className="h-3.5 w-3.5 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-foreground">
               Templates
             </h2>
             <Badge tone="neutral" testId="flows-templates-count">
               {String(templates.length)}
             </Badge>
-            <span className="text-xs text-zinc-400">
+            <span className="text-xs text-muted-foreground">
               Pre-configured turn-based multi-agent flows (Software Factory,
               Nano Banana, Code & QA verification loops)
             </span>
           </div>
 
           {templates.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-zinc-800 bg-[#121215]/70 px-4 py-6 text-center text-xs text-zinc-400">
+            <div className="rounded-xl border border-dashed border-border bg-card/70 px-4 py-6 text-center text-xs text-muted-foreground">
               No templates available.
             </div>
           ) : (
@@ -511,11 +521,11 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                   <article
                     key={tpl.id}
                     data-testid={`flow-template-card-${tpl.id}`}
-                    className="flex flex-col justify-between gap-3 rounded-xl border border-zinc-800/90 bg-[#121215] p-4 transition-colors hover:border-zinc-700"
+                    className="flex flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4 text-card-foreground shadow-2xs transition-colors hover:border-border-strong"
                   >
                     <div className="space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
-                        <h3 className="text-sm font-semibold text-zinc-100">
+                        <h3 className="text-sm font-semibold text-card-foreground">
                           {tpl.name}
                         </h3>
                         {templateBadge !== null ? (
@@ -523,13 +533,13 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                         ) : null}
                       </div>
 
-                      <p className="line-clamp-2 text-xs leading-relaxed text-zinc-400">
+                      <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
                         {tpl.description}
                       </p>
 
-                      <div className="inline-flex max-w-full items-center gap-1.5 rounded border border-zinc-800/90 bg-[#0b0b0d] px-2 py-0.5 font-mono text-[10px] text-zinc-400">
+                      <div className="inline-flex max-w-full items-center gap-1.5 rounded border border-border bg-muted px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
                         <FileCode2
-                          className="h-3 w-3 shrink-0 text-amber-400"
+                          className="h-3 w-3 shrink-0 text-status-warning"
                           aria-hidden="true"
                         />
                         <span className="truncate">{configBadge}</span>
@@ -541,12 +551,12 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                         fallbackNodeCount={tpl.nodes.length}
                       />
 
-                      {(orderedTurns.length > 0 || orderedRounds.length > 0) ? (
+                      {orderedTurns.length > 0 || orderedRounds.length > 0 ? (
                         <div className="flex flex-wrap items-center gap-1">
                           {orderedTurns.map((turn) => (
                             <span
                               key={turn.id}
-                              className="rounded border border-zinc-800 bg-[#0b0b0d] px-1.5 py-0.5 text-[10px] font-medium text-zinc-300"
+                              className="rounded border border-border bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-secondary-foreground"
                             >
                               {turn.title}
                             </span>
@@ -554,7 +564,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                           {orderedRounds.map((round) => (
                             <span
                               key={round.id}
-                              className="rounded border border-zinc-700/80 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-300"
+                              className="rounded border border-status-warning/35 bg-status-warning/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-status-warning"
                             >
                               {round.short_label}
                             </span>
@@ -579,8 +589,8 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                       ) : null}
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 pt-3">
-                      <span className="font-mono text-[11px] text-zinc-500">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                      <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                         {`${String(tpl.nodes.length)} nodes · ${String(tpl.edges.length)} edges`}
                       </span>
 
@@ -634,7 +644,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                             });
                           }}
                           testId={`delete-flow-template-${tpl.id}`}
-                          className="text-rose-300 hover:bg-rose-500/15 hover:text-rose-200"
+                          className="text-destructive hover:bg-destructive/12 hover:text-destructive"
                         >
                           <Trash2 className="h-3 w-3" aria-hidden="true" />
                           <span>Delete</span>

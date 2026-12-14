@@ -98,31 +98,35 @@ function renderQuotaWindow(
       className="flex min-w-0 flex-col gap-1"
     >
       <div className="flex items-center justify-between gap-2 text-[11px] leading-4">
-        <span className="truncate text-zinc-400">{window.label}</span>
+        <span className="truncate text-muted-foreground">{window.label}</span>
         <span
           className={joinClassNames(
             'inline-flex shrink-0 items-center gap-1 font-mono tabular-nums',
-            isCritical ? 'font-medium text-rose-400' : 'text-zinc-400',
+            isCritical
+              ? 'font-medium text-status-error'
+              : 'text-muted-foreground',
           )}
         >
           {trimmedReset.length > 0 && clampedPercent === 0 ? (
-            <span className="font-sans text-zinc-500">{trimmedReset}</span>
+            <span className="font-sans text-muted-foreground">
+              {trimmedReset}
+            </span>
           ) : null}
           <span>{`${String(roundedPercent)}%`}</span>
           {isCritical ? (
             <TriangleAlert
-              className="h-3 w-3 shrink-0 text-rose-400"
+              className="h-3 w-3 shrink-0 text-status-error"
               aria-hidden="true"
             />
           ) : null}
         </span>
       </div>
-      <div className="h-1 w-full overflow-hidden rounded-full bg-zinc-800">
+      <div className="h-1 w-full overflow-hidden rounded-full bg-secondary">
         <div
           style={{ width: `${String(clampedPercent)}%` }}
           className={joinClassNames(
-            'h-full rounded-full transition-all',
-            isCritical ? 'bg-rose-500' : 'bg-zinc-500',
+            'h-full rounded-full transition-[width] duration-200',
+            isCritical ? 'bg-status-error' : 'bg-primary/70',
           )}
         />
       </div>
@@ -269,13 +273,13 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       data-view-mode={viewMode}
       data-testid={testId ?? `agent-card-${agent.id}`}
       className={joinClassNames(
-        'flex border transition-colors',
+        'flex border text-card-foreground transition-[border-color,box-shadow,background-color]',
         compact
-          ? 'flex-col gap-2 rounded-xl bg-[#0e0e11] p-2.5'
+          ? 'flex-col gap-2 rounded-xl bg-muted/65 p-2.5'
           : isListLayout
-            ? 'flex-col gap-3 rounded-xl bg-[#121215] px-4 py-3 hover:border-zinc-700 lg:flex-row lg:items-center lg:justify-between'
-            : 'flex-col gap-3 rounded-2xl bg-[#121215] p-4 hover:border-zinc-700',
-        cliMissing ? 'border-amber-500/45' : 'border-zinc-800/90',
+            ? 'flex-col gap-3 rounded-xl bg-card px-4 py-3 hover:border-border-strong lg:flex-row lg:items-center lg:justify-between'
+            : 'flex-col gap-3 rounded-2xl bg-card p-4 hover:border-border-strong',
+        cliMissing ? 'border-status-warning/55' : 'border-border',
         isArchived ? 'opacity-65' : '',
         className,
       )}
@@ -303,7 +307,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                   <h3
                     title={agent.name}
                     className={joinClassNames(
-                      'truncate font-semibold tracking-tight text-zinc-100 hover:text-white',
+                      'truncate font-semibold tracking-tight text-card-foreground transition-colors hover:text-primary',
                       compact ? 'text-xs leading-4' : 'text-sm leading-5',
                     )}
                   >
@@ -314,7 +318,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                 <h3
                   title={agent.name}
                   className={joinClassNames(
-                    'truncate font-semibold tracking-tight text-zinc-100',
+                    'truncate font-semibold tracking-tight text-card-foreground',
                     compact ? 'text-xs leading-4' : 'text-sm leading-5',
                   )}
                 >
@@ -356,7 +360,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             <p
               title={agent.role}
               className={joinClassNames(
-                'mt-0.5 text-zinc-400',
+                'mt-0.5 text-muted-foreground',
                 compact || isListLayout
                   ? 'truncate text-[11px] leading-4'
                   : 'line-clamp-2 text-xs leading-relaxed',
@@ -372,10 +376,10 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           <span
             data-testid={`agent-runtime-pill-${agent.id}`}
             title={runtimeSummary}
-            className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-zinc-800 bg-[#0b0b0d] px-2 py-0.5 font-mono text-[11px] leading-4 text-zinc-300"
+            className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-muted px-2 py-0.5 font-mono text-[11px] leading-4 text-foreground"
           >
             <Terminal
-              className="h-3 w-3 shrink-0 text-zinc-500"
+              className="h-3 w-3 shrink-0 text-muted-foreground"
               aria-hidden="true"
             />
             <span className="truncate">{runtimeSummary}</span>
@@ -384,7 +388,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           {isRawCli ? (
             <span
               data-testid={`agent-raw-cli-badge-${agent.id}`}
-              className="inline-flex items-center rounded-full border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium leading-4 text-sky-300 whitespace-nowrap"
+              className="inline-flex items-center rounded-full border border-status-running/35 bg-status-running/10 px-2 py-0.5 text-[11px] font-medium leading-4 text-status-running whitespace-nowrap"
             >
               {'>_ Raw CLI'}
             </span>
@@ -394,7 +398,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             <span
               data-testid={`agent-backing-class-badge-${agent.id}`}
               title={uiMeta?.harness_class ?? 'Direct CLI Harness Class'}
-              className="inline-flex items-center rounded-full border border-zinc-700 bg-zinc-900/90 px-2 py-0.5 font-mono text-[11px] font-medium leading-4 text-zinc-300 whitespace-nowrap"
+              className="inline-flex items-center rounded-full border border-border bg-secondary px-2 py-0.5 font-mono text-[11px] font-medium leading-4 text-secondary-foreground whitespace-nowrap"
             >
               Class
             </span>
@@ -403,7 +407,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           {hasNanoBanana ? (
             <span
               data-testid={`agent-nano-banana-badge-${agent.id}`}
-              className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium leading-4 text-amber-300 whitespace-nowrap"
+              className="inline-flex items-center rounded-full border border-status-warning/35 bg-status-warning/10 px-2 py-0.5 text-[11px] font-medium leading-4 text-status-warning whitespace-nowrap"
             >
               Nano Banana
             </span>
@@ -427,7 +431,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           {hasShell ? (
             <span
               data-testid={`agent-shell-badge-${agent.id}`}
-              className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium leading-4 text-amber-300 whitespace-nowrap"
+              className="inline-flex items-center gap-1 rounded-full border border-status-warning/40 bg-status-warning/10 px-2 py-0.5 text-[11px] font-medium leading-4 text-status-warning whitespace-nowrap"
             >
               <TriangleAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>shell</span>
@@ -479,7 +483,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                 value={cliRuntime.model}
                 disabled={onQuickModelChange === undefined}
                 onChange={handleQuickModelSelect}
-                className="h-8 min-w-0 flex-1 rounded-lg border border-zinc-800 bg-[#0b0b0d] px-2.5 text-xs text-zinc-200 transition-colors hover:border-zinc-700 focus:border-zinc-600 focus:outline-none disabled:cursor-default disabled:opacity-80"
+                className="h-8 min-w-0 flex-1 rounded-lg border border-input bg-muted px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-default disabled:opacity-80"
               >
                 {catalogModels.map((model) => (
                   <option key={model.id} value={model.id}>
@@ -497,7 +501,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                 value={cliRuntime.effort ?? ''}
                 disabled={onQuickModelChange === undefined || effortDisabled}
                 onChange={handleQuickEffortSelect}
-                className="h-8 w-28 shrink-0 rounded-lg border border-zinc-800 bg-[#0b0b0d] px-2.5 text-xs text-zinc-200 transition-colors hover:border-zinc-700 focus:border-zinc-600 focus:outline-none disabled:cursor-default disabled:opacity-60"
+                className="h-8 w-28 shrink-0 rounded-lg border border-input bg-muted px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-default disabled:opacity-60"
               >
                 <option value="">Default</option>
                 {availableEfforts.map((level) => (
@@ -513,7 +517,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             <div
               className={joinClassNames(
                 'flex flex-wrap items-center justify-end gap-1.5',
-                !isListLayout ? 'border-t border-zinc-800/80 pt-2.5' : '',
+                !isListLayout ? 'border-t border-border pt-2.5' : '',
               )}
             >
               {onEdit !== undefined ? (

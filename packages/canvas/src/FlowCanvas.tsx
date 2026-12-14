@@ -5,7 +5,7 @@ import type {
   MouseEvent as ReactMouseEvent,
   ReactElement,
 } from 'react';
-import { getNodeKindTag } from '@prometheon/contracts';
+import { getNodeKindTag, isPortCompatible } from '@prometheon/contracts';
 import type {
   AgentId,
   AgentProfile,
@@ -19,13 +19,17 @@ import type {
   NodeId,
   NodePosition,
   NodeRuntimeState,
+  OutputKind,
   PluginRegistry,
 } from '@prometheon/contracts';
 import {
   createStarterAgents,
   deriveEndTerminationTurnId,
   detectLoopExecutionGroups,
+  formatFlowStepOutputBadge,
   getLoopParentMap,
+  getNodeCardDimensions,
+  resolveFlowStepOutputSpec,
   selectNodeRuntime,
   turnRoundFlowEngine,
   useAgentRosterStore,
@@ -34,11 +38,29 @@ import {
 } from '@prometheon/domain';
 import type {
   ConnectEdgeResult,
+  FlowStepOutputSpec,
   LoopExecutionGroup,
   NodePositionUpdate,
   TurnContainerLayout,
 } from '@prometheon/domain';
 import { LoopPackageContainer, TurnGroupContainer } from '@prometheon/nodes';
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Button,
+  Kbd,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  cn,
+  isEditableElementFocused,
+  toast,
+  useTheme,
+} from '@prometheon/ui';
 import {
   Background,
   BackgroundVariant,
@@ -57,13 +79,21 @@ import type {
   Node,
   NodeProps,
   NodeTypes,
+  OnConnectEnd,
+  OnConnectStart,
   OnEdgesChange,
   OnNodesChange,
   ReactFlowInstance,
+  Viewport,
 } from '@xyflow/react';
 import {
   AlertTriangle,
+  ArrowDownRight,
   ArrowRight,
+  ArrowUpRight,
+  Bot,
+  Check,
+  Copy,
   CornerDownRight,
   Diamond,
   FileInput,
@@ -71,13 +101,14 @@ import {
   LayoutGrid,
   List,
   Maximize2,
+  MessageCircle,
   MessageSquare,
-  Network,
   Plus,
   Repeat,
   Search,
   Sparkles,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import { FLOW_PALETTE_MIME_TYPE } from './flows/FlowGraphPaletteSidebar';
@@ -89,12 +120,84 @@ import {
 } from './flows/paletteHelpers';
 
 export type FlowCanvasHeatMode = 'none' | 'tokens' | 'iterations';
+export type CardPopoverKind = 'consult' | 'data-in' | 'data-feeds';
+
+export interface NodeWirelessDataEntry {
+  readonly nodeId: NodeId;
+  readonly label: string;
+  readonly dataKindLabel: string;
+  readonly turnBadge: string | null;
+  readonly dotColor: string;
+  readonly isWorkspace: boolean;
+  readonly wireless: boolean;
+  readonly isStepOutput?: boolean | undefined;
+}
+
+export interface NodeWirelessDataCandidate {
+  readonly nodeId: NodeId;
+  readonly label: string;
+  readonly dataKindLabel: string;
+  readonly turnBadge: string | null;
+  readonly dotColor: string;
+  readonly group: 'inputs' | 'outputs' | 'consumers';
+  readonly connected: boolean;
+}
+
+export interface NodeConsultPartnerEntry {
+  readonly key: string;
+  readonly slug: string;
+  readonly agentId: AgentId | null;
+  readonly agentName: string;
+  readonly dotColor: string;
+  readonly targetNodeIds: readonly NodeId[];
+  readonly turnAppearanceCount: number;
+  readonly highlighted: boolean;
+}
+
+export interface NodeConsultCandidateOption {
+  readonly key: string;
+  readonly slug: string;
+  readonly agentId: AgentId | null;
+  readonly agentName: string;
+  readonly roleLabel: string;
+  readonly turnBadge: string | null;
+  readonly dotColor: string;
+  readonly inFlow: boolean;
+}
 
 export type PrometheonStandardNodeData = {
   readonly flowNode: FlowNode;
   readonly registry: PluginRegistry;
   readonly heatMode?: FlowCanvasHeatMode | undefined;
   readonly isSameAgentHighlighted?: boolean | undefined;
+  readonly consultPartners?: readonly NodeConsultPartnerEntry[] | undefined;
+  readonly consultCandidates?: readonly NodeConsultCandidateOption[] | undefined;
+  readonly wirelessDataInputs?: readonly NodeWirelessDataEntry[] | undefined;
+  readonly dataInputCandidates?:
+    | readonly NodeWirelessDataCandidate[]
+    | undefined;
+  readonly dataFeeds?: readonly NodeWirelessDataEntry[] | undefined;
+  readonly dataFeedCandidates?:
+    | readonly NodeWirelessDataCandidate[]
+    | undefined;
+  readonly showAllDataWires?: boolean | undefined;
+  readonly hideTalkLines?: boolean | undefined;
+  readonly openPopoverKind?: CardPopoverKind | null | undefined;
+  readonly onCardPopoverOpenChange?:
+    | ((nodeId: NodeId, kind: CardPopoverKind, open: boolean) => void)
+    | undefined;
+  readonly onFocusDataNode?:
+    | ((targetNodeId: NodeId, summaryLabel: string) => void)
+    | undefined;
+  readonly onFocusConsultPartner?:
+    | ((
+        sourceNodeId: NodeId,
+        agentId: AgentId | null,
+        agentName: string,
+        targetNodeIds: readonly NodeId[],
+        turnAppearanceCount: number,
+      ) => void)
+    | undefined;
 };
 
 export type PrometheonLoopPackageNodeData = {
@@ -106,32 +209,36 @@ export type PrometheonLoopPackageNodeData = {
 export type PrometheonTurnGroupNodeData = {
   readonly layout: TurnContainerLayout;
   readonly active: boolean;
+  readonly stepOutputSpec?: FlowStepOutputSpec | undefined;
+  readonly conversationBadgeLabel?: string | undefined;
+  readonly isOutputPopoverOpen?: boolean | undefined;
+  readonly onOutputPopoverOpenChange?:
+    | ((turnId: string, open: boolean) => void)
+    | undefined;
   readonly consultAgentNames?: readonly string[] | undefined;
   readonly onSelectTurn?: ((turnId: string) => void) | undefined;
   readonly onAddAgentToTurn?: ((turnId: string) => void) | undefined;
-  readonly onRenameTurn?: ((turnId: string, nextTitle: string) => void) | undefined;
+  readonly onRenameTurn?:
+    | ((turnId: string, nextTitle: string) => void)
+    | undefined;
+};
+
+export type PrometheonInputsGroupNodeData = {
+  readonly width: number;
+  readonly height: number;
+  readonly inputCount: number;
 };
 
 export type PrometheonVisualLoopRouterNodeData = {
   readonly loopNodeId: NodeId;
 };
 
-export type PrometheonVisualConsultChipNodeData = {
-  readonly turnId: string;
-  readonly slug: string;
-  readonly agentId: AgentId | null;
-  readonly agentName: string;
-  readonly dotColor: string;
-  readonly highlighted: boolean;
-  readonly maxWidthPx: number;
-};
-
 export type PrometheonNodeData =
   | PrometheonStandardNodeData
   | PrometheonLoopPackageNodeData
   | PrometheonTurnGroupNodeData
-  | PrometheonVisualLoopRouterNodeData
-  | PrometheonVisualConsultChipNodeData;
+  | PrometheonInputsGroupNodeData
+  | PrometheonVisualLoopRouterNodeData;
 
 export type PrometheonStandardFlowNode = Node<
   PrometheonStandardNodeData,
@@ -148,39 +255,43 @@ export type PrometheonTurnGroupFlowNode = Node<
   'prometheon-turn-group'
 >;
 
+export type PrometheonInputsGroupFlowNode = Node<
+  PrometheonInputsGroupNodeData,
+  'prometheon-inputs-group'
+>;
+
 export type PrometheonVisualLoopRouterFlowNode = Node<
   PrometheonVisualLoopRouterNodeData,
   'prometheon-visual-loop-router'
->;
-
-export type PrometheonVisualConsultChipFlowNode = Node<
-  PrometheonVisualConsultChipNodeData,
-  'prometheon-visual-consult-chip'
 >;
 
 export type PrometheonFlowNode =
   | PrometheonStandardFlowNode
   | PrometheonLoopPackageFlowNode
   | PrometheonTurnGroupFlowNode
-  | PrometheonVisualLoopRouterFlowNode
-  | PrometheonVisualConsultChipFlowNode;
+  | PrometheonInputsGroupFlowNode
+  | PrometheonVisualLoopRouterFlowNode;
 
 export interface FlowCanvasProps {
   readonly registry: PluginRegistry;
   readonly edgeMode: EdgeKind;
   readonly edgeInteraction?: EdgeInteraction | undefined;
   readonly activeTurnFilter?: string | null | undefined;
+  readonly selectedStepId?: string | null | undefined;
   readonly activeRoundFilter?: string | null | undefined;
   readonly hideTalkLines?: boolean | undefined;
   readonly paletteAgents?: readonly AgentProfile[] | undefined;
   readonly onChangeTurnFilter?: ((turnId: string | null) => void) | undefined;
+  readonly onSelectStep?: ((turnId: string | null) => void) | undefined;
   readonly viewMode?: 'graph' | 'list' | undefined;
   readonly onChangeViewMode?: ((mode: 'graph' | 'list') => void) | undefined;
+  readonly onSave?: (() => void) | undefined;
 }
 
 export interface ToReactFlowEdgeOptions {
   readonly isInternalLoopEdge?: boolean;
   readonly selected?: boolean;
+  readonly executing?: boolean;
 }
 
 interface QuickAddState {
@@ -207,13 +318,13 @@ type QuickAddItem =
       readonly testId: string;
     };
 
-const PRO_OPTIONS = { hideAttribution: true } as const;
+const PRO_OPTIONS = { hideAttribution: false } as const;
 const SNAP_GRID: [number, number] = [20, 20];
+const MULTI_SELECTION_KEYS: string[] = ['Shift', 'Meta', 'Control'];
 const TURN_BG_PREFIX = 'turn-bg-';
 const VISUAL_PREFIX = '__visual_';
+const VISUAL_INPUTS_GROUP_ID = '__visual_inputs_group__';
 const VISUAL_LOOP_ROUTER_PREFIX = '__visual_loop_router__';
-const VISUAL_CONSULT_CHIP_PREFIX = '__visual_consult_chip__';
-const VISUAL_CONSULT_EDGE_PREFIX = '__visual_consult_edge__';
 const VISUAL_SPINE_PREFIX = '__visual_spine__';
 const VISUAL_END_EDGE_ID = '__visual_turn_to_end__';
 const VISUAL_ROUTER_WIDTH = 104;
@@ -228,26 +339,13 @@ const VISUAL_ROUTER_WRAPPER_STYLE = {
   height: VISUAL_ROUTER_HEIGHT,
 } as const;
 
-const VISUAL_CHIP_WRAPPER_STYLE = {
-  background: 'transparent',
-  border: 'none',
-  padding: 0,
-  boxShadow: 'none',
-} as const;
-
 const FALLBACK_CONSULT_DOT_COLORS: readonly string[] = [
-  '#8b5cf6',
-  '#38bdf8',
-  '#f59e0b',
-  '#10b981',
-  '#6366f1',
+  'var(--status-accent)',
+  'var(--status-running)',
+  'var(--status-warning)',
+  'var(--status-success)',
+  'var(--primary)',
 ];
-
-function joinClassNames(
-  ...parts: readonly (string | false | null | undefined)[]
-): string {
-  return parts.filter((part): part is string => Boolean(part)).join(' ');
-}
 
 function resolveAgentDotColor(
   iconColor: string | null | undefined,
@@ -258,46 +356,34 @@ function resolveAgentDotColor(
     iconColor !== null &&
     iconColor.trim().length > 0
   ) {
-    const trimmed = iconColor.trim();
-    if (trimmed.startsWith('#')) {
-      return trimmed;
-    }
-    switch (trimmed.toLowerCase()) {
+    switch (iconColor.trim().toLowerCase()) {
       case 'rose':
-        return '#f43f5e';
-      case 'emerald':
-        return '#10b981';
-      case 'sky':
-        return '#0ea5e9';
-      case 'indigo':
-        return '#6366f1';
-      case 'violet':
-        return '#8b5cf6';
-      case 'amber':
-        return '#f59e0b';
-      case 'cyan':
-        return '#06b6d4';
-      case 'teal':
-        return '#14b8a6';
-      case 'orange':
-        return '#f97316';
       case 'pink':
-        return '#ec4899';
-      case 'purple':
-        return '#a855f7';
-      case 'blue':
-        return '#3b82f6';
+        return 'var(--status-error)';
+      case 'emerald':
       case 'green':
-        return '#22c55e';
+      case 'teal':
+        return 'var(--status-success)';
+      case 'sky':
+      case 'cyan':
+      case 'blue':
+        return 'var(--status-running)';
+      case 'indigo':
+        return 'var(--primary)';
+      case 'violet':
+      case 'purple':
+        return 'var(--status-accent)';
+      case 'amber':
+      case 'orange':
       case 'yellow':
-        return '#eab308';
+        return 'var(--status-warning)';
       default:
-        return '#94a3b8';
+        return 'var(--muted-foreground)';
     }
   }
   const len = FALLBACK_CONSULT_DOT_COLORS.length;
   const idx = ((fallbackIndex % len) + len) % len;
-  return FALLBACK_CONSULT_DOT_COLORS[idx] ?? '#94a3b8';
+  return FALLBACK_CONSULT_DOT_COLORS[idx] ?? 'var(--muted-foreground)';
 }
 
 function slugifyConsultPartner(name: string): string {
@@ -317,6 +403,14 @@ const QUICK_ADD_NODE_OPTIONS: readonly QuickAddItem[] = [
     label: 'Input',
     subtitle: 'Workspace / Text / Code / Image / Video',
     testId: 'quick-add-node-input',
+  },
+  {
+    kind: 'node',
+    id: 'quick-node-agent',
+    nodeKind: 'Harness',
+    label: 'Agent',
+    subtitle: 'Generic CLI harness node',
+    testId: 'quick-add-node-agent',
   },
   {
     kind: 'node',
@@ -353,26 +447,731 @@ function resolveHeatRingClass(
           ? runtime.tokenUsage.input_tokens + runtime.tokenUsage.output_tokens
           : 0;
       if (totalTokens >= 10_000) {
-        return 'rounded-xl ring-2 ring-amber-400/75 shadow-[0_0_20px_rgba(245,158,11,0.22)]';
+        return 'rounded-xl ring-2 ring-status-warning/75';
       }
       if (totalTokens > 0) {
-        return 'rounded-xl ring-1 ring-sky-400/55';
+        return 'rounded-xl ring-1 ring-status-running/60';
       }
       return '';
     }
     case 'iterations': {
       const iteration = runtime?.iteration ?? 0;
       if (iteration >= 3) {
-        return 'rounded-xl ring-2 ring-amber-400/75 shadow-[0_0_20px_rgba(245,158,11,0.22)]';
+        return 'rounded-xl ring-2 ring-status-warning/75';
       }
       if (iteration >= 1) {
-        return 'rounded-xl ring-1 ring-sky-400/55';
+        return 'rounded-xl ring-1 ring-status-running/60';
       }
       return '';
     }
     default:
       return heatMode satisfies never;
   }
+}
+
+interface AgentDataInputsFooterProps {
+  readonly nodeId: NodeId;
+  readonly nodeLabel: string;
+  readonly inputs: readonly NodeWirelessDataEntry[];
+  readonly candidates: readonly NodeWirelessDataCandidate[];
+  readonly isOpen: boolean;
+  readonly compact?: boolean | undefined;
+  readonly onOpenChange?:
+    | ((nodeId: NodeId, kind: CardPopoverKind, open: boolean) => void)
+    | undefined;
+  readonly onFocusDataNode?:
+    | ((targetNodeId: NodeId, summaryLabel: string) => void)
+    | undefined;
+}
+
+function AgentDataInputsFooter(
+  props: AgentDataInputsFooterProps,
+): ReactElement {
+  const {
+    nodeId,
+    nodeLabel,
+    inputs,
+    candidates,
+    isOpen,
+    compact = false,
+    onOpenChange,
+    onFocusDataNode,
+  } = props;
+
+  const flowInputCandidates = candidates.filter((c) => c.group === 'inputs');
+  const upstreamOutputCandidates = candidates.filter(
+    (c) => c.group === 'outputs',
+  );
+  const visibleInputs = inputs.slice(0, 2);
+  const overflowCount = Math.max(0, inputs.length - visibleInputs.length);
+
+  const renderCandidateRow = (
+    option: NodeWirelessDataCandidate,
+  ): ReactElement => (
+    <button
+      key={option.nodeId}
+      type="button"
+      role="checkbox"
+      aria-checked={option.connected}
+      data-testid={`node-data-in-option-${nodeId}-${option.nodeId}`}
+      onClick={(event): void => {
+        event.stopPropagation();
+        useFlowGraphStore
+          .getState()
+          .toggleWirelessDataLink(option.nodeId, nodeId);
+      }}
+      className={cn(
+        'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors',
+        option.connected
+          ? 'bg-status-running/12 text-popover-foreground hover:bg-status-running/18'
+          : 'text-popover-foreground hover:bg-accent hover:text-accent-foreground',
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <span
+          aria-hidden="true"
+          className={cn(
+            'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors',
+            option.connected
+              ? 'border-status-running bg-status-running text-primary-foreground'
+              : 'border-border-strong bg-background',
+          )}
+        >
+          {option.connected ? <Check className="h-2.5 w-2.5" /> : null}
+        </span>
+        <span
+          aria-hidden="true"
+          style={{ backgroundColor: option.dotColor }}
+          className="h-1.5 w-1.5 shrink-0 rounded-full"
+        />
+        <span className="min-w-0 truncate font-medium">{option.label}</span>
+      </span>
+      <span className="flex shrink-0 items-center gap-1">
+        <span className="rounded border border-border bg-secondary px-1 py-0 font-mono text-[9px] text-secondary-foreground">
+          {option.dataKindLabel}
+        </span>
+        {option.turnBadge !== null ? (
+          <span className="text-[9px] text-muted-foreground">
+            {option.turnBadge}
+          </span>
+        ) : null}
+      </span>
+    </button>
+  );
+
+  return (
+    <div
+      data-testid={`node-data-in-bar-${nodeId}`}
+      onClick={(event): void => {
+        event.stopPropagation();
+      }}
+      onDoubleClick={(event): void => {
+        event.stopPropagation();
+      }}
+      className="flex h-[16px] min-w-0 items-center gap-0.5"
+    >
+      {inputs.length > 0 ? (
+        <div className="flex min-w-0 items-center gap-0.5 overflow-hidden">
+          <ArrowDownRight
+            className="h-2.5 w-2.5 shrink-0 text-status-running/80"
+            aria-hidden="true"
+          />
+          {visibleInputs.map((entry, idx) => {
+            const displayLabel =
+              entry.isStepOutput === true
+                ? `${entry.label} · ${entry.dataKindLabel}`
+                : entry.isWorkspace || visibleInputs.length >= 2
+                  ? entry.label
+                  : `${entry.label} · ${entry.dataKindLabel}`;
+            const tooltip =
+              entry.turnBadge !== null
+                ? `Data input: ${entry.label} (${entry.dataKindLabel} · ${entry.turnBadge})`
+                : `Data input: ${entry.label} (${entry.dataKindLabel})`;
+            return (
+              <span
+                key={entry.nodeId}
+                className="inline-flex min-w-0 items-center"
+              >
+                {idx > 0 ? (
+                  <span
+                    aria-hidden="true"
+                    className="pr-0.5 text-[9px] text-muted-foreground/60"
+                  >
+                    ,
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  data-testid={`node-data-in-source-${nodeId}-${entry.nodeId}`}
+                  title={tooltip}
+                  onClick={(event): void => {
+                    event.stopPropagation();
+                    onFocusDataNode?.(
+                      entry.nodeId,
+                      `Data input: ${entry.label} (${entry.dataKindLabel}) → ${nodeLabel}`,
+                    );
+                  }}
+                  className={cn(
+                    'inline-flex h-[15px] min-w-0 cursor-pointer items-center truncate rounded px-0.5 font-mono text-[9.5px] leading-none text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
+                    compact
+                      ? visibleInputs.length === 1
+                        ? 'max-w-[92px]'
+                        : 'max-w-[44px]'
+                      : visibleInputs.length === 1
+                        ? 'max-w-[144px]'
+                        : 'max-w-[70px]',
+                  )}
+                >
+                  <span className="min-w-0 truncate">{displayLabel}</span>
+                </button>
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
+
+      <Popover
+        open={isOpen}
+        onOpenChange={(nextOpen): void => {
+          onOpenChange?.(nodeId, 'data-in', nextOpen);
+        }}
+        className="shrink-0"
+      >
+        <PopoverTrigger
+          testId={`node-data-in-trigger-${nodeId}`}
+          ariaLabel={`Configure data inputs for ${nodeLabel}`}
+          className={
+            inputs.length === 0
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-foreground'
+              : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
+          }
+        >
+          {inputs.length === 0 ? (
+            <>
+              <ArrowDownRight
+                className="h-2.5 w-2.5 shrink-0 text-status-running/80"
+                aria-hidden="true"
+              />
+              <span>inputs</span>
+            </>
+          ) : overflowCount > 0 ? (
+            <span>{`+${String(overflowCount)}`}</span>
+          ) : (
+            <Plus className="h-2.5 w-2.5" aria-hidden="true" />
+          )}
+        </PopoverTrigger>
+        <PopoverContent
+          align={inputs.length === 0 ? 'start' : 'end'}
+          testId={`node-data-in-popover-${nodeId}`}
+          className="z-50 w-64 rounded-xl p-2"
+        >
+          <div className="border-b border-border px-1.5 pb-1.5">
+            <div className="flex items-center gap-1 text-[11px] font-semibold text-popover-foreground">
+              <ArrowDownRight
+                className="h-3 w-3 shrink-0 text-status-running"
+                aria-hidden="true"
+              />
+              <span className="truncate">Data inputs</span>
+            </div>
+            <div className="truncate text-[10px] text-muted-foreground">
+              {`Inputs & upstream outputs feeding ${nodeLabel}`}
+            </div>
+          </div>
+
+          <div className="prometheon-sidebar-scroll mt-1.5 max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
+            {candidates.length === 0 ? (
+              <div className="px-2 py-3 text-center text-[11px] text-muted-foreground">
+                No compatible upstream data sources.
+              </div>
+            ) : (
+              <>
+                {flowInputCandidates.length > 0 ? (
+                  <div className="space-y-0.5">
+                    <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Flow inputs
+                    </div>
+                    {flowInputCandidates.map(renderCandidateRow)}
+                  </div>
+                ) : null}
+                {upstreamOutputCandidates.length > 0 ? (
+                  <div className="space-y-0.5">
+                    <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Upstream outputs
+                    </div>
+                    {upstreamOutputCandidates.map(renderCandidateRow)}
+                  </div>
+                ) : null}
+              </>
+            )}
+          </div>
+        </PopoverContent>
+      </Popover>
+    </div>
+  );
+}
+
+interface InputDataFeedsFooterProps {
+  readonly nodeId: NodeId;
+  readonly nodeLabel: string;
+  readonly isWorkspace: boolean;
+  readonly feeds: readonly NodeWirelessDataEntry[];
+  readonly candidates: readonly NodeWirelessDataCandidate[];
+  readonly isOpen: boolean;
+  readonly onOpenChange?:
+    | ((nodeId: NodeId, kind: CardPopoverKind, open: boolean) => void)
+    | undefined;
+  readonly onFocusDataNode?:
+    | ((targetNodeId: NodeId, summaryLabel: string) => void)
+    | undefined;
+}
+
+function InputDataFeedsFooter(
+  props: InputDataFeedsFooterProps,
+): ReactElement {
+  const {
+    nodeId,
+    nodeLabel,
+    isWorkspace,
+    feeds,
+    candidates,
+    isOpen,
+    onOpenChange,
+    onFocusDataNode,
+  } = props;
+
+  const firstConsumer = feeds[0];
+  const extraCount = Math.max(0, feeds.length - 1);
+
+  return (
+    <div
+      data-testid={`node-data-feeds-bar-${nodeId}`}
+      onClick={(event): void => {
+        event.stopPropagation();
+      }}
+      onDoubleClick={(event): void => {
+        event.stopPropagation();
+      }}
+      className="flex h-[16px] items-center justify-between gap-1"
+    >
+      {feeds.length > 0 ? (
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+          <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[9.5px] leading-none tabular-nums text-muted-foreground">
+            <ArrowUpRight
+              className={cn(
+                'h-2.5 w-2.5 shrink-0',
+                isWorkspace
+                  ? 'text-status-warning/80'
+                  : 'text-status-running/80',
+              )}
+              aria-hidden="true"
+            />
+            <span>{`Feeds ${String(feeds.length)}`}</span>
+          </span>
+          {firstConsumer !== undefined ? (
+            <button
+              type="button"
+              data-testid={`node-data-feed-target-${nodeId}-${firstConsumer.nodeId}`}
+              title={`Feeds ${firstConsumer.label}${firstConsumer.turnBadge !== null ? ` (${firstConsumer.turnBadge})` : ''}`}
+              onClick={(event): void => {
+                event.stopPropagation();
+                onFocusDataNode?.(
+                  firstConsumer.nodeId,
+                  `${nodeLabel} → ${firstConsumer.label} (feeds ${String(feeds.length)} ${feeds.length === 1 ? 'node' : 'nodes'})`,
+                );
+              }}
+              className="inline-flex h-[15px] max-w-[92px] min-w-0 cursor-pointer items-center truncate rounded px-0.5 text-[9.5px] leading-none text-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <span className="min-w-0 truncate">{firstConsumer.label}</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <Popover
+        open={isOpen}
+        onOpenChange={(nextOpen): void => {
+          onOpenChange?.(nodeId, 'data-feeds', nextOpen);
+        }}
+        className="shrink-0"
+      >
+        <PopoverTrigger
+          testId={`node-data-feeds-trigger-${nodeId}`}
+          ariaLabel={`Configure downstream consumers for ${nodeLabel}`}
+          className={
+            feeds.length === 0
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-foreground'
+              : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
+          }
+        >
+          {feeds.length === 0 ? (
+            <>
+              <ArrowUpRight
+                className="h-2.5 w-2.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span>feeds</span>
+            </>
+          ) : extraCount > 0 ? (
+            <span>{`+${String(extraCount)}`}</span>
+          ) : (
+            <Plus className="h-2.5 w-2.5" aria-hidden="true" />
+          )}
+        </PopoverTrigger>
+        <PopoverContent
+          align="start"
+          testId={`node-data-feeds-popover-${nodeId}`}
+          className="z-50 w-64 rounded-xl p-2"
+        >
+          <div className="border-b border-border px-1.5 pb-1.5">
+            <div className="flex items-center gap-1 text-[11px] font-semibold text-popover-foreground">
+              <ArrowUpRight
+                className={cn(
+                  'h-3 w-3 shrink-0',
+                  isWorkspace ? 'text-status-warning' : 'text-status-running',
+                )}
+                aria-hidden="true"
+              />
+              <span className="truncate">{`${nodeLabel} feeds`}</span>
+            </div>
+            <div className="truncate text-[10px] text-muted-foreground">
+              Toggle nodes receiving this input wirelessly
+            </div>
+          </div>
+
+          <div className="prometheon-sidebar-scroll mt-1.5 max-h-52 space-y-0.5 overflow-y-auto pr-0.5">
+            {candidates.length === 0 ? (
+              <div className="px-2 py-3 text-center text-[11px] text-muted-foreground">
+                No compatible target nodes in this flow.
+              </div>
+            ) : (
+              candidates.map((option) => (
+                <button
+                  key={option.nodeId}
+                  type="button"
+                  role="checkbox"
+                  aria-checked={option.connected}
+                  data-testid={`node-data-feeds-option-${nodeId}-${option.nodeId}`}
+                  onClick={(event): void => {
+                    event.stopPropagation();
+                    useFlowGraphStore
+                      .getState()
+                      .toggleWirelessDataLink(nodeId, option.nodeId);
+                  }}
+                  className={cn(
+                    'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors',
+                    option.connected
+                      ? 'bg-status-running/12 text-popover-foreground hover:bg-status-running/18'
+                      : 'text-popover-foreground hover:bg-accent hover:text-accent-foreground',
+                  )}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors',
+                        option.connected
+                          ? 'border-status-running bg-status-running text-primary-foreground'
+                          : 'border-border-strong bg-background',
+                      )}
+                    >
+                      {option.connected ? (
+                        <Check className="h-2.5 w-2.5" />
+                      ) : null}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      style={{ backgroundColor: option.dotColor }}
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    />
+                    <span className="min-w-0 truncate font-medium">
+                      {option.label}
+                    </span>
+                  </span>
+                  {option.turnBadge !== null ? (
+                    <span className="shrink-0 rounded border border-border bg-secondary px-1.5 py-0 text-[9px] text-muted-foreground">
+                      {option.turnBadge}
+                    </span>
+                  ) : null}
+                </button>
+              ))
+            )}
+          </div>
+        </PopoverContent>
+      </Popover>
+    </div>
+  );
+}
+
+interface AgentCanTalkFooterProps {
+  readonly nodeId: NodeId;
+  readonly nodeLabel: string;
+  readonly partners: readonly NodeConsultPartnerEntry[];
+  readonly candidates: readonly NodeConsultCandidateOption[];
+  readonly isOpen: boolean;
+  readonly compact?: boolean | undefined;
+  readonly onOpenChange?:
+    | ((nodeId: NodeId, kind: CardPopoverKind, open: boolean) => void)
+    | undefined;
+  readonly onFocusPartner?:
+    | ((
+        sourceNodeId: NodeId,
+        agentId: AgentId | null,
+        agentName: string,
+        targetNodeIds: readonly NodeId[],
+        turnAppearanceCount: number,
+      ) => void)
+    | undefined;
+}
+
+function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
+  const {
+    nodeId,
+    nodeLabel,
+    partners,
+    candidates,
+    isOpen,
+    compact = false,
+    onOpenChange,
+    onFocusPartner,
+  } = props;
+
+  const inFlowCandidates = candidates.filter((item) => item.inFlow);
+  const rosterCandidates = candidates.filter((item) => !item.inFlow);
+
+  const isOptionSelected = (option: NodeConsultCandidateOption): boolean => {
+    const lower = option.agentName.trim().toLowerCase();
+    return partners.some(
+      (partner) =>
+        partner.key === option.key ||
+        partner.agentName.trim().toLowerCase() === lower,
+    );
+  };
+
+  const renderCandidateRow = (
+    option: NodeConsultCandidateOption,
+  ): ReactElement => {
+    const checked = isOptionSelected(option);
+    return (
+      <button
+        key={option.key}
+        type="button"
+        role="checkbox"
+        aria-checked={checked}
+        data-testid={`node-can-talk-option-${nodeId}-${option.slug}`}
+        onClick={(event): void => {
+          event.stopPropagation();
+          useFlowGraphStore
+            .getState()
+            .toggleNodeConsultPartner(nodeId, option.agentName);
+        }}
+        className={cn(
+          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors',
+          checked
+            ? 'bg-status-accent/12 text-popover-foreground hover:bg-status-accent/18'
+            : 'text-popover-foreground hover:bg-accent hover:text-accent-foreground',
+        )}
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <span
+            aria-hidden="true"
+            className={cn(
+              'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors',
+              checked
+                ? 'border-status-accent bg-status-accent text-primary-foreground'
+                : 'border-border-strong bg-background',
+            )}
+          >
+            {checked ? <Check className="h-2.5 w-2.5" /> : null}
+          </span>
+          <span
+            aria-hidden="true"
+            style={{ backgroundColor: option.dotColor }}
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+          />
+          <span className="min-w-0 truncate font-medium">
+            {option.agentName}
+          </span>
+        </span>
+        {option.turnBadge !== null ? (
+          <span className="shrink-0 rounded border border-border bg-secondary px-1.5 py-0.2 text-[9px] font-medium text-muted-foreground">
+            {option.turnBadge}
+          </span>
+        ) : (
+          <span className="shrink-0 text-[9px] text-muted-foreground">
+            {option.roleLabel}
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  const visiblePartners = partners.slice(0, 2);
+  const overflowCount = Math.max(0, partners.length - visiblePartners.length);
+
+  return (
+    <div
+      data-testid={`node-can-talk-bar-${nodeId}`}
+      onClick={(event): void => {
+        event.stopPropagation();
+      }}
+      onDoubleClick={(event): void => {
+        event.stopPropagation();
+      }}
+      className="flex h-[16px] min-w-0 items-center gap-0.5"
+    >
+      {partners.length > 0 ? (
+        <div className="flex min-w-0 items-center gap-0.5 overflow-hidden">
+          <MessageCircle
+            className="h-2.5 w-2.5 shrink-0 text-status-accent/80"
+            aria-hidden="true"
+          />
+          {visiblePartners.map((partner, idx) => (
+            <span
+              key={partner.key}
+              className="inline-flex min-w-0 items-center"
+            >
+              {idx > 0 ? (
+                <span
+                  aria-hidden="true"
+                  className="pr-0.5 text-[9px] text-muted-foreground/60"
+                >
+                  ,
+                </span>
+              ) : null}
+              <button
+                type="button"
+                data-testid={`node-can-talk-partner-${nodeId}-${partner.slug}`}
+                data-agent-id={partner.agentId ?? ''}
+                data-same-agent-highlight={
+                  partner.highlighted ? 'true' : 'false'
+                }
+                title={`Can talk to ${partner.agentName} (click to locate across steps)`}
+                onClick={(event): void => {
+                  event.stopPropagation();
+                  onFocusPartner?.(
+                    nodeId,
+                    partner.agentId,
+                    partner.agentName,
+                    partner.targetNodeIds,
+                    partner.turnAppearanceCount,
+                  );
+                }}
+                className={cn(
+                  'inline-flex h-[15px] min-w-0 cursor-pointer items-center truncate rounded px-0.5 text-[9.5px] leading-none transition-colors',
+                  compact
+                    ? visiblePartners.length === 1
+                      ? 'max-w-[54px]'
+                      : 'max-w-[30px]'
+                    : visiblePartners.length === 1
+                      ? 'max-w-[116px]'
+                      : 'max-w-[58px]',
+                  partner.highlighted
+                    ? 'bg-status-accent/15 font-medium text-status-accent ring-1 ring-status-accent/55'
+                    : 'text-status-accent/90 hover:bg-status-accent/12 hover:text-status-accent',
+                )}
+              >
+                <span className="min-w-0 truncate">{partner.agentName}</span>
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+      <Popover
+        open={isOpen}
+        onOpenChange={(nextOpen): void => {
+          onOpenChange?.(nodeId, 'consult', nextOpen);
+        }}
+        className="shrink-0"
+      >
+        <PopoverTrigger
+          testId={`node-can-talk-trigger-${nodeId}`}
+          ariaLabel={`Configure who ${nodeLabel} can talk to`}
+          className={
+            partners.length === 0
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-status-accent'
+              : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-status-accent'
+          }
+        >
+          {partners.length === 0 ? (
+            <>
+              <MessageCircle
+                className="h-2.5 w-2.5 shrink-0 text-status-accent/80"
+                aria-hidden="true"
+              />
+              <span>talk</span>
+            </>
+          ) : overflowCount > 0 ? (
+            <span>{`+${String(overflowCount)}`}</span>
+          ) : (
+            <Plus className="h-2.5 w-2.5" aria-hidden="true" />
+          )}
+        </PopoverTrigger>
+        <PopoverContent
+          align={partners.length === 0 ? 'start' : 'end'}
+          testId={`node-can-talk-popover-${nodeId}`}
+          className="z-50 w-60 rounded-xl p-2"
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-border px-1.5 pb-1.5">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1 text-[11px] font-semibold text-popover-foreground">
+                <MessageCircle
+                  className="h-3 w-3 shrink-0 text-status-accent"
+                  aria-hidden="true"
+                />
+                <span className="truncate">Can talk to</span>
+              </div>
+              <div className="truncate text-[10px] text-muted-foreground">
+                {`Peers ${nodeLabel} may consult`}
+              </div>
+            </div>
+            {partners.length > 0 ? (
+              <button
+                type="button"
+                data-testid={`node-can-talk-clear-${nodeId}`}
+                onClick={(event): void => {
+                  event.stopPropagation();
+                  useFlowGraphStore
+                    .getState()
+                    .clearNodeConsultPartners(nodeId);
+                }}
+                className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              >
+                Clear
+              </button>
+            ) : null}
+          </div>
+
+          <div className="prometheon-sidebar-scroll mt-1.5 max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
+            {candidates.length === 0 ? (
+              <div className="px-2 py-3 text-center text-[11px] text-muted-foreground">
+                No peer agents available.
+              </div>
+            ) : (
+              <>
+                {inFlowCandidates.length > 0 ? (
+                  <div className="space-y-0.5">
+                    <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      In this flow
+                    </div>
+                    {inFlowCandidates.map(renderCandidateRow)}
+                  </div>
+                ) : null}
+                {rosterCandidates.length > 0 ? (
+                  <div className="space-y-0.5">
+                    <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Agent roster
+                    </div>
+                    {rosterCandidates.map(renderCandidateRow)}
+                  </div>
+                ) : null}
+              </>
+            )}
+          </div>
+        </PopoverContent>
+      </Popover>
+    </div>
+  );
 }
 
 const PrometheonCanvasNode: ComponentType<
@@ -388,9 +1187,86 @@ const PrometheonCanvasNode: ComponentType<
   const heatRingClass = resolveHeatRingClass(heatMode, runtime);
   const isSameAgentHighlighted = data.isSameAgentHighlighted === true;
   const sameAgentClass = isSameAgentHighlighted
-    ? 'rounded-xl ring-1 ring-amber-400/60'
+    ? 'rounded-xl ring-1 ring-status-warning/60'
     : '';
-  const wrapperClass = joinClassNames('relative', heatRingClass, sameAgentClass);
+  const wrapperClass = cn('relative', heatRingClass, sameAgentClass);
+
+  const isInputNode = 'Input' in data.flowNode.kind;
+  const isWorkingAgentNode =
+    'Harness' in data.flowNode.kind &&
+    (data.flowNode.ui_meta?.gate_role ?? null) === null;
+  const showAllDataWires = data.showAllDataWires === true;
+  const openPopoverKind = data.openPopoverKind ?? null;
+  const isConsultPopoverOpen = openPopoverKind === 'consult';
+  const isDataInPopoverOpen = openPopoverKind === 'data-in';
+  const isDataFeedsPopoverOpen = openPopoverKind === 'data-feeds';
+
+  const consultPartners = data.consultPartners ?? [];
+  const consultCandidates = data.consultCandidates ?? [];
+  const wirelessDataInputs = data.wirelessDataInputs ?? [];
+  const dataInputCandidates = data.dataInputCandidates ?? [];
+  const dataFeeds = data.dataFeeds ?? [];
+  const dataFeedCandidates = data.dataFeedCandidates ?? [];
+
+  const showDataFeedsFooter =
+    isInputNode &&
+    !showAllDataWires &&
+    (dataFeeds.length > 0 || selected || isDataFeedsPopoverOpen);
+  const showDataInputsFooter =
+    isWorkingAgentNode &&
+    !showAllDataWires &&
+    (wirelessDataInputs.length > 0 || selected || isDataInPopoverOpen);
+  const showCanTalkFooter =
+    isWorkingAgentNode &&
+    data.hideTalkLines !== true &&
+    (consultPartners.length > 0 || selected || isConsultPopoverOpen);
+
+  const nodeDisplayLabel =
+    data.flowNode.ui_meta?.agent_name?.trim() || data.flowNode.label;
+
+  const footerSlot = showDataFeedsFooter ? (
+    <InputDataFeedsFooter
+      nodeId={data.flowNode.id}
+      nodeLabel={data.flowNode.label}
+      isWorkspace={isWorkspaceInputNode(data.flowNode)}
+      feeds={dataFeeds}
+      candidates={dataFeedCandidates}
+      isOpen={isDataFeedsPopoverOpen}
+      onOpenChange={data.onCardPopoverOpenChange}
+      onFocusDataNode={data.onFocusDataNode}
+    />
+  ) : showDataInputsFooter || showCanTalkFooter ? (
+    <div className="flex h-[16px] items-center justify-between gap-1.5">
+      <div className="min-w-0 flex-1">
+        {showDataInputsFooter ? (
+          <AgentDataInputsFooter
+            nodeId={data.flowNode.id}
+            nodeLabel={nodeDisplayLabel}
+            inputs={wirelessDataInputs}
+            candidates={dataInputCandidates}
+            isOpen={isDataInPopoverOpen}
+            compact={showCanTalkFooter}
+            onOpenChange={data.onCardPopoverOpenChange}
+            onFocusDataNode={data.onFocusDataNode}
+          />
+        ) : null}
+      </div>
+      {showCanTalkFooter ? (
+        <div className="shrink-0">
+          <AgentCanTalkFooter
+            nodeId={data.flowNode.id}
+            nodeLabel={nodeDisplayLabel}
+            partners={consultPartners}
+            candidates={consultCandidates}
+            isOpen={isConsultPopoverOpen}
+            compact={showDataInputsFooter}
+            onOpenChange={data.onCardPopoverOpenChange}
+            onFocusPartner={data.onFocusConsultPartner}
+          />
+        </div>
+      ) : null}
+    </div>
+  ) : undefined;
 
   return (
     <div
@@ -415,13 +1291,7 @@ const PrometheonCanvasNode: ComponentType<
         node={data.flowNode}
         selected={selected}
         runtime={runtime}
-      />
-      <Handle
-        type="source"
-        position={Position.Bottom}
-        id="__visual_consult_out__"
-        isConnectable={false}
-        className="!pointer-events-none !h-1 !w-1 !border-0 !bg-transparent !opacity-0"
+        footerSlot={footerSlot}
       />
       <Handle
         type="source"
@@ -453,6 +1323,212 @@ const PrometheonLoopPackageNode: ComponentType<
   );
 });
 
+const STEP_OUTPUT_KINDS: readonly OutputKind[] = [
+  'Text',
+  'Cards',
+  'Code',
+  'Verdict',
+  'Asset',
+  'Data',
+  'Any',
+];
+
+interface StepOutputEditorPopoverProps {
+  readonly turn: FlowTurnDef;
+  readonly resolvedOutput: FlowStepOutputSpec;
+  readonly isOpen: boolean;
+  readonly onOpenChange?:
+    | ((turnId: string, open: boolean) => void)
+    | undefined;
+  readonly onOpenStepPanel?: ((turnId: string) => void) | undefined;
+}
+
+function StepOutputEditorPopover(
+  props: StepOutputEditorPopoverProps,
+): ReactElement {
+  const { turn, resolvedOutput, isOpen, onOpenChange, onOpenStepPanel } = props;
+  const [nameDraft, setNameDraft] = useState<string>(resolvedOutput.name);
+  const badgeText = formatFlowStepOutputBadge(resolvedOutput);
+  const conversationTurns = turn.conversation_turns ?? null;
+
+  const commitOutputName = (raw: string): void => {
+    const trimmed = raw.trim();
+    useFlowGraphStore.getState().updateFlowStep(turn.id, {
+      output_name: trimmed.length > 0 ? trimmed : resolvedOutput.name,
+      output_kind: resolvedOutput.kind,
+    });
+  };
+
+  return (
+    <div
+      className="nodrag nopan pointer-events-auto"
+      onMouseDown={(event): void => {
+        event.stopPropagation();
+      }}
+      onClick={(event): void => {
+        event.stopPropagation();
+      }}
+    >
+      <Popover
+        open={isOpen}
+        onOpenChange={(nextOpen): void => {
+          if (nextOpen) {
+            setNameDraft(resolvedOutput.name);
+          }
+          onOpenChange?.(turn.id, nextOpen);
+        }}
+      >
+        <PopoverTrigger
+          testId={`step-output-trigger-${turn.id}`}
+          ariaLabel={`Configure step output for ${turn.title}`}
+          className="!border-0 !bg-transparent !shadow-none h-[18px] gap-1.5 rounded px-1.5 font-mono text-[10px] font-medium leading-none text-foreground/80 transition-colors hover:!bg-card/80 hover:text-primary"
+        >
+          <span className="font-sans text-[9.5px] font-normal text-muted-foreground">
+            Out:
+          </span>
+          <span className="max-w-[140px] truncate">{badgeText}</span>
+          <span aria-hidden="true" className="text-muted-foreground">
+            →
+          </span>
+        </PopoverTrigger>
+        <PopoverContent
+          align="end"
+          testId={`step-output-popover-${turn.id}`}
+          className="z-50 w-64 space-y-2.5 rounded-xl p-2.5"
+        >
+          <div className="flex items-start justify-between gap-2 border-b border-border pb-1.5">
+            <div className="min-w-0">
+              <div className="truncate text-[11px] font-semibold text-popover-foreground">
+                {`Step output · ${turn.title}`}
+              </div>
+              <div className="text-[10px] text-muted-foreground">
+                Named typed payload passed downstream
+              </div>
+            </div>
+            {onOpenStepPanel !== undefined ? (
+              <button
+                type="button"
+                data-testid={`step-output-open-panel-${turn.id}`}
+                onClick={(): void => {
+                  onOpenChange?.(turn.id, false);
+                  onOpenStepPanel(turn.id);
+                }}
+                className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-medium text-primary transition-colors hover:bg-primary/12"
+              >
+                Panel →
+              </button>
+            ) : null}
+          </div>
+
+          <div className="space-y-1">
+            <label
+              htmlFor={`step-output-name-${turn.id}`}
+              className="block text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+            >
+              Output name
+            </label>
+            <input
+              id={`step-output-name-${turn.id}`}
+              type="text"
+              data-testid={`step-output-name-input-${turn.id}`}
+              value={nameDraft}
+              onChange={(event): void => {
+                setNameDraft(event.currentTarget.value);
+              }}
+              onBlur={(): void => {
+                commitOutputName(nameDraft);
+              }}
+              onKeyDown={(event): void => {
+                event.stopPropagation();
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  commitOutputName(nameDraft);
+                  onOpenChange?.(turn.id, false);
+                }
+              }}
+              placeholder="e.g. spec, cards, implementation"
+              className="h-7 w-full rounded-md border border-input bg-background px-2 font-mono text-[11px] text-foreground focus:border-ring focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Output type
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {STEP_OUTPUT_KINDS.map((kind) => {
+                const selected = resolvedOutput.kind === kind;
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    data-testid={`step-output-kind-${turn.id}-${kind}`}
+                    aria-pressed={selected}
+                    onClick={(): void => {
+                      useFlowGraphStore.getState().updateFlowStep(turn.id, {
+                        output_name:
+                          nameDraft.trim().length > 0
+                            ? nameDraft.trim()
+                            : resolvedOutput.name,
+                        output_kind: kind,
+                      });
+                    }}
+                    className={cn(
+                      'cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10px] font-medium transition-colors',
+                      selected
+                        ? 'border-primary bg-primary/15 text-primary'
+                        : 'border-border bg-secondary text-secondary-foreground hover:border-border-strong hover:bg-accent',
+                    )}
+                  >
+                    {kind}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1 border-t border-border pt-2">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor={`step-conv-turns-${turn.id}`}
+                className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+              >
+                Conversation turns
+              </label>
+              <span className="text-[9.5px] text-muted-foreground">
+                Multi-agent talk
+              </span>
+            </div>
+            <input
+              id={`step-conv-turns-${turn.id}`}
+              type="number"
+              min={0}
+              max={20}
+              data-testid={`step-conversation-turns-input-${turn.id}`}
+              value={conversationTurns !== null ? String(conversationTurns) : ''}
+              placeholder="Single pass (no multi-turn chat)"
+              onChange={(event): void => {
+                const raw = event.currentTarget.value.trim();
+                const parsed = raw.length > 0 ? Number(raw) : 0;
+                useFlowGraphStore.getState().updateFlowStep(turn.id, {
+                  conversation_turns:
+                    Number.isFinite(parsed) && parsed >= 1
+                      ? Math.floor(parsed)
+                      : null,
+                });
+              }}
+              onKeyDown={(event): void => {
+                event.stopPropagation();
+              }}
+              className="h-7 w-full rounded-md border border-input bg-background px-2 font-mono text-[11px] tabular-nums text-foreground focus:border-ring focus:outline-none"
+            />
+          </div>
+        </PopoverContent>
+      </Popover>
+    </div>
+  );
+}
+
 const PrometheonTurnGroupNode: ComponentType<
   NodeProps<PrometheonTurnGroupFlowNode>
 > = memo(function PrometheonTurnGroupNodeInner(
@@ -462,12 +1538,27 @@ const PrometheonTurnGroupNode: ComponentType<
   const {
     layout,
     active,
+    stepOutputSpec,
+    conversationBadgeLabel,
+    isOutputPopoverOpen = false,
+    onOutputPopoverOpenChange,
     consultAgentNames,
     onSelectTurn,
     onAddAgentToTurn,
     onRenameTurn,
   } = data;
   const resolvedConsultNames = consultAgentNames ?? layout.consultAgentNames;
+
+  const outputSlot =
+    stepOutputSpec !== undefined ? (
+      <StepOutputEditorPopover
+        turn={layout.turn}
+        resolvedOutput={stepOutputSpec}
+        isOpen={isOutputPopoverOpen}
+        onOpenChange={onOutputPopoverOpenChange}
+        onOpenStepPanel={onSelectTurn}
+      />
+    ) : undefined;
 
   return (
     <div
@@ -481,7 +1572,7 @@ const PrometheonTurnGroupNode: ComponentType<
         type="target"
         position={Position.Left}
         id="turn-entry"
-        className="!h-2 !w-2 !border-0 !bg-transparent !opacity-0 !pointer-events-none"
+        className="!pointer-events-none !h-2 !w-2 !border-0 !bg-transparent !opacity-0"
       />
       <TurnGroupContainer
         turn={layout.turn}
@@ -489,6 +1580,8 @@ const PrometheonTurnGroupNode: ComponentType<
         width={layout.width}
         height={layout.height}
         memberCount={layout.memberNodeIds.length}
+        conversationBadgeLabel={conversationBadgeLabel}
+        outputSlot={outputSlot}
         consultAgentNames={[]}
         active={active}
         onSelectTurn={onSelectTurn}
@@ -507,7 +1600,54 @@ const PrometheonTurnGroupNode: ComponentType<
         type="source"
         position={Position.Right}
         id="turn-exit"
-        className="!h-2 !w-2 !border-0 !bg-transparent !opacity-0 !pointer-events-none"
+        className="!pointer-events-none !h-2 !w-2 !border-0 !bg-transparent !opacity-0"
+      />
+    </div>
+  );
+});
+
+const PrometheonInputsGroupNode: ComponentType<
+  NodeProps<PrometheonInputsGroupFlowNode>
+> = memo(function PrometheonInputsGroupNodeInner(
+  props: NodeProps<PrometheonInputsGroupFlowNode>,
+): ReactElement {
+  const { data } = props;
+  const { width, height, inputCount } = data;
+
+  return (
+    <div
+      data-testid="flow-entry-inputs-container"
+      style={{
+        width: `${String(width)}px`,
+        height: `${String(height)}px`,
+      }}
+      className="pointer-events-none relative flex select-none flex-col justify-between rounded-2xl border border-dashed border-border-strong bg-muted/45 px-3 py-2 backdrop-blur-xs"
+    >
+      <Handle
+        type="target"
+        position={Position.Left}
+        id="inputs-entry"
+        isConnectable={false}
+        className="!pointer-events-none !h-2 !w-2 !border-0 !bg-transparent !opacity-0"
+      />
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold leading-4 text-foreground">
+          <FileInput
+            className="h-3.5 w-3.5 shrink-0 text-status-running"
+            aria-hidden="true"
+          />
+          <span>Inputs</span>
+        </span>
+        <span className="font-mono text-[10px] leading-4 tabular-nums text-muted-foreground">
+          {`${String(inputCount)} ${inputCount === 1 ? 'source' : 'sources'}`}
+        </span>
+      </div>
+      <Handle
+        type="source"
+        position={Position.Right}
+        id="inputs-exit"
+        isConnectable={false}
+        className="!pointer-events-none !h-2 !w-2 !border-0 !bg-transparent !opacity-0"
       />
     </div>
   );
@@ -523,7 +1663,7 @@ const PrometheonVisualLoopRouterNode: ComponentType<
   return (
     <div
       data-testid={`visual-loop-router-${data.loopNodeId}`}
-      className="relative flex h-[34px] w-[104px] cursor-pointer items-center justify-center rounded-lg border border-zinc-700/90 bg-[#15161b] px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-zinc-200 shadow-sm transition-colors hover:border-zinc-500"
+      className="relative flex h-[34px] w-[104px] cursor-pointer items-center justify-center rounded-lg border border-border-strong bg-card px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-card-foreground shadow-xs transition-colors hover:border-primary/60 hover:bg-accent"
     >
       <Handle
         type="target"
@@ -551,50 +1691,12 @@ const PrometheonVisualLoopRouterNode: ComponentType<
   );
 });
 
-const PrometheonVisualConsultChipNode: ComponentType<
-  NodeProps<PrometheonVisualConsultChipFlowNode>
-> = memo(function PrometheonVisualConsultChipNodeInner(
-  props: NodeProps<PrometheonVisualConsultChipFlowNode>,
-): ReactElement {
-  const { data } = props;
-
-  return (
-    <div
-      data-testid={`visual-consult-chip-${data.turnId}-${data.slug}`}
-      data-agent-id={data.agentId ?? ''}
-      data-same-agent-highlight={data.highlighted ? 'true' : 'false'}
-      style={{ maxWidth: `${String(data.maxWidthPx)}px` }}
-      title={data.agentName}
-      className={joinClassNames(
-        'relative inline-flex h-[24px] cursor-pointer items-center gap-1.5 border bg-[#0e0f13]/95 px-2 text-[10px] font-medium text-zinc-300 shadow-xs transition-colors hover:border-zinc-600 hover:text-zinc-100',
-        data.highlighted
-          ? 'rounded-xl border-amber-400/60 ring-1 ring-amber-400/60'
-          : 'rounded-md border-zinc-800/95',
-      )}
-    >
-      <Handle
-        type="target"
-        position={Position.Top}
-        id="consult-in"
-        isConnectable={false}
-        className="!pointer-events-none !h-1 !w-1 !border-0 !bg-transparent !opacity-0"
-      />
-      <span
-        aria-hidden="true"
-        style={{ backgroundColor: data.dotColor }}
-        className="h-1.5 w-1.5 shrink-0 rounded-full"
-      />
-      <span className="min-w-0 truncate">{data.agentName}</span>
-    </div>
-  );
-});
-
 const NODE_TYPES: NodeTypes = {
   'prometheon-node': PrometheonCanvasNode,
   'prometheon-loop-package': PrometheonLoopPackageNode,
   'prometheon-turn-group': PrometheonTurnGroupNode,
+  'prometheon-inputs-group': PrometheonInputsGroupNode,
   'prometheon-visual-loop-router': PrometheonVisualLoopRouterNode,
-  'prometheon-visual-consult-chip': PrometheonVisualConsultChipNode,
 };
 
 function allocateLoopStepNodeId(existingNodes: readonly FlowNode[]): NodeId {
@@ -612,11 +1714,12 @@ export function toReactFlowEdge(
 ): Edge {
   const isInternalLoopEdge = options?.isInternalLoopEdge === true;
   const isSelected = options?.selected === true;
+  const isExecuting = options?.executing === true;
 
   switch (edge.kind) {
     case 'Forward':
       if (edge.interaction === 'Conversation') {
-        const stroke = isSelected ? '#f59e0b' : '#d97706';
+        const stroke = 'var(--status-accent)';
         return {
           id: edge.id,
           type: 'default',
@@ -628,20 +1731,23 @@ export function toReactFlowEdge(
           selected: isSelected,
           interactionWidth: 24,
           zIndex: isInternalLoopEdge ? 20 : 15,
-          className: 'prometheon-edge-conversation',
+          className: cn(
+            'prometheon-edge-conversation',
+            isExecuting && 'prometheon-edge-executing',
+          ),
           ...(isSelected
             ? {
                 label: 'Talk',
                 labelStyle: {
-                  fill: '#fde047',
+                  fill: 'var(--status-accent)',
                   fontSize: 10,
                   fontWeight: 600,
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  fontFamily: 'var(--font-mono)',
                 },
                 labelBgStyle: {
-                  fill: '#0b0b0d',
-                  fillOpacity: 0.92,
-                  stroke: '#f59e0b',
+                  fill: 'var(--popover)',
+                  fillOpacity: 0.94,
+                  stroke: 'var(--status-accent)',
                   strokeWidth: 1,
                 },
                 labelBgPadding: [6, 3] as [number, number],
@@ -664,7 +1770,9 @@ export function toReactFlowEdge(
         };
       }
       if (edge.interaction === 'NextRound') {
-        const stroke = isSelected ? '#cbd5e1' : '#71717a';
+        const stroke = isSelected
+          ? 'var(--edge-active)'
+          : 'var(--edge-internal)';
         return {
           id: edge.id,
           type: 'smoothstep',
@@ -676,18 +1784,21 @@ export function toReactFlowEdge(
           selected: isSelected,
           interactionWidth: 24,
           zIndex: isInternalLoopEdge ? 20 : 15,
-          className: 'prometheon-edge-next-round',
+          className: cn(
+            'prometheon-edge-next-round',
+            isExecuting && 'prometheon-edge-executing',
+          ),
           label: 'next round',
           labelStyle: {
-            fill: isSelected ? '#f4f4f5' : '#a1a1aa',
+            fill: isSelected ? 'var(--foreground)' : 'var(--muted-foreground)',
             fontSize: 10,
             fontWeight: 600,
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            fontFamily: 'var(--font-mono)',
           },
           labelBgStyle: {
-            fill: '#0b0b0d',
-            fillOpacity: 0.92,
-            stroke: isSelected ? '#cbd5e1' : '#52525b',
+            fill: 'var(--popover)',
+            fillOpacity: 0.94,
+            stroke: isSelected ? 'var(--edge-active)' : 'var(--border-strong)',
             strokeWidth: 1,
           },
           labelBgPadding: [6, 3],
@@ -708,10 +1819,10 @@ export function toReactFlowEdge(
       }
       {
         const stroke = isSelected
-          ? '#38bdf8'
+          ? 'var(--edge-active)'
           : isInternalLoopEdge
-            ? '#94a3b8'
-            : '#64748b';
+            ? 'var(--edge-internal)'
+            : 'var(--edge-default)';
         return {
           id: edge.id,
           type: 'smoothstep',
@@ -723,7 +1834,10 @@ export function toReactFlowEdge(
           selected: isSelected,
           interactionWidth: 24,
           zIndex: isInternalLoopEdge ? 20 : 15,
-          className: 'prometheon-edge-forward',
+          className: cn(
+            'prometheon-edge-forward',
+            isExecuting && 'prometheon-edge-executing',
+          ),
           style: {
             stroke,
             strokeWidth: isSelected ? 2.25 : 1.75,
@@ -738,7 +1852,7 @@ export function toReactFlowEdge(
         };
       }
     case 'LoopBack': {
-      const stroke = isSelected ? '#f59e0b' : '#d97706';
+      const stroke = 'var(--status-warning)';
       return {
         id: edge.id,
         type: 'smoothstep',
@@ -750,7 +1864,10 @@ export function toReactFlowEdge(
         selected: isSelected,
         interactionWidth: 24,
         zIndex: 20,
-        className: 'prometheon-edge-loopback',
+        className: cn(
+          'prometheon-edge-loopback',
+          isExecuting && 'prometheon-edge-executing',
+        ),
         style: {
           stroke,
           strokeOpacity: isSelected ? 1 : 0.72,
@@ -761,15 +1878,15 @@ export function toReactFlowEdge(
           ? {
               label: 'LoopBack',
               labelStyle: {
-                fill: '#fcd34d',
+                fill: 'var(--status-warning)',
                 fontSize: 10,
                 fontWeight: 600,
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                fontFamily: 'var(--font-mono)',
               },
               labelBgStyle: {
-                fill: '#0b0b0d',
-                fillOpacity: 0.92,
-                stroke: '#f59e0b',
+                fill: 'var(--popover)',
+                fillOpacity: 0.94,
+                stroke: 'var(--status-warning)',
                 strokeWidth: 1,
               },
               labelBgPadding: [6, 3] as [number, number],
@@ -813,6 +1930,85 @@ export function resolveConnectionEdgeKind(
   return 'Forward';
 }
 
+export interface PortHandleCompatibilityCheck {
+  readonly nodes: readonly FlowNode[];
+  readonly originNodeId: string;
+  readonly originPortId: string | null;
+  readonly originHandleType: 'source' | 'target';
+  readonly candidateNodeId: string;
+  readonly candidatePortId: string;
+  readonly candidateHandleType: 'source' | 'target';
+  readonly edgeMode: EdgeKind;
+}
+
+export function isHandleCompatibleWithDragSource(
+  check: PortHandleCompatibilityCheck,
+): boolean {
+  const {
+    nodes,
+    originNodeId,
+    originPortId,
+    originHandleType,
+    candidateNodeId,
+    candidatePortId,
+    candidateHandleType,
+    edgeMode,
+  } = check;
+
+  if (
+    originNodeId === candidateNodeId ||
+    originHandleType === candidateHandleType
+  ) {
+    return false;
+  }
+
+  const originNode = nodes.find((node) => node.id === originNodeId);
+  const candidateNode = nodes.find((node) => node.id === candidateNodeId);
+  if (
+    originNode === undefined ||
+    candidateNode === undefined ||
+    'End' in originNode.kind ||
+    'End' in candidateNode.kind
+  ) {
+    return false;
+  }
+
+  const sourceNode = originHandleType === 'source' ? originNode : candidateNode;
+  const targetNode = originHandleType === 'source' ? candidateNode : originNode;
+  const sourcePortId =
+    originHandleType === 'source' ? originPortId : candidatePortId;
+  const targetPortId =
+    originHandleType === 'source' ? candidatePortId : originPortId;
+
+  const sourcePort =
+    sourcePortId !== null
+      ? sourceNode.outputs.find((port) => port.id === sourcePortId)
+      : sourceNode.outputs[0];
+  const targetPort =
+    targetPortId !== null
+      ? targetNode.inputs.find((port) => port.id === targetPortId)
+      : targetNode.inputs[0];
+
+  if (sourcePort === undefined || targetPort === undefined) {
+    return false;
+  }
+
+  const effectiveKind: EdgeKind =
+    edgeMode === 'LoopBack' || targetPort.is_loop_feedback
+      ? 'LoopBack'
+      : 'Forward';
+
+  if (effectiveKind === 'LoopBack') {
+    return (
+      'LoopController' in targetNode.kind &&
+      targetPort.is_loop_feedback &&
+      isPortCompatible(sourcePort.data_type, targetPort.data_type)
+    );
+  }
+
+  return isPortCompatible(sourcePort.data_type, targetPort.data_type);
+}
+
 export function handleCanvasConnection(
   connection: Connection,
   edgeMode: EdgeKind,
@@ -847,31 +2043,31 @@ export function handleCanvasConnection(
 function getMiniMapNodeColor(node: Node): string {
   if (
     node.id.startsWith(TURN_BG_PREFIX) ||
-    node.id.startsWith(VISUAL_CONSULT_CHIP_PREFIX)
+    node.id === VISUAL_INPUTS_GROUP_ID
   ) {
-    return 'transparent';
+    return 'var(--secondary)';
   }
   if (node.id.startsWith(VISUAL_LOOP_ROUTER_PREFIX)) {
-    return '#52525b';
+    return 'var(--edge-internal)';
   }
   const flowNode = useFlowGraphStore
     .getState()
     .nodes.find((entry) => entry.id === node.id);
   if (flowNode === undefined) {
-    return '#64748b';
+    return 'var(--muted-foreground)';
   }
   const kindTag = getNodeKindTag(flowNode.kind);
   switch (kindTag) {
     case 'Start':
-      return '#a1a1aa';
+      return 'var(--muted-foreground)';
     case 'End':
-      return '#10b981';
+      return 'var(--status-success)';
     case 'Input':
-      return '#38bdf8';
+      return 'var(--status-running)';
     case 'Harness':
-      return '#22d3ee';
+      return 'var(--primary)';
     case 'LoopController':
-      return '#a78bfa';
+      return 'var(--status-warning)';
     default:
       return kindTag satisfies never;
   }
@@ -894,6 +2090,19 @@ function findContainingTurnId(
   return null;
 }
 
+function isInternalVisualHandleId(portId: string): boolean {
+  return (
+    portId.startsWith('__visual_') ||
+    portId === 'turn-entry' ||
+    portId === 'turn-exit' ||
+    portId === 'inputs-entry' ||
+    portId === 'inputs-exit' ||
+    portId === 'visual-end-in' ||
+    portId.startsWith('router-') ||
+    portId === 'consult-in'
+  );
+}
+
 export interface FlowCanvasTopologyInput {
   readonly graph: FlowGraph;
   readonly turnContainers: readonly TurnContainerLayout[];
@@ -905,20 +2114,49 @@ export interface FlowCanvasTopologyInput {
   readonly availableAgents: readonly AgentProfile[];
   readonly liveTurnPositions: ReadonlyMap<string, NodePosition>;
   readonly selectedNodeId: NodeId | null;
+  readonly selectedNodeIds?: ReadonlySet<NodeId> | undefined;
+  readonly runningNodeIds?: ReadonlySet<NodeId> | undefined;
   readonly selectedEdgeId: string | null;
   readonly highlightedAgentId: AgentId | null;
   readonly highlightedConsultNameLower?: string | null | undefined;
+  readonly openCardPopover?:
+    | { readonly nodeId: NodeId; readonly kind: CardPopoverKind }
+    | null
+    | undefined;
+  readonly openStepOutputTurnId?: string | null | undefined;
+  readonly activeEdgeInteraction?: EdgeInteraction | undefined;
   readonly activeTurnFilter?: string | null | undefined;
+  readonly selectedStepId?: string | null | undefined;
   readonly activeRound: FlowRoundDef | null;
   readonly roundTurnSet: ReadonlySet<string>;
   readonly hideTalkLines: boolean;
-  readonly showAllDataWires: boolean;
+  readonly showAllDataWires?: boolean | undefined;
   readonly heatMode: FlowCanvasHeatMode;
   readonly registry: PluginRegistry;
   readonly onAddStepInsideLoop?: ((loopNodeId: NodeId) => void) | undefined;
   readonly onSelectTurn?: ((turnId: string) => void) | undefined;
   readonly onAddAgentToTurn?: ((turnId: string) => void) | undefined;
-  readonly onRenameTurn?: ((turnId: string, nextTitle: string) => void) | undefined;
+  readonly onRenameTurn?:
+    | ((turnId: string, nextTitle: string) => void)
+    | undefined;
+  readonly onStepOutputPopoverOpenChange?:
+    | ((turnId: string, open: boolean) => void)
+    | undefined;
+  readonly onCardPopoverOpenChange?:
+    | ((nodeId: NodeId, kind: CardPopoverKind, open: boolean) => void)
+    | undefined;
+  readonly onFocusDataNode?:
+    | ((targetNodeId: NodeId, summaryLabel: string) => void)
+    | undefined;
+  readonly onFocusConsultPartner?:
+    | ((
+        sourceNodeId: NodeId,
+        agentId: AgentId | null,
+        agentName: string,
+        targetNodeIds: readonly NodeId[],
+        turnAppearanceCount: number,
+      ) => void)
+    | undefined;
 }
 
 export interface FlowCanvasTopologyResult {
@@ -934,26 +2172,11 @@ interface ResolvedConsultPartner {
   readonly dotColor: string;
 }
 
-interface TurnConsultChipEntry {
-  readonly chipId: string;
-  readonly turnId: string;
-  readonly slug: string;
-  readonly agentId: AgentId | null;
-  readonly agentName: string;
-  readonly dotColor: string;
-  readonly maxWidthPx: number;
-  readonly x: number;
-  readonly y: number;
-}
-
-interface ConsultEdgeLink {
-  readonly id: string;
-  readonly sourceNodeId: NodeId;
-  readonly chipId: string;
-}
-
 interface MacroPipelineBlock {
   readonly rfId: string;
+  readonly blockKind: 'turn' | 'gate' | 'inputs';
+  readonly turnId: string | null;
+  readonly gateNodeId: NodeId | null;
   readonly entryHandle: string;
   readonly exitHandle: string;
   readonly x: number;
@@ -1046,24 +2269,32 @@ function resolveConsultPartnerProfile(
 
   const fallbackId = explicitTrimmed.length > 0 ? explicitTrimmed : null;
   return {
-    key: fallbackId !== null ? `id:${fallbackId}` : `name:${trimmed.toLowerCase()}`,
+    key:
+      fallbackId !== null ? `id:${fallbackId}` : `name:${trimmed.toLowerCase()}`,
     agentId: fallbackId,
     agentName: trimmed,
     dotColor: resolveAgentDotColor(null, fallbackIndex),
   };
 }
 
-function buildTurnConsultData(params: {
+function buildNodeConsultData(params: {
   readonly nodes: readonly FlowNode[];
   readonly edges: readonly FlowEdge[];
   readonly turnContainers: readonly TurnContainerLayout[];
   readonly effectiveTurnByNodeId: ReadonlyMap<NodeId, string | null>;
   readonly availableAgents: readonly AgentProfile[];
-  readonly liveTurnPositions: ReadonlyMap<string, NodePosition>;
+  readonly highlightedAgentId: AgentId | null;
+  readonly highlightedConsultNameLower?: string | null | undefined;
 }): {
-  readonly chipsByTurnId: ReadonlyMap<string, readonly TurnConsultChipEntry[]>;
+  readonly partnersByNodeId: ReadonlyMap<
+    NodeId,
+    readonly NodeConsultPartnerEntry[]
+  >;
+  readonly candidatesByNodeId: ReadonlyMap<
+    NodeId,
+    readonly NodeConsultCandidateOption[]
+  >;
   readonly consultNamesByTurnId: ReadonlyMap<string, readonly string[]>;
-  readonly consultLinks: readonly ConsultEdgeLink[];
   readonly appearancesByAgentId: ReadonlyMap<AgentId, ReadonlySet<string>>;
 } {
   const {
@@ -1072,12 +2303,18 @@ function buildTurnConsultData(params: {
     turnContainers,
     effectiveTurnByNodeId,
     availableAgents,
-    liveTurnPositions,
+    highlightedAgentId,
+    highlightedConsultNameLower,
   } = params;
 
   const nodeById = new Map<NodeId, FlowNode>();
   for (const node of nodes) {
     nodeById.set(node.id, node);
+  }
+
+  const turnTitleById = new Map<string, string>();
+  for (const layout of turnContainers) {
+    turnTitleById.set(layout.turn.id, layout.turn.title);
   }
 
   const agentById = new Map<AgentId, AgentProfile>();
@@ -1087,11 +2324,7 @@ function buildTurnConsultData(params: {
     agentByNameLower.set(agent.name.trim().toLowerCase(), agent);
   }
 
-  const chipsByTurnId = new Map<string, TurnConsultChipEntry[]>();
-  const consultNamesByTurnId = new Map<string, readonly string[]>();
-  const consultLinks: ConsultEdgeLink[] = [];
   const appearancesByAgentId = new Map<AgentId, Set<string>>();
-
   const recordAppearance = (agentId: AgentId | null, turnKey: string): void => {
     if (agentId === null || agentId.trim().length === 0) {
       return;
@@ -1104,31 +2337,102 @@ function buildTurnConsultData(params: {
     set.add(turnKey);
   };
 
+  const workingAgentNodes: FlowNode[] = [];
   for (const node of nodes) {
     if ('Start' in node.kind || 'End' in node.kind) {
       continue;
     }
     const agentId = node.ui_meta?.agent_id?.trim() ?? '';
-    if (agentId.length === 0) {
+    const turnId = effectiveTurnByNodeId.get(node.id) ?? null;
+    if (agentId.length > 0) {
+      recordAppearance(
+        agentId,
+        turnId !== null ? turnId : `__unassigned__:${node.id}`,
+      );
+    }
+    if (
+      'Harness' in node.kind &&
+      (node.ui_meta?.gate_role ?? null) === null
+    ) {
+      workingAgentNodes.push(node);
+    }
+  }
+
+  const findMatchingNodeIdsForPartner = (
+    selfNodeId: NodeId,
+    partner: ResolvedConsultPartner,
+  ): readonly NodeId[] => {
+    const partnerNameLower = partner.agentName.trim().toLowerCase();
+    const matchedIds: NodeId[] = [];
+    for (const candidate of workingAgentNodes) {
+      if (candidate.id === selfNodeId) {
+        continue;
+      }
+      const candAgentId = candidate.ui_meta?.agent_id?.trim() ?? '';
+      if (
+        partner.agentId !== null &&
+        partner.agentId.length > 0 &&
+        candAgentId === partner.agentId
+      ) {
+        matchedIds.push(candidate.id);
+        continue;
+      }
+      const candName = (
+        candidate.ui_meta?.agent_name?.trim() || candidate.label.trim()
+      ).toLowerCase();
+      if (candName.length > 0 && candName === partnerNameLower) {
+        matchedIds.push(candidate.id);
+      }
+    }
+    return matchedIds;
+  };
+
+  const partnersByNodeId = new Map<
+    NodeId,
+    readonly NodeConsultPartnerEntry[]
+  >();
+  const turnNamesAccumulator = new Map<string, string[]>();
+  const turnNamesSeen = new Map<string, Set<string>>();
+
+  const recordTurnConsultName = (
+    turnId: string | null,
+    partner: ResolvedConsultPartner,
+  ): void => {
+    if (turnId === null) {
+      return;
+    }
+    let seen = turnNamesSeen.get(turnId);
+    let list = turnNamesAccumulator.get(turnId);
+    if (seen === undefined || list === undefined) {
+      seen = new Set<string>();
+      list = [];
+      turnNamesSeen.set(turnId, seen);
+      turnNamesAccumulator.set(turnId, list);
+    }
+    if (!seen.has(partner.key)) {
+      seen.add(partner.key);
+      list.push(partner.agentName);
+    }
+    recordAppearance(partner.agentId, turnId);
+  };
+
+  for (const node of nodes) {
+    if (
+      'Start' in node.kind ||
+      'End' in node.kind ||
+      'LoopController' in node.kind
+    ) {
       continue;
     }
     const turnId = effectiveTurnByNodeId.get(node.id) ?? null;
-    recordAppearance(
-      agentId,
-      turnId !== null ? turnId : `__unassigned__:${node.id}`,
-    );
-  }
-
-  for (const layout of turnContainers) {
-    const turnId = layout.turn.id;
     const partnerOrder: ResolvedConsultPartner[] = [];
     const partnerByKey = new Map<string, ResolvedConsultPartner>();
-    const linkTargets = new Map<string, Set<NodeId>>();
+    const targetNodeSetByKey = new Map<string, Set<NodeId>>();
     let fallbackIndex = 0;
 
-    const registerPartner = (
-      workingNodeId: NodeId,
+    const registerNodePartner = (
       partner: ResolvedConsultPartner | null,
+      explicitTargetId?: NodeId,
     ): void => {
       if (partner === null) {
         return;
@@ -1138,100 +2442,67 @@ function buildTurnConsultData(params: {
         partnerOrder.push(partner);
         fallbackIndex += 1;
       }
-      let sources = linkTargets.get(partner.key);
-      if (sources === undefined) {
-        sources = new Set<NodeId>();
-        linkTargets.set(partner.key, sources);
+      let targets = targetNodeSetByKey.get(partner.key);
+      if (targets === undefined) {
+        targets = new Set<NodeId>(
+          findMatchingNodeIdsForPartner(node.id, partner),
+        );
+        targetNodeSetByKey.set(partner.key, targets);
       }
-      sources.add(workingNodeId);
+      if (explicitTargetId !== undefined && explicitTargetId !== node.id) {
+        targets.add(explicitTargetId);
+      }
+      recordTurnConsultName(turnId, partner);
     };
 
-    // 1. Working nodes in this turn declaring consult_agent_names
-    for (const node of nodes) {
-      if (
-        'Start' in node.kind ||
-        'End' in node.kind ||
-        'LoopController' in node.kind
-      ) {
-        continue;
-      }
-      if ((effectiveTurnByNodeId.get(node.id) ?? null) !== turnId) {
-        continue;
-      }
-      const consultNames = node.ui_meta?.consult_agent_names ?? [];
-      for (const rawName of consultNames) {
-        const partner = resolveConsultPartnerProfile(
-          rawName,
-          agentById,
-          agentByNameLower,
-          fallbackIndex,
-        );
-        registerPartner(node.id, partner);
-      }
+    const consultNames = node.ui_meta?.consult_agent_names ?? [];
+    for (const rawName of consultNames) {
+      const partner = resolveConsultPartnerProfile(
+        rawName,
+        agentById,
+        agentByNameLower,
+        fallbackIndex,
+      );
+      registerNodePartner(partner);
     }
 
-    // 2. Cross-turn Conversation edges where one node belongs to this turn and the other to a different turn
     for (const edge of edges) {
       if (edge.kind !== 'Forward' || edge.interaction !== 'Conversation') {
         continue;
       }
-      const srcTurn = effectiveTurnByNodeId.get(edge.source_node) ?? null;
-      const tgtTurn = effectiveTurnByNodeId.get(edge.target_node) ?? null;
-      if (srcTurn === null || tgtTurn === null || srcTurn === tgtTurn) {
-        continue;
+      let peerNode: FlowNode | undefined;
+      if (edge.source_node === node.id) {
+        peerNode = nodeById.get(edge.target_node);
+      } else if (edge.target_node === node.id) {
+        peerNode = nodeById.get(edge.source_node);
       }
-      let workingNodeId: NodeId | null = null;
-      let partnerNode: FlowNode | undefined;
-      if (srcTurn === turnId) {
-        workingNodeId = edge.source_node;
-        partnerNode = nodeById.get(edge.target_node);
-      } else if (tgtTurn === turnId) {
-        workingNodeId = edge.target_node;
-        partnerNode = nodeById.get(edge.source_node);
-      }
-      if (workingNodeId === null || partnerNode === undefined) {
+      if (
+        peerNode === undefined ||
+        'Start' in peerNode.kind ||
+        'End' in peerNode.kind ||
+        'LoopController' in peerNode.kind
+      ) {
         continue;
       }
       const displayRef =
-        partnerNode.ui_meta?.agent_name?.trim() || partnerNode.label.trim();
+        peerNode.ui_meta?.agent_name?.trim() || peerNode.label.trim();
       const partner = resolveConsultPartnerProfile(
         displayRef,
         agentById,
         agentByNameLower,
         fallbackIndex,
-        partnerNode.ui_meta?.agent_id ?? null,
+        peerNode.ui_meta?.agent_id ?? null,
       );
-      registerPartner(workingNodeId, partner);
+      registerNodePartner(partner, peerNode.id);
     }
 
     if (partnerOrder.length === 0) {
       continue;
     }
 
-    const effectiveTurnPos = liveTurnPositions.get(turnId) ?? {
-      x: layout.x,
-      y: layout.y,
-    };
-    const horizontalPad = 16;
-    const chipGap = 8;
-    const chipCount = partnerOrder.length;
-    const usableWidth = Math.max(96, layout.width - horizontalPad * 2);
-    const slotWidth = Math.floor(
-      (usableWidth - chipGap * Math.max(0, chipCount - 1)) /
-        Math.max(1, chipCount),
-    );
-    const chipMaxWidth = Math.max(64, Math.min(120, slotWidth));
-    const chipY = effectiveTurnPos.y + layout.height - 34;
-
     const usedSlugs = new Set<string>();
-    const entries: TurnConsultChipEntry[] = [];
-    const names: string[] = [];
-
-    for (let idx = 0; idx < partnerOrder.length; idx += 1) {
-      const partner = partnerOrder[idx];
-      if (partner === undefined) {
-        continue;
-      }
+    const entries: NodeConsultPartnerEntry[] = [];
+    for (const partner of partnerOrder) {
       const baseSlug = slugifyConsultPartner(partner.agentName);
       let slug = baseSlug;
       let suffix = 2;
@@ -1241,45 +2512,805 @@ function buildTurnConsultData(params: {
       }
       usedSlugs.add(slug);
 
-      const chipId = `${VISUAL_CONSULT_CHIP_PREFIX}${turnId}__${slug}`;
-      const chipX =
-        effectiveTurnPos.x + horizontalPad + idx * (chipMaxWidth + chipGap);
+      const targetNodeIds = [...(targetNodeSetByKey.get(partner.key) ?? [])];
+      const highlightedByAgentId =
+        highlightedAgentId !== null &&
+        highlightedAgentId.length > 0 &&
+        partner.agentId === highlightedAgentId;
+      const highlightedByName =
+        highlightedConsultNameLower !== undefined &&
+        highlightedConsultNameLower !== null &&
+        highlightedConsultNameLower.length > 0 &&
+        partner.agentName.trim().toLowerCase() === highlightedConsultNameLower;
 
       entries.push({
-        chipId,
-        turnId,
+        key: partner.key,
         slug,
         agentId: partner.agentId,
         agentName: partner.agentName,
         dotColor: partner.dotColor,
-        maxWidthPx: chipMaxWidth,
-        x: chipX,
-        y: chipY,
+        targetNodeIds,
+        turnAppearanceCount: 1,
+        highlighted: highlightedByAgentId || highlightedByName,
       });
-      names.push(partner.agentName);
-      recordAppearance(partner.agentId, turnId);
-
-      const sources = linkTargets.get(partner.key);
-      if (sources !== undefined) {
-        for (const sourceNodeId of sources) {
-          consultLinks.push({
-            id: `${VISUAL_CONSULT_EDGE_PREFIX}${turnId}__${sourceNodeId}__${slug}`,
-            sourceNodeId,
-            chipId,
-          });
-        }
-      }
     }
 
-    chipsByTurnId.set(turnId, entries);
+    partnersByNodeId.set(node.id, entries);
+  }
+
+  // Build candidate checklist options for each working Agent node
+  interface BaseCandidate {
+    readonly key: string;
+    readonly agentId: AgentId | null;
+    readonly agentName: string;
+    readonly roleLabel: string;
+    readonly turnIds: ReadonlySet<string>;
+    readonly dotColor: string;
+    readonly inFlow: boolean;
+  }
+
+  const baseCandidatesByKey = new Map<string, BaseCandidate>();
+  let candidateColorIdx = 0;
+
+  for (const flowAgentNode of workingAgentNodes) {
+    const rawName =
+      flowAgentNode.ui_meta?.agent_name?.trim() || flowAgentNode.label.trim();
+    const resolved = resolveConsultPartnerProfile(
+      rawName,
+      agentById,
+      agentByNameLower,
+      candidateColorIdx,
+      flowAgentNode.ui_meta?.agent_id ?? null,
+    );
+    if (resolved === null) {
+      continue;
+    }
+    const turnId = effectiveTurnByNodeId.get(flowAgentNode.id) ?? null;
+    const matchedProfile =
+      resolved.agentId !== null ? agentById.get(resolved.agentId) : undefined;
+    const roleLabel =
+      flowAgentNode.ui_meta?.agent_role?.trim() ||
+      matchedProfile?.role ||
+      'Agent';
+
+    const existing = baseCandidatesByKey.get(resolved.key);
+    if (existing !== undefined) {
+      const nextTurns = new Set<string>(existing.turnIds);
+      if (turnId !== null) {
+        nextTurns.add(turnId);
+      }
+      baseCandidatesByKey.set(resolved.key, {
+        ...existing,
+        turnIds: nextTurns,
+      });
+    } else {
+      const turnSet = new Set<string>();
+      if (turnId !== null) {
+        turnSet.add(turnId);
+      }
+      baseCandidatesByKey.set(resolved.key, {
+        key: resolved.key,
+        agentId: resolved.agentId,
+        agentName: resolved.agentName,
+        roleLabel,
+        turnIds: turnSet,
+        dotColor: resolved.dotColor,
+        inFlow: true,
+      });
+      candidateColorIdx += 1;
+    }
+  }
+
+  for (const rosterAgent of availableAgents) {
+    const key = `id:${rosterAgent.id}`;
+    if (baseCandidatesByKey.has(key)) {
+      continue;
+    }
+    baseCandidatesByKey.set(key, {
+      key,
+      agentId: rosterAgent.id,
+      agentName: rosterAgent.name,
+      roleLabel: rosterAgent.role,
+      turnIds: new Set<string>(),
+      dotColor: resolveAgentDotColor(
+        rosterAgent.ui_meta?.icon_color,
+        candidateColorIdx,
+      ),
+      inFlow: false,
+    });
+    candidateColorIdx += 1;
+  }
+
+  const allBaseCandidates = [...baseCandidatesByKey.values()];
+  const candidatesByNodeId = new Map<
+    NodeId,
+    readonly NodeConsultCandidateOption[]
+  >();
+
+  for (const selfNode of workingAgentNodes) {
+    const selfAgentId = selfNode.ui_meta?.agent_id?.trim() ?? '';
+    const selfNameLower = (
+      selfNode.ui_meta?.agent_name?.trim() || selfNode.label.trim()
+    ).toLowerCase();
+    const currentPartners = partnersByNodeId.get(selfNode.id) ?? [];
+
+    const options: NodeConsultCandidateOption[] = [];
+    const usedOptionKeys = new Set<string>();
+    const usedSlugs = new Set<string>();
+
+    const pushOption = (entry: {
+      readonly key: string;
+      readonly agentId: AgentId | null;
+      readonly agentName: string;
+      readonly roleLabel: string;
+      readonly turnBadge: string | null;
+      readonly dotColor: string;
+      readonly inFlow: boolean;
+    }): void => {
+      if (usedOptionKeys.has(entry.key)) {
+        return;
+      }
+      usedOptionKeys.add(entry.key);
+      const baseSlug = slugifyConsultPartner(entry.agentName);
+      let slug = baseSlug;
+      let suffix = 2;
+      while (usedSlugs.has(slug)) {
+        slug = `${baseSlug}-${String(suffix)}`;
+        suffix += 1;
+      }
+      usedSlugs.add(slug);
+      options.push({
+        ...entry,
+        slug,
+      });
+    };
+
+    for (const candidate of allBaseCandidates) {
+      const isSelfById =
+        selfAgentId.length > 0 && candidate.agentId === selfAgentId;
+      const isSelfByName =
+        selfAgentId.length === 0 &&
+        candidate.agentName.trim().toLowerCase() === selfNameLower;
+      if (isSelfById || isSelfByName) {
+        continue;
+      }
+      let turnBadge: string | null = null;
+      if (candidate.turnIds.size === 1) {
+        const onlyTurnId = [...candidate.turnIds][0];
+        turnBadge =
+          onlyTurnId !== undefined
+            ? (turnTitleById.get(onlyTurnId) ?? onlyTurnId)
+            : null;
+      } else if (candidate.turnIds.size > 1) {
+        turnBadge = `${String(candidate.turnIds.size)} turns`;
+      }
+      pushOption({
+        key: candidate.key,
+        agentId: candidate.agentId,
+        agentName: candidate.agentName,
+        roleLabel: candidate.roleLabel,
+        turnBadge,
+        dotColor: candidate.dotColor,
+        inFlow: candidate.inFlow,
+      });
+    }
+
+    for (const partner of currentPartners) {
+      pushOption({
+        key: partner.key,
+        agentId: partner.agentId,
+        agentName: partner.agentName,
+        roleLabel: 'Custom',
+        turnBadge: null,
+        dotColor: partner.dotColor,
+        inFlow: false,
+      });
+    }
+
+    candidatesByNodeId.set(selfNode.id, options);
+  }
+
+  const finalizedPartnersByNodeId = new Map<
+    NodeId,
+    readonly NodeConsultPartnerEntry[]
+  >();
+  for (const [nodeId, entries] of partnersByNodeId) {
+    finalizedPartnersByNodeId.set(
+      nodeId,
+      entries.map((entry) => ({
+        ...entry,
+        turnAppearanceCount:
+          entry.agentId !== null
+            ? (appearancesByAgentId.get(entry.agentId)?.size ?? 1)
+            : 1,
+      })),
+    );
+  }
+
+  const consultNamesByTurnId = new Map<string, readonly string[]>();
+  for (const [turnId, names] of turnNamesAccumulator) {
     consultNamesByTurnId.set(turnId, names);
   }
 
   return {
-    chipsByTurnId,
+    partnersByNodeId: finalizedPartnersByNodeId,
+    candidatesByNodeId,
     consultNamesByTurnId,
-    consultLinks,
     appearancesByAgentId,
+  };
+}
+
+function resolveNodeDataPayloadKind(
+  node: FlowNode,
+  nodeById: ReadonlyMap<NodeId, FlowNode>,
+  loopGroupByControllerId: ReadonlyMap<NodeId, LoopExecutionGroup>,
+): string {
+  if ('Input' in node.kind) {
+    if (isWorkspaceInputNode(node)) {
+      return 'Workspace';
+    }
+    return node.ui_meta?.input_media_kind ?? 'Data';
+  }
+  if ('Harness' in node.kind) {
+    const outKind = node.ui_meta?.agent_output_kind ?? 'Any';
+    return outKind === 'Any' ? 'Output' : outKind;
+  }
+  if ('LoopController' in node.kind) {
+    const group = loopGroupByControllerId.get(node.id);
+    if (group !== undefined) {
+      for (const memberId of group.memberNodeIds) {
+        const member = nodeById.get(memberId);
+        if (
+          member !== undefined &&
+          'Harness' in member.kind &&
+          (member.ui_meta?.gate_role ?? null) === null
+        ) {
+          const memberOut = member.ui_meta?.agent_output_kind ?? 'Any';
+          if (memberOut !== 'Any' && memberOut !== 'Verdict') {
+            return memberOut;
+          }
+        }
+      }
+    }
+    return 'Output';
+  }
+  return 'Data';
+}
+
+export function formatMacroSpinePayloadLabel(
+  payloadKinds: readonly string[],
+): string | undefined {
+  if (payloadKinds.length === 0) {
+    return undefined;
+  }
+  const counts = new Map<string, number>();
+  const order: string[] = [];
+  for (const raw of payloadKinds) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    const existing = counts.get(trimmed);
+    if (existing === undefined) {
+      counts.set(trimmed, 1);
+      order.push(trimmed);
+    } else {
+      counts.set(trimmed, existing + 1);
+    }
+  }
+  const primary = order[0];
+  if (primary === undefined) {
+    return undefined;
+  }
+  if (order.length === 1) {
+    const count = counts.get(primary) ?? 1;
+    return count > 1 ? `${primary} ×${String(count)}` : primary;
+  }
+  return `${primary} +${String(order.length - 1)}`;
+}
+
+function isDataEdgeWirelessInReadableMode(params: {
+  readonly edge: FlowEdge;
+  readonly hasTurns: boolean;
+  readonly nodeById: ReadonlyMap<NodeId, FlowNode>;
+  readonly effectiveTurnByNodeId: ReadonlyMap<NodeId, string | null>;
+  readonly internalLoopEdgeIds: ReadonlySet<string>;
+  readonly workspaceFanOutTargets: ReadonlyMap<NodeId, ReadonlySet<NodeId>>;
+  readonly externalAutoGateIds: ReadonlySet<NodeId>;
+}): boolean {
+  const {
+    edge,
+    hasTurns,
+    nodeById,
+    effectiveTurnByNodeId,
+    internalLoopEdgeIds,
+    workspaceFanOutTargets,
+    externalAutoGateIds,
+  } = params;
+
+  if (
+    edge.kind !== 'Forward' ||
+    edge.interaction === 'Conversation' ||
+    edge.interaction === 'NextRound'
+  ) {
+    return false;
+  }
+  if (internalLoopEdgeIds.has(edge.id)) {
+    return false;
+  }
+
+  const sourceNode = nodeById.get(edge.source_node);
+  if (sourceNode === undefined || 'Start' in sourceNode.kind) {
+    return false;
+  }
+
+  const srcTurn = effectiveTurnByNodeId.get(edge.source_node) ?? null;
+  const tgtTurn = effectiveTurnByNodeId.get(edge.target_node) ?? null;
+
+  if ('Input' in sourceNode.kind) {
+    if (
+      hasTurns &&
+      (srcTurn !== null || tgtTurn !== null) &&
+      srcTurn !== tgtTurn
+    ) {
+      return true;
+    }
+    if (
+      isWorkspaceInputNode(sourceNode) &&
+      (workspaceFanOutTargets.get(sourceNode.id)?.size ?? 0) >= 2
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  if (srcTurn !== null && tgtTurn !== null && srcTurn !== tgtTurn) {
+    return true;
+  }
+  if (
+    (srcTurn !== null && externalAutoGateIds.has(edge.target_node)) ||
+    (tgtTurn !== null && externalAutoGateIds.has(edge.source_node))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function canNodesConnectWithDataPort(
+  sourceNode: FlowNode,
+  targetNode: FlowNode,
+): boolean {
+  if (
+    sourceNode.id === targetNode.id ||
+    'End' in sourceNode.kind ||
+    'End' in targetNode.kind ||
+    'Start' in sourceNode.kind ||
+    'Start' in targetNode.kind
+  ) {
+    return false;
+  }
+  for (const outPort of sourceNode.outputs) {
+    for (const inPort of targetNode.inputs) {
+      if (
+        !inPort.is_loop_feedback &&
+        isPortCompatible(outPort.data_type, inPort.data_type)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function buildNodeWirelessData(params: {
+  readonly nodes: readonly FlowNode[];
+  readonly edges: readonly FlowEdge[];
+  readonly turnContainers: readonly TurnContainerLayout[];
+  readonly stepOutputByTurnId: ReadonlyMap<string, FlowStepOutputSpec>;
+  readonly effectiveTurnByNodeId: ReadonlyMap<NodeId, string | null>;
+  readonly loopGroupByControllerId: ReadonlyMap<NodeId, LoopExecutionGroup>;
+  readonly internalLoopEdgeIds: ReadonlySet<string>;
+  readonly workspaceFanOutTargets: ReadonlyMap<NodeId, ReadonlySet<NodeId>>;
+  readonly externalAutoGateIds: ReadonlySet<NodeId>;
+  readonly availableAgents: readonly AgentProfile[];
+}): {
+  readonly wirelessInputsByNodeId: ReadonlyMap<
+    NodeId,
+    readonly NodeWirelessDataEntry[]
+  >;
+  readonly dataInputCandidatesByNodeId: ReadonlyMap<
+    NodeId,
+    readonly NodeWirelessDataCandidate[]
+  >;
+  readonly dataFeedsByInputId: ReadonlyMap<
+    NodeId,
+    readonly NodeWirelessDataEntry[]
+  >;
+  readonly dataFeedCandidatesByInputId: ReadonlyMap<
+    NodeId,
+    readonly NodeWirelessDataCandidate[]
+  >;
+} {
+  const {
+    nodes,
+    edges,
+    turnContainers,
+    stepOutputByTurnId,
+    effectiveTurnByNodeId,
+    loopGroupByControllerId,
+    internalLoopEdgeIds,
+    workspaceFanOutTargets,
+    externalAutoGateIds,
+    availableAgents,
+  } = params;
+
+  const hasTurns = turnContainers.length > 0;
+  const nodeById = new Map<NodeId, FlowNode>();
+  for (const node of nodes) {
+    nodeById.set(node.id, node);
+  }
+
+  const turnTitleById = new Map<string, string>();
+  const turnOrderById = new Map<string, number>();
+  turnContainers.forEach((layout, idx) => {
+    turnTitleById.set(layout.turn.id, layout.turn.title);
+    turnOrderById.set(layout.turn.id, idx);
+  });
+
+  const agentColorById = new Map<AgentId, string>();
+  availableAgents.forEach((agent, idx) => {
+    agentColorById.set(
+      agent.id,
+      resolveAgentDotColor(agent.ui_meta?.icon_color, idx),
+    );
+  });
+
+  const resolveNodeDotColor = (node: FlowNode, fallbackIdx: number): string => {
+    if ('Input' in node.kind) {
+      return isWorkspaceInputNode(node)
+        ? 'var(--status-warning)'
+        : 'var(--status-running)';
+    }
+    const agentId = node.ui_meta?.agent_id?.trim() ?? '';
+    if (agentId.length > 0) {
+      const matched = agentColorById.get(agentId);
+      if (matched !== undefined) {
+        return matched;
+      }
+    }
+    return resolveAgentDotColor(null, fallbackIdx);
+  };
+
+  const resolveNodeTurnBadge = (nodeId: NodeId): string | null => {
+    const turnId = effectiveTurnByNodeId.get(nodeId) ?? null;
+    if (turnId === null) {
+      return null;
+    }
+    return turnTitleById.get(turnId) ?? turnId;
+  };
+
+  const loopEntryMembersByLoopId = new Map<NodeId, NodeId[]>();
+  for (const edge of edges) {
+    if (
+      edge.kind === 'Forward' &&
+      edge.source_port === 'continue' &&
+      loopGroupByControllerId.has(edge.source_node)
+    ) {
+      const list = loopEntryMembersByLoopId.get(edge.source_node);
+      if (list === undefined) {
+        loopEntryMembersByLoopId.set(edge.source_node, [edge.target_node]);
+      } else if (!list.includes(edge.target_node)) {
+        list.push(edge.target_node);
+      }
+    }
+  }
+
+  const wirelessInputsAcc = new Map<NodeId, NodeWirelessDataEntry[]>();
+  const wirelessInputsSeen = new Map<NodeId, Set<string>>();
+  const feedsAcc = new Map<NodeId, NodeWirelessDataEntry[]>();
+  const feedsSeen = new Map<NodeId, Set<NodeId>>();
+  const connectedDataPairs = new Set<string>();
+
+  const recordWirelessInput = (
+    recipientId: NodeId,
+    dedupeKey: string,
+    entry: NodeWirelessDataEntry,
+  ): void => {
+    let seenSources = wirelessInputsSeen.get(recipientId);
+    let inList = wirelessInputsAcc.get(recipientId);
+    if (seenSources === undefined || inList === undefined) {
+      seenSources = new Set<string>();
+      inList = [];
+      wirelessInputsSeen.set(recipientId, seenSources);
+      wirelessInputsAcc.set(recipientId, inList);
+    }
+    if (!seenSources.has(dedupeKey)) {
+      seenSources.add(dedupeKey);
+      inList.push(entry);
+    }
+  };
+
+  edges.forEach((edge, idx) => {
+    if (
+      edge.kind !== 'Forward' ||
+      edge.interaction === 'Conversation' ||
+      edge.interaction === 'NextRound'
+    ) {
+      return;
+    }
+    const sourceNode = nodeById.get(edge.source_node);
+    const targetNode = nodeById.get(edge.target_node);
+    if (
+      sourceNode === undefined ||
+      targetNode === undefined ||
+      'Start' in sourceNode.kind ||
+      'End' in targetNode.kind
+    ) {
+      return;
+    }
+
+    connectedDataPairs.add(`${sourceNode.id}->${targetNode.id}`);
+    const wireless = isDataEdgeWirelessInReadableMode({
+      edge,
+      hasTurns,
+      nodeById,
+      effectiveTurnByNodeId,
+      internalLoopEdgeIds,
+      workspaceFanOutTargets,
+      externalAutoGateIds,
+    });
+
+    if ('Input' in sourceNode.kind) {
+      let seenTargets = feedsSeen.get(sourceNode.id);
+      let feedList = feedsAcc.get(sourceNode.id);
+      if (seenTargets === undefined || feedList === undefined) {
+        seenTargets = new Set<NodeId>();
+        feedList = [];
+        feedsSeen.set(sourceNode.id, seenTargets);
+        feedsAcc.set(sourceNode.id, feedList);
+      }
+      if (!seenTargets.has(targetNode.id)) {
+        seenTargets.add(targetNode.id);
+        feedList.push({
+          nodeId: targetNode.id,
+          label:
+            targetNode.ui_meta?.agent_name?.trim() || targetNode.label.trim(),
+          dataKindLabel: resolveNodeDataPayloadKind(
+            targetNode,
+            nodeById,
+            loopGroupByControllerId,
+          ),
+          turnBadge: resolveNodeTurnBadge(targetNode.id),
+          dotColor: resolveNodeDotColor(targetNode, idx),
+          isWorkspace: false,
+          wireless,
+        });
+      }
+    }
+
+    if (wireless) {
+      const srcTurnId = effectiveTurnByNodeId.get(sourceNode.id) ?? null;
+      const tgtTurnId = effectiveTurnByNodeId.get(targetNode.id) ?? null;
+      const isCrossStepProducer =
+        !('Input' in sourceNode.kind) &&
+        srcTurnId !== null &&
+        srcTurnId !== tgtTurnId;
+      const upstreamStepOutput =
+        isCrossStepProducer && srcTurnId !== null
+          ? stepOutputByTurnId.get(srcTurnId)
+          : undefined;
+
+      const dedupeKey =
+        upstreamStepOutput !== undefined && srcTurnId !== null
+          ? `step:${srcTurnId}`
+          : `node:${sourceNode.id}`;
+      const entry: NodeWirelessDataEntry =
+        upstreamStepOutput !== undefined
+          ? {
+              nodeId: sourceNode.id,
+              label: upstreamStepOutput.name,
+              dataKindLabel: upstreamStepOutput.kind,
+              turnBadge: resolveNodeTurnBadge(sourceNode.id),
+              dotColor: resolveNodeDotColor(sourceNode, idx),
+              isWorkspace: false,
+              wireless: true,
+              isStepOutput: true,
+            }
+          : {
+              nodeId: sourceNode.id,
+              label:
+                sourceNode.ui_meta?.agent_name?.trim() ||
+                sourceNode.label.trim(),
+              dataKindLabel: resolveNodeDataPayloadKind(
+                sourceNode,
+                nodeById,
+                loopGroupByControllerId,
+              ),
+              turnBadge: resolveNodeTurnBadge(sourceNode.id),
+              dotColor: resolveNodeDotColor(sourceNode, idx),
+              isWorkspace: isWorkspaceInputNode(sourceNode),
+              wireless: true,
+            };
+
+      recordWirelessInput(targetNode.id, dedupeKey, entry);
+
+      // When wireless data enters a LoopController, surface it on the loop's entry member agents
+      if ('LoopController' in targetNode.kind) {
+        const entryMembers = loopEntryMembersByLoopId.get(targetNode.id) ?? [];
+        for (const memberId of entryMembers) {
+          recordWirelessInput(memberId, dedupeKey, entry);
+        }
+      }
+    }
+  });
+
+  // Sort wireless inputs so Workspace appears first, followed by upstream producers
+  const wirelessInputsByNodeId = new Map<
+    NodeId,
+    readonly NodeWirelessDataEntry[]
+  >();
+  for (const [targetId, list] of wirelessInputsAcc) {
+    const sorted = [...list].sort(
+      (a, b) => Number(b.isWorkspace) - Number(a.isWorkspace),
+    );
+    wirelessInputsByNodeId.set(targetId, sorted);
+  }
+
+  const dataFeedsByInputId = new Map<NodeId, readonly NodeWirelessDataEntry[]>();
+  for (const [inputId, list] of feedsAcc) {
+    dataFeedsByInputId.set(inputId, list);
+  }
+
+  // Build 1-click Popover checklist candidates for Input cards (downstream consumers)
+  const dataFeedCandidatesByInputId = new Map<
+    NodeId,
+    readonly NodeWirelessDataCandidate[]
+  >();
+  for (const inputNode of nodes) {
+    if (!('Input' in inputNode.kind)) {
+      continue;
+    }
+    const candidates: NodeWirelessDataCandidate[] = [];
+    nodes.forEach((targetNode, idx) => {
+      if (
+        'Input' in targetNode.kind ||
+        'Start' in targetNode.kind ||
+        'End' in targetNode.kind ||
+        !canNodesConnectWithDataPort(inputNode, targetNode)
+      ) {
+        return;
+      }
+      candidates.push({
+        nodeId: targetNode.id,
+        label:
+          targetNode.ui_meta?.agent_name?.trim() || targetNode.label.trim(),
+        dataKindLabel: resolveNodeDataPayloadKind(
+          targetNode,
+          nodeById,
+          loopGroupByControllerId,
+        ),
+        turnBadge: resolveNodeTurnBadge(targetNode.id),
+        dotColor: resolveNodeDotColor(targetNode, idx),
+        group: 'consumers',
+        connected: connectedDataPairs.has(`${inputNode.id}->${targetNode.id}`),
+      });
+    });
+    dataFeedCandidatesByInputId.set(inputNode.id, candidates);
+  }
+
+  // Build 1-click Popover checklist candidates for working Agent cards (upstream inputs & outputs)
+  const dataInputCandidatesByNodeId = new Map<
+    NodeId,
+    readonly NodeWirelessDataCandidate[]
+  >();
+  for (const agentNode of nodes) {
+    if (
+      !('Harness' in agentNode.kind) ||
+      (agentNode.ui_meta?.gate_role ?? null) !== null
+    ) {
+      continue;
+    }
+    const selfTurnId = effectiveTurnByNodeId.get(agentNode.id) ?? null;
+    const selfTurnOrder =
+      selfTurnId !== null ? (turnOrderById.get(selfTurnId) ?? null) : null;
+
+    const candidates: NodeWirelessDataCandidate[] = [];
+    nodes.forEach((sourceNode, idx) => {
+      if (
+        sourceNode.id === agentNode.id ||
+        'Start' in sourceNode.kind ||
+        'End' in sourceNode.kind ||
+        'LoopController' in sourceNode.kind ||
+        !canNodesConnectWithDataPort(sourceNode, agentNode)
+      ) {
+        return;
+      }
+      const isConnected = connectedDataPairs.has(
+        `${sourceNode.id}->${agentNode.id}`,
+      );
+      const isInputSource = 'Input' in sourceNode.kind;
+
+      if (!isInputSource && !isConnected && selfTurnOrder !== null) {
+        const srcTurnId = effectiveTurnByNodeId.get(sourceNode.id) ?? null;
+        const srcTurnOrder =
+          srcTurnId !== null ? (turnOrderById.get(srcTurnId) ?? null) : null;
+        if (srcTurnOrder !== null && srcTurnOrder > selfTurnOrder) {
+          return;
+        }
+      }
+
+      candidates.push({
+        nodeId: sourceNode.id,
+        label:
+          sourceNode.ui_meta?.agent_name?.trim() || sourceNode.label.trim(),
+        dataKindLabel: resolveNodeDataPayloadKind(
+          sourceNode,
+          nodeById,
+          loopGroupByControllerId,
+        ),
+        turnBadge: resolveNodeTurnBadge(sourceNode.id),
+        dotColor: resolveNodeDotColor(sourceNode, idx),
+        group: isInputSource ? 'inputs' : 'outputs',
+        connected: isConnected,
+      });
+    });
+    dataInputCandidatesByNodeId.set(agentNode.id, candidates);
+  }
+
+  return {
+    wirelessInputsByNodeId,
+    dataInputCandidatesByNodeId,
+    dataFeedsByInputId,
+    dataFeedCandidatesByInputId,
+  };
+}
+
+interface EntryInputsFrameBounds {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly nodeIds: readonly NodeId[];
+}
+
+function computeEntryInputsFrameBounds(
+  nodes: readonly FlowNode[],
+  effectiveTurnByNodeId: ReadonlyMap<NodeId, string | null>,
+  knownTurnIds: ReadonlySet<string>,
+): EntryInputsFrameBounds | null {
+  const entryInputs = nodes.filter((node) => {
+    if (!('Input' in node.kind)) {
+      return false;
+    }
+    const turnId = effectiveTurnByNodeId.get(node.id) ?? null;
+    return turnId === null || !knownTurnIds.has(turnId);
+  });
+  if (entryInputs.length === 0) {
+    return null;
+  }
+
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxRight = Number.NEGATIVE_INFINITY;
+  let maxBottom = Number.NEGATIVE_INFINITY;
+
+  for (const inputNode of entryInputs) {
+    const dims = getNodeCardDimensions(inputNode);
+    minX = Math.min(minX, inputNode.position.x);
+    minY = Math.min(minY, inputNode.position.y);
+    maxRight = Math.max(maxRight, inputNode.position.x + dims.width);
+    maxBottom = Math.max(maxBottom, inputNode.position.y + dims.height);
+  }
+
+  const padX = 18;
+  const padTop = 38;
+  const padBottom = 18;
+  return {
+    x: minX - padX,
+    y: minY - padTop,
+    width: maxRight - minX + padX * 2,
+    height: maxBottom - minY + padTop + padBottom,
+    nodeIds: entryInputs.map((n) => n.id),
   };
 }
 
@@ -1287,7 +3318,10 @@ function buildMacroSpineEdges(params: {
   readonly nodes: readonly FlowNode[];
   readonly edges: readonly FlowEdge[];
   readonly turnContainers: readonly TurnContainerLayout[];
+  readonly stepOutputByTurnId: ReadonlyMap<string, FlowStepOutputSpec>;
+  readonly entryInputsFrame: EntryInputsFrameBounds | null;
   readonly effectiveTurnByNodeId: ReadonlyMap<NodeId, string | null>;
+  readonly loopGroupByControllerId: ReadonlyMap<NodeId, LoopExecutionGroup>;
   readonly loopParentMap: ReadonlyMap<NodeId, LoopExecutionGroup>;
   readonly liveTurnPositions: ReadonlyMap<string, NodePosition>;
 }): readonly Edge[] {
@@ -1295,7 +3329,10 @@ function buildMacroSpineEdges(params: {
     nodes,
     edges,
     turnContainers,
+    stepOutputByTurnId,
+    entryInputsFrame,
     effectiveTurnByNodeId,
+    loopGroupByControllerId,
     loopParentMap,
     liveTurnPositions,
   } = params;
@@ -1336,7 +3373,10 @@ function buildMacroSpineEdges(params: {
         const srcTurnId = effectiveTurnByNodeId.get(edge.source_node) ?? null;
         if (srcTurnId !== null) {
           const idx = turnIndexById.get(srcTurnId);
-          if (idx !== undefined && (bestInTurnIndex === null || idx > bestInTurnIndex)) {
+          if (
+            idx !== undefined &&
+            (bestInTurnIndex === null || idx > bestInTurnIndex)
+          ) {
             bestInTurnIndex = idx;
           }
         }
@@ -1345,7 +3385,10 @@ function buildMacroSpineEdges(params: {
         const tgtTurnId = effectiveTurnByNodeId.get(edge.target_node) ?? null;
         if (tgtTurnId !== null) {
           const idx = turnIndexById.get(tgtTurnId);
-          if (idx !== undefined && (bestOutTurnIndex === null || idx < bestOutTurnIndex)) {
+          if (
+            idx !== undefined &&
+            (bestOutTurnIndex === null || idx < bestOutTurnIndex)
+          ) {
             bestOutTurnIndex = idx;
           }
         }
@@ -1390,10 +3433,33 @@ function buildMacroSpineEdges(params: {
     );
   }
 
+  const nodeById = new Map<NodeId, FlowNode>();
+  for (const node of nodes) {
+    nodeById.set(node.id, node);
+  }
+
   const macroBlocks: MacroPipelineBlock[] = [];
+  if (entryInputsFrame !== null) {
+    macroBlocks.push({
+      rfId: VISUAL_INPUTS_GROUP_ID,
+      blockKind: 'inputs',
+      turnId: null,
+      gateNodeId: null,
+      entryHandle: 'inputs-entry',
+      exitHandle: 'inputs-exit',
+      x: entryInputsFrame.x,
+      y: entryInputsFrame.y,
+      width: entryInputsFrame.width,
+      height: entryInputsFrame.height,
+      centerY: entryInputsFrame.y + entryInputsFrame.height / 2,
+    });
+  }
   const pushGateBlock = (gate: FlowNode): void => {
     macroBlocks.push({
       rfId: gate.id,
+      blockKind: 'gate',
+      turnId: null,
+      gateNodeId: gate.id,
       entryHandle: '__visual_macro_in__',
       exitHandle: '__visual_macro_out__',
       x: gate.position.x,
@@ -1419,6 +3485,9 @@ function buildMacroSpineEdges(params: {
     };
     macroBlocks.push({
       rfId: `${TURN_BG_PREFIX}${layout.turn.id}`,
+      blockKind: 'turn',
+      turnId: layout.turn.id,
+      gateNodeId: null,
       entryHandle: 'turn-entry',
       exitHandle: 'turn-exit',
       x: pos.x,
@@ -1431,6 +3500,27 @@ function buildMacroSpineEdges(params: {
       pushGateBlock(gate);
     }
   }
+
+  const blockIndexByNodeId = new Map<NodeId, number>();
+  macroBlocks.forEach((block, blockIdx) => {
+    if (block.blockKind === 'inputs' && entryInputsFrame !== null) {
+      for (const inputId of entryInputsFrame.nodeIds) {
+        blockIndexByNodeId.set(inputId, blockIdx);
+      }
+      return;
+    }
+    if (block.blockKind === 'gate' && block.gateNodeId !== null) {
+      blockIndexByNodeId.set(block.gateNodeId, blockIdx);
+      return;
+    }
+    if (block.blockKind === 'turn' && block.turnId !== null) {
+      for (const node of nodes) {
+        if ((effectiveTurnByNodeId.get(node.id) ?? null) === block.turnId) {
+          blockIndexByNodeId.set(node.id, blockIdx);
+        }
+      }
+    }
+  });
 
   const spineEdges: Edge[] = [];
   const firstBlock = macroBlocks[0];
@@ -1449,12 +3539,12 @@ function buildMacroSpineEdges(params: {
       focusable: false,
       zIndex: 4,
       style: {
-        stroke: '#52525b',
+        stroke: 'var(--edge-default)',
         strokeWidth: 1.75,
       },
       markerEnd: {
         type: MarkerType.ArrowClosed,
-        color: '#71717a',
+        color: 'var(--edge-internal)',
         width: 14,
         height: 14,
       },
@@ -1467,6 +3557,43 @@ function buildMacroSpineEdges(params: {
     if (curr === undefined || next === undefined) {
       continue;
     }
+    const currStepOutput =
+      curr.blockKind === 'turn' && curr.turnId !== null
+        ? stepOutputByTurnId.get(curr.turnId)
+        : undefined;
+    let payloadLabel: string | undefined;
+    if (currStepOutput !== undefined) {
+      payloadLabel = formatFlowStepOutputBadge(currStepOutput);
+    } else if (curr.blockKind !== 'inputs') {
+      const crossingPayloadKinds: string[] = [];
+      for (const edge of edges) {
+        if (
+          edge.kind !== 'Forward' ||
+          edge.interaction === 'Conversation' ||
+          edge.interaction === 'NextRound'
+        ) {
+          continue;
+        }
+        const srcBlockIdx = blockIndexByNodeId.get(edge.source_node);
+        const tgtBlockIdx = blockIndexByNodeId.get(edge.target_node);
+        if (srcBlockIdx !== idx || tgtBlockIdx !== idx + 1) {
+          continue;
+        }
+        const sourceNode = nodeById.get(edge.source_node);
+        if (sourceNode === undefined || isWorkspaceInputNode(sourceNode)) {
+          continue;
+        }
+        crossingPayloadKinds.push(
+          resolveNodeDataPayloadKind(
+            sourceNode,
+            nodeById,
+            loopGroupByControllerId,
+          ),
+        );
+      }
+      payloadLabel = formatMacroSpinePayloadLabel(crossingPayloadKinds);
+    }
+
     const isRowWrap = next.x < curr.x && next.centerY - curr.centerY >= 140;
     const stepEdge: BuiltInEdge = {
       id: isRowWrap
@@ -1484,13 +3611,32 @@ function buildMacroSpineEdges(params: {
       deletable: false,
       focusable: false,
       zIndex: 4,
+      ...(payloadLabel !== undefined
+        ? {
+            label: payloadLabel,
+            labelStyle: {
+              fill: 'var(--muted-foreground)',
+              fontSize: 9.5,
+              fontWeight: 500,
+              fontFamily: 'var(--font-mono)',
+            },
+            labelBgStyle: {
+              fill: 'var(--canvas)',
+              fillOpacity: 0.92,
+              stroke: 'transparent',
+              strokeWidth: 0,
+            },
+            labelBgPadding: [4, 1.5] as [number, number],
+            labelBgBorderRadius: 3,
+          }
+        : {}),
       style: {
-        stroke: '#52525b',
+        stroke: 'var(--edge-default)',
         strokeWidth: 1.75,
       },
       markerEnd: {
         type: MarkerType.ArrowClosed,
-        color: '#71717a',
+        color: 'var(--edge-internal)',
         width: 14,
         height: 14,
       },
@@ -1511,12 +3657,12 @@ function buildMacroSpineEdges(params: {
       focusable: false,
       zIndex: 4,
       style: {
-        stroke: '#52525b',
+        stroke: 'var(--edge-default)',
         strokeWidth: 1.75,
       },
       markerEnd: {
         type: MarkerType.ArrowClosed,
-        color: '#10b981',
+        color: 'var(--status-success)',
         width: 14,
         height: 14,
       },
@@ -1540,20 +3686,30 @@ export function buildFlowCanvasTopology(
     availableAgents,
     liveTurnPositions,
     selectedNodeId,
+    selectedNodeIds,
+    runningNodeIds,
     selectedEdgeId,
     highlightedAgentId,
     highlightedConsultNameLower,
+    openCardPopover = null,
+    openStepOutputTurnId = null,
+    activeEdgeInteraction,
     activeTurnFilter,
+    selectedStepId = null,
     activeRound,
     roundTurnSet,
     hideTalkLines,
-    showAllDataWires,
+    showAllDataWires = false,
     heatMode,
     registry,
     onAddStepInsideLoop,
     onSelectTurn,
     onAddAgentToTurn,
     onRenameTurn,
+    onStepOutputPopoverOpenChange,
+    onCardPopoverOpenChange,
+    onFocusDataNode,
+    onFocusConsultPartner,
   } = input;
 
   const { nodes, edges } = graph;
@@ -1563,14 +3719,95 @@ export function buildFlowCanvasTopology(
   }
 
   const effectiveTurnByNodeId = buildEffectiveTurnByNodeId(nodes, loopParentMap);
-  const consultData = buildTurnConsultData({
+  const knownTurnIds = new Set<string>(turnContainers.map((c) => c.turn.id));
+  const entryInputsFrame = computeEntryInputsFrameBounds(
+    nodes,
+    effectiveTurnByNodeId,
+    knownTurnIds,
+  );
+
+  const stepOutputByTurnId = new Map<string, FlowStepOutputSpec>();
+  const conversationBadgeByTurnId = new Map<string, string>();
+  for (const layout of turnContainers) {
+    const memberNodes = layout.memberNodeIds
+      .map((id) => nodeById.get(id))
+      .filter((n): n is FlowNode => n !== undefined);
+    stepOutputByTurnId.set(
+      layout.turn.id,
+      resolveFlowStepOutputSpec(layout.turn, memberNodes),
+    );
+    const explicitTurns = layout.turn.conversation_turns ?? null;
+    if (explicitTurns !== null && explicitTurns >= 1) {
+      conversationBadgeByTurnId.set(
+        layout.turn.id,
+        `Conversation · ${String(explicitTurns)} ${explicitTurns === 1 ? 'turn' : 'turns'}`,
+      );
+    } else {
+      const hasLoop = memberNodes.some((n) => 'LoopController' in n.kind);
+      const hasIntraStepTalk =
+        !hasLoop &&
+        edges.some(
+          (e) =>
+            e.kind === 'Forward' &&
+            e.interaction === 'Conversation' &&
+            (effectiveTurnByNodeId.get(e.source_node) ?? null) ===
+              layout.turn.id &&
+            (effectiveTurnByNodeId.get(e.target_node) ?? null) ===
+              layout.turn.id,
+        );
+      if (hasIntraStepTalk) {
+        conversationBadgeByTurnId.set(layout.turn.id, 'Conversation');
+      }
+    }
+  }
+  const workspaceFanOutTargets = new Map<NodeId, Set<NodeId>>();
+  for (const edge of edges) {
+    const sourceNode = nodeById.get(edge.source_node);
+    if (sourceNode !== undefined && isWorkspaceInputNode(sourceNode)) {
+      let targets = workspaceFanOutTargets.get(sourceNode.id);
+      if (targets === undefined) {
+        targets = new Set<NodeId>();
+        workspaceFanOutTargets.set(sourceNode.id, targets);
+      }
+      targets.add(edge.target_node);
+    }
+  }
+
+  const externalAutoGateIds = new Set<NodeId>();
+  for (const node of nodes) {
+    const turnId = effectiveTurnByNodeId.get(node.id) ?? null;
+    if (isExternalAutoDecisionGate(node, turnId, loopParentMap.has(node.id))) {
+      externalAutoGateIds.add(node.id);
+    }
+  }
+
+  const consultData = buildNodeConsultData({
     nodes,
     edges,
     turnContainers,
     effectiveTurnByNodeId,
     availableAgents,
-    liveTurnPositions,
+    highlightedAgentId,
+    highlightedConsultNameLower,
   });
+
+  const wirelessData = buildNodeWirelessData({
+    nodes,
+    edges,
+    turnContainers,
+    stepOutputByTurnId,
+    effectiveTurnByNodeId,
+    loopGroupByControllerId,
+    internalLoopEdgeIds,
+    workspaceFanOutTargets,
+    externalAutoGateIds,
+    availableAgents,
+  });
+
+  const elevatedLoopId =
+    openCardPopover !== null
+      ? (loopParentMap.get(openCardPopover.nodeId)?.loopNodeId ?? null)
+      : null;
 
   const hasTurnFilter =
     activeTurnFilter !== undefined && activeTurnFilter !== null;
@@ -1585,6 +3822,36 @@ export function buildFlowCanvasTopology(
     return true;
   };
 
+  const isNodeSelected = (flowNode: FlowNode): boolean => {
+    if ('Start' in flowNode.kind || 'End' in flowNode.kind) {
+      return false;
+    }
+    if (flowNode.id === selectedNodeId) {
+      return true;
+    }
+    return selectedNodeIds?.has(flowNode.id) === true;
+  };
+
+  const inputsGroupNodes: PrometheonInputsGroupFlowNode[] =
+    entryInputsFrame !== null
+      ? [
+          {
+            id: VISUAL_INPUTS_GROUP_ID,
+            type: 'prometheon-inputs-group',
+            position: { x: entryInputsFrame.x, y: entryInputsFrame.y },
+            zIndex: -1,
+            selectable: false,
+            draggable: false,
+            focusable: false,
+            data: {
+              width: entryInputsFrame.width,
+              height: entryInputsFrame.height,
+              inputCount: entryInputsFrame.nodeIds.length,
+            },
+          },
+        ]
+      : [];
+
   const turnGroupNodes: PrometheonTurnGroupFlowNode[] = turnContainers.map(
     (layout) => {
       const livePosition = liveTurnPositions.get(layout.turn.id);
@@ -1592,11 +3859,12 @@ export function buildFlowCanvasTopology(
       const mergedConsultNames =
         consultData.consultNamesByTurnId.get(layout.turn.id) ??
         layout.consultAgentNames;
+      const isOutputPopoverOpen = openStepOutputTurnId === layout.turn.id;
       return {
         id: `${TURN_BG_PREFIX}${layout.turn.id}`,
         type: 'prometheon-turn-group',
         position: livePosition ?? { x: layout.x, y: layout.y },
-        zIndex: -1,
+        zIndex: isOutputPopoverOpen ? 1000 : -1,
         selectable: false,
         draggable: true,
         dragHandle: '.turn-group-drag-handle',
@@ -1608,7 +3876,12 @@ export function buildFlowCanvasTopology(
           layout,
           active:
             activeTurnFilter === layout.turn.id ||
+            selectedStepId === layout.turn.id ||
             roundTurnSet.has(layout.turn.id),
+          stepOutputSpec: stepOutputByTurnId.get(layout.turn.id),
+          conversationBadgeLabel: conversationBadgeByTurnId.get(layout.turn.id),
+          isOutputPopoverOpen,
+          onOutputPopoverOpenChange: onStepOutputPopoverOpenChange,
           consultAgentNames: mergedConsultNames,
           onSelectTurn,
           onAddAgentToTurn,
@@ -1624,7 +3897,6 @@ export function buildFlowCanvasTopology(
     | PrometheonStandardFlowNode
     | PrometheonVisualLoopRouterFlowNode
   )[] = [];
-  const visualConsultChipNodes: PrometheonVisualConsultChipFlowNode[] = [];
   const visualRouterLoopIds = new Set<NodeId>();
 
   const noopAddStep = (_loopNodeId: NodeId): void => undefined;
@@ -1651,8 +3923,8 @@ export function buildFlowCanvasTopology(
         className: matchesTurn
           ? 'transition-opacity'
           : 'opacity-35 transition-opacity',
-        zIndex: 0,
-        selected: flowNode.id === selectedNodeId,
+        zIndex: elevatedLoopId === flowNode.id ? 999 : 0,
+        selected: isNodeSelected(flowNode),
         data: {
           flowNode,
           packagedStepCount: loopGroup.memberNodeIds.length,
@@ -1664,10 +3936,36 @@ export function buildFlowCanvasTopology(
 
     const matchesTurn = matchesFocusTurn(effectiveTurnByNodeId.get(flowNode.id));
     const nodeAgentId = flowNode.ui_meta?.agent_id?.trim() ?? '';
+    const nodeAgentNameLower = (
+      flowNode.ui_meta?.agent_name?.trim() || flowNode.label.trim()
+    ).toLowerCase();
     const isSameAgentHighlighted =
-      highlightedAgentId !== null &&
-      highlightedAgentId.length > 0 &&
-      nodeAgentId === highlightedAgentId;
+      (highlightedAgentId !== null &&
+        highlightedAgentId.length > 0 &&
+        nodeAgentId === highlightedAgentId) ||
+      (highlightedConsultNameLower !== undefined &&
+        highlightedConsultNameLower !== null &&
+        highlightedConsultNameLower.length > 0 &&
+        nodeAgentNameLower === highlightedConsultNameLower);
+    const isBoundaryAnchor =
+      'Start' in flowNode.kind || 'End' in flowNode.kind;
+    const activePopoverKind: CardPopoverKind | null =
+      openCardPopover !== null && openCardPopover.nodeId === flowNode.id
+        ? openCardPopover.kind
+        : null;
+    const isPopoverOpen = activePopoverKind !== null;
+    const nodeConsultPartners = consultData.partnersByNodeId.get(flowNode.id);
+    const nodeConsultCandidates = consultData.candidatesByNodeId.get(
+      flowNode.id,
+    );
+    const nodeWirelessInputs = wirelessData.wirelessInputsByNodeId.get(
+      flowNode.id,
+    );
+    const nodeDataInputCandidates =
+      wirelessData.dataInputCandidatesByNodeId.get(flowNode.id);
+    const nodeDataFeeds = wirelessData.dataFeedsByInputId.get(flowNode.id);
+    const nodeDataFeedCandidates =
+      wirelessData.dataFeedCandidatesByInputId.get(flowNode.id);
 
     const parentGroup = loopParentMap.get(flowNode.id);
     if (parentGroup !== undefined) {
@@ -1682,13 +3980,26 @@ export function buildFlowCanvasTopology(
         className: matchesTurn
           ? 'transition-opacity'
           : 'opacity-35 transition-opacity',
-        zIndex: 10,
-        selected: flowNode.id === selectedNodeId,
+        zIndex: isPopoverOpen ? 1000 : 10,
+        selectable: !isBoundaryAnchor,
+        selected: isNodeSelected(flowNode),
         data: {
           flowNode,
           registry,
           heatMode,
           isSameAgentHighlighted,
+          consultPartners: nodeConsultPartners,
+          consultCandidates: nodeConsultCandidates,
+          wirelessDataInputs: nodeWirelessInputs,
+          dataInputCandidates: nodeDataInputCandidates,
+          dataFeeds: nodeDataFeeds,
+          dataFeedCandidates: nodeDataFeedCandidates,
+          showAllDataWires,
+          hideTalkLines,
+          openPopoverKind: activePopoverKind,
+          onCardPopoverOpenChange,
+          onFocusDataNode,
+          onFocusConsultPartner,
         },
       });
       continue;
@@ -1704,13 +4015,26 @@ export function buildFlowCanvasTopology(
       className: matchesTurn
         ? 'transition-opacity'
         : 'opacity-35 transition-opacity',
-      zIndex: 5,
-      selected: flowNode.id === selectedNodeId,
+      zIndex: isPopoverOpen ? 1000 : 5,
+      selectable: !isBoundaryAnchor,
+      selected: isNodeSelected(flowNode),
       data: {
         flowNode,
         registry,
         heatMode,
         isSameAgentHighlighted,
+        consultPartners: nodeConsultPartners,
+        consultCandidates: nodeConsultCandidates,
+        wirelessDataInputs: nodeWirelessInputs,
+        dataInputCandidates: nodeDataInputCandidates,
+        dataFeeds: nodeDataFeeds,
+        dataFeedCandidates: nodeDataFeedCandidates,
+        showAllDataWires,
+        hideTalkLines,
+        openPopoverKind: activePopoverKind,
+        onCardPopoverOpenChange,
+        onFocusDataNode,
+        onFocusConsultPartner,
       },
     });
   }
@@ -1756,80 +4080,19 @@ export function buildFlowCanvasTopology(
     });
   }
 
-  for (const layout of turnContainers) {
-    const turnChips = consultData.chipsByTurnId.get(layout.turn.id);
-    if (turnChips === undefined) {
-      continue;
-    }
-    const matchesTurn = matchesFocusTurn(layout.turn.id);
-    for (const chip of turnChips) {
-      const highlightedByAgentId =
-        highlightedAgentId !== null &&
-        highlightedAgentId.length > 0 &&
-        chip.agentId === highlightedAgentId;
-      const highlightedByName =
-        highlightedConsultNameLower !== undefined &&
-        highlightedConsultNameLower !== null &&
-        highlightedConsultNameLower.length > 0 &&
-        chip.agentName.trim().toLowerCase() === highlightedConsultNameLower;
-      visualConsultChipNodes.push({
-        id: chip.chipId,
-        type: 'prometheon-visual-consult-chip',
-        position: { x: chip.x, y: chip.y },
-        selectable: false,
-        draggable: false,
-        focusable: false,
-        zIndex: 12,
-        className: matchesTurn
-          ? 'transition-opacity'
-          : 'opacity-35 transition-opacity',
-        style: VISUAL_CHIP_WRAPPER_STYLE,
-        data: {
-          turnId: chip.turnId,
-          slug: chip.slug,
-          agentId: chip.agentId,
-          agentName: chip.agentName,
-          dotColor: chip.dotColor,
-          highlighted: highlightedByAgentId || highlightedByName,
-          maxWidthPx: chip.maxWidthPx,
-        },
-      });
-    }
-  }
-
-  const workspaceFanOutTargets = new Map<NodeId, Set<NodeId>>();
-  for (const edge of edges) {
-    const sourceNode = nodeById.get(edge.source_node);
-    if (sourceNode !== undefined && isWorkspaceInputNode(sourceNode)) {
-      let targets = workspaceFanOutTargets.get(sourceNode.id);
-      if (targets === undefined) {
-        targets = new Set<NodeId>();
-        workspaceFanOutTargets.set(sourceNode.id, targets);
-      }
-      targets.add(edge.target_node);
-    }
-  }
-
-  const externalAutoGateIds = new Set<NodeId>();
-  for (const node of nodes) {
-    const turnId = effectiveTurnByNodeId.get(node.id) ?? null;
-    if (isExternalAutoDecisionGate(node, turnId, loopParentMap.has(node.id))) {
-      externalAutoGateIds.add(node.id);
-    }
-  }
-
   const hasTurns = turnContainers.length > 0;
 
   const visibleRawEdges = edges.filter((edge) => {
     if (edge.id === selectedEdgeId) {
       return true;
     }
-    if (
-      hideTalkLines &&
-      edge.kind === 'Forward' &&
-      edge.interaction === 'Conversation'
-    ) {
-      return false;
+    // Conversation edges are represented directly by On-Card "Can talk" chips;
+    // only render raw port-to-port Conversation wires when Data wires mode or Talk line authoring mode is active.
+    if (edge.kind === 'Forward' && edge.interaction === 'Conversation') {
+      if (hideTalkLines) {
+        return false;
+      }
+      return showAllDataWires || activeEdgeInteraction === 'Conversation';
     }
     if (showAllDataWires) {
       return true;
@@ -1842,59 +4105,36 @@ export function buildFlowCanvasTopology(
     }
 
     const sourceNode = nodeById.get(edge.source_node);
-    const srcTurn = effectiveTurnByNodeId.get(edge.source_node) ?? null;
-    const tgtTurn = effectiveTurnByNodeId.get(edge.target_node) ?? null;
-
-    // 1. Hide Input broadcast wires crossing turns or Workspace Input fan-out >= 2 targets
-    if (sourceNode !== undefined && 'Input' in sourceNode.kind) {
-      if (hasTurns && (srcTurn !== null || tgtTurn !== null) && srcTurn !== tgtTurn) {
-        return false;
-      }
-      if (
-        isWorkspaceInputNode(sourceNode) &&
-        (workspaceFanOutTargets.get(sourceNode.id)?.size ?? 0) >= 2
-      ) {
-        return false;
-      }
-    }
-
-    // 2. Hide cross-turn Conversation wires (represented by Consult Chips)
-    if (edge.kind === 'Forward' && edge.interaction === 'Conversation') {
-      if (srcTurn !== null && tgtTurn !== null && srcTurn !== tgtTurn) {
-        return false;
-      }
-    }
-
-    // 3. Hide cross-turn OutputHandoff wires between different turns or external AutoDecision gates
     if (
-      edge.kind === 'Forward' &&
-      (edge.interaction === undefined ||
-        edge.interaction === null ||
-        edge.interaction === 'OutputHandoff')
+      hasTurns &&
+      sourceNode !== undefined &&
+      'Start' in sourceNode.kind &&
+      edge.kind === 'Forward'
     ) {
-      if (srcTurn !== null && tgtTurn !== null && srcTurn !== tgtTurn) {
-        return false;
-      }
-      if (
-        (srcTurn !== null && externalAutoGateIds.has(edge.target_node)) ||
-        (tgtTurn !== null && externalAutoGateIds.has(edge.source_node))
-      ) {
-        return false;
-      }
-      if (hasTurns && sourceNode !== undefined && 'Start' in sourceNode.kind) {
-        return false;
-      }
+      return false;
     }
 
-    return true;
+    return !isDataEdgeWirelessInReadableMode({
+      edge,
+      hasTurns,
+      nodeById,
+      effectiveTurnByNodeId,
+      internalLoopEdgeIds,
+      workspaceFanOutTargets,
+      externalAutoGateIds,
+    });
   });
 
   const rfEdges: Edge[] = visibleRawEdges.map((edge) => {
     const isSelected = edge.id === selectedEdgeId;
     const isInternal = internalLoopEdgeIds.has(edge.id);
+    const isExecuting =
+      runningNodeIds?.has(edge.source_node) === true ||
+      runningNodeIds?.has(edge.target_node) === true;
     const base = toReactFlowEdge(edge, {
       isInternalLoopEdge: isInternal,
       selected: isSelected,
+      executing: isExecuting,
     });
 
     if (!showAllDataWires) {
@@ -1903,7 +4143,9 @@ export function buildFlowCanvasTopology(
         edge.source_port === 'continue' &&
         visualRouterLoopIds.has(edge.source_node)
       ) {
-        const stroke = isSelected ? '#38bdf8' : '#71717a';
+        const stroke = isSelected
+          ? 'var(--edge-active)'
+          : 'var(--edge-internal)';
         return {
           ...base,
           source: `${VISUAL_LOOP_ROUTER_PREFIX}${edge.source_node}`,
@@ -1927,7 +4169,7 @@ export function buildFlowCanvasTopology(
         edge.kind === 'LoopBack' &&
         visualRouterLoopIds.has(edge.target_node)
       ) {
-        const stroke = isSelected ? '#f59e0b' : '#d97706';
+        const stroke = 'var(--status-warning)';
         return {
           ...base,
           target: `${VISUAL_LOOP_ROUTER_PREFIX}${edge.target_node}`,
@@ -1953,37 +4195,16 @@ export function buildFlowCanvasTopology(
     return base;
   });
 
-  // Consult Chip dotted amber talk-lines
-  if (!hideTalkLines) {
-    for (const link of consultData.consultLinks) {
-      rfEdges.push({
-        id: link.id,
-        type: 'default',
-        source: link.sourceNodeId,
-        sourceHandle: '__visual_consult_out__',
-        target: link.chipId,
-        targetHandle: 'consult-in',
-        selectable: false,
-        deletable: false,
-        focusable: false,
-        zIndex: 15,
-        style: {
-          stroke: '#d97706',
-          strokeOpacity: 0.62,
-          strokeWidth: 1.35,
-          strokeDasharray: '3 4',
-        },
-      });
-    }
-  }
-
   // Macro Pipeline Spine vs raw-wire Start/End visual anchors
   if (!showAllDataWires) {
     const spineEdges = buildMacroSpineEdges({
       nodes,
       edges,
       turnContainers,
+      stepOutputByTurnId,
+      entryInputsFrame,
       effectiveTurnByNodeId,
+      loopGroupByControllerId,
       loopParentMap,
       liveTurnPositions,
     });
@@ -2016,13 +4237,13 @@ export function buildFlowCanvasTopology(
         focusable: false,
         zIndex: 4,
         style: {
-          stroke: '#52525b',
+          stroke: 'var(--edge-default)',
           strokeWidth: 1.75,
           strokeDasharray: '5 4',
         },
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: '#71717a',
+          color: 'var(--edge-internal)',
           width: 14,
           height: 14,
         },
@@ -2042,13 +4263,13 @@ export function buildFlowCanvasTopology(
         focusable: false,
         zIndex: 4,
         style: {
-          stroke: '#52525b',
+          stroke: 'var(--edge-default)',
           strokeWidth: 1.75,
           strokeDasharray: '5 4',
         },
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: '#10b981',
+          color: 'var(--status-success)',
           width: 14,
           height: 14,
         },
@@ -2058,11 +4279,11 @@ export function buildFlowCanvasTopology(
 
   return {
     rfNodes: [
+      ...inputsGroupNodes,
       ...turnGroupNodes,
       ...loopPackageNodes,
       ...topLevelNodes,
       ...packagedChildNodes,
-      ...visualConsultChipNodes,
     ],
     rfEdges,
     appearancesByAgentId: consultData.appearancesByAgentId,
@@ -2075,16 +4296,19 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     edgeMode,
     edgeInteraction,
     activeTurnFilter,
+    selectedStepId,
     activeRoundFilter,
     hideTalkLines = false,
     paletteAgents,
     onChangeTurnFilter,
+    onSelectStep,
     viewMode = 'graph',
     onChangeViewMode,
+    onSave,
   } = props;
 
-  // CRITICAL DECOUPLED STATE (SPEC-001 Section 3.5):
-  // FlowCanvas subscribes strictly to useFlowGraphStore and NEVER to useRunTelemetryStore.
+  const { resolvedTheme } = useTheme();
+
   const flowId = useFlowGraphStore((state) => state.flowId);
   const flowName = useFlowGraphStore((state) => state.name);
   const flowDescription = useFlowGraphStore((state) => state.description);
@@ -2092,35 +4316,81 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const nodes = useFlowGraphStore((state) => state.nodes);
   const edges = useFlowGraphStore((state) => state.edges);
   const selectedNodeId = useFlowGraphStore((state) => state.selectedNodeId);
+  const canUndo = useFlowGraphStore((state) => state.undoStack.length > 0);
   const updateNodePosition = useFlowGraphStore(
     (state) => state.updateNodePosition,
   );
   const updateNodePositions = useFlowGraphStore(
     (state) => state.updateNodePositions,
   );
+  const duplicateNode = useFlowGraphStore((state) => state.duplicateNode);
   const removeNode = useFlowGraphStore((state) => state.removeNode);
+  const removeNodes = useFlowGraphStore((state) => state.removeNodes);
+  const undoGraphMutation = useFlowGraphStore(
+    (state) => state.undoGraphMutation,
+  );
   const removeEdge = useFlowGraphStore((state) => state.removeEdge);
   const selectNode = useFlowGraphStore((state) => state.selectNode);
   const storeAgents = useAgentRosterStore((state) => state.agents);
 
+  // Serialized running-node-IDs key prevents 30 Hz token/log updates from re-rendering FlowCanvas.
+  const runningNodeIdsKey = useRunTelemetryStore((state) => {
+    const runningIds: string[] = [];
+    for (const [nodeId, runtime] of Object.entries(state.nodesById)) {
+      if (runtime.status === 'Running') {
+        runningIds.push(nodeId);
+      }
+    }
+    if (runningIds.length === 0) {
+      return '';
+    }
+    runningIds.sort();
+    return runningIds.join('\0');
+  });
+
+  const runningNodeIds = useMemo<ReadonlySet<NodeId>>(
+    () =>
+      runningNodeIdsKey.length === 0
+        ? new Set<NodeId>()
+        : new Set<NodeId>(runningNodeIdsKey.split('\0')),
+    [runningNodeIdsKey],
+  );
+
   const [rfInstance, setRfInstance] =
     useState<ReactFlowInstance<PrometheonFlowNode> | null>(null);
+  const [zoomPercent, setZoomPercent] = useState<number>(100);
   const [selectedEdgeSelection, setSelectedEdgeSelection] = useState<{
     readonly flowId: FlowNode['id'];
     readonly edgeId: string;
   } | null>(null);
+  const [multiSelection, setMultiSelection] = useState<{
+    readonly flowId: FlowNode['id'];
+    readonly nodeIds: ReadonlySet<NodeId>;
+  }>(() => ({ flowId: '', nodeIds: new Set() }));
+  const [pendingMultiDeleteIds, setPendingMultiDeleteIds] = useState<
+    readonly NodeId[]
+  >([]);
   const [heatMode, setHeatMode] = useState<FlowCanvasHeatMode>('none');
-  const [showAllDataWires, setShowAllDataWires] = useState<boolean>(false);
   const [focusedConsultTarget, setFocusedConsultTarget] = useState<{
     readonly flowId: FlowNode['id'];
     readonly agentId: AgentId | null;
     readonly agentName: string;
+  } | null>(null);
+  const [openCardPopoverState, setOpenCardPopoverState] = useState<{
+    readonly flowId: FlowNode['id'];
+    readonly nodeId: NodeId;
+    readonly kind: CardPopoverKind;
+  } | null>(null);
+  const [openStepOutputState, setOpenStepOutputState] = useState<{
+    readonly flowId: FlowNode['id'];
+    readonly turnId: string;
   } | null>(null);
   const [quickAddOverlay, setQuickAddOverlay] = useState<{
     readonly flowId: FlowNode['id'];
     readonly state: QuickAddState;
   } | null>(null);
   const [quickAddQuery, setQuickAddQuery] = useState<string>('');
+  const [quickAddIndex, setQuickAddIndex] = useState<number>(0);
   const [liveTurnDrag, setLiveTurnDrag] = useState<{
     readonly flowId: FlowNode['id'];
     readonly positions: ReadonlyMap<string, NodePosition>;
@@ -2149,6 +4419,18 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     [flowId],
   );
 
+  const multiSelectedNodeIds = useMemo<ReadonlySet<NodeId>>(
+    () =>
+      multiSelection.flowId === flowId ? multiSelection.nodeIds : new Set(),
+    [multiSelection, flowId],
+  );
+
+  const clearMultiSelection = useCallback((): void => {
+    setMultiSelection((prev) =>
+      prev.nodeIds.size === 0 ? prev : { flowId, nodeIds: new Set() },
+    );
+  }, [flowId]);
+
   const quickAddState =
     quickAddOverlay !== null && quickAddOverlay.flowId === flowId
       ? quickAddOverlay.state
@@ -2175,6 +4457,53 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     activeRoundFilter,
   );
 
+  const clearConnectCompatibilityDom = useCallback((): void => {
+    const container = canvasContainerRef.current;
+    if (container === null) {
+      return;
+    }
+    container.removeAttribute('data-connecting');
+    container.querySelector('.react-flow')?.removeAttribute('data-connecting');
+    const marked = container.querySelectorAll<HTMLElement>(
+      '[data-port-compatible]',
+    );
+    for (const el of marked) {
+      el.removeAttribute('data-port-compatible');
+    }
+  }, []);
+
+  useEffect(() => {
+    return (): void => {
+      clearConnectCompatibilityDom();
+    };
+  }, [clearConnectCompatibilityDom]);
+
+  const deleteSingleWorkingNode = useCallback(
+    (nodeId: NodeId): void => {
+      const target = useFlowGraphStore
+        .getState()
+        .nodes.find((entry) => entry.id === nodeId);
+      if (
+        target === undefined ||
+        'Start' in target.kind ||
+        'End' in target.kind
+      ) {
+        return;
+      }
+      removeNode(nodeId);
+      clearMultiSelection();
+      toast.info('Node deleted', {
+        action: {
+          label: 'Undo',
+          onClick: (): void => {
+            useFlowGraphStore.getState().undoGraphMutation();
+          },
+        },
+      });
+    },
+    [removeNode, clearMultiSelection],
+  );
+
   const currentGraph = useMemo<FlowGraph>(
     () => ({
       id: flowId,
@@ -2185,6 +4514,14 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       ...(flowUiMeta !== null ? { ui_meta: flowUiMeta } : {}),
     }),
     [flowId, flowName, flowDescription, nodes, edges, flowUiMeta],
+  );
+
+  const hasWorkingNodes = useMemo<boolean>(
+    () =>
+      nodes.some(
+        (node) => !('Start' in node.kind) && !('End' in node.kind),
+      ),
+    [nodes],
   );
 
   const hasOverlap = useMemo<boolean>(
@@ -2355,6 +4692,14 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
 
   const handleSelectTurn = useCallback(
     (turnId: string): void => {
+      selectNode(null);
+      clearMultiSelection();
+      setSelectedEdgeId(null);
+      setQuickAddState(null);
+      if (onSelectStep !== undefined) {
+        onSelectStep(selectedStepId === turnId ? null : turnId);
+        return;
+      }
       if (onChangeTurnFilter !== undefined) {
         onChangeTurnFilter(activeTurnFilter === turnId ? null : turnId);
         return;
@@ -2367,7 +4712,17 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         });
       }
     },
-    [onChangeTurnFilter, activeTurnFilter, rfInstance],
+    [
+      selectNode,
+      clearMultiSelection,
+      setSelectedEdgeId,
+      setQuickAddState,
+      onSelectStep,
+      selectedStepId,
+      onChangeTurnFilter,
+      activeTurnFilter,
+      rfInstance,
+    ],
   );
 
   const handleRenameTurn = useCallback(
@@ -2416,9 +4771,10 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         turnId,
       );
       storeState.selectNode(created.id);
+      clearMultiSelection();
       setSelectedEdgeId(null);
     },
-    [availableAgents, turnContainers, setSelectedEdgeId],
+    [availableAgents, turnContainers, clearMultiSelection, setSelectedEdgeId],
   );
 
   const selectedFlowNode = useMemo<FlowNode | null>(
@@ -2433,6 +4789,146 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     focusedConsultTarget !== null && focusedConsultTarget.flowId === flowId
       ? focusedConsultTarget
       : null;
+
+  const openCardPopover = useMemo<
+    { readonly nodeId: NodeId; readonly kind: CardPopoverKind } | null
+  >(
+    () =>
+      openCardPopoverState !== null && openCardPopoverState.flowId === flowId
+        ? {
+            nodeId: openCardPopoverState.nodeId,
+            kind: openCardPopoverState.kind,
+          }
+        : null,
+    [openCardPopoverState, flowId],
+  );
+
+  const openStepOutputTurnId =
+    openStepOutputState !== null && openStepOutputState.flowId === flowId
+      ? openStepOutputState.turnId
+      : null;
+
+  const handleStepOutputPopoverOpenChange = useCallback(
+    (turnId: string, open: boolean): void => {
+      setOpenStepOutputState((prev) => {
+        if (open) {
+          setOpenCardPopoverState(null);
+          return { flowId, turnId };
+        }
+        if (
+          prev !== null &&
+          prev.flowId === flowId &&
+          prev.turnId === turnId
+        ) {
+          return null;
+        }
+        return prev;
+      });
+    },
+    [flowId],
+  );
+
+  const handleCardPopoverOpenChange = useCallback(
+    (nodeId: NodeId, kind: CardPopoverKind, open: boolean): void => {
+      setOpenCardPopoverState((prev) => {
+        if (open) {
+          setOpenStepOutputState(null);
+          return { flowId, nodeId, kind };
+        }
+        if (
+          prev !== null &&
+          prev.flowId === flowId &&
+          prev.nodeId === nodeId &&
+          prev.kind === kind
+        ) {
+          return null;
+        }
+        return prev;
+      });
+    },
+    [flowId],
+  );
+
+  const handleFocusDataNode = useCallback(
+    (targetNodeId: NodeId, summaryLabel: string): void => {
+      setSelectedEdgeId(null);
+      setQuickAddState(null);
+      setOpenCardPopoverState(null);
+      setFocusedConsultTarget(null);
+      clearMultiSelection();
+      selectNode(targetNodeId);
+      setFlowCheckNotice({
+        flowId,
+        label: summaryLabel,
+      });
+    },
+    [
+      setSelectedEdgeId,
+      setQuickAddState,
+      clearMultiSelection,
+      selectNode,
+      flowId,
+    ],
+  );
+
+  const handleFocusConsultPartner = useCallback(
+    (
+      sourceNodeId: NodeId,
+      agentId: AgentId | null,
+      agentName: string,
+      targetNodeIds: readonly NodeId[],
+      turnAppearanceCount: number,
+    ): void => {
+      const turnCount = agentId !== null ? Math.max(1, turnAppearanceCount) : 1;
+      const noticeLabel =
+        agentId !== null
+          ? turnCount === 1
+            ? `Same agent: ${agentName} · active in 1 turn`
+            : `Same agent: ${agentName} · active across ${String(turnCount)} turns`
+          : `Consult partner: ${agentName}`;
+
+      setSelectedEdgeId(null);
+      setQuickAddState(null);
+      setOpenCardPopoverState(null);
+      clearMultiSelection();
+      selectNode(null);
+      setFocusedConsultTarget({
+        flowId,
+        agentId,
+        agentName,
+      });
+      setFlowCheckNotice({
+        flowId,
+        label: noticeLabel,
+      });
+
+      if (rfInstance !== null && typeof rfInstance.fitView === 'function') {
+        const focusIds = new Set<NodeId>([sourceNodeId, ...targetNodeIds]);
+        if (agentId !== null) {
+          for (const entry of useFlowGraphStore.getState().nodes) {
+            if (entry.ui_meta?.agent_id === agentId) {
+              focusIds.add(entry.id);
+            }
+          }
+        }
+        if (focusIds.size > 1) {
+          void rfInstance.fitView({
+            nodes: [...focusIds].map((id) => ({ id })),
+            padding: 0.25,
+            duration: 240,
+          });
+        }
+      }
+    },
+    [
+      setSelectedEdgeId,
+      setQuickAddState,
+      clearMultiSelection,
+      selectNode,
+      flowId,
+      rfInstance,
+    ],
+  );
 
   const highlightedAgentId = useMemo<AgentId | null>(() => {
     const selectedAgentId = selectedFlowNode?.ui_meta?.agent_id?.trim() ?? '';
@@ -2472,20 +4968,29 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         availableAgents,
         liveTurnPositions,
         selectedNodeId,
+        selectedNodeIds: multiSelectedNodeIds,
+        runningNodeIds,
         selectedEdgeId,
         highlightedAgentId,
         highlightedConsultNameLower,
+        openCardPopover,
+        openStepOutputTurnId,
+        activeEdgeInteraction: edgeInteraction,
         activeTurnFilter,
+        selectedStepId,
         activeRound,
         roundTurnSet,
         hideTalkLines,
-        showAllDataWires,
         heatMode,
         registry,
         onAddStepInsideLoop: handleAddStepInsideLoop,
         onSelectTurn: handleSelectTurn,
         onAddAgentToTurn: handleAddAgentToTurn,
         onRenameTurn: handleRenameTurn,
+        onStepOutputPopoverOpenChange: handleStepOutputPopoverOpenChange,
+        onCardPopoverOpenChange: handleCardPopoverOpenChange,
+        onFocusDataNode: handleFocusDataNode,
+        onFocusConsultPartner: handleFocusConsultPartner,
       }),
     [
       currentGraph,
@@ -2498,20 +5003,29 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       availableAgents,
       liveTurnPositions,
       selectedNodeId,
+      multiSelectedNodeIds,
+      runningNodeIds,
       selectedEdgeId,
       highlightedAgentId,
       highlightedConsultNameLower,
+      openCardPopover,
+      openStepOutputTurnId,
+      edgeInteraction,
       activeTurnFilter,
+      selectedStepId,
       activeRound,
       roundTurnSet,
       hideTalkLines,
-      showAllDataWires,
       heatMode,
       registry,
       handleAddStepInsideLoop,
       handleSelectTurn,
       handleAddAgentToTurn,
       handleRenameTurn,
+      handleStepOutputPopoverOpenChange,
+      handleCardPopoverOpenChange,
+      handleFocusDataNode,
+      handleFocusConsultPartner,
     ],
   );
 
@@ -2534,9 +5048,38 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         NodeId,
         { readonly x: number; readonly y: number }
       >();
+      const removedWorkingIds: NodeId[] = [];
+      let selectMutations: Array<{
+        readonly id: NodeId;
+        readonly selected: boolean;
+      }> | null = null;
 
-      // Pass 0: handle draggable TurnGroupContainer drags
+      // Pass 0: handle draggable TurnGroupContainer drags & selection changes
       for (const change of changes) {
+        if (change.type === 'select') {
+          if (
+            change.id.startsWith(TURN_BG_PREFIX) ||
+            change.id.startsWith(VISUAL_PREFIX)
+          ) {
+            continue;
+          }
+          const targetNode = useFlowGraphStore
+            .getState()
+            .nodes.find((entry) => entry.id === change.id);
+          if (
+            targetNode === undefined ||
+            'Start' in targetNode.kind ||
+            'End' in targetNode.kind
+          ) {
+            continue;
+          }
+          if (selectMutations === null) {
+            selectMutations = [];
+          }
+          selectMutations.push({ id: change.id, selected: change.selected });
+          continue;
+        }
+
         if (
           change.type !== 'position' ||
           change.position === undefined ||
@@ -2565,7 +5108,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         } else if (change.dragging === true) {
           setLiveTurnDrag((prev) => {
             const base =
-              prev.flowId === flowId ? prev.positions : new Map<string, NodePosition>();
+              prev.flowId === flowId
+                ? prev.positions
+                : new Map<string, NodePosition>();
             const next = new Map(base);
             next.set(turnId, { x: nextPos.x, y: nextPos.y });
             return { flowId, positions: next };
@@ -2583,6 +5128,22 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             return { flowId, positions: next };
           });
         }
+      }
+
+      if (selectMutations !== null) {
+        const applied = selectMutations;
+        setMultiSelection((prev) => {
+          const base = prev.flowId === flowId ? prev.nodeIds : new Set<NodeId>();
+          const next = new Set(base);
+          for (const item of applied) {
+            if (item.selected) {
+              next.add(item.id);
+            } else {
+              next.delete(item.id);
+            }
+          }
+          return { flowId, nodeIds: next };
+        });
       }
 
       // Pass 1: move LoopController packages and all packaged members atomically
@@ -2649,7 +5210,25 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           !change.id.startsWith(TURN_BG_PREFIX) &&
           !change.id.startsWith(VISUAL_PREFIX)
         ) {
-          removeNode(change.id);
+          const target = useFlowGraphStore
+            .getState()
+            .nodes.find((entry) => entry.id === change.id);
+          if (
+            target !== undefined &&
+            !('Start' in target.kind) &&
+            !('End' in target.kind)
+          ) {
+            removedWorkingIds.push(change.id);
+          }
+        }
+      }
+
+      if (removedWorkingIds.length >= 2) {
+        setPendingMultiDeleteIds(removedWorkingIds);
+      } else if (removedWorkingIds.length === 1) {
+        const singleId = removedWorkingIds[0];
+        if (singleId !== undefined) {
+          deleteSingleWorkingNode(singleId);
         }
       }
 
@@ -2673,7 +5252,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       loopParentMap,
       updateNodePosition,
       updateNodePositions,
-      removeNode,
+      deleteSingleWorkingNode,
     ],
   );
 
@@ -2691,71 +5270,142 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     [removeEdge, selectedEdgeId, setSelectedEdgeId],
   );
 
+  const handleConnectStart = useCallback<OnConnectStart>(
+    (_event, params) => {
+      const originNodeId = params.nodeId;
+      const originHandleType = params.handleType;
+      const container = canvasContainerRef.current;
+      if (
+        originNodeId === null ||
+        originHandleType === null ||
+        container === null
+      ) {
+        return;
+      }
+
+      const stateNodes = useFlowGraphStore.getState().nodes;
+      const originNode = stateNodes.find((entry) => entry.id === originNodeId);
+      if (originNode === undefined || 'End' in originNode.kind) {
+        return;
+      }
+
+      container.setAttribute('data-connecting', 'true');
+      container
+        .querySelector('.react-flow')
+        ?.setAttribute('data-connecting', 'true');
+
+      const handles = container.querySelectorAll<HTMLElement>(
+        '.prometheon-port-handle, .react-flow__handle',
+      );
+      for (const handleEl of handles) {
+        const candPortId =
+          handleEl.getAttribute('data-handleid') ??
+          handleEl.getAttribute('data-port-id');
+        if (candPortId === null || isInternalVisualHandleId(candPortId)) {
+          continue;
+        }
+        const candNodeId =
+          handleEl.getAttribute('data-nodeid') ??
+          handleEl
+            .closest<HTMLElement>('[data-node-id]')
+            ?.getAttribute('data-node-id') ??
+          handleEl
+            .closest<HTMLElement>('.react-flow__node')
+            ?.getAttribute('data-id') ??
+          null;
+        if (candNodeId === null) {
+          continue;
+        }
+        const candHandleType: 'source' | 'target' | null =
+          handleEl.classList.contains('target')
+            ? 'target'
+            : handleEl.classList.contains('source')
+              ? 'source'
+              : null;
+        if (candHandleType === null) {
+          continue;
+        }
+        if (
+          candNodeId === originNodeId &&
+          candPortId === (params.handleId ?? originNode.outputs[0]?.id) &&
+          candHandleType === originHandleType
+        ) {
+          handleEl.removeAttribute('data-port-compatible');
+          continue;
+        }
+
+        const compatible = isHandleCompatibleWithDragSource({
+          nodes: stateNodes,
+          originNodeId,
+          originPortId: params.handleId,
+          originHandleType,
+          candidateNodeId: candNodeId,
+          candidatePortId: candPortId,
+          candidateHandleType: candHandleType,
+          edgeMode,
+        });
+        handleEl.setAttribute(
+          'data-port-compatible',
+          compatible ? 'valid' : 'invalid',
+        );
+      }
+    },
+    [edgeMode],
+  );
+
+  const handleConnectEnd = useCallback<OnConnectEnd>(() => {
+    clearConnectCompatibilityDom();
+  }, [clearConnectCompatibilityDom]);
+
   const onConnect = useCallback(
     (connection: Connection): void => {
-      handleCanvasConnection(connection, edgeMode, edgeInteraction);
+      clearConnectCompatibilityDom();
+      const result = handleCanvasConnection(
+        connection,
+        edgeMode,
+        edgeInteraction,
+      );
+      if (result !== null && result.ok) {
+        const latestState = useFlowGraphStore.getState();
+        const latestGroups = detectLoopExecutionGroups(
+          latestState.nodes,
+          latestState.edges,
+        );
+        const latestParentMap = getLoopParentMap(latestGroups);
+        const effectiveTurns = buildEffectiveTurnByNodeId(
+          latestState.nodes,
+          latestParentMap,
+        );
+        const srcTurn = effectiveTurns.get(connection.source) ?? null;
+        const tgtTurn = effectiveTurns.get(connection.target) ?? null;
+        if (srcTurn !== null && tgtTurn !== null && srcTurn !== tgtTurn) {
+          toast.info('Cross-step data dependency connected', {
+            description:
+              'Shown via Step output spine & In: chips on consumer cards.',
+          });
+        }
+      }
     },
-    [edgeMode, edgeInteraction],
+    [clearConnectCompatibilityDom, edgeMode, edgeInteraction],
   );
 
   const onNodeClick = useCallback(
-    (_event: unknown, node: PrometheonFlowNode): void => {
-      if (node.type === 'prometheon-turn-group') {
+    (event: ReactMouseEvent, node: PrometheonFlowNode): void => {
+      if (
+        node.type === 'prometheon-turn-group' ||
+        node.type === 'prometheon-inputs-group'
+      ) {
         return;
       }
       if (node.type === 'prometheon-visual-loop-router') {
+        onSelectStep?.(null);
         setFlowCheckNotice(null);
         setFocusedConsultTarget(null);
+        setOpenCardPopoverState(null);
         setSelectedEdgeId(null);
         setQuickAddState(null);
+        clearMultiSelection();
         selectNode(node.data.loopNodeId);
-        return;
-      }
-      if (node.type === 'prometheon-visual-consult-chip') {
-        const { agentId, agentName } = node.data;
-        const turnCount =
-          agentId !== null
-            ? (appearancesByAgentId.get(agentId)?.size ?? 1)
-            : 1;
-        const noticeLabel =
-          agentId !== null
-            ? turnCount === 1
-              ? `Same agent: ${agentName} · active in 1 turn`
-              : `Same agent: ${agentName} · active across ${String(turnCount)} turns`
-            : `Consult partner: ${agentName}`;
-
-        setSelectedEdgeId(null);
-        setQuickAddState(null);
-        selectNode(null);
-        setFocusedConsultTarget({
-          flowId,
-          agentId,
-          agentName,
-        });
-        setFlowCheckNotice({
-          flowId,
-          label: noticeLabel,
-        });
-
-        if (
-          agentId !== null &&
-          rfInstance !== null &&
-          typeof rfInstance.fitView === 'function'
-        ) {
-          const matchingWorkingNodes = nodes.filter(
-            (entry) => entry.ui_meta?.agent_id === agentId,
-          );
-          if (matchingWorkingNodes.length > 0) {
-            void rfInstance.fitView({
-              nodes: [
-                ...matchingWorkingNodes.map((entry) => ({ id: entry.id })),
-                { id: node.id },
-              ],
-              padding: 0.25,
-              duration: 240,
-            });
-          }
-        }
         return;
       }
       if (
@@ -2763,8 +5413,11 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         ('Start' in node.data.flowNode.kind ||
           'End' in node.data.flowNode.kind)
       ) {
+        onSelectStep?.(null);
         selectNode(null);
+        clearMultiSelection();
         setFocusedConsultTarget(null);
+        setOpenCardPopoverState(null);
         setSelectedEdgeId(null);
         setQuickAddState(null);
         const initialTurnContainer = turnContainers[0];
@@ -2787,22 +5440,57 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         }
         return;
       }
+
+      onSelectStep?.(null);
       setFlowCheckNotice(null);
       setFocusedConsultTarget(null);
       setSelectedEdgeId(null);
       setQuickAddState(null);
+      setOpenCardPopoverState((prev) =>
+        prev !== null && prev.nodeId !== node.id ? null : prev,
+      );
+
+      if (event.shiftKey || event.metaKey || event.ctrlKey) {
+        const previousPrimary = useFlowGraphStore.getState().selectedNodeId;
+        const wasAlreadySelected =
+          multiSelectedNodeIds.has(node.id) || previousPrimary === node.id;
+        const nextSet = new Set<NodeId>(multiSelectedNodeIds);
+        if (previousPrimary !== null) {
+          nextSet.add(previousPrimary);
+        }
+        if (wasAlreadySelected) {
+          nextSet.delete(node.id);
+        } else {
+          nextSet.add(node.id);
+        }
+        setMultiSelection({ flowId, nodeIds: nextSet });
+        if (wasAlreadySelected) {
+          const remaining = [...nextSet];
+          selectNode(
+            previousPrimary === node.id
+              ? (remaining[remaining.length - 1] ?? null)
+              : previousPrimary,
+          );
+        } else {
+          selectNode(node.id);
+        }
+        return;
+      }
+
+      clearMultiSelection();
       selectNode(node.id);
     },
     [
       selectNode,
+      clearMultiSelection,
+      multiSelectedNodeIds,
       setSelectedEdgeId,
       setQuickAddState,
       turnContainers,
       onChangeTurnFilter,
+      onSelectStep,
       rfInstance,
       flowId,
-      appearancesByAgentId,
-      nodes,
     ],
   );
 
@@ -2811,21 +5499,39 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       if (edge.id.startsWith(VISUAL_PREFIX)) {
         return;
       }
+      onSelectStep?.(null);
       setFocusedConsultTarget(null);
+      setOpenCardPopoverState(null);
       setSelectedEdgeId(edge.id);
       setQuickAddState(null);
+      clearMultiSelection();
       selectNode(null);
     },
-    [selectNode, setSelectedEdgeId, setQuickAddState],
+    [
+      onSelectStep,
+      selectNode,
+      clearMultiSelection,
+      setSelectedEdgeId,
+      setQuickAddState,
+    ],
   );
 
   const onPaneClick = useCallback((): void => {
+    onSelectStep?.(null);
     selectNode(null);
+    clearMultiSelection();
     setSelectedEdgeId(null);
     setQuickAddState(null);
     setFlowCheckNotice(null);
     setFocusedConsultTarget(null);
-  }, [selectNode, setSelectedEdgeId, setQuickAddState]);
+    setOpenCardPopoverState(null);
+  }, [
+    onSelectStep,
+    selectNode,
+    clearMultiSelection,
+    setSelectedEdgeId,
+    setQuickAddState,
+  ]);
 
   const handleDragOver = useCallback(
     (event: DragEvent<HTMLDivElement>): void => {
@@ -2840,7 +5546,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const handleDrop = useCallback(
     (event: DragEvent<HTMLDivElement>): void => {
       event.preventDefault();
-      const rawPayload = event.dataTransfer?.getData(FLOW_PALETTE_MIME_TYPE) ?? '';
+      const rawPayload =
+        event.dataTransfer?.getData(FLOW_PALETTE_MIME_TYPE) ?? '';
       const payload = parseFlowPaletteDropPayload(rawPayload);
       if (payload === null) {
         return;
@@ -2875,7 +5582,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         null;
 
       if (payload.type === 'agent') {
-        const agent = availableAgents.find((item) => item.id === payload.agentId);
+        const agent = availableAgents.find(
+          (item) => item.id === payload.agentId,
+        );
         if (agent !== undefined) {
           storeState.addAgentProfileNode(agent, dropPosition, resolvedTurnId);
         }
@@ -2909,13 +5618,45 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     }
   }, [rfInstance]);
 
+  const handleZoomReset = useCallback((): void => {
+    if (rfInstance !== null && typeof rfInstance.zoomTo === 'function') {
+      void rfInstance.zoomTo(1, { duration: 180 });
+    }
+    setZoomPercent(100);
+  }, [rfInstance]);
+
+  const handleViewportMove = useCallback(
+    (_event: MouseEvent | TouchEvent | null, viewport: Viewport): void => {
+      if (Number.isFinite(viewport.zoom) && viewport.zoom > 0) {
+        const nextPct = Math.round(viewport.zoom * 100);
+        setZoomPercent((prev) => (prev === nextPct ? prev : nextPct));
+      }
+    },
+    [],
+  );
+
+  const handleInitInstance = useCallback(
+    (instance: ReactFlowInstance<PrometheonFlowNode>): void => {
+      setRfInstance(instance);
+      if (typeof instance.getZoom === 'function') {
+        const zoom = instance.getZoom();
+        if (Number.isFinite(zoom) && zoom > 0) {
+          setZoomPercent(Math.round(zoom * 100));
+        }
+      }
+    },
+    [],
+  );
+
   const openQuickAddAt = useCallback(
     (clientX: number, clientY: number, useAllocatedFallback: boolean): void => {
       const rect = canvasContainerRef.current?.getBoundingClientRect();
       const rawLeft = rect !== undefined ? clientX - rect.left : 16;
       const rawTop = rect !== undefined ? clientY - rect.top : 52;
-      const maxLeft = rect !== undefined && rect.width > 300 ? rect.width - 280 : 320;
-      const maxTop = rect !== undefined && rect.height > 320 ? rect.height - 280 : 280;
+      const maxLeft =
+        rect !== undefined && rect.width > 300 ? rect.width - 280 : 320;
+      const maxTop =
+        rect !== undefined && rect.height > 320 ? rect.height - 280 : 280;
       const left = Math.max(12, Math.min(rawLeft, maxLeft));
       const top = Math.max(12, Math.min(rawTop, maxTop));
 
@@ -2941,10 +5682,149 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       }
 
       setQuickAddQuery('');
+      setQuickAddIndex(0);
       setQuickAddState({ left, top, flowPosition });
     },
     [rfInstance, setQuickAddState],
   );
+
+  // Focus-guarded power-user keyboard shortcuts
+  useEffect(() => {
+    function handleWindowKeyDown(event: globalThis.KeyboardEvent): void {
+      if (isEditableElementFocused(event.target)) {
+        return;
+      }
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector('[role="dialog"], [role="alertdialog"]') !== null
+      ) {
+        return;
+      }
+
+      const keyLower = event.key.toLowerCase();
+      const hasPrimaryMod = (event.metaKey || event.ctrlKey) && !event.altKey;
+      const hasNoMod = !event.metaKey && !event.ctrlKey && !event.altKey;
+
+      if (event.key === 'Escape') {
+        if (quickAddState !== null) {
+          event.preventDefault();
+          setQuickAddState(null);
+          return;
+        }
+        if (
+          selectedNodeId !== null ||
+          selectedEdgeId !== null ||
+          multiSelectedNodeIds.size > 0 ||
+          activeConsultTarget !== null ||
+          activeFlowCheckLabel !== null
+        ) {
+          event.preventDefault();
+          selectNode(null);
+          clearMultiSelection();
+          setSelectedEdgeId(null);
+          setFocusedConsultTarget(null);
+          setFlowCheckNotice(null);
+        }
+        return;
+      }
+
+      if (
+        (hasPrimaryMod && keyLower === 'k') ||
+        (hasNoMod && event.key === '/')
+      ) {
+        event.preventDefault();
+        openQuickAddAt(16, 52, true);
+        return;
+      }
+
+      if (hasNoMod && keyLower === 'f') {
+        event.preventDefault();
+        handleFitView();
+        return;
+      }
+
+      if (hasPrimaryMod && keyLower === 'd') {
+        const activeId = useFlowGraphStore.getState().selectedNodeId;
+        if (activeId !== null) {
+          event.preventDefault();
+          useFlowGraphStore.getState().duplicateNode(activeId);
+        }
+        return;
+      }
+
+      if (hasPrimaryMod && !event.shiftKey && keyLower === 'z') {
+        event.preventDefault();
+        useFlowGraphStore.getState().undoGraphMutation();
+        return;
+      }
+
+      if (hasPrimaryMod && keyLower === 's') {
+        if (onSave !== undefined) {
+          event.preventDefault();
+          onSave();
+        }
+        return;
+      }
+
+      if (
+        hasNoMod &&
+        (event.key === 'Backspace' || event.key === 'Delete')
+      ) {
+        if (selectedEdgeId !== null) {
+          event.preventDefault();
+          removeEdge(selectedEdgeId);
+          setSelectedEdgeId(null);
+          return;
+        }
+
+        const stateNodes = useFlowGraphStore.getState().nodes;
+        const candidateSet = new Set<NodeId>(multiSelectedNodeIds);
+        if (selectedNodeId !== null) {
+          candidateSet.add(selectedNodeId);
+        }
+        const workingTargets = stateNodes
+          .filter(
+            (entry) =>
+              candidateSet.has(entry.id) &&
+              !('Start' in entry.kind) &&
+              !('End' in entry.kind),
+          )
+          .map((entry) => entry.id);
+
+        if (workingTargets.length >= 2) {
+          event.preventDefault();
+          setPendingMultiDeleteIds(workingTargets);
+        } else if (workingTargets.length === 1) {
+          const onlyId = workingTargets[0];
+          if (onlyId !== undefined) {
+            event.preventDefault();
+            deleteSingleWorkingNode(onlyId);
+          }
+        }
+      }
+    }
+
+    window.addEventListener('keydown', handleWindowKeyDown);
+    return (): void => {
+      window.removeEventListener('keydown', handleWindowKeyDown);
+    };
+  }, [
+    quickAddState,
+    setQuickAddState,
+    selectedNodeId,
+    selectedEdgeId,
+    multiSelectedNodeIds,
+    activeConsultTarget,
+    activeFlowCheckLabel,
+    selectNode,
+    clearMultiSelection,
+    setSelectedEdgeId,
+    openQuickAddAt,
+    handleFitView,
+    onSave,
+    removeEdge,
+    deleteSingleWorkingNode,
+  ]);
 
   const handleCanvasDoubleClick = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>): void => {
@@ -2991,6 +5871,11 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     );
   }, [availableAgents, quickAddQuery]);
 
+  const clampedQuickAddIndex =
+    quickAddItems.length === 0
+      ? 0
+      : Math.min(Math.max(0, quickAddIndex), quickAddItems.length - 1);
+
   const insertQuickAddItem = useCallback(
     (item: QuickAddItem): void => {
       if (quickAddState === null) {
@@ -3027,6 +5912,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         storeState.selectNode(createdNode.id);
       }
 
+      clearMultiSelection();
       setSelectedEdgeId(null);
       setQuickAddState(null);
     },
@@ -3035,8 +5921,47 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       turnContainers,
       activeTurnFilter,
       registry,
+      clearMultiSelection,
       setSelectedEdgeId,
       setQuickAddState,
+    ],
+  );
+
+  const handleEmptyOnboardingAdd = useCallback(
+    (kind: 'agent' | 'input'): void => {
+      const storeState = useFlowGraphStore.getState();
+      const resolvedTurnId =
+        activeTurnFilter ?? storeState.flowUiMeta?.turns[0]?.id ?? null;
+      const position = allocateNextPalettePosition(storeState.nodes.length);
+
+      if (kind === 'agent' && availableAgents[0] !== undefined) {
+        const created = storeState.addAgentProfileNode(
+          availableAgents[0],
+          position,
+          resolvedTurnId,
+        );
+        storeState.selectNode(created.id);
+      } else {
+        const createdNode = createPaletteFlowNode({
+          registry,
+          existingNodes: storeState.nodes,
+          kind: kind === 'input' ? 'Input' : 'Harness',
+          position,
+          turnId: resolvedTurnId,
+          roundId: storeState.flowUiMeta?.active_round_id ?? null,
+        });
+        storeState.addNode(createdNode);
+        storeState.selectNode(createdNode.id);
+      }
+      clearMultiSelection();
+      setSelectedEdgeId(null);
+    },
+    [
+      activeTurnFilter,
+      availableAgents,
+      registry,
+      clearMultiSelection,
+      setSelectedEdgeId,
     ],
   );
 
@@ -3076,182 +6001,247 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       data-edge-mode={edgeMode}
       data-edge-interaction={edgeInteraction ?? 'OutputHandoff'}
       data-hide-talk-lines={hideTalkLines ? 'true' : 'false'}
-      data-show-data-wires={showAllDataWires ? 'true' : 'false'}
       data-heat-mode={heatMode}
       data-visual-end-edge-id={hasVisualEndEdge ? VISUAL_END_EDGE_ID : ''}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
       onDoubleClick={handleCanvasDoubleClick}
-      className="relative h-full w-full bg-[#0b0b0d]"
+      className="relative h-full w-full bg-canvas text-foreground"
     >
-      {/* Top-Left + Quick Add Trigger */}
-      <div className="absolute left-3 top-3 z-20 flex items-center gap-1.5">
-        <button
-          type="button"
-          data-testid="flow-canvas-quick-add-trigger"
-          onClick={(): void => {
-            if (quickAddState !== null) {
-              setQuickAddState(null);
-              return;
-            }
-            openQuickAddAt(16, 52, true);
-          }}
-          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#121215]/90 px-2.5 text-xs font-medium text-zinc-200 shadow-lg backdrop-blur-md transition-colors hover:border-zinc-600 hover:bg-zinc-900 hover:text-zinc-100"
-        >
-          <Plus className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
-          <span>Quick add</span>
-        </button>
-
-        {activeFlowCheckLabel !== null ? (
-          <div
-            data-testid="flow-canvas-check-chip"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-[11px] font-medium text-emerald-200 shadow-lg backdrop-blur-md"
-          >
-            <span>{activeFlowCheckLabel}</span>
-            <button
-              type="button"
-              aria-label="Clear flow check focus"
-              onClick={(): void => {
-                setFlowCheckNotice(null);
-                setFocusedConsultTarget(null);
-                onChangeTurnFilter?.(null);
-              }}
-              className="inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded text-emerald-300/80 hover:bg-emerald-500/20 hover:text-emerald-100"
-            >
-              <X className="h-2.5 w-2.5" aria-hidden="true" />
-            </button>
-          </div>
-        ) : null}
-      </div>
-
-      {/* Top-Right Floating Canvas HUD Toolbar */}
-      <div
-        data-testid="flow-canvas-hud"
-        className="absolute right-3 top-3 z-20 flex flex-wrap items-center gap-1.5 rounded-xl border border-zinc-800/90 bg-[#121215]/90 p-1.5 shadow-xl backdrop-blur-md"
-      >
-        {hasOverlap ? (
+      {/* Responsive Top Floating HUD Row (Quick Add on Left, Unified Matte Controls on Right) */}
+      <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-start justify-between gap-2">
+        <div className="pointer-events-auto flex items-center gap-1.5">
           <button
             type="button"
-            data-testid="flow-canvas-fix-overlap"
-            onClick={handleTidyLayout}
-            className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 text-[11px] font-medium text-amber-200 transition-colors hover:bg-amber-500/25"
-          >
-            <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-            <span>Overlap detected · Tidy</span>
-          </button>
-        ) : null}
-
-        <button
-          type="button"
-          data-testid="flow-canvas-auto-layout"
-          onClick={handleTidyLayout}
-          className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#0b0b0d]/90 px-2.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-zinc-600 hover:bg-zinc-900"
-        >
-          <Sparkles className="h-3 w-3 text-sky-400" aria-hidden="true" />
-          <span>Tidy layout</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="flow-canvas-fit-view"
-          onClick={handleFitView}
-          className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-zinc-800 bg-[#0b0b0d]/90 px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-600 hover:bg-zinc-900 hover:text-zinc-100"
-        >
-          <Maximize2 className="h-3 w-3" aria-hidden="true" />
-          <span>Fit</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="flow-canvas-toggle-data-wires"
-          aria-pressed={showAllDataWires}
-          title={
-            showAllDataWires
-              ? 'Hide cross-turn broadcast data wires'
-              : 'Show all raw port-to-port data wires'
-          }
-          onClick={(): void => {
-            setShowAllDataWires((prev) => !prev);
-          }}
-          className={
-            showAllDataWires
-              ? 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-sky-500/45 bg-sky-500/15 px-2.5 text-[11px] font-medium text-sky-200 transition-colors hover:bg-sky-500/25'
-              : 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#0b0b0d]/90 px-2.5 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-600 hover:bg-zinc-900 hover:text-zinc-100'
-          }
-        >
-          <Network className="h-3 w-3" aria-hidden="true" />
-          <span>Data wires</span>
-        </button>
-
-        <div className="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-800 bg-[#0b0b0d]/90 px-2 text-[11px] text-zinc-300">
-          <Flame className="h-3 w-3 text-amber-400" aria-hidden="true" />
-          <select
-            aria-label="Flow heat overlay"
-            data-testid="flow-canvas-heat-select"
-            value={heatMode}
-            onChange={(event): void => {
-              const raw = event.currentTarget.value;
-              if (isFlowCanvasHeatMode(raw)) {
-                setHeatMode(raw);
+            data-testid="flow-canvas-quick-add-trigger"
+            title="Quick add node or agent (/ or ⌘K)"
+            onClick={(): void => {
+              if (quickAddState !== null) {
+                setQuickAddState(null);
+                return;
               }
+              openQuickAddAt(16, 52, true);
             }}
-            className="cursor-pointer bg-transparent text-[11px] text-zinc-200 focus:outline-none"
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
           >
-            <option value="none" className="bg-[#121215]">
-              No heat
-            </option>
-            <option value="tokens" className="bg-[#121215]">
-              Token heat
-            </option>
-            <option value="iterations" className="bg-[#121215]">
-              Iteration heat
-            </option>
-          </select>
+            <Plus className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+            <span>Quick add</span>
+            <Kbd>/</Kbd>
+          </button>
+
+          {activeFlowCheckLabel !== null ? (
+            <div
+              data-testid="flow-canvas-check-chip"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-status-success/40 bg-status-success/12 px-2.5 text-[11px] font-medium text-status-success shadow-sm backdrop-blur-md"
+            >
+              <span>{activeFlowCheckLabel}</span>
+              <button
+                type="button"
+                aria-label="Clear flow check focus"
+                onClick={(): void => {
+                  setFlowCheckNotice(null);
+                  setFocusedConsultTarget(null);
+                  onChangeTurnFilter?.(null);
+                }}
+                className="inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded text-status-success hover:bg-status-success/20"
+              >
+                <X className="h-2.5 w-2.5" aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
         </div>
 
-        {onChangeViewMode !== undefined ? (
-          <div
-            role="group"
-            aria-label="Flow view mode"
-            className="inline-flex items-center rounded-lg border border-zinc-800 bg-[#0b0b0d]/90 p-0.5"
+        {/* Unified Matte Canvas HUD Toolbar */}
+        <div
+          data-testid="flow-canvas-hud"
+          className="pointer-events-auto flex flex-wrap items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 shadow-sm backdrop-blur-md"
+        >
+          {hasOverlap ? (
+            <button
+              type="button"
+              data-testid="flow-canvas-fix-overlap"
+              onClick={handleTidyLayout}
+              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-status-warning/15 px-2 text-[11px] font-medium text-status-warning transition-colors hover:bg-status-warning/25"
+            >
+              <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+              <span>Overlap detected · Tidy</span>
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            data-testid="flow-canvas-undo"
+            disabled={!canUndo}
+            title="Undo last graph change (⌘Z)"
+            onClick={(): void => {
+              undoGraphMutation();
+            }}
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
           >
-            <button
-              type="button"
-              data-testid="flow-view-mode-graph"
-              aria-pressed={viewMode === 'graph'}
-              onClick={(): void => {
-                onChangeViewMode('graph');
+            <Undo2 className="h-3 w-3" aria-hidden="true" />
+            <span>Undo</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="flow-canvas-auto-layout"
+            title="Auto-tidy graph layout"
+            onClick={handleTidyLayout}
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <Sparkles className="h-3 w-3 text-primary" aria-hidden="true" />
+            <span>Tidy</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="flow-canvas-fit-view"
+            title="Fit graph in viewport (F)"
+            onClick={handleFitView}
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <Maximize2 className="h-3 w-3" aria-hidden="true" />
+            <span>Fit</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="flow-canvas-zoom-reset"
+            title="Reset zoom to 100%"
+            onClick={handleZoomReset}
+            className="inline-flex h-6 cursor-pointer items-center justify-center rounded-md px-1.5 font-mono text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            {`${String(zoomPercent)}%`}
+          </button>
+
+          <span className="mx-0.5 h-3.5 w-px bg-border" aria-hidden="true" />
+
+          <div className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground">
+            <Flame
+              className="h-3 w-3 text-status-warning/80"
+              aria-hidden="true"
+            />
+            <select
+              aria-label="Flow heat overlay"
+              data-testid="flow-canvas-heat-select"
+              value={heatMode}
+              onChange={(event): void => {
+                const raw = event.currentTarget.value;
+                if (isFlowCanvasHeatMode(raw)) {
+                  setHeatMode(raw);
+                }
               }}
-              className={
-                viewMode === 'graph'
-                  ? 'inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-zinc-800 px-2 text-[11px] font-semibold text-zinc-100'
-                  : 'inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-zinc-400 hover:text-zinc-200'
-              }
+              className="cursor-pointer bg-transparent text-[11px] text-muted-foreground focus:outline-none hover:text-foreground"
             >
-              <LayoutGrid className="h-3 w-3" aria-hidden="true" />
-              <span>Graph</span>
-            </button>
-            <button
-              type="button"
-              data-testid="flow-view-mode-list"
-              aria-pressed={viewMode === 'list'}
-              onClick={(): void => {
-                onChangeViewMode('list');
-              }}
-              className={
-                viewMode === 'list'
-                  ? 'inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-zinc-800 px-2 text-[11px] font-semibold text-zinc-100'
-                  : 'inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-zinc-400 hover:text-zinc-200'
-              }
-            >
-              <List className="h-3 w-3" aria-hidden="true" />
-              <span>List</span>
-            </button>
+              <option value="none" className="bg-popover text-popover-foreground">
+                Heat: off
+              </option>
+              <option
+                value="tokens"
+                className="bg-popover text-popover-foreground"
+              >
+                Tokens
+              </option>
+              <option
+                value="iterations"
+                className="bg-popover text-popover-foreground"
+              >
+                Rounds
+              </option>
+            </select>
           </div>
-        ) : null}
+
+          {onChangeViewMode !== undefined ? (
+            <>
+              <span className="mx-0.5 h-3.5 w-px bg-border" aria-hidden="true" />
+              <div
+                role="group"
+                aria-label="Flow view mode"
+                className="inline-flex items-center rounded-md bg-muted/75 p-0.5"
+              >
+                <button
+                  type="button"
+                  data-testid="flow-view-mode-graph"
+                  aria-pressed={viewMode === 'graph'}
+                  onClick={(): void => {
+                    onChangeViewMode('graph');
+                  }}
+                  className={
+                    viewMode === 'graph'
+                      ? 'inline-flex h-5 cursor-pointer items-center gap-1 rounded bg-card px-2 text-[11px] font-semibold text-card-foreground shadow-2xs'
+                      : 'inline-flex h-5 cursor-pointer items-center gap-1 rounded px-2 text-[11px] font-medium text-muted-foreground hover:text-foreground'
+                  }
+                >
+                  <LayoutGrid className="h-3 w-3" aria-hidden="true" />
+                  <span>Graph</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="flow-view-mode-list"
+                  aria-pressed={viewMode === 'list'}
+                  onClick={(): void => {
+                    onChangeViewMode('list');
+                  }}
+                  className={
+                    viewMode === 'list'
+                      ? 'inline-flex h-5 cursor-pointer items-center gap-1 rounded bg-card px-2 text-[11px] font-semibold text-card-foreground shadow-2xs'
+                      : 'inline-flex h-5 cursor-pointer items-center gap-1 rounded px-2 text-[11px] font-medium text-muted-foreground hover:text-foreground'
+                  }
+                >
+                  <List className="h-3 w-3" aria-hidden="true" />
+                  <span>List</span>
+                </button>
+              </div>
+            </>
+          ) : null}
+        </div>
       </div>
 
-      {/* Double-Click / Quick-Add Floating Popover */}
+      {/* Empty Graph Onboarding Prompt */}
+      {!hasWorkingNodes ? (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6">
+          <div
+            data-testid="flow-canvas-empty-onboarding"
+            className="pointer-events-auto flex max-w-sm flex-col items-center gap-3 rounded-xl border border-border bg-popover/95 p-5 text-center text-popover-foreground shadow-md backdrop-blur-md"
+          >
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-popover-foreground">
+                Start building this flow
+              </p>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                Add an Agent or Input node to begin, double-click anywhere on
+                the canvas, or press <Kbd>/</Kbd> to search.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="primary"
+                size="sm"
+                testId="empty-onboarding-add-agent"
+                onClick={(): void => {
+                  handleEmptyOnboardingAdd('agent');
+                }}
+              >
+                <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Add Agent</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                testId="empty-onboarding-add-input"
+                onClick={(): void => {
+                  handleEmptyOnboardingAdd('input');
+                }}
+              >
+                <FileInput className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Add Input</span>
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Double-Click / Quick-Add Floating Command Popover */}
       {quickAddState !== null ? (
         <div
           data-testid="flow-canvas-quick-add-popover"
@@ -3259,11 +6249,11 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             left: `${String(quickAddState.left)}px`,
             top: `${String(quickAddState.top)}px`,
           }}
-          className="absolute z-30 w-72 overflow-hidden rounded-xl border border-zinc-700/90 bg-[#121215]/95 shadow-2xl backdrop-blur-md"
+          className="absolute z-40 w-72 overflow-hidden rounded-xl border border-border bg-popover/95 text-popover-foreground shadow-xl backdrop-blur-md"
         >
-          <div className="flex items-center gap-2 border-b border-zinc-800 px-2.5 py-2">
+          <div className="flex items-center gap-2 border-b border-border px-2.5 py-2">
             <Search
-              className="h-3.5 w-3.5 shrink-0 text-zinc-500"
+              className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
               aria-hidden="true"
             />
             <input
@@ -3274,21 +6264,38 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               value={quickAddQuery}
               onChange={(event): void => {
                 setQuickAddQuery(event.currentTarget.value);
+                setQuickAddIndex(0);
               }}
               onKeyDown={(event): void => {
                 if (event.key === 'Escape') {
                   event.preventDefault();
+                  event.stopPropagation();
                   setQuickAddState(null);
+                } else if (event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  if (quickAddItems.length > 0) {
+                    setQuickAddIndex(
+                      (clampedQuickAddIndex + 1) % quickAddItems.length,
+                    );
+                  }
+                } else if (event.key === 'ArrowUp') {
+                  event.preventDefault();
+                  if (quickAddItems.length > 0) {
+                    setQuickAddIndex(
+                      (clampedQuickAddIndex - 1 + quickAddItems.length) %
+                        quickAddItems.length,
+                    );
+                  }
                 } else if (event.key === 'Enter') {
                   event.preventDefault();
-                  const firstMatch = quickAddItems[0];
-                  if (firstMatch !== undefined) {
-                    insertQuickAddItem(firstMatch);
+                  const chosen = quickAddItems[clampedQuickAddIndex];
+                  if (chosen !== undefined) {
+                    insertQuickAddItem(chosen);
                   }
                 }
               }}
               placeholder="Search agents or nodes..."
-              className="min-w-0 flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+              className="min-w-0 flex-1 bg-transparent text-xs text-popover-foreground placeholder:text-muted-foreground focus:outline-none"
             />
             <button
               type="button"
@@ -3297,60 +6304,82 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               onClick={(): void => {
                 setQuickAddState(null);
               }}
-              className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+              className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-accent-foreground"
             >
               <X className="h-3 w-3" aria-hidden="true" />
             </button>
           </div>
-          <div className="prometheon-sidebar-scroll max-h-64 space-y-1 overflow-y-auto p-1.5">
+          <div
+            role="listbox"
+            aria-label="Quick add items"
+            className="prometheon-sidebar-scroll max-h-64 space-y-0.5 overflow-y-auto p-1.5"
+          >
             {quickAddItems.length === 0 ? (
-              <div className="px-2 py-4 text-center text-xs text-zinc-500">
+              <div className="px-2 py-4 text-center text-xs text-muted-foreground">
                 No matching nodes or agents.
               </div>
             ) : (
-              quickAddItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-testid={item.testId}
-                  onClick={(): void => {
-                    insertQuickAddItem(item);
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-zinc-800/80"
-                >
-                  {item.kind === 'node' ? (
-                    item.nodeKind === 'Input' ? (
-                      <FileInput
-                        className="h-3.5 w-3.5 shrink-0 text-sky-400"
-                        aria-hidden="true"
-                      />
-                    ) : item.nodeKind === 'LoopController' ? (
-                      <Repeat
-                        className="h-3.5 w-3.5 shrink-0 text-amber-400"
-                        aria-hidden="true"
-                      />
+              quickAddItems.map((item, idx) => {
+                const isActive = idx === clampedQuickAddIndex;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isActive}
+                    data-testid={item.testId}
+                    onMouseEnter={(): void => {
+                      setQuickAddIndex(idx);
+                    }}
+                    onClick={(): void => {
+                      insertQuickAddItem(item);
+                    }}
+                    className={cn(
+                      'flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors',
+                      isActive
+                        ? 'bg-accent text-accent-foreground'
+                        : 'text-popover-foreground hover:bg-accent/70',
+                    )}
+                  >
+                    {item.kind === 'node' ? (
+                      item.nodeKind === 'Input' ? (
+                        <FileInput
+                          className="h-3.5 w-3.5 shrink-0 text-status-running"
+                          aria-hidden="true"
+                        />
+                      ) : item.nodeKind === 'Harness' ? (
+                        <Bot
+                          className="h-3.5 w-3.5 shrink-0 text-primary"
+                          aria-hidden="true"
+                        />
+                      ) : item.nodeKind === 'LoopController' ? (
+                        <Repeat
+                          className="h-3.5 w-3.5 shrink-0 text-status-warning"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Diamond
+                          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                      )
                     ) : (
-                      <Diamond
-                        className="h-3.5 w-3.5 shrink-0 text-zinc-300"
+                      <span
                         aria-hidden="true"
+                        className="h-2 w-2 shrink-0 rounded-full bg-status-running"
                       />
-                    )
-                  ) : (
-                    <span
-                      aria-hidden="true"
-                      className="h-2 w-2 shrink-0 rounded-full bg-cyan-400"
-                    />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-medium text-zinc-100">
-                      {item.label}
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-medium text-popover-foreground">
+                        {item.label}
+                      </div>
+                      <div className="truncate text-[10px] text-muted-foreground">
+                        {item.subtitle}
+                      </div>
                     </div>
-                    <div className="truncate text-[10px] text-zinc-400">
-                      {item.subtitle}
-                    </div>
-                  </div>
-                </button>
-              ))
+                  </button>
+                );
+              })
             )}
           </div>
         </div>
@@ -3360,9 +6389,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       {selectedEdge !== null ? (
         <div
           data-testid="flow-edge-quick-bar"
-          className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-xl border border-zinc-700/90 bg-[#121215]/95 px-3 py-2 shadow-2xl backdrop-blur-md"
+          className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-xl border border-border bg-popover/90 px-3 py-2 text-popover-foreground shadow-sm backdrop-blur-md"
         >
-          <span className="mr-1 text-xs font-medium text-zinc-300">
+          <span className="mr-1 text-xs font-medium text-popover-foreground">
             {`${nodeLabelById.get(selectedEdge.source_node) ?? selectedEdge.source_node} → ${nodeLabelById.get(selectedEdge.target_node) ?? selectedEdge.target_node}`}
           </span>
 
@@ -3383,8 +6412,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               (selectedEdge.interaction === undefined ||
                 selectedEdge.interaction === null ||
                 selectedEdge.interaction === 'OutputHandoff')
-                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-sky-500/20 px-2 text-[11px] font-semibold text-sky-200'
-                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-primary/15 px-2 text-[11px] font-semibold text-primary'
+                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
             }
           >
             <ArrowRight className="h-3 w-3" aria-hidden="true" />
@@ -3406,8 +6435,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             className={
               selectedEdge.kind === 'Forward' &&
               selectedEdge.interaction === 'Conversation'
-                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-amber-500/20 px-2 text-[11px] font-semibold text-amber-200'
-                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-status-accent/15 px-2 text-[11px] font-semibold text-status-accent'
+                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
             }
           >
             <MessageSquare className="h-3 w-3" aria-hidden="true" />
@@ -3429,8 +6458,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             className={
               selectedEdge.kind === 'Forward' &&
               selectedEdge.interaction === 'NextRound'
-                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-slate-500/25 px-2 text-[11px] font-semibold text-slate-200'
-                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-secondary px-2 text-[11px] font-semibold text-secondary-foreground'
+                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
             }
           >
             <CornerDownRight className="h-3 w-3" aria-hidden="true" />
@@ -3447,8 +6476,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             }}
             className={
               selectedEdge.kind === 'LoopBack'
-                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-amber-500/20 px-2 text-[11px] font-semibold text-amber-200'
-                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+                ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-status-warning/15 px-2 text-[11px] font-semibold text-status-warning'
+                : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground'
             }
           >
             <Repeat className="h-3 w-3" aria-hidden="true" />
@@ -3462,7 +6491,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               removeEdge(selectedEdge.id);
               setSelectedEdgeId(null);
             }}
-            className="ml-1 inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 text-[11px] font-medium text-rose-300 transition-colors hover:border-rose-500/40 hover:bg-rose-500/15"
+            className="ml-1 inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-card px-2 text-[11px] font-medium text-destructive transition-colors hover:border-destructive/40 hover:bg-destructive/12"
           >
             <Trash2 className="h-3 w-3" aria-hidden="true" />
             <span>Delete edge</span>
@@ -3477,16 +6506,16 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       !('End' in selectedFlowNode.kind) ? (
         <div
           data-testid="flow-node-quick-bar"
-          className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-zinc-700/90 bg-[#121215]/95 px-3 py-2 shadow-2xl backdrop-blur-md"
+          className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-border bg-popover/90 px-3 py-2 text-popover-foreground shadow-sm backdrop-blur-md"
         >
-          <span className="max-w-44 truncate text-xs font-semibold text-zinc-100">
+          <span className="max-w-44 truncate text-xs font-semibold text-popover-foreground">
             {selectedFlowNode.label}
           </span>
 
           {selectedAgentTurnCount >= 2 ? (
             <span
               data-testid="same-agent-multi-turn-badge"
-              className="inline-flex h-6 items-center rounded-full border border-amber-500/35 bg-amber-500/10 px-2 text-[10px] font-medium text-amber-200"
+              className="inline-flex h-6 items-center rounded-full border border-status-warning/40 bg-status-warning/12 px-2 text-[10px] font-medium text-status-warning"
             >
               {`Same agent · ${String(selectedAgentTurnCount)} turns`}
             </span>
@@ -3503,10 +6532,23 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   availableAgents[0],
                 );
             }}
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-zinc-700 bg-[#0b0b0d] px-2.5 text-[11px] font-medium text-zinc-100 transition-colors hover:border-sky-500/50 hover:bg-zinc-900"
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-secondary px-2.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:border-primary/50 hover:bg-accent hover:text-accent-foreground"
           >
-            <Plus className="h-3 w-3 text-sky-400" aria-hidden="true" />
+            <Plus className="h-3 w-3 text-primary" aria-hidden="true" />
             <span>Add connected agent</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="node-quick-duplicate"
+            title="Duplicate selected node (⌘D)"
+            onClick={(): void => {
+              duplicateNode(selectedFlowNode.id);
+            }}
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-secondary px-2 text-[11px] font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
+          >
+            <Copy className="h-3 w-3" aria-hidden="true" />
+            <span>Duplicate</span>
           </button>
 
           <select
@@ -3522,7 +6564,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   nextTurnId.length > 0 ? nextTurnId : null,
                 );
             }}
-            className="h-7 rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 text-[11px] text-zinc-200 focus:border-zinc-600 focus:outline-none"
+            className="h-7 rounded-md border border-input bg-card px-2 text-[11px] text-card-foreground focus:border-ring focus:outline-none"
           >
             <option value="">Unassigned turn</option>
             {orderedTurns.map((turn) => (
@@ -3536,9 +6578,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             type="button"
             data-testid="node-quick-delete"
             onClick={(): void => {
-              removeNode(selectedFlowNode.id);
+              deleteSingleWorkingNode(selectedFlowNode.id);
             }}
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 text-[11px] font-medium text-rose-300 transition-colors hover:border-rose-500/40 hover:bg-rose-500/15"
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-card px-2 text-[11px] font-medium text-destructive transition-colors hover:border-destructive/40 hover:bg-destructive/12"
           >
             <Trash2 className="h-3 w-3" aria-hidden="true" />
             <span>Delete node</span>
@@ -3546,13 +6588,76 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         </div>
       ) : null}
 
+      {/* Safe Multi-Node Deletion Confirmation AlertDialog */}
+      <AlertDialog
+        open={pendingMultiDeleteIds.length >= 2}
+        onOpenChange={(open): void => {
+          if (!open) {
+            setPendingMultiDeleteIds([]);
+          }
+        }}
+      >
+        <AlertDialogContent testId="flow-multi-delete-confirm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {`Delete ${String(pendingMultiDeleteIds.length)} selected nodes?`}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              This removes the selected nodes and their attached wires from the
+              current flow graph. You can still undo right after deletion.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button
+              variant="secondary"
+              size="sm"
+              testId="flow-multi-delete-cancel"
+              onClick={(): void => {
+                setPendingMultiDeleteIds([]);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              testId="flow-multi-delete-accept"
+              onClick={(): void => {
+                const idsToDelete = [...pendingMultiDeleteIds];
+                setPendingMultiDeleteIds([]);
+                clearMultiSelection();
+                const removedCount = removeNodes(idsToDelete);
+                if (removedCount > 0) {
+                  toast.info(
+                    `${String(removedCount)} ${removedCount === 1 ? 'node' : 'nodes'} deleted`,
+                    {
+                      action: {
+                        label: 'Undo',
+                        onClick: (): void => {
+                          useFlowGraphStore.getState().undoGraphMutation();
+                        },
+                      },
+                    },
+                  );
+                }
+              }}
+            >
+              {`Delete ${String(pendingMultiDeleteIds.length)} nodes`}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <ReactFlow<PrometheonFlowNode>
         nodes={rfNodes}
         edges={rfEdges}
         nodeTypes={NODE_TYPES}
-        onInit={setRfInstance}
+        onInit={handleInitInstance}
+        onMove={handleViewportMove}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
+        onConnectStart={handleConnectStart}
+        onConnectEnd={handleConnectEnd}
         onConnect={onConnect}
         onNodeClick={onNodeClick}
         onEdgeClick={onEdgeClick}
@@ -3560,23 +6665,25 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         zoomOnDoubleClick={false}
         snapToGrid
         snapGrid={SNAP_GRID}
-        colorMode="dark"
+        colorMode={resolvedTheme}
         fitView
-        deleteKeyCode={['Backspace', 'Delete']}
+        multiSelectionKeyCode={MULTI_SELECTION_KEYS}
+        deleteKeyCode={null}
         proOptions={PRO_OPTIONS}
       >
         <Background
           variant={BackgroundVariant.Dots}
           gap={20}
           size={1.2}
-          color="#27272a"
+          color="var(--canvas-dots)"
         />
         <Controls showInteractive={false} />
         <MiniMap
           pannable
           zoomable
+          nodeStrokeWidth={2}
           nodeColor={getMiniMapNodeColor}
-          maskColor="rgba(11, 11, 13, 0.75)"
+          maskColor="var(--xy-minimap-mask-background-color)"
         />
       </ReactFlow>
     </div>
@@ -3591,12 +6698,15 @@ export function FlowCanvas(props: FlowCanvasProps): ReactElement {
         edgeMode={props.edgeMode}
         edgeInteraction={props.edgeInteraction}
         activeTurnFilter={props.activeTurnFilter}
+        selectedStepId={props.selectedStepId}
         activeRoundFilter={props.activeRoundFilter}
         hideTalkLines={props.hideTalkLines}
         paletteAgents={props.paletteAgents}
         onChangeTurnFilter={props.onChangeTurnFilter}
+        onSelectStep={props.onSelectStep}
         viewMode={props.viewMode}
         onChangeViewMode={props.onChangeViewMode}
+        onSave={props.onSave}
       />
     </ReactFlowProvider>
   );

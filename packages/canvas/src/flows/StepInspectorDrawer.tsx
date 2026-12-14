@@ -1,0 +1,659 @@
+import { useMemo, useState } from 'react';
+import type { ReactElement } from 'react';
+import type {
+  AgentProfile,
+  FlowEdge,
+  FlowNode,
+  FlowTurnDef,
+  NodeId,
+  OutputKind,
+} from '@prometheon/contracts';
+import {
+  formatFlowStepOutputBadge,
+  resolveFlowStepOutputSpec,
+  useFlowGraphStore,
+} from '@prometheon/domain';
+import { Button, DrawerShell, cn } from '@prometheon/ui';
+import {
+  ArrowDownRight,
+  ArrowRight,
+  Bot,
+  FileInput,
+  MessageCircle,
+  Plus,
+  Repeat,
+  Trash2,
+} from 'lucide-react';
+
+const STEP_OUTPUT_KIND_OPTIONS: readonly OutputKind[] = [
+  'Text',
+  'Cards',
+  'Code',
+  'Verdict',
+  'Asset',
+  'Data',
+  'Any',
+];
+
+export interface StepInspectorDrawerProps {
+  readonly step: FlowTurnDef;
+  readonly orderedSteps: readonly FlowTurnDef[];
+  readonly nodes: readonly FlowNode[];
+  readonly edges: readonly FlowEdge[];
+  readonly rosterAgents: readonly AgentProfile[];
+  readonly onClose: () => void;
+  readonly onSelectStep: (stepId: string) => void;
+  readonly onSelectNode: (nodeId: NodeId) => void;
+  readonly onAddAgentToStep: (stepId: string, agent?: AgentProfile) => void;
+  readonly onDeleteStep: (stepId: string) => void;
+}
+
+interface UpstreamDataSourceRow {
+  readonly key: string;
+  readonly label: string;
+  readonly kindLabel: string;
+  readonly provenanceLabel: string;
+  readonly isStepOutput: boolean;
+  readonly targetStepId: string | null;
+  readonly targetNodeId: NodeId;
+}
+
+export function StepInspectorDrawer(
+  props: StepInspectorDrawerProps,
+): ReactElement {
+  const {
+    step,
+    orderedSteps,
+    nodes,
+    edges,
+    rosterAgents,
+    onClose,
+    onSelectStep,
+    onSelectNode,
+    onAddAgentToStep,
+    onDeleteStep,
+  } = props;
+
+  const stepIndex = useMemo<number>(() => {
+    const idx = orderedSteps.findIndex((entry) => entry.id === step.id);
+    return idx >= 0 ? idx + 1 : step.order_index;
+  }, [orderedSteps, step.id, step.order_index]);
+
+  const memberNodes = useMemo<readonly FlowNode[]>(
+    () =>
+      nodes.filter(
+        (node) =>
+          !('Start' in node.kind) &&
+          !('End' in node.kind) &&
+          node.ui_meta?.turn_id === step.id,
+      ),
+    [nodes, step.id],
+  );
+
+  const loopNodes = useMemo<readonly FlowNode[]>(
+    () => memberNodes.filter((node) => 'LoopController' in node.kind),
+    [memberNodes],
+  );
+
+  const workingMemberNodes = useMemo<readonly FlowNode[]>(
+    () => memberNodes.filter((node) => !('LoopController' in node.kind)),
+    [memberNodes],
+  );
+
+  const resolvedOutput = useMemo(
+    () => resolveFlowStepOutputSpec(step, memberNodes),
+    [step, memberNodes],
+  );
+
+  const [trackedStepId, setTrackedStepId] = useState<string>(step.id);
+  const [titleDraft, setTitleDraft] = useState<string>(step.title);
+  const [descriptionDraft, setDescriptionDraft] = useState<string>(
+    step.description,
+  );
+  const [outputNameDraft, setOutputNameDraft] = useState<string>(
+    resolvedOutput.name,
+  );
+
+  if (trackedStepId !== step.id) {
+    setTrackedStepId(step.id);
+    setTitleDraft(step.title);
+    setDescriptionDraft(step.description);
+    setOutputNameDraft(resolvedOutput.name);
+  }
+
+  const upstreamSources = useMemo<readonly UpstreamDataSourceRow[]>(() => {
+    const memberIdSet = new Set<NodeId>(memberNodes.map((node) => node.id));
+    const nodeById = new Map<NodeId, FlowNode>();
+    const membersByStepId = new Map<string, FlowNode[]>();
+    for (const node of nodes) {
+      nodeById.set(node.id, node);
+      const tId = node.ui_meta?.turn_id;
+      if (tId !== undefined && tId !== null && tId.length > 0) {
+        const list = membersByStepId.get(tId);
+        if (list === undefined) {
+          membersByStepId.set(tId, [node]);
+        } else {
+          list.push(node);
+        }
+      }
+    }
+    const stepById = new Map<string, FlowTurnDef>();
+    for (const item of orderedSteps) {
+      stepById.set(item.id, item);
+    }
+
+    const seenKeys = new Set<string>();
+    const rows: UpstreamDataSourceRow[] = [];
+
+    for (const edge of edges) {
+      if (
+        edge.kind !== 'Forward' ||
+        edge.interaction === 'Conversation' ||
+        edge.interaction === 'NextRound' ||
+        !memberIdSet.has(edge.target_node) ||
+        memberIdSet.has(edge.source_node)
+      ) {
+        continue;
+      }
+      const sourceNode = nodeById.get(edge.source_node);
+      if (
+        sourceNode === undefined ||
+        'Start' in sourceNode.kind ||
+        'End' in sourceNode.kind
+      ) {
+        continue;
+      }
+      const sourceStepId = sourceNode.ui_meta?.turn_id ?? null;
+      if (
+        sourceStepId !== null &&
+        sourceStepId.length > 0 &&
+        !('Input' in sourceNode.kind)
+      ) {
+        const upstreamStep = stepById.get(sourceStepId);
+        if (upstreamStep !== undefined) {
+          const dedupeKey = `step:${upstreamStep.id}`;
+          if (seenKeys.has(dedupeKey)) {
+            continue;
+          }
+          seenKeys.add(dedupeKey);
+          const spec = resolveFlowStepOutputSpec(
+            upstreamStep,
+            membersByStepId.get(upstreamStep.id) ?? [],
+          );
+          rows.push({
+            key: dedupeKey,
+            label: spec.name,
+            kindLabel: spec.kind,
+            provenanceLabel: upstreamStep.title,
+            isStepOutput: true,
+            targetStepId: upstreamStep.id,
+            targetNodeId: sourceNode.id,
+          });
+          continue;
+        }
+      }
+
+      const dedupeKey = `node:${sourceNode.id}`;
+      if (seenKeys.has(dedupeKey)) {
+        continue;
+      }
+      seenKeys.add(dedupeKey);
+      const mediaKind =
+        'Input' in sourceNode.kind
+          ? (sourceNode.ui_meta?.input_media_kind ?? 'Text')
+          : (sourceNode.ui_meta?.agent_output_kind ?? 'Any');
+      rows.push({
+        key: dedupeKey,
+        label: sourceNode.label,
+        kindLabel: mediaKind,
+        provenanceLabel: 'Entry input',
+        isStepOutput: false,
+        targetStepId: null,
+        targetNodeId: sourceNode.id,
+      });
+    }
+
+    return rows;
+  }, [edges, memberNodes, nodes, orderedSteps]);
+
+  const conversationTurns = step.conversation_turns ?? null;
+  const isConversationMode =
+    conversationTurns !== null && conversationTurns >= 2;
+  const outputSummary = formatFlowStepOutputBadge(resolvedOutput);
+
+  function commitTitle(): void {
+    const trimmed = titleDraft.trim();
+    if (trimmed.length > 0 && trimmed !== step.title) {
+      useFlowGraphStore.getState().renameFlowTurn(step.id, trimmed);
+    } else {
+      setTitleDraft(step.title);
+    }
+  }
+
+  function commitDescription(): void {
+    const trimmed = descriptionDraft.trim();
+    if (trimmed !== step.description) {
+      useFlowGraphStore.getState().updateFlowStep(step.id, {
+        description: trimmed,
+      });
+    }
+  }
+
+  function commitOutputName(nextName: string): void {
+    const trimmed = nextName.trim();
+    const finalName = trimmed.length > 0 ? trimmed : resolvedOutput.name;
+    setOutputNameDraft(finalName);
+    useFlowGraphStore.getState().updateFlowStep(step.id, {
+      output_name: finalName,
+      output_kind: resolvedOutput.kind,
+    });
+  }
+
+  return (
+    <DrawerShell
+      title={step.title}
+      subtitle={`Step ${String(stepIndex)} of ${String(orderedSteps.length)} · out ${outputSummary}`}
+      onClose={onClose}
+      testId="step-inspector-drawer"
+      defaultWidth={400}
+      headerActions={
+        <div className="flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            testId="step-inspector-add-agent"
+            onClick={(): void => {
+              onAddAgentToStep(step.id, rosterAgents[0]);
+            }}
+            className="h-7 gap-1 px-2 text-xs"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Agent</span>
+          </Button>
+          {orderedSteps.length > 1 ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              testId="step-inspector-delete"
+              aria-label={`Delete step ${step.title}`}
+              onClick={(): void => {
+                onDeleteStep(step.id);
+              }}
+              className="h-7 w-7 p-0 text-muted-foreground hover:text-status-error"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          ) : null}
+        </div>
+      }
+    >
+      <div className="prometheon-sidebar-scroll flex-1 space-y-5 overflow-y-auto p-4 text-xs">
+        {/* 1. Step Identity */}
+        <section className="space-y-3">
+          <div className="space-y-1">
+            <label
+              htmlFor="step-inspector-title-input"
+              className="block text-[11px] font-medium text-muted-foreground"
+            >
+              Step title
+            </label>
+            <input
+              id="step-inspector-title-input"
+              type="text"
+              data-testid="step-inspector-title-input"
+              value={titleDraft}
+              onChange={(event): void => {
+                setTitleDraft(event.currentTarget.value);
+              }}
+              onBlur={commitTitle}
+              onKeyDown={(event): void => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  commitTitle();
+                }
+              }}
+              className="h-8 w-full rounded-md border border-input bg-card px-2.5 text-xs font-medium text-card-foreground focus:border-ring focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label
+              htmlFor="step-inspector-description-input"
+              className="block text-[11px] font-medium text-muted-foreground"
+            >
+              Purpose
+            </label>
+            <textarea
+              id="step-inspector-description-input"
+              rows={2}
+              data-testid="step-inspector-description-input"
+              value={descriptionDraft}
+              placeholder="Describe what this step accomplishes..."
+              onChange={(event): void => {
+                setDescriptionDraft(event.currentTarget.value);
+              }}
+              onBlur={commitDescription}
+              className="w-full resize-none rounded-md border border-input bg-card px-2.5 py-1.5 text-xs leading-4 text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+            />
+          </div>
+        </section>
+
+        {/* 2. Data Contract: Receives & Produces */}
+        <section className="space-y-3 border-t border-border pt-4">
+          <h3 className="text-xs font-semibold text-foreground">
+            Step data contract
+          </h3>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <span>Receives</span>
+              <span className="font-mono tabular-nums">
+                {`${String(upstreamSources.length)} ${upstreamSources.length === 1 ? 'source' : 'sources'}`}
+              </span>
+            </div>
+
+            {upstreamSources.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-border px-3 py-2 text-[11px] text-muted-foreground">
+                No upstream inputs wired into this step yet.
+              </p>
+            ) : (
+              <div className="divide-y divide-border rounded-lg border border-border bg-card">
+                {upstreamSources.map((src) => (
+                  <button
+                    key={src.key}
+                    type="button"
+                    data-testid={`step-inspector-upstream-${src.key}`}
+                    onClick={(): void => {
+                      if (src.targetStepId !== null) {
+                        onSelectStep(src.targetStepId);
+                      } else {
+                        onSelectNode(src.targetNodeId);
+                      }
+                    }}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-accent/60"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      {src.isStepOutput ? (
+                        <ArrowDownRight
+                          className="h-3.5 w-3.5 shrink-0 text-status-running"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <FileInput
+                          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="min-w-0 truncate font-mono text-[11px] font-medium text-card-foreground">
+                        {`${src.label} · ${src.kindLabel}`}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-[10.5px] text-muted-foreground">
+                      {src.provenanceLabel}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2 pt-1">
+            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <label htmlFor="step-inspector-output-name">
+                Final step output
+              </label>
+              <span className="font-mono text-foreground/80">
+                {`→ ${outputSummary}`}
+              </span>
+            </div>
+
+            <input
+              id="step-inspector-output-name"
+              type="text"
+              data-testid="step-inspector-output-name"
+              value={outputNameDraft}
+              placeholder="e.g. spec, cards, implementation"
+              onChange={(event): void => {
+                setOutputNameDraft(event.currentTarget.value);
+              }}
+              onBlur={(): void => {
+                commitOutputName(outputNameDraft);
+              }}
+              onKeyDown={(event): void => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  commitOutputName(outputNameDraft);
+                }
+              }}
+              className="h-8 w-full rounded-md border border-input bg-card px-2.5 font-mono text-xs text-card-foreground focus:border-ring focus:outline-none"
+            />
+
+            <div
+              role="radiogroup"
+              aria-label="Step output type"
+              className="grid grid-cols-4 overflow-hidden rounded-lg border border-border bg-muted/50 p-0.5 gap-0.5"
+            >
+              {STEP_OUTPUT_KIND_OPTIONS.map((kind) => {
+                const isActive = resolvedOutput.kind === kind;
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    role="radio"
+                    aria-checked={isActive}
+                    data-testid={`step-inspector-output-kind-${kind}`}
+                    onClick={(): void => {
+                      const trimmed = outputNameDraft.trim();
+                      useFlowGraphStore.getState().updateFlowStep(step.id, {
+                        output_name:
+                          trimmed.length > 0 ? trimmed : resolvedOutput.name,
+                        output_kind: kind,
+                      });
+                    }}
+                    className={cn(
+                      'cursor-pointer rounded-md px-2 py-1 text-center font-mono text-[10.5px] transition-colors',
+                      isActive
+                        ? 'bg-card font-semibold text-foreground shadow-2xs'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {kind}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* 3. Execution Mode: Inner Loop Rounds or Conversation Turns */}
+        <section className="space-y-2.5 border-t border-border pt-4">
+          <h3 className="text-xs font-semibold text-foreground">
+            Execution inside step
+          </h3>
+
+          {loopNodes.length > 0 ? (
+            <div className="divide-y divide-border rounded-lg border border-border bg-card">
+              {loopNodes.map((loopNode) => {
+                const maxRounds =
+                  'LoopController' in loopNode.kind
+                    ? loopNode.kind.LoopController.policy.max_iterations
+                    : 1;
+                return (
+                  <button
+                    key={loopNode.id}
+                    type="button"
+                    data-testid={`step-inspector-select-loop-${loopNode.id}`}
+                    onClick={(): void => {
+                      onSelectNode(loopNode.id);
+                    }}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors hover:bg-accent/60"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Repeat
+                        className="h-3.5 w-3.5 shrink-0 text-status-warning"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0">
+                        <span className="block truncate font-medium text-card-foreground">
+                          {loopNode.label}
+                        </span>
+                        <span className="block font-mono text-[10px] tabular-nums text-muted-foreground">
+                          {`Loop · up to ${String(maxRounds)} ${maxRounds === 1 ? 'round' : 'rounds'}`}
+                        </span>
+                      </span>
+                    </span>
+                    <ArrowRight
+                      className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              <div
+                role="radiogroup"
+                aria-label="Step execution mode"
+                className="grid grid-cols-2 rounded-lg border border-border bg-muted/50 p-0.5 gap-0.5"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!isConversationMode}
+                  data-testid="step-inspector-mode-single"
+                  onClick={(): void => {
+                    useFlowGraphStore.getState().updateFlowStep(step.id, {
+                      conversation_turns: null,
+                    });
+                  }}
+                  className={cn(
+                    'cursor-pointer rounded-md px-2.5 py-1.5 text-[11px] transition-colors',
+                    !isConversationMode
+                      ? 'bg-card font-semibold text-foreground shadow-2xs'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  Single pass
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isConversationMode}
+                  data-testid="step-inspector-mode-conversation"
+                  onClick={(): void => {
+                    useFlowGraphStore.getState().updateFlowStep(step.id, {
+                      conversation_turns:
+                        conversationTurns !== null && conversationTurns >= 2
+                          ? conversationTurns
+                          : 4,
+                    });
+                  }}
+                  className={cn(
+                    'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] transition-colors',
+                    isConversationMode
+                      ? 'bg-card font-semibold text-foreground shadow-2xs'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <MessageCircle
+                    className="h-3 w-3 shrink-0 text-status-accent"
+                    aria-hidden="true"
+                  />
+                  <span>Conversation</span>
+                </button>
+              </div>
+
+              {isConversationMode ? (
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2">
+                  <label
+                    htmlFor="step-inspector-conversation-turns"
+                    className="text-[11px] text-card-foreground"
+                  >
+                    Conversation turns
+                  </label>
+                  <input
+                    id="step-inspector-conversation-turns"
+                    type="number"
+                    min={2}
+                    max={20}
+                    data-testid="step-inspector-conversation-turns"
+                    value={String(conversationTurns ?? 4)}
+                    onChange={(event): void => {
+                      const parsed = Number(event.currentTarget.value);
+                      if (Number.isFinite(parsed) && parsed >= 2) {
+                        useFlowGraphStore.getState().updateFlowStep(step.id, {
+                          conversation_turns: Math.min(20, Math.floor(parsed)),
+                        });
+                      }
+                    }}
+                    className="h-7 w-16 rounded-md border border-input bg-background px-2 text-right font-mono text-xs tabular-nums text-foreground focus:border-ring focus:outline-none"
+                  />
+                </div>
+              ) : null}
+            </div>
+          )}
+        </section>
+
+        {/* 4. Agents in This Step */}
+        <section className="space-y-2 border-t border-border pt-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold text-foreground">
+              Agents in step
+            </h3>
+            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+              {String(workingMemberNodes.length)}
+            </span>
+          </div>
+
+          {workingMemberNodes.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-border px-3 py-3 text-center text-[11px] text-muted-foreground">
+              No agents assigned to this step yet.
+            </p>
+          ) : (
+            <div className="divide-y divide-border rounded-lg border border-border bg-card">
+              {workingMemberNodes.map((member) => {
+                const role =
+                  member.ui_meta?.agent_role?.trim() ||
+                  ('Input' in member.kind ? 'Input' : 'CLI Harness');
+                const cli =
+                  'Harness' in member.kind ? member.kind.Harness.cli_bin : null;
+                const outKind = member.ui_meta?.agent_output_kind ?? 'Any';
+                return (
+                  <button
+                    key={member.id}
+                    type="button"
+                    data-testid={`step-inspector-member-${member.id}`}
+                    onClick={(): void => {
+                      onSelectNode(member.id);
+                    }}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-accent/60"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Bot
+                        className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0">
+                        <span className="block truncate font-medium text-card-foreground">
+                          {member.label}
+                        </span>
+                        <span className="block truncate text-[10.5px] text-muted-foreground">
+                          {cli !== null ? `${role} · ${cli}` : role}
+                        </span>
+                      </span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+                      <span>{`→ ${outKind}`}</span>
+                      <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
+    </DrawerShell>
+  );
+}

@@ -2,12 +2,12 @@
 
 ## 1. Product Scope
 Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, `claude`, `codex`, `pi`, `opencode`, `hermes`) and declarative role/user agents.
-- **Core Concept:** Everything executes as a **Flow** (state-guarded directed graph supporting bounded cycles, **Rounds**, and personalized **Turns**, always anchored by `Start` and `End` nodes).
+- **Core Concept:** Everything executes as a **Flow** (a directed acyclic graph of **Steps** anchored by `Start`, Entry `Inputs`, and `End` nodes, where bounded iterative **Loops**—whose iterations are **Rounds**—and multi-turn agent **Conversations** are scoped cleanly inside Steps).
   - **Flow Nodes (`[Start, Input, Agent, Loop, End]`):**
-    - **`Start` / `End`:** Explicit entry (`▷ Start`) and terminal (`□ End`) anchors present on every flow graph. `End` (`□ End`) is a strict visual-only termination anchor derived from the final turn (zero ports `inputs: []` / `outputs: []`, non-executable, and disallowed as a connection endpoint).
-    - **`Input`:** Feeds workspace repositories or media/context (`Workspace`, `Text`, `Code`, `Image`, `Video`).
-    - **`Agent`:** Binds to any pre-configured CLI harness or config-backed agent (or `AutoDecision` / `LoopRouter` / `HumanReview` gate), belongs to a visual **Turn** container, visibly displays its typed **Output** (`Any`, `Code`, `Asset`, `Cards`, `Verdict`, `Text`, `Data`), and connects via **Output Handoff**, **Conversation (Talk-Line)**, or **Next Round** edges. Session `Board` (Kanban) availability is strictly contract-driven by `OutputContract::Cards` / `OutputKind::Cards` (on any agent, turn `output_spec`, turn outputs, or linked flow)—never hardcoded agent names.
-    - **`Loop`:** Packages agents in a bounded iterative cycle via explicit `LoopBack` edges.
+    - **`Start` / `End`:** Explicit entry (`▷ Start`) and terminal (`□ End`) anchors present on every flow graph. `End` (`□ End`) is a strict visual-only termination anchor derived from the final step (zero ports `inputs: []` / `outputs: []`, non-executable, and disallowed as a connection endpoint).
+    - **`Input`:** Feeds workspace repositories or media/context (`Workspace`, `Text`, `Code`, `Image`, `Video`), framed as explicit Flow Entry Inputs (`▷ Start → Inputs → Step 1`) rather than orphan nodes inside steps.
+    - **`Agent`:** Binds to any pre-configured CLI harness or config-backed agent (or `AutoDecision` / `LoopRouter` / `HumanReview` gate), belongs to a visual **Step** container (each Step declaring an editable named & typed output `output_name · OutputKind` and optional `conversation_turns` for multi-turn collaborative conversations), visibly displays its typed **Output** (`Any`, `Code`, `Asset`, `Cards`, `Verdict`, `Text`, `Data`), and connects via **Output Handoff** or **Conversation (Talk-Line)** edges. Session `Board` (Kanban) availability is strictly contract-driven by `OutputContract::Cards` / `OutputKind::Cards` (on any agent, step/turn `output_kind` / `output_spec`, turn outputs, or linked flow)—never hardcoded agent names.
+    - **`Loop`:** Packages agents inside a **Step** in a bounded iterative cycle via explicit `LoopBack` edges, where each iteration of the loop is one **Round**.
 - **Pure Code Classes vs. External File Definitions (Agents, Flows & Sessions):**
   - **Harnesses & Agents:** Every CLI harness (`AntigravityHarness` / `agy` including Nano Banana asset generation, `ClaudeCodeHarness` / `claude`, `CodexHarness` / `codex`, `PiHarness` / `pi`, `OpenCodeHarness` / `opencode`, `HermesHarness` / `hermes`) MUST be a concrete struct/class implementing `CliHarnessBackend`, while user/preset agents are declarative JSON config files (`definitions/agents/*.json` + `{FLOW_DATA_DIR}/agents/<id>.json`) pointing to those harness classes.
   - **Flow Engine, Flow & Session Definitions:** Core flow compilation, `Start`/`End` invariants, turn/round grouping, and cycle execution MUST live in pure code classes (`TurnRoundFlowEngine` implementing `FlowEngineBackend`), while Created Flows (`{FLOW_DATA_DIR}/flows/<id>.json`), Flow Templates (`definitions/flows/*.json` + `{FLOW_DATA_DIR}/flow-templates/<id>.json`), and Session Templates (`definitions/sessions/*.json` + `{FLOW_DATA_DIR}/session-templates/<id>.json`) are declarative JSON definitions.
@@ -22,7 +22,7 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
 - **Orchestration Daemon (`crates/`):** **Rust** (`tokio`, `axum` HTTP + WebSockets, `petgraph` SCC + flow scheduler, `portable-pty` + `vt100` + `agent-client-protocol`, `sqlx` SQLite WAL, `blake3` + `reflink-copy` CAS).
 - **End-to-End Type Bridge:** **`specta` (v2 / `specta-typescript`)** — Rust structs, branded Newtype IDs, and tagged enums auto-generate all TypeScript contracts. Never hand-write duplicate wire types.
 - **TypeScript Toolchain:** **TypeScript 7 (`typescript@^7.1`, native Go compiler)** using parallel `tsc --build --checkers 4` + **`oxlint` with `oxlint-tsgolint@7`** (`oxlint --type-aware`) for Go-powered type-aware linting.
-- **Frontend (`packages/`):** **React 19**, **Vite 7**, **`@xyflow/react` (v12)**, **Zustand**, **Tailwind CSS v4**.
+- **Frontend (`packages/`):** **React 19**, **Vite 7**, **`@xyflow/react` (v12)**, **Zustand**, **Tailwind CSS v4**, **`shadcn/ui` (`@prometheon/ui` / `components.json`)**, and the **OKLCH Dual-Theme Design System ([`DESIGN.md`](DESIGN.md))**.
 - **Asset Viewers (Inspector-only):** `@xterm/xterm`, CodeMirror 6, React Three Fiber, HTML5 Range media.
 - **Coded Agent Workers:** Local **Bun** (TypeScript) and **`uv`** (Python) JSON-RPC worker processes.
 
@@ -63,6 +63,8 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
 /
 ├── AGENTS.md                 # Single source of truth for all coding agents
 ├── CLAUDE.md                 # Contains "@AGENTS.md"
+├── DESIGN.md                 # Canonical OKLCH Dual-Theme & shadcn/ui Design System spec
+├── components.json           # shadcn/ui (nova + Tailwind v4) workspace configuration
 ├── tsconfig.base.json        # TypeScript 7 (Go native compiler) strict config
 ├── definitions/              # Versioned external JSON definitions (synced + runtime-loaded)
 │   ├── agents/               # Built-in raw CLI & role agent config JSONs (*.json)
@@ -91,21 +93,22 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
 
 ---
 
-## 6. UI & UX Design Principles (Sober, Minimalist, User-Centric)
-1. **Sober Matte Carbon Palette:**
-   - Ground every screen in deep matte carbon (`#0b0b0d` canvas background, `#121215` elevated panels/cards, `border-zinc-800` hairlines, `text-zinc-100` primary copy, `text-zinc-400` secondary metadata).
-   - Reserve saturated color strictly for semantic signals: emerald (`Valid` / `Succeeded`), sky (`Output` forward handoff), soft violet (`Conversation` talk-line), amber (`LoopBack` / `Needs you` / `Nano Banana`), and rose (`Failed` / `Quota Exhausted`). Avoid decorative gradients or visual noise.
+## 6. UI & UX Design Principles — Dual-Theme Design System ([`DESIGN.md`](DESIGN.md))
+All frontend work across `packages/{ui,nodes,inspectors,canvas}` MUST follow **[`DESIGN.md`](DESIGN.md)** (**"Machined Titanium"** Light & **"Carbon Graphite"** Dark) without exception:
+1. **Dual-Theme OKLCH Token Discipline (`DESIGN.md` §1–§3):**
+   - **Light Default ("Machined Titanium" `:root`) & First-Class Dark Mode ("Carbon Graphite" `.dark`):** Recessed low-glare infinite graph viewport (`--canvas`) paired with elevated `--card` node surfaces, `1px` `--border` hairlines, and a 4-tier dark carbon luminance ladder (never pure `#000000` or white-on-white). Theme state (`Light / Dark / System`) persists zero-flash via `localStorage['prometheon.theme.v1']` (`packages/canvas/index.html` + `@prometheon/ui` `useTheme` / `ThemeToggle`) and binds directly to `@xyflow/react` `colorMode` and `@xterm/xterm` `buildTerminalPalette`.
+   - **Zero Hardcoded Colors or `transition-all`:** Never use hardcoded hex values or raw Tailwind neutral/gray utilities (`bg-zinc-*`, `bg-slate-*`, `bg-gray-*`, `bg-neutral-*`, `bg-black`, `bg-white`, `dark:*`) in UI or graph components. Reference semantic `OKLCH` tokens (`bg-canvas`, `bg-background`, `bg-card`, `bg-popover`, `bg-muted`, `border-border`, `text-foreground`, `text-muted-foreground`, `--primary`, `--status-{idle,running,success,warning,error,accent}`, `--edge-*`, `--port-*`), standardize controls on `@prometheon/ui` `shadcn/ui` primitives (`components.json`), and apply `tabular-nums` to all live metrics, counters, zoom readouts, and timestamps.
 2. **User Mental Models Over Engine Jargon:**
    - Never expose raw scheduler terminology (`Parallel Fan-Out`, `Bounded Loop`, `LoopController`, `SCC`) as primary UI labels.
    - Speak in clear workflow terms:
      - **Home:** `Needs you` (human-in-the-loop gates), `Continue` (active/resumable runs), `The last 30 days` (health & usage), and `Projects` (native folder-picker backed).
      - **Sessions:** Personalized user-authored **Turns** (with `None`, `Optional`, or `Required` outputs) across 9 focused views (`Summary`, `Turn`, `Board`, `Plan`, `Graph`, `Usage`, `Assets`, `Timeline`, `Replay` — never `Retrospective`).
-     - **Flows:** Keep the **Flows Directory Page** strictly focused on **Created Flows** (at the beginning, `+ New Flow`) and **Templates** (at the end) with miniature graph previews and confirmation modals on every `Duplicate` and `Delete` action; open the **Dedicated Flow Graph View** as a separate screen featuring an upper Turn & Round timeline, a left drag-and-drop Agents & Nodes palette, `▷ Start` and `□ End` nodes, and visual Turn containers framing the graph.
+     - **Flows:** Keep the **Flows Directory Page** strictly focused on **Created Flows** (at the beginning, `+ New Flow`) and **Templates** (at the end) with miniature graph previews and confirmation modals on every `Duplicate` and `Delete` action; open the **Dedicated Flow Graph View** as a separate screen featuring an upper **Step DAG** timeline (showing each Step's named & typed output), a left drag-and-drop Agents & Nodes palette, `▷ Start`, framed Entry `Inputs`, visual **Step** containers (each with an editable `Out: <name> · <Kind>` popover and optional `Conversation · N turns` badge), inner-Step `Loop` packages (`Rounds`), `□ End`, and floating matte HUD chrome (`bg-popover/90 backdrop-blur-md`).
 3. **Visible Capabilities, Commands & Outputs:**
    - Every Agent page MUST surface its backing CLI harness class, interactive personalized commands (`/status`, `/usage`, etc.), and—for non-raw agents—its declarative config JSON (`agents/<id>.json`).
-   - Every Agent node on a flow graph MUST visibly display its assigned **Turn** and declared **Output Type** (`code`, `asset`, `any`, `cards`, `verdict`, `text`, `data`).
-4. **Progressive Disclosure & Native Ergonomics:**
-   - Keep node cards lightweight on the canvas; mount heavy editors, logs, config JSON previews, and media viewers lazily on demand. Always provide browsable host folder pickers rather than forcing users to type raw filesystem paths.
+   - Every Agent node on a flow graph MUST visibly display its assigned **Step** and declared **Output Type** (`code`, `asset`, `any`, `cards`, `verdict`, `text`, `data`), an `8px` semantic status dot (pulsing only when `Running`), `>= 14px` `.prometheon-port-handle` hit targets with live drag-time port compatibility feedback (`data-port-compatible`), Step-output-aware wireless **`⇥ In` / `⇢ Feeds` data portal chips** (referencing upstream named & typed Step outputs like `spec · Text` or `cards · Cards`, paired with matching payload pills on Step-to-Step DAG spine arrows and zero `"Data wires"` toggle clutter), and a self-contained `--status-accent` **On-Card `"Can talk"` footer chip** with a 1-click `Popover` peer checklist (never detached floor chips or synthetic hover/consult wires).
+4. **Progressive Disclosure, Layout Stability & Keyboard Discipline (`DESIGN.md` §5):**
+   - Keep node cards lightweight on the canvas; mount heavy editors, bottom-pinned streaming terminal logs (`XtermLogViewer`), config JSON previews, and media viewers lazily inside resizable drawers (`DrawerShell` / `LazyInspectorHost`, overlaying cleanly on `< 1280px` split-screen viewports so canvas layout never jumps). Guard all canvas keyboard shortcuts with `isEditableElementFocused`, support undo/confirmation on destructive multi-node deletions, and always provide browsable host folder pickers rather than forcing raw path entry.
 
 ---
 
@@ -144,5 +147,5 @@ Stop on `feat/<feature-name>` and present all five results before requesting hum
 1. **Strict Rust Compile & Lint:** `cargo clippy --workspace --all-targets -- -D warnings`
 2. **Specta Sync + TS 7 Native Check & Lint:** `pnpm run types:verify && pnpm exec tsc --build --checkers 4 && pnpm exec oxlint --type-aware`
 3. **Backend Functional & Cycle Tests:** `cargo test --workspace`
-4. **Frontend Core Flow Tests:** `pnpm test` (`1440x900` desktop baseline)
+4. **Frontend Core Flow Tests & `DESIGN.md` Token Compliance:** `pnpm test` (`1440x900` desktop baseline) + zero hardcoded color/`transition-all` matches per [`DESIGN.md`](DESIGN.md) §6
 5. **Diff Review Summary:** `git log --oneline main..feat/<feature-name>` and `git diff --stat main...feat/<feature-name>`

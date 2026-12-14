@@ -634,15 +634,26 @@ describe('Visual layout invariants & multi-resolution anti-clipping guarantees',
     expect(blankContainers).toHaveLength(1);
     const turn1 = blankContainers[0]!;
     const start = laidOutBlank.nodes.find((n) => 'Start' in n.kind)!;
+    const workspaceInput = laidOutBlank.nodes.find((n) => 'Input' in n.kind)!;
     const end = laidOutBlank.nodes.find((n) => 'End' in n.kind)!;
     const startDims = getNodeCardDimensions(start);
-    expect(start.position.x + startDims.width).toBeLessThan(turn1.x);
-    expect(turn1.x - (start.position.x + startDims.width)).toBeGreaterThanOrEqual(
-      48,
+    const inputDims = getNodeCardDimensions(workspaceInput);
+    expect(start.position.x + startDims.width).toBeLessThan(
+      workspaceInput.position.x,
     );
-    expect(turn1.x - (start.position.x + startDims.width)).toBeLessThanOrEqual(
-      80,
-    );
+    expect(
+      workspaceInput.position.x - (start.position.x + startDims.width),
+    ).toBeGreaterThanOrEqual(48);
+    expect(
+      workspaceInput.position.x - (start.position.x + startDims.width),
+    ).toBeLessThanOrEqual(80);
+    expect(workspaceInput.position.x + inputDims.width).toBeLessThan(turn1.x);
+    expect(
+      turn1.x - (workspaceInput.position.x + inputDims.width),
+    ).toBeGreaterThanOrEqual(48);
+    expect(
+      turn1.x - (workspaceInput.position.x + inputDims.width),
+    ).toBeLessThanOrEqual(80);
     expect(end.position.x).toBeGreaterThan(turn1.x + turn1.width);
     expect(end.position.x - (turn1.x + turn1.width)).toBeGreaterThanOrEqual(48);
     expect(end.position.x - (turn1.x + turn1.width)).toBeLessThanOrEqual(80);

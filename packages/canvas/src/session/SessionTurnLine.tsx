@@ -41,12 +41,12 @@ function getCircleClasses(turn: SessionTurn): string {
     case 'Done':
     case 'Running':
     case 'WaitingForYou':
-      return 'bg-emerald-500 text-zinc-950 border-emerald-400';
+      return 'border-status-success bg-status-success text-primary-foreground';
     case 'Failed':
-      return 'bg-rose-500 text-zinc-950 border-rose-400';
+      return 'border-status-error bg-status-error text-primary-foreground';
     case 'Pending':
     case 'Skipped':
-      return 'bg-zinc-900 text-zinc-400 border-zinc-700';
+      return 'border-border-strong bg-secondary text-muted-foreground';
     default: {
       const unreachable: never = turn.status;
       return unreachable;
@@ -146,19 +146,19 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
         }}
         className={
           isSelected
-            ? 'group flex min-w-[96px] max-w-[136px] flex-col items-center rounded-lg border border-zinc-700/90 bg-zinc-800/50 px-3 py-2 text-center transition-colors'
-            : 'group flex min-w-[92px] max-w-[136px] flex-col items-center rounded-lg border border-transparent px-3 py-2 text-center transition-colors hover:border-zinc-800 hover:bg-zinc-900/60'
+            ? 'group flex min-w-[96px] max-w-[136px] flex-col items-center rounded-lg border border-primary/50 bg-accent px-3 py-2 text-center shadow-2xs transition-colors'
+            : 'group flex min-w-[92px] max-w-[136px] flex-col items-center rounded-lg border border-transparent px-3 py-2 text-center transition-colors hover:border-border hover:bg-accent/60'
         }
       >
         <span
-          className={`flex h-7 w-7 items-center justify-center rounded-full border text-[11px] font-semibold tracking-tight ${getCircleClasses(turn)}`}
+          className={`flex h-7 w-7 items-center justify-center rounded-full border text-[11px] font-semibold tracking-tight tabular-nums ${getCircleClasses(turn)}`}
         >
           {badge}
         </span>
-        <span className="mt-1.5 line-clamp-1 text-xs font-medium text-zinc-200">
+        <span className="mt-1.5 line-clamp-1 text-xs font-medium text-foreground">
           {displayName}
         </span>
-        <span className="mt-0.5 line-clamp-2 text-[10px] leading-tight text-zinc-500">
+        <span className="mt-0.5 line-clamp-2 text-[10px] leading-tight tabular-nums text-muted-foreground">
           {subtitle}
         </span>
       </button>
@@ -168,10 +168,10 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
   return (
     <div
       data-testid="session-turn-line"
-      className="flex items-center gap-2 overflow-x-auto border-b border-zinc-800/80 bg-[#0b0b0d] px-4 py-2.5"
+      className="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-border bg-background px-4 py-2.5"
     >
       {session.yolo_enabled ? (
-        <span className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-amber-300">
+        <span className="shrink-0 rounded border border-status-warning/40 bg-status-warning/12 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-status-warning">
           YOLO
         </span>
       ) : null}
@@ -182,12 +182,12 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
             groupIndex > 0 ? (
               <div
                 key={`conn-grp-${String(groupIndex)}`}
-                className="flex shrink-0 items-center gap-1 px-1 text-zinc-600"
+                className="flex shrink-0 items-center gap-1 px-1 text-muted-foreground"
               >
-                <span className="h-px w-4 bg-zinc-800" />
-                <Diamond className="h-2.5 w-2.5 text-zinc-500" />
-                <span className="text-[10px] text-zinc-500">auto</span>
-                <span className="h-px w-4 bg-zinc-800" />
+                <span className="h-px w-4 bg-border" />
+                <Diamond className="h-2.5 w-2.5 text-muted-foreground" />
+                <span className="text-[10px] text-muted-foreground">auto</span>
+                <span className="h-px w-4 bg-border" />
               </div>
             ) : null;
 
@@ -198,14 +198,14 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
                 className="flex shrink-0 items-center"
               >
                 {connector}
-                <div className="relative flex items-center gap-2 rounded-xl border border-dashed border-zinc-800 bg-[#101013] px-2.5 pb-1.5 pt-3.5">
-                  <span className="absolute -top-2 left-3 bg-[#0b0b0d] px-1.5 text-[9px] font-semibold uppercase tracking-widest text-zinc-500">
+                <div className="relative flex items-center gap-2 rounded-xl border border-dashed border-border-strong bg-muted/60 px-2.5 pb-1.5 pt-3.5">
+                  <span className="absolute -top-2 left-3 bg-background px-1.5 text-[9px] font-semibold uppercase tracking-widest tabular-nums text-muted-foreground">
                     ROUND {String(group.roundGroup)}
                   </span>
                   {group.entries.map((entry, innerIdx) => (
                     <div key={entry.turn.id} className="flex items-center gap-1">
                       {innerIdx > 0 ? (
-                        <span className="h-px w-4 border-t border-dashed border-zinc-700" />
+                        <span className="h-px w-4 border-t border-dashed border-border-strong" />
                       ) : null}
                       {renderTurnNode(entry.turn, entry.index)}
                     </div>
@@ -235,7 +235,7 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
           data-testid="turn-line-add"
           onClick={onOpenAddTurn}
           title="Add personalized turn"
-          className="ml-2 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-dashed border-zinc-700 bg-zinc-900/60 text-zinc-400 transition-colors hover:border-zinc-500 hover:text-zinc-100"
+          className="ml-2 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-dashed border-border-strong bg-card text-muted-foreground transition-colors hover:border-primary hover:text-foreground"
         >
           <Plus className="h-3.5 w-3.5" />
         </button>

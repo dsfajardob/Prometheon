@@ -663,11 +663,30 @@ export function parseFlowRoundDef(value: unknown, field: string): FlowRoundDef {
 
 export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
   const rec = expectRecord(value, field);
+  const rawConversationTurns = expectNullableNumber(
+    rec.conversation_turns,
+    `${field}.conversation_turns`,
+  );
+  if (
+    rawConversationTurns !== null &&
+    (!Number.isInteger(rawConversationTurns) || rawConversationTurns < 1)
+  ) {
+    throw new Error(`Invalid conversation_turns for ${field}`);
+  }
   return {
     id: expectString(rec.id, `${field}.id`),
     order_index: expectNumber(rec.order_index, `${field}.order_index`),
     title: expectString(rec.title, `${field}.title`),
     description: expectString(rec.description, `${field}.description`),
+    output_name: expectNullableString(
+      rec.output_name,
+      `${field}.output_name`,
+    ),
+    output_kind: parseNullableOutputKindForNode(
+      rec.output_kind,
+      `${field}.output_kind`,
+    ),
+    conversation_turns: rawConversationTurns,
   };
 }
 

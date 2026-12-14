@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import {
   ALL_OUTPUT_KINDS,
@@ -88,6 +88,19 @@ function PersonalizedTurnDialogBody(
   const [customAgentName, setCustomAgentName] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
 
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && !submitting) {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return (): void => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [onClose, submitting]);
+
   const toggleAgentName = (name: string): void => {
     setSelectedAgents((prev) =>
       prev.includes(name)
@@ -169,24 +182,38 @@ function PersonalizedTurnDialogBody(
 
   return (
     <div
-      data-testid="personalized-turn-dialog"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
+      onClick={(event): void => {
+        if (event.target === event.currentTarget && !submitting) {
+          onClose();
+        }
+      }}
     >
-      <div className="w-full max-w-xl rounded-xl border border-zinc-800 bg-[#121215] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3.5">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="personalized-turn-dialog-title"
+        data-testid="personalized-turn-dialog"
+        className="w-full max-w-xl rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
+      >
+        <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
           <div>
-            <h2 className="text-sm font-semibold text-zinc-100">
+            <h2
+              id="personalized-turn-dialog-title"
+              className="text-sm font-semibold text-popover-foreground"
+            >
               {isEditing ? 'Edit personalized turn' : 'Add personalized turn'}
             </h2>
-            <p className="mt-0.5 text-xs text-zinc-500">
+            <p className="mt-0.5 text-xs text-muted-foreground">
               Define a custom turn and whether it requires an output, optionally emits one, or emits none.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
+            disabled={submitting}
             aria-label="Close turn dialog"
-            className="rounded-md p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
@@ -200,7 +227,7 @@ function PersonalizedTurnDialogBody(
         >
           <div className="grid grid-cols-3 gap-3">
             <label className="col-span-2 block">
-              <span className="text-xs font-medium text-zinc-300">Title</span>
+              <span className="text-xs font-medium text-foreground">Title</span>
               <input
                 type="text"
                 required
@@ -210,11 +237,11 @@ function PersonalizedTurnDialogBody(
                   setTitle(e.target.value);
                 }}
                 placeholder="e.g. Spike, Implementation, Asset Polish"
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#0b0b0d] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-input bg-card px-3 py-2 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
               />
             </label>
             <label className="block">
-              <span className="text-xs font-medium text-zinc-300">Round</span>
+              <span className="text-xs font-medium text-foreground">Round</span>
               <input
                 type="number"
                 min={0}
@@ -223,14 +250,16 @@ function PersonalizedTurnDialogBody(
                 onChange={(e) => {
                   setRoundText(e.target.value);
                 }}
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#0b0b0d] px-3 py-2 text-xs text-zinc-100 focus:border-zinc-600 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-input bg-card px-3 py-2 text-xs tabular-nums text-card-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
               />
             </label>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
-              <span className="text-xs font-medium text-zinc-300">Requires</span>
+              <span className="text-xs font-medium text-foreground">
+                Requires
+              </span>
               <input
                 type="text"
                 data-testid="turn-dialog-requires"
@@ -239,11 +268,11 @@ function PersonalizedTurnDialogBody(
                   setRequiresText(e.target.value);
                 }}
                 placeholder="e.g. Cards that left the loop"
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#0b0b0d] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-input bg-card px-3 py-2 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
               />
             </label>
             <label className="block">
-              <span className="text-xs font-medium text-zinc-300">
+              <span className="text-xs font-medium text-foreground">
                 Loop group label (optional)
               </span>
               <input
@@ -254,13 +283,13 @@ function PersonalizedTurnDialogBody(
                   setLoopLabel(e.target.value);
                 }}
                 placeholder="e.g. dev-loop"
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#0b0b0d] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-input bg-card px-3 py-2 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
               />
             </label>
           </div>
 
           <div className="space-y-2">
-            <span className="text-xs font-medium text-zinc-300">
+            <span className="text-xs font-medium text-foreground">
               Output expectation
             </span>
             <div className="grid grid-cols-3 gap-2">
@@ -276,12 +305,14 @@ function PersonalizedTurnDialogBody(
                     }}
                     className={
                       active
-                        ? 'rounded-lg border border-emerald-500/60 bg-emerald-500/10 px-3 py-2 text-left'
-                        : 'rounded-lg border border-zinc-800 bg-[#0b0b0d] px-3 py-2 text-left hover:border-zinc-700'
+                        ? 'rounded-lg border border-status-success/60 bg-status-success/10 px-3 py-2 text-left'
+                        : 'rounded-lg border border-border bg-card px-3 py-2 text-left hover:border-border-strong'
                     }
                   >
-                    <div className="text-xs font-medium text-zinc-100">{req}</div>
-                    <div className="mt-0.5 text-[10px] leading-snug text-zinc-400">
+                    <div className="text-xs font-medium text-card-foreground">
+                      {req}
+                    </div>
+                    <div className="mt-0.5 text-[10px] leading-snug text-muted-foreground">
                       {requirementDescription(req)}
                     </div>
                   </button>
@@ -293,7 +324,7 @@ function PersonalizedTurnDialogBody(
           {requirement !== 'None' ? (
             <div className="grid grid-cols-3 gap-3">
               <label className="block">
-                <span className="text-xs font-medium text-zinc-300">
+                <span className="text-xs font-medium text-foreground">
                   Output kind
                 </span>
                 <select
@@ -307,7 +338,7 @@ function PersonalizedTurnDialogBody(
                       setExpectedKind(found);
                     }
                   }}
-                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#0b0b0d] px-2.5 py-2 text-xs text-zinc-100 focus:border-zinc-600 focus:outline-none"
+                  className="mt-1 w-full rounded-lg border border-input bg-card px-2.5 py-2 text-xs text-card-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
                 >
                   {ALL_OUTPUT_KINDS.map((kind) => (
                     <option key={kind} value={kind}>
@@ -317,7 +348,7 @@ function PersonalizedTurnDialogBody(
                 </select>
               </label>
               <label className="col-span-2 block">
-                <span className="text-xs font-medium text-zinc-300">
+                <span className="text-xs font-medium text-foreground">
                   Expected output description
                 </span>
                 <input
@@ -328,13 +359,13 @@ function PersonalizedTurnDialogBody(
                     setOutputDesc(e.target.value);
                   }}
                   placeholder="Describe what output may be produced"
-                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#0b0b0d] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+                  className="mt-1 w-full rounded-lg border border-input bg-card px-3 py-2 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
                 />
               </label>
             </div>
           ) : null}
 
-          <label className="flex items-center gap-2 rounded-lg border border-zinc-800/80 bg-[#0b0b0d] px-3 py-2 text-xs text-zinc-300">
+          <label className="flex items-center gap-2 rounded-lg border border-border bg-muted/60 px-3 py-2 text-xs text-secondary-foreground">
             <input
               type="checkbox"
               data-testid="turn-dialog-human-gate"
@@ -342,7 +373,7 @@ function PersonalizedTurnDialogBody(
               onChange={(e) => {
                 setHumanGate(e.target.checked);
               }}
-              className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900 accent-emerald-500"
+              className="h-3.5 w-3.5 rounded border-input bg-card accent-primary"
             />
             <span>
               Human in the loop gate (pauses for user decision in Home &rarr; Needs you)
@@ -351,7 +382,7 @@ function PersonalizedTurnDialogBody(
 
           {!isEditing ? (
             <div className="space-y-2">
-              <span className="text-xs font-medium text-zinc-300">
+              <span className="text-xs font-medium text-foreground">
                 Assigned agents
               </span>
               <div className="flex flex-wrap gap-1.5">
@@ -366,8 +397,8 @@ function PersonalizedTurnDialogBody(
                       }}
                       className={
                         selected
-                          ? 'rounded-md border border-emerald-500/60 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-200'
-                          : 'rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1 text-[11px] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                          ? 'rounded-md border border-status-success/60 bg-status-success/12 px-2.5 py-1 text-[11px] font-medium text-status-success'
+                          : 'rounded-md border border-border bg-card px-2.5 py-1 text-[11px] text-muted-foreground hover:border-border-strong hover:text-foreground'
                       }
                     >
                       {agent.name}
@@ -383,7 +414,7 @@ function PersonalizedTurnDialogBody(
                       onClick={() => {
                         toggleAgentName(custom);
                       }}
-                      className="rounded-md border border-emerald-500/60 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-200"
+                      className="rounded-md border border-status-success/60 bg-status-success/12 px-2.5 py-1 text-[11px] font-medium text-status-success"
                     >
                       {custom} ×
                     </button>
@@ -397,12 +428,12 @@ function PersonalizedTurnDialogBody(
                     setCustomAgentName(e.target.value);
                   }}
                   placeholder="Add custom agent name..."
-                  className="flex-1 rounded-lg border border-zinc-800 bg-[#0b0b0d] px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+                  className="flex-1 rounded-lg border border-input bg-card px-3 py-1.5 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
                 />
                 <button
                   type="button"
                   onClick={addCustomAgent}
-                  className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                  className="rounded-lg border border-border bg-secondary px-3 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-accent hover:text-accent-foreground"
                 >
                   Add agent
                 </button>
@@ -410,11 +441,12 @@ function PersonalizedTurnDialogBody(
             </div>
           ) : null}
 
-          <div className="flex items-center justify-end gap-2 border-t border-zinc-800 pt-3">
+          <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+              disabled={submitting}
+              className="rounded-lg border border-border bg-secondary px-3.5 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
             >
               Cancel
             </button>
@@ -422,7 +454,7 @@ function PersonalizedTurnDialogBody(
               type="submit"
               data-testid="turn-dialog-submit"
               disabled={submitting || title.trim().length === 0}
-              className="rounded-lg bg-zinc-100 px-4 py-1.5 text-xs font-semibold text-zinc-950 transition-opacity hover:bg-white disabled:opacity-40"
+              className="rounded-lg bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
             >
               {isEditing ? 'Save turn' : 'Add turn'}
             </button>

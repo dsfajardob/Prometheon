@@ -1,4 +1,11 @@
-import { Suspense, createElement, lazy, useCallback, useMemo, useState } from 'react';
+import {
+  Suspense,
+  createElement,
+  lazy,
+  useCallback,
+  useMemo,
+  useState,
+} from 'react';
 import type { ComponentType, LazyExoticComponent, ReactElement } from 'react';
 import { getNodeKindTag } from '@prometheon/contracts';
 import type {
@@ -21,9 +28,10 @@ import {
   useRunTelemetryStore,
 } from '@prometheon/domain';
 import { NodeReplacementPanel } from '@prometheon/inspectors';
-import { Button, DrawerShell } from '@prometheon/ui';
+import { Button, DrawerShell, toast } from '@prometheon/ui';
 import {
   ArrowLeftRight,
+  Copy,
   SlidersHorizontal,
   Terminal,
   Trash2,
@@ -35,7 +43,8 @@ export interface LazyInspectorHostProps {
   readonly apiBaseUrl: string;
   readonly onClose: () => void;
   readonly onUpdateNode: (updated: FlowNode) => void;
-  readonly onDeleteNode?: (nodeId: NodeId) => void;
+  readonly onDeleteNode?: ((nodeId: NodeId) => void) | undefined;
+  readonly onDuplicateNode?: ((nodeId: NodeId) => void) | undefined;
   readonly graph?: FlowGraph | undefined;
   readonly rosterAgents?: readonly AgentProfile[] | undefined;
   readonly onReplaceNode?:
@@ -77,7 +86,7 @@ function InspectorSuspenseFallback(props: {
       testId="inspector-loading-fallback"
     >
       <div className="flex h-40 items-center justify-center">
-        <p className="font-mono text-xs text-zinc-400">
+        <p className="font-mono text-xs text-muted-foreground">
           Loading inspector bundle...
         </p>
       </div>
@@ -85,7 +94,9 @@ function InspectorSuspenseFallback(props: {
   );
 }
 
-export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
+export function LazyInspectorHost(
+  props: LazyInspectorHostProps,
+): ReactElement | null {
   const {
     node,
     registry,
@@ -93,6 +104,7 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
     onClose,
     onUpdateNode,
     onDeleteNode,
+    onDuplicateNode,
     graph,
     rosterAgents,
     onReplaceNode,
@@ -191,6 +203,11 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
     return { upstream, downstream };
   }, [resolvedGraph.edges, node.id]);
 
+  // Boundary Start/End anchors are strictly non-inspectable.
+  if (isBoundaryAnchor) {
+    return null;
+  }
+
   const nodePlugin = registry.getNodePlugin(node.kind);
   const ConfigEditor = nodePlugin.ConfigEditorComponent;
   const matchingInspectors = registry.getInspectorsForNode(node);
@@ -213,16 +230,16 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
     <div
       data-testid="lazy-inspector-host"
       data-node-id={node.id}
-      className="flex h-full w-[480px] max-w-[45vw] shrink-0 flex-col bg-[#0b0b0d]"
+      className="flex h-full max-w-[46vw] shrink-0 flex-col border-l border-border bg-background text-foreground"
     >
       <div
         data-testid="inspector-host-mode-bar"
-        className="flex items-center justify-between gap-2 border-b border-l border-zinc-800 bg-[#121215] px-3 py-1.5"
+        className="flex flex-wrap items-center justify-between gap-1.5 border-b border-border bg-card px-2.5 py-1.5"
       >
         <div
           role="tablist"
           aria-label="Node drawer mode"
-          className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#0b0b0d] p-0.5"
+          className="inline-flex items-center gap-0.5 rounded-md border border-border bg-muted p-0.5"
         >
           <button
             type="button"
@@ -234,11 +251,11 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
             }}
             className={
               effectiveMode === 'inspect'
-                ? 'inline-flex items-center gap-1.5 rounded bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-100 transition-colors'
-                : 'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-200'
+                ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-[11px] font-semibold text-card-foreground shadow-2xs transition-colors'
+                : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground'
             }
           >
-            <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+            <Terminal className="h-3 w-3" aria-hidden="true" />
             <span>Inspect</span>
           </button>
 
@@ -253,11 +270,11 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
               }}
               className={
                 effectiveMode === 'config'
-                  ? 'inline-flex items-center gap-1.5 rounded bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-100 transition-colors'
-                  : 'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-200'
+                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-[11px] font-semibold text-card-foreground shadow-2xs transition-colors'
+                  : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground'
               }
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
               <span>Configure</span>
             </button>
           ) : null}
@@ -273,17 +290,17 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
               }}
               className={
                 effectiveMode === 'replace'
-                  ? 'inline-flex items-center gap-1.5 rounded bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-100 transition-colors'
-                  : 'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-200'
+                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-[11px] font-semibold text-card-foreground shadow-2xs transition-colors'
+                  : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground'
               }
             >
-              <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+              <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
               <span>Replace</span>
             </button>
           ) : null}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           {effectiveMode === 'inspect' && matchingInspectors.length > 1 ? (
             <select
               aria-label="Inspector plugin"
@@ -292,7 +309,7 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
               onChange={(event): void => {
                 setSelectedInspectorId(event.target.value);
               }}
-              className="h-7 rounded border border-zinc-700 bg-[#0b0b0d] px-2 text-xs text-zinc-200 focus:border-zinc-500 focus:outline-none"
+              className="h-6 rounded-md border border-input bg-card px-1.5 text-[11px] text-card-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
             >
               {matchingInspectors.map((plugin) => (
                 <option key={plugin.id} value={plugin.id}>
@@ -302,18 +319,44 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
             </select>
           ) : null}
 
-          {onDeleteNode !== undefined && !isBoundaryAnchor ? (
+          <Button
+            variant="secondary"
+            size="xs"
+            onClick={(): void => {
+              if (onDuplicateNode !== undefined) {
+                onDuplicateNode(node.id);
+              } else {
+                useFlowGraphStore.getState().duplicateNode(node.id);
+              }
+            }}
+            ariaLabel="Duplicate node"
+            title="Duplicate node in flow"
+            testId="inspector-duplicate-node"
+          >
+            <Copy className="h-3 w-3" aria-hidden="true" />
+            <span>Duplicate</span>
+          </Button>
+
+          {onDeleteNode !== undefined ? (
             <Button
               variant="danger"
-              size="sm"
+              size="xs"
               onClick={(): void => {
                 onDeleteNode(node.id);
+                toast.info('Node deleted', {
+                  action: {
+                    label: 'Undo',
+                    onClick: (): void => {
+                      useFlowGraphStore.getState().undoGraphMutation();
+                    },
+                  },
+                });
               }}
               ariaLabel="Delete node"
               title="Remove node from flow"
               testId="inspector-delete-node"
             >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <Trash2 className="h-3 w-3" aria-hidden="true" />
               <span>Delete</span>
             </Button>
           ) : null}
@@ -375,7 +418,7 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
             onClose={onClose}
             testId="node-inspector-empty"
           >
-            <p className="text-xs text-zinc-400">
+            <p className="text-xs text-muted-foreground">
               No inspector plugin is registered for this node type.
             </p>
           </DrawerShell>

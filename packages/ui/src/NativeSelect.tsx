@@ -1,5 +1,5 @@
 import type { ChangeEvent, ReactElement } from 'react';
-import { joinClassNames } from './classNames';
+import { cn } from './classNames';
 import { FieldErrorText } from './FieldErrorText';
 
 export interface NativeSelectOption {
@@ -64,14 +64,18 @@ export function NativeSelect(props: NativeSelectProps): ReactElement {
   }
 
   return (
-    <div className={joinClassNames('flex flex-col gap-1', className)}>
+    <div
+      data-invalid={hasError ? 'true' : undefined}
+      data-disabled={disabled ? 'true' : undefined}
+      className={cn('flex flex-col gap-1', className)}
+    >
       <label
         htmlFor={id}
-        className="flex items-center gap-1 text-xs font-medium text-zinc-200"
+        className="flex items-center gap-1 text-xs font-medium text-foreground"
       >
         <span>{label}</span>
         {required ? (
-          <span aria-hidden="true" className="text-rose-400">
+          <span aria-hidden="true" className="text-destructive">
             *
           </span>
         ) : null}
@@ -90,11 +94,11 @@ export function NativeSelect(props: NativeSelectProps): ReactElement {
             : {})}
           {...(name !== undefined ? { name } : {})}
           {...(testId !== undefined ? { 'data-testid': testId } : {})}
-          className={joinClassNames(
-            'h-9 w-full appearance-none rounded-lg border bg-[#0e0e11] pl-3 pr-8 text-sm text-zinc-100 transition-colors focus:border-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-400/20 disabled:cursor-not-allowed disabled:border-zinc-800 disabled:bg-zinc-950/70 disabled:text-zinc-500',
+          className={cn(
+            'h-8 w-full appearance-none rounded-md border bg-card pl-3 pr-8 text-xs text-card-foreground transition-colors focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground',
             hasError
-              ? 'border-rose-500/70 focus:border-rose-400 focus:ring-rose-400/25'
-              : 'border-zinc-800 hover:border-zinc-700',
+              ? 'border-destructive focus:border-destructive focus:ring-destructive/25'
+              : 'border-input hover:border-border-strong',
           )}
         >
           {placeholder !== undefined && placeholder.length > 0 ? (
@@ -121,17 +125,14 @@ export function NativeSelect(props: NativeSelectProps): ReactElement {
           strokeWidth={1.75}
           strokeLinecap="round"
           strokeLinejoin="round"
-          className={joinClassNames(
-            'pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2',
-            disabled ? 'text-zinc-600' : 'text-zinc-400',
-          )}
+          className="pointer-events-none absolute right-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
         >
           <path d="M4.5 6.25L8 9.75l3.5-3.5" />
         </svg>
       </div>
 
       {hasHint ? (
-        <p id={hintId} className="text-[11px] leading-4 text-zinc-400">
+        <p id={hintId} className="text-[11px] leading-4 text-muted-foreground">
           {trimmedHint}
         </p>
       ) : null}

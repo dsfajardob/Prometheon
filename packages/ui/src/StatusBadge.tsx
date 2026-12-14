@@ -2,7 +2,7 @@ import type { ReactElement } from 'react';
 import type { NodeRunStatus, RunStatus } from '@prometheon/contracts';
 import { Badge } from './Badge';
 import type { BadgeTone } from './Badge';
-import { joinClassNames } from './classNames';
+import { cn } from './classNames';
 
 export type UiRunStatus = RunStatus;
 
@@ -12,18 +12,18 @@ export type UiQuotaKind = 'Healthy' | 'Warning' | 'Exhausted';
 
 export interface RunStatusBadgeProps {
   readonly status: UiRunStatus;
-  readonly testId?: string;
+  readonly testId?: string | undefined;
 }
 
 export interface NodeStatusBadgeProps {
   readonly status: UiNodeStatus;
-  readonly testId?: string;
+  readonly testId?: string | undefined;
 }
 
 export interface QuotaStatusBadgeProps {
   readonly kind: UiQuotaKind;
-  readonly detail?: string;
-  readonly testId?: string;
+  readonly detail?: string | undefined;
+  readonly testId?: string | undefined;
 }
 
 interface StatusPresentation {
@@ -38,31 +38,31 @@ function getRunStatusPresentation(status: UiRunStatus): StatusPresentation {
       return {
         tone: 'neutral',
         label: 'Queued',
-        dotClass: 'bg-slate-400',
+        dotClass: 'bg-status-idle',
       };
     case 'Running':
       return {
         tone: 'info',
         label: 'Running',
-        dotClass: 'bg-cyan-400 animate-pulse',
+        dotClass: 'bg-status-running animate-pulse',
       };
     case 'Succeeded':
       return {
         tone: 'success',
         label: 'Succeeded',
-        dotClass: 'bg-emerald-400',
+        dotClass: 'bg-status-success',
       };
     case 'Failed':
       return {
         tone: 'danger',
         label: 'Failed',
-        dotClass: 'bg-rose-400',
+        dotClass: 'bg-status-error',
       };
     case 'Cancelled':
       return {
         tone: 'neutral',
         label: 'Cancelled',
-        dotClass: 'bg-slate-500',
+        dotClass: 'bg-status-idle',
       };
     default:
       return status satisfies never;
@@ -75,43 +75,43 @@ function getNodeStatusPresentation(status: UiNodeStatus): StatusPresentation {
       return {
         tone: 'neutral',
         label: 'Pending',
-        dotClass: 'bg-slate-400',
+        dotClass: 'bg-status-idle',
       };
     case 'Running':
       return {
         tone: 'info',
         label: 'Running',
-        dotClass: 'bg-cyan-400 animate-pulse',
+        dotClass: 'bg-status-running animate-pulse',
       };
     case 'Succeeded':
       return {
         tone: 'success',
         label: 'Succeeded',
-        dotClass: 'bg-emerald-400',
+        dotClass: 'bg-status-success',
       };
     case 'Skipped':
       return {
         tone: 'neutral',
         label: 'Skipped',
-        dotClass: 'bg-slate-500',
+        dotClass: 'bg-status-idle',
       };
     case 'Failed':
       return {
         tone: 'danger',
         label: 'Failed',
-        dotClass: 'bg-rose-400',
+        dotClass: 'bg-status-error',
       };
     case 'Cancelled':
       return {
         tone: 'neutral',
         label: 'Cancelled',
-        dotClass: 'bg-slate-500',
+        dotClass: 'bg-status-idle',
       };
     case 'RolledBack':
       return {
         tone: 'warning',
         label: 'Rolled Back',
-        dotClass: 'bg-amber-400',
+        dotClass: 'bg-status-warning',
       };
     default:
       return status satisfies never;
@@ -124,19 +124,19 @@ function getQuotaPresentation(kind: UiQuotaKind): StatusPresentation {
       return {
         tone: 'success',
         label: 'Quota Healthy',
-        dotClass: 'bg-emerald-400',
+        dotClass: 'bg-status-success',
       };
     case 'Warning':
       return {
         tone: 'warning',
         label: 'Quota Warning',
-        dotClass: 'bg-amber-400',
+        dotClass: 'bg-status-warning',
       };
     case 'Exhausted':
       return {
         tone: 'danger',
         label: 'Quota Exhausted',
-        dotClass: 'bg-rose-400',
+        dotClass: 'bg-status-error',
       };
     default:
       return kind satisfies never;
@@ -154,8 +154,8 @@ export function RunStatusBadge(props: RunStatusBadgeProps): ReactElement {
     >
       <span
         aria-hidden="true"
-        className={joinClassNames(
-          'h-1.5 w-1.5 shrink-0 rounded-full',
+        className={cn(
+          'size-2 shrink-0 rounded-full',
           presentation.dotClass,
         )}
       />
@@ -175,8 +175,8 @@ export function NodeStatusBadge(props: NodeStatusBadgeProps): ReactElement {
     >
       <span
         aria-hidden="true"
-        className={joinClassNames(
-          'h-1.5 w-1.5 shrink-0 rounded-full',
+        className={cn(
+          'size-2 shrink-0 rounded-full',
           presentation.dotClass,
         )}
       />
@@ -197,15 +197,15 @@ export function QuotaStatusBadge(props: QuotaStatusBadgeProps): ReactElement {
     >
       <span
         aria-hidden="true"
-        className={joinClassNames(
-          'h-1.5 w-1.5 shrink-0 rounded-full',
+        className={cn(
+          'size-2 shrink-0 rounded-full',
           presentation.dotClass,
         )}
       />
       <span>{presentation.label}</span>
       {trimmedDetail !== undefined && trimmedDetail.length > 0 ? (
         <span
-          className="max-w-[180px] truncate font-mono text-[10px] opacity-80"
+          className="max-w-[180px] truncate font-mono text-[10px] opacity-85"
           title={trimmedDetail}
         >
           {trimmedDetail}

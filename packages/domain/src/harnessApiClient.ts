@@ -404,9 +404,12 @@ export function parseFlowConfigFile(
       `${field}.start_node`,
     ),
     end_node: parseFlowEndpointNodeDef(rec['end_node'], `${field}.end_node`),
-    rounds: expectArray(rec['rounds'], `${field}.rounds`).map((item, idx) =>
-      parseFlowRoundDef(item, `${field}.rounds[${String(idx)}]`),
-    ),
+    rounds:
+      rec['rounds'] === undefined || rec['rounds'] === null
+        ? []
+        : expectArray(rec['rounds'], `${field}.rounds`).map((item, idx) =>
+            parseFlowRoundDef(item, `${field}.rounds[${String(idx)}]`),
+          ),
     turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
       parseFlowTurnDef(item, `${field}.turns[${String(idx)}]`),
     ),

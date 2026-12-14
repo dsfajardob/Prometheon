@@ -22,7 +22,13 @@ import { parseContractJson } from './jsonValue';
 import { LoopPackageContainer } from './LoopPackageContainer';
 
 const LOOP_ACCENT_CLASS: string =
-  'border-violet-500/40 bg-violet-500/15 text-violet-300';
+  'border-status-accent/40 bg-status-accent/12 text-status-accent';
+
+const COMPACT_MONO_INPUT_CLASS: string =
+  'w-full rounded border border-input bg-muted px-2 py-1 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring';
+
+const POLICY_NUM_INPUT_CLASS: string =
+  'w-full rounded-md border border-input bg-muted px-2.5 py-1.5 font-mono text-xs tabular-nums text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring';
 
 type PredicateKindTag = 'JsonPointerTruthy' | 'Equals' | 'NumberAtLeast';
 
@@ -195,7 +201,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
           <div className="space-y-1">
             <label
               htmlFor={`pred-port-${nodeId}-${String(rowIndex)}`}
-              className="block text-[10px] font-medium uppercase tracking-wider text-slate-400"
+              className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
             >
               Port
             </label>
@@ -211,13 +217,13 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
                   },
                 });
               }}
-              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+              className={COMPACT_MONO_INPUT_CLASS}
             />
           </div>
           <div className="space-y-1">
             <label
               htmlFor={`pred-pointer-${nodeId}-${String(rowIndex)}`}
-              className="block text-[10px] font-medium uppercase tracking-wider text-slate-400"
+              className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
             >
               JSON Pointer
             </label>
@@ -234,7 +240,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
                 });
               }}
               placeholder="/tests_passed"
-              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+              className={COMPACT_MONO_INPUT_CLASS}
             />
           </div>
         </div>
@@ -249,7 +255,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
             <div className="space-y-1">
               <label
                 htmlFor={`pred-port-${nodeId}-${String(rowIndex)}`}
-                className="block text-[10px] font-medium uppercase tracking-wider text-slate-400"
+                className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
               >
                 Port
               </label>
@@ -265,13 +271,13 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
                     },
                   });
                 }}
-                className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+                className={COMPACT_MONO_INPUT_CLASS}
               />
             </div>
             <div className="space-y-1">
               <label
                 htmlFor={`pred-expected-${nodeId}-${String(rowIndex)}`}
-                className="block text-[10px] font-medium uppercase tracking-wider text-slate-400"
+                className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
               >
                 Expected JSON
               </label>
@@ -296,12 +302,12 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
                   }
                 }}
                 placeholder="true"
-                className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+                className={COMPACT_MONO_INPUT_CLASS}
               />
             </div>
           </div>
           {expectedError !== null ? (
-            <p role="alert" className="text-[10px] text-rose-300">
+            <p role="alert" className="text-[10px] text-status-error">
               {expectedError}
             </p>
           ) : null}
@@ -316,7 +322,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
           <div className="space-y-1">
             <label
               htmlFor={`pred-port-${nodeId}-${String(rowIndex)}`}
-              className="block text-[10px] font-medium uppercase tracking-wider text-slate-400"
+              className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
             >
               Port
             </label>
@@ -332,13 +338,13 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
                   },
                 });
               }}
-              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+              className={COMPACT_MONO_INPUT_CLASS}
             />
           </div>
           <div className="space-y-1">
             <label
               htmlFor={`pred-pointer-${nodeId}-${String(rowIndex)}`}
-              className="block text-[10px] font-medium uppercase tracking-wider text-slate-400"
+              className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
             >
               JSON Pointer
             </label>
@@ -355,13 +361,13 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
                 });
               }}
               placeholder="/score"
-              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+              className={COMPACT_MONO_INPUT_CLASS}
             />
           </div>
           <div className="space-y-1">
             <label
               htmlFor={`pred-min-${nodeId}-${String(rowIndex)}`}
-              className="block text-[10px] font-medium uppercase tracking-wider text-slate-400"
+              className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
             >
               Min
             </label>
@@ -379,7 +385,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
                   },
                 });
               }}
-              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+              className={`${COMPACT_MONO_INPUT_CLASS} tabular-nums`}
             />
           </div>
         </div>
@@ -392,7 +398,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
   return (
     <div
       data-testid={`loop-predicate-row-${String(rowIndex)}`}
-      className="space-y-2 rounded-md border border-slate-800 bg-slate-900/70 p-2.5"
+      className="space-y-2 rounded-md border border-border bg-card p-2.5"
     >
       <div className="flex items-center justify-between gap-2">
         <select
@@ -404,7 +410,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
               onUpdate(convertPredicateKind(predicate, parsedKind));
             }
           }}
-          className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+          className="rounded border border-input bg-muted px-2 py-1 text-xs text-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
         >
           {PREDICATE_KINDS.map((option) => (
             <option key={option} value={option}>
@@ -418,7 +424,7 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
           onClick={onRemove}
           ariaLabel={`Remove predicate ${String(rowIndex + 1)}`}
           testId={`loop-remove-predicate-${String(rowIndex)}`}
-          className="px-1.5 text-slate-400 hover:text-rose-300"
+          className="px-1.5 text-muted-foreground hover:text-status-error"
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         </Button>
@@ -465,7 +471,7 @@ function LoopControllerNodeConfigEditor(
 
   if (loopKind === null) {
     return (
-      <p className="text-xs text-rose-300">
+      <p className="text-xs text-status-error">
         Mismatched node kind for LoopController config editor.
       </p>
     );
@@ -538,7 +544,7 @@ function LoopControllerNodeConfigEditor(
       <div className="space-y-1">
         <label
           htmlFor={`loop-label-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
         >
           Node Label
         </label>
@@ -552,7 +558,7 @@ function LoopControllerNodeConfigEditor(
               label: event.target.value,
             });
           }}
-          className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+          className="w-full rounded-md border border-input bg-muted px-2.5 py-1.5 text-xs text-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
         />
       </div>
 
@@ -560,7 +566,7 @@ function LoopControllerNodeConfigEditor(
         <div className="space-y-1">
           <label
             htmlFor={`loop-max-iterations-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
           >
             Max Iterations
           </label>
@@ -575,14 +581,14 @@ function LoopControllerNodeConfigEditor(
                 max_iterations: clampMaxIterations(event.target.value),
               });
             }}
-            className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+            className={POLICY_NUM_INPUT_CLASS}
           />
         </div>
 
         <div className="space-y-1">
           <label
             htmlFor={`loop-max-duration-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
           >
             Max Duration (ms)
           </label>
@@ -603,14 +609,14 @@ function LoopControllerNodeConfigEditor(
               });
             }}
             placeholder="Unlimited"
-            className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+            className={POLICY_NUM_INPUT_CLASS}
           />
         </div>
 
         <div className="space-y-1">
           <label
             htmlFor={`loop-max-loop-tokens-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
           >
             Max Loop Tokens
           </label>
@@ -631,14 +637,14 @@ function LoopControllerNodeConfigEditor(
               });
             }}
             placeholder="Unlimited"
-            className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+            className={POLICY_NUM_INPUT_CLASS}
           />
         </div>
 
         <div className="space-y-1">
           <label
             htmlFor={`loop-max-run-tokens-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
           >
             Max Run Tokens
           </label>
@@ -659,14 +665,14 @@ function LoopControllerNodeConfigEditor(
               });
             }}
             placeholder="Unlimited"
-            className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+            className={POLICY_NUM_INPUT_CLASS}
           />
         </div>
       </div>
 
       <label
         htmlFor={`loop-break-quota-warn-${node.id}`}
-        className="flex cursor-pointer items-center gap-2 rounded-md border border-slate-800 bg-slate-900/60 px-3 py-2 text-xs text-slate-200"
+        className="flex cursor-pointer items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs text-foreground"
       >
         <input
           id={`loop-break-quota-warn-${node.id}`}
@@ -677,14 +683,14 @@ function LoopControllerNodeConfigEditor(
               break_on_quota_warning: event.target.checked,
             });
           }}
-          className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-950 text-cyan-400 focus:ring-cyan-400"
+          className="h-3.5 w-3.5 rounded border-input bg-muted accent-primary focus:ring-ring"
         />
         <span>Break immediately on CLI quota warning</span>
       </label>
 
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
             Data Predicates ({String(currentPolicy.until_data.length)})
           </span>
           <Button
@@ -699,7 +705,7 @@ function LoopControllerNodeConfigEditor(
         </div>
 
         {currentPolicy.until_data.length === 0 ? (
-          <p className="rounded-md border border-dashed border-slate-800 px-3 py-2 text-xs text-slate-400">
+          <p className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
             No data predicates configured. Loop stops on iteration, timeout,
             token, or quota caps.
           </p>

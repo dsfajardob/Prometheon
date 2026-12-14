@@ -39,12 +39,13 @@ export function FlowConfigModal(
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        event.stopPropagation();
         handleClose();
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
     return (): void => {
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [isOpen, handleClose]);
 
@@ -95,23 +96,23 @@ export function FlowConfigModal(
       role="dialog"
       aria-modal="true"
       aria-labelledby="flow-config-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
     >
-      <div className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-xl border border-zinc-800 bg-[#121215] text-zinc-100 shadow-2xl">
-        <div className="flex items-center justify-between gap-3 border-b border-zinc-800/80 px-5 py-3.5">
+      <div className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl">
+        <div className="flex items-center justify-between gap-3 border-b border-border bg-card px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <FileCode2
-              className="h-4 w-4 shrink-0 text-sky-400"
+              className="h-4 w-4 shrink-0 text-status-running"
               aria-hidden="true"
             />
             <div className="min-w-0">
               <h2
                 id="flow-config-modal-title"
-                className="truncate text-sm font-semibold text-zinc-100"
+                className="truncate text-sm font-semibold text-card-foreground"
               >
                 Declarative Flow Config JSON
               </h2>
-              <p className="truncate font-mono text-[11px] text-zinc-400">
+              <p className="truncate font-mono text-[11px] text-muted-foreground">
                 {`${configDocument.file_path} -> ${configDocument.engine_class}`}
               </p>
             </div>
@@ -140,7 +141,7 @@ export function FlowConfigModal(
               testId="flow-config-copy-json"
             >
               {copied ? (
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                <Check className="h-3.5 w-3.5 text-status-success" />
               ) : (
                 <Copy className="h-3.5 w-3.5" />
               )}
@@ -151,17 +152,17 @@ export function FlowConfigModal(
               aria-label="Close config JSON modal"
               data-testid="flow-config-close"
               onClick={handleClose}
-              className="rounded-md p-1 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
+              className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-auto bg-[#0b0b0d] p-4">
+        <div className="min-h-0 flex-1 overflow-auto bg-muted p-4">
           <pre
             data-testid="flow-config-json-content"
-            className="font-mono text-[11px] leading-relaxed text-zinc-200 whitespace-pre-wrap break-words"
+            className="font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground"
           >
             {configDocument.raw_json}
           </pre>

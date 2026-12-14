@@ -76,7 +76,7 @@ describe('@prometheon/ui SPEC-002 primitives (1440x900 desktop baseline)', () =>
     const alert = screen.getByRole('alert');
     expect(alert.id).toBe('agent-name-error');
     expect(alert.textContent).toBe('Agent name must be unique');
-    expect(alert.className).toContain('text-rose-300');
+    expect(alert.className).toContain('text-destructive');
   });
 
   it('produces deterministic symmetric 5x5 identicons and falls back to img when avatarUrl is provided', () => {
@@ -289,7 +289,7 @@ describe('@prometheon/ui SPEC-002 primitives (1440x900 desktop baseline)', () =>
     expect(warning.textContent).toContain(
       'Instruction exceeds 8,000 chars; runs may consume extra tokens.',
     );
-    expect(warning.className).toContain('text-amber-200');
+    expect(warning.className).toContain('text-status-warning');
     // Warning is non-blocking: aria-invalid remains false
     expect(
       screen.getByLabelText('Core Instruction').getAttribute('aria-invalid'),

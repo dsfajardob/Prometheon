@@ -44,7 +44,6 @@ import {
   FileCode2,
   LayoutGrid,
   List,
-  Plus,
   RefreshCw,
   Sparkles,
   Terminal,
@@ -557,6 +556,22 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isImportModalOpen, isImporting]);
+
+  useEffect(() => {
+    if (!isChatModalOpen) {
+      return undefined;
+    }
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setIsChatModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return (): void => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isChatModalOpen]);
 
   const effectiveAgents = useMemo<readonly AgentProfile[]>(() => {
     if (sessionImportedAgents.length === 0) {
@@ -1163,17 +1178,17 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       <section
         data-testid="agents-tab"
         data-scope={isProjectContext ? 'project' : 'global'}
-        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0b0b0d]"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
       >
         <div
           data-testid="agent-profile-drawer"
-          className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto bg-[#0b0b0d]"
+          className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto bg-background"
         >
           <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-3 px-6 pt-5">
             <button
               type="button"
               onClick={handleCloseEditor}
-              className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-400 transition-colors hover:text-zinc-100"
+              className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Back to Agents</span>
@@ -1189,7 +1204,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 >
                   {exportedAgentId === editorState.agent.id ? (
                     <Check
-                      className="h-3.5 w-3.5 text-emerald-400"
+                      className="h-3.5 w-3.5 text-status-success"
                       aria-hidden="true"
                     />
                   ) : (
@@ -1202,7 +1217,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   </span>
                 </Button>
               ) : null}
-              <span className="text-xs text-zinc-500">
+              <span className="text-xs text-muted-foreground">
                 {editorState.mode === 'edit'
                   ? `Edit Agent · ${editorState.agent.name}`
                   : 'New Agent Profile'}
@@ -1246,14 +1261,14 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     <section
       data-testid="agents-tab"
       data-scope={isProjectContext ? 'project' : 'global'}
-      className="flex min-h-0 flex-1 overflow-hidden bg-[#0b0b0d] text-zinc-100"
+      className="flex min-h-0 flex-1 overflow-hidden bg-background text-foreground"
     >
       <div className="prometheon-sidebar-scroll min-w-0 flex-1 overflow-y-auto px-8 py-6">
         <div className="mx-auto max-w-6xl space-y-5">
           {/* Header Bar matching agent_screen.png */}
           <header className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-3">
-              <h2 className="text-xl font-semibold tracking-tight text-zinc-100">
+              <h2 className="text-xl font-semibold tracking-tight text-foreground">
                 {isProjectContext ? 'Agent Roster' : 'Agents'}
               </h2>
               {!isProjectContext ? (
@@ -1261,7 +1276,11 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               ) : (
                 <Badge tone="neutral">{projectName ?? 'Workspace'}</Badge>
               )}
-              <Badge tone="neutral" testId="agents-count-badge">
+              <Badge
+                tone="neutral"
+                testId="agents-count-badge"
+                className="tabular-nums"
+              >
                 {`${String(visibleAgents.length)} agent${visibleAgents.length === 1 ? '' : 's'}`}
               </Badge>
             </div>
@@ -1271,7 +1290,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               <div
                 role="group"
                 aria-label="Agent view mode"
-                className="inline-flex items-center rounded-lg border border-zinc-800 bg-[#121215] p-0.5"
+                className="inline-flex items-center rounded-lg border border-border bg-muted p-0.5"
               >
                 <button
                   type="button"
@@ -1282,8 +1301,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   }}
                   className={
                     viewMode === 'list'
-                      ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-100'
-                      : 'inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-zinc-400 hover:text-zinc-200'
+                      ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-card px-2.5 py-1 text-xs font-medium text-card-foreground shadow-2xs'
+                      : 'inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground'
                   }
                 >
                   <List className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1298,8 +1317,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   }}
                   className={
                     viewMode === 'cards'
-                      ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-100'
-                      : 'inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-zinc-400 hover:text-zinc-200'
+                      ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-card px-2.5 py-1 text-xs font-medium text-card-foreground shadow-2xs'
+                      : 'inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground'
                   }
                 >
                   <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1308,7 +1327,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               </div>
 
               {/* Show archived */}
-              <label className="flex cursor-pointer items-center gap-1.5 px-1 text-xs text-zinc-400 select-none hover:text-zinc-200">
+              <label className="flex cursor-pointer items-center gap-1.5 px-1 text-xs text-muted-foreground select-none hover:text-foreground">
                 <input
                   type="checkbox"
                   data-testid="agents-show-archived"
@@ -1316,7 +1335,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   onChange={(event): void => {
                     setShowArchived(event.currentTarget.checked);
                   }}
-                  className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900 accent-zinc-200"
+                  className="h-3.5 w-3.5 rounded border-input bg-card accent-primary"
                 />
                 <span>Show archived</span>
               </label>
@@ -1351,7 +1370,6 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 }}
                 testId="new-agent-button"
               >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>+ New agent</span>
               </Button>
             </div>
@@ -1372,16 +1390,16 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               }}
               className={
                 categoryFilter === 'All'
-                  ? 'inline-flex cursor-pointer items-center gap-2 rounded-full bg-zinc-100 px-3 py-1 text-xs font-medium text-zinc-950 transition-colors'
-                  : 'inline-flex cursor-pointer items-center gap-2 rounded-full border border-zinc-800 bg-[#121215] px-3 py-1 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700'
+                  ? 'inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary px-3 py-1 text-xs font-medium text-primary-foreground shadow-2xs transition-colors'
+                  : 'inline-flex cursor-pointer items-center gap-2 rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:text-foreground'
               }
             >
               <span>All</span>
               <span
                 className={
                   categoryFilter === 'All'
-                    ? 'rounded-full bg-zinc-300/70 px-1.5 py-0.2 font-mono text-[10px] text-zinc-800'
-                    : 'rounded-full bg-zinc-900 px-1.5 py-0.2 font-mono text-[10px] text-zinc-400'
+                    ? 'rounded-full bg-primary-foreground/20 px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-primary-foreground'
+                    : 'rounded-full bg-muted px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-muted-foreground'
                 }
               >
                 {String(scopedAndArchiveFilteredAgents.length)}
@@ -1402,16 +1420,16 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   }}
                   className={
                     isSelected
-                      ? 'inline-flex cursor-pointer items-center gap-2 rounded-full bg-zinc-100 px-3 py-1 text-xs font-medium text-zinc-950 transition-colors'
-                      : 'inline-flex cursor-pointer items-center gap-2 rounded-full border border-zinc-800 bg-[#121215] px-3 py-1 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700'
+                      ? 'inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary px-3 py-1 text-xs font-medium text-primary-foreground shadow-2xs transition-colors'
+                      : 'inline-flex cursor-pointer items-center gap-2 rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:text-foreground'
                   }
                 >
                   <span>{meta.displayBadge}</span>
                   <span
                     className={
                       isSelected
-                        ? 'rounded-full bg-zinc-300/70 px-1.5 py-0.2 font-mono text-[10px] text-zinc-800'
-                        : 'rounded-full bg-zinc-900 px-1.5 py-0.2 font-mono text-[10px] text-zinc-400'
+                        ? 'rounded-full bg-primary-foreground/20 px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-primary-foreground'
+                        : 'rounded-full bg-muted px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-muted-foreground'
                     }
                   >
                     {String(categoryCounts[cat])}
@@ -1424,11 +1442,14 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           {/* Detected Host CLIs Strip */}
           <div
             data-testid="detected-providers-strip"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800/90 bg-[#121215] px-4 py-2.5"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2.5 shadow-2xs"
           >
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                <Terminal className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider tabular-nums text-muted-foreground">
+                <Terminal
+                  className="h-3.5 w-3.5 text-muted-foreground"
+                  aria-hidden="true"
+                />
                 <span>
                   {`Host CLIs (${String(installedCount)}/${String(providerStrip.length)})`}
                 </span>
@@ -1442,28 +1463,28 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     testId={`provider-pill-${entry.id}`}
                     className={
                       entry.installed
-                        ? 'font-mono text-[11px]'
+                        ? 'font-mono text-[11px] tabular-nums'
                         : 'font-mono text-[11px] opacity-65'
                     }
                   >
                     {entry.installed ? (
                       <CheckCircle2
-                        className="h-3 w-3 shrink-0 text-emerald-400"
+                        className="h-3 w-3 shrink-0 text-status-success"
                         aria-hidden="true"
                       />
                     ) : (
                       <CircleSlash
-                        className="h-3 w-3 shrink-0 text-zinc-500"
+                        className="h-3 w-3 shrink-0 text-muted-foreground"
                         aria-hidden="true"
                       />
                     )}
                     <span>{entry.displayName}</span>
                     {entry.installed && entry.version !== null ? (
-                      <span className="text-emerald-300/90">
+                      <span className="text-status-success">
                         {entry.version}
                       </span>
                     ) : !entry.installed ? (
-                      <span className="text-zinc-500">Uninstalled</span>
+                      <span className="text-muted-foreground">Uninstalled</span>
                     ) : null}
                   </Badge>
                 ))}
@@ -1519,12 +1540,12 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     }}
                     className={
                       isSelected
-                        ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-600 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-100 transition-colors'
-                        : 'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#121215] px-3 py-1.5 text-xs font-medium text-zinc-400 transition-colors hover:border-zinc-700 hover:text-zinc-200'
+                        ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border-strong bg-secondary px-3 py-1.5 text-xs font-medium text-secondary-foreground shadow-2xs transition-colors'
+                        : 'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground'
                     }
                   >
                     <span>{option.label}</span>
-                    <span className="rounded-full bg-[#0b0b0d] px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+                    <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-secondary-foreground">
                       {String(count)}
                     </span>
                   </button>
@@ -1545,19 +1566,19 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               {loadingAgents ? (
                 <p
                   data-testid="agents-loading"
-                  className="py-6 text-xs text-zinc-400"
+                  className="py-6 text-xs text-muted-foreground"
                 >
                   Loading agent profiles...
                 </p>
               ) : visibleAgents.length === 0 ? (
                 <div
                   data-testid="agents-empty-state"
-                  className="space-y-2 rounded-xl border border-dashed border-zinc-800 bg-[#121215]/70 p-8 text-center"
+                  className="space-y-2 rounded-xl border border-dashed border-border bg-card/70 p-8 text-center"
                 >
-                  <p className="text-sm font-medium text-zinc-200">
+                  <p className="text-sm font-medium text-foreground">
                     No agent profiles in this view
                   </p>
-                  <p className="text-xs text-zinc-400">
+                  <p className="text-xs text-muted-foreground">
                     Create an Agent Profile backed by an installed host CLI to
                     bind it onto Base Flow role slots.
                   </p>
@@ -1570,7 +1591,6 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                       }}
                       testId="empty-new-agent-button"
                     >
-                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>+ New agent</span>
                     </Button>
                     {onLoadStarterAgents !== undefined ? (
@@ -1604,12 +1624,12 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                         className="space-y-3"
                       >
                         <div className="flex items-center gap-2">
-                          <span className="text-[11px] font-semibold tracking-wider text-zinc-400">
+                          <span className="text-[11px] font-semibold tracking-wider text-muted-foreground">
                             {headingText}
                           </span>
                           <span
                             data-testid={`agents-group-count-${group.category}`}
-                            className="rounded-full border border-zinc-800 bg-[#121215] px-1.5 py-0.5 font-mono text-[10px] leading-none text-zinc-400"
+                            className="rounded-full border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-muted-foreground"
                           >
                             {String(group.agents.length)}
                           </span>
@@ -1673,16 +1693,18 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             {!isProjectContext ? (
               <aside
                 data-testid="agents-library-callout"
-                className="rounded-2xl border border-zinc-800/90 bg-[#121215] p-4 space-y-2"
+                className="space-y-2 rounded-2xl border border-border bg-card p-4 shadow-2xs"
               >
-                <h3 className="text-xs font-semibold text-zinc-200">Library</h3>
-                <p className="text-xs leading-relaxed text-zinc-400">
+                <h3 className="text-xs font-semibold text-card-foreground">
+                  Library
+                </h3>
+                <p className="text-xs leading-relaxed text-muted-foreground">
                   Nothing is installed yet.{' '}
                   <button
                     type="button"
                     data-testid="agents-open-library-link"
                     onClick={handleOpenLibraryClick}
-                    className="cursor-pointer underline decoration-zinc-600 underline-offset-4 transition-colors hover:text-zinc-100"
+                    className="cursor-pointer underline decoration-border-strong underline-offset-4 transition-colors hover:text-foreground"
                   >
                     Open the Library
                   </button>
@@ -1696,7 +1718,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       {/* Import Declarative Agent JSON Modal */}
       {isImportModalOpen ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
           onClick={(event): void => {
             if (event.target === event.currentTarget) {
               handleCloseImportModal();
@@ -1708,17 +1730,17 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             aria-modal="true"
             aria-labelledby="agent-import-modal-title"
             data-testid="agent-import-json-modal"
-            className="w-full max-w-2xl rounded-2xl border border-zinc-800 bg-[#0b0b0d] p-5 text-zinc-100 shadow-2xl"
+            className="w-full max-w-2xl rounded-2xl border border-border bg-popover p-5 text-popover-foreground shadow-2xl"
           >
-            <div className="mb-3 flex items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
+            <div className="mb-3 flex items-center justify-between gap-2 border-b border-border pb-3">
               <div className="flex items-center gap-2">
                 <FileCode2
-                  className="h-4 w-4 text-sky-400"
+                  className="h-4 w-4 text-status-running"
                   aria-hidden="true"
                 />
                 <h3
                   id="agent-import-modal-title"
-                  className="text-sm font-semibold text-zinc-100"
+                  className="text-sm font-semibold text-popover-foreground"
                 >
                   Import Declarative Agent JSON
                 </h3>
@@ -1729,16 +1751,18 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 data-testid="agent-import-close"
                 disabled={isImporting}
                 onClick={handleCloseImportModal}
-                className="rounded-md p-1 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
+                className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
-            <p className="mb-3 text-xs leading-relaxed text-zinc-400">
-              Upload a declarative <code className="font-mono text-zinc-300">AgentConfigFile</code>{' '}
-              (<code className="font-mono text-zinc-300">.json</code>) or paste raw JSON below.
-              Schema version, harness class mapping, safe IDs, and zero-credential checks are enforced before saving.
+            <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
+              Upload a declarative{' '}
+              <code className="font-mono text-foreground">AgentConfigFile</code>{' '}
+              (<code className="font-mono text-foreground">.json</code>) or paste
+              raw JSON below. Schema version, harness class mapping, safe IDs,
+              and zero-credential checks are enforced before saving.
             </p>
 
             <form
@@ -1747,12 +1771,15 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               }}
               className="space-y-3"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-[#121215] px-3 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted px-3 py-2.5">
                 <label
                   htmlFor="agent-import-file-input"
-                  className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-zinc-200 hover:text-white"
+                  className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground hover:text-primary"
                 >
-                  <Upload className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                  <Upload
+                    className="h-3.5 w-3.5 text-muted-foreground"
+                    aria-hidden="true"
+                  />
                   <span>Choose .json file</span>
                 </label>
                 <input
@@ -1764,7 +1791,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   onChange={(event): void => {
                     void handleImportFileChange(event);
                   }}
-                  className="max-w-xs text-xs text-zinc-400 file:mr-2.5 file:cursor-pointer file:rounded-md file:border file:border-zinc-700 file:bg-zinc-900 file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-zinc-200 hover:file:border-zinc-600"
+                  className="max-w-xs text-xs text-muted-foreground file:mr-2.5 file:cursor-pointer file:rounded-md file:border file:border-border file:bg-card file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-card-foreground hover:file:border-border-strong"
                 />
                 {importFileName !== null ? (
                   <Badge tone="neutral" className="font-mono text-[11px]">
@@ -1776,7 +1803,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               <div className="space-y-1.5">
                 <label
                   htmlFor="agent-import-json-textarea"
-                  className="block text-xs font-medium text-zinc-300"
+                  className="block text-xs font-medium text-foreground"
                 >
                   Declarative Agent JSON
                 </label>
@@ -1793,8 +1820,10 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                       setImportErrors([]);
                     }
                   }}
-                  placeholder={'{\n  "schema_version": 1,\n  "agent_id": "agt_custom_planner",\n  "name": "Custom Planner",\n  "harness_class": "ClaudeCodeHarness"\n}'}
-                  className="w-full rounded-xl border border-zinc-800 bg-[#121215] p-3 font-mono text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+                  placeholder={
+                    '{\n  "schema_version": 1,\n  "agent_id": "agt_custom_planner",\n  "name": "Custom Planner",\n  "harness_class": "ClaudeCodeHarness"\n}'
+                  }
+                  className="w-full rounded-xl border border-input bg-card p-3 font-mono text-xs leading-relaxed text-card-foreground placeholder:text-muted-foreground hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
                 />
               </div>
 
@@ -1836,7 +1865,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       {/* New Agent by Chat Modal */}
       {isChatModalOpen ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
           onClick={(event): void => {
             if (event.target === event.currentTarget) {
               setIsChatModalOpen(false);
@@ -1848,15 +1877,15 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             aria-modal="true"
             aria-label="New agent by chat"
             data-testid="new-agent-by-chat-modal"
-            className="w-full max-w-lg rounded-2xl border border-zinc-800 bg-[#0b0b0d] p-5 text-zinc-100 shadow-2xl"
+            className="w-full max-w-lg rounded-2xl border border-border bg-popover p-5 text-popover-foreground shadow-2xl"
           >
             <div className="mb-3 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Sparkles
-                  className="h-4 w-4 text-zinc-300"
+                  className="h-4 w-4 text-primary"
                   aria-hidden="true"
                 />
-                <h3 className="text-sm font-semibold text-zinc-100">
+                <h3 className="text-sm font-semibold text-popover-foreground">
                   New agent by chat
                 </h3>
               </div>
@@ -1866,13 +1895,13 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 onClick={(): void => {
                   setIsChatModalOpen(false);
                 }}
-                className="rounded-md p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
-            <p className="mb-3 text-xs text-zinc-400">
+            <p className="mb-3 text-xs text-muted-foreground">
               Describe the specialist you want and we will pre-configure its
               category, permissions, and prompt template in the editor.
             </p>
@@ -1887,7 +1916,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   setChatPrompt(event.currentTarget.value);
                 }}
                 placeholder="e.g. Rust backend architect on Claude"
-                className="w-full rounded-xl border border-zinc-800 bg-[#121215] p-3 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+                className="w-full rounded-xl border border-input bg-card p-3 text-sm text-card-foreground placeholder:text-muted-foreground hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
               />
 
               <div className="flex flex-wrap gap-1.5">
@@ -1898,7 +1927,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     onClick={(): void => {
                       setChatPrompt(suggestion);
                     }}
-                    className="rounded-full border border-zinc-800 bg-[#121215] px-2.5 py-1 text-[11px] text-zinc-300 transition-colors hover:border-zinc-600 hover:text-zinc-100"
+                    className="rounded-full border border-border bg-secondary px-2.5 py-1 text-[11px] text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
                   >
                     {suggestion}
                   </button>

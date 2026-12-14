@@ -435,7 +435,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     );
 
     expect(screen.getByTestId('loop-max-iters-loop_1').textContent).toContain(
-      'max 5 iters',
+      'max 5 rounds',
     );
     expect(screen.getByTestId('loop-timeout-loop_1').textContent).toContain(
       '2m',
@@ -447,7 +447,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       screen.getByTestId('loop-predicate-count-loop_1').textContent,
     ).toContain('1 predicate');
     expect(screen.getByTestId('node-iteration-loop_1').textContent).toBe(
-      'iter 2 / 5',
+      'round 2 / 5',
     );
     expect(screen.getByTestId('node-break-reason-loop_1').textContent).toBe(
       'Data condition #1 met',
@@ -553,12 +553,12 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     // Sober inner container (no neon grid lines or HUD stickers)
     const grid = screen.getByTestId('loop-package-grid-loop_pkg');
     expect(grid.className).not.toContain('prometheon-loop-grid');
-    expect(grid.className).toContain('bg-[#0d0e12]/90');
+    expect(grid.className).toContain('bg-muted');
     expect(grid.textContent).not.toContain('LOOP EXECUTION GRID • 20px');
     expect(grid.textContent).not.toContain('LoopBack → feedback');
     const loopRoot = screen.getByTestId('node-card-loop_pkg');
     expect(loopRoot.className).toContain('border-dashed');
-    expect(loopRoot.className).toContain('border-zinc-700/80');
+    expect(loopRoot.className).toContain('border-border');
 
     // Empty-grid hint & step count pill when packagedStepCount === 0
     expect(screen.getByTestId('loop-step-count-loop_pkg').textContent).toBe(
@@ -572,7 +572,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
 
     // Iteration progress bar at 0 / 5
     expect(screen.getByTestId('node-iteration-loop_pkg').textContent).toBe(
-      'iter 0 / 5',
+      'round 0 / 5',
     );
     const initialProgress = screen.getByTestId(
       'loop-iteration-progress-loop_pkg',
@@ -665,7 +665,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     );
     expect(screen.queryByTestId('loop-empty-grid-hint-loop_pkg')).toBeNull();
     expect(screen.getByTestId('node-iteration-loop_pkg').textContent).toBe(
-      'iter 3 / 5',
+      'round 3 / 5',
     );
     const activeProgress = screen.getByTestId(
       'loop-iteration-progress-loop_pkg',
@@ -1166,7 +1166,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     );
     const agentCard = screen.getByTestId('node-card-agent_sober');
     expect(agentCard.className).toContain('w-[212px]');
-    expect(agentCard.className).toContain('bg-[#16171c]');
+    expect(agentCard.className).toContain('bg-card');
     expect(agentCard.getAttribute('data-agent-id')).toBe('agt_shared_backend');
     unmountAgent();
 
@@ -1193,7 +1193,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     );
     const inputCard = screen.getByTestId('node-card-input_sober');
     expect(inputCard.className).toContain('w-[204px]');
-    expect(inputCard.className).toContain('bg-[#16171c]');
+    expect(inputCard.className).toContain('bg-card');
     unmountInput();
 
     const autoGate: FlowNode = {
@@ -1260,6 +1260,6 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     );
     expect(
       screen.getByTestId('turn-group-container-turn-sober').className,
-    ).toContain('bg-[#121317]/90');
+    ).toContain('border-border');
   });
 });

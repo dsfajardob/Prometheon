@@ -90,7 +90,7 @@ function formatAgentOptionLabel(
 export function BaseFlowSlotNode(
   props: NodeProps<BaseFlowSlotFlowNode>,
 ): ReactElement {
-  const { data, selected } = props;
+  const { id, data, selected } = props;
   const {
     stepBadge,
     slot,
@@ -180,16 +180,16 @@ export function BaseFlowSlotNode(
     (readiness === undefined || readiness === null || readiness.valid);
 
   const borderClass = selected
-    ? 'border-cyan-400 ring-2 ring-cyan-400/30'
+    ? 'border-primary'
     : hasBlockingError
-      ? 'border-rose-500/75'
+      ? 'border-status-error/70'
       : hasWarning
-        ? 'border-amber-500/70'
+        ? 'border-status-warning/70'
         : isReady
-          ? 'border-emerald-500/55'
+          ? 'border-status-success/55'
           : isLoopMember
-            ? 'border-violet-500/50 hover:border-violet-400/70'
-            : 'border-slate-700/90 hover:border-slate-600';
+            ? 'border-status-accent/50 hover:border-status-accent/75'
+            : 'border-border hover:border-border-strong';
 
   const selectValue = assignedAgent !== null ? assignedAgent.id : '';
   const assignedMissingFromList =
@@ -209,7 +209,7 @@ export function BaseFlowSlotNode(
       data-selected={selected ? 'true' : 'false'}
       data-testid={`base-flow-slot-${slot.slot_key}`}
       className={joinClassNames(
-        'relative flex w-[310px] flex-col rounded-xl border bg-slate-900/95 text-slate-100 shadow-xl transition-colors',
+        'prometheon-node-card relative flex w-[310px] flex-col rounded-xl border bg-card text-card-foreground transition-[border-color,box-shadow,background-color]',
         borderClass,
       )}
     >
@@ -218,13 +218,19 @@ export function BaseFlowSlotNode(
         type="target"
         position={Position.Left}
         id="in"
-        className="!h-2.5 !w-2.5 !border-2 !border-slate-950 !bg-cyan-400"
+        data-port-direction="Input"
+        data-port-node-id={id}
+        data-port-id="in"
+        className="prometheon-port-handle !pointer-events-auto"
       />
       <Handle
         type="source"
         position={Position.Right}
         id="out"
-        className="!h-2.5 !w-2.5 !border-2 !border-slate-950 !bg-cyan-400"
+        data-port-direction="Output"
+        data-port-node-id={id}
+        data-port-id="out"
+        className="prometheon-port-handle !pointer-events-auto"
       />
 
       {/* Optional Loop Handles for Loop Members (e.g. Developer ⇄ QA Reviewer) */}
@@ -234,34 +240,42 @@ export function BaseFlowSlotNode(
             type="target"
             position={Position.Top}
             id="loop-in"
-            className="!h-2.5 !w-2.5 !border-2 !border-slate-950 !bg-amber-400"
+            data-port-direction="Input"
+            data-port-node-id={id}
+            data-port-id="loop-in"
+            data-port-feedback="true"
+            className="prometheon-port-handle !pointer-events-auto"
           />
           <Handle
             type="source"
             position={Position.Bottom}
             id="loop-out"
-            className="!h-2.5 !w-2.5 !border-2 !border-slate-950 !bg-amber-400"
+            data-port-direction="Output"
+            data-port-node-id={id}
+            data-port-id="loop-out"
+            data-port-feedback="true"
+            className="prometheon-port-handle !pointer-events-auto"
           />
         </>
       ) : null}
 
       {/* Header */}
-      <header className="flex flex-col gap-2 border-b border-slate-800/90 px-3.5 py-2.5">
+      <header className="flex flex-col gap-2 border-b border-border px-3.5 py-2.5">
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <span
               data-testid={`base-flow-step-badge-${slot.slot_key}`}
               className={joinClassNames(
-                'inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-md border px-1.5 font-mono text-[11px] font-semibold',
+                'inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-md border px-1.5 font-mono text-[11px] font-semibold tabular-nums',
                 isLoopMember
-                  ? 'border-violet-500/50 bg-violet-500/15 text-violet-200'
-                  : 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200',
+                  ? 'border-status-accent/45 bg-status-accent/12 text-status-accent'
+                  : 'border-status-running/45 bg-status-running/12 text-status-running',
               )}
             >
               {stepBadge}
             </span>
             <div className="min-w-0">
-              <h3 className="truncate text-sm font-semibold leading-5 tracking-tight text-slate-100">
+              <h3 className="truncate text-sm font-semibold leading-5 tracking-tight text-card-foreground">
                 {slot.label}
               </h3>
             </div>
@@ -269,14 +283,20 @@ export function BaseFlowSlotNode(
 
           <div className="flex shrink-0 items-center gap-1">
             {isLoopMember ? (
-              <Badge tone="accent" testId={`base-flow-loop-badge-${slot.slot_key}`}>
+              <Badge
+                tone="accent"
+                testId={`base-flow-loop-badge-${slot.slot_key}`}
+              >
                 <Repeat className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                 <span>Loop</span>
               </Badge>
             ) : null}
 
             {isReady ? (
-              <Badge tone="success" testId={`base-flow-ready-${slot.slot_key}`}>
+              <Badge
+                tone="success"
+                testId={`base-flow-ready-${slot.slot_key}`}
+              >
                 <CircleCheck
                   className="h-2.5 w-2.5 shrink-0"
                   aria-hidden="true"
@@ -284,7 +304,10 @@ export function BaseFlowSlotNode(
                 <span>Ready</span>
               </Badge>
             ) : hasBlockingError ? (
-              <Badge tone="danger" testId={`base-flow-status-${slot.slot_key}`}>
+              <Badge
+                tone="danger"
+                testId={`base-flow-status-${slot.slot_key}`}
+              >
                 <CircleAlert
                   className="h-2.5 w-2.5 shrink-0"
                   aria-hidden="true"
@@ -292,7 +315,10 @@ export function BaseFlowSlotNode(
                 <span>Invalid</span>
               </Badge>
             ) : hasWarning ? (
-              <Badge tone="warning" testId={`base-flow-status-${slot.slot_key}`}>
+              <Badge
+                tone="warning"
+                testId={`base-flow-status-${slot.slot_key}`}
+              >
                 <TriangleAlert
                   className="h-2.5 w-2.5 shrink-0"
                   aria-hidden="true"
@@ -300,14 +326,17 @@ export function BaseFlowSlotNode(
                 <span>Warning</span>
               </Badge>
             ) : (
-              <Badge tone="neutral" testId={`base-flow-status-${slot.slot_key}`}>
+              <Badge
+                tone="neutral"
+                testId={`base-flow-status-${slot.slot_key}`}
+              >
                 {slot.required ? 'Required' : 'Optional'}
               </Badge>
             )}
           </div>
         </div>
 
-        <p className="text-[11px] leading-4 text-slate-400">
+        <p className="text-[11px] leading-4 text-muted-foreground">
           {slot.description}
         </p>
 
@@ -325,7 +354,7 @@ export function BaseFlowSlotNode(
           ) : (
             <span
               data-testid={`base-flow-required-output-${slot.slot_key}`}
-              className="inline-flex items-center rounded-full border border-slate-700 bg-slate-950/90 px-2 py-0.5 text-[11px] font-medium leading-4 text-slate-300"
+              className="inline-flex items-center rounded-full border border-border bg-secondary px-2 py-0.5 text-[11px] font-medium leading-4 text-secondary-foreground"
             >
               Any output
             </span>
@@ -341,7 +370,7 @@ export function BaseFlowSlotNode(
         >
           <label
             htmlFor={selectId}
-            className="text-[11px] font-medium uppercase tracking-wider text-slate-400"
+            className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
           >
             Assigned Agent
           </label>
@@ -353,12 +382,12 @@ export function BaseFlowSlotNode(
             onChange={handleSelectChange}
             onMouseDown={stopCanvasPropagation}
             className={joinClassNames(
-              'nodrag nopan h-8 w-full rounded-md border bg-slate-950 px-2.5 text-xs text-slate-100 transition-colors focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/25 disabled:cursor-not-allowed disabled:opacity-50',
+              'nodrag nopan h-8 w-full rounded-md border bg-muted px-2.5 text-xs text-foreground transition-colors focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50',
               hasBlockingError
-                ? 'border-rose-500/70'
+                ? 'border-status-error/70'
                 : hasWarning
-                  ? 'border-amber-500/70'
-                  : 'border-slate-700 hover:border-slate-600',
+                  ? 'border-status-warning/70'
+                  : 'border-input hover:border-border-strong',
             )}
           >
             <option value="">Unassigned — select an agent...</option>
@@ -385,7 +414,7 @@ export function BaseFlowSlotNode(
         ) : (
           <div
             data-testid={`base-flow-slot-empty-${slot.slot_key}`}
-            className="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 px-3 py-2.5 text-center text-[11px] text-slate-500"
+            className="rounded-lg border border-dashed border-border bg-muted/60 px-3 py-2.5 text-center text-[11px] text-muted-foreground"
           >
             Select an agent above to bind this role slot.
           </div>
@@ -403,18 +432,18 @@ export function BaseFlowSlotNode(
                 className={joinClassNames(
                   'flex items-start gap-1.5 rounded-md border px-2 py-1.5 text-[11px] leading-4',
                   issue.severity === 'error'
-                    ? 'border-rose-500/45 bg-rose-950/50 text-rose-200'
-                    : 'border-amber-500/45 bg-amber-950/45 text-amber-200',
+                    ? 'border-status-error/45 bg-status-error/12 text-status-error'
+                    : 'border-status-warning/45 bg-status-warning/12 text-status-warning',
                 )}
               >
                 {issue.severity === 'error' ? (
                   <CircleAlert
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400"
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-error"
                     aria-hidden="true"
                   />
                 ) : (
                   <TriangleAlert
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400"
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-warning"
                     aria-hidden="true"
                   />
                 )}
@@ -431,7 +460,7 @@ export function BaseFlowSlotNode(
 export function BaseFlowTerminalNode(
   props: NodeProps<BaseFlowTerminalFlowNode>,
 ): ReactElement {
-  const { data, selected } = props;
+  const { id, data, selected } = props;
   const { terminalKind, title, subtitle, detail } = data;
 
   let badgeLabel: string;
@@ -442,18 +471,20 @@ export function BaseFlowTerminalNode(
   switch (terminalKind) {
     case 'input':
       badgeLabel = 'Input';
-      accentIconClass = 'border-sky-500/40 bg-sky-500/15 text-sky-300';
+      accentIconClass =
+        'border-status-running/40 bg-status-running/12 text-status-running';
       accentBorderClass = selected
-        ? 'border-sky-400 ring-2 ring-sky-400/30'
-        : 'border-sky-500/40 hover:border-sky-400/70';
+        ? 'border-primary'
+        : 'border-status-running/40 hover:border-status-running/70';
       icon = <FileText className="h-4 w-4" aria-hidden="true" />;
       break;
     case 'output':
       badgeLabel = 'Output';
-      accentIconClass = 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300';
+      accentIconClass =
+        'border-status-success/40 bg-status-success/12 text-status-success';
       accentBorderClass = selected
-        ? 'border-emerald-400 ring-2 ring-emerald-400/30'
-        : 'border-emerald-500/40 hover:border-emerald-400/70';
+        ? 'border-primary'
+        : 'border-status-success/40 hover:border-status-success/70';
       icon = <FolderOutput className="h-4 w-4" aria-hidden="true" />;
       break;
     default:
@@ -466,7 +497,7 @@ export function BaseFlowTerminalNode(
       data-selected={selected ? 'true' : 'false'}
       data-testid={`base-flow-terminal-${terminalKind}`}
       className={joinClassNames(
-        'relative flex w-[220px] flex-col gap-2 rounded-xl border bg-slate-900/90 px-3.5 py-3 text-slate-100 shadow-lg transition-colors',
+        'prometheon-node-card relative flex w-[220px] flex-col gap-2 rounded-xl border bg-card px-3.5 py-3 text-card-foreground transition-[border-color,box-shadow,background-color]',
         accentBorderClass,
       )}
     >
@@ -475,14 +506,21 @@ export function BaseFlowTerminalNode(
           type="target"
           position={Position.Left}
           id="in"
-          className="!h-2.5 !w-2.5 !border-2 !border-slate-950 !bg-emerald-400"
+          data-port-direction="Input"
+          data-port-node-id={id}
+          data-port-id="in"
+          data-port-exit="true"
+          className="prometheon-port-handle !pointer-events-auto"
         />
       ) : (
         <Handle
           type="source"
           position={Position.Right}
           id="out"
-          className="!h-2.5 !w-2.5 !border-2 !border-slate-950 !bg-sky-400"
+          data-port-direction="Output"
+          data-port-node-id={id}
+          data-port-id="out"
+          className="prometheon-port-handle !pointer-events-auto"
         />
       )}
 
@@ -501,11 +539,11 @@ export function BaseFlowTerminalNode(
           <Badge tone={terminalKind === 'input' ? 'info' : 'success'}>
             {badgeLabel}
           </Badge>
-          <h3 className="mt-1 text-xs font-semibold leading-4 tracking-tight text-slate-100">
+          <h3 className="mt-1 text-xs font-semibold leading-4 tracking-tight text-card-foreground">
             {title}
           </h3>
           {subtitle !== undefined && subtitle.trim().length > 0 ? (
-            <p className="mt-0.5 text-[11px] leading-4 text-slate-400">
+            <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">
               {subtitle}
             </p>
           ) : null}
@@ -513,7 +551,7 @@ export function BaseFlowTerminalNode(
       </div>
 
       {detail !== undefined && detail.trim().length > 0 ? (
-        <p className="truncate rounded border border-slate-800 bg-slate-950/80 px-2 py-1 font-mono text-[10px] text-slate-300">
+        <p className="truncate rounded border border-border bg-muted px-2 py-1 font-mono text-[10px] text-foreground">
           {detail}
         </p>
       ) : null}

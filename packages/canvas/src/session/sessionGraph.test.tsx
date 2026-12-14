@@ -151,7 +151,7 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
       expect(GRAPH_COLUMN_SPACING - GRAPH_TURN_CARD_WIDTH).toBe(150);
     }
 
-    // Verify talk-* edges use talk-out -> talk-in and sober muted amber curve without loud Talk label banner
+    // Verify talk-* edges use talk-out -> talk-in and conversational violet curve for the inspected turn
     const talkEdges = topology.edges.filter((e) => e.id.startsWith('talk-'));
     expect(talkEdges.length).toBeGreaterThan(0);
     for (const talkEdge of talkEdges) {
@@ -159,10 +159,10 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
       expect(talkEdge.sourceHandle).toBe('talk-out');
       expect(talkEdge.targetHandle).toBe('talk-in');
       expect(talkEdge.label).toBeUndefined();
-      expect(talkEdge.style?.stroke).toBe('#d97706');
-      expect(talkEdge.style?.strokeOpacity).toBe(0.45);
-      expect(talkEdge.style?.strokeWidth).toBe(1.35);
-      expect(talkEdge.style?.strokeDasharray).toBe('3 4');
+      expect(talkEdge.style?.stroke).toBe('var(--status-accent)');
+      expect(talkEdge.style?.strokeOpacity).toBe(0.55);
+      expect(talkEdge.style?.strokeWidth).toBe(1.4);
+      expect(talkEdge.style?.strokeDasharray).toBe('4 4');
     }
 
     const forwardEdges = topology.edges.filter(
@@ -284,7 +284,7 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
       target: { value: 'tokens' },
     });
     expect(screen.getByTestId('graph-node-trn_calc_r2').className).toContain(
-      'border-amber-500/60',
+      'border-status-warning/60',
     );
 
     // Talk lines toggle
@@ -297,9 +297,9 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
 
     // Follow toggle, Tidy reset layout button, and Fit button
     const followBtn = screen.getByTestId('session-graph-follow');
-    expect(followBtn.className).not.toContain('border-emerald-500/50');
+    expect(followBtn.className).not.toContain('border-status-success/50');
     fireEvent.click(followBtn);
-    expect(followBtn.className).toContain('border-emerald-500/50');
+    expect(followBtn.className).toContain('border-status-success/50');
 
     const tidyBtn = screen.getByTestId('session-graph-reset-layout');
     expect(tidyBtn.textContent).toContain('Tidy');
@@ -349,25 +349,25 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
       screen.getByTestId('session-graph-loop-verifiers-trn_calc_3').textContent,
     ).toContain('QA');
 
-    // Noisy inline "consults ..." text is replaced by bottom consult strip with vertical dotted connector ticks
+    // Noisy inline "consults ..." text and orphan floor strips are replaced by on-agent "Can talk" footers
     const turn2Node = screen.getByTestId('graph-node-trn_calc_2');
     expect(turn2Node.textContent).not.toContain('consults ');
-    const consultStrip2 = screen.getByTestId('graph-turn-consult-strip-trn_calc_2');
     expect(
-      consultStrip2.querySelectorAll('.border-dotted.border-amber-500\\/60')
-        .length,
-    ).toBeGreaterThan(0);
+      screen.getByTestId('graph-agent-can-talk-trn_calc_2-agt_starter_architect')
+        .textContent,
+    ).toContain('Can talk');
 
-    // Toggling talk lines off hides the vertical dotted connector ticks while preserving chips
+    // Toggling talk lines off hides the on-agent "Can talk" footers cleanly
     fireEvent.click(screen.getByTestId('graph-toggle-talk-lines'));
     expect(
-      consultStrip2.querySelectorAll('.border-dotted.border-amber-500\\/60'),
-    ).toHaveLength(0);
+      screen.queryByTestId(
+        'graph-agent-can-talk-trn_calc_2-agt_starter_architect',
+      ),
+    ).toBeNull();
     fireEvent.click(screen.getByTestId('graph-toggle-talk-lines'));
     expect(
-      consultStrip2.querySelectorAll('.border-dotted.border-amber-500\\/60')
-        .length,
-    ).toBeGreaterThan(0);
+      screen.getByTestId('graph-agent-can-talk-trn_calc_2-agt_starter_architect'),
+    ).toBeDefined();
 
     // Clicking a bottom consult chip jumps to & inspects the target agent's turn
     const backendChip = screen.getByTestId(
@@ -438,10 +438,10 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     ).toContain('Same agent · active in 3 turns');
     expect(
       screen.getByTestId('graph-turn-agent-trn_calc_5-agt_starter_pm').className,
-    ).toContain('ring-amber-400/50');
+    ).toContain('ring-status-warning/50');
     expect(
       screen.getByTestId('graph-turn-consult-chip-trn_calc_3-PM').className,
-    ).toContain('ring-amber-400/50');
+    ).toContain('ring-status-accent/50');
 
     // 2. Architect active in 2 turns -> badge + Turn 2 working card + Turn 1 consult chip highlight
     fireEvent.click(
@@ -453,11 +453,11 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     expect(
       screen.getByTestId('graph-turn-agent-trn_calc_2-agt_starter_architect')
         .className,
-    ).toContain('ring-amber-400/50');
+    ).toContain('ring-status-warning/50');
     expect(
       screen.getByTestId('graph-turn-consult-chip-trn_calc_1-Architect')
         .className,
-    ).toContain('ring-amber-400/50');
+    ).toContain('ring-status-accent/50');
 
     // 3. Backend Dev active in 4 turns -> badge + R2/3 working cards + Turn 2 consult chip highlight
     fireEvent.click(
@@ -469,15 +469,15 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     expect(
       screen.getByTestId('graph-turn-agent-trn_calc_r2-agt_starter_backend')
         .className,
-    ).toContain('ring-amber-400/50');
+    ).toContain('ring-status-warning/50');
     expect(
       screen.getByTestId('graph-turn-agent-trn_calc_3-agt_starter_backend')
         .className,
-    ).toContain('ring-amber-400/50');
+    ).toContain('ring-status-warning/50');
     expect(
       screen.getByTestId('graph-turn-consult-chip-trn_calc_2-Backend Dev')
         .className,
-    ).toContain('ring-amber-400/50');
+    ).toContain('ring-status-accent/50');
   });
 
   it('maintains zero bounding-box collisions and readable fitView zoom across 1280x800, 1440x900, 1920x1080, and 2560x1440', () => {

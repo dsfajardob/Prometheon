@@ -270,25 +270,28 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     if (firstForward !== undefined && firstLoopBack !== undefined) {
       const rfForward = toReactFlowEdge(firstForward);
       expect(rfForward.animated).toBe(false);
-      expect(rfForward.style?.stroke).toBe('#64748b');
+      expect(rfForward.style?.stroke).toBe('var(--edge-default)');
       expect(toReactFlowEdge(firstForward, { selected: true }).style?.stroke).toBe(
-        '#38bdf8',
+        'var(--edge-active)',
       );
       expect(
         toReactFlowEdge(firstForward, { isInternalLoopEdge: true }).style?.stroke,
-      ).toBe('#94a3b8');
+      ).toBe('var(--edge-internal)');
 
       const rfLoopBack = toReactFlowEdge(firstLoopBack);
       expect(rfLoopBack.animated).toBe(false);
       expect(rfLoopBack.label).toBeUndefined();
-      expect(rfLoopBack.style?.stroke).toBe('#d97706');
+      expect(rfLoopBack.style?.stroke).toBe('var(--status-warning)');
       expect(rfLoopBack.style?.strokeDasharray).toBe('5 4');
 
       const rfSelectedLoopBack = toReactFlowEdge(firstLoopBack, {
         selected: true,
       });
       expect(rfSelectedLoopBack.label).toBe('LoopBack');
-      expect(rfSelectedLoopBack.style?.stroke).toBe('#f59e0b');
+      expect(rfSelectedLoopBack.style?.stroke).toBe('var(--status-warning)');
+      expect(
+        toReactFlowEdge(firstForward, { executing: true }).className,
+      ).toContain('prometheon-edge-executing');
     }
 
     expect(screen.getByTestId('node-card-loop-controller')).toBeTruthy();
@@ -926,7 +929,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     expect(continueEdge?.source).toBe('__visual_loop_router__loop-controller');
     expect(continueEdge?.sourceHandle).toBe('router-out');
     expect(continueEdge?.target).toBe('harness-loop-body');
-    expect(continueEdge?.style?.stroke).toBe('#71717a');
+    expect(continueEdge?.style?.stroke).toBe('var(--edge-internal)');
     expect(continueEdge?.style?.strokeDasharray).toBe('4 3');
 
     const feedbackEdge = topology.rfEdges.find(
@@ -935,7 +938,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     expect(feedbackEdge?.target).toBe('__visual_loop_router__loop-controller');
     expect(feedbackEdge?.targetHandle).toBe('router-feedback');
     expect(feedbackEdge?.label).toBeUndefined();
-    expect(feedbackEdge?.style?.stroke).toBe('#d97706');
+    expect(feedbackEdge?.style?.stroke).toBe('var(--status-warning)');
     expect(feedbackEdge?.style?.strokeOpacity).toBe(0.5);
     expect(feedbackEdge?.style?.strokeDasharray).toBe('4 4');
   });

@@ -1,31 +1,127 @@
-import type { ReactElement, ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import { Button } from './Button';
+import { cn, isEditableElementFocused } from './classNames';
 
 export interface DrawerShellProps {
   readonly title: string;
-  readonly subtitle?: string;
+  readonly subtitle?: string | undefined;
   readonly onClose: () => void;
-  readonly headerActions?: ReactNode;
+  readonly headerActions?: ReactNode | undefined;
   readonly children: ReactNode;
-  readonly testId?: string;
+  readonly testId?: string | undefined;
+  readonly resizable?: boolean | undefined;
+  readonly defaultWidth?: number | undefined;
+  readonly minWidth?: number | undefined;
+  readonly maxWidth?: number | undefined;
 }
 
 export function DrawerShell(props: DrawerShellProps): ReactElement {
-  const { title, subtitle, onClose, headerActions, children, testId } = props;
+  const {
+    title,
+    subtitle,
+    onClose,
+    headerActions,
+    children,
+    testId,
+    resizable = true,
+    defaultWidth = 420,
+    minWidth = 320,
+    maxWidth = 560,
+  } = props;
+
+  const [widthPx, setWidthPx] = useState<number>(defaultWidth);
+  const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(
+    null,
+  );
+
+  useEffect(() => {
+    function handleKeyDown(event: globalThis.KeyboardEvent): void {
+      if (event.key !== 'Escape' || event.defaultPrevented) {
+        return;
+      }
+      if (isEditableElementFocused(event.target)) {
+        return;
+      }
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector('[role="dialog"], [role="alertdialog"]') !== null
+      ) {
+        return;
+      }
+      event.preventDefault();
+      onClose();
+    }
+
+    window.addEventListener('keydown', handleKeyDown);
+    return (): void => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [onClose]);
+
+  const handleResizeStart = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>): void => {
+      if (!resizable) {
+        return;
+      }
+      event.preventDefault();
+      dragStateRef.current = {
+        startX: event.clientX,
+        startWidth: widthPx,
+      };
+
+      function handleMouseMove(moveEvent: globalThis.MouseEvent): void {
+        const drag = dragStateRef.current;
+        if (drag === null) {
+          return;
+        }
+        const delta = drag.startX - moveEvent.clientX;
+        const clamped = Math.max(
+          minWidth,
+          Math.min(maxWidth, Math.round(drag.startWidth + delta)),
+        );
+        setWidthPx(clamped);
+      }
+
+      function handleMouseUp(): void {
+        dragStateRef.current = null;
+        window.removeEventListener('mousemove', handleMouseMove);
+        window.removeEventListener('mouseup', handleMouseUp);
+      }
+
+      window.addEventListener('mousemove', handleMouseMove);
+      window.addEventListener('mouseup', handleMouseUp);
+    },
+    [maxWidth, minWidth, resizable, widthPx],
+  );
 
   return (
     <aside
       aria-label={title}
-      data-testid={testId}
-      className="w-[480px] max-w-[45vw] h-full border-l border-zinc-800 bg-[#0b0b0d] flex flex-col text-zinc-100 shadow-2xl"
+      {...(testId !== undefined ? { 'data-testid': testId } : {})}
+      style={{ width: `${String(widthPx)}px` }}
+      className={cn(
+        'relative flex h-full max-w-[45vw] shrink-0 flex-col border-l border-border bg-background text-foreground shadow-lg',
+      )}
     >
-      <header className="flex items-start justify-between gap-3 border-b border-zinc-800 bg-[#121215] px-4 py-3">
+      {resizable ? (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize inspector drawer"
+          data-testid="drawer-resize-handle"
+          onMouseDown={handleResizeStart}
+          className="absolute inset-y-0 -left-1 w-2 cursor-col-resize transition-colors hover:bg-primary/30 active:bg-primary/50"
+        />
+      ) : null}
+
+      <header className="flex items-start justify-between gap-3 border-b border-border bg-card px-4 py-3">
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
+          <h2 className="truncate text-sm font-semibold tracking-tight text-card-foreground">
             {title}
           </h2>
           {subtitle !== undefined && subtitle.length > 0 ? (
-            <p className="mt-0.5 truncate font-mono text-xs text-zinc-400">
+            <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
               {subtitle}
             </p>
           ) : null}
@@ -36,11 +132,12 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
           ) : null}
           <Button
             variant="ghost"
-            size="sm"
-            onClick={onClose}
+            size="icon-sm"
+            onClick={(): void => {
+              onClose();
+            }}
             ariaLabel="Close drawer"
-            title="Close"
-            className="px-1.5"
+            title="Close (Esc)"
           >
             <svg
               aria-hidden="true"
@@ -49,14 +146,15 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
               stroke="currentColor"
               strokeWidth={1.75}
               strokeLinecap="round"
-              className="h-3.5 w-3.5"
             >
               <path d="M4 4l8 8M12 4l-8 8" />
             </svg>
           </Button>
         </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
+      <div className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto p-4">
+        {children}
+      </div>
     </aside>
   );
 }

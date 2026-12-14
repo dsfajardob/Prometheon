@@ -25,7 +25,10 @@ import type {
   PortId,
   ValidationError,
 } from '@prometheon/contracts';
-import { turnRoundFlowEngine } from './flowEngineClass';
+import {
+  deriveDefaultStepOutputName,
+  turnRoundFlowEngine,
+} from './flowEngineClass';
 import { getHarnessClass } from './harnessClasses';
 import {
   detectLoopExecutionGroups,
@@ -67,6 +70,14 @@ export interface FlowRoundPatch {
   readonly auto_advance?: boolean | undefined;
 }
 
+export interface FlowStepPatch {
+  readonly title?: string | undefined;
+  readonly description?: string | undefined;
+  readonly output_name?: string | null | undefined;
+  readonly output_kind?: OutputKind | null | undefined;
+  readonly conversation_turns?: number | null | undefined;
+}
+
 export interface FlowGraphStoreState {
   readonly flowId: FlowId;
   readonly name: string;
@@ -78,10 +89,12 @@ export interface FlowGraphStoreState {
   readonly validationErrors: readonly ValidationError[];
   readonly lastConnectionError: string | null;
   readonly isDirty: boolean;
+  readonly undoStack: readonly FlowGraph[];
   readonly loadFlow: (graph: FlowGraph) => void;
   readonly setMetadata: (name: string, description: string) => void;
   readonly addFlowTurn: (title: string, description?: string) => FlowTurnDef;
   readonly renameFlowTurn: (turnId: string, title: string) => void;
+  readonly updateFlowStep: (stepId: string, patch: FlowStepPatch) => void;
   readonly removeFlowTurn: (turnId: string) => void;
   readonly assignNodeToTurn: (nodeId: NodeId, turnId: string | null) => void;
   readonly moveTurnNodes: (turnId: string, dx: number, dy: number) => void;
@@ -109,7 +122,19 @@ export interface FlowGraphStoreState {
   readonly updateNodePositions: (
     updates: readonly NodePositionUpdate[],
   ) => void;
+  readonly duplicateNode: (nodeId: NodeId) => FlowNode | null;
   readonly removeNode: (nodeId: NodeId) => void;
+  readonly removeNodes: (nodeIds: readonly NodeId[]) => number;
+  readonly undoGraphMutation: () => boolean;
+  readonly toggleNodeConsultPartner: (
+    nodeId: NodeId,
+    partnerName: string,
+  ) => void;
+  readonly clearNodeConsultPartners: (nodeId: NodeId) => void;
+  readonly toggleWirelessDataLink: (
+    sourceNodeId: NodeId,
+    targetNodeId: NodeId,
+  ) => ConnectEdgeResult;
   readonly connectEdge: (params: ConnectEdgeParams) => ConnectEdgeResult;
   readonly updateEdgeModeAndInteraction: (
     edgeId: string,
@@ -490,6 +515,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     validationErrors: validateFlowGraph(initialFlow),
     lastConnectionError: null,
     isDirty: false,
+    undoStack: [],
 
     loadFlow(graph: FlowGraph): void {
       const nodes = [...graph.nodes];
@@ -515,6 +541,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         ),
         lastConnectionError: null,
         isDirty: false,
+        undoStack: [],
       });
     },
 
@@ -544,13 +571,18 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         suffix += 1;
       }
       const trimmedTitle = title.trim();
+      const resolvedTitle =
+        trimmedTitle.length > 0 ? trimmedTitle : `${String(nextOrder)} Step ${String(nextOrder)}`;
       const newTurn: FlowTurnDef = {
         id: candidateId,
         order_index: nextOrder,
-        title:
-          trimmedTitle.length > 0 ? trimmedTitle : `Turn ${String(nextOrder)}`,
+        title: resolvedTitle,
         description: description?.trim() ?? '',
+        output_name: deriveDefaultStepOutputName(resolvedTitle, nextOrder),
+        output_kind: 'Text',
+        conversation_turns: null,
       };
+      const snapshot = buildFlowGraph(state);
       const nextMeta: FlowGraphUiMeta = {
         turns: [...existingTurns, newTurn],
         is_template: state.flowUiMeta?.is_template ?? false,
@@ -568,6 +600,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       set({
         flowUiMeta: nextMeta,
         isDirty: true,
+        undoStack: [...state.undoStack.slice(-14), snapshot],
       });
       return newTurn;
     },
@@ -587,6 +620,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         if (existingTurn === undefined || existingTurn.title === trimmedTitle) {
           return state;
         }
+        const snapshot = buildFlowGraph(state);
         return {
           flowUiMeta: {
             ...state.flowUiMeta,
@@ -595,6 +629,82 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
             ),
           },
           isDirty: true,
+          undoStack: [...state.undoStack.slice(-14), snapshot],
+        };
+      });
+    },
+
+    updateFlowStep(stepId: string, patch: FlowStepPatch): void {
+      set((state) => {
+        if (state.flowUiMeta === null) {
+          return state;
+        }
+        const existing = state.flowUiMeta.turns.find(
+          (turn) => turn.id === stepId,
+        );
+        if (existing === undefined) {
+          return state;
+        }
+
+        const nextTitle =
+          patch.title !== undefined && patch.title.trim().length > 0
+            ? patch.title.trim()
+            : existing.title;
+        const nextDescription =
+          patch.description !== undefined
+            ? patch.description.trim()
+            : existing.description;
+        const nextOutputName =
+          patch.output_name !== undefined
+            ? patch.output_name !== null && patch.output_name.trim().length > 0
+              ? patch.output_name
+                  .trim()
+                  .replace(/\s+/g, '_')
+                  .replace(/[^a-zA-Z0-9_.-]/g, '')
+              : null
+            : (existing.output_name ?? null);
+        const nextOutputKind =
+          patch.output_kind !== undefined
+            ? patch.output_kind
+            : (existing.output_kind ?? null);
+        const nextConversationTurns =
+          patch.conversation_turns !== undefined
+            ? patch.conversation_turns !== null &&
+              Number.isFinite(patch.conversation_turns) &&
+              patch.conversation_turns >= 1
+              ? Math.floor(patch.conversation_turns)
+              : null
+            : (existing.conversation_turns ?? null);
+
+        if (
+          nextTitle === existing.title &&
+          nextDescription === existing.description &&
+          nextOutputName === (existing.output_name ?? null) &&
+          nextOutputKind === (existing.output_kind ?? null) &&
+          nextConversationTurns === (existing.conversation_turns ?? null)
+        ) {
+          return state;
+        }
+
+        const snapshot = buildFlowGraph(state);
+        return {
+          flowUiMeta: {
+            ...state.flowUiMeta,
+            turns: state.flowUiMeta.turns.map((turn) =>
+              turn.id === stepId
+                ? {
+                    ...turn,
+                    title: nextTitle,
+                    description: nextDescription,
+                    output_name: nextOutputName,
+                    output_kind: nextOutputKind,
+                    conversation_turns: nextConversationTurns,
+                  }
+                : turn,
+            ),
+          },
+          isDirty: true,
+          undoStack: [...state.undoStack.slice(-14), snapshot],
         };
       });
     },
@@ -1217,6 +1327,70 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       });
     },
 
+    duplicateNode(nodeId: NodeId): FlowNode | null {
+      const state = get();
+      const source = state.nodes.find((node) => node.id === nodeId);
+      if (
+        source === undefined ||
+        'Start' in source.kind ||
+        'End' in source.kind
+      ) {
+        return null;
+      }
+      const nextId = generateUniqueNodeId(state.nodes, `${source.id}-copy`);
+      const candX = snapToGrid(source.position.x);
+      let candY = snapToGrid(source.position.y + 140);
+      let dupGuard = 0;
+      while (
+        dupGuard < 24 &&
+        state.nodes.some(
+          (node) =>
+            Math.abs(node.position.x - candX) < 220 &&
+            Math.abs(node.position.y - candY) < 120,
+        )
+      ) {
+        candY = snapToGrid(candY + 140);
+        dupGuard += 1;
+      }
+      const clonedNode: FlowNode = {
+        id: nextId,
+        label: `${source.label} (Copy)`,
+        position: {
+          x: candX,
+          y: candY,
+        },
+        kind: structuredClone(source.kind),
+        inputs: structuredClone(source.inputs),
+        outputs: structuredClone(source.outputs),
+        ...(source.ui_meta !== undefined
+          ? {
+              ui_meta: {
+                ...structuredClone(source.ui_meta),
+                loop_member_ids: null,
+              },
+            }
+          : {}),
+      };
+      const snapshot = buildFlowGraph(state);
+      const nextNodes = [...state.nodes, clonedNode];
+      const nextGraph = buildFlowGraph({
+        flowId: state.flowId,
+        name: state.name,
+        description: state.description,
+        flowUiMeta: state.flowUiMeta,
+        nodes: nextNodes,
+        edges: state.edges,
+      });
+      set({
+        nodes: nextNodes,
+        selectedNodeId: nextId,
+        validationErrors: validateFlowGraph(nextGraph),
+        isDirty: true,
+        undoStack: [...state.undoStack.slice(-14), snapshot],
+      });
+      return clonedNode;
+    },
+
     removeNode(nodeId: NodeId): void {
       set((state) => {
         const target = state.nodes.find((node) => node.id === nodeId);
@@ -1231,6 +1405,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         if (nextNodes.length === state.nodes.length) {
           return state;
         }
+        const snapshot = buildFlowGraph(state);
         const nextEdges = state.edges.filter(
           (edge) => edge.source_node !== nodeId && edge.target_node !== nodeId,
         );
@@ -1238,6 +1413,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           flowId: state.flowId,
           name: state.name,
           description: state.description,
+          flowUiMeta: state.flowUiMeta,
           nodes: nextNodes,
           edges: nextEdges,
         });
@@ -1248,8 +1424,421 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
             state.selectedNodeId === nodeId ? null : state.selectedNodeId,
           validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
+          undoStack: [...state.undoStack.slice(-14), snapshot],
         };
       });
+    },
+
+    removeNodes(nodeIds: readonly NodeId[]): number {
+      if (nodeIds.length === 0) {
+        return 0;
+      }
+      const state = get();
+      const targetIds = new Set<NodeId>();
+      for (const id of nodeIds) {
+        const node = state.nodes.find((n) => n.id === id);
+        if (
+          node !== undefined &&
+          !('Start' in node.kind) &&
+          !('End' in node.kind)
+        ) {
+          targetIds.add(id);
+        }
+      }
+      if (targetIds.size === 0) {
+        return 0;
+      }
+      const snapshot = buildFlowGraph(state);
+      const nextNodes = state.nodes.filter((node) => !targetIds.has(node.id));
+      const nextEdges = state.edges.filter(
+        (edge) =>
+          !targetIds.has(edge.source_node) && !targetIds.has(edge.target_node),
+      );
+      const nextGraph = buildFlowGraph({
+        flowId: state.flowId,
+        name: state.name,
+        description: state.description,
+        flowUiMeta: state.flowUiMeta,
+        nodes: nextNodes,
+        edges: nextEdges,
+      });
+      set({
+        nodes: nextNodes,
+        edges: nextEdges,
+        selectedNodeId:
+          state.selectedNodeId !== null && targetIds.has(state.selectedNodeId)
+            ? null
+            : state.selectedNodeId,
+        validationErrors: validateFlowGraph(nextGraph),
+        isDirty: true,
+        undoStack: [...state.undoStack.slice(-14), snapshot],
+      });
+      return targetIds.size;
+    },
+
+    undoGraphMutation(): boolean {
+      const state = get();
+      const previous = state.undoStack[state.undoStack.length - 1];
+      if (previous === undefined) {
+        return false;
+      }
+      const flowUiMeta = cloneFlowUiMeta(previous.ui_meta);
+      const nodes = [...previous.nodes];
+      const edges = [...previous.edges];
+      set({
+        flowId: previous.id,
+        name: previous.name,
+        description: previous.description,
+        flowUiMeta,
+        nodes,
+        edges,
+        selectedNodeId: null,
+        validationErrors: validateFlowGraph(previous),
+        lastConnectionError: null,
+        isDirty: true,
+        undoStack: state.undoStack.slice(0, -1),
+      });
+      return true;
+    },
+
+    toggleNodeConsultPartner(nodeId: NodeId, partnerName: string): void {
+      const trimmed = partnerName.trim();
+      if (trimmed.length === 0) {
+        return;
+      }
+      const trimmedLower = trimmed.toLowerCase();
+
+      set((state) => {
+        const target = state.nodes.find((node) => node.id === nodeId);
+        if (
+          target === undefined ||
+          'Start' in target.kind ||
+          'End' in target.kind ||
+          'LoopController' in target.kind
+        ) {
+          return state;
+        }
+
+        const nodeById = new Map<NodeId, FlowNode>();
+        for (const node of state.nodes) {
+          nodeById.set(node.id, node);
+        }
+
+        const existingNames = target.ui_meta?.consult_agent_names ?? [];
+        const hasDeclarativeMatch = existingNames.some(
+          (entry) => entry.trim().toLowerCase() === trimmedLower,
+        );
+
+        const matchesPartnerNode = (other: FlowNode | undefined): boolean => {
+          if (other === undefined) {
+            return false;
+          }
+          const otherAgentName = other.ui_meta?.agent_name?.trim() ?? '';
+          const otherLabel = other.label.trim();
+          return (
+            (otherAgentName.length > 0 &&
+              otherAgentName.toLowerCase() === trimmedLower) ||
+            otherLabel.toLowerCase() === trimmedLower
+          );
+        };
+
+        const matchingConvEdgeIds = new Set<string>();
+        for (const edge of state.edges) {
+          if (edge.kind !== 'Forward' || edge.interaction !== 'Conversation') {
+            continue;
+          }
+          if (
+            edge.source_node === nodeId &&
+            matchesPartnerNode(nodeById.get(edge.target_node))
+          ) {
+            matchingConvEdgeIds.add(edge.id);
+          } else if (
+            edge.target_node === nodeId &&
+            matchesPartnerNode(nodeById.get(edge.source_node))
+          ) {
+            matchingConvEdgeIds.add(edge.id);
+          }
+        }
+
+        const isCurrentlyActive =
+          hasDeclarativeMatch || matchingConvEdgeIds.size > 0;
+        const snapshot = buildFlowGraph(state);
+
+        let nextConsultNames: string[];
+        let nextEdges: readonly FlowEdge[];
+
+        if (isCurrentlyActive) {
+          nextConsultNames = existingNames.filter(
+            (entry) => entry.trim().toLowerCase() !== trimmedLower,
+          );
+          nextEdges =
+            matchingConvEdgeIds.size > 0
+              ? state.edges.filter((edge) => !matchingConvEdgeIds.has(edge.id))
+              : state.edges;
+        } else {
+          nextConsultNames = [...existingNames, trimmed];
+          nextEdges = state.edges;
+        }
+
+        const nextNodes = state.nodes.map((node) =>
+          node.id === nodeId
+            ? {
+                ...node,
+                ui_meta: {
+                  turn_id: node.ui_meta?.turn_id ?? null,
+                  round_id: node.ui_meta?.round_id ?? null,
+                  parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
+                  gate_role: node.ui_meta?.gate_role ?? null,
+                  consult_agent_names:
+                    nextConsultNames.length > 0 ? nextConsultNames : null,
+                  agent_id: node.ui_meta?.agent_id ?? null,
+                  agent_name: node.ui_meta?.agent_name ?? null,
+                  agent_role: node.ui_meta?.agent_role ?? null,
+                  agent_output_kind: node.ui_meta?.agent_output_kind ?? null,
+                  input_media_kind: node.ui_meta?.input_media_kind ?? null,
+                  loop_member_ids: node.ui_meta?.loop_member_ids ?? null,
+                },
+              }
+            : node,
+        );
+
+        const nextGraph = buildFlowGraph({
+          flowId: state.flowId,
+          name: state.name,
+          description: state.description,
+          flowUiMeta: state.flowUiMeta,
+          nodes: nextNodes,
+          edges: nextEdges,
+        });
+
+        return {
+          nodes: nextNodes,
+          edges: nextEdges,
+          validationErrors: validateFlowGraph(nextGraph),
+          isDirty: true,
+          undoStack: [...state.undoStack.slice(-14), snapshot],
+        };
+      });
+    },
+
+    clearNodeConsultPartners(nodeId: NodeId): void {
+      set((state) => {
+        const target = state.nodes.find((node) => node.id === nodeId);
+        if (
+          target === undefined ||
+          'Start' in target.kind ||
+          'End' in target.kind ||
+          'LoopController' in target.kind
+        ) {
+          return state;
+        }
+
+        const hadDeclarative =
+          (target.ui_meta?.consult_agent_names?.length ?? 0) > 0;
+        const nextEdges = state.edges.filter(
+          (edge) =>
+            !(
+              edge.kind === 'Forward' &&
+              edge.interaction === 'Conversation' &&
+              (edge.source_node === nodeId || edge.target_node === nodeId)
+            ),
+        );
+        if (!hadDeclarative && nextEdges.length === state.edges.length) {
+          return state;
+        }
+
+        const snapshot = buildFlowGraph(state);
+        const nextNodes = state.nodes.map((node) =>
+          node.id === nodeId
+            ? {
+                ...node,
+                ui_meta: {
+                  turn_id: node.ui_meta?.turn_id ?? null,
+                  round_id: node.ui_meta?.round_id ?? null,
+                  parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
+                  gate_role: node.ui_meta?.gate_role ?? null,
+                  consult_agent_names: null,
+                  agent_id: node.ui_meta?.agent_id ?? null,
+                  agent_name: node.ui_meta?.agent_name ?? null,
+                  agent_role: node.ui_meta?.agent_role ?? null,
+                  agent_output_kind: node.ui_meta?.agent_output_kind ?? null,
+                  input_media_kind: node.ui_meta?.input_media_kind ?? null,
+                  loop_member_ids: node.ui_meta?.loop_member_ids ?? null,
+                },
+              }
+            : node,
+        );
+
+        const nextGraph = buildFlowGraph({
+          flowId: state.flowId,
+          name: state.name,
+          description: state.description,
+          flowUiMeta: state.flowUiMeta,
+          nodes: nextNodes,
+          edges: nextEdges,
+        });
+
+        return {
+          nodes: nextNodes,
+          edges: nextEdges,
+          validationErrors: validateFlowGraph(nextGraph),
+          isDirty: true,
+          undoStack: [...state.undoStack.slice(-14), snapshot],
+        };
+      });
+    },
+
+    toggleWirelessDataLink(
+      sourceNodeId: NodeId,
+      targetNodeId: NodeId,
+    ): ConnectEdgeResult {
+      const state = get();
+      if (sourceNodeId === targetNodeId) {
+        return { ok: false, errors: [] };
+      }
+
+      const existingDataEdgeIds = new Set<string>(
+        state.edges
+          .filter(
+            (edge) =>
+              edge.source_node === sourceNodeId &&
+              edge.target_node === targetNodeId &&
+              edge.kind === 'Forward' &&
+              edge.interaction !== 'Conversation',
+          )
+          .map((edge) => edge.id),
+      );
+
+      if (existingDataEdgeIds.size > 0) {
+        const snapshot = buildFlowGraph(state);
+        const nextEdges = state.edges.filter(
+          (edge) => !existingDataEdgeIds.has(edge.id),
+        );
+        const nextGraph = buildFlowGraph({
+          flowId: state.flowId,
+          name: state.name,
+          description: state.description,
+          flowUiMeta: state.flowUiMeta,
+          nodes: state.nodes,
+          edges: nextEdges,
+        });
+        set({
+          edges: nextEdges,
+          validationErrors: validateFlowGraph(nextGraph),
+          lastConnectionError: null,
+          isDirty: true,
+          undoStack: [...state.undoStack.slice(-14), snapshot],
+        });
+        return { ok: true, errors: [] };
+      }
+
+      const sourceNode = state.nodes.find((node) => node.id === sourceNodeId);
+      const targetNode = state.nodes.find((node) => node.id === targetNodeId);
+      if (
+        sourceNode === undefined ||
+        targetNode === undefined ||
+        'End' in sourceNode.kind ||
+        'End' in targetNode.kind ||
+        'Start' in targetNode.kind
+      ) {
+        return { ok: false, errors: [] };
+      }
+
+      const isWorkspaceSource =
+        'Input' in sourceNode.kind &&
+        ((sourceNode.kind.Input.value !== 'Skip' &&
+          'Workspace' in sourceNode.kind.Input.value) ||
+          sourceNode.ui_meta?.input_media_kind === 'Workspace');
+
+      const candidateTargetPorts = [...targetNode.inputs]
+        .filter((port) => !port.is_loop_feedback)
+        .sort((left, right) => {
+          const rank = (portId: string, dataType: string): number => {
+            if (isWorkspaceSource) {
+              if (portId === 'workspace' || dataType === 'Workspace') {
+                return 0;
+              }
+              return 2;
+            }
+            if (portId === 'prompt' || portId === 'in') {
+              return 0;
+            }
+            if (portId === 'feedback') {
+              return 1;
+            }
+            if (portId === 'workspace') {
+              return 3;
+            }
+            return 2;
+          };
+          return rank(left.id, left.data_type) - rank(right.id, right.data_type);
+        });
+
+      let chosenSourcePort: PortId | null = null;
+      let chosenTargetPort: PortId | null = null;
+
+      for (const outPort of sourceNode.outputs) {
+        for (const inPort of candidateTargetPorts) {
+          if (isPortCompatible(outPort.data_type, inPort.data_type)) {
+            chosenSourcePort = outPort.id;
+            chosenTargetPort = inPort.id;
+            break;
+          }
+        }
+        if (chosenSourcePort !== null) {
+          break;
+        }
+      }
+
+      if (chosenSourcePort === null || chosenTargetPort === null) {
+        set({
+          lastConnectionError: `No compatible data ports between "${sourceNode.label}" and "${targetNode.label}".`,
+        });
+        return { ok: false, errors: [] };
+      }
+
+      const currentGraph = buildFlowGraph(state);
+      const params: ConnectEdgeParams = {
+        sourceNode: sourceNodeId,
+        sourcePort: chosenSourcePort,
+        targetNode: targetNodeId,
+        targetPort: chosenTargetPort,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      };
+      const proposedEdge: FlowEdge = {
+        id: generateEdgeId(state.edges, params),
+        source_node: sourceNodeId,
+        source_port: chosenSourcePort,
+        target_node: targetNodeId,
+        target_port: chosenTargetPort,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      };
+      const errors = validateProposedEdge(currentGraph, proposedEdge);
+      if (errors.length > 0) {
+        const message = errors.map(formatValidationError).join(' ');
+        set({ lastConnectionError: message });
+        return { ok: false, errors };
+      }
+
+      const nextEdges = [...state.edges, proposedEdge];
+      const nextGraph = buildFlowGraph({
+        flowId: state.flowId,
+        name: state.name,
+        description: state.description,
+        flowUiMeta: state.flowUiMeta,
+        nodes: state.nodes,
+        edges: nextEdges,
+      });
+      set({
+        edges: nextEdges,
+        validationErrors: validateFlowGraph(nextGraph),
+        lastConnectionError: null,
+        isDirty: true,
+        undoStack: [...state.undoStack.slice(-14), currentGraph],
+      });
+      return { ok: true, errors: [] };
     },
 
     connectEdge(params: ConnectEdgeParams): ConnectEdgeResult {
@@ -1373,10 +1962,12 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         if (nextEdges.length === state.edges.length) {
           return state;
         }
+        const snapshot = buildFlowGraph(state);
         const nextGraph = buildFlowGraph({
           flowId: state.flowId,
           name: state.name,
           description: state.description,
+          flowUiMeta: state.flowUiMeta,
           nodes: state.nodes,
           edges: nextEdges,
         });
@@ -1384,6 +1975,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           edges: nextEdges,
           validationErrors: validateFlowGraph(nextGraph),
           isDirty: true,
+          undoStack: [...state.undoStack.slice(-14), snapshot],
         };
       });
     },

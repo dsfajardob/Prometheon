@@ -71,7 +71,7 @@ export function InsideAgentEditor(
     <div
       data-testid={testId ?? 'inside-agent-editor'}
       className={joinClassNames(
-        'min-h-full w-full bg-[#0b0b0d] px-6 py-6 text-zinc-100',
+        'min-h-full w-full bg-background px-6 py-6 text-foreground',
         className,
       )}
     >

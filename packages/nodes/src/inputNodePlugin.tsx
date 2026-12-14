@@ -15,7 +15,6 @@ import type {
   NodePosition,
   PortSchema,
 } from '@prometheon/contracts';
-import { Badge } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import {
   Ban,
@@ -33,7 +32,7 @@ import { parseContractJson } from './jsonValue';
 import { NodeCardShell } from './NodeCardShell';
 
 const INPUT_ACCENT_CLASS: string =
-  'border-sky-500/40 bg-sky-500/15 text-sky-300';
+  'border-status-running/35 bg-status-running/12 text-status-running';
 
 type InputModeTag = 'Text' | 'Json' | 'Workspace' | 'Asset' | 'Skip';
 
@@ -67,6 +66,9 @@ const ASSET_KINDS: readonly AssetKind[] = [
   'Log',
   'Binary',
 ];
+
+const INPUT_FIELD_CLASS: string =
+  'w-full rounded-md border border-input bg-muted px-2.5 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring';
 
 interface ValueSummary {
   readonly mode: InputModeTag;
@@ -132,43 +134,42 @@ function inferInputMediaKind(node: FlowNode): FlowInputMediaKind {
   return value satisfies never;
 }
 
-function getMediaBadgeTone(mediaKind: FlowInputMediaKind): BadgeTone {
-  switch (mediaKind) {
-    case 'Workspace':
-      return 'warning';
-    case 'Text':
-      return 'info';
-    case 'Code':
-      return 'accent';
-    case 'Image':
-    case 'Video':
-      return 'success';
-    default:
-      return mediaKind satisfies never;
-  }
-}
-
 function renderMediaIcon(mediaKind: FlowInputMediaKind): ReactElement {
   switch (mediaKind) {
     case 'Workspace':
       return (
-        <GitBranch className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+        <GitBranch
+          className="h-3.5 w-3.5 shrink-0 text-status-warning"
+          aria-hidden="true"
+        />
       );
     case 'Text':
       return (
-        <FileText className="h-3.5 w-3.5 shrink-0 text-sky-400" aria-hidden="true" />
+        <FileText
+          className="h-3.5 w-3.5 shrink-0 text-status-running"
+          aria-hidden="true"
+        />
       );
     case 'Code':
       return (
-        <Code2 className="h-3.5 w-3.5 shrink-0 text-violet-400" aria-hidden="true" />
+        <Code2
+          className="h-3.5 w-3.5 shrink-0 text-status-accent"
+          aria-hidden="true"
+        />
       );
     case 'Image':
       return (
-        <Image className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+        <Image
+          className="h-3.5 w-3.5 shrink-0 text-status-success"
+          aria-hidden="true"
+        />
       );
     case 'Video':
       return (
-        <Film className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+        <Film
+          className="h-3.5 w-3.5 shrink-0 text-status-success"
+          aria-hidden="true"
+        />
       );
     default:
       return mediaKind satisfies never;
@@ -247,15 +248,40 @@ function summarizeFlowValue(value: FlowValue): ValueSummary {
 function renderModeIcon(mode: InputModeTag): ReactElement {
   switch (mode) {
     case 'Text':
-      return <FileText className="h-3.5 w-3.5 shrink-0 text-sky-400" aria-hidden="true" />;
+      return (
+        <FileText
+          className="h-3.5 w-3.5 shrink-0 text-status-running"
+          aria-hidden="true"
+        />
+      );
     case 'Json':
-      return <Braces className="h-3.5 w-3.5 shrink-0 text-violet-400" aria-hidden="true" />;
+      return (
+        <Braces
+          className="h-3.5 w-3.5 shrink-0 text-status-accent"
+          aria-hidden="true"
+        />
+      );
     case 'Workspace':
-      return <GitBranch className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />;
+      return (
+        <GitBranch
+          className="h-3.5 w-3.5 shrink-0 text-status-warning"
+          aria-hidden="true"
+        />
+      );
     case 'Asset':
-      return <Package className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />;
+      return (
+        <Package
+          className="h-3.5 w-3.5 shrink-0 text-status-success"
+          aria-hidden="true"
+        />
+      );
     case 'Skip':
-      return <Ban className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />;
+      return (
+        <Ban
+          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+          aria-hidden="true"
+        />
+      );
     default:
       return mode satisfies never;
   }
@@ -290,7 +316,11 @@ function createDefaultValueForMediaKind(
 ): FlowValue {
   switch (mediaKind) {
     case 'Workspace':
-      if (existingValue !== undefined && existingValue !== 'Skip' && 'Workspace' in existingValue) {
+      if (
+        existingValue !== undefined &&
+        existingValue !== 'Skip' &&
+        'Workspace' in existingValue
+      ) {
         return existingValue;
       }
       return {
@@ -302,12 +332,20 @@ function createDefaultValueForMediaKind(
         },
       };
     case 'Text':
-      if (existingValue !== undefined && existingValue !== 'Skip' && 'Text' in existingValue) {
+      if (
+        existingValue !== undefined &&
+        existingValue !== 'Skip' &&
+        'Text' in existingValue
+      ) {
         return existingValue;
       }
       return { Text: 'Describe your task...' };
     case 'Code':
-      if (existingValue !== undefined && existingValue !== 'Skip' && 'Text' in existingValue) {
+      if (
+        existingValue !== undefined &&
+        existingValue !== 'Skip' &&
+        'Text' in existingValue
+      ) {
         return existingValue;
       }
       return { Text: '// Paste code snippet or module path...' };
@@ -339,7 +377,7 @@ function createDefaultValueForMediaKind(
 }
 
 function InputNodeCard(props: NodeCardProps): ReactElement {
-  const { node, selected, runtime } = props;
+  const { node, selected, runtime, footerSlot } = props;
   const ports = inputNodePlugin.getPorts(node);
 
   if (!('Input' in node.kind)) {
@@ -358,14 +396,13 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
         widthClass="w-[204px]"
         minHeightClass="min-h-[80px]"
       >
-        <p className="text-rose-300">Mismatched node kind for Input plugin.</p>
+        <p className="text-status-error">Mismatched node kind for Input plugin.</p>
       </NodeCardShell>
     );
   }
 
   const summary = summarizeFlowValue(node.kind.Input.value);
   const mediaKind = inferInputMediaKind(node);
-  const mediaTone = getMediaBadgeTone(mediaKind);
   const showSeparateModePill = summary.mode !== mediaKind;
   const headerIcon =
     summary.mode === 'Json' || summary.mode === 'Skip'
@@ -378,48 +415,38 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
       title={node.label}
       kindLabel="Input"
       kindBadgeTone="info"
-      accentClass="border-zinc-700/70 bg-zinc-900/80 text-zinc-300"
+      accentClass="border-border bg-secondary text-secondary-foreground"
       icon={headerIcon}
       selected={selected}
       runtime={runtime}
       inputs={ports.inputs}
       outputs={ports.outputs}
       widthClass="w-[204px]"
-      minHeightClass="min-h-[80px]"
+      minHeightClass="min-h-[76px]"
+      footerSlot={footerSlot}
       headerRight={
-        <div className="flex shrink-0 items-center gap-1">
-          {runtime?.status === 'Succeeded' ? (
-            <span
-              aria-hidden="true"
-              className="text-[11px] font-semibold leading-none text-emerald-400"
-            >
-              ✓
-            </span>
-          ) : null}
-          <Badge
-            tone={mediaTone}
-            testId="input-node-media-badge"
-            className="px-1.5 py-0 text-[9px] leading-4"
-          >
-            {mediaKind}
-          </Badge>
-        </div>
+        <span
+          data-testid="input-node-media-badge"
+          className="font-mono text-[10px] font-medium leading-none text-muted-foreground"
+        >
+          {mediaKind}
+        </span>
       }
     >
       <div className="space-y-0.5">
         <p
           data-testid={`input-preview-${node.id}`}
-          className="line-clamp-1 font-mono text-[10px] leading-4 text-zinc-300"
+          className="line-clamp-1 font-mono text-[10px] leading-4 text-card-foreground/85"
           title={summary.primary}
         >
           {summary.primary}
         </p>
         {summary.secondary !== undefined || showSeparateModePill ? (
-          <div className="flex min-w-0 items-center gap-1.5 text-[10px] leading-4 text-zinc-500">
+          <div className="flex min-w-0 items-center gap-1.5 text-[10px] leading-4 text-muted-foreground">
             {showSeparateModePill ? (
               <span
                 data-testid={`input-value-mode-${node.id}`}
-                className="shrink-0 font-mono text-zinc-400"
+                className="shrink-0 font-mono text-secondary-foreground"
               >
                 {summary.mode}
               </span>
@@ -434,7 +461,7 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
             {summary.secondary !== undefined ? (
               <span
                 data-testid={`input-preview-meta-${node.id}`}
-                className="truncate font-mono text-zinc-500"
+                className="truncate font-mono text-muted-foreground"
                 title={summary.secondary}
               >
                 {summary.secondary}
@@ -497,7 +524,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
 
   if (inputKind === null) {
     return (
-      <p className="text-xs text-rose-300">
+      <p className="text-xs text-status-error">
         Mismatched node kind for Input config editor.
       </p>
     );
@@ -526,7 +553,10 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
   }
 
   function handleMediaKindSelect(mediaKind: FlowInputMediaKind): void {
-    if (mediaKind === currentMediaKind && getInputModeTag(currentValue) !== 'Skip') {
+    if (
+      mediaKind === currentMediaKind &&
+      getInputModeTag(currentValue) !== 'Skip'
+    ) {
       return;
     }
     const nextValue = createDefaultValueForMediaKind(
@@ -541,7 +571,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
   function renderValueEditor(value: FlowValue): ReactElement {
     if (value === 'Skip') {
       return (
-        <p className="rounded-md border border-zinc-800 bg-[#0e0e11] px-3 py-2 text-xs text-zinc-400">
+        <p className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground">
           This input is set to Skip. Select a media type above to emit a typed
           value.
         </p>
@@ -554,7 +584,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         <div className="space-y-1.5">
           <label
             htmlFor={`input-text-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
           >
             {isCode ? 'Code Snippet' : 'Text Brief'}
           </label>
@@ -570,7 +600,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                 ? '// Paste code snippet or module reference...'
                 : 'Describe your task...'
             }
-            className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+            className="w-full rounded-md border border-input bg-muted px-2.5 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
           />
         </div>
       );
@@ -581,7 +611,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         <div className="space-y-1.5">
           <label
             htmlFor={`input-json-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
           >
             JSON Payload
           </label>
@@ -601,13 +631,13 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               }
             }}
             placeholder='{"key": "value"}'
-            className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+            className="w-full rounded-md border border-input bg-muted px-2.5 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
           />
           {jsonError !== null ? (
             <p
               role="alert"
               data-testid={`input-json-error-${node.id}`}
-              className="text-[11px] text-rose-300"
+              className="text-[11px] text-status-error"
             >
               {jsonError}
             </p>
@@ -623,7 +653,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           <div className="space-y-1">
             <label
               htmlFor={`input-workspace-repo-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
             >
               Local Repo Path
             </label>
@@ -643,13 +673,13 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                 );
               }}
               placeholder="/path/to/local/repo"
-              className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+              className={INPUT_FIELD_CLASS}
             />
           </div>
           <div className="space-y-1">
             <label
               htmlFor={`input-workspace-ref-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
             >
               Branch / Git Ref
             </label>
@@ -669,13 +699,13 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                 );
               }}
               placeholder="main"
-              className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+              className={INPUT_FIELD_CLASS}
             />
           </div>
           <div className="space-y-1">
             <label
               htmlFor={`input-workspace-sha-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
             >
               Base Commit SHA
             </label>
@@ -695,7 +725,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                 );
               }}
               placeholder="HEAD"
-              className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+              className={INPUT_FIELD_CLASS}
             />
           </div>
         </div>
@@ -711,7 +741,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           <div className="space-y-1">
             <label
               htmlFor={`input-asset-filename-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
             >
               {currentMediaKind === 'Video'
                 ? 'Video Filename'
@@ -737,13 +767,13 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               placeholder={
                 currentMediaKind === 'Video' ? 'clip.mp4' : 'reference.png'
               }
-              className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+              className={INPUT_FIELD_CLASS}
             />
           </div>
           <div className="space-y-1.5">
             <label
               htmlFor={`input-asset-mime-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
             >
               MIME Type
             </label>
@@ -765,7 +795,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               placeholder={
                 currentMediaKind === 'Video' ? 'video/mp4' : 'image/png'
               }
-              className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+              className={INPUT_FIELD_CLASS}
             />
             <div className="flex flex-wrap gap-1">
               {mimeSuggestions.map((mime) => (
@@ -786,8 +816,8 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                   className={joinClassNames(
                     'rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors',
                     asset.mime === mime
-                      ? 'border-zinc-500 bg-zinc-800 text-zinc-100'
-                      : 'border-zinc-800 bg-[#0e0e11] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200',
+                      ? 'border-primary bg-primary/12 text-primary'
+                      : 'border-border bg-secondary text-muted-foreground hover:border-border-strong hover:text-foreground',
                   )}
                 >
                   {mime}
@@ -799,7 +829,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             <div className="space-y-1">
               <label
                 htmlFor={`input-asset-kind-${node.id}`}
-                className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
               >
                 Asset Kind
               </label>
@@ -824,7 +854,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                     );
                   }
                 }}
-                className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 focus:outline-none"
+                className="w-full rounded-md border border-input bg-muted px-2 py-1.5 text-xs text-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
               >
                 {ASSET_KINDS.map((kindOption) => (
                   <option key={kindOption} value={kindOption}>
@@ -836,7 +866,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             <div className="space-y-1">
               <label
                 htmlFor={`input-asset-size-${node.id}`}
-                className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+                className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
               >
                 Size (bytes)
               </label>
@@ -860,14 +890,14 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                     currentMediaKind,
                   );
                 }}
-                className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-zinc-500 focus:outline-none"
+                className={joinClassNames(INPUT_FIELD_CLASS, 'tabular-nums')}
               />
             </div>
           </div>
           <div className="space-y-1">
             <label
               htmlFor={`input-asset-hash-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
             >
               BLAKE3 Hash
             </label>
@@ -887,7 +917,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                 );
               }}
               placeholder="blake3 hex digest"
-              className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+              className={INPUT_FIELD_CLASS}
             />
           </div>
         </div>
@@ -902,7 +932,7 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       <div className="space-y-1">
         <label
           htmlFor={`input-label-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
         >
           Node Label
         </label>
@@ -916,12 +946,12 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               label: event.target.value,
             });
           }}
-          className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 focus:outline-none"
+          className="w-full rounded-md border border-input bg-muted px-2.5 py-1.5 text-xs text-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
         />
       </div>
 
       <div className="space-y-1.5">
-        <span className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+        <span className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
           Input Media Type
         </span>
         <div className="flex flex-wrap gap-1.5">
@@ -939,8 +969,8 @@ function InputNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
                 className={joinClassNames(
                   'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
                   isSelected
-                    ? 'border-zinc-400 bg-zinc-800 text-zinc-100'
-                    : 'border-zinc-800 bg-[#121215] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200',
+                    ? 'border-primary bg-primary/12 text-primary'
+                    : 'border-border bg-card text-muted-foreground hover:border-border-strong hover:text-foreground',
                 )}
               >
                 {renderMediaIcon(mediaKind)}

@@ -1,4 +1,4 @@
-import type { ComponentType } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 import type {
   AgentProfile,
   AssetHandle,
@@ -51,6 +51,7 @@ export interface NodeCardProps {
   readonly node: FlowNode;
   readonly selected: boolean;
   readonly runtime: NodeRuntimeState | undefined;
+  readonly footerSlot?: ReactNode | undefined;
 }
 
 export interface NodeConfigEditorProps {

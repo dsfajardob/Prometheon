@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import type { FlowTurnDef } from '@prometheon/contracts';
 import { Pencil, Plus } from 'lucide-react';
 import { joinClassNames } from './classNames';
@@ -14,6 +14,9 @@ export interface TurnGroupContainerProps {
   readonly memberCount: number;
   readonly completedCount?: number | undefined;
   readonly subtitle?: string | undefined;
+  readonly outputBadgeLabel?: string | undefined;
+  readonly conversationBadgeLabel?: string | undefined;
+  readonly outputSlot?: ReactNode | undefined;
   readonly consultAgentNames?: readonly string[] | undefined;
   readonly active?: boolean | undefined;
   readonly onSelectTurn?: ((turnId: string) => void) | undefined;
@@ -22,44 +25,50 @@ export interface TurnGroupContainerProps {
 }
 
 interface ToneStyles {
+  readonly surfaceClass: string;
   readonly checkClass: string;
   readonly dotClass: string;
 }
 
 const CONSULT_DOT_CLASSES: readonly string[] = [
-  'bg-violet-400',
-  'bg-sky-400',
-  'bg-amber-400',
-  'bg-emerald-400',
-  'bg-indigo-400',
+  'bg-status-accent',
+  'bg-status-running',
+  'bg-status-warning',
+  'bg-status-success',
+  'bg-primary',
 ];
 
 function getToneStyles(tone: TurnGroupTone): ToneStyles {
   switch (tone) {
     case 'slate':
       return {
-        checkClass: 'text-emerald-400',
-        dotClass: 'text-zinc-400',
+        surfaceClass: 'bg-secondary/55 border-border',
+        checkClass: 'text-status-success',
+        dotClass: 'text-muted-foreground',
       };
     case 'violet':
       return {
-        checkClass: 'text-emerald-400',
-        dotClass: 'text-violet-300/80',
+        surfaceClass: 'bg-status-accent/6 border-status-accent/25',
+        checkClass: 'text-status-success',
+        dotClass: 'text-status-accent',
       };
     case 'emerald':
       return {
-        checkClass: 'text-emerald-400',
-        dotClass: 'text-emerald-300/80',
+        surfaceClass: 'bg-status-success/6 border-status-success/25',
+        checkClass: 'text-status-success',
+        dotClass: 'text-status-success',
       };
     case 'amber':
       return {
-        checkClass: 'text-emerald-400',
-        dotClass: 'text-amber-300/80',
+        surfaceClass: 'bg-status-warning/6 border-status-warning/25',
+        checkClass: 'text-status-success',
+        dotClass: 'text-status-warning',
       };
     case 'sky':
       return {
-        checkClass: 'text-emerald-400',
-        dotClass: 'text-sky-300/80',
+        surfaceClass: 'bg-status-running/6 border-status-running/25',
+        checkClass: 'text-status-success',
+        dotClass: 'text-status-running',
       };
     default:
       return tone satisfies never;
@@ -67,20 +76,23 @@ function getToneStyles(tone: TurnGroupTone): ToneStyles {
 }
 
 function getContainerSurfaceClass(
-  tone: TurnGroupTone,
+  toneStyles: ToneStyles,
   isCompleted: boolean,
   active: boolean,
 ): string {
   if (active) {
-    return 'border-zinc-500 bg-[#121317]/90 ring-1 ring-zinc-500/20';
-  }
-  if (tone === 'amber') {
-    return 'border-amber-500/25 bg-[#121317]/90';
+    return joinClassNames(
+      toneStyles.surfaceClass,
+      'ring-1 ring-primary/35',
+    );
   }
   if (isCompleted) {
-    return 'border-emerald-500/25 bg-[#121317]/90';
+    return joinClassNames(
+      toneStyles.surfaceClass,
+      'ring-1 ring-status-success/20',
+    );
   }
-  return 'border-zinc-800/90 bg-[#121317]/90';
+  return toneStyles.surfaceClass;
 }
 
 interface TurnHeaderParts {
@@ -108,8 +120,9 @@ function extractTurnHeaderParts(turn: FlowTurnDef): TurnHeaderParts {
 
 function getConsultDotClass(index: number): string {
   const paletteLength = CONSULT_DOT_CLASSES.length;
-  const normalizedIndex = ((index % paletteLength) + paletteLength) % paletteLength;
-  return CONSULT_DOT_CLASSES[normalizedIndex] ?? 'bg-zinc-400';
+  const normalizedIndex =
+    ((index % paletteLength) + paletteLength) % paletteLength;
+  return CONSULT_DOT_CLASSES[normalizedIndex] ?? 'bg-status-idle';
 }
 
 export function TurnGroupContainer(
@@ -123,6 +136,9 @@ export function TurnGroupContainer(
     memberCount,
     completedCount,
     subtitle,
+    outputBadgeLabel,
+    conversationBadgeLabel,
+    outputSlot,
     consultAgentNames,
     active,
     onSelectTurn,
@@ -143,6 +159,22 @@ export function TurnGroupContainer(
   const secondaryLine =
     subtitle ??
     `${String(memberCount)} ${memberCount === 1 ? 'node' : 'nodes'}`;
+  const fallbackOutputBadge =
+    outputBadgeLabel ??
+    (turn.output_name !== undefined &&
+    turn.output_name !== null &&
+    turn.output_name.trim().length > 0
+      ? `${turn.output_name.trim()} · ${turn.output_kind ?? 'Text'}`
+      : turn.output_kind !== undefined && turn.output_kind !== null
+        ? turn.output_kind
+        : undefined);
+  const resolvedConversationBadge =
+    conversationBadgeLabel ??
+    (turn.conversation_turns !== undefined &&
+    turn.conversation_turns !== null &&
+    turn.conversation_turns >= 1
+      ? `Conversation · ${String(turn.conversation_turns)} ${turn.conversation_turns === 1 ? 'turn' : 'turns'}`
+      : undefined);
   const hasConsultAgents =
     consultAgentNames !== undefined && consultAgentNames.length > 0;
   const isInteractive =
@@ -187,170 +219,205 @@ export function TurnGroupContainer(
         height: `${String(height)}px`,
       }}
       className={joinClassNames(
-        'pointer-events-none select-none flex flex-col justify-between rounded-2xl border px-3.5 py-2.5 backdrop-blur-xs transition-colors',
-        getContainerSurfaceClass(tone, isCompleted, active === true),
+        'pointer-events-none select-none flex flex-col justify-between rounded-2xl border px-3.5 py-2.5 backdrop-blur-xs transition-[border-color,box-shadow,background-color]',
+        getContainerSurfaceClass(toneStyles, isCompleted, active === true),
       )}
     >
-      {/* Top Turn Header */}
+      {/* Top Step Header — single clean typographic row */}
       <div
-        onClick={() => {
+        onClick={(event) => {
+          event.stopPropagation();
           if (!isEditing) {
             onSelectTurn?.(turn.id);
           }
         }}
         className={joinClassNames(
-          'turn-group-drag-handle pointer-events-auto space-y-0.5',
-          isInteractive ? 'cursor-grab active:cursor-grabbing' : '',
+          'turn-group-drag-handle group/turn pointer-events-auto flex items-center justify-between gap-2',
+          isInteractive ? 'cursor-pointer active:cursor-grabbing' : '',
         )}
       >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-semibold leading-4 text-zinc-100">
-            <span
-              data-testid={`turn-group-indicator-${turn.id}`}
-              className={joinClassNames(
-                'shrink-0 font-mono text-[11px] leading-4',
-                isCompleted ? toneStyles.checkClass : 'text-zinc-400',
-              )}
-            >
-              {isCompleted ? '✓' : numberLabel}
-            </span>
-
-            {isEditing ? (
-              <input
-                type="text"
-                autoFocus
-                data-testid={`turn-group-rename-input-${turn.id}`}
-                aria-label={`Turn title for ${turn.title}`}
-                value={titleDraft}
-                onChange={(event) => {
-                  setTitleDraft(event.target.value);
-                }}
-                onMouseDown={(event) => {
-                  event.stopPropagation();
-                }}
-                onClick={(event) => {
-                  event.stopPropagation();
-                }}
-                onBlur={commitRename}
-                onKeyDown={(event) => {
-                  event.stopPropagation();
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    commitRename();
-                  } else if (event.key === 'Escape') {
-                    event.preventDefault();
-                    cancelRename();
-                  }
-                }}
-                className="nodrag nopan min-w-0 flex-1 rounded border border-zinc-600 bg-[#0b0b0d] px-1.5 py-0.5 text-xs font-semibold text-zinc-100 focus:border-zinc-400 focus:outline-none"
-              />
-            ) : (
-              <>
-                <span
-                  onDoubleClick={(event) => {
-                    if (onRenameTurn !== undefined) {
-                      event.stopPropagation();
-                      beginEditing();
-                    }
-                  }}
-                  className="truncate"
-                >
-                  {cleanTitle}
-                </span>
-                <span
-                  aria-hidden="true"
-                  className={joinClassNames(
-                    'shrink-0 text-[10px] leading-4',
-                    isCompleted
-                      ? 'text-emerald-400'
-                      : active === true
-                        ? toneStyles.dotClass
-                        : 'text-zinc-500',
-                  )}
-                >
-                  ○
-                </span>
-                {onRenameTurn !== undefined ? (
-                  <button
-                    type="button"
-                    data-testid={`turn-group-rename-btn-${turn.id}`}
-                    aria-label={`Rename turn ${turn.title}`}
-                    onMouseDown={(event) => {
-                      event.stopPropagation();
-                    }}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      beginEditing();
-                    }}
-                    className="nodrag nopan inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-zinc-500 transition-colors hover:bg-zinc-800/80 hover:text-zinc-200"
-                  >
-                    <Pencil className="h-2.5 w-2.5" aria-hidden="true" />
-                  </button>
-                ) : null}
-              </>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-semibold leading-4 text-foreground">
+          <span
+            data-testid={`turn-group-indicator-${turn.id}`}
+            className={joinClassNames(
+              'shrink-0 font-mono text-[11px] leading-4 tabular-nums',
+              isCompleted ? toneStyles.checkClass : 'text-muted-foreground',
             )}
-          </div>
+          >
+            {isCompleted ? '✓' : numberLabel}
+          </span>
 
-          {onAddAgentToTurn !== undefined ? (
-            <button
-              type="button"
-              data-testid={`turn-group-add-agent-${turn.id}`}
+          {isEditing ? (
+            <input
+              type="text"
+              autoFocus
+              data-testid={`turn-group-rename-input-${turn.id}`}
+              aria-label={`Turn title for ${turn.title}`}
+              value={titleDraft}
+              onChange={(event) => {
+                setTitleDraft(event.target.value);
+              }}
               onMouseDown={(event) => {
                 event.stopPropagation();
               }}
               onClick={(event) => {
                 event.stopPropagation();
-                onAddAgentToTurn(turn.id);
               }}
-              className="nodrag nopan inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-zinc-700/80 bg-[#0b0b0d]/85 px-2 py-0.5 text-[10px] font-medium leading-4 text-zinc-200 transition-colors hover:border-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
-            >
-              <Plus className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-              <span>Agent</span>
-            </button>
-          ) : null}
+              onBlur={commitRename}
+              onKeyDown={(event) => {
+                event.stopPropagation();
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  commitRename();
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  cancelRename();
+                }
+              }}
+              className="nodrag nopan min-w-0 flex-1 rounded border border-border-strong bg-card px-1.5 py-0.5 text-xs font-semibold text-card-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+          ) : (
+            <>
+              <span
+                onDoubleClick={(event) => {
+                  if (onRenameTurn !== undefined) {
+                    event.stopPropagation();
+                    beginEditing();
+                  }
+                }}
+                className="truncate"
+              >
+                {cleanTitle}
+              </span>
+              <span
+                aria-hidden="true"
+                className="shrink-0 text-[10px] font-normal text-muted-foreground/60"
+              >
+                ·
+              </span>
+              <span
+                data-testid={`turn-group-subtitle-${turn.id}`}
+                title={secondaryLine}
+                className="shrink-0 truncate text-[10.5px] font-normal leading-4 tabular-nums text-muted-foreground"
+              >
+                {secondaryLine}
+              </span>
+              {turn.conversation_turns !== undefined &&
+              turn.conversation_turns !== null &&
+              turn.conversation_turns >= 2 ? (
+                <span className="shrink-0 truncate text-[10.5px] font-normal leading-4 tabular-nums text-status-accent">
+                  {`· ${String(turn.conversation_turns)} turns`}
+                </span>
+              ) : null}
+              {resolvedConversationBadge !== undefined ? (
+                <span
+                  data-testid={`step-conversation-badge-${turn.id}`}
+                  className="sr-only"
+                >
+                  {resolvedConversationBadge}
+                </span>
+              ) : null}
+              {onRenameTurn !== undefined ? (
+                <button
+                  type="button"
+                  data-testid={`turn-group-rename-btn-${turn.id}`}
+                  aria-label={`Rename turn ${turn.title}`}
+                  onMouseDown={(event) => {
+                    event.stopPropagation();
+                  }}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    beginEditing();
+                  }}
+                  className="nodrag nopan inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground opacity-60 transition-opacity hover:bg-accent hover:text-accent-foreground hover:opacity-100"
+                >
+                  <Pencil className="h-2.5 w-2.5" aria-hidden="true" />
+                </button>
+              ) : null}
+            </>
+          )}
         </div>
-        <p
-          data-testid={`turn-group-subtitle-${turn.id}`}
-          title={secondaryLine}
-          className="truncate text-[11px] leading-4 text-zinc-400"
-        >
-          {secondaryLine}
-        </p>
+
+        {onAddAgentToTurn !== undefined ? (
+          <button
+            type="button"
+            data-testid={`turn-group-add-agent-${turn.id}`}
+            aria-label={`Add agent to ${turn.title}`}
+            title={`Add agent to ${turn.title}`}
+            onMouseDown={(event) => {
+              event.stopPropagation();
+            }}
+            onClick={(event) => {
+              event.stopPropagation();
+              onAddAgentToTurn(turn.id);
+            }}
+            className="nodrag nopan inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-card hover:text-foreground"
+          >
+            <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
 
-      {/* Empty-Turn Placeholder Body */}
+      {/* Empty-Turn Body */}
       {memberCount === 0 ? (
         <div
           data-testid={`turn-group-empty-${turn.id}`}
           className="flex flex-1 items-center justify-center py-3"
         >
-          <div className="rounded-xl border border-dashed border-zinc-700/75 bg-[#0b0b0d]/55 px-3.5 py-2.5 text-center text-[11px] leading-4 text-zinc-400">
+          <div className="rounded-xl border border-dashed border-border bg-card/65 px-3.5 py-2.5 text-center text-[11px] leading-4 text-muted-foreground">
             Drop an agent here or click + Agent
           </div>
         </div>
       ) : null}
 
-      {/* Bottom Consultation Footer */}
-      {hasConsultAgents ? (
-        <div
-          data-testid={`turn-group-consults-${turn.id}`}
-          className="pointer-events-auto flex flex-wrap items-center gap-1.5 pt-2"
-        >
-          {consultAgentNames.map((agentName, index) => (
-            <span
-              key={`${turn.id}-consult-${agentName}`}
-              className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800/90 bg-[#0b0b0d]/90 px-2 py-0.5 text-[11px] leading-4 text-zinc-300"
+      {/* Bottom Output Dock & Optional Consultation Footer */}
+      {outputSlot !== undefined ||
+      fallbackOutputBadge !== undefined ||
+      hasConsultAgents ? (
+        <div className="mt-auto flex items-center justify-between gap-2 pt-1">
+          {hasConsultAgents ? (
+            <div
+              data-testid={`turn-group-consults-${turn.id}`}
+              className="pointer-events-auto flex flex-wrap items-center gap-1.5"
             >
-              <span
-                aria-hidden="true"
-                className={joinClassNames(
-                  'h-1.5 w-1.5 shrink-0 rounded-full',
-                  getConsultDotClass(index),
-                )}
-              />
-              <span className="truncate">{agentName}</span>
+              <span className="sr-only">Consults: </span>
+              {consultAgentNames.map((agentName, index) => (
+                <span
+                  key={`${turn.id}-consult-${agentName}`}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card/90 px-2 py-0.5 text-[11px] leading-4 text-card-foreground"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={joinClassNames(
+                      'h-1.5 w-1.5 shrink-0 rounded-full',
+                      getConsultDotClass(index),
+                    )}
+                  />
+                  <span className="truncate">{agentName}</span>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <span />
+          )}
+
+          {outputSlot !== undefined ? (
+            outputSlot
+          ) : fallbackOutputBadge !== undefined ? (
+            <span
+              data-testid={`step-output-badge-${turn.id}`}
+              title={`Step output: ${fallbackOutputBadge}`}
+              className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[10px] leading-4 text-foreground/80"
+            >
+              <span className="font-sans text-[9.5px] text-muted-foreground">
+                Out:
+              </span>
+              <span>{fallbackOutputBadge}</span>
+              <span aria-hidden="true" className="text-muted-foreground">
+                →
+              </span>
             </span>
-          ))}
+          ) : null}
         </div>
       ) : null}
     </div>

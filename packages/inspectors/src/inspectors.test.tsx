@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -15,6 +16,7 @@ import type {
   NodeKind,
   NodeRuntimeState,
 } from '@prometheon/contracts';
+import { setThemePreference } from '@prometheon/ui';
 import {
   STARTER_INSPECTOR_PLUGINS,
   extractAssetHandles,
@@ -25,12 +27,16 @@ import {
 } from './index';
 import {
   NodeInspectorDrawer,
+  XtermLogViewer,
+  buildTerminalPalette,
   formatBreakReason,
   formatLogChunkForXterm,
+  formatLogsForClipboard,
 } from './drawer';
 
 afterEach(() => {
   cleanup();
+  setThemePreference('light');
   vi.restoreAllMocks();
 });
 
@@ -504,5 +510,252 @@ describe('@prometheon/inspectors (1440x900 desktop baseline)', () => {
     // 5. Close button invokes onClose
     fireEvent.click(screen.getByRole('button', { name: 'Close drawer' }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('presents user-centric configuration titles and supports ArrowLeft/ArrowRight tablist keyboard navigation', () => {
+    const agentNode = makeHarnessNode('node_agent', 'Claude Engineer');
+    const loopKind: NodeKind = {
+      LoopController: {
+        policy: {
+          max_iterations: 4,
+          max_duration_ms: 60_000,
+          max_loop_tokens: 12_000,
+          max_run_tokens: null,
+          break_on_quota_warning: true,
+          until_data: [],
+        },
+      },
+    };
+    const loopPorts = createDefaultPortsForKind(loopKind);
+    const loopNode: FlowNode = {
+      id: 'node_loop',
+      label: 'Review Cycle',
+      position: { x: 480, y: 240 },
+      kind: loopKind,
+      inputs: loopPorts.inputs,
+      outputs: loopPorts.outputs,
+    };
+
+    const { rerender } = render(
+      <NodeInspectorDrawer
+        node={agentNode}
+        runtime={undefined}
+        logs={[]}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={vi.fn()}
+      />,
+    );
+
+    const logsTab = screen.getByTestId('inspector-tab-logs');
+    const assetsTab = screen.getByTestId('inspector-tab-assets');
+    const detailsTab = screen.getByTestId('inspector-tab-details');
+
+    const logsPanelId = logsTab.getAttribute('aria-controls');
+    expect(logsPanelId).toBeTruthy();
+    expect(screen.getByRole('tabpanel').getAttribute('id')).toBe(logsPanelId);
+    expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe(
+      logsTab.getAttribute('id'),
+    );
+
+    // ArrowRight moves Logs -> Assets -> Details, ArrowLeft moves Details -> Assets
+    fireEvent.keyDown(logsTab, { key: 'ArrowRight' });
+    expect(assetsTab.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tabpanel').getAttribute('id')).toBe(
+      assetsTab.getAttribute('aria-controls'),
+    );
+
+    fireEvent.keyDown(assetsTab, { key: 'ArrowRight' });
+    expect(detailsTab.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tabpanel').getAttribute('id')).toBe(
+      detailsTab.getAttribute('aria-controls'),
+    );
+
+    const kindMetadataPanel = screen.getByTestId('inspector-kind-metadata');
+    expect(kindMetadataPanel.textContent).toContain('Agent Configuration');
+    expect(kindMetadataPanel.textContent).not.toContain('Harness Configuration');
+
+    rerender(
+      <NodeInspectorDrawer
+        node={loopNode}
+        runtime={undefined}
+        logs={[]}
+        apiBaseUrl="http://127.0.0.1:4310"
+        onClose={vi.fn()}
+      />,
+    );
+    const loopMetadataPanel = screen.getByTestId('inspector-kind-metadata');
+    expect(loopMetadataPanel.textContent).toContain('Loop Configuration');
+    expect(loopMetadataPanel.textContent).not.toContain(
+      'LoopController Configuration',
+    );
+
+    fireEvent.keyDown(screen.getByTestId('inspector-tab-details'), {
+      key: 'ArrowLeft',
+    });
+    expect(
+      screen.getByTestId('inspector-tab-assets').getAttribute('aria-selected'),
+    ).toBe('true');
+  });
+
+  it('supports dual-theme XtermLogViewer palettes, clipboard copy, and smart bottom-pinned auto-scroll', async () => {
+    const lightPalette = buildTerminalPalette('light');
+    const darkPalette = buildTerminalPalette('dark');
+
+    expect(lightPalette.background).toBe('rgb(240, 242, 245)');
+    expect(lightPalette.foreground).toBe('rgb(17, 19, 24)');
+    expect(darkPalette.background).toBe('rgb(12, 14, 19)');
+    expect(darkPalette.foreground).toBe('rgb(241, 243, 247)');
+
+    for (const colorValue of [
+      ...Object.values(lightPalette),
+      ...Object.values(darkPalette),
+    ]) {
+      expect(String(colorValue).startsWith('#')).toBe(false);
+    }
+
+    const writeTextMock = vi
+      .fn<(data: string) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    Object.defineProperty(globalThis.navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    act(() => {
+      setThemePreference('light');
+    });
+
+    const initialLogs: readonly LogLineEntry[] = [
+      {
+        stream: 'Stdout',
+        text: 'Compiling crates/flow-engine',
+        timestampUnixMs: 1_700_000_010_000,
+      },
+      {
+        stream: 'Stderr',
+        text: 'warning: quota nearing threshold',
+        timestampUnixMs: 1_700_000_010_100,
+      },
+    ];
+
+    expect(formatLogsForClipboard(initialLogs)).toBe(
+      'Compiling crates/flow-engine\n[STDERR] warning: quota nearing threshold',
+    );
+
+    const { rerender } = render(
+      <XtermLogViewer
+        nodeId="node_coder"
+        logs={initialLogs}
+        testId="live-xterm-viewer"
+      />,
+    );
+
+    const viewer = screen.getByTestId('live-xterm-viewer');
+    expect(viewer.getAttribute('data-resolved-theme')).toBe('light');
+
+    // Live theme switch updates resolved theme without losing streamed logs
+    act(() => {
+      setThemePreference('dark');
+    });
+    expect(viewer.getAttribute('data-resolved-theme')).toBe('dark');
+
+    // Copy button writes formatted log output to clipboard
+    fireEvent.click(screen.getByTestId('xterm-copy-logs'));
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledWith(
+        'Compiling crates/flow-engine\n[STDERR] warning: quota nearing threshold',
+      );
+      expect(screen.getByTestId('xterm-copy-logs').textContent).toContain(
+        'Copied',
+      );
+    });
+
+    // Resolve the active scroll viewport (.xterm-viewport or fallback <pre>)
+    let scrollViewport: HTMLElement | null = null;
+    await waitFor(() => {
+      const fallback = screen.queryByTestId('xterm-fallback-log');
+      const xtermViewport =
+        screen
+          .queryByTestId('xterm-container')
+          ?.querySelector<HTMLElement>('.xterm-viewport') ?? null;
+      scrollViewport = fallback ?? xtermViewport;
+      expect(scrollViewport).not.toBeNull();
+    });
+
+    if (scrollViewport === null) {
+      throw new Error('Expected active terminal scroll viewport');
+    }
+    const targetViewport: HTMLElement = scrollViewport;
+
+    // Initially pinned to bottom -> no "Jump to live tail" pill
+    expect(screen.queryByTestId('xterm-jump-live-tail')).toBeNull();
+
+    let currentScrollHeight = 640;
+    const currentClientHeight = 200;
+    let currentScrollTop = 120;
+
+    Object.defineProperty(targetViewport, 'scrollHeight', {
+      configurable: true,
+      get: (): number => currentScrollHeight,
+    });
+    Object.defineProperty(targetViewport, 'clientHeight', {
+      configurable: true,
+      get: (): number => currentClientHeight,
+    });
+    Object.defineProperty(targetViewport, 'scrollTop', {
+      configurable: true,
+      get: (): number => currentScrollTop,
+      set: (value: number): void => {
+        currentScrollTop = value;
+      },
+    });
+
+    // User scrolls up (640 - 120 - 200 = 320 > 24) -> unpins and shows floating pill
+    fireEvent.scroll(targetViewport);
+    expect(screen.getByTestId('xterm-jump-live-tail')).toBeTruthy();
+
+    // Streaming new log lines while unpinned MUST NOT hijack scrollTop
+    currentScrollHeight = 840;
+    const streamedLogs: readonly LogLineEntry[] = [
+      ...initialLogs,
+      {
+        stream: 'Stdout',
+        text: 'Running unit test suite...',
+        timestampUnixMs: 1_700_000_010_500,
+      },
+    ];
+    rerender(
+      <XtermLogViewer
+        nodeId="node_coder"
+        logs={streamedLogs}
+        testId="live-xterm-viewer"
+      />,
+    );
+    expect(currentScrollTop).toBe(120);
+    expect(screen.getByTestId('xterm-jump-live-tail')).toBeTruthy();
+
+    // Clicking "Jump to live tail" scrolls back to bottom and re-pins
+    fireEvent.click(screen.getByTestId('xterm-jump-live-tail'));
+    expect(currentScrollTop).toBe(640);
+    expect(screen.queryByTestId('xterm-jump-live-tail')).toBeNull();
+
+    // Subsequent streaming lines auto-scroll to the new bottom while pinned
+    currentScrollHeight = 960;
+    const tailLogs: readonly LogLineEntry[] = [
+      ...streamedLogs,
+      {
+        stream: 'System',
+        text: 'Snapshot committed cleanly',
+        timestampUnixMs: 1_700_000_010_900,
+      },
+    ];
+    rerender(
+      <XtermLogViewer
+        nodeId="node_coder"
+        logs={tailLogs}
+        testId="live-xterm-viewer"
+      />,
+    );
+    expect(currentScrollTop).toBe(760);
   });
 });

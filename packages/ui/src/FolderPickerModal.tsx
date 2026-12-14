@@ -7,7 +7,7 @@ import type {
 } from '@prometheon/contracts';
 import { Button } from './Button';
 import { ErrorBanner } from './ErrorBanner';
-import { joinClassNames } from './classNames';
+import { cn } from './classNames';
 
 export interface FolderPickerModalProps {
   readonly isOpen: boolean;
@@ -38,7 +38,6 @@ function buildBreadcrumbSegments(
     return [];
   }
 
-  // Handle POSIX paths
   if (trimmed.startsWith('/')) {
     const segments: PathBreadcrumbSegment[] = [{ label: '/', path: '/' }];
     const parts = trimmed.split('/').filter((part) => part.length > 0);
@@ -50,7 +49,6 @@ function buildBreadcrumbSegments(
     return segments;
   }
 
-  // Handle Windows drive paths (e.g. C:\Users\dev) or relative paths
   const separator = trimmed.includes('\\') ? '\\' : '/';
   const normalized = trimmed.replace(/[\\/]+$/, '');
   const parts = normalized.split(/[\\/]/).filter((part) => part.length > 0);
@@ -308,7 +306,7 @@ function FolderPickerDialogContent(
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
       onClick={(event): void => {
         if (event.target === event.currentTarget) {
           onClose();
@@ -320,10 +318,9 @@ function FolderPickerDialogContent(
         aria-modal="true"
         aria-label={title}
         data-testid="folder-picker-modal"
-        className="flex h-[560px] max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#0b0b0d] text-zinc-100 shadow-2xl"
+        className="flex h-[560px] max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl"
       >
-        {/* Header */}
-        <header className="flex items-center justify-between gap-3 border-b border-zinc-800 bg-[#121215] px-4 py-3">
+        <header className="flex items-center justify-between gap-3 border-b border-border bg-card px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">
             <svg
               aria-hidden="true"
@@ -333,22 +330,23 @@ function FolderPickerDialogContent(
               strokeWidth={1.6}
               strokeLinecap="round"
               strokeLinejoin="round"
-              className="h-4 w-4 shrink-0 text-zinc-400"
+              className="size-4 shrink-0 text-muted-foreground"
             >
               <path d="M1.75 3.75a1 1 0 0 1 1-1h3.3l1.2 1.5h6a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1v-8.5Z" />
             </svg>
-            <h2 className="truncate text-sm font-semibold tracking-tight text-zinc-100">
+            <h2 className="truncate text-sm font-semibold tracking-tight text-card-foreground">
               {title}
             </h2>
           </div>
 
           <Button
             variant="ghost"
-            size="sm"
-            onClick={onClose}
+            size="icon-sm"
+            onClick={(): void => {
+              onClose();
+            }}
             ariaLabel="Close folder picker"
             title="Close"
-            className="px-1.5"
           >
             <svg
               aria-hidden="true"
@@ -357,15 +355,13 @@ function FolderPickerDialogContent(
               stroke="currentColor"
               strokeWidth={1.75}
               strokeLinecap="round"
-              className="h-3.5 w-3.5"
             >
               <path d="M4 4l8 8M12 4l-8 8" />
             </svg>
           </Button>
         </header>
 
-        {/* Top navigation bar: Up + Breadcrumbs + Direct Path Form */}
-        <div className="flex flex-col gap-2 border-b border-zinc-800/90 bg-[#0e0e11] px-4 py-2.5">
+        <div className="flex flex-col gap-2 border-b border-border bg-muted/65 px-4 py-2.5">
           <div className="flex items-center gap-2">
             <Button
               variant="secondary"
@@ -390,7 +386,6 @@ function FolderPickerDialogContent(
                 strokeWidth={1.75}
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                className="h-3.5 w-3.5"
               >
                 <path d="M8 12.5V3.5M4.5 7L8 3.5 11.5 7" />
               </svg>
@@ -399,7 +394,7 @@ function FolderPickerDialogContent(
 
             <nav
               aria-label="Folder breadcrumbs"
-              className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-lg border border-zinc-800/80 bg-[#121215] px-2 py-1"
+              className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-md border border-border bg-card px-2 py-1"
             >
               {breadcrumbs.length > 0 ? (
                 breadcrumbs.map((segment, index) => (
@@ -408,7 +403,7 @@ function FolderPickerDialogContent(
                     className="flex shrink-0 items-center gap-1"
                   >
                     {index > 0 ? (
-                      <span aria-hidden="true" className="text-zinc-600">
+                      <span aria-hidden="true" className="text-muted-foreground">
                         /
                       </span>
                     ) : null}
@@ -418,14 +413,14 @@ function FolderPickerDialogContent(
                       onClick={(): void => {
                         void loadDirectory(segment.path, includeHidden);
                       }}
-                      className="rounded px-1.5 py-0.5 font-mono text-xs text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
+                      className="rounded-sm px-1.5 py-0.5 font-mono text-xs text-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
                     >
                       {segment.label}
                     </button>
                   </span>
                 ))
               ) : (
-                <span className="px-1 font-mono text-xs text-zinc-500">
+                <span className="px-1 font-mono text-xs text-muted-foreground">
                   {isLoading ? 'Loading...' : 'No path loaded'}
                 </span>
               )}
@@ -445,7 +440,7 @@ function FolderPickerDialogContent(
                 setPathInput(event.currentTarget.value);
               }}
               placeholder="/path/to/folder"
-              className="h-8 min-w-0 flex-1 rounded-lg border border-zinc-800 bg-[#121215] px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 transition-colors focus:border-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-400/20"
+              className="h-8 min-w-0 flex-1 rounded-md border border-input bg-card px-3 font-mono text-xs text-card-foreground placeholder:text-muted-foreground transition-colors focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
             />
             <Button
               type="submit"
@@ -458,11 +453,9 @@ function FolderPickerDialogContent(
           </form>
         </div>
 
-        {/* Main body: Shortcuts rail + Directory browser */}
         <div className="flex min-h-0 flex-1">
-          {/* Left rail: Quick Shortcuts */}
-          <aside className="w-44 shrink-0 overflow-y-auto border-r border-zinc-800/90 bg-[#0e0e11] p-2.5">
-            <p className="px-2 pb-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+          <aside className="w-44 shrink-0 overflow-y-auto border-r border-border bg-muted/45 p-2.5">
+            <p className="px-2 pb-1.5 text-xs font-medium text-muted-foreground">
               Locations
             </p>
             <div className="flex flex-col gap-0.5">
@@ -477,11 +470,11 @@ function FolderPickerDialogContent(
                       void loadDirectory(shortcut.path, includeHidden);
                     }}
                     title={shortcut.path}
-                    className={joinClassNames(
-                      'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors',
+                    className={cn(
+                      'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors',
                       isActive
-                        ? 'bg-zinc-800 font-medium text-zinc-100'
-                        : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200',
+                        ? 'bg-accent font-medium text-accent-foreground'
+                        : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
                     )}
                   >
                     <svg
@@ -492,7 +485,7 @@ function FolderPickerDialogContent(
                       strokeWidth={1.6}
                       strokeLinecap="round"
                       strokeLinejoin="round"
-                      className="h-3.5 w-3.5 shrink-0 text-zinc-400"
+                      className="size-3.5 shrink-0 text-muted-foreground"
                     >
                       <path d="M1.75 3.75a1 1 0 0 1 1-1h3.3l1.2 1.5h6a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1v-8.5Z" />
                     </svg>
@@ -503,10 +496,8 @@ function FolderPickerDialogContent(
             </div>
           </aside>
 
-          {/* Right pane: Toolbar + Directory Listing */}
           <div className="flex min-w-0 flex-1 flex-col">
-            {/* Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
               <input
                 type="text"
                 data-testid="folder-picker-filter"
@@ -516,16 +507,16 @@ function FolderPickerDialogContent(
                   setFilterQuery(event.currentTarget.value);
                 }}
                 placeholder="Filter folders..."
-                className="h-7 min-w-[160px] flex-1 rounded-md border border-zinc-800 bg-[#121215] px-2.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
+                className="h-7 min-w-[160px] flex-1 rounded-md border border-input bg-card px-2.5 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
               />
 
-              <label className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300 select-none">
+              <label className="flex cursor-pointer items-center gap-1.5 text-xs text-foreground select-none">
                 <input
                   type="checkbox"
                   data-testid="folder-picker-show-hidden"
                   checked={includeHidden}
                   onChange={handleShowHiddenChange}
-                  className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900 accent-zinc-200"
+                  className="size-3.5 rounded-xs border-input bg-card accent-primary"
                 />
                 <span>Show hidden</span>
               </label>
@@ -550,9 +541,8 @@ function FolderPickerDialogContent(
               ) : null}
             </div>
 
-            {/* Inline New Folder Bar */}
             {isNewFolderOpen && onCreateFolder !== undefined ? (
-              <div className="flex items-center gap-2 border-b border-zinc-800/80 bg-[#121215] px-3 py-2">
+              <div className="flex items-center gap-2 border-b border-border bg-muted/60 px-3 py-2">
                 <input
                   type="text"
                   data-testid="folder-picker-new-folder-input"
@@ -564,7 +554,7 @@ function FolderPickerDialogContent(
                   }}
                   onKeyDown={handleNewFolderKeyDown}
                   placeholder="New folder name..."
-                  className="h-7 min-w-0 flex-1 rounded-md border border-zinc-700 bg-[#0b0b0d] px-2.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+                  className="h-7 min-w-0 flex-1 rounded-md border border-input bg-card px-2.5 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
                 />
                 <Button
                   variant="primary"
@@ -580,7 +570,6 @@ function FolderPickerDialogContent(
               </div>
             ) : null}
 
-            {/* Error Banner */}
             {errorMessage !== null ? (
               <div className="px-3 pt-2">
                 <ErrorBanner
@@ -592,17 +581,16 @@ function FolderPickerDialogContent(
               </div>
             ) : null}
 
-            {/* Entries List */}
             <div
               data-testid="folder-picker-entries"
-              className="min-h-0 flex-1 overflow-y-auto p-2"
+              className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto p-2"
             >
               {isLoading && response === null ? (
-                <div className="flex h-full items-center justify-center text-xs text-zinc-500">
+                <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
                   Loading folders...
                 </div>
               ) : visibleEntries.length === 0 ? (
-                <div className="flex h-full items-center justify-center text-xs text-zinc-500">
+                <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
                   {normalizedFilter.length > 0
                     ? 'No matching folders'
                     : 'No subfolders in this directory'}
@@ -637,11 +625,11 @@ function FolderPickerDialogContent(
                               setSelectedEntry(entry);
                             }
                           }}
-                          className={joinClassNames(
-                            'group flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors',
+                          className={cn(
+                            'group flex cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors',
                             isSelected
-                              ? 'border-zinc-600 bg-zinc-800/90 text-zinc-100'
-                              : 'border-transparent text-zinc-300 hover:bg-zinc-900/90 hover:text-zinc-100',
+                              ? 'border-primary/45 bg-primary/10 text-foreground'
+                              : 'border-transparent text-foreground hover:bg-accent hover:text-accent-foreground',
                           )}
                         >
                           <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -653,9 +641,11 @@ function FolderPickerDialogContent(
                               strokeWidth={1.6}
                               strokeLinecap="round"
                               strokeLinejoin="round"
-                              className={joinClassNames(
-                                'h-4 w-4 shrink-0',
-                                isSelected ? 'text-zinc-200' : 'text-zinc-500',
+                              className={cn(
+                                'size-4 shrink-0',
+                                isSelected
+                                  ? 'text-primary'
+                                  : 'text-muted-foreground',
                               )}
                             >
                               <path d="M1.75 3.75a1 1 0 0 1 1-1h3.3l1.2 1.5h6a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1v-8.5Z" />
@@ -664,12 +654,12 @@ function FolderPickerDialogContent(
                               {entry.name}
                             </span>
                             {hasGitBranch ? (
-                              <span className="inline-flex shrink-0 items-center rounded-full border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-zinc-300">
+                              <span className="inline-flex shrink-0 items-center rounded-sm border border-border bg-secondary px-2 py-0.5 font-mono text-[10px] text-secondary-foreground">
                                 {entry.git_branch}
                               </span>
                             ) : null}
                             {!entry.is_writable_on_disk ? (
-                              <span className="inline-flex shrink-0 items-center rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-300">
+                              <span className="inline-flex shrink-0 items-center rounded-sm border border-status-warning/40 bg-status-warning/12 px-2 py-0.5 text-[10px] text-status-warning">
                                 Read-only
                               </span>
                             ) : null}
@@ -684,7 +674,7 @@ function FolderPickerDialogContent(
                               event.stopPropagation();
                               void loadDirectory(entry.path, includeHidden);
                             }}
-                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
+                            className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                           >
                             <svg
                               aria-hidden="true"
@@ -694,7 +684,7 @@ function FolderPickerDialogContent(
                               strokeWidth={1.75}
                               strokeLinecap="round"
                               strokeLinejoin="round"
-                              className="h-3.5 w-3.5"
+                              className="size-3.5"
                             >
                               <path d="M6 4l4 4-4 4" />
                             </svg>
@@ -709,16 +699,15 @@ function FolderPickerDialogContent(
           </div>
         </div>
 
-        {/* Footer */}
-        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800 bg-[#121215] px-4 py-3">
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-card px-4 py-3">
           <div className="min-w-0 flex-1">
-            <p className="truncate font-mono text-xs text-zinc-300">
+            <p className="truncate font-mono text-xs text-muted-foreground">
               {targetPath.length > 0 ? targetPath : 'No folder selected'}
             </p>
             {blockedByReadOnly ? (
               <p
                 data-testid="folder-picker-writable-warning"
-                className="mt-0.5 text-[11px] text-amber-300"
+                className="mt-0.5 text-[11px] text-status-warning"
               >
                 Selected folder is read-only. Choose a writable folder.
               </p>
@@ -726,7 +715,13 @@ function FolderPickerDialogContent(
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            <Button variant="secondary" size="md" onClick={onClose}>
+            <Button
+              variant="secondary"
+              size="md"
+              onClick={(): void => {
+                onClose();
+              }}
+            >
               Cancel
             </Button>
             <Button

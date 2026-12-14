@@ -1,8 +1,11 @@
 export { Badge } from './Badge';
-export type { BadgeProps, BadgeTone } from './Badge';
+export type { BadgeProps, BadgeTone, BadgeVariant } from './Badge';
 
 export { Button } from './Button';
 export type { ButtonProps, ButtonSize, ButtonVariant } from './Button';
+
+export { cn, isEditableElementFocused, joinClassNames } from './classNames';
+export type { ClassValue } from './classNames';
 
 export { DrawerShell } from './DrawerShell';
 export type { DrawerShellProps } from './DrawerShell';
@@ -38,6 +41,143 @@ export { PromptTextarea } from './PromptTextarea';
 export type { PromptTextareaProps } from './PromptTextarea';
 
 export {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  Input,
+  Select,
+  SelectGroup,
+  SelectItem,
+  Textarea,
+  ToggleGroup,
+  ToggleGroupItem,
+} from './ShadcnInputs';
+export type {
+  FieldDescriptionProps,
+  FieldGroupProps,
+  FieldLabelProps,
+  FieldProps,
+  InputProps,
+  SelectGroupProps,
+  SelectItemProps,
+  SelectProps,
+  TextareaProps,
+  ToggleGroupItemProps,
+  ToggleGroupProps,
+} from './ShadcnInputs';
+
+export {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  Kbd,
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+  ScrollArea,
+  Separator,
+  Skeleton,
+} from './ShadcnLayout';
+export type {
+  AlertProps,
+  CardProps,
+  EmptyMediaProps,
+  EmptyProps,
+  KbdProps,
+  ResizableHandleProps,
+  ResizablePanelGroupProps,
+  ResizablePanelProps,
+  ScrollAreaProps,
+  SeparatorProps,
+  SkeletonProps,
+} from './ShadcnLayout';
+
+export {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Command,
+  CommandDialog,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandSeparator,
+  CommandShortcut,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  Toaster,
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+  clearToasts,
+  dismissToast,
+  toast,
+} from './ShadcnOverlays';
+export type {
+  CommandDialogProps,
+  CommandGroupProps,
+  CommandInputProps,
+  CommandItemProps,
+  CommandProps,
+  DialogContentProps,
+  DialogProps,
+  DialogSectionProps,
+  DropdownMenuItemProps,
+  PopoverContentProps,
+  PopoverProps,
+  PopoverTriggerProps,
+  TabsContentProps,
+  TabsListProps,
+  TabsProps,
+  TabsTriggerProps,
+  ToastAction,
+  ToastApi,
+  ToastEntry,
+  ToastOptions,
+  ToastTone,
+  TooltipContentProps,
+  TooltipProps,
+  TooltipProviderProps,
+} from './ShadcnOverlays';
+
+export {
   NodeStatusBadge,
   QuotaStatusBadge,
   RunStatusBadge,
@@ -53,3 +193,24 @@ export type {
 
 export { TokenChip } from './TokenChip';
 export type { TokenChipProps } from './TokenChip';
+
+export {
+  THEME_STORAGE_KEY,
+  ThemeProvider,
+  ThemeToggle,
+  applyThemeToDocument,
+  detectSystemTheme,
+  getStoredThemePreference,
+  resolveThemePreference,
+  setThemePreference,
+  syncThemeFromStorage,
+  useTheme,
+} from './theme';
+export type {
+  ResolvedTheme,
+  ThemePreference,
+  ThemeProviderProps,
+  ThemeSnapshot,
+  ThemeToggleProps,
+  UseThemeResult,
+} from './theme';

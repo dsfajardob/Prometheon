@@ -5,9 +5,10 @@ import type {
   FlowEdge,
   FlowNode,
   NodeId,
+  NodeKindTag,
   OutputKind,
 } from '@prometheon/contracts';
-import { Badge, Button, Panel } from '@prometheon/ui';
+import { Badge, Button, Input, Panel, cn } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 import {
   AlertTriangle,
@@ -67,6 +68,23 @@ type CandidateKindFilter = 'all' | ReplacementCandidateKindView;
 interface ConfirmationFeedback {
   readonly nodeId: NodeId;
   readonly label: string;
+}
+
+function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
+  switch (tag) {
+    case 'Start':
+      return 'Start';
+    case 'End':
+      return 'End';
+    case 'Input':
+      return 'Input';
+    case 'Harness':
+      return 'Agent';
+    case 'LoopController':
+      return 'Loop';
+    default:
+      return tag satisfies never;
+  }
 }
 
 function getOutputKindBadgeTone(kind: OutputKind): BadgeTone {
@@ -165,7 +183,9 @@ function resolveIncidentCounts(params: {
   };
 }
 
-function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElement {
+function NodeReplacementPanelBody(
+  props: NodeReplacementPanelProps,
+): ReactElement {
   const {
     node,
     evaluation,
@@ -183,6 +203,7 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
   );
 
   const nodeKindTag = getNodeKindTag(node.kind);
+  const nodeKindLabel = formatNodeKindDisplayLabel(nodeKindTag);
   const assignedTurnLabel = resolveAssignedTurnLabel(node, currentTurnTitle);
   const currentOutputKind = node.ui_meta?.agent_output_kind ?? null;
   const incidentCounts = useMemo(
@@ -217,11 +238,11 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
     <Panel title="Selected Node" testId="replace-current-summary">
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="truncate text-sm font-semibold text-zinc-100">
+          <span className="truncate text-sm font-semibold text-card-foreground">
             {node.label}
           </span>
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone="neutral">{nodeKindTag}</Badge>
+            <Badge tone="neutral">{nodeKindLabel}</Badge>
             {currentOutputKind !== null ? (
               <Badge tone={getOutputKindBadgeTone(currentOutputKind)}>
                 {formatOutputKindLabel(currentOutputKind)}
@@ -229,15 +250,15 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
             ) : null}
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <span>
             Turn:{' '}
-            <span className="font-medium text-zinc-200">
+            <span className="font-medium text-card-foreground">
               {assignedTurnLabel}
             </span>
           </span>
           <span aria-hidden="true">·</span>
-          <span className="font-mono text-[11px] text-zinc-300">
+          <span className="font-mono text-[11px] tabular-nums text-foreground">
             {`${String(incidentCounts.upstream)} upstream · ${String(incidentCounts.downstream)} downstream`}
           </span>
         </div>
@@ -252,17 +273,17 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
         <div
           role="status"
           data-testid="replace-non-replaceable-notice"
-          className="flex items-start gap-2.5 rounded-xl border border-zinc-800 bg-[#121215] p-3.5 text-xs text-zinc-300"
+          className="flex items-start gap-2.5 rounded-xl border border-border bg-card p-3.5 text-xs text-card-foreground"
         >
           <Info
-            className="mt-0.5 h-4 w-4 shrink-0 text-sky-400"
+            className="mt-0.5 h-4 w-4 shrink-0 text-status-running"
             aria-hidden="true"
           />
           <div className="space-y-1">
-            <p className="font-semibold text-zinc-100">
+            <p className="font-semibold text-card-foreground">
               Replacement unavailable
             </p>
-            <p className="leading-5 text-zinc-400">
+            <p className="leading-5 text-muted-foreground">
               {evaluation.nonReplaceableReason ??
                 'This node cannot be replaced.'}
             </p>
@@ -280,16 +301,16 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
         <div
           role="status"
           data-testid="replace-confirmation-banner"
-          className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200"
+          className="flex items-center justify-between gap-2 rounded-lg border border-status-success/35 bg-status-success/12 px-3 py-2 text-xs text-foreground"
         >
           <div className="flex items-center gap-2">
             <CheckCircle2
-              className="h-4 w-4 shrink-0 text-emerald-400"
+              className="h-4 w-4 shrink-0 text-status-success"
               aria-hidden="true"
             />
             <span>
               Replaced node with{' '}
-              <strong className="font-semibold text-emerald-100">
+              <strong className="font-semibold text-foreground">
                 {confirmation.label}
               </strong>
               .
@@ -300,7 +321,7 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
             onClick={(): void => {
               setConfirmation(null);
             }}
-            className="text-[11px] text-emerald-300 underline-offset-2 hover:underline"
+            className="rounded-sm text-[11px] font-medium text-status-success underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
           >
             Dismiss
           </button>
@@ -310,26 +331,26 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
       <div className="space-y-2.5">
         <div className="relative">
           <Search
-            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500"
+            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
             aria-hidden="true"
           />
-          <input
+          <Input
             type="search"
             value={searchQuery}
             onChange={(event): void => {
               setSearchQuery(event.target.value);
             }}
             placeholder="Search compatible agents or nodes..."
-            aria-label="Search compatible agents or nodes"
-            data-testid="replace-candidate-search"
-            className="h-8 w-full rounded-lg border border-zinc-800 bg-[#121215] pl-8 pr-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
+            ariaLabel="Search compatible agents or nodes"
+            testId="replace-candidate-search"
+            className="rounded-lg pl-8 pr-3"
           />
         </div>
 
         <div
           role="group"
           aria-label="Filter replacement candidates by kind"
-          className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#121215] p-1"
+          className="flex items-center gap-1 rounded-lg border border-border bg-muted p-1"
         >
           <button
             type="button"
@@ -338,11 +359,12 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
             onClick={(): void => {
               setKindFilter('all');
             }}
-            className={
+            className={cn(
+              'flex-1 rounded-md px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
               kindFilter === 'all'
-                ? 'flex-1 rounded-md bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-100 transition-colors'
-                : 'flex-1 rounded-md px-2.5 py-1 text-xs font-medium text-zinc-400 transition-colors hover:bg-zinc-800/50 hover:text-zinc-200'
-            }
+                ? 'bg-card font-semibold text-card-foreground shadow-2xs'
+                : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+            )}
           >
             All
           </button>
@@ -353,11 +375,12 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
             onClick={(): void => {
               setKindFilter('agent');
             }}
-            className={
+            className={cn(
+              'flex-1 rounded-md px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
               kindFilter === 'agent'
-                ? 'flex-1 rounded-md bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-100 transition-colors'
-                : 'flex-1 rounded-md px-2.5 py-1 text-xs font-medium text-zinc-400 transition-colors hover:bg-zinc-800/50 hover:text-zinc-200'
-            }
+                ? 'bg-card font-semibold text-card-foreground shadow-2xs'
+                : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+            )}
           >
             Agents
           </button>
@@ -368,11 +391,12 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
             onClick={(): void => {
               setKindFilter('node-kind');
             }}
-            className={
+            className={cn(
+              'flex-1 rounded-md px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
               kindFilter === 'node-kind'
-                ? 'flex-1 rounded-md bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-100 transition-colors'
-                : 'flex-1 rounded-md px-2.5 py-1 text-xs font-medium text-zinc-400 transition-colors hover:bg-zinc-800/50 hover:text-zinc-200'
-            }
+                ? 'bg-card font-semibold text-card-foreground shadow-2xs'
+                : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+            )}
           >
             Nodes
           </button>
@@ -385,11 +409,12 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
         className="space-y-2.5"
       >
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
             Compatible Candidates
           </h3>
           <Badge
             tone={filteredCompatible.length > 0 ? 'success' : 'neutral'}
+            className="tabular-nums"
             testId="replace-compatible-count"
           >
             {String(filteredCompatible.length)}
@@ -399,7 +424,7 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
         {filteredCompatible.length === 0 ? (
           <div
             data-testid="replace-compatible-empty"
-            className="rounded-xl border border-zinc-800 bg-[#121215] p-4 text-xs text-zinc-400"
+            className="rounded-xl border border-border bg-card p-4 text-xs text-muted-foreground"
           >
             {normalizedQuery.length > 0 || kindFilter !== 'all'
               ? 'No compatible replacements match the current search or filter.'
@@ -411,12 +436,12 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
               <li
                 key={candidate.candidateId}
                 data-testid={`replace-candidate-${candidate.candidateId}`}
-                className="space-y-2.5 rounded-xl border border-zinc-800 bg-[#121215] p-3"
+                className="space-y-2.5 rounded-xl border border-border bg-card p-3 text-card-foreground"
               >
                 <div className="flex items-start justify-between gap-2.5">
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-xs font-semibold text-zinc-100">
+                      <span className="truncate text-xs font-semibold text-card-foreground">
                         {candidate.label}
                       </span>
                       <Badge tone="neutral">
@@ -430,7 +455,7 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
                         </Badge>
                       ) : null}
                     </div>
-                    <p className="truncate text-[11px] text-zinc-400">
+                    <p className="truncate text-[11px] text-muted-foreground">
                       {candidate.subtitle}
                     </p>
                   </div>
@@ -455,8 +480,8 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
                   </Button>
                 </div>
 
-                <div className="flex items-center gap-1.5 text-[11px] text-sky-300">
-                  <span className="font-mono">
+                <div className="flex items-center gap-1.5 text-[11px] text-status-running">
+                  <span className="font-mono tabular-nums">
                     {`${String(candidate.preservedUpstreamCount)} upstream · ${String(candidate.preservedDownstreamCount)} downstream preserved`}
                   </span>
                 </div>
@@ -464,16 +489,16 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
                 {candidate.lostConfigWarnings.length > 0 ? (
                   <div
                     data-testid={`replace-lost-config-${candidate.candidateId}`}
-                    className="space-y-1 rounded-lg border border-amber-500/35 bg-amber-500/10 p-2.5 text-[11px] text-amber-200"
+                    className="space-y-1 rounded-lg border border-status-warning/35 bg-status-warning/12 p-2.5 text-[11px] text-foreground"
                   >
-                    <div className="flex items-center gap-1.5 font-semibold text-amber-300">
+                    <div className="flex items-center gap-1.5 font-semibold text-status-warning">
                       <AlertTriangle
                         className="h-3.5 w-3.5 shrink-0"
                         aria-hidden="true"
                       />
                       <span>Configuration not preserved</span>
                     </div>
-                    <ul className="space-y-0.5 pl-5 list-disc text-amber-200/95">
+                    <ul className="list-disc space-y-0.5 pl-5 text-foreground/90">
                       {candidate.lostConfigWarnings.map((warning, index) => (
                         <li key={`${warning.field}-${String(index)}`}>
                           {warning.summary}
@@ -491,7 +516,7 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
       <section
         aria-label="Incompatible replacement candidates"
         data-testid="replace-incompatible-section"
-        className="border-t border-zinc-800 pt-3"
+        className="border-t border-border pt-3"
       >
         <button
           type="button"
@@ -500,25 +525,28 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
           onClick={(): void => {
             setIsIncompatibleOpen((prev) => !prev);
           }}
-          className="flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-[#121215] px-3 py-2 text-left text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:text-zinc-100"
+          className="flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-left text-xs font-medium text-card-foreground transition-colors hover:border-border-strong hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
         >
           <span className="flex items-center gap-2">
             {isIncompatibleOpen ? (
               <ChevronDown
-                className="h-3.5 w-3.5 text-zinc-400"
+                className="h-3.5 w-3.5 text-muted-foreground"
                 aria-hidden="true"
               />
             ) : (
               <ChevronRight
-                className="h-3.5 w-3.5 text-zinc-400"
+                className="h-3.5 w-3.5 text-muted-foreground"
                 aria-hidden="true"
               />
             )}
-            <span>
+            <span className="tabular-nums">
               {`Incompatible candidates (${String(filteredIncompatible.length)})`}
             </span>
           </span>
-          <Badge tone={filteredIncompatible.length > 0 ? 'danger' : 'neutral'}>
+          <Badge
+            tone={filteredIncompatible.length > 0 ? 'danger' : 'neutral'}
+            className="tabular-nums"
+          >
             {String(filteredIncompatible.length)}
           </Badge>
         </button>
@@ -526,7 +554,7 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
         {isIncompatibleOpen ? (
           <div className="mt-2.5 space-y-2.5">
             {filteredIncompatible.length === 0 ? (
-              <p className="rounded-xl border border-zinc-800 bg-[#121215] p-3 text-xs text-zinc-400">
+              <p className="rounded-xl border border-border bg-card p-3 text-xs text-muted-foreground">
                 No incompatible candidates match the current search or filter.
               </p>
             ) : (
@@ -535,12 +563,12 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
                   <li
                     key={candidate.candidateId}
                     data-testid={`replace-incompatible-${candidate.candidateId}`}
-                    className="space-y-2 rounded-xl border border-zinc-800/90 bg-[#121215]/75 p-3"
+                    className="space-y-2 rounded-xl border border-border bg-muted/40 p-3"
                   >
                     <div className="flex items-start justify-between gap-2.5">
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-xs font-semibold text-zinc-200">
+                          <span className="truncate text-xs font-semibold text-card-foreground">
                             {candidate.label}
                           </span>
                           <Badge tone="neutral">
@@ -558,7 +586,7 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
                             </Badge>
                           ) : null}
                         </div>
-                        <p className="truncate text-[11px] text-zinc-400">
+                        <p className="truncate text-[11px] text-muted-foreground">
                           {candidate.subtitle}
                         </p>
                       </div>
@@ -568,24 +596,26 @@ function NodeReplacementPanelBody(props: NodeReplacementPanelProps): ReactElemen
                         disabled
                         aria-disabled="true"
                         data-testid={`replace-disabled-${candidate.candidateId}`}
-                        className="inline-flex h-7 shrink-0 cursor-not-allowed items-center justify-center rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 text-xs font-medium text-rose-300 opacity-65"
+                        className="inline-flex h-7 shrink-0 cursor-not-allowed items-center justify-center rounded-lg border border-status-error/35 bg-status-error/12 px-2.5 text-xs font-medium text-status-error opacity-70"
                       >
                         Incompatible
                       </button>
                     </div>
 
-                    <div className="space-y-1 rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-[11px] text-rose-200">
-                      <div className="flex items-center gap-1.5 font-semibold text-rose-300">
+                    <div className="space-y-1 rounded-lg border border-status-error/35 bg-status-error/12 p-2.5 text-[11px] text-foreground">
+                      <div className="flex items-center gap-1.5 font-semibold text-status-error">
                         <ShieldAlert
                           className="h-3.5 w-3.5 shrink-0"
                           aria-hidden="true"
                         />
                         <span>Connection incompatibilities</span>
                       </div>
-                      <ul className="list-disc space-y-0.5 pl-5 text-rose-200/95">
+                      <ul className="list-disc space-y-0.5 pl-5 text-foreground/90">
                         {candidate.incompatibilityReasons.map(
                           (reason, index) => (
-                            <li key={`${candidate.candidateId}-reason-${String(index)}`}>
+                            <li
+                              key={`${candidate.candidateId}-reason-${String(index)}`}
+                            >
                               {reason}
                             </li>
                           ),

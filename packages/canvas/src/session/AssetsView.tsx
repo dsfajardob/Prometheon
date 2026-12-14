@@ -35,19 +35,19 @@ const ASSET_KINDS: readonly AssetKind[] = [
 function renderKindIcon(kind: AssetKind): ReactElement {
   switch (kind) {
     case 'Image':
-      return <ImageIcon className="h-4 w-4 text-emerald-400" />;
+      return <ImageIcon className="h-4 w-4 text-status-success" />;
     case 'Model3d':
-      return <Box className="h-4 w-4 text-sky-400" />;
+      return <Box className="h-4 w-4 text-status-running" />;
     case 'Video':
-      return <Film className="h-4 w-4 text-amber-400" />;
+      return <Film className="h-4 w-4 text-status-warning" />;
     case 'Code':
-      return <Code2 className="h-4 w-4 text-zinc-300" />;
+      return <Code2 className="h-4 w-4 text-secondary-foreground" />;
     case 'Log':
-      return <ScrollText className="h-4 w-4 text-zinc-400" />;
+      return <ScrollText className="h-4 w-4 text-muted-foreground" />;
     case 'Text':
-      return <FileText className="h-4 w-4 text-zinc-400" />;
+      return <FileText className="h-4 w-4 text-muted-foreground" />;
     case 'Binary':
-      return <FileArchive className="h-4 w-4 text-zinc-400" />;
+      return <FileArchive className="h-4 w-4 text-muted-foreground" />;
     default: {
       const unreachable: never = kind;
       return unreachable;
@@ -113,7 +113,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
   return (
     <div
       data-testid="session-view-assets"
-      className="mx-auto max-w-6xl space-y-5 px-6 py-5"
+      className="mx-auto max-w-6xl space-y-5 px-6 py-5 text-foreground"
     >
       {/* Filter bar */}
       <div className="flex flex-wrap items-center gap-2">
@@ -127,7 +127,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
               setGroupMode(val);
             }
           }}
-          className="rounded-lg border border-zinc-800 bg-[#121215] px-3 py-1.5 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
+          className="rounded-lg border border-input bg-card px-3 py-1.5 text-xs text-card-foreground focus:border-ring focus:outline-none"
         >
           <option value="flow">By flow</option>
           <option value="turn">By turn</option>
@@ -149,7 +149,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
               setKindFilter(found);
             }
           }}
-          className="rounded-lg border border-zinc-800 bg-[#121215] px-3 py-1.5 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
+          className="rounded-lg border border-input bg-card px-3 py-1.5 text-xs text-card-foreground focus:border-ring focus:outline-none"
         >
           <option value="ALL">Every kind</option>
           {ASSET_KINDS.map((kind) => (
@@ -163,13 +163,13 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
       {filteredAssets.length === 0 ? (
         <div
           data-testid="assets-empty-state"
-          className="flex min-h-[210px] flex-col items-center justify-center rounded-xl border border-dashed border-zinc-800 bg-[#0d0d10] px-6 py-12 text-center"
+          className="flex min-h-[210px] flex-col items-center justify-center rounded-xl border border-dashed border-border bg-muted/40 px-6 py-12 text-center"
         >
-          <ImageIcon className="h-5 w-5 text-zinc-500" />
-          <h3 className="mt-3 text-xs font-semibold text-zinc-200">
+          <ImageIcon className="h-5 w-5 text-muted-foreground" />
+          <h3 className="mt-3 text-xs font-semibold text-foreground">
             No assets yet
           </h3>
-          <p className="mt-1.5 max-w-md text-xs text-zinc-500">
+          <p className="mt-1.5 max-w-md text-xs text-muted-foreground">
             Pictures and other files that are not text appear here, as the agents of this session make them.
           </p>
         </div>
@@ -178,7 +178,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
           {groupedBuckets.map((bucket) => (
             <section key={bucket.label} className="space-y-2.5">
               {groupMode !== 'flow' ? (
-                <h3 className="text-xs font-medium text-zinc-400">
+                <h3 className="text-xs font-medium tabular-nums text-muted-foreground">
                   {bucket.label} ({String(bucket.items.length)})
                 </h3>
               ) : null}
@@ -193,36 +193,36 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                     <div
                       key={asset.id}
                       data-testid={`asset-card-${asset.id}`}
-                      className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4 text-xs"
+                      className="rounded-xl border border-border bg-card p-4 text-xs shadow-2xs"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5">
-                          <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-[#0b0b0d]">
+                          <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-muted">
                             {renderKindIcon(asset.kind)}
                           </span>
                           <div>
-                            <div className="font-medium text-zinc-100">
+                            <div className="font-medium text-card-foreground">
                               {asset.filename}
                             </div>
-                            <div className="mt-0.5 text-[11px] text-zinc-500">
+                            <div className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
                               {asset.mime} &middot;{' '}
                               {formatByteSize(asset.size_bytes)}
                             </div>
                           </div>
                         </div>
-                        <span className="rounded border border-zinc-800 bg-[#0b0b0d] px-1.5 py-0.5 text-[10px] text-zinc-400">
+                        <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                           {formatAssetKindLabel(asset.kind)}
                         </span>
                       </div>
 
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/70 pt-2.5 text-[11px] text-zinc-400">
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5 text-[11px] text-muted-foreground">
                         <span>
                           by {asset.producer_agent}
                           {turnTitle !== null ? ` · ${turnTitle}` : ''}
                         </span>
                         {asset.blake3_hash !== null &&
                         asset.blake3_hash !== undefined ? (
-                          <span className="rounded border border-zinc-800 bg-[#0b0b0d] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
+                          <span className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                             {asset.blake3_hash.slice(0, 16)}
                           </span>
                         ) : null}
@@ -230,7 +230,7 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
 
                       {asset.preview_url_or_path !== null &&
                       asset.preview_url_or_path !== undefined ? (
-                        <div className="mt-1.5 truncate font-mono text-[10px] text-zinc-500">
+                        <div className="mt-1.5 truncate font-mono text-[10px] text-muted-foreground">
                           {asset.preview_url_or_path}
                         </div>
                       ) : null}

@@ -147,19 +147,19 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
   return (
     <section
       data-testid="instruction-tab"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-[#0b0b0d] p-6"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background p-6 text-foreground"
     >
       <div className="mx-auto max-w-5xl space-y-5">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800/80 pb-4">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span
                 aria-hidden="true"
-                className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-[#121215] text-zinc-300"
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-border bg-card text-secondary-foreground shadow-2xs"
               >
                 <Sparkles className="h-4 w-4" />
               </span>
-              <h2 className="text-lg font-semibold tracking-tight text-zinc-100">
+              <h2 className="text-lg font-semibold tracking-tight text-foreground">
                 Core System Instruction
               </h2>
               {isDirty ? (
@@ -173,9 +173,10 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
                 </Badge>
               ) : null}
             </div>
-            <p className="max-w-2xl text-xs text-slate-400">
+            <p className="max-w-2xl text-xs text-muted-foreground">
               Shared project rules and architecture guidance injected into every
-              worker run in <strong className="text-slate-200">{project.name}</strong>.
+              worker run in{' '}
+              <strong className="text-foreground">{project.name}</strong>.
               Default template headings alone are automatically stripped to keep
               runs at zero overhead.
             </p>
@@ -224,7 +225,7 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
               testId="instruction-textarea"
             />
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
               <Button
                 type="button"
                 variant="secondary"
@@ -242,7 +243,7 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
                   <span
                     role="status"
                     data-testid="instruction-saved-feedback"
-                    className="inline-flex items-center gap-1.5 text-xs text-emerald-300"
+                    className="inline-flex items-center gap-1.5 text-xs text-status-success"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Instruction saved</span>
@@ -269,17 +270,17 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
           testId="prompt-composition-preview"
         >
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+            <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
               <Badge tone="info">1. agent_system</Badge>
               <ArrowRight
-                className="h-3.5 w-3.5 text-slate-500"
+                className="h-3.5 w-3.5 text-muted-foreground"
                 aria-hidden="true"
               />
               <Badge tone={isEffectivelyEmpty ? 'neutral' : 'success'}>
                 2. project_instruction
               </Badge>
               <ArrowRight
-                className="h-3.5 w-3.5 text-slate-500"
+                className="h-3.5 w-3.5 text-muted-foreground"
                 aria-hidden="true"
               />
               <Badge tone="accent">3. project_folders</Badge>
@@ -288,18 +289,20 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <div
                 data-testid="composition-layer-1"
-                className="rounded-lg border border-zinc-800 bg-[#0b0b0d] p-3 space-y-2"
+                className="space-y-2 rounded-lg border border-border bg-muted/60 p-3"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-zinc-200">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground">
                     <Layers className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>1. agent_system</span>
                   </span>
                   <Badge tone="info">Always active</Badge>
                 </div>
-                <p className="text-[11px] leading-relaxed text-slate-400">
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
                   The assigned Agent Profile&apos;s own{' '}
-                  <code className="font-mono text-slate-300">system_prompt</code>{' '}
+                  <code className="font-mono text-foreground">
+                    system_prompt
+                  </code>{' '}
                   establishes role identity and output contract rules first.
                 </p>
               </div>
@@ -308,24 +311,24 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
                 data-testid="composition-layer-2"
                 className={
                   isEffectivelyEmpty
-                    ? 'rounded-lg border border-dashed border-slate-800 bg-slate-950/50 p-3 space-y-2'
-                    : 'rounded-lg border border-emerald-500/35 bg-emerald-950/15 p-3 space-y-2'
+                    ? 'space-y-2 rounded-lg border border-dashed border-border bg-muted/40 p-3'
+                    : 'space-y-2 rounded-lg border border-status-success/35 bg-status-success/10 p-3'
                 }
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-emerald-300">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-status-success">
                     <Layers className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>2. project_instruction</span>
                   </span>
                   {isEffectivelyEmpty ? (
                     <Badge tone="neutral">Omitted (0 tokens)</Badge>
                   ) : (
-                    <Badge tone="success">
+                    <Badge tone="success" className="tabular-nums">
                       {`Included (~${String(estimatedTokens)} tokens)`}
                     </Badge>
                   )}
                 </div>
-                <p className="text-[11px] leading-relaxed text-slate-400">
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
                   {isEffectivelyEmpty
                     ? 'Only default headings detected — this layer is omitted at runtime so runs pay zero extra prompt tokens.'
                     : 'Your project-wide rules and architecture guidance are injected verbatim after the agent system prompt.'}
@@ -334,22 +337,22 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
 
               <div
                 data-testid="composition-layer-3"
-                className="rounded-lg border border-zinc-800 bg-[#0b0b0d] p-3 space-y-2"
+                className="space-y-2 rounded-lg border border-border bg-muted/60 p-3"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-violet-300">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-status-accent">
                     <Layers className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>3. project_folders</span>
                   </span>
                   <Badge tone="accent">Auto-generated</Badge>
                 </div>
-                <p className="text-[11px] leading-relaxed text-slate-400">
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
                   Summary of{' '}
-                  <code className="font-mono text-slate-300">
+                  <code className="font-mono text-foreground">
                     {project.root_path}
                   </code>
                   , output sink{' '}
-                  <code className="font-mono text-slate-300">
+                  <code className="font-mono text-foreground">
                     {project.asset_output_subdir}
                   </code>
                   , and {String(project.linked_folders.length)} linked folder

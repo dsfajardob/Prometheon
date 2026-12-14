@@ -54,12 +54,13 @@ export function FlowConfirmModal(
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        event.stopPropagation();
         onCancel();
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
     return (): void => {
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [isOpen, onCancel]);
 
@@ -80,17 +81,17 @@ export function FlowConfirmModal(
       role="dialog"
       aria-modal="true"
       aria-labelledby="flow-confirm-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
     >
-      <div className="w-full max-w-md rounded-xl border border-zinc-800 bg-[#121215] p-5 text-zinc-100 shadow-2xl">
+      <div className="w-full max-w-md rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-2xl">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3">
             <span
               aria-hidden="true"
               className={
                 isDelete
-                  ? 'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300'
-                  : 'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-sky-500/40 bg-sky-500/15 text-sky-300'
+                  ? 'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-destructive/40 bg-destructive/12 text-destructive'
+                  : 'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-primary/40 bg-primary/12 text-primary'
               }
             >
               {isDelete ? (
@@ -102,11 +103,13 @@ export function FlowConfirmModal(
             <div className="space-y-1">
               <h2
                 id="flow-confirm-modal-title"
-                className="text-sm font-semibold text-zinc-100"
+                className="text-sm font-semibold text-popover-foreground"
               >
                 {heading}
               </h2>
-              <p className="text-xs font-medium text-zinc-300">{targetName}</p>
+              <p className="text-xs font-medium text-muted-foreground">
+                {targetName}
+              </p>
             </div>
           </div>
 
@@ -114,23 +117,23 @@ export function FlowConfirmModal(
             type="button"
             aria-label="Close confirmation dialog"
             onClick={onCancel}
-            className="rounded-md p-1 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
+            className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="mt-4 rounded-lg border border-zinc-800/90 bg-[#0b0b0d] p-3 text-xs leading-relaxed text-zinc-400">
+        <div className="mt-4 rounded-lg border border-border bg-muted p-3 text-xs leading-relaxed text-muted-foreground">
           {isDelete ? (
             <div className="flex items-start gap-2">
               <AlertTriangle
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400"
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive"
                 aria-hidden="true"
               />
               <p>
                 This will permanently remove the{' '}
                 {targetKind === 'template' ? 'template' : 'flow'} definition{' '}
-                <code className="rounded bg-zinc-900 px-1 py-0.5 font-mono text-[11px] text-zinc-200">
+                <code className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[11px] text-card-foreground">
                   {configFilePath}
                 </code>{' '}
                 and cannot be undone.
@@ -139,7 +142,7 @@ export function FlowConfirmModal(
           ) : (
             <p>
               This will create an independent copy of{' '}
-              <code className="rounded bg-zinc-900 px-1 py-0.5 font-mono text-[11px] text-zinc-200">
+              <code className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[11px] text-card-foreground">
                 {configFilePath}
               </code>{' '}
               along with its turns, rounds, agents, and connections.

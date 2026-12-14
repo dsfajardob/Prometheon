@@ -519,8 +519,12 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
         ...baseFlowConfig,
         rounds: [
           {
-            ...baseFlowConfig.rounds[0]!,
+            id: 'round_1',
+            order_index: 1,
+            short_label: 'R1',
+            title: 'Round 1',
             turn_ids: ['missing_turn'],
+            auto_advance: true,
           },
         ],
       }),
@@ -831,7 +835,7 @@ describe('B. Strict End node semantics', () => {
         ...legacyConfig.connections,
         {
           id: 'legacy-end',
-          from_node: 'gate-approve-fixes',
+          from_node: 'agent-writer',
           from_port: 'text',
           to_node: legacyConfig.end_node.node_id,
           to_port: 'in',
@@ -859,7 +863,7 @@ describe('B. Strict End node semantics', () => {
 
     // connectEdge rejects edges to/from End
     const badConnect = useFlowGraphStore.getState().connectEdge({
-      sourceNode: 'gate-approve-fixes',
+      sourceNode: 'agent-writer',
       sourcePort: CANONICAL_PORTS.HARNESS_OUT_TEXT,
       targetNode: endNode.id,
       targetPort: CANONICAL_PORTS.END_IN,
@@ -1215,7 +1219,7 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
       (c) => c.candidateId === 'agent:agt_starter_systems',
     );
     expect(systemsCandidate).toBeDefined();
-    expect(systemsCandidate?.preservedUpstreamCount).toBe(2);
+    expect(systemsCandidate?.preservedUpstreamCount).toBe(1);
     expect(systemsCandidate?.preservedDownstreamCount).toBe(2);
     expect(systemsCandidate?.replacementNode.id).toBe('agent-backend-dev');
     expect(systemsCandidate?.replacementNode.ui_meta?.turn_id).toBe('turn_3_impl');
@@ -1253,10 +1257,59 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
       ),
     ).toBe(true);
 
-    // 4. Replacing agent-pm (Cards producer feeding AutoDecision gate-select-cards)
+    // 4. Replacing a Cards producer feeding an AutoDecision gate
     // - Text/Code/Asset agents are incompatible; Verdict/Cards/Data/Any agents are compatible!
+    const autoGateGraph: FlowGraph = {
+      ...graph,
+      nodes: [
+        ...graph.nodes,
+        {
+          id: 'gate-select-cards',
+          label: 'Auto · cards ready',
+          position: { x: 900, y: 180 },
+          kind: {
+            Harness: {
+              cli_bin: 'claude',
+              args_template: ['--prompt', '{{prompt}}'],
+              prompt_template: 'Select cards',
+              output_globs: [],
+            },
+          },
+          inputs: createDefaultPortsForKind({
+            Harness: {
+              cli_bin: 'claude',
+              args_template: [],
+              prompt_template: '',
+              output_globs: [],
+            },
+          }).inputs,
+          outputs: createDefaultPortsForKind({
+            Harness: {
+              cli_bin: 'claude',
+              args_template: [],
+              prompt_template: '',
+              output_globs: [],
+            },
+          }).outputs,
+          ui_meta: {
+            gate_role: 'AutoDecision',
+            agent_output_kind: 'Verdict',
+          },
+        },
+      ],
+      edges: [
+        {
+          id: 'e-pm-autogate',
+          source_node: 'agent-pm',
+          source_port: CANONICAL_PORTS.HARNESS_OUT_RESULT,
+          target_node: 'gate-select-cards',
+          target_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+          kind: 'Forward',
+        },
+      ],
+    };
     const pmEval = evaluateNodeReplacements({
-      graph,
+      graph: autoGateGraph,
       targetNodeId: 'agent-pm',
       rosterAgents: agents,
       registry,

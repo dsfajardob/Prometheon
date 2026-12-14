@@ -142,10 +142,26 @@ async fn flow_graph_templates_seed_json_files_with_start_end_rounds_and_turns() 
             ui_meta
                 .rounds
                 .as_ref()
-                .is_some_and(|rounds| !rounds.is_empty()),
-            "template '{}' must declare rounds",
+                .is_none_or(|rounds| rounds.is_empty()),
+            "template '{}' outer flow is a Step DAG with empty outer rounds",
             template.id
         );
+        for turn in &ui_meta.turns {
+            assert!(
+                turn.output_name
+                    .as_deref()
+                    .is_some_and(|name| !name.trim().is_empty()),
+                "template '{}' step '{}' must declare output_name",
+                template.id,
+                turn.id
+            );
+            assert!(
+                turn.output_kind.is_some(),
+                "template '{}' step '{}' must declare output_kind",
+                template.id,
+                turn.id
+            );
+        }
         assert_eq!(
             ui_meta.engine_class.as_deref(),
             Some("TurnRoundFlowEngine")
@@ -164,10 +180,14 @@ async fn flow_graph_templates_seed_json_files_with_start_end_rounds_and_turns() 
     assert_eq!(doc.engine_class, "TurnRoundFlowEngine");
     assert_eq!(doc.file_path, "flow-templates/tpl_software_factory.json");
     assert_eq!(doc.config.schema_version, 1);
-    assert_eq!(doc.config.rounds.len(), 3);
+    assert_eq!(doc.config.rounds.len(), 0);
     assert_eq!(doc.config.turns.len(), 5);
+    assert_eq!(doc.config.turns[0].output_name.as_deref(), Some("spec"));
+    assert_eq!(doc.config.turns[0].conversation_turns, Some(4));
+    assert_eq!(doc.config.turns[1].output_name.as_deref(), Some("cards"));
+    assert_eq!(doc.config.loops.len(), 1);
+    assert_eq!(doc.config.loops[0].node_id.as_str(), "dev-loop");
     assert!(!doc.config.agents.is_empty());
-    assert!(!doc.config.loops.is_empty());
     assert!(!doc.config.connections.is_empty());
 
     daemon.shutdown().await;
@@ -320,6 +340,9 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
                 order_index: 0,
                 title: "Execute".to_owned(),
                 description: "Run worker".to_owned(),
+                output_name: Some("worker_output".to_owned()),
+                output_kind: Some(OutputKind::Text),
+                conversation_turns: None,
             }],
             is_template: false,
             template_badge: None,

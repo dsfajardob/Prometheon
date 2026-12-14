@@ -588,4 +588,49 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
       screen.getByTestId(`agent-raw-cli-badge-${pmAgent.id}`).textContent,
     ).toBe('>_ Raw CLI');
   });
+
+  it('closes Versions, Builder, Prompt lab, and Choose picture popovers via Escape or Close button with zero placeholder/CustomProgram text', () => {
+    const providers = makeProvidersFixture();
+    const agent = makeRichAgentFixture();
+    const { container } = render(
+      <InsideAgentEditor
+        agent={agent}
+        providers={providers}
+        existingAgents={[agent]}
+        onSubmit={vi.fn<
+          (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
+        >()}
+        onCancel={vi.fn<() => void>()}
+      />,
+    );
+
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+    expect(container.textContent?.toLowerCase()).not.toContain('placeholder');
+    expect(container.textContent).not.toContain('CustomProgram');
+
+    fireEvent.click(screen.getByTestId('agent-editor-versions-btn'));
+    expect(screen.getByTestId('agent-versions-popover')).toBeDefined();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('agent-versions-popover')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('agent-editor-builder-btn'));
+    expect(screen.getByTestId('agent-builder-popover')).toBeDefined();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('agent-builder-popover')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('agent-editor-prompt-lab-btn'));
+    expect(screen.getByTestId('agent-prompt-lab-panel')).toBeDefined();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('agent-prompt-lab-panel')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('agent-choose-picture-btn'));
+    expect(screen.getByTestId('agent-picture-picker')).toBeDefined();
+    fireEvent.click(screen.getByTestId('agent-picture-picker-close'));
+    expect(screen.queryByTestId('agent-picture-picker')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('agent-choose-picture-btn'));
+    expect(screen.getByTestId('agent-picture-picker')).toBeDefined();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('agent-picture-picker')).toBeNull();
+  });
 });

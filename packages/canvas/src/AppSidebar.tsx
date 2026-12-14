@@ -17,7 +17,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { AppPage, ProjectEntry } from '@prometheon/domain';
-import { FolderPickerModal } from '@prometheon/ui';
+import { FolderPickerModal, ThemeToggle } from '@prometheon/ui';
 import {
   BookOpen,
   Bot,
@@ -129,8 +129,8 @@ function WatchLiveIndicator(props: {
       aria-label="Run active"
       className={
         props.compact
-          ? 'absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-emerald-400 animate-pulse ring-2 ring-[#0b0b0d]'
-          : 'ml-auto h-2 w-2 shrink-0 rounded-full bg-emerald-400 animate-pulse'
+          ? 'absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-status-success animate-pulse ring-2 ring-sidebar'
+          : 'ml-auto h-2 w-2 shrink-0 rounded-full bg-status-success animate-pulse'
       }
     />
   );
@@ -186,6 +186,19 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
     if (onSelectWorkspaceProject !== undefined) {
       onSelectWorkspaceProject(projectId);
       return;
+    }
+    if (projectId === null) {
+      useProjectStore.setState({
+        activeProjectId: null,
+        specs: [],
+        activeSpecDetail: null,
+        projectFlows: [],
+        loadingWorkspace: false,
+        errorMessage: null,
+        fieldErrors: {},
+      });
+    } else {
+      useProjectStore.setState({ activeProjectId: projectId });
     }
     useNavigationStore.getState().setActivePage('home');
   };
@@ -294,27 +307,27 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
       data-collapsed={sidebarCollapsed ? 'true' : 'false'}
       className={
         sidebarCollapsed
-          ? 'flex h-full w-16 shrink-0 flex-col border-r border-zinc-800/90 bg-[#0b0b0d] text-zinc-100 select-none transition-[width] duration-150'
-          : 'flex h-full w-64 shrink-0 flex-col border-r border-zinc-800/90 bg-[#0b0b0d] text-zinc-100 select-none transition-[width] duration-150'
+          ? 'flex h-full w-16 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground select-none transition-[width] duration-150'
+          : 'flex h-full w-64 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground select-none transition-[width] duration-150'
       }
     >
       {/* Top Header */}
       <div
         className={
           sidebarCollapsed
-            ? 'flex h-12 shrink-0 items-center justify-center border-b border-zinc-800/80 px-2'
-            : 'flex h-12 shrink-0 items-center justify-between border-b border-zinc-800/80 px-3'
+            ? 'flex h-12 shrink-0 items-center justify-center border-b border-sidebar-border px-2'
+            : 'flex h-12 shrink-0 items-center justify-between border-b border-sidebar-border px-3'
         }
       >
         {!sidebarCollapsed ? (
           <div className="flex min-w-0 items-center gap-2">
             <span
               aria-hidden="true"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-700 bg-[#121215] text-zinc-200"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-card-foreground shadow-2xs"
             >
               <Workflow className="h-4 w-4" />
             </span>
-            <span className="truncate text-sm font-semibold tracking-tight text-zinc-100">
+            <span className="truncate text-sm font-semibold tracking-tight text-sidebar-foreground">
               Prometheon
             </span>
           </div>
@@ -328,7 +341,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
           onClick={(): void => {
             useNavigationStore.getState().toggleSidebar();
           }}
-          className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-transparent text-zinc-400 transition-colors hover:border-zinc-800 hover:bg-[#121215] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/70"
+          className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-transparent text-muted-foreground transition-colors hover:border-sidebar-border hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {sidebarCollapsed ? (
             <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
@@ -353,15 +366,18 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
               title={meta.label}
               onClick={(): void => {
                 useNavigationStore.getState().setActivePage(page);
+                if (page === 'home') {
+                  handleOpenWorkspaceProject(null);
+                }
               }}
               className={
                 sidebarCollapsed
                   ? isActive
-                    ? 'relative flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-zinc-700 bg-[#121215] text-zinc-100 transition-colors'
-                    : 'relative flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-transparent text-zinc-400 transition-colors hover:bg-[#121215] hover:text-zinc-100'
+                    ? 'relative flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-border-strong bg-sidebar-accent text-sidebar-accent-foreground shadow-2xs transition-colors'
+                    : 'relative flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-transparent text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
                   : isActive
-                    ? 'relative flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md border border-zinc-700 bg-[#121215] px-2.5 text-xs font-semibold text-zinc-100 transition-colors'
-                    : 'relative flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md border border-transparent px-2.5 text-xs font-medium text-zinc-400 transition-colors hover:bg-[#121215] hover:text-zinc-100'
+                    ? 'relative flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md border border-border-strong bg-sidebar-accent px-2.5 text-xs font-semibold text-sidebar-accent-foreground shadow-2xs transition-colors'
+                    : 'relative flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md border border-transparent px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
               }
               {...(ariaCurrent !== undefined
                 ? { 'aria-current': ariaCurrent }
@@ -376,12 +392,12 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                   <span
                     data-testid="nav-home-attention-count"
                     aria-label={`${String(attentionCount)} items need you`}
-                    className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-amber-400 ring-2 ring-[#0b0b0d]"
+                    className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-status-warning ring-2 ring-sidebar"
                   />
                 ) : (
                   <span
                     data-testid="nav-home-attention-count"
-                    className="ml-auto rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-amber-300"
+                    className="ml-auto rounded-full border border-status-warning/40 bg-status-warning/15 px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-status-warning"
                   >
                     {String(attentionCount)}
                   </span>
@@ -395,8 +411,8 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                   data-testid="nav-flows-node-count"
                   className={
                     isActive
-                      ? 'ml-auto rounded-full border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-zinc-200'
-                      : 'ml-auto rounded-full border border-zinc-800 bg-[#121215] px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-zinc-400'
+                      ? 'ml-auto rounded-full border border-border-strong bg-card px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-card-foreground'
+                      : 'ml-auto rounded-full border border-sidebar-border bg-card px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-muted-foreground'
                   }
                 >
                   {String(flowNodeCount)}
@@ -413,8 +429,8 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
         aria-label="Folder-backed project switcher"
         className={
           sidebarCollapsed
-            ? 'shrink-0 border-t border-zinc-800/80 p-2'
-            : 'shrink-0 space-y-2 border-t border-zinc-800/80 px-2.5 py-2.5'
+            ? 'shrink-0 border-t border-sidebar-border p-2'
+            : 'shrink-0 space-y-2 border-t border-sidebar-border px-2.5 py-2.5'
         }
       >
         {sidebarCollapsed ? (
@@ -426,8 +442,8 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
             onClick={handleOpenGlobalAgentLibrary}
             className={
               activePage === 'agents'
-                ? 'flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-zinc-700 bg-[#121215] text-zinc-100 transition-colors'
-                : 'flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-transparent text-zinc-400 transition-colors hover:border-zinc-800 hover:bg-[#121215] hover:text-zinc-100'
+                ? 'flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-border-strong bg-sidebar-accent text-sidebar-accent-foreground transition-colors'
+                : 'flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-transparent text-muted-foreground transition-colors hover:border-sidebar-border hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
             }
           >
             <Bot className="h-4 w-4" aria-hidden="true" />
@@ -435,8 +451,8 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
         ) : (
           <>
             <div className="flex items-center justify-between px-0.5">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                WORKSPACES
+              <span className="text-xs font-medium text-muted-foreground">
+                Workspaces
               </span>
               <button
                 type="button"
@@ -445,7 +461,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                 onClick={(): void => {
                   handleOpenWorkspaceProject(null);
                 }}
-                className="inline-flex cursor-pointer items-center gap-1 rounded border border-zinc-800 bg-[#121215] px-1.5 py-0.5 text-[10px] font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+                className="inline-flex cursor-pointer items-center gap-1 rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
               >
                 <FolderPlus className="h-2.5 w-2.5" aria-hidden="true" />
                 <span>Open</span>
@@ -459,10 +475,10 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                 onClick={(): void => {
                   handleOpenWorkspaceProject(null);
                 }}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-dashed border-zinc-800 bg-[#121215]/60 px-2.5 py-2 text-left text-[11px] text-zinc-400 transition-colors hover:border-zinc-700 hover:bg-[#121215] hover:text-zinc-200"
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-dashed border-border bg-card/70 px-2.5 py-2 text-left text-[11px] text-muted-foreground transition-colors hover:border-border-strong hover:bg-card hover:text-card-foreground"
               >
                 <FolderPlus
-                  className="h-3.5 w-3.5 shrink-0 text-zinc-400"
+                  className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
                   aria-hidden="true"
                 />
                 <span className="truncate">Open Folder / New Project</span>
@@ -489,8 +505,8 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                       }}
                       className={
                         isWorkspaceActive
-                          ? 'flex w-full cursor-pointer flex-col gap-1 rounded-lg border border-zinc-600 bg-[#18181b] px-2 py-1.5 text-left transition-colors'
-                          : 'flex w-full cursor-pointer flex-col gap-1 rounded-lg border border-zinc-800/80 bg-[#121215] px-2 py-1.5 text-left transition-colors hover:border-zinc-700 hover:bg-zinc-900'
+                          ? 'flex w-full cursor-pointer flex-col gap-1 rounded-lg border border-primary/50 bg-sidebar-accent px-2 py-1.5 text-left transition-colors'
+                          : 'flex w-full cursor-pointer flex-col gap-1 rounded-lg border border-sidebar-border bg-card px-2 py-1.5 text-left transition-colors hover:border-border-strong hover:bg-sidebar-accent/70'
                       }
                     >
                       <div className="flex min-w-0 items-center justify-between gap-1.5">
@@ -498,12 +514,12 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                           <FolderGit2
                             className={
                               isWorkspaceActive
-                                ? 'h-3.5 w-3.5 shrink-0 text-zinc-200'
-                                : 'h-3.5 w-3.5 shrink-0 text-zinc-400'
+                                ? 'h-3.5 w-3.5 shrink-0 text-primary'
+                                : 'h-3.5 w-3.5 shrink-0 text-muted-foreground'
                             }
                             aria-hidden="true"
                           />
-                          <span className="truncate text-xs font-medium text-zinc-100">
+                          <span className="truncate text-xs font-medium text-card-foreground">
                             {workspaceProject.name}
                           </span>
                         </span>
@@ -512,8 +528,8 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                           data-testid={`workspace-switcher-git-${workspaceProject.id}`}
                           className={
                             hasGitBranch
-                              ? 'inline-flex shrink-0 items-center gap-1 rounded border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[9px] font-medium text-sky-200'
-                              : 'inline-flex shrink-0 items-center gap-1 rounded border border-zinc-800 bg-[#0b0b0d] px-1.5 py-0.5 font-mono text-[9px] font-medium text-zinc-400'
+                              ? 'inline-flex shrink-0 items-center gap-1 rounded border border-status-running/35 bg-status-running/12 px-1.5 py-0.5 font-mono text-[9px] font-medium text-status-running'
+                              : 'inline-flex shrink-0 items-center gap-1 rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[9px] font-medium text-muted-foreground'
                           }
                         >
                           {hasGitBranch ? (
@@ -541,7 +557,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                       <span
                         data-testid={`workspace-switcher-root-${workspaceProject.id}`}
                         title={workspaceProject.root_path}
-                        className="block max-w-full truncate rounded border border-zinc-800 bg-[#0b0b0d] px-1.5 py-0.5 font-mono text-[10px] text-zinc-300"
+                        className="block max-w-full truncate rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
                       >
                         {workspaceProject.root_path}
                       </span>
@@ -557,15 +573,18 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
               onClick={handleOpenGlobalAgentLibrary}
               className={
                 activePage === 'agents'
-                  ? 'flex h-8 w-full cursor-pointer items-center gap-2 rounded-md border border-zinc-700 bg-[#18181b] px-2 text-xs font-semibold text-zinc-100 transition-colors'
-                  : 'flex h-8 w-full cursor-pointer items-center gap-2 rounded-md border border-zinc-800 bg-[#121215] px-2 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-100'
+                  ? 'flex h-8 w-full cursor-pointer items-center gap-2 rounded-md border border-border-strong bg-sidebar-accent px-2 text-xs font-semibold text-sidebar-accent-foreground transition-colors'
+                  : 'flex h-8 w-full cursor-pointer items-center gap-2 rounded-md border border-sidebar-border bg-card px-2 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
               }
             >
-              <Bot className="h-3.5 w-3.5 shrink-0 text-zinc-300" aria-hidden="true" />
+              <Bot
+                className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
               <span className="truncate">Global Agent Library</span>
               <span
                 data-testid="sidebar-global-agent-count"
-                className="ml-auto rounded-full border border-zinc-800 bg-[#0b0b0d] px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-zinc-300"
+                className="ml-auto rounded-full border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-secondary-foreground"
               >
                 {String(globalAgentCount)}
               </span>
@@ -578,7 +597,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
       <section
         data-testid="projects-browser"
         aria-label="Projects browser"
-        className="flex min-h-0 flex-1 flex-col border-t border-zinc-800/80"
+        className="flex min-h-0 flex-1 flex-col border-t border-sidebar-border"
       >
         {sidebarCollapsed ? (
           <div className="flex flex-col items-center p-2">
@@ -590,7 +609,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
               onClick={(): void => {
                 useNavigationStore.getState().setSidebarCollapsed(false);
               }}
-              className="flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-transparent text-zinc-400 transition-colors hover:border-zinc-800 hover:bg-[#121215] hover:text-zinc-100"
+              className="flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-transparent text-muted-foreground transition-colors hover:border-sidebar-border hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
             >
               <Folder className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -598,8 +617,8 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
         ) : (
           <>
             <div className="flex shrink-0 items-center justify-between px-3 pt-2.5 pb-1.5">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                PROJECTS
+              <span className="text-xs font-medium text-muted-foreground">
+                Projects
               </span>
               <button
                 type="button"
@@ -607,7 +626,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                 title="Add local Git project"
                 aria-label="Add local Git project"
                 onClick={handleToggleAddProject}
-                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border border-zinc-800 bg-[#121215] text-zinc-300 transition-colors hover:border-zinc-600 hover:bg-zinc-800 hover:text-zinc-100"
+                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border border-border bg-card text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
               >
                 {isAddingProject ? (
                   <X className="h-3 w-3" aria-hidden="true" />
@@ -621,7 +640,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
               <div className="shrink-0 px-2.5 pb-2">
                 <div className="relative flex items-center">
                   <Search
-                    className="pointer-events-none absolute left-2 h-3 w-3 text-zinc-500"
+                    className="pointer-events-none absolute left-2 h-3 w-3 text-muted-foreground"
                     aria-hidden="true"
                   />
                   <input
@@ -633,7 +652,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                       setSearchQuery(event.target.value);
                     }}
                     placeholder="Filter projects..."
-                    className="h-7 w-full rounded-md border border-zinc-800 bg-[#121215] pr-2 pl-6 text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+                    className="h-7 w-full rounded-md border border-input bg-card pr-2 pl-6 text-[11px] text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
                   />
                 </div>
               </div>
@@ -643,12 +662,12 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
               <form
                 data-testid="project-add-form"
                 onSubmit={handleAddProjectSubmit}
-                className="mx-2.5 mb-2 shrink-0 space-y-2 rounded-lg border border-zinc-800 bg-[#121215] p-2.5"
+                className="mx-2.5 mb-2 shrink-0 space-y-2 rounded-lg border border-border bg-card p-2.5"
               >
                 <div className="space-y-1">
                   <label
                     htmlFor="sidebar-project-name"
-                    className="block text-[10px] font-medium uppercase tracking-wider text-zinc-400"
+                    className="block text-[11px] font-medium text-muted-foreground"
                   >
                     Project Name
                   </label>
@@ -664,14 +683,14 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                       }
                     }}
                     placeholder="e.g. Prometheon Core"
-                    className="h-7 w-full rounded border border-zinc-800 bg-[#0b0b0d] px-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+                    className="h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
                   />
                 </div>
 
                 <div className="space-y-1">
                   <label
                     htmlFor="sidebar-project-path"
-                    className="block text-[10px] font-medium uppercase tracking-wider text-zinc-400"
+                    className="block text-[11px] font-medium text-muted-foreground"
                   >
                     Local Git Repo Path
                   </label>
@@ -688,7 +707,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                         }
                       }}
                       placeholder="/path/to/local/repo"
-                      className="h-7 min-w-0 flex-1 rounded border border-zinc-800 bg-[#0b0b0d] px-2 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+                      className="h-7 min-w-0 flex-1 rounded border border-input bg-background px-2 font-mono text-[11px] text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
                     />
                     <button
                       type="button"
@@ -698,7 +717,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                       onClick={(): void => {
                         setIsFolderPickerOpen(true);
                       }}
-                      className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded border border-zinc-800 bg-[#0b0b0d] text-zinc-300 transition-colors hover:border-zinc-600 hover:text-zinc-100"
+                      className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded border border-input bg-background text-secondary-foreground transition-colors hover:border-border-strong hover:text-foreground"
                     >
                       <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -708,7 +727,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                 <div className="space-y-1">
                   <label
                     htmlFor="sidebar-project-desc"
-                    className="block text-[10px] font-medium uppercase tracking-wider text-zinc-400"
+                    className="block text-[11px] font-medium text-muted-foreground"
                   >
                     Description (optional)
                   </label>
@@ -721,7 +740,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                       setProjectDescription(event.target.value);
                     }}
                     placeholder="Local workspace notes"
-                    className="h-7 w-full rounded border border-zinc-800 bg-[#0b0b0d] px-2 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+                    className="h-7 w-full rounded border border-input bg-background px-2 text-[11px] text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
                   />
                 </div>
 
@@ -729,7 +748,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                   <p
                     role="alert"
                     data-testid="project-add-error"
-                    className="text-[11px] text-rose-300"
+                    className="text-[11px] text-status-error"
                   >
                     {formError}
                   </p>
@@ -740,14 +759,14 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                     type="button"
                     data-testid="project-add-cancel"
                     onClick={handleCancelAddProject}
-                    className="h-6 cursor-pointer rounded border border-zinc-800 bg-[#0b0b0d] px-2 text-[11px] font-medium text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
+                    className="h-6 cursor-pointer rounded border border-border bg-secondary px-2 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     data-testid="project-add-submit"
-                    className="h-6 cursor-pointer rounded border border-zinc-200 bg-zinc-100 px-2.5 text-[11px] font-semibold text-zinc-950 transition-colors hover:bg-white"
+                    className="h-6 cursor-pointer rounded border border-primary bg-primary px-2.5 text-[11px] font-semibold text-primary-foreground transition-opacity hover:opacity-90"
                   >
                     Save
                   </button>
@@ -757,7 +776,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
 
             <div className="prometheon-sidebar-scroll min-h-0 flex-1 space-y-1 overflow-y-auto px-2 pb-3">
               {filteredProjects.length === 0 ? (
-                <p className="px-2 py-3 text-center text-[11px] text-zinc-500">
+                <p className="px-2 py-3 text-center text-[11px] text-muted-foreground">
                   No projects match "{searchQuery.trim()}"
                 </p>
               ) : (
@@ -770,8 +789,8 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                       data-active={isActive ? 'true' : 'false'}
                       className={
                         isActive
-                          ? 'rounded-lg border border-zinc-700 bg-[#121215] transition-colors'
-                          : 'rounded-lg border border-transparent bg-transparent transition-colors hover:border-zinc-800 hover:bg-[#121215]/60'
+                          ? 'rounded-lg border border-border-strong bg-card shadow-2xs transition-colors'
+                          : 'rounded-lg border border-transparent bg-transparent transition-colors hover:border-sidebar-border hover:bg-sidebar-accent/60'
                       }
                     >
                       <button
@@ -783,10 +802,10 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                         }}
                         className="flex w-full cursor-pointer items-start gap-2 px-2 py-2 text-left"
                       >
-                        <span className="mt-0.5 shrink-0 text-zinc-400">
+                        <span className="mt-0.5 shrink-0 text-muted-foreground">
                           {isActive ? (
                             <ChevronDown
-                              className="h-3.5 w-3.5 text-zinc-200"
+                              className="h-3.5 w-3.5 text-foreground"
                               aria-hidden="true"
                             />
                           ) : (
@@ -799,18 +818,18 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                         <FolderGit2
                           className={
                             isActive
-                              ? 'mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-200'
-                              : 'mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-400'
+                              ? 'mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground'
+                              : 'mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground'
                           }
                           aria-hidden="true"
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-medium text-zinc-100">
+                          <div className="truncate text-xs font-medium text-card-foreground">
                             {project.name}
                           </div>
                           <div
                             title={project.repoPath}
-                            className="truncate font-mono text-[10px] text-zinc-400"
+                            className="truncate font-mono text-[10px] text-muted-foreground"
                           >
                             {project.repoPath}
                           </div>
@@ -818,7 +837,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                       </button>
 
                       {isActive ? (
-                        <div className="space-y-2 border-t border-zinc-800/80 px-2 pt-2 pb-2">
+                        <div className="space-y-2 border-t border-border px-2 pt-2 pb-2">
                           <div className="flex items-center gap-1">
                             <button
                               type="button"
@@ -826,7 +845,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                               onClick={(): void => {
                                 onApplyProjectRepo(project);
                               }}
-                              className="flex-1 cursor-pointer rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-[10px] font-semibold text-zinc-100 transition-colors hover:bg-zinc-700"
+                              className="flex-1 cursor-pointer rounded border border-border-strong bg-secondary px-2 py-1 text-[10px] font-semibold text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                             >
                               Apply Repo
                             </button>
@@ -836,7 +855,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                               onClick={(): void => {
                                 onCreateNewFlowForProject(project);
                               }}
-                              className="flex-1 cursor-pointer rounded border border-zinc-800 bg-[#0b0b0d] px-2 py-1 text-[10px] font-semibold text-zinc-200 transition-colors hover:border-zinc-700 hover:bg-zinc-900"
+                              className="flex-1 cursor-pointer rounded border border-border bg-background px-2 py-1 text-[10px] font-semibold text-foreground transition-colors hover:border-border-strong hover:bg-accent"
                             >
                               + Flow
                             </button>
@@ -851,7 +870,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                                     .getState()
                                     .removeProject(project.id);
                                 }}
-                                className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded border border-rose-500/40 bg-rose-500/10 text-rose-300 transition-colors hover:border-rose-400 hover:bg-rose-500/20"
+                                className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded border border-status-error/40 bg-status-error/10 text-status-error transition-colors hover:border-status-error hover:bg-status-error/20"
                               >
                                 <Trash2
                                   className="h-3 w-3"
@@ -862,11 +881,11 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                           </div>
 
                           <div className="space-y-1">
-                            <div className="px-1 text-[9px] font-semibold uppercase tracking-wider text-zinc-500">
-                              Saved Flows
+                            <div className="px-1 text-[11px] font-medium text-muted-foreground">
+                              Saved flows
                             </div>
                             {savedFlows.length === 0 ? (
-                              <p className="px-1 text-[10px] text-zinc-500">
+                              <p className="px-1 text-[10px] text-muted-foreground">
                                 No saved flows yet
                               </p>
                             ) : (
@@ -883,12 +902,12 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                                         }}
                                         className={
                                           isFlowActive
-                                            ? 'flex w-full cursor-pointer items-center gap-1.5 rounded bg-zinc-800 px-1.5 py-1 text-left text-[11px] font-medium text-zinc-100'
-                                            : 'flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px] text-zinc-400 transition-colors hover:bg-zinc-900 hover:text-zinc-100'
+                                            ? 'flex w-full cursor-pointer items-center gap-1.5 rounded bg-sidebar-accent px-1.5 py-1 text-left text-[11px] font-medium text-sidebar-accent-foreground'
+                                            : 'flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
                                         }
                                       >
                                         <GitBranch
-                                          className="h-3 w-3 shrink-0 text-zinc-500"
+                                          className="h-3 w-3 shrink-0 text-muted-foreground"
                                           aria-hidden="true"
                                         />
                                         <span className="truncate">
@@ -911,6 +930,18 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
           </>
         )}
       </section>
+
+      {/* Theme Switcher Footer */}
+      <div
+        data-testid="sidebar-theme-footer"
+        className={
+          sidebarCollapsed
+            ? 'flex shrink-0 items-center justify-center border-t border-sidebar-border p-2'
+            : 'flex shrink-0 items-center justify-center border-t border-sidebar-border px-2.5 py-2'
+        }
+      >
+        <ThemeToggle compact={sidebarCollapsed} />
+      </div>
 
       <FolderPickerModal
         isOpen={isFolderPickerOpen}

@@ -1,8 +1,13 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   Badge,
   Button,
+  CommandDialog,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
   DrawerShell,
   ErrorBanner,
   NodeStatusBadge,
@@ -10,7 +15,18 @@ import {
   PortPill,
   QuotaStatusBadge,
   RunStatusBadge,
+  THEME_STORAGE_KEY,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  ThemeToggle,
+  Toaster,
   TokenChip,
+  clearToasts,
+  isEditableElementFocused,
+  setThemePreference,
+  toast,
 } from './index';
 import type {
   UiNodeStatus,
@@ -83,7 +99,7 @@ describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
 
     const badge = screen.getByTestId('accent-badge');
     expect(badge.textContent).toBe('Loop Guard');
-    expect(badge.className).toContain('text-violet-300');
+    expect(badge.className).toContain('text-status-accent');
   });
 
   it('renders all NodeStatusBadge states including RolledBack, Skipped, and Running', () => {
@@ -111,23 +127,23 @@ describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
 
     const running = screen.getByTestId('node-status-Running');
     expect(running.textContent).toBe('Running');
-    expect(running.className).toContain('text-cyan-300');
+    expect(running.className).toContain('text-status-running');
 
     const skipped = screen.getByTestId('node-status-Skipped');
     expect(skipped.textContent).toBe('Skipped');
-    expect(skipped.className).toContain('text-slate-300');
+    expect(skipped.className).toContain('text-secondary-foreground');
 
     const rolledBack = screen.getByTestId('node-status-RolledBack');
     expect(rolledBack.textContent).toBe('Rolled Back');
-    expect(rolledBack.className).toContain('text-amber-300');
+    expect(rolledBack.className).toContain('text-status-warning');
 
     const succeeded = screen.getByTestId('node-status-Succeeded');
     expect(succeeded.textContent).toBe('Succeeded');
-    expect(succeeded.className).toContain('text-emerald-300');
+    expect(succeeded.className).toContain('text-status-success');
 
     const failed = screen.getByTestId('node-status-Failed');
     expect(failed.textContent).toBe('Failed');
-    expect(failed.className).toContain('text-rose-300');
+    expect(failed.className).toContain('text-status-error');
   });
 
   it('renders all RunStatusBadge states', () => {
@@ -153,13 +169,13 @@ describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
 
     expect(screen.getByTestId('run-status-Queued').textContent).toBe('Queued');
     expect(screen.getByTestId('run-status-Running').className).toContain(
-      'text-cyan-300',
+      'text-status-running',
     );
     expect(screen.getByTestId('run-status-Succeeded').className).toContain(
-      'text-emerald-300',
+      'text-status-success',
     );
     expect(screen.getByTestId('run-status-Failed').className).toContain(
-      'text-rose-300',
+      'text-status-error',
     );
     expect(screen.getByTestId('run-status-Cancelled').textContent).toBe(
       'Cancelled',
@@ -185,17 +201,17 @@ describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
 
     const healthy = screen.getByTestId('quota-healthy');
     expect(healthy.textContent).toContain('Quota Healthy');
-    expect(healthy.className).toContain('text-emerald-300');
+    expect(healthy.className).toContain('text-status-success');
 
     const warning = screen.getByTestId('quota-warning');
     expect(warning.textContent).toContain('Quota Warning');
     expect(warning.textContent).toContain('85% window used');
-    expect(warning.className).toContain('text-amber-300');
+    expect(warning.className).toContain('text-status-warning');
 
     const exhausted = screen.getByTestId('quota-exhausted');
     expect(exhausted.textContent).toContain('Quota Exhausted');
     expect(exhausted.textContent).toContain('codex 429');
-    expect(exhausted.className).toContain('text-rose-300');
+    expect(exhausted.className).toContain('text-status-error');
   });
 
   it('formats input, output, and total token sum in TokenChip', () => {
@@ -275,7 +291,7 @@ describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
     if (loopPort !== null) {
       expect(loopPort.textContent).toContain('Loop Feedback');
       expect(loopPort.textContent).toContain('Loop');
-      expect(loopPort.className).toContain('border-amber-500/50');
+      expect(loopPort.className).toContain('border-status-warning/50');
     }
 
     const outputPort = container.querySelector('[data-direction="Output"]');
@@ -301,8 +317,9 @@ describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
     );
 
     const drawer = screen.getByTestId('inspector-drawer');
-    expect(drawer.className).toContain('w-[480px]');
+    expect(drawer.style.width).toBe('420px');
     expect(drawer.className).toContain('max-w-[45vw]');
+    expect(screen.getByTestId('drawer-resize-handle')).toBeTruthy();
     expect(drawer.textContent).toContain('Harness Inspector');
     expect(drawer.textContent).toContain('node_coder_1');
     expect(drawer.textContent).toContain('iter 2');
@@ -358,5 +375,93 @@ describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
     const panel = screen.getByTestId('policy-panel');
     expect(panel.textContent).toContain('Loop Policy');
     expect(panel.textContent).toContain('Max iterations: 5');
+  });
+
+  it('switches and persists Light / Dark / System themes synchronously and guards editable keyboard focus', () => {
+    setThemePreference('light');
+    render(<ThemeToggle />);
+
+    const toggle = screen.getByTestId('theme-toggle');
+    expect(toggle.getAttribute('data-theme-preference')).toBe('light');
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+
+    fireEvent.click(screen.getByTestId('theme-option-dark'));
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark');
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(toggle.getAttribute('data-resolved-theme')).toBe('dark');
+
+    fireEvent.click(screen.getByTestId('theme-option-light'));
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('light');
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    input.focus();
+    expect(isEditableElementFocused()).toBe(true);
+    input.blur();
+    document.body.removeChild(input);
+    expect(isEditableElementFocused(document.body)).toBe(false);
+  });
+
+  it('renders standardized shadcn Tabs, CommandDialog, and Undo Toaster cleanly', () => {
+    clearToasts();
+    const onSelectAgent = vi.fn<() => void>();
+    const onUndo = vi.fn<() => void>();
+
+    render(
+      <div>
+        <Tabs defaultValue="config">
+          <TabsList ariaLabel="Inspector sections">
+            <TabsTrigger value="config" testId="tab-config">
+              Configure
+            </TabsTrigger>
+            <TabsTrigger value="logs" testId="tab-logs">
+              Logs
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="config">Config Body</TabsContent>
+          <TabsContent value="logs">Logs Body</TabsContent>
+        </Tabs>
+
+        <CommandDialog
+          open
+          onOpenChange={vi.fn<(open: boolean) => void>()}
+          title="Quick Add Node"
+          testId="quick-command-dialog"
+        >
+          <CommandInput testId="cmd-search" />
+          <CommandList>
+            <CommandGroup heading="Agents">
+              <CommandItem
+                keywords={['Backend Dev', 'Code']}
+                onSelect={onSelectAgent}
+                testId="cmd-item-backend"
+              >
+                Backend Dev
+              </CommandItem>
+            </CommandGroup>
+          </CommandList>
+        </CommandDialog>
+
+        <Toaster />
+      </div>,
+    );
+
+    expect(screen.getByText('Config Body')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('tab-logs'));
+    expect(screen.getByText('Logs Body')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('cmd-item-backend'));
+    expect(onSelectAgent).toHaveBeenCalledTimes(1);
+
+    let id = '';
+    act(() => {
+      id = toast.info('Node deleted', {
+        action: { label: 'Undo', onClick: onUndo },
+        durationMs: 0,
+      });
+    });
+    fireEvent.click(screen.getByTestId(`toast-action-${id}`));
+    expect(onUndo).toHaveBeenCalledTimes(1);
   });
 });

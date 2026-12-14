@@ -210,21 +210,21 @@ function isTextPreviewableAsset(kind: AssetKind, mime: string): boolean {
 
 function getDiffLineClass(line: string): string {
   if (line.startsWith('diff --git ') || line.startsWith('index ')) {
-    return 'font-semibold text-slate-200';
+    return 'font-semibold text-foreground';
   }
   if (line.startsWith('@@')) {
-    return 'bg-cyan-950/50 text-cyan-300';
+    return 'bg-status-running/12 text-status-running';
   }
   if (line.startsWith('+++') || line.startsWith('---')) {
-    return 'text-slate-400';
+    return 'text-muted-foreground';
   }
   if (line.startsWith('+')) {
-    return 'bg-emerald-950/40 text-emerald-300';
+    return 'bg-status-success/12 text-status-success';
   }
   if (line.startsWith('-')) {
-    return 'bg-rose-950/40 text-rose-300';
+    return 'bg-status-error/12 text-status-error';
   }
-  return 'text-slate-300';
+  return 'text-card-foreground';
 }
 
 interface WorkspaceSnapshotCardProps {
@@ -303,7 +303,7 @@ function WorkspaceSnapshotCard(
     switch (fetchState.kind) {
       case 'idle':
         return (
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-muted-foreground">
             No diff patch attached for this snapshot.
           </p>
         );
@@ -311,7 +311,7 @@ function WorkspaceSnapshotCard(
         return (
           <p
             data-testid={`diff-loading-${portId}`}
-            className="font-mono text-xs text-slate-400"
+            className="font-mono text-xs text-muted-foreground"
           >
             Loading diff patch...
           </p>
@@ -327,7 +327,7 @@ function WorkspaceSnapshotCard(
         const trimmed = fetchState.content.trim();
         if (trimmed.length === 0) {
           return (
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-muted-foreground">
               No diff changes recorded in this snapshot.
             </p>
           );
@@ -343,19 +343,23 @@ function WorkspaceSnapshotCard(
           <div className="space-y-2">
             <div
               data-testid={`diff-stat-${portId}`}
-              className="flex flex-wrap items-center gap-2 font-mono text-[11px]"
+              className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums"
             >
-              <Badge tone="neutral">
+              <Badge tone="neutral" className="tabular-nums">
                 {`${String(summary.filesChanged)} ${summary.filesChanged === 1 ? 'file' : 'files'}`}
               </Badge>
-              <Badge tone="success">{`+${String(summary.insertions)}`}</Badge>
-              <Badge tone="danger">{`-${String(summary.deletions)}`}</Badge>
+              <Badge tone="success" className="tabular-nums">
+                {`+${String(summary.insertions)}`}
+              </Badge>
+              <Badge tone="danger" className="tabular-nums">
+                {`-${String(summary.deletions)}`}
+              </Badge>
               {diffUrl !== null ? (
                 <a
                   href={diffUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="ml-auto text-cyan-300 underline decoration-cyan-500/40 underline-offset-2 hover:text-cyan-200"
+                  className="ml-auto text-primary underline decoration-primary/40 underline-offset-2 hover:opacity-85"
                 >
                   Open patch
                 </a>
@@ -363,7 +367,7 @@ function WorkspaceSnapshotCard(
             </div>
             <pre
               data-testid={`diff-preview-${portId}`}
-              className="max-h-64 overflow-auto rounded-md border border-slate-800 bg-slate-950 p-2 font-mono text-[11px] leading-5"
+              className="max-h-64 overflow-auto rounded-md border border-border bg-muted p-2 font-mono text-[11px] leading-5"
             >
               {previewLines.map((line, index) => (
                 <div
@@ -375,7 +379,7 @@ function WorkspaceSnapshotCard(
               ))}
             </pre>
             {truncated ? (
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] tabular-nums text-muted-foreground">
                 Showing first {String(MAX_DIFF_PREVIEW_LINES)} of{' '}
                 {String(allLines.length)} lines.
               </p>
@@ -391,16 +395,16 @@ function WorkspaceSnapshotCard(
   return (
     <div
       data-testid={`workspace-snapshot-${portId}`}
-      className="space-y-2.5 rounded-lg border border-slate-800 bg-slate-900/60 p-3"
+      className="space-y-2.5 rounded-lg border border-border bg-muted/40 p-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
           <Badge tone="warning">Workspace</Badge>
-          <span className="font-mono text-xs font-medium text-slate-200">
+          <span className="font-mono text-xs font-medium text-card-foreground">
             {portId}
           </span>
         </div>
-        <Badge tone="neutral" className="font-mono">
+        <Badge tone="neutral" className="font-mono tabular-nums">
           <span title={snapshot.commit_sha}>
             {formatShortHash(snapshot.commit_sha)}
           </span>
@@ -408,23 +412,30 @@ function WorkspaceSnapshotCard(
       </div>
 
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
-        <dt className="text-slate-400">Hidden Ref</dt>
-        <dd className="truncate font-mono text-cyan-300" title={snapshot.hidden_ref}>
+        <dt className="text-muted-foreground">Hidden Ref</dt>
+        <dd
+          className="truncate font-mono text-status-running"
+          title={snapshot.hidden_ref}
+        >
           {snapshot.hidden_ref}
         </dd>
-        <dt className="text-slate-400">Commit SHA</dt>
-        <dd className="truncate font-mono text-slate-300" title={snapshot.commit_sha}>
+        <dt className="text-muted-foreground">Commit SHA</dt>
+        <dd
+          className="truncate font-mono text-card-foreground"
+          title={snapshot.commit_sha}
+        >
           {snapshot.commit_sha}
         </dd>
-        <dt className="text-slate-400">Repo Root</dt>
-        <dd className="truncate font-mono text-slate-300" title={snapshot.repo_root}>
+        <dt className="text-muted-foreground">Repo Root</dt>
+        <dd
+          className="truncate font-mono text-card-foreground"
+          title={snapshot.repo_root}
+        >
           {snapshot.repo_root}
         </dd>
       </dl>
 
-      <div className="border-t border-slate-800/80 pt-2.5">
-        {renderDiffBody()}
-      </div>
+      <div className="border-t border-border pt-2.5">{renderDiffBody()}</div>
     </div>
   );
 }
@@ -514,7 +525,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
       case 'idle':
       case 'loading':
         return (
-          <p className="mt-2 font-mono text-xs text-slate-400">
+          <p className="mt-2 font-mono text-xs text-muted-foreground">
             Loading asset preview...
           </p>
         );
@@ -537,12 +548,12 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
           <div className="mt-2 space-y-1">
             <pre
               data-testid={`asset-preview-${handle.hash}`}
-              className="max-h-56 overflow-auto rounded-md border border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px] leading-5 text-slate-200 whitespace-pre-wrap break-words"
+              className="max-h-56 overflow-auto rounded-md border border-border bg-muted p-2.5 font-mono text-[11px] leading-5 text-foreground whitespace-pre-wrap break-words"
             >
               {shownText.length > 0 ? shownText : '(empty asset)'}
             </pre>
             {isTruncated ? (
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] tabular-nums text-muted-foreground">
                 Preview truncated to 64 KB. Download the asset to inspect the
                 full content.
               </p>
@@ -558,7 +569,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
   return (
     <div
       data-testid={`asset-card-${handle.hash}`}
-      className="rounded-lg border border-slate-800 bg-slate-900/60 p-3"
+      className="rounded-lg border border-border bg-muted/40 p-3"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
@@ -566,12 +577,12 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
             href={assetUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="block truncate font-mono text-xs font-semibold text-cyan-300 hover:text-cyan-200 hover:underline"
+            className="block truncate font-mono text-xs font-semibold text-primary hover:opacity-85 hover:underline"
             title={handle.filename}
           >
             {handle.filename}
           </a>
-          <p className="mt-0.5 truncate font-mono text-[11px] text-slate-400">
+          <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
             {source} · {handle.mime}
           </p>
         </div>
@@ -605,7 +616,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
             href={assetUrl}
             download={handle.filename}
             data-testid={`asset-download-${handle.hash}`}
-            className="inline-flex h-7 items-center justify-center rounded-md border border-slate-700 bg-slate-900 px-2.5 text-xs font-medium text-slate-200 transition-colors hover:border-slate-600 hover:bg-slate-800"
+            className="inline-flex h-7 items-center justify-center rounded-md border border-border bg-secondary px-2.5 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
           >
             Download
           </a>
@@ -625,7 +636,7 @@ export function AssetAndDiffPanel(props: AssetAndDiffPanelProps): ReactElement {
   if (snapshots.length === 0 && assets.length === 0) {
     return (
       <Panel title="Diffs & Assets" testId="asset-diff-empty">
-        <p className="text-xs leading-relaxed text-slate-400">
+        <p className="text-xs leading-relaxed text-muted-foreground">
           No workspace snapshots or CAS assets have been produced by this node
           yet.
         </p>
@@ -638,6 +649,7 @@ export function AssetAndDiffPanel(props: AssetAndDiffPanelProps): ReactElement {
       {snapshots.length > 0 ? (
         <Panel
           title={`Git Snapshots (${String(snapshots.length)})`}
+          className="tabular-nums"
           testId="git-snapshots-panel"
         >
           <div className="space-y-3">
@@ -655,6 +667,7 @@ export function AssetAndDiffPanel(props: AssetAndDiffPanelProps): ReactElement {
       {assets.length > 0 ? (
         <Panel
           title={`CAS Assets (${String(assets.length)})`}
+          className="tabular-nums"
           testId="cas-assets-panel"
         >
           <div className="space-y-2.5">

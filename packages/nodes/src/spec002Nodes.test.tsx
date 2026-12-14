@@ -238,7 +238,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
 
     const outputBadge = screen.getByTestId(`agent-output-badge-${agent.id}`);
     expect(outputBadge.textContent).toBe('Code');
-    expect(outputBadge.className).toContain('text-cyan-300');
+    expect(outputBadge.className).toContain('text-status-running');
     expect(screen.queryByTestId('cli-missing-badge')).toBeNull();
 
     fireEvent.click(screen.getByTestId(`agent-edit-${agent.id}`));
@@ -290,13 +290,13 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
 
     const missingBadge = screen.getByTestId('cli-missing-badge');
     expect(missingBadge.textContent).toContain('CLI Missing');
-    expect(missingBadge.className).toContain('text-amber-300');
+    expect(missingBadge.className).toContain('text-status-warning');
 
     const outputBadge = screen.getByTestId(
       `agent-output-badge-${codexAgent.id}`,
     );
     expect(outputBadge.textContent).toBe('Verdict');
-    expect(outputBadge.className).toContain('text-emerald-300');
+    expect(outputBadge.className).toContain('text-status-success');
 
     expect(screen.queryByTestId(`agent-edit-${codexAgent.id}`)).toBeNull();
   });

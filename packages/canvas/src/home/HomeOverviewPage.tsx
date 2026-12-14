@@ -39,7 +39,6 @@ import {
   GitBranch,
   HardDrive,
   Play,
-  Plus,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -140,13 +139,13 @@ function getAttentionDotClass(kind: AttentionKind): string {
   switch (kind) {
     case 'HumanReviewGate':
     case 'TurnWaitingForYou':
-      return 'bg-amber-400';
+      return 'bg-status-warning';
     case 'AgentQuestion':
-      return 'bg-sky-400';
+      return 'bg-status-running';
     case 'BlockedCard':
     case 'FailedTurn':
     case 'QuotaWarning':
-      return 'bg-rose-400';
+      return 'bg-status-error';
     default:
       return kind satisfies never;
   }
@@ -155,15 +154,15 @@ function getAttentionDotClass(kind: AttentionKind): string {
 function getSessionStatusLightClass(status: SessionStatus): string {
   switch (status) {
     case 'NeedsYou':
-      return 'bg-amber-400';
+      return 'bg-status-warning';
     case 'Running':
-      return 'bg-emerald-400 animate-pulse';
+      return 'bg-status-success animate-pulse';
     case 'Failed':
-      return 'bg-rose-400';
+      return 'bg-status-error';
     case 'Paused':
-      return 'bg-zinc-400';
+      return 'bg-status-idle';
     case 'Completed':
-      return 'bg-emerald-500';
+      return 'bg-status-success';
     default:
       return status satisfies never;
   }
@@ -174,20 +173,20 @@ function getTurnDotClass(
   isCurrent: boolean,
 ): string {
   if (isCurrent) {
-    return 'h-2.5 w-2.5 rounded-full bg-zinc-100 ring-2 ring-zinc-300/60';
+    return 'h-2.5 w-2.5 rounded-full bg-primary ring-2 ring-primary/30';
   }
   const status: TurnStatus = turn.status;
   switch (status) {
     case 'Done':
     case 'Skipped':
-      return 'h-2 w-2 rounded-full bg-emerald-500';
+      return 'h-2 w-2 rounded-full bg-status-success';
     case 'Running':
     case 'WaitingForYou':
-      return 'h-2.5 w-2.5 rounded-full bg-zinc-100 ring-2 ring-zinc-300/60';
+      return 'h-2.5 w-2.5 rounded-full bg-primary ring-2 ring-primary/30';
     case 'Failed':
-      return 'h-2 w-2 rounded-full bg-rose-500';
+      return 'h-2 w-2 rounded-full bg-status-error';
     case 'Pending':
-      return 'h-2 w-2 rounded-full bg-zinc-700';
+      return 'h-2 w-2 rounded-full bg-border-strong';
     default:
       return status satisfies never;
   }
@@ -454,16 +453,16 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   return (
     <main
       data-testid="home-overview-page"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-[#0b0b0d] px-8 py-7 text-zinc-100"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background px-8 py-7 text-foreground"
     >
       <div className="mx-auto max-w-5xl space-y-8">
         {/* Top Header */}
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800/80 pb-6">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-6">
           <div className="space-y-1.5">
-            <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
+            <h1 className="text-2xl font-semibold tracking-tight text-foreground">
               Home
             </h1>
-            <p className="text-sm text-zinc-400">
+            <p className="text-sm text-muted-foreground">
               Human decisions, active sessions, 30-day pulse, and project
               workspaces.
             </p>
@@ -490,7 +489,6 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               }}
               testId="home-new-session-button"
             >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>+ New session</span>
             </Button>
           </div>
@@ -505,13 +503,14 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           <div className="flex items-center gap-2.5">
             <h2
               id="home-needs-you-heading"
-              className="text-sm font-semibold tracking-tight text-zinc-100"
+              className="text-sm font-semibold tracking-tight text-foreground"
             >
               Needs you
             </h2>
             <Badge
               tone={attentionItems.length > 0 ? 'warning' : 'neutral'}
               testId="home-needs-you-count"
+              className="tabular-nums"
             >
               {String(attentionItems.length)}
             </Badge>
@@ -520,7 +519,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           {attentionItems.length === 0 ? (
             <div
               data-testid="home-needs-you-empty"
-              className="rounded-xl border border-zinc-800/90 bg-[#121215] px-4 py-3.5 text-xs text-zinc-400"
+              className="rounded-xl border border-border bg-card px-4 py-3.5 text-xs text-muted-foreground shadow-2xs"
             >
               Nothing waiting on you right now.
             </div>
@@ -535,7 +534,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                   <div
                     key={item.id}
                     data-testid={`attention-item-${item.id}`}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800/90 bg-[#121215] px-4 py-3 transition-colors hover:border-zinc-700"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-2xs transition-colors hover:border-border-strong"
                   >
                     <div className="flex min-w-0 flex-1 items-start gap-3">
                       <span
@@ -543,15 +542,15 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                         className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${getAttentionDotClass(item.kind)}`}
                       />
                       <div className="min-w-0 space-y-1.5">
-                        <p className="text-sm font-medium text-zinc-100">
+                        <p className="text-sm font-medium text-card-foreground">
                           {item.sentence}
                         </p>
-                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
                           <Badge tone="neutral">{item.project_name}</Badge>
-                          <span className="truncate rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 py-0.5 text-zinc-300">
+                          <span className="truncate rounded-md border border-border bg-muted px-2 py-0.5 text-secondary-foreground">
                             {item.session_title}
                           </span>
-                          <span className="inline-flex items-center gap-1 text-zinc-500">
+                          <span className="inline-flex items-center gap-1 tabular-nums text-muted-foreground">
                             <Clock className="h-3 w-3" aria-hidden="true" />
                             <span>
                               {formatRelativeTime(item.waiting_since_utc_ms)}
@@ -613,18 +612,20 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             <div className="flex items-center gap-2.5">
               <h2
                 id="home-continue-heading"
-                className="text-sm font-semibold tracking-tight text-zinc-100"
+                className="text-sm font-semibold tracking-tight text-foreground"
               >
                 Continue
               </h2>
-              <Badge tone="neutral">{String(displayedSessions.length)}</Badge>
+              <Badge tone="neutral" className="tabular-nums">
+                {String(displayedSessions.length)}
+              </Badge>
             </div>
           </div>
 
           {displayedSessions.length === 0 ? (
             <div
               data-testid="home-continue-empty"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800/90 bg-[#121215] px-4 py-4 text-xs text-zinc-400"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-4 text-xs text-muted-foreground shadow-2xs"
             >
               <span>
                 No active sessions yet. Start a new session to orchestrate a
@@ -662,7 +663,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                   <div
                     key={session.id}
                     data-testid={`home-continue-card-${session.id}`}
-                    className="flex flex-col gap-3 rounded-xl border border-zinc-800/90 bg-[#121215] px-4 py-3.5 transition-colors hover:border-zinc-700 lg:flex-row lg:items-center lg:justify-between"
+                    className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3.5 shadow-2xs transition-colors hover:border-border-strong lg:flex-row lg:items-center lg:justify-between"
                   >
                     <div className="min-w-0 flex-1 space-y-2">
                       <div className="flex flex-wrap items-center gap-2.5">
@@ -675,17 +676,17 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                           onClick={(): void => {
                             onOpenSession(session.id);
                           }}
-                          className="min-w-0 truncate text-left text-sm font-semibold text-zinc-100 hover:text-white"
+                          className="min-w-0 truncate text-left text-sm font-semibold text-card-foreground hover:text-primary"
                         >
                           {session.title}
                         </button>
                         <Badge tone="neutral">{session.project_name}</Badge>
                         {session.current_round > 0 ? (
-                          <span className="rounded-full border border-zinc-800 bg-[#0b0b0d] px-2 py-0.5 font-mono text-[10px] text-zinc-300">
+                          <span className="rounded-full border border-border bg-muted px-2 py-0.5 font-mono text-[10px] tabular-nums text-secondary-foreground">
                             {`Round ${String(session.current_round)}`}
                           </span>
                         ) : null}
-                        <span className="font-mono text-[11px] tabular-nums text-zinc-400">
+                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                           {progressLabel}
                         </span>
                       </div>
@@ -696,7 +697,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                           <div
                             role="group"
                             aria-label={`Turns for ${session.title}`}
-                            className="flex items-center gap-1.5 rounded-lg border border-zinc-800/80 bg-[#0b0b0d] px-2.5 py-1"
+                            className="flex items-center gap-1.5 rounded-lg border border-border bg-muted px-2.5 py-1"
                           >
                             {session.turns.map((turn) => {
                               const isCurrent =
@@ -724,7 +725,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                           </div>
                         ) : null}
 
-                        <p className="min-w-0 flex-1 truncate text-xs text-zinc-400">
+                        <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
                           {standSummary}
                         </p>
                       </div>
@@ -759,66 +760,74 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           <div className="flex items-center justify-between gap-2">
             <h2
               id="home-last-30-days-heading"
-              className="text-sm font-semibold tracking-tight text-zinc-100"
+              className="text-sm font-semibold tracking-tight text-foreground"
             >
               The last 30 days
             </h2>
-            <span className="text-[11px] text-zinc-500">
+            <span className="text-[11px] text-muted-foreground">
               Rolling 30-day workspace activity
             </span>
           </div>
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-            <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-3.5">
-              <p className="text-[11px] font-medium text-zinc-400">Sessions</p>
-              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-zinc-100">
+            <div className="rounded-xl border border-border bg-card p-3.5 shadow-2xs">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Sessions
+              </p>
+              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-card-foreground">
                 {`${String(overview.completedSessions)} / ${String(overview.totalSessions)}`}
               </p>
-              <p className="mt-0.5 text-[11px] text-zinc-500">
+              <p className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
                 {`${String(overview.activeSessions)} active`}
               </p>
             </div>
 
-            <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-3.5">
-              <p className="text-[11px] font-medium text-zinc-400">
+            <div className="rounded-xl border border-border bg-card p-3.5 shadow-2xs">
+              <p className="text-[11px] font-medium text-muted-foreground">
                 Turns executed
               </p>
-              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-zinc-100">
+              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-card-foreground">
                 {String(overview.turnsCompleted)}
               </p>
-              <p className="mt-0.5 text-[11px] text-zinc-500">
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
                 Completed turns
               </p>
             </div>
 
-            <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-3.5">
-              <p className="text-[11px] font-medium text-zinc-400">
+            <div className="rounded-xl border border-border bg-card p-3.5 shadow-2xs">
+              <p className="text-[11px] font-medium text-muted-foreground">
                 Cards delivered
               </p>
-              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-zinc-100">
+              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-card-foreground">
                 {`${String(overview.cardsDone)} / ${String(overview.cardsTotal)}`}
               </p>
-              <p className="mt-0.5 text-[11px] text-zinc-500">Board progress</p>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                Board progress
+              </p>
             </div>
 
-            <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-3.5">
-              <p className="text-[11px] font-medium text-zinc-400">Tokens</p>
-              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-zinc-100">
+            <div className="rounded-xl border border-border bg-card p-3.5 shadow-2xs">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Tokens
+              </p>
+              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-card-foreground">
                 {formatCompactTokens(
                   overview.totalInputTokens + overview.totalOutputTokens,
                 )}
               </p>
-              <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
+              <p className="mt-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
                 {`${formatCompactTokens(overview.totalInputTokens)} in · ${formatCompactTokens(overview.totalOutputTokens)} out`}
               </p>
             </div>
 
-            <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-3.5">
-              <p className="text-[11px] font-medium text-zinc-400">Cost</p>
-              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-zinc-100">
+            <div className="rounded-xl border border-border bg-card p-3.5 shadow-2xs">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Cost
+              </p>
+              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-card-foreground">
                 {`$${overview.billedUsd.toFixed(2)} CLI`}
               </p>
-              <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
+              <p className="mt-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
                 {`$${overview.apiEquivalentUsd.toFixed(2)} API-eq`}
               </p>
             </div>
@@ -826,12 +835,12 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
 
           {/* 30-day sparkline + What happened feed */}
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-5">
-            <div className="flex flex-col justify-between rounded-xl border border-zinc-800/90 bg-[#121215] p-4 lg:col-span-2">
+            <div className="flex flex-col justify-between rounded-xl border border-border bg-card p-4 shadow-2xs lg:col-span-2">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-zinc-300">
+                <span className="font-medium text-card-foreground">
                   Daily activity
                 </span>
-                <span className="font-mono text-[11px] text-zinc-500">
+                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                   30 days
                 </span>
               </div>
@@ -861,8 +870,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       style={{ height: `${String(heightPercent)}%` }}
                       className={
                         hasActivity
-                          ? 'flex-1 rounded-xs bg-zinc-200 transition-colors hover:bg-white'
-                          : 'flex-1 rounded-xs bg-zinc-800/90'
+                          ? 'flex-1 rounded-xs bg-primary/85 transition-colors hover:bg-primary'
+                          : 'flex-1 rounded-xs bg-muted'
                       }
                     />
                   );
@@ -870,12 +879,12 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               </div>
             </div>
 
-            <div className="rounded-xl border border-zinc-800/90 bg-[#121215] p-4 lg:col-span-3">
-              <p className="mb-2.5 text-xs font-medium text-zinc-300">
+            <div className="rounded-xl border border-border bg-card p-4 shadow-2xs lg:col-span-3">
+              <p className="mb-2.5 text-xs font-medium text-card-foreground">
                 What happened
               </p>
               {overview.recentActivity.length === 0 ? (
-                <p className="text-xs text-zinc-500">
+                <p className="text-xs text-muted-foreground">
                   No turn activity recorded in the last 30 days.
                 </p>
               ) : (
@@ -886,8 +895,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       className="flex items-center justify-between gap-3 text-xs"
                     >
                       <div className="flex min-w-0 flex-1 items-center gap-2">
-                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-500" />
-                        <span className="truncate text-zinc-200">
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-idle" />
+                        <span className="truncate text-card-foreground">
                           {entry.text}
                         </span>
                       </div>
@@ -896,7 +905,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                         onClick={(): void => {
                           onOpenSession(entry.sessionId);
                         }}
-                        className="shrink-0 truncate text-[11px] text-zinc-400 hover:text-zinc-100"
+                        className="shrink-0 truncate text-[11px] text-muted-foreground hover:text-foreground"
                       >
                         {entry.sessionTitle}
                       </button>
@@ -918,11 +927,15 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             <div className="flex items-center gap-2.5">
               <h2
                 id="home-projects-heading"
-                className="text-sm font-semibold tracking-tight text-zinc-100"
+                className="text-sm font-semibold tracking-tight text-foreground"
               >
                 Projects
               </h2>
-              <Badge tone="neutral" testId="project-count-badge">
+              <Badge
+                tone="neutral"
+                testId="project-count-badge"
+                className="tabular-nums"
+              >
                 {String(sortedProjects.length)}
               </Badge>
             </div>
@@ -952,14 +965,14 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           {isCreateFormVisible ? (
             <div
               data-testid="new-project-form-panel"
-              className="rounded-xl border border-zinc-800 bg-[#121215] p-5"
+              className="rounded-xl border border-border bg-card p-5 shadow-2xs"
             >
-              <div className="mb-4 flex items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
+              <div className="mb-4 flex items-center justify-between gap-2 border-b border-border pb-3">
                 <div>
-                  <h3 className="text-sm font-semibold text-zinc-100">
+                  <h3 className="text-sm font-semibold text-card-foreground">
                     Open Folder / New Project
                   </h3>
-                  <p className="text-xs text-zinc-400">
+                  <p className="text-xs text-muted-foreground">
                     Orchestrator metadata stays in FLOW_DATA_DIR — your folder
                     remains clean.
                   </p>
@@ -976,10 +989,10 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                   <div className="flex flex-col gap-1">
                     <label
                       htmlFor="home-new-project-name"
-                      className="flex items-center gap-1 text-xs font-medium text-zinc-200"
+                      className="flex items-center gap-1 text-xs font-medium text-foreground"
                     >
                       <span>Project Name</span>
-                      <span aria-hidden="true" className="text-rose-400">
+                      <span aria-hidden="true" className="text-status-error">
                         *
                       </span>
                     </label>
@@ -1011,10 +1024,10 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                   <div className="flex flex-col gap-1">
                     <label
                       htmlFor="home-new-project-root-path"
-                      className="flex items-center gap-1 text-xs font-medium text-zinc-200"
+                      className="flex items-center gap-1 text-xs font-medium text-foreground"
                     >
                       <span>Workspace Root Folder</span>
-                      <span aria-hidden="true" className="text-rose-400">
+                      <span aria-hidden="true" className="text-status-error">
                         *
                       </span>
                     </label>
@@ -1060,7 +1073,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     </div>
                     <p
                       id="home-new-project-root-path-hint"
-                      className="text-[11px] leading-4 text-zinc-400"
+                      className="text-[11px] leading-4 text-muted-foreground"
                     >
                       Existing writable local folder (Git or non-Git).
                     </p>
@@ -1074,7 +1087,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                   <div className="flex flex-col gap-1">
                     <label
                       htmlFor="home-new-project-description"
-                      className="text-xs font-medium text-zinc-200"
+                      className="text-xs font-medium text-foreground"
                     >
                       Description
                     </label>
@@ -1110,7 +1123,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                   <div className="flex flex-col gap-1">
                     <label
                       htmlFor="home-new-project-subdir"
-                      className="text-xs font-medium text-zinc-200"
+                      className="text-xs font-medium text-foreground"
                     >
                       Asset Output Subfolder
                     </label>
@@ -1175,24 +1188,24 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           {loadingProjects ? (
             <p
               data-testid="projects-loading"
-              className="py-4 text-xs text-zinc-400"
+              className="py-4 text-xs text-muted-foreground"
             >
               Loading saved project workspaces...
             </p>
           ) : sortedProjects.length === 0 ? (
             <div
               data-testid="projects-empty-state"
-              className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-zinc-800 bg-[#121215]/70 p-8 text-center"
+              className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-card/70 p-8 text-center"
             >
               <AlertCircle
-                className="h-5 w-5 text-zinc-500"
+                className="h-5 w-5 text-muted-foreground"
                 aria-hidden="true"
               />
               <div className="space-y-1">
-                <p className="text-sm font-medium text-zinc-200">
+                <p className="text-sm font-medium text-foreground">
                   No project workspaces yet
                 </p>
-                <p className="text-xs text-zinc-400">
+                <p className="text-xs text-muted-foreground">
                   Browse a local folder to bind your first workspace.
                 </p>
               </div>
@@ -1232,18 +1245,18 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     data-testid={`project-card-${project.id}`}
                     className={
                       isActive
-                        ? 'flex flex-col justify-between gap-3 rounded-xl border border-zinc-600 bg-[#121215] p-4 transition-colors'
-                        : 'flex flex-col justify-between gap-3 rounded-xl border border-zinc-800/90 bg-[#121215] p-4 transition-colors hover:border-zinc-700'
+                        ? 'flex flex-col justify-between gap-3 rounded-xl border border-primary/50 bg-card p-4 shadow-2xs transition-colors'
+                        : 'flex flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-2xs transition-colors hover:border-border-strong'
                     }
                   >
                     <div className="space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2">
                           <Folder
-                            className="h-4 w-4 shrink-0 text-zinc-400"
+                            className="h-4 w-4 shrink-0 text-muted-foreground"
                             aria-hidden="true"
                           />
-                          <h3 className="truncate text-sm font-semibold text-zinc-100">
+                          <h3 className="truncate text-sm font-semibold text-card-foreground">
                             {project.name}
                           </h3>
                         </div>
@@ -1276,12 +1289,12 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       <div
                         data-testid={`project-root-badge-${project.id}`}
                         title={project.root_path}
-                        className="truncate rounded-md border border-zinc-800 bg-[#0b0b0d] px-2 py-1 font-mono text-[11px] text-zinc-300"
+                        className="truncate rounded-md border border-border bg-muted px-2 py-1 font-mono text-[11px] text-secondary-foreground"
                       >
                         {project.root_path}
                       </div>
 
-                      <p className="truncate text-xs text-zinc-400">
+                      <p className="truncate text-xs text-muted-foreground">
                         {latestSession !== null
                           ? `${latestSession.title} · ${describeSessionStand(latestSession)}`
                           : project.description.trim().length > 0
@@ -1290,7 +1303,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       </p>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 border-t border-zinc-800/80 pt-3">
+                    <div className="flex items-center justify-between gap-2 border-t border-border pt-3">
                       <Button
                         variant="secondary"
                         size="sm"
@@ -1315,7 +1328,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                         onClick={(): void => {
                           void runDeleteProject(project.id);
                         }}
-                        className="text-zinc-400 hover:text-rose-300"
+                        className="text-muted-foreground hover:text-status-error"
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>{isDeleting ? 'Removing...' : 'Remove'}</span>

@@ -147,37 +147,42 @@ export function getOutputKindBadgeStyle(
     case 'Any':
       return {
         label: 'Any',
-        className: 'border-zinc-600/50 bg-zinc-800/70 text-zinc-200',
+        className: 'border-border bg-secondary text-secondary-foreground',
       };
     case 'Text':
       return {
         label: 'Text',
-        className: 'border-sky-500/40 bg-sky-500/10 text-sky-300',
+        className:
+          'border-status-running/35 bg-status-running/10 text-status-running',
       };
     case 'Code':
       return {
         label: 'Code',
-        className: 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300',
+        className:
+          'border-status-running/40 bg-status-running/12 text-status-running',
       };
     case 'Data':
       return {
         label: 'Data',
-        className: 'border-violet-500/40 bg-violet-500/10 text-violet-300',
+        className:
+          'border-status-accent/40 bg-status-accent/12 text-status-accent',
       };
     case 'Verdict':
       return {
         label: 'Verdict',
-        className: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
+        className:
+          'border-status-success/40 bg-status-success/12 text-status-success',
       };
     case 'Asset':
       return {
         label: 'Asset',
-        className: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+        className:
+          'border-status-warning/40 bg-status-warning/12 text-status-warning',
       };
     case 'Cards':
       return {
         label: 'Cards',
-        className: 'border-orange-500/40 bg-orange-500/10 text-orange-300',
+        className: 'border-primary/40 bg-primary/12 text-primary',
       };
     default:
       return kind satisfies never;
@@ -235,7 +240,7 @@ const CATEGORY_META_MAP: Readonly<Record<AgentCategory, AgentCategoryMeta>> = {
     shortIcon: '',
     displayBadge: 'None',
     description: 'Uncategorized agent without a specific library group.',
-    badgeClassName: 'border-zinc-700 bg-zinc-900 text-zinc-300',
+    badgeClassName: 'border-border bg-secondary text-secondary-foreground',
   },
   Cli: {
     id: 'Cli',
@@ -244,7 +249,8 @@ const CATEGORY_META_MAP: Readonly<Record<AgentCategory, AgentCategoryMeta>> = {
     displayBadge: '>_ CLI',
     description:
       'Raw coding CLI with its own built-in behavior and no custom prompt.',
-    badgeClassName: 'border-sky-500/35 bg-sky-500/10 text-sky-300',
+    badgeClassName:
+      'border-status-running/35 bg-status-running/10 text-status-running',
   },
   Dev: {
     id: 'Dev',
@@ -253,7 +259,7 @@ const CATEGORY_META_MAP: Readonly<Record<AgentCategory, AgentCategoryMeta>> = {
     displayBadge: '</> Dev',
     description:
       'Software engineering, architecture, and implementation agents.',
-    badgeClassName: 'border-indigo-500/35 bg-indigo-500/10 text-indigo-300',
+    badgeClassName: 'border-primary/35 bg-primary/10 text-primary',
   },
   Artist: {
     id: 'Artist',
@@ -262,7 +268,8 @@ const CATEGORY_META_MAP: Readonly<Record<AgentCategory, AgentCategoryMeta>> = {
     displayBadge: '🎨 Artist',
     description:
       'Visual assets, 3D models, shaders, UI illustration, and media creation.',
-    badgeClassName: 'border-rose-500/35 bg-rose-500/10 text-rose-300',
+    badgeClassName:
+      'border-status-error/35 bg-status-error/10 text-status-error',
   },
   Product: {
     id: 'Product',
@@ -271,7 +278,8 @@ const CATEGORY_META_MAP: Readonly<Record<AgentCategory, AgentCategoryMeta>> = {
     displayBadge: '📋 Product',
     description:
       'Product specs, requirements, roadmaps, and acceptance criteria.',
-    badgeClassName: 'border-violet-500/35 bg-violet-500/10 text-violet-300',
+    badgeClassName:
+      'border-status-accent/35 bg-status-accent/10 text-status-accent',
   },
   Qa: {
     id: 'Qa',
@@ -279,7 +287,8 @@ const CATEGORY_META_MAP: Readonly<Record<AgentCategory, AgentCategoryMeta>> = {
     shortIcon: '🛡',
     displayBadge: '🛡 QA',
     description: 'Testing, verification, code review, and quality verdicts.',
-    badgeClassName: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300',
+    badgeClassName:
+      'border-status-success/35 bg-status-success/10 text-status-success',
   },
   Research: {
     id: 'Research',
@@ -287,7 +296,8 @@ const CATEGORY_META_MAP: Readonly<Record<AgentCategory, AgentCategoryMeta>> = {
     shortIcon: '🔍',
     displayBadge: '🔍 Research',
     description: 'Codebase exploration, technical spikes, and synthesis.',
-    badgeClassName: 'border-amber-500/35 bg-amber-500/10 text-amber-300',
+    badgeClassName:
+      'border-status-warning/35 bg-status-warning/10 text-status-warning',
   },
   Writer: {
     id: 'Writer',
@@ -295,7 +305,8 @@ const CATEGORY_META_MAP: Readonly<Record<AgentCategory, AgentCategoryMeta>> = {
     shortIcon: '✍',
     displayBadge: '✍ Writer',
     description: 'Documentation, changelogs, and technical writing.',
-    badgeClassName: 'border-teal-500/35 bg-teal-500/10 text-teal-300',
+    badgeClassName:
+      'border-status-running/35 bg-status-running/10 text-status-running',
   },
 };
 
@@ -357,44 +368,49 @@ export const AGENT_ICON_COLORS: readonly AgentIconColorMeta[] = [
   {
     id: 'rose',
     label: 'Rose',
-    boxClassName: 'border-rose-500/35 bg-rose-500/15 text-rose-300',
-    swatchClassName: 'bg-rose-500',
+    boxClassName:
+      'border-status-error/35 bg-status-error/14 text-status-error',
+    swatchClassName: 'bg-status-error',
   },
   {
     id: 'emerald',
     label: 'Emerald',
-    boxClassName: 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300',
-    swatchClassName: 'bg-emerald-500',
+    boxClassName:
+      'border-status-success/35 bg-status-success/14 text-status-success',
+    swatchClassName: 'bg-status-success',
   },
   {
     id: 'sky',
     label: 'Sky',
-    boxClassName: 'border-sky-500/35 bg-sky-500/15 text-sky-300',
-    swatchClassName: 'bg-sky-500',
+    boxClassName:
+      'border-status-running/35 bg-status-running/14 text-status-running',
+    swatchClassName: 'bg-status-running',
   },
   {
     id: 'indigo',
     label: 'Indigo',
-    boxClassName: 'border-indigo-500/35 bg-indigo-500/15 text-indigo-300',
-    swatchClassName: 'bg-indigo-500',
+    boxClassName: 'border-primary/35 bg-primary/14 text-primary',
+    swatchClassName: 'bg-primary',
   },
   {
     id: 'violet',
     label: 'Violet',
-    boxClassName: 'border-violet-500/35 bg-violet-500/15 text-violet-300',
-    swatchClassName: 'bg-violet-500',
+    boxClassName:
+      'border-status-accent/35 bg-status-accent/14 text-status-accent',
+    swatchClassName: 'bg-status-accent',
   },
   {
     id: 'amber',
     label: 'Amber',
-    boxClassName: 'border-amber-500/35 bg-amber-500/15 text-amber-300',
-    swatchClassName: 'bg-amber-500',
+    boxClassName:
+      'border-status-warning/35 bg-status-warning/14 text-status-warning',
+    swatchClassName: 'bg-status-warning',
   },
   {
     id: 'zinc',
     label: 'Carbon',
-    boxClassName: 'border-zinc-700 bg-zinc-800/80 text-zinc-200',
-    swatchClassName: 'bg-zinc-400',
+    boxClassName: 'border-border bg-secondary text-secondary-foreground',
+    swatchClassName: 'bg-status-idle',
   },
 ];
 
@@ -408,8 +424,9 @@ export function getAgentIconColorMeta(
   return {
     id: 'rose',
     label: 'Rose',
-    boxClassName: 'border-rose-500/35 bg-rose-500/15 text-rose-300',
-    swatchClassName: 'bg-rose-500',
+    boxClassName:
+      'border-status-error/35 bg-status-error/14 text-status-error',
+    swatchClassName: 'bg-status-error',
   };
 }
 
@@ -606,21 +623,24 @@ export function getPersonalizedCommandsForProvider(
         {
           command: '/status',
           label: 'Status',
-          description: 'Show active Antigravity session, model, and workspace state.',
+          description:
+            'Show active Antigravity session, model, and workspace state.',
           cli_args_preview: 'status --json',
           supports_inline_run: true,
         },
         {
           command: '/usage',
           label: 'Usage',
-          description: 'Inspect Antigravity plan quota windows and token consumption.',
+          description:
+            'Inspect Antigravity plan quota windows and token consumption.',
           cli_args_preview: 'usage --json',
           supports_inline_run: true,
         },
         {
           command: '/nano-banana',
           label: 'Nano Banana',
-          description: 'Invoke Nano Banana image/asset generation pipeline via agy.',
+          description:
+            'Invoke Nano Banana image/asset generation pipeline via agy.',
           cli_args_preview: '--nano-banana --prompt "..."',
           supports_inline_run: true,
         },
@@ -634,14 +654,16 @@ export function getPersonalizedCommandsForProvider(
         {
           command: '/plan',
           label: 'Plan',
-          description: 'Switch into step-by-step planning mode before editing.',
+          description:
+            'Switch into step-by-step planning mode before editing.',
           cli_args_preview: '--command /plan',
           supports_inline_run: true,
         },
         {
           command: '/boost',
           label: 'Boost',
-          description: 'Enable deep reasoning & multi-perspective verification.',
+          description:
+            'Enable deep reasoning & multi-perspective verification.',
           cli_args_preview: '--command /boost',
           supports_inline_run: true,
         },
@@ -651,35 +673,40 @@ export function getPersonalizedCommandsForProvider(
         {
           command: '/status',
           label: 'Status',
-          description: 'Check Claude Code CLI session, git branch, and active model.',
+          description:
+            'Check Claude Code CLI session, git branch, and active model.',
           cli_args_preview: '--print "/status"',
           supports_inline_run: true,
         },
         {
           command: '/usage',
           label: 'Usage',
-          description: 'Inspect Claude subscription 5-hour and weekly quota windows.',
+          description:
+            'Inspect Claude subscription 5-hour and weekly quota windows.',
           cli_args_preview: '--print "/usage"',
           supports_inline_run: true,
         },
         {
           command: '/cost',
           label: 'Cost',
-          description: 'Show token and session usage breakdown for the current run.',
+          description:
+            'Show token and session usage breakdown for the current run.',
           cli_args_preview: '--print "/cost"',
           supports_inline_run: true,
         },
         {
           command: '/doctor',
           label: 'Doctor',
-          description: 'Verify local Claude Code CLI installation and host environment.',
+          description:
+            'Verify local Claude Code CLI installation and host environment.',
           cli_args_preview: 'doctor',
           supports_inline_run: true,
         },
         {
           command: '/compact',
           label: 'Compact',
-          description: 'Compact conversation history to free up context budget.',
+          description:
+            'Compact conversation history to free up context budget.',
           cli_args_preview: '--print "/compact"',
           supports_inline_run: true,
         },
@@ -689,14 +716,16 @@ export function getPersonalizedCommandsForProvider(
         {
           command: '/status',
           label: 'Status',
-          description: 'Show Codex CLI workspace status and active model profile.',
+          description:
+            'Show Codex CLI workspace status and active model profile.',
           cli_args_preview: 'exec "/status"',
           supports_inline_run: true,
         },
         {
           command: '/usage',
           label: 'Usage',
-          description: 'Check Codex subscription rate limits and remaining quota.',
+          description:
+            'Check Codex subscription rate limits and remaining quota.',
           cli_args_preview: 'exec "/usage"',
           supports_inline_run: true,
         },
@@ -710,7 +739,8 @@ export function getPersonalizedCommandsForProvider(
         {
           command: '/approvals',
           label: 'Approvals',
-          description: 'Inspect host command approval mode for Codex execution.',
+          description:
+            'Inspect host command approval mode for Codex execution.',
           cli_args_preview: 'exec "/approvals"',
           supports_inline_run: true,
         },
@@ -741,7 +771,8 @@ export function getPersonalizedCommandsForProvider(
         {
           command: '/model',
           label: 'Model',
-          description: 'Inspect or switch the active model configured for Pi.',
+          description:
+            'Inspect or switch the active model configured for Pi.',
           cli_args_preview: '--command /model',
           supports_inline_run: true,
         },
@@ -878,7 +909,7 @@ export function buildPreviewAgentConfigJson(agent: AgentProfile): string {
       name: agent.name,
       role: agent.role,
       backing_kind: backingKind,
-      harness_class: uiMeta?.harness_class ?? 'CustomProgramHarness',
+      harness_class: uiMeta?.harness_class ?? 'CodedWorkerHarness',
       runtime,
       output_contract: agent.output_contract,
       fallback_models: uiMeta?.fallback_models ?? [],

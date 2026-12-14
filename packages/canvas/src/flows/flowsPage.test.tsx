@@ -51,7 +51,11 @@ import type {
 } from '@prometheon/domain';
 import { createDefaultPluginRegistry } from '../registry';
 import { FlowWorkbench } from '../FlowWorkbench';
-import { buildFlowCanvasTopology, toReactFlowEdge } from '../FlowCanvas';
+import {
+  buildFlowCanvasTopology,
+  isHandleCompatibleWithDragSource,
+  toReactFlowEdge,
+} from '../FlowCanvas';
 
 function createMockFlowClient(
   initialFlows: readonly FlowSummary[] = [],
@@ -472,39 +476,54 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       'Valid',
     );
 
-    // Upper Turn & Round Timeline displays Turns 1..5 and Rounds R1, R2, R3
+    // Upper Step DAG Timeline displays Steps 1..5 with named & typed outputs (no outer TurnRound)
     const upperTimeline = screen.getByTestId('flow-upper-timeline');
-    expect(within(upperTimeline).getByTestId('timeline-turn-turn_1_spec')).toBeTruthy();
-    expect(within(upperTimeline).getByTestId('timeline-turn-turn_2_plan')).toBeTruthy();
-    expect(within(upperTimeline).getByTestId('timeline-turn-turn_3_impl')).toBeTruthy();
-    expect(within(upperTimeline).getByTestId('timeline-turn-turn_4_assets')).toBeTruthy();
-    expect(within(upperTimeline).getByTestId('timeline-turn-turn_5_ship')).toBeTruthy();
-    expect(within(upperTimeline).getByTestId('timeline-round-round_1')).toBeTruthy();
-    expect(within(upperTimeline).getByTestId('timeline-round-round_2')).toBeTruthy();
+    expect(upperTimeline.textContent).toContain('Step DAG');
     expect(
-      within(upperTimeline).getByTestId('timeline-round-container-round_3'),
-    ).toBeTruthy();
+      within(upperTimeline).getByTestId('timeline-turn-turn_1_spec').textContent,
+    ).toContain('spec · Text');
+    expect(
+      within(upperTimeline).getByTestId('timeline-turn-turn_2_plan').textContent,
+    ).toContain('cards · Cards');
+    expect(
+      within(upperTimeline).getByTestId('timeline-turn-turn_3_impl').textContent,
+    ).toContain('implementation · Code');
+    expect(
+      within(upperTimeline).getByTestId('timeline-turn-turn_4_assets').textContent,
+    ).toContain('review_verdict · Verdict');
+    expect(
+      within(upperTimeline).getByTestId('timeline-turn-turn_5_ship').textContent,
+    ).toContain('release_docs · Text');
+    expect(
+      within(upperTimeline).queryByTestId('timeline-add-round'),
+    ).toBeNull();
 
-    // Row 3 Turn & Round pills render cleanly
+    // Row 3 All steps & Step pills render cleanly
     const turnsStrip = screen.getByTestId('flow-turns-strip');
-    expect(within(turnsStrip).getByTestId('flow-turn-filter-all')).toBeTruthy();
+    expect(
+      within(turnsStrip).getByTestId('flow-turn-filter-all').textContent,
+    ).toContain('All steps');
     expect(
       within(turnsStrip).getByTestId('flow-turn-pill-turn_1_spec').textContent,
     ).toContain('1 Spec');
     expect(
       within(turnsStrip).getByTestId('flow-turn-pill-turn_4_assets').textContent,
     ).toContain('4 Review');
-    expect(within(turnsStrip).getByTestId('flow-round-pill-round_1')).toBeTruthy();
-    expect(within(turnsStrip).getByTestId('flow-round-pill-round_2')).toBeTruthy();
-    expect(within(turnsStrip).getByTestId('flow-round-pill-round_3')).toBeTruthy();
 
-    // Start, End, Turn Group Containers, and Agent/Loop nodes render on canvas
+    // Start, Entry Inputs frame, End, Step Group Containers, and Agent/Loop nodes render on canvas
     const canvas = screen.getByTestId('flow-canvas');
+    expect(
+      within(canvas).getByTestId('flow-entry-inputs-container').textContent,
+    ).toContain('Inputs');
     expect(within(canvas).getByTestId('node-card-node-start')).toBeTruthy();
     expect(within(canvas).getByTestId('node-card-node-end')).toBeTruthy();
     expect(
       within(canvas).getByTestId('turn-group-container-turn_1_spec'),
     ).toBeTruthy();
+    expect(
+      within(canvas).getByTestId('step-conversation-badge-turn_1_spec')
+        .textContent,
+    ).toBe('Conversation · 4 turns');
     expect(
       within(canvas).getByTestId('turn-group-container-turn_3_impl'),
     ).toBeTruthy();
@@ -514,7 +533,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(within(canvas).getByTestId('node-card-agent-qa')).toBeTruthy();
     expect(within(canvas).getByTestId('loop-package-grid-dev-loop')).toBeTruthy();
 
-    // Edge conversions: OutputHandoff (#64748b / #38bdf8 selected), Conversation (#d97706 dotted, no label unless selected), NextRound (#71717a dashed), LoopBack (#d97706)
+    // Edge conversions: OutputHandoff, Conversation (dotted, no label unless selected), LoopBack
     const handoffEdge = activeState.edges.find(
       (edge) =>
         edge.kind === 'Forward' &&
@@ -526,49 +545,39 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       (edge) =>
         edge.kind === 'Forward' && edge.interaction === 'Conversation',
     );
-    const nextRoundEdge = activeState.edges.find(
-      (edge) => edge.kind === 'Forward' && edge.interaction === 'NextRound',
-    );
     const loopBackEdge = activeState.edges.find(
       (edge) => edge.kind === 'LoopBack',
     );
 
     expect(handoffEdge).toBeDefined();
     expect(conversationEdge).toBeDefined();
-    expect(nextRoundEdge).toBeDefined();
     expect(loopBackEdge).toBeDefined();
 
     if (
       handoffEdge !== undefined &&
       conversationEdge !== undefined &&
-      nextRoundEdge !== undefined &&
       loopBackEdge !== undefined
     ) {
-      expect(toReactFlowEdge(handoffEdge).style?.stroke).toBe('#64748b');
+      expect(toReactFlowEdge(handoffEdge).style?.stroke).toBe('var(--edge-default)');
       expect(toReactFlowEdge(handoffEdge, { selected: true }).style?.stroke).toBe(
-        '#38bdf8',
+        'var(--edge-active)',
       );
       expect(
         toReactFlowEdge(handoffEdge, { isInternalLoopEdge: true }).style?.stroke,
-      ).toBe('#94a3b8');
+      ).toBe('var(--edge-internal)');
 
       const rfTalk = toReactFlowEdge(conversationEdge);
       expect(rfTalk.label).toBeUndefined();
-      expect(rfTalk.style?.stroke).toBe('#d97706');
+      expect(rfTalk.style?.stroke).toBe('var(--status-accent)');
       expect(rfTalk.style?.strokeDasharray).toBe('3 4');
       expect(toReactFlowEdge(conversationEdge, { selected: true }).label).toBe(
         'Talk',
       );
 
-      const rfNextRound = toReactFlowEdge(nextRoundEdge);
-      expect(rfNextRound.label).toBe('next round');
-      expect(rfNextRound.style?.stroke).toBe('#71717a');
-      expect(rfNextRound.style?.strokeDasharray).toBe('6 4');
-
       const rfLoopBack = toReactFlowEdge(loopBackEdge);
       expect(rfLoopBack.animated).toBe(false);
       expect(rfLoopBack.label).toBeUndefined();
-      expect(rfLoopBack.style?.stroke).toBe('#d97706');
+      expect(rfLoopBack.style?.stroke).toBe('var(--status-warning)');
       expect(rfLoopBack.style?.strokeDasharray).toBe('5 4');
       expect(toReactFlowEdge(loopBackEdge, { selected: true }).label).toBe(
         'LoopBack',
@@ -682,12 +691,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       ).toContain('3 Review Gate');
     }
 
-    // Add a Round via upper timeline + Round button (opens Define Rounds popover)
-    fireEvent.click(screen.getByTestId('timeline-add-round'));
-    expect(useFlowGraphStore.getState().flowUiMeta?.rounds).toHaveLength(2);
-    expect(screen.getByTestId('flow-rounds-manager-popover')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('round-editor-close'));
-    expect(screen.queryByTestId('flow-rounds-manager-popover')).toBeNull();
+    // Add another step via upper timeline + Step button
+    fireEvent.click(screen.getByTestId('timeline-add-turn'));
+    expect(useFlowGraphStore.getState().flowUiMeta?.turns).toHaveLength(3);
 
     // Left palette sidebar uses [Input, Agent, Loop] buttons
     const paletteSidebar = screen.getByTestId('flow-graph-palette-sidebar');
@@ -707,7 +713,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     expect(useFlowGraphStore.getState().nodes).toHaveLength(6);
 
-    // Edge Mode includes Output, Talk line (Conversation), Next round, and LoopBack
+    // Edge Mode includes Output, Talk line (Conversation), and LoopBack (for inner-step loops)
     fireEvent.click(screen.getByTestId('edge-mode-conversation'));
     expect(
       screen.getByTestId('flow-canvas').getAttribute('data-edge-interaction'),
@@ -716,10 +722,10 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       screen.getByTestId('edge-mode-conversation').getAttribute('aria-pressed'),
     ).toBe('true');
 
-    fireEvent.click(screen.getByTestId('edge-mode-next-round'));
+    fireEvent.click(screen.getByTestId('edge-mode-loopback'));
     expect(
-      screen.getByTestId('flow-canvas').getAttribute('data-edge-interaction'),
-    ).toBe('NextRound');
+      screen.getByTestId('flow-canvas').getAttribute('data-edge-mode'),
+    ).toBe('LoopBack');
 
     expect(container.querySelector('input[type="password"]')).toBeNull();
   });
@@ -1006,7 +1012,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(screen.queryByTestId('flow-graph-list-view')).toBeNull();
   });
 
-  it('6) shows turn count on All turns, clean turn pill labels, grouped R1/R2/R3 round containers with Define Rounds editor, and Start/End initial-turn focus without opening inspector (1440x900)', async () => {
+  it('6) shows step count on All steps, clean step pill labels, interactive Step Output & Conversation editor with Undo, and Start/End initial-step focus without opening inspector (1440x900)', async () => {
     expect(window.innerWidth).toBe(1440);
     expect(window.innerHeight).toBe(900);
 
@@ -1032,7 +1038,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     );
     expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
 
-    // 1. All turns badge shows 5 turns (not 14 inner nodes), and turn pills show only turn names
+    // 1. All steps badge shows 5 steps, and step pills show clean step names
     expect(screen.getByTestId('flow-turn-filter-all-count').textContent).toBe(
       '5',
     );
@@ -1043,67 +1049,58 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       '4 Review',
     );
 
-    // 2. All 3 Rounds render as labeled containers in FlowUpperTimelineHeader
-    const upperTimeline = screen.getByTestId('flow-upper-timeline');
-    expect(
-      within(upperTimeline).getByTestId('timeline-round-container-round_1'),
-    ).toBeTruthy();
-    expect(
-      within(upperTimeline).getByTestId('timeline-round-container-round_2'),
-    ).toBeTruthy();
-    expect(
-      within(upperTimeline).getByTestId('timeline-round-container-round_3'),
-    ).toBeTruthy();
-    expect(
-      within(
-        within(upperTimeline).getByTestId('timeline-round-container-round_1'),
-      ).getByTestId('timeline-turn-turn_1_spec'),
-    ).toBeTruthy();
-
-    // Open Define Rounds popover, verify explanation, rename round_1, toggle turn membership
-    fireEvent.click(screen.getByTestId('timeline-define-rounds'));
-    const popover = screen.getByTestId('flow-rounds-manager-popover');
-    expect(popover.textContent).toContain('What is a Round?');
-
-    fireEvent.change(within(popover).getByTestId('round-editor-title-round_1'), {
-      target: { value: 'Discovery & Plan' },
-    });
-    const renamedRound = useFlowGraphStore
-      .getState()
-      .flowUiMeta?.rounds?.find((round) => round.id === 'round_1');
-    expect(renamedRound?.title).toBe('Discovery & Plan');
-
-    // Toggle turn_3_impl into round_1 and back
-    fireEvent.click(
-      within(popover).getByTestId('round-editor-turn-round_1-turn_3_impl'),
+    // 2. Interactive Step Output Popover on Step 1 ("Out: spec · Text") renames output, changes type & conversation turns, and supports 1-click Undo
+    const canvas = screen.getByTestId('flow-canvas');
+    const step1OutTrigger = within(canvas).getByTestId(
+      'step-output-trigger-turn_1_spec',
     );
-    const updatedRoundWithTurn3 = useFlowGraphStore
-      .getState()
-      .flowUiMeta?.rounds?.find((round) => round.id === 'round_1');
-    expect(updatedRoundWithTurn3?.turn_ids).toContain('turn_3_impl');
+    expect(step1OutTrigger.textContent).toContain('Out:');
+    expect(step1OutTrigger.textContent).toContain('spec · Text');
 
-    fireEvent.click(
-      within(popover).getByTestId('round-editor-turn-round_1-turn_3_impl'),
+    fireEvent.click(step1OutTrigger);
+    const step1Popover = within(canvas).getByTestId(
+      'step-output-popover-turn_1_spec',
     );
-    const revertedRound = useFlowGraphStore
+    const outNameInput = within(step1Popover).getByTestId(
+      'step-output-name-input-turn_1_spec',
+    );
+    fireEvent.change(outNameInput, { target: { value: 'product_spec' } });
+    fireEvent.blur(outNameInput);
+    fireEvent.click(
+      within(step1Popover).getByTestId('step-output-kind-turn_1_spec-Data'),
+    );
+    const convTurnsInput = within(step1Popover).getByTestId(
+      'step-conversation-turns-input-turn_1_spec',
+    );
+    fireEvent.change(convTurnsInput, { target: { value: '6' } });
+
+    const updatedStep1 = useFlowGraphStore
       .getState()
-      .flowUiMeta?.rounds?.find((round) => round.id === 'round_1');
-    expect(revertedRound?.turn_ids).not.toContain('turn_3_impl');
+      .flowUiMeta?.turns.find((t) => t.id === 'turn_1_spec');
+    expect(updatedStep1?.output_name).toBe('product_spec');
+    expect(updatedStep1?.output_kind).toBe('Data');
+    expect(updatedStep1?.conversation_turns).toBe(6);
 
-    fireEvent.click(within(popover).getByTestId('round-editor-close'));
-    expect(screen.queryByTestId('flow-rounds-manager-popover')).toBeNull();
-
-    // Clicking a round pill focuses that round on the canvas and toggles off cleanly
-    fireEvent.click(screen.getByTestId('flow-round-pill-round_2'));
+    // Consumer PM card in Step 2 immediately reflects renamed Step 1 output "product_spec · Data"!
     expect(
-      screen.getByTestId('flow-round-pill-round_2').getAttribute('aria-pressed'),
-    ).toBe('true');
-    fireEvent.click(screen.getByTestId('flow-turn-filter-all'));
+      within(canvas).getByTestId('node-data-in-source-agent-pm-agent-architect')
+        .textContent,
+    ).toContain('product_spec · Data');
     expect(
-      screen.getByTestId('flow-round-pill-round_2').getAttribute('aria-pressed'),
-    ).toBe('false');
+      within(canvas).getByTestId('step-conversation-badge-turn_1_spec')
+        .textContent,
+    ).toBe('Conversation · 6 turns');
 
-    // 3. Clicking Start or End focuses the initial turn without opening node-inspector-drawer
+    // Undo restores conversation_turns -> output_kind -> output_name
+    fireEvent.click(screen.getByTestId('flow-canvas-undo'));
+    fireEvent.click(screen.getByTestId('flow-canvas-undo'));
+    fireEvent.click(screen.getByTestId('flow-canvas-undo'));
+    expect(
+      within(canvas).getByTestId('node-data-in-source-agent-pm-agent-architect')
+        .textContent,
+    ).toContain('spec · Text');
+
+    // 3. Clicking Start or End focuses the initial step without opening node-inspector-drawer
     fireEvent.click(screen.getByTestId('node-card-node-start'));
     expect(screen.queryByTestId('node-inspector-drawer')).toBeNull();
     expect(screen.queryByTestId('lazy-inspector-host')).toBeNull();
@@ -1639,40 +1636,45 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       useFlowGraphStore.getState().selectNode(null);
     });
 
-    // 2. Connected Consult Agent Chips render under Turns 1, 2, and 3 while sr-only turn-group-consults-* preserves testids
-    const chipTurn1Backend = within(canvas).getByTestId(
-      'visual-consult-chip-turn_1_spec-backend-dev',
+    // 2. On-card "Can talk" pills render directly on consulting Agent cards (zero orphan floor chips)
+    expect(
+      within(canvas).queryByTestId('visual-consult-chip-turn_1_spec-backend-dev'),
+    ).toBeNull();
+    const chipSpecArchPm = within(canvas).getByTestId(
+      'node-can-talk-partner-agent-architect-pm',
     );
-    const chipTurn1Frontend = within(canvas).getByTestId(
-      'visual-consult-chip-turn_1_spec-frontend-dev',
+    const chipSpecPmArch = within(canvas).getByTestId(
+      'node-can-talk-partner-agent-pm-spec-architect',
     );
-    const chipTurn2Architect = within(canvas).getByTestId(
-      'visual-consult-chip-turn_2_plan-architect',
+    const chipTurn3Arch = within(canvas).getByTestId(
+      'node-can-talk-partner-agent-backend-dev-architect',
     );
     const chipTurn3Pm = within(canvas).getByTestId(
-      'visual-consult-chip-turn_3_impl-pm',
+      'node-can-talk-partner-agent-backend-dev-pm',
     );
-    expect(chipTurn1Backend.getAttribute('data-agent-id')).toBe(
-      'agt_starter_backend',
+    const chipWriterPm = within(canvas).getByTestId(
+      'node-can-talk-partner-agent-writer-pm',
     );
-    expect(chipTurn1Frontend.getAttribute('data-agent-id')).toBe(
-      'agt_starter_frontend',
+    expect(chipSpecArchPm.getAttribute('data-agent-id')).toBe('agt_starter_pm');
+    expect(chipSpecPmArch.getAttribute('data-agent-id')).toBe(
+      'agt_starter_architect',
     );
-    expect(chipTurn2Architect.getAttribute('data-agent-id')).toBe(
+    expect(chipTurn3Arch.getAttribute('data-agent-id')).toBe(
       'agt_starter_architect',
     );
     expect(chipTurn3Pm.getAttribute('data-agent-id')).toBe('agt_starter_pm');
+    expect(chipWriterPm.getAttribute('data-agent-id')).toBe('agt_starter_pm');
 
-    const srConsultsTurn1 = within(canvas).getByTestId(
-      'turn-group-consults-turn_1_spec',
+    const srConsultsTurn3 = within(canvas).getByTestId(
+      'turn-group-consults-turn_3_impl',
     );
-    expect(srConsultsTurn1.className).toContain('sr-only');
-    expect(srConsultsTurn1.textContent).toContain('Backend Dev');
+    expect(srConsultsTurn3.className).toContain('sr-only');
+    expect(srConsultsTurn3.textContent).toContain('Architect');
 
-    // 3. Clicking Consult Chip PM highlights all PM working nodes & chips across turns and sets flowCheckNotice without mutating graph
+    // 3. Clicking on-card partner pill PM highlights all PM working nodes & partner pills across steps and sets flowCheckNotice without mutating graph
     const nodeCountBeforeChipClick = useFlowGraphStore.getState().nodes.length;
     const edgeCountBeforeChipClick = useFlowGraphStore.getState().edges.length;
-    fireEvent.click(chipTurn3Pm);
+    fireEvent.click(chipWriterPm);
     expect(useFlowGraphStore.getState().nodes).toHaveLength(
       nodeCountBeforeChipClick,
     );
@@ -1682,15 +1684,13 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     const checkChip = screen.getByTestId('flow-canvas-check-chip');
     expect(checkChip.textContent).toContain('Same agent: PM');
     expect(checkChip.textContent).toContain('4 turns');
-    expect(chipTurn3Pm.getAttribute('data-same-agent-highlight')).toBe('true');
+    expect(chipWriterPm.getAttribute('data-same-agent-highlight')).toBe('true');
     expect(
-      within(canvas)
-        .getByTestId('visual-consult-chip-turn_5_ship-pm')
-        .getAttribute('data-same-agent-highlight'),
+      chipSpecArchPm.getAttribute('data-same-agent-highlight'),
     ).toBe('true');
-    expect(chipTurn3Pm.className).toContain('ring-amber-400/60');
+    expect(chipWriterPm.className).toContain('ring-status-accent/55');
 
-    // 4. Selecting agent-pm shows same-agent-multi-turn-badge in flow-node-quick-bar & highlights PM chips
+    // 4. Selecting agent-pm shows same-agent-multi-turn-badge in flow-node-quick-bar & highlights PM partner pills
     fireEvent.click(within(canvas).getByTestId('node-card-agent-pm'));
     const quickBar = screen.getByTestId('flow-node-quick-bar');
     expect(
@@ -1698,33 +1698,139 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     ).toBe('Same agent · 4 turns');
     expect(
       within(canvas)
-        .getByTestId('visual-consult-chip-turn_3_impl-pm')
-        .getAttribute('data-same-agent-highlight'),
-    ).toBe('true');
-    expect(
-      within(canvas)
-        .getByTestId('visual-consult-chip-turn_5_ship-pm')
+        .getByTestId('node-can-talk-partner-agent-writer-pm')
         .getAttribute('data-same-agent-highlight'),
     ).toBe('true');
 
-    // Palette sidebar shows "In 2 turns" badge for PM
+    // 1-click On-Card "Can talk" Popover checklist edits consult_agent_names (showing +1 overflow count on Backend Dev which talks to Frontend Dev, Architect, PM) and supports Undo
+    expect(
+      within(canvas).getByTestId('node-can-talk-trigger-agent-backend-dev')
+        .textContent,
+    ).toBe('+1');
+    fireEvent.click(
+      within(canvas).getByTestId('node-can-talk-trigger-agent-pm-spec'),
+    );
+    const consultPopover = within(canvas).getByTestId(
+      'node-can-talk-popover-agent-pm-spec',
+    );
+    expect(consultPopover.textContent).toContain('Can talk to');
+    fireEvent.click(
+      within(consultPopover).getByTestId(
+        'node-can-talk-option-agent-pm-spec-qa',
+      ),
+    );
+    expect(
+      within(canvas).getByTestId('node-can-talk-partner-agent-pm-spec-qa'),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByTestId('flow-canvas-undo'));
+    expect(
+      within(canvas).queryByTestId('node-can-talk-partner-agent-pm-spec-qa'),
+    ).toBeNull();
+
+    // Palette sidebar shows "In 2 steps" badge for PM
     const paletteSidebar = screen.getByTestId('flow-graph-palette-sidebar');
     expect(
       within(paletteSidebar).getByTestId('palette-agent-turns-agt_starter_pm')
         .textContent,
-    ).toBe('In 2 turns');
+    ).toBe('In 2 steps');
 
-    // 5. Data wires toggle defaults to false and toggles raw broadcast wires on/off
-    const dataWiresBtn = screen.getByTestId('flow-canvas-toggle-data-wires');
-    expect(dataWiresBtn.getAttribute('aria-pressed')).toBe('false');
-    expect(canvas.getAttribute('data-show-data-wires')).toBe('false');
-    fireEvent.click(dataWiresBtn);
-    expect(dataWiresBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(canvas.getAttribute('data-show-data-wires')).toBe('true');
-    fireEvent.click(dataWiresBtn);
-    expect(dataWiresBtn.getAttribute('aria-pressed')).toBe('false');
+    // Step-Output-Aware Wireless Data Portals:
+    // - Entry Inputs frame contains Workspace ("Feeds 2" -> 1 Spec) and Product Brief ("Feeds 2" -> 1 Spec) with zero orphan nodes
+    // - Step 2 (Planning) PM displays "spec · Text" (NOT "Architect · PM")
+    // - Step 3 (Implementation) Backend Dev & Frontend Dev display "cards · Cards" (NOT "Workspace")
+    // - Step 5 (Integration) Technical Writer displays "review_verdict · Verdict"
+    expect(
+      within(canvas).getByTestId('flow-entry-inputs-container').textContent,
+    ).toContain('2 sources');
+    const workspaceFeedsBar = within(canvas).getByTestId(
+      'node-data-feeds-bar-input-workspace',
+    );
+    expect(workspaceFeedsBar.textContent).toContain('Feeds 2');
+    expect(
+      within(canvas).getByTestId('node-data-feeds-trigger-input-workspace')
+        .textContent,
+    ).toBe('+1');
 
-    // 6. Verify topology filtering, Macro Spine (including row-wrap), and Hide talk lines edge behavior
+    expect(
+      within(canvas).getByTestId(
+        'node-data-in-source-agent-architect-input-workspace',
+      ).textContent,
+    ).toContain('Workspace');
+    expect(
+      within(canvas).getByTestId('node-data-in-source-agent-pm-agent-architect')
+        .textContent,
+    ).toBe('spec · Text');
+    expect(
+      within(canvas).queryByTestId(
+        'node-data-in-source-agent-pm-agent-pm-spec',
+      ),
+    ).toBeNull();
+    expect(
+      within(canvas).getByTestId(
+        'node-data-in-source-agent-backend-dev-agent-pm',
+      ).textContent,
+    ).toBe('cards · Cards');
+    expect(
+      within(canvas).getByTestId(
+        'node-data-in-source-agent-frontend-dev-agent-pm',
+      ).textContent,
+    ).toBe('cards · Cards');
+    expect(
+      within(canvas).getByTestId(
+        'node-data-in-source-agent-writer-agent-review-gate',
+      ).textContent,
+    ).toBe('review_verdict · Verdict');
+
+    // Clicking an inbound wireless Step output pill focuses the upstream producer node and shows explicit provenance notice
+    fireEvent.click(
+      within(canvas).getByTestId(
+        'node-data-in-source-agent-pm-agent-architect',
+      ),
+    );
+    expect(useFlowGraphStore.getState().selectedNodeId).toBe('agent-architect');
+    expect(screen.getByTestId('flow-canvas-check-chip').textContent).toContain(
+      'Data input: spec (Text) → PM',
+    );
+
+    // 1-click Data Inputs Popover connects/disconnects real OutputHandoff edge and supports Undo
+    fireEvent.click(
+      within(canvas).getByTestId('node-data-in-trigger-agent-pm'),
+    );
+    const dataInPopover = within(canvas).getByTestId(
+      'node-data-in-popover-agent-pm',
+    );
+    expect(dataInPopover.textContent).toContain('Data inputs');
+    fireEvent.click(
+      within(dataInPopover).getByTestId(
+        'node-data-in-option-agent-pm-input-workspace',
+      ),
+    );
+    expect(
+      within(canvas).getByTestId(
+        'node-data-in-source-agent-pm-input-workspace',
+      ),
+    ).toBeTruthy();
+    expect(
+      within(canvas).getByTestId('node-data-feeds-bar-input-workspace')
+        .textContent,
+    ).toContain('Feeds 3');
+    fireEvent.click(screen.getByTestId('flow-canvas-undo'));
+    expect(
+      within(canvas).queryByTestId(
+        'node-data-in-source-agent-pm-input-workspace',
+      ),
+    ).toBeNull();
+    expect(
+      within(canvas).getByTestId('node-data-feeds-bar-input-workspace')
+        .textContent,
+    ).toContain('Feeds 2');
+
+    // 5. Obsolete "Data wires" HUD toggle button is removed
+    expect(
+      screen.queryByTestId('flow-canvas-toggle-data-wires'),
+    ).toBeNull();
+
+    // 6. Verify topology filtering, Step-to-Step DAG Spine (including Entry Inputs + row-wrap), and named Step output pills
     const sfGraph = useFlowGraphStore.getState().toFlowGraph();
     const wrappedGraph: FlowGraph = {
       ...sfGraph,
@@ -1768,43 +1874,56 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       activeRound: null,
       roundTurnSet: new Set(),
       hideTalkLines: false,
-      showAllDataWires: false,
       heatMode: 'none',
       registry: createDefaultPluginRegistry(),
     });
 
-    // Cross-turn Workspace broadcast & cross-turn OutputHandoff wires are hidden in readable mode
+    // Cross-step OutputHandoff & Entry-Input->Step edges are represented wirelessly in readable mode
     expect(
-      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-ws-backend'),
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-ws-arch'),
     ).toBe(false);
     expect(
-      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-arch-pm'),
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-spec-to-pm'),
     ).toBe(false);
-    // Intra-turn & NextRound edges remain visible
+    // Inner-loop edges remain visible inside dev-loop
     expect(
-      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-brief-arch'),
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-backend-qa'),
     ).toBe(true);
     expect(
-      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-review-writer'),
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-qa-loopback'),
     ).toBe(true);
-    // Macro Pipeline Spine arrows connect Start -> Turn 1 -> Turn 2 -> Gate -> Turn 3 -> Turn 4 -> (row-wrap) -> Turn 5 -> End
+    // Macro Step-DAG Spine arrows connect Start -> Inputs -> Step 1 -> Step 2 -> Step 3 -> (row-wrap) -> Step 4 -> Step 5 -> End
     const spineEdges = readableTopology.rfEdges.filter((e) =>
       e.id.startsWith('__visual_spine__'),
     );
-    expect(spineEdges.length).toBeGreaterThanOrEqual(5);
+    expect(spineEdges.length).toBeGreaterThanOrEqual(6);
+    expect(
+      spineEdges.some((e) => e.target === '__visual_inputs_group__'),
+    ).toBe(true);
     expect(
       spineEdges.some((e) => e.id.startsWith('__visual_spine__wrap__')),
     ).toBe(true);
     expect(
       readableTopology.rfEdges.some((e) => e.id === '__visual_turn_to_end__'),
     ).toBe(true);
-    // Dotted consult curves appear when hideTalkLines=false and disappear when hideTalkLines=true
-    const consultEdgesVisible = readableTopology.rfEdges.filter((e) =>
-      e.id.startsWith('__visual_consult_edge__'),
-    );
-    expect(consultEdgesVisible.length).toBeGreaterThan(0);
+    // Step-to-Step macro spine arrows carry explicit named & typed Step output labels
+    const spinePayloadLabels = spineEdges
+      .map((e) => e.label)
+      .filter((label): label is string => typeof label === 'string');
+    expect(spinePayloadLabels).toContain('spec · Text');
+    expect(spinePayloadLabels).toContain('cards · Cards');
+    expect(spinePayloadLabels).toContain('implementation · Code');
+    expect(spinePayloadLabels).toContain('review_verdict · Verdict');
+    // Readable topology emits zero synthetic hover/consult curves and hides raw Conversation wires (represented cleanly by On-Card "Can talk" chips)
+    expect(
+      readableTopology.rfEdges.some(
+        (e) =>
+          e.id.startsWith('__visual_consult') ||
+          e.data?.interaction === 'Conversation',
+      ),
+    ).toBe(false);
 
-    const hiddenTalkTopology = buildFlowCanvasTopology({
+    const selectedAgentTopology = buildFlowCanvasTopology({
       graph: wrappedGraph,
       turnContainers,
       endTerminationTurnId: deriveEndTerminationTurnId(wrappedGraph),
@@ -1814,24 +1933,25 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       internalLoopEdgeIds: internalLoopIds,
       availableAgents: starterAgents,
       liveTurnPositions: new Map(),
-      selectedNodeId: null,
+      selectedNodeId: 'agent-architect',
       selectedEdgeId: null,
-      highlightedAgentId: null,
+      highlightedAgentId: 'agt_starter_architect',
       activeRound: null,
       roundTurnSet: new Set(),
-      hideTalkLines: true,
-      showAllDataWires: false,
+      hideTalkLines: false,
       heatMode: 'none',
       registry: createDefaultPluginRegistry(),
     });
     expect(
-      hiddenTalkTopology.rfEdges.some((e) =>
-        e.id.startsWith('__visual_consult_edge__'),
+      selectedAgentTopology.rfEdges.some(
+        (e) =>
+          e.id.startsWith('__visual_consult') ||
+          e.data?.interaction === 'Conversation',
       ),
     ).toBe(false);
 
-    // Raw Data wires mode shows all broadcast wires again
-    const rawWiresTopology = buildFlowCanvasTopology({
+    // Executing edge telemetry class attaches cleanly when source/target node is Running
+    const executingTopology = buildFlowCanvasTopology({
       graph: wrappedGraph,
       turnContainers,
       endTerminationTurnId: deriveEndTerminationTurnId(wrappedGraph),
@@ -1842,20 +1962,291 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       availableAgents: starterAgents,
       liveTurnPositions: new Map(),
       selectedNodeId: null,
+      runningNodeIds: new Set(['agent-backend-dev']),
       selectedEdgeId: null,
       highlightedAgentId: null,
       activeRound: null,
       roundTurnSet: new Set(),
       hideTalkLines: false,
-      showAllDataWires: true,
       heatMode: 'none',
       registry: createDefaultPluginRegistry(),
     });
+    const qaEdge = executingTopology.rfEdges.find(
+      (e) => e.id === 'edge-sf-backend-qa',
+    );
+    expect(qaEdge?.className).toContain('prometheon-edge-executing');
+  });
+
+  it('10) supports HUD zoom/undo/theme controls, Quick Add core nodes & keyboard nav, node duplication, focus-guarded shortcuts, empty onboarding, and safe multi-node deletion confirmation', async () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockFlow = createMockFlowClient();
+    const mockHarness = createMockHarnessClient(starterAgents);
+
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockFlow}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+    });
+
+    fireEvent.click(screen.getByTestId('flows-create-new'));
+    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+
+    // HUD controls: toolbar-theme-toggle, zoom-reset, undo
+    expect(screen.getByTestId('toolbar-theme-toggle')).toBeTruthy();
+    const zoomResetBtn = screen.getByTestId('flow-canvas-zoom-reset');
+    expect(zoomResetBtn.textContent).toMatch(/^\d+%$/);
+    fireEvent.click(zoomResetBtn);
+    expect(zoomResetBtn.textContent).toBe('100%');
+
+    const undoBtn = screen.getByTestId('flow-canvas-undo');
+    expect(undoBtn.hasAttribute('disabled')).toBe(true);
+
+    // Live drag-time port compatibility helper checks
+    const nodesForCompat = useFlowGraphStore.getState().nodes;
+    // Delete initial working input node -> triggers empty onboarding state!
+    const initialWorking = nodesForCompat.find(
+      (n) => !('Start' in n.kind) && !('End' in n.kind),
+    );
+    expect(initialWorking).toBeDefined();
+    if (initialWorking !== undefined) {
+      fireEvent.click(screen.getByTestId(`node-card-${initialWorking.id}`));
+      fireEvent.click(screen.getByTestId('node-quick-delete'));
+    }
+
+    expect(screen.getByTestId('flow-canvas-empty-onboarding')).toBeTruthy();
+    expect(undoBtn.hasAttribute('disabled')).toBe(false);
+
+    // Undo restores the deleted node and dismisses empty onboarding
+    fireEvent.click(undoBtn);
+    expect(screen.queryByTestId('flow-canvas-empty-onboarding')).toBeNull();
+
+    // Quick Add command menu includes Core Nodes (Input, Agent, Loop) + keyboard ArrowDown + Enter
+    fireEvent.keyDown(window, { key: '/' });
+    const quickPopover = screen.getByTestId('flow-canvas-quick-add-popover');
+    expect(within(quickPopover).getByTestId('quick-add-node-input')).toBeTruthy();
+    expect(within(quickPopover).getByTestId('quick-add-node-agent')).toBeTruthy();
+    expect(within(quickPopover).getByTestId('quick-add-node-loop')).toBeTruthy();
+
+    const searchInput = screen.getByTestId('flow-quick-add-search');
+    // ArrowDown moves from Input (0) -> Agent (1), Enter inserts Agent node
+    fireEvent.keyDown(searchInput, { key: 'ArrowDown' });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    expect(screen.queryByTestId('flow-canvas-quick-add-popover')).toBeNull();
+
+    const selectedAgentId = useFlowGraphStore.getState().selectedNodeId;
+    expect(selectedAgentId).not.toBeNull();
+
+    // Duplicate node via quick-bar button
+    const countBeforeDup = useFlowGraphStore.getState().nodes.length;
+    fireEvent.click(screen.getByTestId('node-quick-duplicate'));
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(countBeforeDup + 1);
+
+    // Focus guard: pressing Backspace or '/' inside flow name input NEVER deletes selected node or opens Quick Add
+    const countBeforeInputKeys = useFlowGraphStore.getState().nodes.length;
+    const flowNameInput = screen.getByTestId('toolbar-flow-name');
+    flowNameInput.focus();
+    fireEvent.keyDown(flowNameInput, { key: 'Backspace' });
+    fireEvent.keyDown(flowNameInput, { key: '/' });
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(
+      countBeforeInputKeys,
+    );
+    expect(screen.queryByTestId('flow-canvas-quick-add-popover')).toBeNull();
+    flowNameInput.blur();
+
+    // Port compatibility checks: self-loop false, End node false, Text -> Prompt true, Text -> Workspace false
+    const allNodes = useFlowGraphStore.getState().nodes;
+    const harnessNodes = allNodes.filter((n) => 'Harness' in n.kind);
+    const firstHarness = harnessNodes[0];
+    const secondHarness = harnessNodes[1];
+    expect(firstHarness).toBeDefined();
+    expect(secondHarness).toBeDefined();
+    if (firstHarness !== undefined && secondHarness !== undefined) {
+      expect(
+        isHandleCompatibleWithDragSource({
+          nodes: allNodes,
+          originNodeId: firstHarness.id,
+          originPortId: 'text',
+          originHandleType: 'source',
+          candidateNodeId: firstHarness.id,
+          candidatePortId: 'prompt',
+          candidateHandleType: 'target',
+          edgeMode: 'Forward',
+        }),
+      ).toBe(false);
+      expect(
+        isHandleCompatibleWithDragSource({
+          nodes: allNodes,
+          originNodeId: firstHarness.id,
+          originPortId: 'text',
+          originHandleType: 'source',
+          candidateNodeId: secondHarness.id,
+          candidatePortId: 'prompt',
+          candidateHandleType: 'target',
+          edgeMode: 'Forward',
+        }),
+      ).toBe(true);
+      expect(
+        isHandleCompatibleWithDragSource({
+          nodes: allNodes,
+          originNodeId: firstHarness.id,
+          originPortId: 'text',
+          originHandleType: 'source',
+          candidateNodeId: secondHarness.id,
+          candidatePortId: 'workspace',
+          candidateHandleType: 'target',
+          edgeMode: 'Forward',
+        }),
+      ).toBe(false);
+      expect(
+        isHandleCompatibleWithDragSource({
+          nodes: allNodes,
+          originNodeId: firstHarness.id,
+          originPortId: 'text',
+          originHandleType: 'source',
+          candidateNodeId: 'node-end',
+          candidatePortId: 'in',
+          candidateHandleType: 'target',
+          edgeMode: 'Forward',
+        }),
+      ).toBe(false);
+
+      // Multi-select 2 working nodes via Shift+Click and press Delete -> prompts flow-multi-delete-confirm AlertDialog
+      fireEvent.click(screen.getByTestId(`node-card-${firstHarness.id}`));
+      fireEvent.click(screen.getByTestId(`node-card-${secondHarness.id}`), {
+        shiftKey: true,
+      });
+      const countBeforeMultiDelete = useFlowGraphStore.getState().nodes.length;
+      fireEvent.keyDown(window, { key: 'Delete' });
+      expect(screen.getByTestId('flow-multi-delete-confirm')).toBeTruthy();
+      expect(useFlowGraphStore.getState().nodes).toHaveLength(
+        countBeforeMultiDelete,
+      );
+
+      // Confirm multi-delete removes both selected nodes
+      fireEvent.click(screen.getByTestId('flow-multi-delete-accept'));
+      expect(screen.queryByTestId('flow-multi-delete-confirm')).toBeNull();
+      expect(useFlowGraphStore.getState().nodes).toHaveLength(
+        countBeforeMultiDelete - 2,
+      );
+    }
+
+    // Escape closes Step Output popover cleanly
+    fireEvent.click(screen.getByTestId('step-output-trigger-turn_1_spec'));
+    expect(screen.getByTestId('step-output-popover-turn_1_spec')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('step-output-popover-turn_1_spec')).toBeNull();
+  });
+
+  it('11) opens StepInspectorDrawer on clicking a Step, edits step output & conversation turns, transitions between Step and Agent/Loop side panels, and upgrades stale daemon templates', async () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockFlow = createMockFlowClient();
+    const freshTemplates = listBuiltInFlowGraphTemplates('/tmp/prometheon-repo');
+    const staleSoftwareFactory: FlowGraph = {
+      ...freshTemplates[0]!,
+      ui_meta: {
+        ...freshTemplates[0]!.ui_meta!,
+        rounds: [
+          {
+            id: 'legacy_r1',
+            order_index: 1,
+            short_label: 'R1',
+            title: 'Legacy Round',
+            turn_ids: ['turn_1_spec'],
+            auto_advance: true,
+          },
+        ],
+        turns: freshTemplates[0]!.ui_meta!.turns.map((t) => ({
+          id: t.id,
+          order_index: t.order_index,
+          title: t.title,
+          description: t.description,
+        })),
+      },
+    };
+    const listTemplatesMock = vi
+      .fn<() => Promise<FlowGraph[]>>()
+      .mockResolvedValue([staleSoftwareFactory, ...freshTemplates.slice(1)]);
+    const mockHarness = createMockHarnessClient(starterAgents);
+    const customHarnessClient: HarnessConfigApiClient = {
+      ...mockHarness.client,
+      listFlowGraphTemplates: listTemplatesMock,
+    };
+
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockFlow}
+        harnessClient={customHarnessClient}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(listTemplatesMock).toHaveBeenCalled();
+    });
+
+    fireEvent.click(
+      screen.getByTestId('use-flow-template-tpl_software_factory'),
+    );
+    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+
+    // Stale pre-Step-DAG daemon response was normalized to fresh Step-DAG (0 legacy rounds, explicit output_name)
+    expect(useFlowGraphStore.getState().flowUiMeta?.rounds ?? []).toHaveLength(0);
     expect(
-      rawWiresTopology.rfEdges.some((e) => e.id === 'edge-sf-ws-backend'),
-    ).toBe(true);
+      useFlowGraphStore.getState().flowUiMeta?.turns[0]?.output_name,
+    ).toBe('spec');
+
+    const canvas = screen.getByTestId('flow-canvas');
+
+    // 1. Clicking Step 1 header opens the right-hand Step Side Panel (StepInspectorDrawer)
+    fireEvent.click(within(canvas).getByTestId('turn-group-subtitle-turn_1_spec'));
+    const stepDrawer = screen.getByTestId('step-inspector-drawer');
+    expect(stepDrawer.textContent).toContain('1 Spec');
+    expect(stepDrawer.textContent).toContain('Workspace · Workspace');
+    expect(stepDrawer.textContent).toContain('Product Brief · Text');
+
+    // 2. Edit final step output name & conversation turns in StepInspectorDrawer
+    const outputNameInput = within(stepDrawer).getByTestId(
+      'step-inspector-output-name',
+    );
+    fireEvent.change(outputNameInput, { target: { value: 'product_spec' } });
+    fireEvent.blur(outputNameInput);
     expect(
-      rawWiresTopology.rfEdges.some((e) => e.id === 'edge-sf-arch-pm'),
-    ).toBe(true);
+      within(canvas).getByTestId('step-output-trigger-turn_1_spec').textContent,
+    ).toContain('product_spec · Text');
+
+    const convTurnsInput = within(stepDrawer).getByTestId(
+      'step-inspector-conversation-turns',
+    );
+    fireEvent.change(convTurnsInput, { target: { value: '6' } });
+    expect(
+      useFlowGraphStore.getState().flowUiMeta?.turns[0]?.conversation_turns,
+    ).toBe(6);
+
+    // 3. Clicking an agent inside StepInspectorDrawer switches side panel to that Agent's inspector
+    fireEvent.click(
+      within(stepDrawer).getByTestId('step-inspector-member-agent-architect'),
+    );
+    expect(screen.queryByTestId('step-inspector-drawer')).toBeNull();
+    expect(useFlowGraphStore.getState().selectedNodeId).toBe('agent-architect');
+
+    // 4. Clicking Step 3 in the upper timeline opens Step 3 in StepInspectorDrawer with inner loop jump
+    fireEvent.click(screen.getByTestId('timeline-turn-turn_3_impl'));
+    expect(useFlowGraphStore.getState().selectedNodeId).toBeNull();
+    const step3Drawer = screen.getByTestId('step-inspector-drawer');
+    expect(step3Drawer.textContent).toContain('3 Implementation');
+    expect(step3Drawer.textContent).toContain('cards · Cards');
+    fireEvent.click(
+      within(step3Drawer).getByTestId('step-inspector-select-loop-dev-loop'),
+    );
+    expect(screen.queryByTestId('step-inspector-drawer')).toBeNull();
+    expect(useFlowGraphStore.getState().selectedNodeId).toBe('dev-loop');
   });
 });

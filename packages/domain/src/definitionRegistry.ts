@@ -426,8 +426,9 @@ export function parseAndValidateFlowConfigJson(
   }
 
   const roundIds = new Set<string>();
-  for (let i = 0; i < config.rounds.length; i += 1) {
-    const round = config.rounds[i];
+  const configRounds = config.rounds ?? [];
+  for (let i = 0; i < configRounds.length; i += 1) {
+    const round = configRounds[i];
     if (round === undefined) {
       continue;
     }

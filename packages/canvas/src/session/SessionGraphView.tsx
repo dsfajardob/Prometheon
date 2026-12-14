@@ -12,6 +12,7 @@ import {
   defaultDefinitionRegistry,
   useAgentRosterStore,
 } from '@prometheon/domain';
+import { useTheme } from '@prometheon/ui';
 import {
   Background,
   BackgroundVariant,
@@ -25,10 +26,12 @@ import {
 } from '@xyflow/react';
 import type {
   Edge,
+  FitViewOptions,
   Node,
   NodeChange,
   NodeProps,
   NodeTypes,
+  Viewport,
 } from '@xyflow/react';
 import {
   ArrowRight,
@@ -38,7 +41,7 @@ import {
   Diamond,
   List as ListIcon,
   Maximize2,
-  MessageSquare,
+  MessageCircle,
   Network,
   Play,
   Plus,
@@ -54,7 +57,6 @@ import {
   formatTurnOutputExpectation,
   formatTurnStatusLabel,
 } from './sessionFormatters';
-import type { FitViewOptions } from '@xyflow/react';
 
 export interface SessionGraphViewProps {
   readonly session: Session;
@@ -140,7 +142,7 @@ const GRAPH_FIT_VIEW_OPTIONS: FitViewOptions = {
 };
 
 const TURNS_PER_ROW = 4;
-const PRO_OPTIONS = { hideAttribution: true } as const;
+const PRO_OPTIONS = { hideAttribution: false } as const;
 const TRANSPARENT_NODE_STYLE: CSSProperties = {
   background: 'transparent',
   border: 'none',
@@ -267,16 +269,16 @@ export function resolveAgentTurnCount(
 function getAgentStatusDotClass(status: TurnStatus): string {
   switch (status) {
     case 'Done':
-      return 'bg-emerald-400';
+      return 'bg-status-success';
     case 'Running':
-      return 'bg-sky-400';
+      return 'bg-status-running';
     case 'WaitingForYou':
-      return 'bg-amber-400';
+      return 'bg-status-warning';
     case 'Failed':
-      return 'bg-rose-400';
+      return 'bg-status-error';
     case 'Pending':
     case 'Skipped':
-      return 'bg-zinc-600';
+      return 'bg-status-idle';
     default: {
       const unreachable: never = status;
       return unreachable;
@@ -287,16 +289,16 @@ function getAgentStatusDotClass(status: TurnStatus): string {
 function getTurnStatusBadgeClass(status: TurnStatus): string {
   switch (status) {
     case 'Done':
-      return 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300';
+      return 'border-status-success/40 bg-status-success/12 text-status-success';
     case 'Running':
-      return 'border-sky-500/40 bg-sky-500/10 text-sky-300';
+      return 'border-status-running/40 bg-status-running/12 text-status-running';
     case 'WaitingForYou':
-      return 'border-amber-500/40 bg-amber-500/10 text-amber-300';
+      return 'border-status-warning/40 bg-status-warning/12 text-status-warning';
     case 'Failed':
-      return 'border-rose-500/40 bg-rose-500/10 text-rose-300';
+      return 'border-status-error/40 bg-status-error/12 text-status-error';
     case 'Pending':
     case 'Skipped':
-      return 'border-zinc-700 bg-zinc-900 text-zinc-400';
+      return 'border-border bg-secondary text-muted-foreground';
     default: {
       const unreachable: never = status;
       return unreachable;
@@ -311,21 +313,21 @@ const GraphTerminalNode: ComponentType<NodeProps<GraphTerminalFlowNode>> =
     const { data } = props;
     const isStart = data.terminalKind === 'start';
     return (
-      <div className="relative flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-[#121215] px-3 py-2 text-xs font-medium text-zinc-200 shadow">
+      <div className="prometheon-node-card relative flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-2 text-xs font-medium text-card-foreground">
         <Handle
           type="target"
           position={Position.Left}
           id="in"
-          className="!h-2 !w-2 !border-zinc-700 !bg-zinc-600"
+          className="!h-2 !w-2 !border-port-border !bg-port-bg"
         />
         {isStart ? (
           <>
-            <Play className="h-3 w-3 text-zinc-400" />
+            <Play className="h-3 w-3 text-muted-foreground" />
             <span>Start</span>
           </>
         ) : (
           <>
-            <Square className="h-3 w-3 text-zinc-400" />
+            <Square className="h-3 w-3 text-status-success" />
             <span>End</span>
           </>
         )}
@@ -333,7 +335,7 @@ const GraphTerminalNode: ComponentType<NodeProps<GraphTerminalFlowNode>> =
           type="source"
           position={Position.Right}
           id="out"
-          className="!h-2 !w-2 !border-zinc-700 !bg-zinc-600"
+          className="!h-2 !w-2 !border-port-border !bg-port-bg"
         />
       </div>
     );
@@ -350,19 +352,19 @@ const GraphGateNode: ComponentType<NodeProps<GraphGateFlowNode>> = memo(
           type="target"
           position={Position.Left}
           id="in"
-          className="!h-2 !w-2 !border-zinc-700 !bg-zinc-600"
+          className="!h-2 !w-2 !border-port-border !bg-port-bg"
         />
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700/80 bg-[#131418] text-zinc-300 shadow">
+        <div className="prometheon-node-card flex h-8 w-8 items-center justify-center rounded-lg border border-border-strong bg-card text-card-foreground">
           <Diamond className="h-3.5 w-3.5" />
         </div>
-        <span className="mt-1 whitespace-nowrap text-center text-[10px] text-zinc-400">
+        <span className="mt-1 whitespace-nowrap text-center text-[10px] text-muted-foreground">
           {data.label}
         </span>
         <Handle
           type="source"
           position={Position.Right}
           id="out"
-          className="!h-2 !w-2 !border-zinc-700 !bg-zinc-600"
+          className="!h-2 !w-2 !border-port-border !bg-port-bg"
         />
       </div>
     );
@@ -376,26 +378,26 @@ function getTurnHeatBorder(
   highlighted: boolean,
 ): string {
   if (highlighted) {
-    return 'border-zinc-400 ring-1 ring-zinc-400/25 bg-[#16171c]';
+    return 'border-primary/60 ring-1 ring-primary/25 bg-card';
   }
   if (heatMode !== 'none' && heatRatio > 0.65) {
-    return 'border-amber-500/60 bg-amber-500/[0.08]';
+    return 'border-status-warning/60 bg-status-warning/10';
   }
   if (heatMode !== 'none' && heatRatio > 0.3) {
-    return 'border-sky-500/50 bg-sky-500/[0.06]';
+    return 'border-status-running/50 bg-status-running/10';
   }
   switch (turn.status) {
     case 'Done':
-      return 'border-emerald-500/25 bg-[#121614]';
+      return 'border-status-success/35 bg-card';
     case 'Running':
-      return 'border-sky-500/40 bg-[#111519]';
+      return 'border-status-running/45 bg-card';
     case 'WaitingForYou':
-      return 'border-amber-500/35 bg-[#161411]';
+      return 'border-status-warning/45 bg-card';
     case 'Failed':
-      return 'border-rose-500/45 bg-[#181214]';
+      return 'border-status-error/45 bg-card';
     case 'Pending':
     case 'Skipped':
-      return 'border-zinc-800/90 bg-[#131418]';
+      return 'border-border bg-card';
     default: {
       const unreachable: never = turn.status;
       return unreachable;
@@ -405,7 +407,7 @@ function getTurnHeatBorder(
 
 function renderAgentStatusIndicator(status: TurnStatus): ReactElement {
   if (status === 'Done') {
-    return <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" />;
+    return <CheckCircle2 className="h-3 w-3 shrink-0 text-status-success" />;
   }
   return (
     <span
@@ -503,7 +505,7 @@ function LoopConnectorSvg(props: {
       viewBox="0 0 16 40"
       preserveAspectRatio="none"
       aria-hidden="true"
-      className="h-9 w-2.5 shrink-0 text-zinc-600"
+      className="h-9 w-2.5 shrink-0 text-muted-foreground"
     >
       {mode === 'straight' ? (
         <path
@@ -552,18 +554,16 @@ function LoopConnectorSvg(props: {
   );
 }
 
-function collectTurnConsultTargets(
-  agents: readonly TurnAgentExecution[],
+function collectAgentConsultTargets(
+  exec: TurnAgentExecution,
 ): readonly string[] {
   const targets: string[] = [];
   const seen = new Set<string>();
-  for (const exec of agents) {
-    for (const rawTarget of exec.consult_targets) {
-      const target = rawTarget.trim();
-      if (target.length > 0 && !seen.has(target)) {
-        seen.add(target);
-        targets.push(target);
-      }
+  for (const rawTarget of exec.consult_targets) {
+    const target = rawTarget.trim();
+    if (target.length > 0 && !seen.has(target)) {
+      seen.add(target);
+      targets.push(target);
     }
   }
   return targets;
@@ -576,10 +576,10 @@ function getAgentButtonSurfaceClass(params: {
 }): string {
   const { isPrimarySelected, isSharedIdentityMatch, baseClass } = params;
   if (isPrimarySelected) {
-    return 'border-sky-400/70 bg-zinc-900/95 ring-1 ring-sky-400/40';
+    return 'border-primary/70 bg-accent ring-1 ring-primary/40';
   }
   if (isSharedIdentityMatch) {
-    return 'border-amber-400/50 bg-amber-500/[0.06] ring-1 ring-amber-400/50';
+    return 'border-status-warning/50 bg-status-warning/10 ring-1 ring-status-warning/50';
   }
   return baseClass;
 }
@@ -587,16 +587,16 @@ function getAgentButtonSurfaceClass(params: {
 function renderTurnHeaderIcon(status: TurnStatus): ReactElement {
   switch (status) {
     case 'Done':
-      return <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />;
+      return <CheckCircle2 className="h-3.5 w-3.5 text-status-success" />;
     case 'Running':
-      return <span className="h-2 w-2 rounded-full bg-sky-400" />;
+      return <span className="h-2 w-2 rounded-full bg-status-running" />;
     case 'WaitingForYou':
-      return <span className="h-2 w-2 rounded-full bg-amber-400" />;
+      return <span className="h-2 w-2 rounded-full bg-status-warning" />;
     case 'Failed':
-      return <span className="h-2 w-2 rounded-full bg-rose-400" />;
+      return <span className="h-2 w-2 rounded-full bg-status-error" />;
     case 'Pending':
     case 'Skipped':
-      return <span className="h-2 w-2 rounded-full bg-zinc-500" />;
+      return <span className="h-2 w-2 rounded-full bg-status-idle" />;
     default: {
       const unreachable: never = status;
       return unreachable;
@@ -627,11 +627,11 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       turn.loop_label !== null &&
       turn.loop_label !== undefined &&
       turn.loop_label.trim().length > 0;
-    const consultTargets = collectTurnConsultTargets(turn.agents);
     const { workers, verifiers } = partitionLoopStageAgents(
       turn.agents,
       verdictAgentKeys,
     );
+    const renderedChipTargetsInTurn = new Set<string>();
 
     const isSharedAgentAppearance = (exec: TurnAgentExecution): boolean => {
       const key = resolveTurnAgentKey(exec);
@@ -655,10 +655,13 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       const isAgentSelected = selectedAgentKey === agentKey;
       const isSharedMatch = !isAgentSelected && isSharedAgentAppearance(exec);
       const isLoopVariant = variant === 'loop';
+      const execConsultTargets = collectAgentConsultTargets(exec);
+      const showCanTalkFooter = showTalkLines && execConsultTargets.length > 0;
       return (
-        <button
+        <div
           key={agentKey}
-          type="button"
+          role="button"
+          tabIndex={0}
           data-testid={`graph-turn-agent-${turn.id}-${agentKey}`}
           onClick={(e) => {
             e.stopPropagation();
@@ -671,7 +674,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               data.onInspectAgent(turn.id, agentKey);
             }
           }}
-          className={`w-full cursor-pointer border text-left text-[10px] transition-colors hover:border-zinc-600 hover:bg-zinc-900/90 ${
+          className={`w-full cursor-pointer border text-left text-[10px] transition-colors hover:border-border-strong hover:bg-accent/70 ${
             isLoopVariant
               ? 'min-w-0 rounded-md px-2 py-1.5'
               : 'rounded-lg px-2.5 py-1.5'
@@ -679,25 +682,77 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             isPrimarySelected: isAgentSelected,
             isSharedIdentityMatch: isSharedMatch,
             baseClass: isLoopVariant
-              ? 'border-zinc-800/90 bg-[#131418]'
-              : 'border-zinc-800/90 bg-[#0d0e12]',
+              ? 'border-border bg-card'
+              : 'border-border bg-secondary/70',
           })}`}
         >
           <div
             className={`flex items-center justify-between ${isLoopVariant ? 'gap-1' : 'gap-2'}`}
           >
-            <span className="truncate font-medium text-zinc-200">
+            <span className="truncate font-medium text-card-foreground">
               {exec.agent_name}
             </span>
             {renderAgentStatusIndicator(exec.status)}
           </div>
-          <div className="mt-0.5 truncate text-[9px] text-zinc-500">
+          <div className="mt-0.5 truncate text-[9px] text-muted-foreground">
             {exec.model_label}
             {!isLoopVariant && exec.duration_ms > 0
               ? ` · ${formatDurationCompact(exec.duration_ms)}`
               : ''}
           </div>
-        </button>
+          {showCanTalkFooter ? (
+            <div
+              data-testid={`graph-agent-can-talk-${turn.id}-${agentKey}`}
+              className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-border/75 pt-1"
+            >
+              <span className="inline-flex shrink-0 items-center gap-0.5 text-[9px] font-medium text-status-accent">
+                <MessageCircle className="h-2.5 w-2.5 shrink-0" />
+                {!isLoopVariant ? <span>Can talk</span> : null}
+              </span>
+              {execConsultTargets.map((target) => {
+                const isFirstOccurrence =
+                  !renderedChipTargetsInTurn.has(target);
+                renderedChipTargetsInTurn.add(target);
+                const chipTestId = isFirstOccurrence
+                  ? `graph-turn-consult-chip-${turn.id}-${target}`
+                  : `graph-turn-consult-chip-${turn.id}-${agentKey}-${target}`;
+                const isMatchedTarget =
+                  globalSelectedAgentName !== null &&
+                  globalSelectedAgentName.trim() === target;
+                return (
+                  <button
+                    key={target}
+                    type="button"
+                    data-testid={chipTestId}
+                    title={`Jump to ${target}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      data.onJumpToConsultTarget?.(turn.id, target);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        data.onJumpToConsultTarget?.(turn.id, target);
+                      }
+                    }}
+                    className={`inline-flex max-w-[132px] cursor-pointer items-center gap-1 rounded-full border px-1.5 py-0.2 text-[9px] font-medium transition-colors ${
+                      isMatchedTarget
+                        ? 'border-status-accent/65 bg-status-accent/15 text-status-accent ring-1 ring-status-accent/50'
+                        : 'border-status-accent/30 bg-status-accent/8 text-card-foreground hover:border-status-accent/60 hover:bg-status-accent/15'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-1 w-1 shrink-0 rounded-full bg-status-accent"
+                    />
+                    <span className="truncate">{target}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
       );
     };
 
@@ -706,6 +761,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
         role="button"
         tabIndex={0}
         data-testid={`graph-node-${turn.id}`}
+        data-selected={highlighted ? 'true' : 'false'}
         style={{ width: GRAPH_TURN_CARD_WIDTH }}
         onClick={() => {
           data.onInspect(turn.id);
@@ -716,72 +772,70 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             data.onInspect(turn.id);
           }
         }}
-        className={`relative cursor-pointer rounded-xl border p-3 text-left transition-opacity ${getTurnHeatBorder(turn, heatMode, heatRatio, highlighted)} ${dimmed ? 'opacity-40' : 'opacity-100'}`}
+        className={`prometheon-node-card relative cursor-pointer rounded-xl border p-3 text-left text-card-foreground transition-opacity ${getTurnHeatBorder(turn, heatMode, heatRatio, highlighted)} ${dimmed ? 'opacity-40' : 'opacity-100'}`}
       >
         <Handle
           type="target"
           position={Position.Left}
           id="in"
-          className="!h-2 !w-2 !border-zinc-700 !bg-zinc-500"
+          className="!h-2 !w-2 !border-port-border !bg-port-bg"
         />
         <Handle
           type="target"
           position={Position.Bottom}
           id="loop-in"
           style={{ left: '16%' }}
-          className="!h-2 !w-2 !border-zinc-700 !bg-zinc-500"
+          className="!h-2 !w-2 !border-port-border !bg-port-bg"
         />
         <Handle
           type="target"
           position={Position.Bottom}
           id="talk-in"
           style={{ left: '32%' }}
-          className="!h-2 !w-2 !border-amber-500/40 !bg-amber-600/50"
+          className="!h-2 !w-2 !border-status-accent/60 !bg-status-accent/40"
         />
 
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
             {renderTurnHeaderIcon(turn.status)}
-            <span className="truncate text-xs font-semibold text-zinc-100">
+            <span className="truncate text-xs font-semibold text-card-foreground">
               {turn.title}
             </span>
           </div>
-          <span className="shrink-0 text-[10px] text-zinc-400">
+          <span className="shrink-0 text-[10px] text-muted-foreground">
             {formatTurnStatusLabel(turn.status)}
           </span>
         </div>
 
-        <div className="mt-1 truncate text-[10px] text-zinc-400">
+        <div className="mt-1 truncate text-[10px] tabular-nums text-muted-foreground">
           {turn.agents.length > 0
             ? `${String(doneAgents)}/${String(turn.agents.length)}`
             : turn.output_spec.requirement}
           {turn.duration_ms > 0
             ? ` · ${formatDurationCompact(turn.duration_ms)}`
             : ''}
-          {totalTokens > 0
-            ? ` · ${formatTokensCompact(totalTokens)} tok`
-            : ''}
+          {totalTokens > 0 ? ` · ${formatTokensCompact(totalTokens)} tok` : ''}
         </div>
 
         {turn.human_gate ? (
-          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-zinc-800/90 bg-[#0d0e12] px-2.5 py-2 text-[11px] text-zinc-300">
+          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-border bg-secondary/70 px-2.5 py-2 text-[11px] text-secondary-foreground">
             <div className="flex items-center gap-2">
-              <User className="h-3.5 w-3.5 text-amber-400" />
+              <User className="h-3.5 w-3.5 text-status-warning" />
               <span>You &middot; auto</span>
             </div>
             {renderAgentStatusIndicator(turn.status)}
           </div>
         ) : hasLoop ? (
-          <div className="mt-2.5 rounded-lg border border-dashed border-zinc-700/80 bg-[#0d0e12]/95 p-2.5">
+          <div className="mt-2.5 rounded-lg border border-dashed border-border-strong bg-muted/70 p-2.5">
             <div className="mb-2 flex items-center justify-between gap-2 text-[10px]">
-              <div className="flex items-center gap-1.5 font-medium text-zinc-200">
-                <Repeat className="h-3 w-3 text-zinc-400" />
+              <div className="flex items-center gap-1.5 font-medium text-card-foreground">
+                <Repeat className="h-3 w-3 text-status-warning" />
                 <span>{turn.loop_label}</span>
                 {turn.status === 'Done' ? (
-                  <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+                  <CheckCircle2 className="h-3 w-3 text-status-success" />
                 ) : null}
               </div>
-              <span className="rounded border border-zinc-800/90 bg-[#14151a] px-1.5 py-0.5 text-[9px] text-zinc-400">
+              <span className="rounded border border-border bg-card px-1.5 py-0.5 text-[9px] tabular-nums text-muted-foreground">
                 {turn.status === 'Done'
                   ? `${String(doneAgents)}/${String(turn.agents.length)} done`
                   : formatTurnStatusLabel(turn.status)}
@@ -790,10 +844,10 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             <div className="flex items-center gap-0.5">
               <div
                 data-testid={`session-graph-loop-router-${turn.id}`}
-                className="flex shrink-0 items-center gap-0.5 rounded-md border border-zinc-700/80 bg-[#14161c] px-1.5 py-1 text-[10px] font-medium text-zinc-200"
+                className="flex shrink-0 items-center gap-0.5 rounded-md border border-border-strong bg-card px-1.5 py-1 text-[10px] font-medium text-card-foreground"
               >
-                <Repeat className="h-2.5 w-2.5 text-zinc-400" />
-                <Play className="h-2.5 w-2.5 text-zinc-300" />
+                <Repeat className="h-2.5 w-2.5 text-muted-foreground" />
+                <Play className="h-2.5 w-2.5 text-foreground" />
                 <span className="ml-0.5">Router</span>
               </div>
               {workers.length > 0 ? (
@@ -809,7 +863,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                   </div>
                 </>
               ) : (
-                <span className="ml-2 text-[10px] text-zinc-500">
+                <span className="ml-2 text-[10px] text-muted-foreground">
                   No agents
                 </span>
               )}
@@ -836,73 +890,25 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           </div>
         )}
 
-        {consultTargets.length > 0 ? (
-          <div
-            data-testid={`graph-turn-consult-strip-${turn.id}`}
-            className="mt-1.5 flex flex-wrap items-start gap-x-2 gap-y-1 pt-0.5"
-          >
-            {consultTargets.map((target) => {
-              const isMatchedTarget =
-                globalSelectedAgentName !== null &&
-                globalSelectedAgentName.trim() === target;
-              return (
-                <div key={target} className="flex flex-col items-start">
-                  {showTalkLines ? (
-                    <span
-                      aria-hidden="true"
-                      className="ml-3 h-2.5 w-px border-l border-dotted border-amber-500/60"
-                    />
-                  ) : null}
-                  <button
-                    type="button"
-                    data-testid={`graph-turn-consult-chip-${turn.id}-${target}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      data.onJumpToConsultTarget?.(turn.id, target);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        data.onJumpToConsultTarget?.(turn.id, target);
-                      }
-                    }}
-                    className={`inline-flex max-w-[146px] cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] transition-colors ${
-                      isMatchedTarget
-                        ? 'border-amber-400/60 bg-amber-500/15 text-amber-200 ring-1 ring-amber-400/50'
-                        : 'border-zinc-800/90 bg-[#0d0e12] text-zinc-300 hover:border-amber-500/45 hover:text-zinc-100'
-                    }`}
-                  >
-                    <span aria-hidden="true" className="text-amber-400/80">
-                      &bull;
-                    </span>
-                    <span className="truncate">{target}</span>
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
-
         <Handle
           type="source"
           position={Position.Right}
           id="out"
-          className="!h-2 !w-2 !border-zinc-700 !bg-zinc-500"
+          className="!h-2 !w-2 !border-port-border !bg-port-bg"
         />
         <Handle
           type="source"
           position={Position.Bottom}
           id="talk-out"
           style={{ left: '68%' }}
-          className="!h-2 !w-2 !border-amber-500/40 !bg-amber-600/50"
+          className="!h-2 !w-2 !border-status-accent/60 !bg-status-accent/40"
         />
         <Handle
           type="source"
           position={Position.Bottom}
           id="loop-out"
           style={{ left: '84%' }}
-          className="!h-2 !w-2 !border-zinc-700 !bg-zinc-500"
+          className="!h-2 !w-2 !border-port-border !bg-port-bg"
         />
       </div>
     );
@@ -914,6 +920,29 @@ const GRAPH_NODE_TYPES: NodeTypes = {
   'graph-gate': GraphGateNode,
   'graph-turn': GraphTurnNode,
 };
+
+function findTurnForConsultTarget(
+  turns: readonly SessionTurn[],
+  currentTurn: SessionTurn,
+  targetName: string,
+): { readonly turn: SessionTurn; readonly agent: TurnAgentExecution } | null {
+  const afterTurns = turns.filter(
+    (t) => t.order_index > currentTurn.order_index,
+  );
+  for (const turn of afterTurns) {
+    const found = turn.agents.find((a) => a.agent_name === targetName);
+    if (found !== undefined) {
+      return { turn, agent: found };
+    }
+  }
+  for (const turn of turns) {
+    const found = turn.agents.find((a) => a.agent_name === targetName);
+    if (found !== undefined) {
+      return { turn, agent: found };
+    }
+  }
+  return null;
+}
 
 export function buildSessionGraphTopology(params: {
   readonly session: Session;
@@ -1095,10 +1124,10 @@ export function buildSessionGraphTopology(params: {
         sourceHandle: 'out',
         target: gateId,
         targetHandle: 'in',
-        style: { stroke: '#52525b', strokeWidth: 1.75 },
+        style: { stroke: 'var(--edge-default)', strokeWidth: 1.75 },
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: '#71717a',
+          color: 'var(--edge-internal)',
           width: 14,
           height: 14,
         },
@@ -1110,10 +1139,10 @@ export function buildSessionGraphTopology(params: {
         sourceHandle: 'out',
         target: turnNodeId,
         targetHandle: 'in',
-        style: { stroke: '#52525b', strokeWidth: 1.75 },
+        style: { stroke: 'var(--edge-default)', strokeWidth: 1.75 },
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: '#71717a',
+          color: 'var(--edge-internal)',
           width: 14,
           height: 14,
         },
@@ -1126,40 +1155,55 @@ export function buildSessionGraphTopology(params: {
         sourceHandle: 'out',
         target: turnNodeId,
         targetHandle: 'in',
-        style: { stroke: '#52525b', strokeWidth: 1.75 },
+        style: { stroke: 'var(--edge-default)', strokeWidth: 1.75 },
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: '#71717a',
+          color: 'var(--edge-internal)',
           width: 14,
           height: 14,
         },
       });
     }
 
-    if (showTalkLines) {
-      const hasConsults = turn.agents.some(
-        (exec) => exec.consult_targets.length > 0,
-      );
-      if (hasConsults && idx + 1 < session.turns.length) {
-        const nextTurn = session.turns[idx + 1];
-        if (nextTurn !== undefined) {
-          edges.push({
-            id: `talk-${turn.id}-${nextTurn.id}`,
-            type: 'default',
-            source: turnNodeId,
-            sourceHandle: 'talk-out',
-            target: `graph-turn-${nextTurn.id}`,
-            targetHandle: 'talk-in',
-            className: 'graph-talk-line-edge',
-            style: {
-              stroke: '#d97706',
-              strokeOpacity: 0.45,
-              strokeWidth: 1.35,
-              strokeDasharray: '3 4',
-            },
-            data: { isTalkLine: true },
-          });
+    if (
+      showTalkLines &&
+      (selectedTurnId === null || turn.id === selectedTurnId)
+    ) {
+      const targetTurnIds = new Set<TurnId>();
+      for (const exec of turn.agents) {
+        for (const rawTarget of exec.consult_targets) {
+          const targetName = rawTarget.trim();
+          if (targetName.length === 0) {
+            continue;
+          }
+          const matchedTarget = findTurnForConsultTarget(
+            session.turns,
+            turn,
+            targetName,
+          );
+          if (matchedTarget !== null && matchedTarget.turn.id !== turn.id) {
+            targetTurnIds.add(matchedTarget.turn.id);
+          }
         }
+      }
+
+      for (const targetTurnId of targetTurnIds) {
+        edges.push({
+          id: `talk-${turn.id}-${targetTurnId}`,
+          type: 'default',
+          source: turnNodeId,
+          sourceHandle: 'talk-out',
+          target: `graph-turn-${targetTurnId}`,
+          targetHandle: 'talk-in',
+          className: 'graph-talk-line-edge',
+          style: {
+            stroke: 'var(--status-accent)',
+            strokeOpacity: 0.55,
+            strokeWidth: 1.4,
+            strokeDasharray: '4 4',
+          },
+          data: { isTalkLine: true },
+        });
       }
     }
 
@@ -1187,16 +1231,16 @@ export function buildSessionGraphTopology(params: {
       target: `graph-turn-${firstLoop.id}`,
       targetHandle: 'loop-in',
       label: 'next round',
-      labelStyle: { fill: '#a1a1aa', fontSize: 10 },
-      labelBgStyle: { fill: '#0b0b0d', fillOpacity: 0.9 },
+      labelStyle: { fill: 'var(--muted-foreground)', fontSize: 10 },
+      labelBgStyle: { fill: 'var(--popover)', fillOpacity: 0.92 },
       style: {
-        stroke: '#71717a',
+        stroke: 'var(--edge-internal)',
         strokeWidth: 1.5,
         strokeDasharray: '5 5',
       },
       markerEnd: {
         type: MarkerType.ArrowClosed,
-        color: '#71717a',
+        color: 'var(--edge-internal)',
         width: 14,
         height: 14,
       },
@@ -1231,10 +1275,10 @@ export function buildSessionGraphTopology(params: {
     sourceHandle: 'out',
     target: 'graph-end',
     targetHandle: 'in',
-    style: { stroke: '#52525b', strokeWidth: 1.75 },
+    style: { stroke: 'var(--edge-default)', strokeWidth: 1.75 },
     markerEnd: {
       type: MarkerType.ArrowClosed,
-      color: '#71717a',
+      color: 'var(--status-success)',
       width: 14,
       height: 14,
     },
@@ -1251,8 +1295,10 @@ function SessionGraphCanvasInner(props: {
   readonly onToggleFollow: () => void;
 }): ReactElement {
   const { topology, turns, followActive, focusTarget, onToggleFollow } = props;
+  const { resolvedTheme } = useTheme();
   const reactFlow = useReactFlow<SessionGraphFlowNode>();
 
+  const [zoomPercent, setZoomPercent] = useState<number>(100);
   const [customPositions, setCustomPositions] = useState<
     ReadonlyMap<string, NodePosition>
   >(() => new Map());
@@ -1290,6 +1336,16 @@ function SessionGraphCanvasInner(props: {
         }
         return next ?? prev;
       });
+    },
+    [],
+  );
+
+  const handleViewportMove = useCallback(
+    (_event: MouseEvent | TouchEvent | null, viewport: Viewport): void => {
+      if (Number.isFinite(viewport.zoom) && viewport.zoom > 0) {
+        const nextPct = Math.round(viewport.zoom * 100);
+        setZoomPercent((prev) => (prev === nextPct ? prev : nextPct));
+      }
     },
     [],
   );
@@ -1377,17 +1433,17 @@ function SessionGraphCanvasInner(props: {
   return (
     <div
       data-testid="session-graph-canvas"
-      className="relative h-[clamp(480px,56vh,760px)] min-h-[480px] w-full overflow-hidden rounded-xl border border-zinc-800/90 bg-[#0b0b0d]"
+      className="relative h-[clamp(480px,56vh,760px)] min-h-[480px] w-full overflow-hidden rounded-xl border border-border bg-canvas"
     >
-      <div className="absolute right-3 top-3 z-10 flex items-center gap-1.5">
+      <div className="absolute right-3 top-3 z-10 flex items-center gap-1 rounded-xl border border-border bg-popover/90 p-1 shadow-sm backdrop-blur-md">
         <button
           type="button"
           data-testid="session-graph-follow"
           onClick={onToggleFollow}
           className={
             followActive
-              ? 'rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-200'
-              : 'rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-900'
+              ? 'cursor-pointer rounded-lg border border-status-success/50 bg-status-success/15 px-2.5 py-1 text-[11px] font-semibold text-status-success'
+              : 'cursor-pointer rounded-lg border border-border bg-secondary px-2.5 py-1 text-[11px] font-medium text-secondary-foreground hover:border-border-strong hover:bg-accent hover:text-accent-foreground'
           }
         >
           Follow
@@ -1397,7 +1453,7 @@ function SessionGraphCanvasInner(props: {
           data-testid="session-graph-reset-layout"
           title="Reset layout"
           onClick={handleResetLayout}
-          className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-900"
+          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-border bg-secondary px-2.5 py-1 text-[11px] font-medium text-secondary-foreground hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
         >
           <RotateCcw className="h-3 w-3" />
           Tidy
@@ -1415,10 +1471,25 @@ function SessionGraphCanvasInner(props: {
               });
             }
           }}
-          className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-900"
+          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-border bg-secondary px-2.5 py-1 text-[11px] font-medium text-secondary-foreground hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
         >
           <Maximize2 className="h-3 w-3" />
           Fit
+        </button>
+        <button
+          type="button"
+          data-testid="session-graph-zoom-reset"
+          aria-label="Reset zoom to 100%"
+          title="Reset zoom to 100%"
+          onClick={() => {
+            if (typeof reactFlow.zoomTo === 'function') {
+              void reactFlow.zoomTo(1, { duration: 180 });
+            }
+            setZoomPercent(100);
+          }}
+          className="inline-flex cursor-pointer items-center justify-center rounded-lg border border-border bg-secondary px-2 py-1 font-mono text-[11px] font-medium tabular-nums text-secondary-foreground hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
+        >
+          {`${String(zoomPercent)}%`}
         </button>
       </div>
 
@@ -1428,6 +1499,7 @@ function SessionGraphCanvasInner(props: {
           edges={edges}
           nodeTypes={GRAPH_NODE_TYPES}
           onNodesChange={handleNodesChange}
+          onMove={handleViewportMove}
           nodesDraggable
           nodesConnectable={false}
           elementsSelectable
@@ -1435,43 +1507,20 @@ function SessionGraphCanvasInner(props: {
           fitViewOptions={GRAPH_FIT_VIEW_OPTIONS}
           minZoom={0.25}
           maxZoom={1.5}
-          colorMode="dark"
+          colorMode={resolvedTheme}
           proOptions={PRO_OPTIONS}
         >
           <Background
             variant={BackgroundVariant.Dots}
             gap={20}
-            size={1}
-            color="#1f1f24"
+            size={1.2}
+            color="var(--canvas-dots)"
           />
           <Controls showInteractive={false} />
         </ReactFlow>
       </div>
     </div>
   );
-}
-
-function findTurnForConsultTarget(
-  turns: readonly SessionTurn[],
-  currentTurn: SessionTurn,
-  targetName: string,
-): { readonly turn: SessionTurn; readonly agent: TurnAgentExecution } | null {
-  const afterTurns = turns.filter(
-    (t) => t.order_index > currentTurn.order_index,
-  );
-  for (const turn of afterTurns) {
-    const found = turn.agents.find((a) => a.agent_name === targetName);
-    if (found !== undefined) {
-      return { turn, agent: found };
-    }
-  }
-  for (const turn of turns) {
-    const found = turn.agents.find((a) => a.agent_name === targetName);
-    if (found !== undefined) {
-      return { turn, agent: found };
-    }
-  }
-  return null;
 }
 
 export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
@@ -1630,7 +1679,10 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   );
 
   return (
-    <div data-testid="session-view-graph" className="space-y-3 px-5 py-4">
+    <div
+      data-testid="session-view-graph"
+      className="space-y-3 px-5 py-4 text-foreground"
+    >
       {/* Top toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1646,8 +1698,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
             }}
             className={
               filterMode === 'ALL'
-                ? 'rounded-lg bg-zinc-100 px-2.5 py-1 text-xs font-semibold text-zinc-950'
-                : 'rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-900'
+                ? 'cursor-pointer rounded-lg bg-primary px-2.5 py-1 text-xs font-semibold text-primary-foreground'
+                : 'cursor-pointer rounded-lg border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-secondary-foreground hover:border-border-strong hover:bg-accent'
             }
           >
             All turns
@@ -1674,8 +1726,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                 }}
                 className={
                   active
-                    ? 'rounded-lg border border-zinc-500 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-100'
-                    : 'rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-xs text-zinc-400 hover:text-zinc-200'
+                    ? 'cursor-pointer rounded-lg border border-primary/60 bg-primary/12 px-2.5 py-1 text-xs font-semibold text-primary'
+                    : 'cursor-pointer rounded-lg border border-border bg-card px-2.5 py-1 text-xs text-muted-foreground hover:border-border-strong hover:text-foreground'
                 }
               >
                 {turn.title}
@@ -1703,8 +1755,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                 }}
                 className={
                   active
-                    ? 'rounded-lg border border-zinc-500 bg-zinc-800 px-2 py-1 text-xs font-medium text-zinc-100'
-                    : 'rounded-lg border border-zinc-800 bg-[#121215] px-2 py-1 text-xs text-zinc-400 hover:text-zinc-200'
+                    ? 'cursor-pointer rounded-lg border border-status-warning/60 bg-status-warning/15 px-2 py-1 font-mono text-xs font-semibold text-status-warning'
+                    : 'cursor-pointer rounded-lg border border-border bg-card px-2 py-1 font-mono text-xs text-muted-foreground hover:border-border-strong hover:text-foreground'
                 }
               >
                 R{String(round)}
@@ -1715,7 +1767,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
           <button
             type="button"
             onClick={onOpenAddTurn}
-            className="inline-flex items-center gap-1 rounded-lg border border-dashed border-zinc-700 bg-[#121215] px-2.5 py-1 text-xs text-zinc-300 hover:border-zinc-500 hover:text-zinc-100"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-dashed border-border-strong bg-card px-2.5 py-1 text-xs text-muted-foreground hover:border-primary/50 hover:text-foreground"
           >
             <Plus className="h-3 w-3" />
             Add turn
@@ -1723,7 +1775,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex overflow-hidden rounded-lg border border-zinc-800 bg-[#121215]">
+          <div className="inline-flex overflow-hidden rounded-lg border border-border bg-muted p-0.5">
             <button
               type="button"
               onClick={() => {
@@ -1731,8 +1783,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
               }}
               className={
                 viewMode === 'graph'
-                  ? 'inline-flex items-center gap-1 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-100'
-                  : 'inline-flex items-center gap-1 px-2.5 py-1 text-xs text-zinc-400 hover:text-zinc-200'
+                  ? 'inline-flex cursor-pointer items-center gap-1 rounded-md bg-card px-2.5 py-1 text-xs font-semibold text-card-foreground shadow-2xs'
+                  : 'inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground'
               }
             >
               <Network className="h-3 w-3" />
@@ -1745,8 +1797,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
               }}
               className={
                 viewMode === 'list'
-                  ? 'inline-flex items-center gap-1 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-100'
-                  : 'inline-flex items-center gap-1 px-2.5 py-1 text-xs text-zinc-400 hover:text-zinc-200'
+                  ? 'inline-flex cursor-pointer items-center gap-1 rounded-md bg-card px-2.5 py-1 text-xs font-semibold text-card-foreground shadow-2xs'
+                  : 'inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground'
               }
             >
               <ListIcon className="h-3 w-3" />
@@ -1763,7 +1815,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                 setHeatMode(val);
               }
             }}
-            className="rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-xs text-zinc-200 focus:outline-none"
+            className="rounded-lg border border-input bg-card px-2.5 py-1 text-xs text-card-foreground focus:border-ring focus:outline-none"
           >
             <option value="none">No heat</option>
             <option value="tokens">Token heat</option>
@@ -1776,7 +1828,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
             onClick={() => {
               setShowTalkLines((prev) => !prev);
             }}
-            className="rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-900"
+            className="cursor-pointer rounded-lg border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-secondary-foreground hover:border-border-strong hover:bg-accent"
           >
             {showTalkLines ? 'Hide talk lines' : 'Show talk lines'}
           </button>
@@ -1799,11 +1851,11 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       ) : (
         <div
           data-testid="session-graph-list"
-          className="overflow-x-auto rounded-xl border border-zinc-800/90 bg-[#121215]"
+          className="overflow-x-auto rounded-xl border border-border bg-card text-card-foreground"
         >
           <table className="w-full border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-zinc-800 text-[11px] text-zinc-400">
+              <tr className="border-b border-border bg-muted/60 text-[11px] text-muted-foreground">
                 <th className="px-4 py-2.5 font-medium">Turn</th>
                 <th className="px-3 py-2.5 font-medium">Round</th>
                 <th className="px-3 py-2.5 font-medium">Status</th>
@@ -1813,42 +1865,43 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                 <th className="px-4 py-2.5 text-right font-medium">Tokens</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-zinc-800/70">
+            <tbody className="divide-y divide-border">
               {session.turns.map((turn) => {
-                const tok = turn.tokens.input_tokens + turn.tokens.output_tokens;
+                const tok =
+                  turn.tokens.input_tokens + turn.tokens.output_tokens;
                 return (
                   <tr
                     key={turn.id}
                     onClick={() => {
                       handleInspectTurn(turn.id);
                     }}
-                    className="cursor-pointer hover:bg-zinc-900/60"
+                    className="cursor-pointer hover:bg-accent/50"
                   >
-                    <td className="px-4 py-2.5 font-medium text-zinc-100">
+                    <td className="px-4 py-2.5 font-medium text-card-foreground">
                       {turn.title}
                     </td>
-                    <td className="px-3 py-2.5 text-zinc-400">
+                    <td className="px-3 py-2.5 tabular-nums text-muted-foreground">
                       {String(turn.round)}
                     </td>
-                    <td className="px-3 py-2.5 text-zinc-300">
+                    <td className="px-3 py-2.5 text-card-foreground">
                       {formatTurnStatusLabel(turn.status)}
                     </td>
-                    <td className="px-3 py-2.5 text-zinc-400">
+                    <td className="px-3 py-2.5 text-muted-foreground">
                       {formatTurnOutputExpectation(turn.output_spec)}
                     </td>
-                    <td className="px-3 py-2.5 text-zinc-300">
+                    <td className="px-3 py-2.5 text-card-foreground">
                       {turn.agents.length > 0
                         ? turn.agents.map((a) => a.agent_name).join(', ')
                         : turn.human_gate
                           ? 'Human gate'
                           : '—'}
                     </td>
-                    <td className="px-3 py-2.5 text-right text-zinc-300">
+                    <td className="px-3 py-2.5 text-right tabular-nums text-card-foreground">
                       {turn.duration_ms > 0
                         ? formatDurationCompact(turn.duration_ms)
                         : '—'}
                     </td>
-                    <td className="px-4 py-2.5 text-right font-mono text-zinc-300">
+                    <td className="px-4 py-2.5 text-right font-mono tabular-nums text-card-foreground">
                       {tok > 0 ? formatTokensCompact(tok) : '—'}
                     </td>
                   </tr>
@@ -1863,11 +1916,11 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       {inspectedTurn !== null ? (
         <div
           data-testid="graph-inspector-strip"
-          className="space-y-3 rounded-xl border border-zinc-800/90 bg-[#121215] px-4 py-3.5 text-xs"
+          className="space-y-3 rounded-xl border border-border bg-card px-4 py-3.5 text-xs text-card-foreground"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5">
-              <div className="flex flex-wrap items-center gap-2 font-medium text-zinc-100">
+              <div className="flex flex-wrap items-center gap-2 font-medium text-card-foreground">
                 <span>{inspectedTurn.title}</span>
                 <span
                   className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${getTurnStatusBadgeClass(inspectedTurn.status)}`}
@@ -1875,14 +1928,14 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                   {formatTurnStatusLabel(inspectedTurn.status)}
                 </span>
                 {inspectedTurn.round > 0 ? (
-                  <span className="text-[11px] text-zinc-400">
+                  <span className="text-[11px] text-muted-foreground">
                     Round {String(inspectedTurn.round)}
                   </span>
                 ) : null}
               </div>
-              <div className="text-[11px] text-zinc-400">
-                {formatTurnOutputExpectation(inspectedTurn.output_spec)} &middot;{' '}
-                {String(inspectedTurn.outputs.length)} recorded output
+              <div className="text-[11px] text-muted-foreground">
+                {formatTurnOutputExpectation(inspectedTurn.output_spec)}{' '}
+                &middot; {String(inspectedTurn.outputs.length)} recorded output
                 {inspectedTurn.outputs.length === 1 ? '' : 's'} &middot;{' '}
                 {String(inspectedTurn.agents.length)} agent
                 {inspectedTurn.agents.length === 1 ? '' : 's'}
@@ -1893,7 +1946,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
               <button
                 type="button"
                 onClick={onOpenAddTurn}
-                className="inline-flex items-center gap-1 rounded-lg border border-dashed border-zinc-700 bg-[#0b0b0d] px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-500 hover:text-zinc-100"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-dashed border-border-strong bg-muted px-2.5 py-1.5 text-xs text-muted-foreground hover:border-primary/50 hover:text-foreground"
               >
                 <Plus className="h-3 w-3" />
                 Add follow-up turn
@@ -1903,7 +1956,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                 onClick={() => {
                   onOpenTurnTab(inspectedTurn.id);
                 }}
-                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-800"
+                className="cursor-pointer rounded-lg border border-border bg-secondary px-3 py-1.5 text-xs font-medium text-secondary-foreground hover:border-border-strong hover:bg-accent"
               >
                 Open in Turn tab
               </button>
@@ -1925,10 +1978,10 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                     onClick={() => {
                       handleInspectAgent(inspectedTurn.id, agentKey);
                     }}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] transition-colors ${
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] transition-colors ${
                       isSelected
-                        ? 'border-sky-400/70 bg-sky-500/10 font-medium text-sky-200'
-                        : 'border-zinc-800 bg-[#0b0b0d] text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                        ? 'border-primary/70 bg-primary/12 font-semibold text-primary'
+                        : 'border-border bg-secondary/70 text-secondary-foreground hover:border-border-strong hover:bg-accent'
                     }`}
                   >
                     <span
@@ -1944,21 +1997,21 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
           {resolvedSelectedAgent !== null ? (
             <div
               data-testid="graph-agent-detail-panel"
-              className="grid gap-3 rounded-lg border border-zinc-800/90 bg-[#0b0b0d] p-3 md:grid-cols-2"
+              className="grid gap-3 rounded-lg border border-border bg-muted/60 p-3 md:grid-cols-2"
             >
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-semibold text-zinc-100">
+                    <span className="text-xs font-semibold text-foreground">
                       {resolvedSelectedAgent.agent_name}
                     </span>
-                    <span className="rounded border border-zinc-800 bg-[#121215] px-1.5 py-0.5 text-[10px] text-zinc-400">
+                    <span className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground">
                       {resolvedSelectedAgent.agent_role}
                     </span>
                     {selectedAgentTurnCount >= 2 ? (
                       <span
                         data-testid="session-graph-same-agent-badge"
-                        className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+                        className="rounded border border-status-warning/40 bg-status-warning/12 px-1.5 py-0.5 text-[10px] font-medium text-status-warning"
                       >
                         Same agent &middot; active in{' '}
                         {String(selectedAgentTurnCount)} turns
@@ -1972,18 +2025,18 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-400">
-                  <span className="inline-flex items-center gap-1 text-zinc-300">
-                    <Cpu className="h-3 w-3 text-zinc-500" />
+                <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+                  <span className="inline-flex items-center gap-1 text-foreground">
+                    <Cpu className="h-3 w-3 text-muted-foreground" />
                     {resolvedSelectedAgent.model_label}
                   </span>
-                  <span className="inline-flex items-center gap-1">
-                    <Clock className="h-3 w-3 text-zinc-500" />
+                  <span className="inline-flex items-center gap-1 tabular-nums">
+                    <Clock className="h-3 w-3 text-muted-foreground" />
                     {resolvedSelectedAgent.duration_ms > 0
                       ? formatDurationCompact(resolvedSelectedAgent.duration_ms)
                       : '—'}
                   </span>
-                  <span className="font-mono text-zinc-300">
+                  <span className="font-mono tabular-nums text-foreground">
                     {formatTokensInteger(
                       resolvedSelectedAgent.tokens.input_tokens,
                     )}{' '}
@@ -1998,16 +2051,16 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                 {resolvedSelectedAgent.note !== null &&
                 resolvedSelectedAgent.note !== undefined &&
                 resolvedSelectedAgent.note.trim().length > 0 ? (
-                  <p className="text-[11px] text-zinc-400">
+                  <p className="text-[11px] text-muted-foreground">
                     {resolvedSelectedAgent.note}
                   </p>
                 ) : null}
 
                 {resolvedSelectedAgent.consult_targets.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    <span className="inline-flex items-center gap-1 text-[10px] text-amber-400">
-                      <MessageSquare className="h-3 w-3" />
-                      Talk lines:
+                    <span className="inline-flex items-center gap-1 text-[10px] font-medium text-status-accent">
+                      <MessageCircle className="h-3 w-3" />
+                      Can talk:
                     </span>
                     {resolvedSelectedAgent.consult_targets.map((target) => {
                       const match = findTurnForConsultTarget(
@@ -2023,19 +2076,17 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                           onClick={() => {
                             handleJumpToConsultTarget(inspectedTurn.id, target);
                           }}
-                          className="inline-flex items-center gap-1 rounded border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300 hover:border-amber-400/60 hover:bg-amber-500/20"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded border border-status-accent/40 bg-status-accent/12 px-2 py-0.5 text-[10px] font-medium text-status-accent hover:border-status-accent/65 hover:bg-status-accent/20"
                         >
                           <span>{target}</span>
                           <ArrowRight className="h-2.5 w-2.5" />
-                          <span className="text-amber-200/80">
-                            {match.turn.title}
-                          </span>
+                          <span className="opacity-85">{match.turn.title}</span>
                         </button>
                       ) : (
                         <span
                           key={target}
                           data-testid={`graph-consult-target-${target}`}
-                          className="inline-flex items-center rounded border border-zinc-800 bg-[#121215] px-2 py-0.5 text-[10px] text-zinc-400"
+                          className="inline-flex items-center rounded border border-border bg-card px-2 py-0.5 text-[10px] text-muted-foreground"
                         >
                           {target}
                         </span>
@@ -2045,8 +2096,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                 ) : null}
               </div>
 
-              <div className="space-y-1.5 border-t border-zinc-800/80 pt-2 md:border-l md:border-t-0 md:pl-3 md:pt-0">
-                <div className="text-[10px] font-medium uppercase tracking-wide text-zinc-400">
+              <div className="space-y-1.5 border-t border-border pt-2 md:border-l md:border-t-0 md:pl-3 md:pt-0">
+                <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
                   Recorded turn outputs
                 </div>
                 {inspectedTurn.outputs.length > 0 ? (
@@ -2054,48 +2105,48 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                     {inspectedTurn.outputs.map((output) => (
                       <div
                         key={output.id}
-                        className="rounded border border-zinc-800 bg-[#121215] px-2.5 py-1.5"
+                        className="rounded border border-border bg-card px-2.5 py-1.5"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-zinc-200">
+                          <span className="font-medium text-card-foreground">
                             {output.label}
                           </span>
-                          <span className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-[9px] text-zinc-300">
+                          <span className="rounded border border-border bg-secondary px-1.5 py-0.5 text-[9px] text-secondary-foreground">
                             {output.kind}
                           </span>
                         </div>
-                        <p className="mt-0.5 text-[11px] text-zinc-400">
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">
                           {output.summary}
                         </p>
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <div className="rounded border border-dashed border-zinc-800 px-2.5 py-2 text-[11px] text-zinc-500">
+                  <div className="rounded border border-dashed border-border px-2.5 py-2 text-[11px] text-muted-foreground">
                     No recorded outputs yet.
                   </div>
                 )}
               </div>
             </div>
           ) : inspectedTurn.outputs.length > 0 ? (
-            <div className="space-y-1.5 rounded-lg border border-zinc-800/90 bg-[#0b0b0d] p-3">
-              <div className="text-[10px] font-medium uppercase tracking-wide text-zinc-400">
+            <div className="space-y-1.5 rounded-lg border border-border bg-muted/60 p-3">
+              <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
                 Recorded turn outputs
               </div>
               {inspectedTurn.outputs.map((output) => (
                 <div
                   key={output.id}
-                  className="rounded border border-zinc-800 bg-[#121215] px-2.5 py-1.5"
+                  className="rounded border border-border bg-card px-2.5 py-1.5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-zinc-200">
+                    <span className="font-medium text-card-foreground">
                       {output.label}
                     </span>
-                    <span className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-[9px] text-zinc-300">
+                    <span className="rounded border border-border bg-secondary px-1.5 py-0.5 text-[9px] text-secondary-foreground">
                       {output.kind}
                     </span>
                   </div>
-                  <p className="mt-0.5 text-[11px] text-zinc-400">
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
                     {output.summary}
                   </p>
                 </div>

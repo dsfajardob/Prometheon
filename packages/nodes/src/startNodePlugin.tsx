@@ -20,19 +20,21 @@ function StartNodeCard(props: NodeCardProps): ReactElement {
 
   return (
     <div
+      data-node-id={node.id}
+      data-selected={selected ? 'true' : 'false'}
       data-testid={`node-card-${node.id}`}
-      title="Visual flow entry placeholder — click to focus initial turn"
+      title="Visual flow entry — click to focus initial turn"
       className={joinClassNames(
-        'relative inline-flex h-[36px] items-center gap-1.5 rounded-full border px-3 text-xs font-medium shadow-sm transition-colors',
+        'prometheon-node-card relative inline-flex h-[36px] items-center gap-1.5 rounded-full border bg-card px-3 text-xs font-medium text-card-foreground transition-[border-color,box-shadow,background-color]',
         selected
-          ? 'border-zinc-400 bg-[#1a1b21] text-zinc-100 ring-1 ring-zinc-400/25'
-          : 'border-zinc-700/80 bg-[#16171c] text-zinc-200 hover:border-zinc-500',
+          ? 'border-primary'
+          : 'border-border hover:border-border-strong',
       )}
     >
       <Play
         className={joinClassNames(
           'h-3 w-3 shrink-0',
-          isSucceeded ? 'text-emerald-400' : 'text-zinc-400',
+          isSucceeded ? 'text-status-success' : 'text-muted-foreground',
         )}
         aria-hidden="true"
       />
@@ -41,7 +43,11 @@ function StartNodeCard(props: NodeCardProps): ReactElement {
         type="source"
         position={Position.Right}
         id={CANONICAL_PORTS.START_OUT}
-        className="!h-1.5 !w-1.5 !min-h-0 !min-w-0 !border !border-zinc-950 !bg-zinc-500 transition-transform hover:!scale-150 hover:!bg-zinc-200"
+        data-port-type="Json"
+        data-port-direction="Output"
+        data-port-node-id={node.id}
+        data-port-id={CANONICAL_PORTS.START_OUT}
+        className="prometheon-port-handle !pointer-events-auto"
       />
     </div>
   );
@@ -54,7 +60,7 @@ function StartNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
     <div className="space-y-2">
       <label
         htmlFor={`start-label-${node.id}`}
-        className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+        className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
       >
         Start Label
       </label>
@@ -70,7 +76,7 @@ function StartNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           });
         }}
         placeholder="Start"
-        className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+        className="w-full rounded-md border border-input bg-muted px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
       />
     </div>
   );
@@ -80,7 +86,7 @@ export const startNodePlugin: NodePlugin = {
   kind: 'Start',
   displayName: 'Start',
   description: 'Entry anchor initiating the first turn of the flow.',
-  accentClass: 'border-zinc-700',
+  accentClass: 'border-border',
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = { Start: {} };
     const ports = createDefaultPortsForKind(kind);

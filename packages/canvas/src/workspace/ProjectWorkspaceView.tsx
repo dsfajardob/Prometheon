@@ -271,12 +271,12 @@ export function ProjectWorkspaceView(
       data-testid="project-workspace-view"
       data-project-id={project.id}
       data-active-tab={activeTab}
-      className="flex h-full min-h-0 flex-1 flex-col bg-[#0b0b0d] text-zinc-100"
+      className="flex h-full min-h-0 flex-1 flex-col bg-background text-foreground"
     >
       {/* Project Header Bar */}
       <header
         data-testid="project-workspace-header"
-        className="shrink-0 border-b border-zinc-800/90 bg-[#121215] px-6 pt-4"
+        className="shrink-0 border-b border-border bg-card px-6 pt-4"
       >
         <div className="mx-auto max-w-6xl space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -293,12 +293,12 @@ export function ProjectWorkspaceView(
 
               <span
                 aria-hidden="true"
-                className="h-4 w-px bg-zinc-800"
+                className="h-4 w-px bg-border"
               />
 
               <h1
                 data-testid="workspace-project-name"
-                className="truncate text-base font-semibold tracking-tight text-zinc-100"
+                className="truncate text-base font-semibold tracking-tight text-card-foreground"
               >
                 {project.name}
               </h1>
@@ -306,10 +306,10 @@ export function ProjectWorkspaceView(
               <Badge
                 tone="neutral"
                 testId="workspace-root-path-badge"
-                className="max-w-md font-mono text-[11px] text-zinc-200"
+                className="max-w-md font-mono text-[11px] text-secondary-foreground"
               >
                 <Folder
-                  className="h-3 w-3 shrink-0 text-zinc-400"
+                  className="h-3 w-3 shrink-0 text-muted-foreground"
                   aria-hidden="true"
                 />
                 <span className="truncate">{project.root_path}</span>
@@ -359,8 +359,8 @@ export function ProjectWorkspaceView(
                   }}
                   className={
                     isSelected
-                      ? 'inline-flex cursor-pointer items-center gap-2 border-b-2 border-zinc-100 px-3.5 py-2.5 text-xs font-semibold text-zinc-100 transition-colors'
-                      : 'inline-flex cursor-pointer items-center gap-2 border-b-2 border-transparent px-3.5 py-2.5 text-xs font-medium text-zinc-400 transition-colors hover:border-zinc-700 hover:text-zinc-200'
+                      ? 'inline-flex cursor-pointer items-center gap-2 border-b-2 border-primary px-3.5 py-2.5 text-xs font-semibold text-card-foreground transition-colors'
+                      : 'inline-flex cursor-pointer items-center gap-2 border-b-2 border-transparent px-3.5 py-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border-strong hover:text-card-foreground'
                   }
                 >
                   {meta.icon}

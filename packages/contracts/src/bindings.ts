@@ -337,7 +337,7 @@ export type FlowConfigFile = {
 	engine_class: string,
 	start_node: FlowEndpointNodeDef,
 	end_node: FlowEndpointNodeDef,
-	rounds: FlowRoundDef[],
+	rounds?: FlowRoundDef[],
 	turns: FlowTurnDef[],
 	inputs: FlowInputBindingDef[],
 	agents: FlowAgentBindingDef[],
@@ -490,6 +490,9 @@ export type FlowTurnDef = {
 	order_index: number,
 	title: string,
 	description: string,
+	output_name?: string | null,
+	output_kind?: OutputKind | null,
+	conversation_turns?: number | null,
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";

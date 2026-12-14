@@ -172,6 +172,19 @@ function NewSessionModalBody(
   const [submitting, setSubmitting] = useState<boolean>(false);
 
   useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && !submitting) {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return (): void => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [onClose, submitting]);
+
+  useEffect(() => {
     if (
       spec003Client === undefined ||
       typeof spec003Client.listSessionTemplates !== 'function'
@@ -341,24 +354,38 @@ function NewSessionModalBody(
 
   return (
     <div
-      data-testid="new-session-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
+      onClick={(event): void => {
+        if (event.target === event.currentTarget && !submitting) {
+          onClose();
+        }
+      }}
     >
-      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-xl border border-zinc-800 bg-[#121215] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3.5">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="new-session-modal-title"
+        data-testid="new-session-modal"
+        className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
+      >
+        <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
           <div>
-            <h2 className="text-sm font-semibold text-zinc-100">
+            <h2
+              id="new-session-modal-title"
+              className="text-sm font-semibold text-popover-foreground"
+            >
               Start a personalized session
             </h2>
-            <p className="mt-0.5 text-xs text-zinc-500">
+            <p className="mt-0.5 text-xs text-muted-foreground">
               Configure your session brief and personalize each turn — turns can require an output, emit one optionally, or emit none.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
+            disabled={submitting}
             aria-label="Close new session modal"
-            className="rounded-md p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
@@ -372,14 +399,16 @@ function NewSessionModalBody(
         >
           <div className="grid grid-cols-3 gap-3">
             <label className="block">
-              <span className="text-xs font-medium text-zinc-300">Project</span>
+              <span className="text-xs font-medium text-foreground">
+                Project
+              </span>
               <select
                 data-testid="new-session-project"
                 value={projectId}
                 onChange={(e) => {
                   setProjectId(e.target.value);
                 }}
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#0b0b0d] px-3 py-2 text-xs text-zinc-100 focus:border-zinc-600 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-input bg-card px-3 py-2 text-xs text-card-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
               >
                 {projects.length === 0 ? (
                   <option value="">Workspace</option>
@@ -394,7 +423,7 @@ function NewSessionModalBody(
             </label>
 
             <label className="col-span-2 block">
-              <span className="text-xs font-medium text-zinc-300">
+              <span className="text-xs font-medium text-foreground">
                 Session title
               </span>
               <input
@@ -406,13 +435,13 @@ function NewSessionModalBody(
                   setTitle(e.target.value);
                 }}
                 placeholder="e.g. Build interactive 3D asset inspector"
-                className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#0b0b0d] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-input bg-card px-3 py-2 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
               />
             </label>
           </div>
 
           <label className="block">
-            <span className="text-xs font-medium text-zinc-300">
+            <span className="text-xs font-medium text-foreground">
               Spec / Brief
             </span>
             <textarea
@@ -423,14 +452,14 @@ function NewSessionModalBody(
                 setBrief(e.target.value);
               }}
               placeholder="What should this session accomplish?"
-              className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#0b0b0d] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+              className="mt-1 w-full rounded-lg border border-input bg-card px-3 py-2 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
             />
           </label>
 
-          <div className="space-y-2.5 rounded-lg border border-zinc-800/80 bg-[#0b0b0d] px-3 py-2.5">
+          <div className="space-y-2.5 rounded-lg border border-border bg-muted/60 px-3 py-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-medium text-zinc-400">
+                <span className="text-xs font-medium text-muted-foreground">
                   Session template:
                 </span>
                 {templates.map((doc) => {
@@ -445,15 +474,15 @@ function NewSessionModalBody(
                       }}
                       className={
                         active
-                          ? 'inline-flex items-center gap-1.5 rounded-md border border-zinc-600 bg-zinc-800 px-2.5 py-1 text-[11px] font-medium text-zinc-100'
-                          : 'inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-[#121215] px-2.5 py-1 text-[11px] text-zinc-400 hover:text-zinc-200'
+                          ? 'inline-flex items-center gap-1.5 rounded-md border border-primary/50 bg-secondary px-2.5 py-1 text-[11px] font-medium text-foreground shadow-2xs'
+                          : 'inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-[11px] text-muted-foreground hover:border-border-strong hover:text-foreground'
                       }
                     >
                       <span>{doc.config.name}</span>
                       {doc.has_cards_contract ? (
                         <span
                           data-testid={`new-session-template-kanban-${doc.template_id}`}
-                          className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300"
+                          className="inline-flex items-center gap-1 rounded border border-status-running/40 bg-status-running/12 px-1.5 py-0.5 text-[10px] font-medium text-status-running"
                         >
                           <Kanban className="h-2.5 w-2.5" />
                           Kanban Board
@@ -468,8 +497,8 @@ function NewSessionModalBody(
                   onClick={handleSelectCustom}
                   className={
                     selectedTemplateId === CUSTOM_PRESET_ID
-                      ? 'rounded-md border border-zinc-600 bg-zinc-800 px-2.5 py-1 text-[11px] font-medium text-zinc-100'
-                      : 'rounded-md border border-zinc-800 bg-[#121215] px-2.5 py-1 text-[11px] text-zinc-400 hover:text-zinc-200'
+                      ? 'rounded-md border border-primary/50 bg-secondary px-2.5 py-1 text-[11px] font-medium text-foreground shadow-2xs'
+                      : 'rounded-md border border-border bg-card px-2.5 py-1 text-[11px] text-muted-foreground hover:border-border-strong hover:text-foreground'
                   }
                 >
                   Custom From Scratch
@@ -484,7 +513,7 @@ function NewSessionModalBody(
                     setShowImportTemplate((prev) => !prev);
                     setImportTemplateError(null);
                   }}
-                  className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#121215] px-2.5 py-1 text-[11px] text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2.5 py-1 text-[11px] text-secondary-foreground hover:border-border-strong hover:text-foreground"
                 >
                   <FileUp className="h-3 w-3" />
                   Import Session Template JSON
@@ -498,8 +527,8 @@ function NewSessionModalBody(
                   }}
                   className={
                     yoloEnabled
-                      ? 'inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300'
-                      : 'inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-400 hover:text-zinc-200'
+                      ? 'inline-flex items-center gap-1.5 rounded-md border border-status-warning/40 bg-status-warning/12 px-2.5 py-1 text-[11px] font-medium text-status-warning'
+                      : 'inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-[11px] text-muted-foreground hover:border-border-strong hover:text-foreground'
                   }
                 >
                   <Zap className="h-3 w-3" />
@@ -509,7 +538,7 @@ function NewSessionModalBody(
             </div>
 
             {showImportTemplate ? (
-              <div className="space-y-2 rounded-lg border border-zinc-800 bg-[#121215] p-2.5">
+              <div className="space-y-2 rounded-lg border border-border bg-card p-2.5">
                 <textarea
                   rows={4}
                   data-testid="new-session-import-template-input"
@@ -518,14 +547,14 @@ function NewSessionModalBody(
                     setImportTemplateJson(e.target.value);
                   }}
                   placeholder='Paste SessionTemplateConfigFile JSON ({"schema_version":1,"template_id":"tpl_custom","name":"...",...})'
-                  className="w-full rounded border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+                  className="w-full rounded border border-input bg-muted px-2.5 py-1.5 font-mono text-[11px] text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
                 />
                 {importTemplateError !== null ? (
                   <div
                     data-testid="new-session-import-template-error"
-                    className="flex items-center gap-2 rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200"
+                    className="flex items-center gap-2 rounded border border-status-error/40 bg-status-error/10 px-2.5 py-1.5 text-[11px] text-status-error"
                   >
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-status-error" />
                     <span>{importTemplateError}</span>
                   </div>
                 ) : null}
@@ -534,7 +563,7 @@ function NewSessionModalBody(
                     type="button"
                     data-testid="new-session-import-template-submit"
                     onClick={handleImportTemplate}
-                    className="rounded-md bg-zinc-100 px-3 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-white"
+                    className="rounded-md bg-primary px-3 py-1 text-[11px] font-semibold text-primary-foreground hover:opacity-90"
                   >
                     Import template
                   </button>
@@ -545,14 +574,14 @@ function NewSessionModalBody(
 
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-zinc-300">
+              <span className="text-xs font-medium tabular-nums text-foreground">
                 Personalized turns ({String(turns.length)})
               </span>
               <button
                 type="button"
                 data-testid="new-session-add-turn"
                 onClick={addDraftTurn}
-                className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800"
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-secondary px-2.5 py-1 text-[11px] font-medium text-secondary-foreground hover:bg-accent hover:text-accent-foreground"
               >
                 <Plus className="h-3 w-3" />
                 Add personalized turn
@@ -564,7 +593,7 @@ function NewSessionModalBody(
                 <div
                   key={turn.key}
                   data-testid={`new-session-turn-draft-${String(idx)}`}
-                  className="rounded-lg border border-zinc-800 bg-[#0b0b0d] p-3"
+                  className="rounded-lg border border-border bg-muted/40 p-3"
                 >
                   <div className="grid grid-cols-12 items-center gap-2">
                     <input
@@ -574,7 +603,7 @@ function NewSessionModalBody(
                         updateDraft(turn.key, { title: e.target.value });
                       }}
                       placeholder="Turn title"
-                      className="col-span-4 rounded border border-zinc-800 bg-[#121215] px-2.5 py-1.5 text-xs text-zinc-100 focus:border-zinc-600 focus:outline-none"
+                      className="col-span-4 rounded border border-input bg-card px-2.5 py-1.5 text-xs text-card-foreground focus:border-ring focus:outline-none"
                     />
                     <select
                       value={turn.requirement}
@@ -587,7 +616,7 @@ function NewSessionModalBody(
                           updateDraft(turn.key, { requirement: found });
                         }
                       }}
-                      className="col-span-3 rounded border border-zinc-800 bg-[#121215] px-2 py-1.5 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
+                      className="col-span-3 rounded border border-input bg-card px-2 py-1.5 text-xs text-card-foreground focus:border-ring focus:outline-none"
                     >
                       {ALL_TURN_OUTPUT_REQUIREMENTS.map((req) => (
                         <option key={req} value={req}>
@@ -607,7 +636,7 @@ function NewSessionModalBody(
                             updateDraft(turn.key, { expectedKind: found });
                           }
                         }}
-                        className="col-span-2 rounded border border-zinc-800 bg-[#121215] px-2 py-1.5 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
+                        className="col-span-2 rounded border border-input bg-card px-2 py-1.5 text-xs text-card-foreground focus:border-ring focus:outline-none"
                       >
                         {ALL_OUTPUT_KINDS.map((kind) => (
                           <option key={kind} value={kind}>
@@ -616,11 +645,11 @@ function NewSessionModalBody(
                         ))}
                       </select>
                     ) : (
-                      <span className="col-span-2 text-[11px] text-zinc-500">
+                      <span className="col-span-2 text-[11px] text-muted-foreground">
                         No output
                       </span>
                     )}
-                    <label className="col-span-2 flex items-center gap-1.5 text-[11px] text-zinc-400">
+                    <label className="col-span-2 flex items-center gap-1.5 text-[11px] text-muted-foreground">
                       <input
                         type="checkbox"
                         checked={turn.humanGate}
@@ -629,7 +658,7 @@ function NewSessionModalBody(
                             humanGate: e.target.checked,
                           });
                         }}
-                        className="h-3 w-3 accent-emerald-500"
+                        className="h-3 w-3 accent-primary"
                       />
                       Human gate
                     </label>
@@ -640,7 +669,7 @@ function NewSessionModalBody(
                           removeDraftTurn(turn.key);
                         }}
                         aria-label={`Remove ${turn.title}`}
-                        className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
+                        className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-status-error"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -655,7 +684,7 @@ function NewSessionModalBody(
                         updateDraft(turn.key, { requires: e.target.value });
                       }}
                       placeholder="Requires..."
-                      className="col-span-4 rounded border border-zinc-800/80 bg-[#121215] px-2 py-1 text-[11px] text-zinc-300 placeholder:text-zinc-600 focus:outline-none"
+                      className="col-span-4 rounded border border-input bg-card px-2 py-1 text-[11px] text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
                     />
                     <input
                       type="text"
@@ -666,7 +695,7 @@ function NewSessionModalBody(
                         });
                       }}
                       placeholder="Output expectation note..."
-                      className="col-span-5 rounded border border-zinc-800/80 bg-[#121215] px-2 py-1 text-[11px] text-zinc-300 placeholder:text-zinc-600 focus:outline-none"
+                      className="col-span-5 rounded border border-input bg-card px-2 py-1 text-[11px] text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
                     />
                     <input
                       type="text"
@@ -675,7 +704,7 @@ function NewSessionModalBody(
                         updateDraft(turn.key, { loopLabel: e.target.value });
                       }}
                       placeholder="Loop label (opt.)"
-                      className="col-span-3 rounded border border-zinc-800/80 bg-[#121215] px-2 py-1 text-[11px] text-zinc-300 placeholder:text-zinc-600 focus:outline-none"
+                      className="col-span-3 rounded border border-input bg-card px-2 py-1 text-[11px] text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
                     />
                   </div>
 
@@ -692,8 +721,8 @@ function NewSessionModalBody(
                             }}
                             className={
                               selected
-                                ? 'rounded border border-emerald-500/50 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-200'
-                                : 'rounded border border-zinc-800 bg-[#121215] px-2 py-0.5 text-[10px] text-zinc-500 hover:text-zinc-300'
+                                ? 'rounded border border-status-success/50 bg-status-success/12 px-2 py-0.5 text-[10px] font-medium text-status-success'
+                                : 'rounded border border-border bg-card px-2 py-0.5 text-[10px] text-muted-foreground hover:border-border-strong hover:text-foreground'
                             }
                           >
                             {agent.name}
@@ -707,11 +736,12 @@ function NewSessionModalBody(
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2 border-t border-zinc-800 pt-3">
+          <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+              disabled={submitting}
+              className="rounded-lg border border-border bg-secondary px-3.5 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
             >
               Cancel
             </button>
@@ -719,7 +749,7 @@ function NewSessionModalBody(
               type="submit"
               data-testid="new-session-submit"
               disabled={submitting || title.trim().length === 0}
-              className="rounded-lg bg-zinc-100 px-4 py-1.5 text-xs font-semibold text-zinc-950 transition-opacity hover:bg-white disabled:opacity-40"
+              className="rounded-lg bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
             >
               Start session
             </button>

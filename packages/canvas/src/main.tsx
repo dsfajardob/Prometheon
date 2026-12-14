@@ -1,7 +1,10 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { syncThemeFromStorage } from '@prometheon/ui';
 import { FlowWorkbench } from './FlowWorkbench';
 import './styles.css';
+
+syncThemeFromStorage();
 
 const rootElement = document.getElementById('root');
 if (rootElement === null) {

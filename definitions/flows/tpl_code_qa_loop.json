@@ -2,58 +2,54 @@
   "schema_version": 1,
   "flow_id": "tpl_code_qa_loop",
   "name": "Code Verification Loop",
-  "description": "Architecture-guided code refinement loop combining Backend Dev and QA verdict checks before technical documentation.",
+  "description": "3-step DAG: architecture boundary review, bounded Backend Dev + QA verification rounds, and technical documentation.",
   "is_template": true,
-  "template_badge": "Bounded Code Loop",
+  "template_badge": "3-Step DAG · Verify Rounds",
   "engine_class": "TurnRoundFlowEngine",
   "start_node": {
     "node_id": "node-start",
     "label": "Start",
     "position": {
       "x": 20,
-      "y": 200
+      "y": 214
     }
   },
   "end_node": {
     "node_id": "node-end",
     "label": "End",
     "position": {
-      "x": 1840,
-      "y": 200
+      "x": 1896,
+      "y": 214
     }
   },
-  "rounds": [
-    {
-      "id": "round_1",
-      "order_index": 1,
-      "short_label": "R1",
-      "title": "Round 1",
-      "turn_ids": [
-        "turn_1_design",
-        "turn_2_verify",
-        "turn_3_docs"
-      ],
-      "auto_advance": true
-    }
-  ],
+  "rounds": [],
   "turns": [
     {
       "id": "turn_1_design",
       "order_index": 1,
       "title": "1 Architecture",
-      "description": "Review code snippet and define implementation invariants"
+      "description": "Review code snippet and define implementation invariants",
+      "output_name": "architecture_spec",
+      "output_kind": "Text",
+      "conversation_turns": null
     },
     {
       "id": "turn_2_verify",
       "order_index": 2,
       "title": "2 Verify Loop",
-      "description": "Iterative Backend Dev and QA test verification loop"
+      "description": "Bounded Backend Dev and QA verification rounds",
+      "output_name": "verified_code",
+      "output_kind": "Code",
+      "conversation_turns": null
     },
     {
       "id": "turn_3_docs",
       "order_index": 3,
       "title": "3 Documentation",
-      "description": "Document verified changes and usage guide"
+      "description": "Document verified changes and usage guide",
+      "output_name": "usage_guide",
+      "output_kind": "Text",
+      "conversation_turns": null
     }
   ],
   "inputs": [
@@ -69,10 +65,10 @@
           "diff_asset": null
         }
       },
-      "turn_id": "turn_1_design",
+      "turn_id": null,
       "position": {
-        "x": 200,
-        "y": 100
+        "x": 164,
+        "y": 140
       }
     },
     {
@@ -82,10 +78,10 @@
       "value": {
         "Text": "pub fn evaluate_loop_break(ctx: &ExecutionContext) -> Option<BreakReason> {\n  None\n}"
       },
-      "turn_id": "turn_1_design",
+      "turn_id": null,
       "position": {
-        "x": 200,
-        "y": 240
+        "x": 164,
+        "y": 264
       }
     }
   ],
@@ -104,7 +100,7 @@
       "prompt_template": "Review the input code snippet and write strict boundary specifications.",
       "output_kind": "Text",
       "turn_id": "turn_1_design",
-      "round_id": "round_1",
+      "round_id": null,
       "parent_loop_id": null,
       "gate_role": null,
       "consult_agent_names": [
@@ -114,8 +110,8 @@
         "docs/architecture.md"
       ],
       "position": {
-        "x": 460,
-        "y": 160
+        "x": 472,
+        "y": 184
       }
     },
     {
@@ -132,7 +128,7 @@
       "prompt_template": "Implement the specified module changes and unit tests cleanly.",
       "output_kind": "Code",
       "turn_id": "turn_2_verify",
-      "round_id": "round_1",
+      "round_id": null,
       "parent_loop_id": "verify-loop",
       "gate_role": null,
       "consult_agent_names": null,
@@ -140,8 +136,8 @@
         "crates/**/*.rs"
       ],
       "position": {
-        "x": 920,
-        "y": 200
+        "x": 964,
+        "y": 184
       }
     },
     {
@@ -155,10 +151,10 @@
         "--prompt",
         "{{prompt}}"
       ],
-      "prompt_template": "Execute `cargo test --workspace` and emit JSON /tests_passed verdict.",
+      "prompt_template": "Run cargo test and clippy; emit JSON verdict with /tests_passed.",
       "output_kind": "Verdict",
       "turn_id": "turn_2_verify",
-      "round_id": "round_1",
+      "round_id": null,
       "parent_loop_id": "verify-loop",
       "gate_role": null,
       "consult_agent_names": null,
@@ -166,8 +162,8 @@
         "qa-verdict.json"
       ],
       "position": {
-        "x": 1180,
-        "y": 200
+        "x": 1220,
+        "y": 184
       }
     },
     {
@@ -175,25 +171,25 @@
       "label": "Technical Writer",
       "agent_id": "agt_starter_writer",
       "agent_name": "Technical Writer",
-      "agent_role": "Specs & Documentation Writer",
+      "agent_role": "Technical Writer",
       "cli_bin": "claude",
       "args_template": [
         "--prompt",
         "{{prompt}}"
       ],
-      "prompt_template": "Summarize verified code changes and test evidence into docs/guide.md.",
+      "prompt_template": "Update module documentation and changelog from the verified implementation.",
       "output_kind": "Text",
       "turn_id": "turn_3_docs",
-      "round_id": "round_1",
+      "round_id": null,
       "parent_loop_id": null,
       "gate_role": null,
       "consult_agent_names": null,
       "output_globs": [
-        "docs/guide.md"
+        "docs/**/*.md"
       ],
       "position": {
-        "x": 1540,
-        "y": 180
+        "x": 1600,
+        "y": 184
       }
     }
   ],
@@ -202,7 +198,7 @@
       "node_id": "verify-loop",
       "label": "verify-loop",
       "turn_id": "turn_2_verify",
-      "round_id": "round_1",
+      "round_id": null,
       "member_node_ids": [
         "agent-backend-dev",
         "agent-qa"
@@ -210,7 +206,7 @@
       "policy": {
         "max_iterations": 5,
         "max_duration_ms": 300000,
-        "max_loop_tokens": 120000,
+        "max_loop_tokens": 150000,
         "max_run_tokens": null,
         "break_on_quota_warning": true,
         "until_data": [
@@ -223,14 +219,23 @@
         ]
       },
       "position": {
-        "x": 780,
+        "x": 824,
         "y": 120
       }
     }
   ],
   "connections": [
     {
-      "id": "edge-cv-ws-arch",
+      "id": "edge-cql-start-arch",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-architect",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cql-ws-arch",
       "from_node": "input-workspace",
       "from_port": "out",
       "to_node": "agent-architect",
@@ -239,7 +244,7 @@
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-cv-code-arch",
+      "id": "edge-cql-code-arch",
       "from_node": "input-code-snippet",
       "from_port": "out",
       "to_node": "agent-architect",
@@ -248,7 +253,7 @@
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-cv-arch-loop",
+      "id": "edge-cql-arch-loop",
       "from_node": "agent-architect",
       "from_port": "text",
       "to_node": "verify-loop",
@@ -257,16 +262,7 @@
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-cv-ws-backend",
-      "from_node": "input-workspace",
-      "from_port": "out",
-      "to_node": "agent-backend-dev",
-      "to_port": "workspace",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "id": "edge-cv-loop-backend",
+      "id": "edge-cql-loop-backend",
       "from_node": "verify-loop",
       "from_port": "continue",
       "to_node": "agent-backend-dev",
@@ -275,25 +271,16 @@
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-cv-ws-qa",
-      "from_node": "input-workspace",
-      "from_port": "out",
+      "id": "edge-cql-backend-qa",
+      "from_node": "agent-backend-dev",
+      "from_port": "workspace",
       "to_node": "agent-qa",
       "to_port": "workspace",
       "kind": "Forward",
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-cv-backend-qa",
-      "from_node": "agent-backend-dev",
-      "from_port": "text",
-      "to_node": "agent-qa",
-      "to_port": "prompt",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "id": "edge-cv-qa-loopback",
+      "id": "edge-cql-qa-loopback",
       "from_node": "agent-qa",
       "from_port": "result",
       "to_node": "verify-loop",
@@ -302,16 +289,7 @@
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-cv-ws-writer",
-      "from_node": "input-workspace",
-      "from_port": "out",
-      "to_node": "agent-writer",
-      "to_port": "workspace",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "id": "edge-cv-loop-writer",
+      "id": "edge-cql-loop-writer",
       "from_node": "verify-loop",
       "from_port": "exit",
       "to_node": "agent-writer",

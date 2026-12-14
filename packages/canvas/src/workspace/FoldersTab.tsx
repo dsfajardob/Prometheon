@@ -370,29 +370,29 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
   return (
     <section
       data-testid="folders-tab"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-[#0b0b0d] p-6 text-zinc-100"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background p-6 text-foreground"
     >
       <div className="mx-auto max-w-5xl space-y-5">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800/80 pb-4">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2">
               <span
                 aria-hidden="true"
-                className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-[#121215] text-zinc-300"
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-border bg-card text-secondary-foreground shadow-2xs"
               >
                 <FolderGit2 className="h-4 w-4" />
               </span>
-              <h2 className="text-lg font-semibold tracking-tight text-zinc-100">
+              <h2 className="text-lg font-semibold tracking-tight text-foreground">
                 Workspace Folders &amp; Deliverable Sink
               </h2>
             </div>
-            <p className="max-w-2xl text-xs text-slate-400">
+            <p className="max-w-2xl text-xs text-muted-foreground">
               Manage the primary deliverable folder, standalone generated asset
               subfolder, and additional linked reference or output directories
               injected into Layer 3 of every agent system prompt.
             </p>
           </div>
-          <Badge tone="neutral">
+          <Badge tone="neutral" className="tabular-nums">
             {`${String(project.linked_folders.length)} linked folder${project.linked_folders.length === 1 ? '' : 's'}`}
           </Badge>
         </header>
@@ -409,16 +409,16 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
           testId="primary-folder-panel"
         >
           <div className="space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-zinc-800 bg-[#0b0b0d] p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border bg-muted/60 p-4">
               <div className="min-w-0 flex-1 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <Folder
-                    className="h-4 w-4 shrink-0 text-zinc-400"
+                    className="h-4 w-4 shrink-0 text-muted-foreground"
                     aria-hidden="true"
                   />
                   <span
                     data-testid="primary-root-path"
-                    className="font-mono text-xs font-semibold text-zinc-200 break-all"
+                    className="font-mono text-xs font-semibold text-foreground break-all"
                   >
                     {project.root_path}
                   </span>
@@ -462,14 +462,14 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
             <form
               onSubmit={handleSubdirSubmit}
               noValidate
-              className="space-y-2 border-t border-slate-800/80 pt-4"
+              className="space-y-2 border-t border-border pt-4"
               data-testid="subdir-form"
             >
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
                 <div className="flex flex-1 flex-col gap-1">
                   <label
                     htmlFor="folders-asset-output-subdir"
-                    className="text-xs font-medium text-slate-200"
+                    className="text-xs font-medium text-foreground"
                   >
                     Asset Output Subfolder
                   </label>
@@ -517,10 +517,10 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p
                   id="folders-subdir-hint"
-                  className="text-[11px] leading-4 text-slate-400"
+                  className="text-[11px] leading-4 text-muted-foreground"
                 >
                   Standalone generated assets materialize under{' '}
-                  <code className="font-mono text-cyan-300/90">
+                  <code className="font-mono text-primary">
                     {outputSinkPreview}
                   </code>
                 </p>
@@ -529,7 +529,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   <span
                     role="status"
                     data-testid="subdir-saved-feedback"
-                    className="inline-flex items-center gap-1 text-[11px] text-emerald-300"
+                    className="inline-flex items-center gap-1 text-[11px] text-status-success"
                   >
                     <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                     <span>Subfolder saved</span>
@@ -548,7 +548,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
 
         <Panel title="Linked Folders" testId="linked-folders-panel">
           {project.linked_folders.length === 0 ? (
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-muted-foreground">
               No linked folders configured for this workspace yet.
             </p>
           ) : (
@@ -564,15 +564,15 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   <div
                     key={folder.id}
                     data-testid={`linked-folder-item-${folder.id}`}
-                    className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/75 p-3.5"
+                    className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border bg-muted/40 p-3.5"
                   >
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <Folder
-                          className="h-3.5 w-3.5 shrink-0 text-slate-400"
+                          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
                           aria-hidden="true"
                         />
-                        <span className="text-xs font-semibold text-slate-100">
+                        <span className="text-xs font-semibold text-foreground">
                           {folder.label}
                         </span>
                         {folder.is_primary_output ? (
@@ -613,12 +613,12 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                         ) : null}
                       </div>
 
-                      <p className="font-mono text-[11px] text-cyan-300/90 break-all">
+                      <p className="font-mono text-[11px] text-primary break-all">
                         {folder.path}
                       </p>
 
                       {folder.description.trim().length > 0 ? (
-                        <p className="text-xs text-slate-400">
+                        <p className="text-xs text-muted-foreground">
                           {folder.description}
                         </p>
                       ) : null}
@@ -657,10 +657,10 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
               <div className="flex flex-col gap-1">
                 <label
                   htmlFor="link-folder-path"
-                  className="flex items-center gap-1 text-xs font-medium text-slate-200"
+                  className="flex items-center gap-1 text-xs font-medium text-foreground"
                 >
                   <span>Folder Path</span>
-                  <span aria-hidden="true" className="text-rose-400">
+                  <span aria-hidden="true" className="text-status-error">
                     *
                   </span>
                 </label>
@@ -710,10 +710,10 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
               <div className="flex flex-col gap-1">
                 <label
                   htmlFor="link-folder-label"
-                  className="flex items-center gap-1 text-xs font-medium text-slate-200"
+                  className="flex items-center gap-1 text-xs font-medium text-foreground"
                 >
                   <span>Label</span>
-                  <span aria-hidden="true" className="text-rose-400">
+                  <span aria-hidden="true" className="text-status-error">
                     *
                   </span>
                 </label>
@@ -757,7 +757,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
               <div className="flex flex-col gap-1">
                 <label
                   htmlFor="link-folder-description"
-                  className="text-xs font-medium text-slate-200"
+                  className="text-xs font-medium text-foreground"
                 >
                   Description
                 </label>

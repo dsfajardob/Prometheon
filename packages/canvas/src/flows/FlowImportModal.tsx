@@ -104,12 +104,13 @@ export function FlowImportModal(
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        event.stopPropagation();
         handleClose();
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
     return (): void => {
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [isOpen, handleClose]);
 
@@ -167,23 +168,23 @@ export function FlowImportModal(
       role="dialog"
       aria-modal="true"
       aria-labelledby="flow-import-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
     >
-      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-xl border border-zinc-800 bg-[#121215] text-zinc-100 shadow-2xl">
-        <div className="flex items-center justify-between gap-3 border-b border-zinc-800/80 px-5 py-3.5">
+      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl">
+        <div className="flex items-center justify-between gap-3 border-b border-border bg-card px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <FileCode2
-              className="h-4 w-4 shrink-0 text-sky-400"
+              className="h-4 w-4 shrink-0 text-status-running"
               aria-hidden="true"
             />
             <div className="min-w-0">
               <h2
                 id="flow-import-modal-title"
-                className="truncate text-sm font-semibold text-zinc-100"
+                className="truncate text-sm font-semibold text-card-foreground"
               >
                 Import Declarative Flow JSON
               </h2>
-              <p className="truncate text-xs text-zinc-400">
+              <p className="truncate text-xs text-muted-foreground">
                 Upload or paste a schema-validated FlowConfigFile (.json) with
                 turns, rounds, agents, and connections.
               </p>
@@ -196,7 +197,7 @@ export function FlowImportModal(
             data-testid="flow-import-close"
             disabled={isSubmitting}
             onClick={handleClose}
-            className="rounded-md p-1 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
+            className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -217,13 +218,13 @@ export function FlowImportModal(
           <div className="space-y-1.5">
             <label
               htmlFor="flow-import-file-input"
-              className="block text-xs font-medium text-zinc-200"
+              className="block text-xs font-medium text-popover-foreground"
             >
               Load .json file
             </label>
-            <div className="flex flex-wrap items-center gap-2.5 rounded-lg border border-zinc-800 bg-[#0b0b0d] px-3 py-2">
+            <div className="flex flex-wrap items-center gap-2.5 rounded-lg border border-input bg-muted px-3 py-2">
               <Upload
-                className="h-3.5 w-3.5 shrink-0 text-zinc-400"
+                className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
                 aria-hidden="true"
               />
               <input
@@ -233,10 +234,10 @@ export function FlowImportModal(
                 data-testid="flow-import-file-input"
                 disabled={isSubmitting}
                 onChange={handleFileChange}
-                className="min-w-0 flex-1 text-xs text-zinc-300 file:mr-3 file:cursor-pointer file:rounded-md file:border file:border-zinc-700 file:bg-zinc-900 file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-zinc-100 hover:file:bg-zinc-800"
+                className="min-w-0 flex-1 text-xs text-foreground file:mr-3 file:cursor-pointer file:rounded-md file:border file:border-border file:bg-secondary file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-secondary-foreground hover:file:bg-accent"
               />
               {selectedFileName !== null ? (
-                <span className="truncate font-mono text-[11px] text-sky-300">
+                <span className="truncate font-mono text-[11px] text-primary">
                   {selectedFileName}
                 </span>
               ) : null}
@@ -246,7 +247,7 @@ export function FlowImportModal(
           <div className="space-y-1.5">
             <label
               htmlFor="flow-import-json-textarea"
-              className="block text-xs font-medium text-zinc-200"
+              className="block text-xs font-medium text-popover-foreground"
             >
               Raw FlowConfigFile JSON
             </label>
@@ -264,11 +265,11 @@ export function FlowImportModal(
               rows={12}
               spellCheck={false}
               placeholder='{"schema_version": 1, "flow_id": "flw_custom_flow", "engine_class": "TurnRoundFlowEngine", ...}'
-              className="w-full rounded-lg border border-zinc-800 bg-[#0b0b0d] p-3 font-mono text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+              className="w-full rounded-lg border border-input bg-muted p-3 font-mono text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
             />
           </div>
 
-          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-200">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-popover-foreground">
             <input
               type="checkbox"
               data-testid="flow-import-as-template"
@@ -277,13 +278,13 @@ export function FlowImportModal(
               onChange={(event): void => {
                 setAsTemplate(event.currentTarget.checked);
               }}
-              className="h-3.5 w-3.5 rounded border-zinc-700 bg-[#0b0b0d] text-sky-400 focus:ring-sky-500"
+              className="h-3.5 w-3.5 rounded border-input bg-background accent-primary focus:ring-ring"
             />
             <span>Import as reusable template</span>
           </label>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-zinc-800/80 px-5 py-3">
+        <div className="flex items-center justify-end gap-2 border-t border-border bg-card px-5 py-3">
           <Button
             variant="ghost"
             size="sm"
