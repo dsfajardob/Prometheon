@@ -86,8 +86,8 @@ function InspectorSuspenseFallback(props: {
       testId="inspector-loading-fallback"
     >
       <div className="flex h-40 items-center justify-center">
-        <p className="font-mono text-xs text-muted-foreground">
-          Loading inspector bundle...
+        <p className="text-xs text-muted-foreground">
+          Loading inspector...
         </p>
       </div>
     </DrawerShell>
@@ -230,16 +230,16 @@ export function LazyInspectorHost(
     <div
       data-testid="lazy-inspector-host"
       data-node-id={node.id}
-      className="flex h-full max-w-[46vw] shrink-0 flex-col border-l border-border bg-background text-foreground"
+      className="flex h-full max-w-[46vw] shrink-0 flex-col bg-background text-foreground"
     >
       <div
         data-testid="inspector-host-mode-bar"
-        className="flex flex-wrap items-center justify-between gap-1.5 border-b border-border bg-card px-2.5 py-1.5"
+        className="flex flex-wrap items-center justify-between gap-1.5 border-l border-border bg-background px-3 pt-2.5 pb-1"
       >
         <div
           role="tablist"
           aria-label="Node drawer mode"
-          className="inline-flex items-center gap-0.5 rounded-md border border-border bg-muted p-0.5"
+          className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
         >
           <button
             type="button"
@@ -251,7 +251,7 @@ export function LazyInspectorHost(
             }}
             className={
               effectiveMode === 'inspect'
-                ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-[11px] font-semibold text-card-foreground shadow-2xs transition-colors'
+                ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-[11px] font-medium text-foreground shadow-card transition-colors'
                 : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground'
             }
           >
@@ -270,7 +270,7 @@ export function LazyInspectorHost(
               }}
               className={
                 effectiveMode === 'config'
-                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-[11px] font-semibold text-card-foreground shadow-2xs transition-colors'
+                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-[11px] font-medium text-foreground shadow-card transition-colors'
                   : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground'
               }
             >
@@ -290,7 +290,7 @@ export function LazyInspectorHost(
               }}
               className={
                 effectiveMode === 'replace'
-                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-[11px] font-semibold text-card-foreground shadow-2xs transition-colors'
+                  ? 'inline-flex items-center gap-1 rounded-sm bg-card px-2 py-1 text-[11px] font-medium text-foreground shadow-card transition-colors'
                   : 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground'
               }
             >
@@ -309,7 +309,7 @@ export function LazyInspectorHost(
               onChange={(event): void => {
                 setSelectedInspectorId(event.target.value);
               }}
-              className="h-6 rounded-md border border-input bg-card px-1.5 text-[11px] text-card-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
+              className="h-7 rounded-md border border-input bg-field px-1.5 text-[11px] text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
             >
               {matchingInspectors.map((plugin) => (
                 <option key={plugin.id} value={plugin.id}>
@@ -320,7 +320,7 @@ export function LazyInspectorHost(
           ) : null}
 
           <Button
-            variant="secondary"
+            variant="ghost"
             size="xs"
             onClick={(): void => {
               if (onDuplicateNode !== undefined) {
@@ -338,9 +338,8 @@ export function LazyInspectorHost(
           </Button>
 
           {onDeleteNode !== undefined ? (
-            <Button
-              variant="danger"
-              size="xs"
+            <button
+              type="button"
               onClick={(): void => {
                 onDeleteNode(node.id);
                 toast.info('Node deleted', {
@@ -352,13 +351,14 @@ export function LazyInspectorHost(
                   },
                 });
               }}
-              ariaLabel="Delete node"
+              aria-label="Delete node"
               title="Remove node from flow"
-              testId="inspector-delete-node"
+              data-testid="inspector-delete-node"
+              className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-sm px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               <Trash2 className="h-3 w-3" aria-hidden="true" />
               <span>Delete</span>
-            </Button>
+            </button>
           ) : null}
         </div>
       </div>

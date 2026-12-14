@@ -189,7 +189,7 @@ export function FlowsDirectoryShelf(
               className="h-3.5 w-3.5 text-muted-foreground"
               aria-hidden="true"
             />
-            <span>Flows Directory</span>
+            <span>Flows</span>
           </span>
           <Badge tone="neutral">{`${String(createdItems.length)} created`}</Badge>
           <Badge tone="neutral">{`${String(resolvedTemplates.length)} templates`}</Badge>
@@ -228,8 +228,8 @@ export function FlowsDirectoryShelf(
       <div data-testid="flows-created-section" className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-sidebar-foreground">
-              Created Flows
+            <h2 className="text-sm font-semibold tracking-tight text-sidebar-foreground">
+              Created flows
             </h2>
             <Badge tone="neutral" testId="flows-created-count">
               {String(createdItems.length)}
@@ -258,7 +258,7 @@ export function FlowsDirectoryShelf(
         </div>
 
         {createdItems.length === 0 ? (
-          <p className="rounded-lg border border-dashed border-border bg-card/70 px-3 py-2 text-xs text-muted-foreground">
+          <p className="text-[13px] text-muted-foreground">
             No custom or saved flows yet. Click{' '}
             <span className="font-medium text-foreground">+ New Flow</span> or
             start from a template below.
@@ -273,8 +273,8 @@ export function FlowsDirectoryShelf(
                   data-testid={`created-flow-card-${item.id}`}
                   className={
                     isActive
-                      ? 'flex flex-col justify-between gap-2 rounded-xl border border-primary/50 bg-card p-3 text-card-foreground'
-                      : 'flex flex-col justify-between gap-2 rounded-xl border border-border bg-card p-3 text-card-foreground hover:border-border-strong'
+                      ? 'flex flex-col justify-between gap-2 rounded-lg border border-border bg-card p-3 text-card-foreground shadow-card ring-1 ring-primary/50'
+                      : 'flex flex-col justify-between gap-2 rounded-lg border border-border bg-card p-3 text-card-foreground shadow-card transition-colors hover:border-border-strong'
                   }
                 >
                   <div className="space-y-1">
@@ -291,7 +291,7 @@ export function FlowsDirectoryShelf(
                         </Badge>
                       ) : null}
                     </div>
-                    <p className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                    <p className="text-[11px] tabular-nums text-muted-foreground">
                       {`${String(item.nodeCount)} nodes · ${String(item.edgeCount)} edges · ${String(item.turnCount)} turns`}
                     </p>
                   </div>
@@ -343,7 +343,7 @@ export function FlowsDirectoryShelf(
               className="h-3.5 w-3.5 text-muted-foreground"
               aria-hidden="true"
             />
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-sidebar-foreground">
+            <h2 className="text-sm font-semibold tracking-tight text-sidebar-foreground">
               Templates
             </h2>
             <span className="text-xs text-muted-foreground">
@@ -363,7 +363,7 @@ export function FlowsDirectoryShelf(
               <article
                 key={tpl.id}
                 data-testid={`flow-template-card-${tpl.id}`}
-                className="flex flex-col justify-between gap-2.5 rounded-xl border border-border bg-card p-3 text-card-foreground hover:border-border-strong"
+                className="flex flex-col justify-between gap-2.5 rounded-lg border border-border bg-card p-3 text-card-foreground shadow-card transition-colors hover:border-border-strong"
               >
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
@@ -384,7 +384,7 @@ export function FlowsDirectoryShelf(
                       {orderedTurns.map((turn) => (
                         <span
                           key={turn.id}
-                          className="rounded border border-border bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-secondary-foreground"
+                          className="rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground"
                         >
                           {turn.title}
                         </span>
@@ -399,7 +399,7 @@ export function FlowsDirectoryShelf(
                         return (
                           <span
                             key={kind}
-                            className={`inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none ${style.className}`}
+                            className={`inline-flex items-center rounded-sm px-1.5 py-0.5 text-[11px] font-medium leading-none ${style.className}`}
                           >
                             {style.label}
                           </span>
@@ -410,7 +410,7 @@ export function FlowsDirectoryShelf(
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-1">
-                  <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                  <span className="text-[11px] tabular-nums text-muted-foreground">
                     {`${String(tpl.nodes.length)} nodes · ${String(tpl.edges.length)} edges`}
                   </span>
                   <Button

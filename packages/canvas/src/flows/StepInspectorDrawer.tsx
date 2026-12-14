@@ -287,13 +287,13 @@ export function StepInspectorDrawer(
         </div>
       }
     >
-      <div className="prometheon-sidebar-scroll flex-1 space-y-5 overflow-y-auto p-4 text-xs">
+      <div className="prometheon-sidebar-scroll flex-1 space-y-7 overflow-y-auto p-4 text-xs">
         {/* 1. Step Identity */}
         <section className="space-y-3">
           <div className="space-y-1">
             <label
               htmlFor="step-inspector-title-input"
-              className="block text-[11px] font-medium text-muted-foreground"
+              className="block text-xs font-medium text-muted-foreground"
             >
               Step title
             </label>
@@ -312,14 +312,14 @@ export function StepInspectorDrawer(
                   commitTitle();
                 }
               }}
-              className="h-8 w-full rounded-md border border-input bg-card px-2.5 text-xs font-medium text-card-foreground focus:border-ring focus:outline-none"
+              className="h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
             />
           </div>
 
           <div className="space-y-1">
             <label
               htmlFor="step-inspector-description-input"
-              className="block text-[11px] font-medium text-muted-foreground"
+              className="block text-xs font-medium text-muted-foreground"
             >
               Purpose
             </label>
@@ -333,31 +333,31 @@ export function StepInspectorDrawer(
                 setDescriptionDraft(event.currentTarget.value);
               }}
               onBlur={commitDescription}
-              className="w-full resize-none rounded-md border border-input bg-card px-2.5 py-1.5 text-xs leading-4 text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+              className="w-full resize-none rounded-md border border-input bg-field px-2.5 py-1.5 text-xs leading-4 text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
             />
           </div>
         </section>
 
         {/* 2. Data Contract: Receives & Produces */}
-        <section className="space-y-3 border-t border-border pt-4">
-          <h3 className="text-xs font-semibold text-foreground">
-            Step data contract
+        <section className="space-y-3">
+          <h3 className="text-sm font-semibold tracking-tight text-foreground">
+            Inputs and output
           </h3>
 
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-              <span>Receives</span>
-              <span className="font-mono tabular-nums">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span className="font-medium">Receives</span>
+              <span className="tabular-nums">
                 {`${String(upstreamSources.length)} ${upstreamSources.length === 1 ? 'source' : 'sources'}`}
               </span>
             </div>
 
             {upstreamSources.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-border px-3 py-2 text-[11px] text-muted-foreground">
-                No upstream inputs wired into this step yet.
+              <p className="text-[13px] text-muted-foreground">
+                Nothing feeds this step yet.
               </p>
             ) : (
-              <div className="divide-y divide-border rounded-lg border border-border bg-card">
+              <div className="space-y-0.5 rounded-md bg-muted/50 p-1">
                 {upstreamSources.map((src) => (
                   <button
                     key={src.key}
@@ -370,7 +370,7 @@ export function StepInspectorDrawer(
                         onSelectNode(src.targetNodeId);
                       }
                     }}
-                    className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-accent/60"
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left transition-colors hover:bg-accent"
                   >
                     <span className="flex min-w-0 items-center gap-2">
                       {src.isStepOutput ? (
@@ -384,7 +384,7 @@ export function StepInspectorDrawer(
                           aria-hidden="true"
                         />
                       )}
-                      <span className="min-w-0 truncate font-mono text-[11px] font-medium text-card-foreground">
+                      <span className="min-w-0 truncate font-mono text-[11px] font-medium text-foreground">
                         {`${src.label} · ${src.kindLabel}`}
                       </span>
                     </span>
@@ -398,11 +398,14 @@ export function StepInspectorDrawer(
           </div>
 
           <div className="space-y-2 pt-1">
-            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-              <label htmlFor="step-inspector-output-name">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <label
+                htmlFor="step-inspector-output-name"
+                className="font-medium"
+              >
                 Final step output
               </label>
-              <span className="font-mono text-foreground/80">
+              <span className="font-mono text-[11px] text-foreground/80">
                 {`→ ${outputSummary}`}
               </span>
             </div>
@@ -425,13 +428,13 @@ export function StepInspectorDrawer(
                   commitOutputName(outputNameDraft);
                 }
               }}
-              className="h-8 w-full rounded-md border border-input bg-card px-2.5 font-mono text-xs text-card-foreground focus:border-ring focus:outline-none"
+              className="h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none font-mono"
             />
 
             <div
               role="radiogroup"
               aria-label="Step output type"
-              className="grid grid-cols-4 overflow-hidden rounded-lg border border-border bg-muted/50 p-0.5 gap-0.5"
+              className="grid grid-cols-4 gap-0.5 rounded-md bg-muted p-0.5"
             >
               {STEP_OUTPUT_KIND_OPTIONS.map((kind) => {
                 const isActive = resolvedOutput.kind === kind;
@@ -451,9 +454,9 @@ export function StepInspectorDrawer(
                       });
                     }}
                     className={cn(
-                      'cursor-pointer rounded-md px-2 py-1 text-center font-mono text-[10.5px] transition-colors',
+                      'cursor-pointer rounded-sm px-2 py-1 text-center font-mono text-[10.5px] transition-colors',
                       isActive
-                        ? 'bg-card font-semibold text-foreground shadow-2xs'
+                        ? 'bg-card font-medium text-foreground shadow-card'
                         : 'text-muted-foreground hover:text-foreground',
                     )}
                   >
@@ -466,13 +469,13 @@ export function StepInspectorDrawer(
         </section>
 
         {/* 3. Execution Mode: Inner Loop Rounds or Conversation Turns */}
-        <section className="space-y-2.5 border-t border-border pt-4">
-          <h3 className="text-xs font-semibold text-foreground">
+        <section className="space-y-2.5">
+          <h3 className="text-sm font-semibold tracking-tight text-foreground">
             Execution inside step
           </h3>
 
           {loopNodes.length > 0 ? (
-            <div className="divide-y divide-border rounded-lg border border-border bg-card">
+            <div className="space-y-0.5 rounded-md bg-muted/50 p-1">
               {loopNodes.map((loopNode) => {
                 const maxRounds =
                   'LoopController' in loopNode.kind
@@ -486,7 +489,7 @@ export function StepInspectorDrawer(
                     onClick={(): void => {
                       onSelectNode(loopNode.id);
                     }}
-                    className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors hover:bg-accent/60"
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left transition-colors hover:bg-accent"
                   >
                     <span className="flex min-w-0 items-center gap-2">
                       <Repeat
@@ -494,10 +497,10 @@ export function StepInspectorDrawer(
                         aria-hidden="true"
                       />
                       <span className="min-w-0">
-                        <span className="block truncate font-medium text-card-foreground">
+                        <span className="block truncate font-medium text-foreground">
                           {loopNode.label}
                         </span>
-                        <span className="block font-mono text-[10px] tabular-nums text-muted-foreground">
+                        <span className="block text-[11px] tabular-nums text-muted-foreground">
                           {`Loop · up to ${String(maxRounds)} ${maxRounds === 1 ? 'round' : 'rounds'}`}
                         </span>
                       </span>
@@ -515,7 +518,7 @@ export function StepInspectorDrawer(
               <div
                 role="radiogroup"
                 aria-label="Step execution mode"
-                className="grid grid-cols-2 rounded-lg border border-border bg-muted/50 p-0.5 gap-0.5"
+                className="grid grid-cols-2 gap-0.5 rounded-md bg-muted p-0.5"
               >
                 <button
                   type="button"
@@ -528,9 +531,9 @@ export function StepInspectorDrawer(
                     });
                   }}
                   className={cn(
-                    'cursor-pointer rounded-md px-2.5 py-1.5 text-[11px] transition-colors',
+                    'cursor-pointer rounded-sm px-2.5 py-1 text-xs transition-colors',
                     !isConversationMode
-                      ? 'bg-card font-semibold text-foreground shadow-2xs'
+                      ? 'bg-card font-medium text-foreground shadow-card'
                       : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
@@ -550,9 +553,9 @@ export function StepInspectorDrawer(
                     });
                   }}
                   className={cn(
-                    'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] transition-colors',
+                    'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-sm px-2.5 py-1 text-xs transition-colors',
                     isConversationMode
-                      ? 'bg-card font-semibold text-foreground shadow-2xs'
+                      ? 'bg-card font-medium text-foreground shadow-card'
                       : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
@@ -565,10 +568,10 @@ export function StepInspectorDrawer(
               </div>
 
               {isConversationMode ? (
-                <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2">
+                <div className="flex items-center justify-between gap-3">
                   <label
                     htmlFor="step-inspector-conversation-turns"
-                    className="text-[11px] text-card-foreground"
+                    className="text-xs font-medium text-muted-foreground"
                   >
                     Conversation turns
                   </label>
@@ -587,7 +590,7 @@ export function StepInspectorDrawer(
                         });
                       }
                     }}
-                    className="h-7 w-16 rounded-md border border-input bg-background px-2 text-right font-mono text-xs tabular-nums text-foreground focus:border-ring focus:outline-none"
+                    className="h-8 w-16 rounded-md border border-input bg-field px-2 text-right text-xs tabular-nums text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
                   />
                 </div>
               ) : null}
@@ -596,22 +599,22 @@ export function StepInspectorDrawer(
         </section>
 
         {/* 4. Agents in This Step */}
-        <section className="space-y-2 border-t border-border pt-4">
+        <section className="space-y-2">
           <div className="flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-foreground">
+            <h3 className="text-sm font-semibold tracking-tight text-foreground">
               Agents in step
             </h3>
-            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+            <span className="text-xs tabular-nums text-muted-foreground">
               {String(workingMemberNodes.length)}
             </span>
           </div>
 
           {workingMemberNodes.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-border px-3 py-3 text-center text-[11px] text-muted-foreground">
-              No agents assigned to this step yet.
+            <p className="text-[13px] text-muted-foreground">
+              No agents in this step yet.
             </p>
           ) : (
-            <div className="divide-y divide-border rounded-lg border border-border bg-card">
+            <div className="space-y-0.5 rounded-md bg-muted/50 p-1">
               {workingMemberNodes.map((member) => {
                 const role =
                   member.ui_meta?.agent_role?.trim() ||
@@ -627,7 +630,7 @@ export function StepInspectorDrawer(
                     onClick={(): void => {
                       onSelectNode(member.id);
                     }}
-                    className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-accent/60"
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left transition-colors hover:bg-accent"
                   >
                     <span className="flex min-w-0 items-center gap-2">
                       <Bot
@@ -635,7 +638,7 @@ export function StepInspectorDrawer(
                         aria-hidden="true"
                       />
                       <span className="min-w-0">
-                        <span className="block truncate font-medium text-card-foreground">
+                        <span className="block truncate font-medium text-foreground">
                           {member.label}
                         </span>
                         <span className="block truncate text-[10.5px] text-muted-foreground">

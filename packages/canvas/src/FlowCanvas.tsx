@@ -6038,7 +6038,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       onDragOver={handleDragOver}
       onDrop={handleDrop}
       onDoubleClick={handleCanvasDoubleClick}
-      className="relative h-full w-full bg-canvas text-foreground"
+      className="@container/canvas relative h-full w-full bg-canvas text-foreground"
     >
       {/* Top floating chrome: Quick add on the left, one matte HUD bar on the right */}
       <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-start justify-between gap-2">
@@ -6057,7 +6057,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-border bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-pop backdrop-blur-md transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
             <Plus className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-            <span>Quick add</span>
+            <span className="@max-4xl/canvas:sr-only">Quick add</span>
             <Kbd>/</Kbd>
           </button>
 
@@ -6120,7 +6120,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             </span>
             <span
               data-testid="toolbar-graph-counts"
-              className="tabular-nums text-muted-foreground"
+              className="tabular-nums text-muted-foreground @max-4xl/canvas:hidden"
             >
               {`${String(nodes.length)} ${nodes.length === 1 ? 'node' : 'nodes'} · ${String(edges.length)} ${edges.length === 1 ? 'edge' : 'edges'}`}
             </span>
@@ -6162,7 +6162,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             className={HUD_BUTTON_CLASS}
           >
             <Sparkles className="h-3 w-3" aria-hidden="true" />
-            <span>Tidy</span>
+            <span className="@max-4xl/canvas:sr-only">Tidy</span>
           </button>
 
           <button
@@ -6173,7 +6173,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             className={HUD_BUTTON_CLASS}
           >
             <Maximize2 className="h-3 w-3" aria-hidden="true" />
-            <span>Fit</span>
+            <span className="@max-4xl/canvas:sr-only">Fit</span>
           </button>
 
           <button
@@ -6215,7 +6215,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   }
                 >
                   <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                  <span>Output</span>
+                  <span className="@max-4xl/canvas:sr-only">Output</span>
                 </button>
                 <button
                   type="button"
@@ -6243,7 +6243,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                     }
                     aria-hidden="true"
                   />
-                  <span>Talk line</span>
+                  <span className="@max-4xl/canvas:sr-only">Talk line</span>
                 </button>
                 <button
                   type="button"
@@ -6267,7 +6267,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                     }
                     aria-hidden="true"
                   />
-                  <span>Loop back</span>
+                  <span className="@max-4xl/canvas:sr-only">Loop back</span>
                 </button>
               </div>
             </>
@@ -6293,7 +6293,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               )}
             >
               <Eye className="h-3 w-3" aria-hidden="true" />
-              <span>View</span>
+              <span className="@max-4xl/canvas:sr-only">View</span>
               <ChevronDown className="h-3 w-3" aria-hidden="true" />
             </button>
             <PopoverContent
@@ -6390,7 +6390,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 }
               >
                 <LayoutGrid className="h-3 w-3" aria-hidden="true" />
-                <span>Graph</span>
+                <span className="@max-4xl/canvas:sr-only">Graph</span>
               </button>
               <button
                 type="button"
@@ -6406,7 +6406,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                 }
               >
                 <List className="h-3 w-3" aria-hidden="true" />
-                <span>List</span>
+                <span className="@max-4xl/canvas:sr-only">List</span>
               </button>
             </div>
           ) : null}
@@ -6418,7 +6418,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6">
           <div
             data-testid="flow-canvas-empty-onboarding"
-            className="pointer-events-auto flex max-w-sm flex-col items-center gap-3 rounded-xl border border-border bg-popover/95 p-5 text-center text-popover-foreground shadow-md backdrop-blur-md"
+            className="pointer-events-auto flex max-w-sm flex-col items-center gap-3 rounded-xl border border-border bg-popover/95 p-5 text-center text-popover-foreground shadow-pop backdrop-blur-md"
           >
             <div className="space-y-1">
               <p className="text-sm font-semibold text-popover-foreground">
@@ -6465,7 +6465,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             left: `${String(quickAddState.left)}px`,
             top: `${String(quickAddState.top)}px`,
           }}
-          className="absolute z-40 w-72 overflow-hidden rounded-xl border border-border bg-popover/95 text-popover-foreground shadow-xl backdrop-blur-md"
+          className="absolute z-40 w-72 overflow-hidden rounded-xl border border-border bg-popover/95 text-popover-foreground shadow-pop backdrop-blur-md"
         >
           <div className="flex items-center gap-2 border-b border-border px-2.5 py-2">
             <Search
@@ -6605,7 +6605,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       {selectedEdge !== null ? (
         <div
           data-testid="flow-edge-quick-bar"
-          className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-xl border border-border bg-popover/90 px-3 py-2 text-popover-foreground shadow-sm backdrop-blur-md"
+          className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-1 rounded-xl border border-border bg-popover/90 p-1 pl-3 text-popover-foreground shadow-pop backdrop-blur-md"
         >
           <span className="mr-1 text-xs font-medium text-popover-foreground">
             {`${nodeLabelById.get(selectedEdge.source_node) ?? selectedEdge.source_node} → ${nodeLabelById.get(selectedEdge.target_node) ?? selectedEdge.target_node}`}
@@ -6707,7 +6707,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               removeEdge(selectedEdge.id);
               setSelectedEdgeId(null);
             }}
-            className="ml-1 inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-card px-2 text-[11px] font-medium text-destructive transition-colors hover:border-destructive/40 hover:bg-destructive/12"
+            className="ml-1 inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
           >
             <Trash2 className="h-3 w-3" aria-hidden="true" />
             <span>Delete edge</span>
@@ -6722,7 +6722,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       !('End' in selectedFlowNode.kind) ? (
         <div
           data-testid="flow-node-quick-bar"
-          className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-border bg-popover/90 px-3 py-2 text-popover-foreground shadow-sm backdrop-blur-md"
+          className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-1 rounded-xl border border-border bg-popover/90 p-1 pl-3 text-popover-foreground shadow-pop backdrop-blur-md"
         >
           <span className="max-w-44 truncate text-xs font-semibold text-popover-foreground">
             {selectedFlowNode.label}
@@ -6731,7 +6731,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           {selectedAgentTurnCount >= 2 ? (
             <span
               data-testid="same-agent-multi-turn-badge"
-              className="inline-flex h-6 items-center rounded-full border border-status-warning/40 bg-status-warning/12 px-2 text-[10px] font-medium text-status-warning"
+              className="inline-flex h-6 items-center rounded-sm bg-status-warning/14 px-1.5 text-[11px] font-medium text-status-warning"
             >
               {`Same agent · ${String(selectedAgentTurnCount)} turns`}
             </span>
@@ -6748,9 +6748,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   availableAgents[0],
                 );
             }}
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-secondary px-2.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:border-primary/50 hover:bg-accent hover:text-accent-foreground"
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-secondary px-2.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
           >
-            <Plus className="h-3 w-3 text-primary" aria-hidden="true" />
+            <Plus className="h-3 w-3" aria-hidden="true" />
             <span>Add connected agent</span>
           </button>
 
@@ -6761,7 +6761,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             onClick={(): void => {
               duplicateNode(selectedFlowNode.id);
             }}
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-secondary px-2 text-[11px] font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
           >
             <Copy className="h-3 w-3" aria-hidden="true" />
             <span>Duplicate</span>
@@ -6780,9 +6780,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   nextTurnId.length > 0 ? nextTurnId : null,
                 );
             }}
-            className="h-7 rounded-md border border-input bg-card px-2 text-[11px] text-card-foreground focus:border-ring focus:outline-none"
+            className="h-7 rounded-md border border-input bg-field px-2 text-[11px] text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
           >
-            <option value="">Unassigned turn</option>
+            <option value="">No step</option>
             {orderedTurns.map((turn) => (
               <option key={turn.id} value={turn.id}>
                 {turn.title}
@@ -6796,7 +6796,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             onClick={(): void => {
               deleteSingleWorkingNode(selectedFlowNode.id);
             }}
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-card px-2 text-[11px] font-medium text-destructive transition-colors hover:border-destructive/40 hover:bg-destructive/12"
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
           >
             <Trash2 className="h-3 w-3" aria-hidden="true" />
             <span>Delete node</span>
