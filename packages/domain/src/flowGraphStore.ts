@@ -31,7 +31,7 @@ import {
   detectLoopExecutionGroups,
   ESTIMATED_NODE_CARD_WIDTH,
   LOOP_PACKAGE_HEADER_HEIGHT,
-  LOOP_PACKAGE_PADDING_X,
+  LOOP_PACKAGE_ROUTER_LANE_WIDTH,
 } from './loopGroups';
 import { evaluateNodeReplacements } from './nodeReplacement';
 import { createParallelFanOutFlow } from './templates';
@@ -139,8 +139,8 @@ export interface FlowGraphStoreState {
 
 const GRID_SNAP_PX = 20;
 const LOOP_STEP_HORIZONTAL_GAP = 50;
-const LOOP_FIRST_STEP_OFFSET_X = LOOP_PACKAGE_PADDING_X + 12;
-const LOOP_FIRST_STEP_OFFSET_Y = LOOP_PACKAGE_HEADER_HEIGHT + 32;
+const LOOP_FIRST_STEP_OFFSET_X = LOOP_PACKAGE_ROUTER_LANE_WIDTH;
+const LOOP_FIRST_STEP_OFFSET_Y = LOOP_PACKAGE_HEADER_HEIGHT + 20;
 
 function snapToGrid(value: number): number {
   return Math.round(value / GRID_SNAP_PX) * GRID_SNAP_PX;

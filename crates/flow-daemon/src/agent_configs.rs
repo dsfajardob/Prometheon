@@ -939,7 +939,7 @@ async fn execute_agent_command(
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::{FlowNode, NodeKind};
+    use flow_contracts::{FlowGateRole, FlowNode, NodeKind};
     use flow_engine::validate_flow;
     use tempfile::TempDir;
 
@@ -983,6 +983,21 @@ mod tests {
             } else {
                 let cfg = build_agent_config_file(preset);
                 assert!(cfg.is_some());
+            }
+        }
+    }
+
+    fn node_card_dimensions(node: &FlowNode) -> (f64, f64) {
+        match &node.kind {
+            NodeKind::Start {} | NodeKind::End {} => (96.0, 38.0),
+            NodeKind::Input { .. } => (204.0, 84.0),
+            NodeKind::LoopController { .. } => (240.0, 112.0),
+            NodeKind::Harness { .. } => {
+                match node.ui_meta.as_ref().and_then(|meta| meta.gate_role) {
+                    Some(FlowGateRole::AutoDecision | FlowGateRole::LoopRouter) => (132.0, 64.0),
+                    Some(FlowGateRole::HumanReview) => (184.0, 76.0),
+                    None => (212.0, 96.0),
+                }
             }
         }
     }
@@ -1047,12 +1062,16 @@ mod tests {
                 .filter(|node| !matches!(node.kind, NodeKind::LoopController { .. }))
                 .collect();
             for (idx, node_a) in non_loop_nodes.iter().enumerate() {
+                let (wa, ha) = node_card_dimensions(node_a);
                 for node_b in non_loop_nodes.iter().skip(idx + 1) {
-                    let dx = (node_a.position.x - node_b.position.x).abs();
-                    let dy = (node_a.position.y - node_b.position.y).abs();
+                    let (wb, hb) = node_card_dimensions(node_b);
+                    let gap_x = (node_a.position.x - (node_b.position.x + wb))
+                        .max(node_b.position.x - (node_a.position.x + wa));
+                    let gap_y = (node_a.position.y - (node_b.position.y + hb))
+                        .max(node_b.position.y - (node_a.position.y + ha));
                     assert!(
-                        dx >= 240.0 || dy >= 150.0,
-                        "template '{}' has colliding nodes '{}' ({:?}) and '{}' ({:?})",
+                        gap_x >= 36.0 || gap_y >= 36.0,
+                        "template '{}' has colliding nodes '{}' ({:?}) and '{}' ({:?}) with gap ({gap_x:.1}, {gap_y:.1})",
                         template.id,
                         node_a.id,
                         node_a.position,

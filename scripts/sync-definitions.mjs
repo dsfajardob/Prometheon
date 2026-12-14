@@ -8,9 +8,25 @@ const repoRoot = path.resolve(scriptDir, '..');
 const defsRoot = path.join(repoRoot, 'definitions');
 const outPath = path.join(repoRoot, 'packages', 'domain', 'src', 'generatedDefinitions.ts');
 
-const MIN_NODE_GAP_X = 240;
-const MIN_NODE_GAP_Y = 150;
+const MIN_BOUNDING_BOX_GAP_PX = 36;
 const UPPERCASE_ASCII_MONOGRAM_RE = /^[A-Z0-9]{1,3}$/;
+
+function getDefinitionNodeDimensions(node, role) {
+  if (role === 'endpoint') {
+    return { width: 96, height: 38 };
+  }
+  if (role === 'input') {
+    return { width: 204, height: 84 };
+  }
+  const gateRole = node.gate_role ?? null;
+  if (gateRole === 'AutoDecision' || gateRole === 'LoopRouter') {
+    return { width: 132, height: 64 };
+  }
+  if (gateRole === 'HumanReview') {
+    return { width: 184, height: 76 };
+  }
+  return { width: 212, height: 96 };
+}
 
 function isNonNullObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -278,16 +294,29 @@ function validateFlows(flowEntries, knownAgentIds, errors) {
       }
     }
 
-    const nonLoopNodes = [startNode, endNode, ...inputs, ...agents].filter(hasValidPosition);
+    const nonLoopNodes = [
+      ...(hasValidPosition(startNode) ? [{ node: startNode, role: 'endpoint' }] : []),
+      ...(hasValidPosition(endNode) ? [{ node: endNode, role: 'endpoint' }] : []),
+      ...inputs.filter(hasValidPosition).map((node) => ({ node, role: 'input' })),
+      ...agents.filter(hasValidPosition).map((node) => ({ node, role: 'agent' })),
+    ];
     for (let i = 0; i < nonLoopNodes.length; i += 1) {
-      const a = nonLoopNodes[i];
+      const entryA = nonLoopNodes[i];
+      const dimsA = getDefinitionNodeDimensions(entryA.node, entryA.role);
       for (let j = i + 1; j < nonLoopNodes.length; j += 1) {
-        const b = nonLoopNodes[j];
-        const dx = Math.abs(a.position.x - b.position.x);
-        const dy = Math.abs(a.position.y - b.position.y);
-        if (dx < MIN_NODE_GAP_X && dy < MIN_NODE_GAP_Y) {
+        const entryB = nonLoopNodes[j];
+        const dimsB = getDefinitionNodeDimensions(entryB.node, entryB.role);
+        const gapX = Math.max(
+          entryA.node.position.x - (entryB.node.position.x + dimsB.width),
+          entryB.node.position.x - (entryA.node.position.x + dimsA.width),
+        );
+        const gapY = Math.max(
+          entryA.node.position.y - (entryB.node.position.y + dimsB.height),
+          entryB.node.position.y - (entryA.node.position.y + dimsA.height),
+        );
+        if (Math.max(gapX, gapY) < MIN_BOUNDING_BOX_GAP_PX) {
           errors.push(
-            `${fileName}: colliding nodes '${String(a.node_id)}' (${String(a.position.x)}, ${String(a.position.y)}) and '${String(b.node_id)}' (${String(b.position.x)}, ${String(b.position.y)}) — require dx >= ${String(MIN_NODE_GAP_X)} || dy >= ${String(MIN_NODE_GAP_Y)}`,
+            `${fileName}: colliding nodes '${String(entryA.node.node_id)}' (${String(entryA.node.position.x)}, ${String(entryA.node.position.y)}) and '${String(entryB.node.node_id)}' (${String(entryB.node.position.x)}, ${String(entryB.node.position.y)}) — require bounding-box clearance >= ${String(MIN_BOUNDING_BOX_GAP_PX)}px (gapX=${String(gapX)}, gapY=${String(gapY)})`,
           );
         }
       }
