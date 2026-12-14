@@ -127,6 +127,7 @@ describe('SessionWorkspace & 9 Views', () => {
       );
     });
 
+    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
     fireEvent.click(screen.getByTestId('session-deliver-now'));
     await waitFor(() => {
       expect(screen.getByText(/Delivered, round 3/)).toBeDefined();

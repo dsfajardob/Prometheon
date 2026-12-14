@@ -27,8 +27,15 @@ import type {
   UpdateSessionTurnRequest,
 } from '@prometheon/contracts';
 import {
+  Button,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@prometheon/ui';
+import {
   ArrowLeft,
   Check,
+  ChevronDown,
   Copy,
   GitBranch,
   Pause,
@@ -368,26 +375,35 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       .updateSession(session.id, { status: nextStatus }, spec003Client);
   };
 
+  const deliveryStateLabel =
+    session.delivered_round > 0
+      ? `Delivered · round ${String(session.delivered_round)}`
+      : 'Not delivered';
+
+  const quietFieldClass =
+    'h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
+
   return (
     <div
       data-testid="session-workspace"
       className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background text-foreground"
     >
-      {/* Row 1: Session Header */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-background px-4 py-2.5">
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          <button
-            type="button"
-            data-testid="session-back-home"
+      {/* Row 1: Session header */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 pt-3 pb-1">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            testId="session-back-home"
             onClick={onBackToHome}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:text-foreground"
+            className="-ml-1"
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
+            <ArrowLeft />
             Home
-          </button>
+          </Button>
 
           <span
-            className={`h-2.5 w-2.5 shrink-0 rounded-full ${getSessionStatusDotClass(session.status)}`}
+            className={`size-2 shrink-0 rounded-full ${getSessionStatusDotClass(session.status)}`}
             title={session.status}
           />
 
@@ -404,232 +420,262 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   setTitleDraft(e.target.value);
                 }}
                 autoFocus
-                className="w-72 rounded border border-input bg-card px-2 py-0.5 text-sm font-semibold text-card-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
+                className="h-8 w-72 rounded-md border border-input bg-field px-2.5 text-sm font-semibold text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
               />
-              <button
+              <Button
                 type="submit"
-                aria-label="Save session title"
-                className="rounded border border-border bg-secondary p-1 text-status-success hover:bg-accent"
+                variant="ghost"
+                size="icon"
+                ariaLabel="Save session title"
+                className="text-status-success"
               >
-                <Check className="h-3.5 w-3.5" />
-              </button>
+                <Check />
+              </Button>
             </form>
           ) : (
-            <div className="flex min-w-0 items-center gap-1.5">
+            <div className="flex min-w-0 items-center gap-0.5">
               <h1
                 data-testid="session-title"
-                className="truncate text-sm font-semibold text-foreground"
+                title={session.title}
+                className="truncate text-sm font-semibold tracking-tight text-foreground"
               >
                 {session.title}
               </h1>
-              <button
-                type="button"
-                aria-label="Rename session"
-                data-testid="session-rename-button"
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                ariaLabel="Rename session"
+                testId="session-rename-button"
                 onClick={() => {
                   setTitleDraft(session.title);
                   setEditingTitle(true);
                 }}
-                className="shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="[&_svg]:size-3"
               >
-                <Pencil className="h-3 w-3" />
-              </button>
+                <Pencil />
+              </Button>
             </div>
           )}
 
-          <span className="hidden shrink-0 text-xs tabular-nums text-muted-foreground xl:inline">
-            {progressSummaryText}
-          </span>
-
-          <span className="shrink-0 rounded border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-secondary-foreground">
-            {session.project_name}
-          </span>
-
-          <span className="hidden max-w-xs truncate text-xs text-muted-foreground lg:inline">
-            Spec: {session.brief}
+          <span className="flex min-w-0 shrink items-center gap-1.5 truncate text-xs text-muted-foreground">
+            <span className="tabular-nums">{progressSummaryText}</span>
+            {waitingItemsCount > 0 ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  className="tabular-nums text-status-warning"
+                  title="Turns and cards waiting for your review"
+                >
+                  Review later: {String(waitingItemsCount)}
+                </span>
+              </>
+            ) : null}
+            <span aria-hidden="true">·</span>
+            <span className="truncate" title={session.project_name}>
+              {session.project_name}
+            </span>
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            variant="ghost"
+            size="sm"
+            testId="session-yolo-toggle"
+            ariaPressed={session.yolo_enabled}
+            title="YOLO: run turns without stopping for approval"
+            onClick={handleToggleYolo}
+            className={
+              session.yolo_enabled
+                ? 'bg-status-warning/14 text-status-warning hover:bg-status-warning/20 hover:text-status-warning'
+                : undefined
+            }
+          >
+            <Zap />
+            {session.yolo_enabled ? 'YOLO on' : 'YOLO off'}
+          </Button>
+
+          <Popover>
+            <PopoverTrigger
+              testId="session-delivery-trigger"
+              ariaLabel={`Delivery: ${deliveryStateLabel}`}
+              className="h-7 bg-transparent px-2.5 text-muted-foreground"
+            >
+              <GitBranch className="size-3.5" />
+              <span className="tabular-nums">{deliveryStateLabel}</span>
+              <ChevronDown className="size-3 opacity-70" />
+            </PopoverTrigger>
+            <PopoverContent
+              align="end"
+              testId="session-delivery-popover"
+              className="w-[22rem] p-3"
+            >
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold tracking-tight text-foreground tabular-nums">
+                    Delivered, round {String(session.delivered_round)}
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    testId="session-deliver-now"
+                    onClick={handleDeliverNow}
+                  >
+                    Deliver now
+                  </Button>
+                </div>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    When to deliver
+                  </span>
+                  <select
+                    aria-label="Delivery policy"
+                    value={session.delivery_policy}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (
+                        val === 'AfterEachRoundIntegration' ||
+                        val === 'AfterFinalTurn' ||
+                        val === 'Manual'
+                      ) {
+                        void useSessionStore
+                          .getState()
+                          .updateSession(
+                            session.id,
+                            { delivery_policy: val },
+                            spec003Client,
+                          );
+                      }
+                    }}
+                    className={quietFieldClass}
+                  >
+                    {ALL_DELIVERY_POLICIES.map((policy) => (
+                      <option key={policy} value={policy}>
+                        {DELIVERY_POLICY_LABELS[policy]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    Commit author
+                  </span>
+                  <select
+                    aria-label="Commit author mode"
+                    value={session.commit_author_mode}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === 'KeepAgentName' || val === 'UseGitConfig') {
+                        void useSessionStore
+                          .getState()
+                          .updateSession(
+                            session.id,
+                            { commit_author_mode: val },
+                            spec003Client,
+                          );
+                      }
+                    }}
+                    className={quietFieldClass}
+                  >
+                    {ALL_COMMIT_AUTHOR_MODES.map((mode) => (
+                      <option key={mode} value={mode}>
+                        {COMMIT_AUTHOR_LABELS[mode]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="flex flex-col gap-0.5 border-t border-border pt-2">
+                  <button
+                    type="button"
+                    data-testid="session-copy-to-project"
+                    onClick={() => {
+                      if (onCopyToProject !== undefined) {
+                        onCopyToProject(session);
+                      } else {
+                        setDeliveryNotice(
+                          `Prepared session copy for ${session.project_name}.`,
+                        );
+                      }
+                    }}
+                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  >
+                    <Copy className="size-3.5 text-muted-foreground" />
+                    Copy to project...
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="session-take-back-delivery"
+                    onClick={handleTakeBackDelivery}
+                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  >
+                    <Undo2 className="size-3.5 text-muted-foreground" />
+                    <span className="truncate">
+                      Take back the delivery of {session.project_name}
+                    </span>
+                  </button>
+                </div>
+
+                {deliveryNotice !== null ? (
+                  <span className="text-[11px] tabular-nums text-status-success">
+                    {deliveryNotice}
+                  </span>
+                ) : null}
+              </div>
+            </PopoverContent>
+          </Popover>
+
+          <Button
+            variant="secondary"
+            size="sm"
+            testId="session-add-turn-button"
+            onClick={() => {
+              setTurnDialogState({ open: true, mode: 'create', turn: null });
+            }}
+          >
+            <Plus />
+            Add turn
+          </Button>
+
           {session.status === 'Running' || session.status === 'Paused' ? (
-            <button
-              type="button"
-              data-testid="session-pause-resume-toggle"
+            <Button
+              variant="primary"
+              size="sm"
+              testId="session-pause-resume-toggle"
               onClick={handleTogglePauseResume}
-              className={
-                session.status === 'Paused'
-                  ? 'inline-flex items-center gap-1 rounded-lg border border-status-success/40 bg-status-success/10 px-2.5 py-1 text-xs font-medium text-status-success hover:bg-status-success/20'
-                  : 'inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-medium text-card-foreground hover:border-border-strong hover:bg-accent'
-              }
             >
               {session.status === 'Paused' ? (
                 <>
-                  <Play className="h-3 w-3" />
+                  <Play />
                   Resume
                 </>
               ) : (
                 <>
-                  <Pause className="h-3 w-3" />
+                  <Pause />
                   Pause
                 </>
               )}
-            </button>
+            </Button>
           ) : null}
-
-          <button
-            type="button"
-            data-testid="session-yolo-toggle"
-            onClick={handleToggleYolo}
-            className={
-              session.yolo_enabled
-                ? 'inline-flex items-center gap-1 rounded-lg border border-status-warning/40 bg-status-warning/12 px-2.5 py-1 text-xs font-medium text-status-warning'
-                : 'inline-flex items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-medium text-secondary-foreground hover:border-border-strong hover:text-foreground'
-            }
-          >
-            <Zap className="h-3 w-3" />
-            {session.yolo_enabled ? 'YOLO on' : 'YOLO off'}
-          </button>
-
-          <span className="rounded-lg border border-border bg-card px-2.5 py-1 text-xs tabular-nums text-secondary-foreground">
-            {waitingItemsCount > 0
-              ? `Review later: ${String(waitingItemsCount)}`
-              : 'Review later'}
-          </span>
-
-          <button
-            type="button"
-            data-testid="session-add-turn-button"
-            onClick={() => {
-              setTurnDialogState({ open: true, mode: 'create', turn: null });
-            }}
-            className="inline-flex items-center gap-1 rounded-lg border border-border-strong bg-secondary px-2.5 py-1 text-xs font-medium text-secondary-foreground hover:bg-accent hover:text-accent-foreground"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add turn
-          </button>
         </div>
       </header>
 
-      {/* Row 2: Delivery Strip */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/60 px-4 py-2 text-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="tabular-nums text-muted-foreground">
-            Delivered, round {String(session.delivered_round)}
-          </span>
-
-          <button
-            type="button"
-            data-testid="session-deliver-now"
-            onClick={handleDeliverNow}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-medium text-card-foreground hover:border-border-strong hover:bg-accent"
-          >
-            <GitBranch className="h-3 w-3 text-muted-foreground" />
-            Deliver now
-          </button>
-
-          <select
-            aria-label="Delivery policy"
-            value={session.delivery_policy}
-            onChange={(e) => {
-              const val = e.target.value;
-              if (
-                val === 'AfterEachRoundIntegration' ||
-                val === 'AfterFinalTurn' ||
-                val === 'Manual'
-              ) {
-                void useSessionStore
-                  .getState()
-                  .updateSession(
-                    session.id,
-                    { delivery_policy: val },
-                    spec003Client,
-                  );
-              }
-            }}
-            className="rounded-lg border border-input bg-card px-2.5 py-1 text-xs text-card-foreground focus:border-ring focus:outline-none"
-          >
-            {ALL_DELIVERY_POLICIES.map((policy) => (
-              <option key={policy} value={policy}>
-                {DELIVERY_POLICY_LABELS[policy]}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Commit author mode"
-            value={session.commit_author_mode}
-            onChange={(e) => {
-              const val = e.target.value;
-              if (val === 'KeepAgentName' || val === 'UseGitConfig') {
-                void useSessionStore
-                  .getState()
-                  .updateSession(
-                    session.id,
-                    { commit_author_mode: val },
-                    spec003Client,
-                  );
-              }
-            }}
-            className="rounded-lg border border-input bg-card px-2.5 py-1 text-xs text-card-foreground focus:border-ring focus:outline-none"
-          >
-            {ALL_COMMIT_AUTHOR_MODES.map((mode) => (
-              <option key={mode} value={mode}>
-                {COMMIT_AUTHOR_LABELS[mode]}
-              </option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (onCopyToProject !== undefined) {
-                onCopyToProject(session);
-              } else {
-                setDeliveryNotice(
-                  `Prepared session copy for ${session.project_name}.`,
-                );
-              }
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1 text-xs text-secondary-foreground hover:border-border-strong hover:text-foreground"
-          >
-            <Copy className="h-3 w-3 text-muted-foreground" />
-            Copy to project...
-          </button>
-
-          <button
-            type="button"
-            onClick={handleTakeBackDelivery}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1 text-xs text-secondary-foreground hover:border-border-strong hover:text-foreground"
-          >
-            <Undo2 className="h-3 w-3 text-muted-foreground" />
-            Take back the delivery of {session.project_name}
-          </button>
-        </div>
-
-        {deliveryNotice !== null ? (
-          <span className="text-[11px] tabular-nums text-status-success">
-            {deliveryNotice}
-          </span>
-        ) : null}
-      </div>
-
-      {/* Interactive Personalized Turn Line */}
+      {/* Row 2: Turn line */}
       <SessionTurnLine
         session={session}
         selectedTurnId={resolvedSelectedTurn?.id ?? null}
         onSelectTurn={(turnId) => {
           setSelectedTurnId(turnId);
         }}
-        onOpenAddTurn={() => {
-          setTurnDialogState({ open: true, mode: 'create', turn: null });
-        }}
       />
 
-      {/* Contract-driven Menu Bar (NEVER includes Retrospective) */}
+      {/* Row 3: Contract-driven view tabs (NEVER includes Retrospective) */}
       <nav
         aria-label="Session views"
         data-testid="session-menu-tabs"
-        className="flex shrink-0 items-center gap-5 border-b border-border bg-background px-6"
+        className="flex shrink-0 items-center gap-0.5 overflow-x-auto px-4 pb-2"
       >
         {visibleTabs.map((tab) => {
           const isActive = effectiveTab === tab;
@@ -644,8 +690,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               }}
               className={
                 isActive
-                  ? 'border-b-2 border-primary py-2.5 text-xs font-semibold text-foreground'
-                  : 'border-b-2 border-transparent py-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground'
+                  ? 'inline-flex h-7 shrink-0 items-center rounded-md bg-primary/14 px-2.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+                  : 'inline-flex h-7 shrink-0 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
               }
             >
               {formatTabLabel(tab)}
