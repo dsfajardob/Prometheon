@@ -7,6 +7,7 @@ import type {
 } from 'react';
 import { getNodeKindTag } from '@prometheon/contracts';
 import type {
+  AgentId,
   AgentProfile,
   EdgeInteraction,
   EdgeKind,
@@ -50,6 +51,7 @@ import {
   ReactFlowProvider,
 } from '@xyflow/react';
 import type {
+  BuiltInEdge,
   Connection,
   Edge,
   Node,
@@ -70,6 +72,7 @@ import {
   List,
   Maximize2,
   MessageSquare,
+  Network,
   Plus,
   Repeat,
   Search,
@@ -91,6 +94,7 @@ export type PrometheonStandardNodeData = {
   readonly flowNode: FlowNode;
   readonly registry: PluginRegistry;
   readonly heatMode?: FlowCanvasHeatMode | undefined;
+  readonly isSameAgentHighlighted?: boolean | undefined;
 };
 
 export type PrometheonLoopPackageNodeData = {
@@ -102,15 +106,32 @@ export type PrometheonLoopPackageNodeData = {
 export type PrometheonTurnGroupNodeData = {
   readonly layout: TurnContainerLayout;
   readonly active: boolean;
+  readonly consultAgentNames?: readonly string[] | undefined;
   readonly onSelectTurn?: ((turnId: string) => void) | undefined;
   readonly onAddAgentToTurn?: ((turnId: string) => void) | undefined;
   readonly onRenameTurn?: ((turnId: string, nextTitle: string) => void) | undefined;
 };
 
+export type PrometheonVisualLoopRouterNodeData = {
+  readonly loopNodeId: NodeId;
+};
+
+export type PrometheonVisualConsultChipNodeData = {
+  readonly turnId: string;
+  readonly slug: string;
+  readonly agentId: AgentId | null;
+  readonly agentName: string;
+  readonly dotColor: string;
+  readonly highlighted: boolean;
+  readonly maxWidthPx: number;
+};
+
 export type PrometheonNodeData =
   | PrometheonStandardNodeData
   | PrometheonLoopPackageNodeData
-  | PrometheonTurnGroupNodeData;
+  | PrometheonTurnGroupNodeData
+  | PrometheonVisualLoopRouterNodeData
+  | PrometheonVisualConsultChipNodeData;
 
 export type PrometheonStandardFlowNode = Node<
   PrometheonStandardNodeData,
@@ -127,10 +148,22 @@ export type PrometheonTurnGroupFlowNode = Node<
   'prometheon-turn-group'
 >;
 
+export type PrometheonVisualLoopRouterFlowNode = Node<
+  PrometheonVisualLoopRouterNodeData,
+  'prometheon-visual-loop-router'
+>;
+
+export type PrometheonVisualConsultChipFlowNode = Node<
+  PrometheonVisualConsultChipNodeData,
+  'prometheon-visual-consult-chip'
+>;
+
 export type PrometheonFlowNode =
   | PrometheonStandardFlowNode
   | PrometheonLoopPackageFlowNode
-  | PrometheonTurnGroupFlowNode;
+  | PrometheonTurnGroupFlowNode
+  | PrometheonVisualLoopRouterFlowNode
+  | PrometheonVisualConsultChipFlowNode;
 
 export interface FlowCanvasProps {
   readonly registry: PluginRegistry;
@@ -177,6 +210,104 @@ type QuickAddItem =
 const PRO_OPTIONS = { hideAttribution: true } as const;
 const SNAP_GRID: [number, number] = [20, 20];
 const TURN_BG_PREFIX = 'turn-bg-';
+const VISUAL_PREFIX = '__visual_';
+const VISUAL_LOOP_ROUTER_PREFIX = '__visual_loop_router__';
+const VISUAL_CONSULT_CHIP_PREFIX = '__visual_consult_chip__';
+const VISUAL_CONSULT_EDGE_PREFIX = '__visual_consult_edge__';
+const VISUAL_SPINE_PREFIX = '__visual_spine__';
+const VISUAL_END_EDGE_ID = '__visual_turn_to_end__';
+const VISUAL_ROUTER_WIDTH = 104;
+const VISUAL_ROUTER_HEIGHT = 34;
+
+const VISUAL_ROUTER_WRAPPER_STYLE = {
+  background: 'transparent',
+  border: 'none',
+  padding: 0,
+  boxShadow: 'none',
+  width: VISUAL_ROUTER_WIDTH,
+  height: VISUAL_ROUTER_HEIGHT,
+} as const;
+
+const VISUAL_CHIP_WRAPPER_STYLE = {
+  background: 'transparent',
+  border: 'none',
+  padding: 0,
+  boxShadow: 'none',
+} as const;
+
+const FALLBACK_CONSULT_DOT_COLORS: readonly string[] = [
+  '#8b5cf6',
+  '#38bdf8',
+  '#f59e0b',
+  '#10b981',
+  '#6366f1',
+];
+
+function joinClassNames(
+  ...parts: readonly (string | false | null | undefined)[]
+): string {
+  return parts.filter((part): part is string => Boolean(part)).join(' ');
+}
+
+function resolveAgentDotColor(
+  iconColor: string | null | undefined,
+  fallbackIndex: number,
+): string {
+  if (
+    iconColor !== undefined &&
+    iconColor !== null &&
+    iconColor.trim().length > 0
+  ) {
+    const trimmed = iconColor.trim();
+    if (trimmed.startsWith('#')) {
+      return trimmed;
+    }
+    switch (trimmed.toLowerCase()) {
+      case 'rose':
+        return '#f43f5e';
+      case 'emerald':
+        return '#10b981';
+      case 'sky':
+        return '#0ea5e9';
+      case 'indigo':
+        return '#6366f1';
+      case 'violet':
+        return '#8b5cf6';
+      case 'amber':
+        return '#f59e0b';
+      case 'cyan':
+        return '#06b6d4';
+      case 'teal':
+        return '#14b8a6';
+      case 'orange':
+        return '#f97316';
+      case 'pink':
+        return '#ec4899';
+      case 'purple':
+        return '#a855f7';
+      case 'blue':
+        return '#3b82f6';
+      case 'green':
+        return '#22c55e';
+      case 'yellow':
+        return '#eab308';
+      default:
+        return '#94a3b8';
+    }
+  }
+  const len = FALLBACK_CONSULT_DOT_COLORS.length;
+  const idx = ((fallbackIndex % len) + len) % len;
+  return FALLBACK_CONSULT_DOT_COLORS[idx] ?? '#94a3b8';
+}
+
+function slugifyConsultPartner(name: string): string {
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug.length > 0 ? slug : 'partner';
+}
 
 const QUICK_ADD_NODE_OPTIONS: readonly QuickAddItem[] = [
   {
@@ -255,26 +386,49 @@ const PrometheonCanvasNode: ComponentType<
   const CardComponent = plugin.CardComponent;
   const heatMode = data.heatMode ?? 'none';
   const heatRingClass = resolveHeatRingClass(heatMode, runtime);
+  const isSameAgentHighlighted = data.isSameAgentHighlighted === true;
+  const sameAgentClass = isSameAgentHighlighted
+    ? 'rounded-xl ring-1 ring-amber-400/60'
+    : '';
+  const wrapperClass = joinClassNames('relative', heatRingClass, sameAgentClass);
 
-  if (heatMode === 'none') {
-    return (
+  return (
+    <div
+      data-heat-active={
+        heatMode !== 'none'
+          ? heatRingClass.length > 0
+            ? 'true'
+            : 'false'
+          : undefined
+      }
+      data-same-agent-highlight={isSameAgentHighlighted ? 'true' : 'false'}
+      className={wrapperClass}
+    >
+      <Handle
+        type="target"
+        position={Position.Left}
+        id="__visual_macro_in__"
+        isConnectable={false}
+        className="!pointer-events-none !h-1 !w-1 !border-0 !bg-transparent !opacity-0"
+      />
       <CardComponent
         node={data.flowNode}
         selected={selected}
         runtime={runtime}
       />
-    );
-  }
-
-  return (
-    <div
-      data-heat-active={heatRingClass.length > 0 ? 'true' : 'false'}
-      className={heatRingClass}
-    >
-      <CardComponent
-        node={data.flowNode}
-        selected={selected}
-        runtime={runtime}
+      <Handle
+        type="source"
+        position={Position.Bottom}
+        id="__visual_consult_out__"
+        isConnectable={false}
+        className="!pointer-events-none !h-1 !w-1 !border-0 !bg-transparent !opacity-0"
+      />
+      <Handle
+        type="source"
+        position={Position.Right}
+        id="__visual_macro_out__"
+        isConnectable={false}
+        className="!pointer-events-none !h-1 !w-1 !border-0 !bg-transparent !opacity-0"
       />
     </div>
   );
@@ -305,7 +459,15 @@ const PrometheonTurnGroupNode: ComponentType<
   props: NodeProps<PrometheonTurnGroupFlowNode>,
 ): ReactElement {
   const { data } = props;
-  const { layout, active, onSelectTurn, onAddAgentToTurn, onRenameTurn } = data;
+  const {
+    layout,
+    active,
+    consultAgentNames,
+    onSelectTurn,
+    onAddAgentToTurn,
+    onRenameTurn,
+  } = data;
+  const resolvedConsultNames = consultAgentNames ?? layout.consultAgentNames;
 
   return (
     <div
@@ -327,12 +489,20 @@ const PrometheonTurnGroupNode: ComponentType<
         width={layout.width}
         height={layout.height}
         memberCount={layout.memberNodeIds.length}
-        consultAgentNames={layout.consultAgentNames}
+        consultAgentNames={[]}
         active={active}
         onSelectTurn={onSelectTurn}
         onAddAgentToTurn={onAddAgentToTurn}
         onRenameTurn={onRenameTurn}
       />
+      {resolvedConsultNames.length > 0 ? (
+        <div
+          data-testid={`turn-group-consults-${layout.turn.id}`}
+          className="sr-only"
+        >
+          {resolvedConsultNames.join(', ')}
+        </div>
+      ) : null}
       <Handle
         type="source"
         position={Position.Right}
@@ -343,10 +513,88 @@ const PrometheonTurnGroupNode: ComponentType<
   );
 });
 
+const PrometheonVisualLoopRouterNode: ComponentType<
+  NodeProps<PrometheonVisualLoopRouterFlowNode>
+> = memo(function PrometheonVisualLoopRouterNodeInner(
+  props: NodeProps<PrometheonVisualLoopRouterFlowNode>,
+): ReactElement {
+  const { data } = props;
+
+  return (
+    <div
+      data-testid={`visual-loop-router-${data.loopNodeId}`}
+      className="relative flex h-[34px] w-[104px] cursor-pointer items-center justify-center rounded-lg border border-zinc-700/90 bg-[#15161b] px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-zinc-200 shadow-sm transition-colors hover:border-zinc-500"
+    >
+      <Handle
+        type="target"
+        position={Position.Left}
+        id="router-in"
+        isConnectable={false}
+        className="!pointer-events-none !h-1 !w-1 !border-0 !bg-transparent !opacity-0"
+      />
+      <span>⇄ ▷ Router</span>
+      <Handle
+        type="target"
+        position={Position.Bottom}
+        id="router-feedback"
+        isConnectable={false}
+        className="!pointer-events-none !h-1 !w-1 !border-0 !bg-transparent !opacity-0"
+      />
+      <Handle
+        type="source"
+        position={Position.Right}
+        id="router-out"
+        isConnectable={false}
+        className="!pointer-events-none !h-1 !w-1 !border-0 !bg-transparent !opacity-0"
+      />
+    </div>
+  );
+});
+
+const PrometheonVisualConsultChipNode: ComponentType<
+  NodeProps<PrometheonVisualConsultChipFlowNode>
+> = memo(function PrometheonVisualConsultChipNodeInner(
+  props: NodeProps<PrometheonVisualConsultChipFlowNode>,
+): ReactElement {
+  const { data } = props;
+
+  return (
+    <div
+      data-testid={`visual-consult-chip-${data.turnId}-${data.slug}`}
+      data-agent-id={data.agentId ?? ''}
+      data-same-agent-highlight={data.highlighted ? 'true' : 'false'}
+      style={{ maxWidth: `${String(data.maxWidthPx)}px` }}
+      title={data.agentName}
+      className={joinClassNames(
+        'relative inline-flex h-[24px] cursor-pointer items-center gap-1.5 border bg-[#0e0f13]/95 px-2 text-[10px] font-medium text-zinc-300 shadow-xs transition-colors hover:border-zinc-600 hover:text-zinc-100',
+        data.highlighted
+          ? 'rounded-xl border-amber-400/60 ring-1 ring-amber-400/60'
+          : 'rounded-md border-zinc-800/95',
+      )}
+    >
+      <Handle
+        type="target"
+        position={Position.Top}
+        id="consult-in"
+        isConnectable={false}
+        className="!pointer-events-none !h-1 !w-1 !border-0 !bg-transparent !opacity-0"
+      />
+      <span
+        aria-hidden="true"
+        style={{ backgroundColor: data.dotColor }}
+        className="h-1.5 w-1.5 shrink-0 rounded-full"
+      />
+      <span className="min-w-0 truncate">{data.agentName}</span>
+    </div>
+  );
+});
+
 const NODE_TYPES: NodeTypes = {
   'prometheon-node': PrometheonCanvasNode,
   'prometheon-loop-package': PrometheonLoopPackageNode,
   'prometheon-turn-group': PrometheonTurnGroupNode,
+  'prometheon-visual-loop-router': PrometheonVisualLoopRouterNode,
+  'prometheon-visual-consult-chip': PrometheonVisualConsultChipNode,
 };
 
 function allocateLoopStepNodeId(existingNodes: readonly FlowNode[]): NodeId {
@@ -368,6 +616,7 @@ export function toReactFlowEdge(
   switch (edge.kind) {
     case 'Forward':
       if (edge.interaction === 'Conversation') {
+        const stroke = isSelected ? '#f59e0b' : '#d97706';
         return {
           id: edge.id,
           type: 'default',
@@ -380,36 +629,42 @@ export function toReactFlowEdge(
           interactionWidth: 24,
           zIndex: isInternalLoopEdge ? 20 : 15,
           className: 'prometheon-edge-conversation',
-          label: 'Talk',
-          labelStyle: {
-            fill: '#fde047',
-            fontSize: 10,
-            fontWeight: 600,
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-          },
-          labelBgStyle: {
-            fill: '#0b0b0d',
-            fillOpacity: 0.92,
-            stroke: '#eab308',
-            strokeWidth: 1,
-          },
-          labelBgPadding: [6, 3],
-          labelBgBorderRadius: 4,
+          ...(isSelected
+            ? {
+                label: 'Talk',
+                labelStyle: {
+                  fill: '#fde047',
+                  fontSize: 10,
+                  fontWeight: 600,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                },
+                labelBgStyle: {
+                  fill: '#0b0b0d',
+                  fillOpacity: 0.92,
+                  stroke: '#f59e0b',
+                  strokeWidth: 1,
+                },
+                labelBgPadding: [6, 3] as [number, number],
+                labelBgBorderRadius: 4,
+              }
+            : {}),
           style: {
-            stroke: '#eab308',
-            strokeWidth: 1.75,
+            stroke,
+            strokeOpacity: isSelected ? 1 : 0.72,
+            strokeWidth: isSelected ? 2 : 1.5,
             strokeDasharray: '3 4',
           },
           markerEnd: {
             type: MarkerType.ArrowClosed,
-            color: '#eab308',
-            width: 15,
-            height: 15,
+            color: stroke,
+            width: 13,
+            height: 13,
           },
           data: { edgeKind: 'Forward', interaction: 'Conversation' },
         };
       }
       if (edge.interaction === 'NextRound') {
+        const stroke = isSelected ? '#cbd5e1' : '#71717a';
         return {
           id: edge.id,
           type: 'smoothstep',
@@ -424,7 +679,7 @@ export function toReactFlowEdge(
           className: 'prometheon-edge-next-round',
           label: 'next round',
           labelStyle: {
-            fill: '#cbd5e1',
+            fill: isSelected ? '#f4f4f5' : '#a1a1aa',
             fontSize: 10,
             fontWeight: 600,
             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
@@ -432,25 +687,58 @@ export function toReactFlowEdge(
           labelBgStyle: {
             fill: '#0b0b0d',
             fillOpacity: 0.92,
-            stroke: '#94a3b8',
+            stroke: isSelected ? '#cbd5e1' : '#52525b',
             strokeWidth: 1,
           },
           labelBgPadding: [6, 3],
           labelBgBorderRadius: 4,
           style: {
-            stroke: '#94a3b8',
-            strokeWidth: 1.75,
+            stroke,
+            strokeWidth: isSelected ? 2 : 1.6,
             strokeDasharray: '6 4',
           },
           markerEnd: {
             type: MarkerType.ArrowClosed,
-            color: '#94a3b8',
-            width: 15,
-            height: 15,
+            color: stroke,
+            width: 14,
+            height: 14,
           },
           data: { edgeKind: 'Forward', interaction: 'NextRound' },
         };
       }
+      {
+        const stroke = isSelected
+          ? '#38bdf8'
+          : isInternalLoopEdge
+            ? '#94a3b8'
+            : '#64748b';
+        return {
+          id: edge.id,
+          type: 'smoothstep',
+          source: edge.source_node,
+          sourceHandle: edge.source_port,
+          target: edge.target_node,
+          targetHandle: edge.target_port,
+          animated: false,
+          selected: isSelected,
+          interactionWidth: 24,
+          zIndex: isInternalLoopEdge ? 20 : 15,
+          className: 'prometheon-edge-forward',
+          style: {
+            stroke,
+            strokeWidth: isSelected ? 2.25 : 1.75,
+          },
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            color: stroke,
+            width: 15,
+            height: 15,
+          },
+          data: { edgeKind: 'Forward' },
+        };
+      }
+    case 'LoopBack': {
+      const stroke = isSelected ? '#f59e0b' : '#d97706';
       return {
         id: edge.id,
         type: 'smoothstep',
@@ -461,61 +749,42 @@ export function toReactFlowEdge(
         animated: false,
         selected: isSelected,
         interactionWidth: 24,
-        zIndex: isInternalLoopEdge ? 20 : 15,
-        className: 'prometheon-edge-forward',
-        style: {
-          stroke: '#38bdf8',
-          strokeWidth: 2,
-        },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: '#38bdf8',
-          width: 16,
-          height: 16,
-        },
-        data: { edgeKind: 'Forward' },
-      };
-    case 'LoopBack':
-      return {
-        id: edge.id,
-        type: 'smoothstep',
-        source: edge.source_node,
-        sourceHandle: edge.source_port,
-        target: edge.target_node,
-        targetHandle: edge.target_port,
-        animated: true,
-        selected: isSelected,
-        interactionWidth: 24,
         zIndex: 20,
         className: 'prometheon-edge-loopback',
         style: {
-          stroke: '#f59e0b',
-          strokeWidth: 2,
-          strokeDasharray: '6 4',
+          stroke,
+          strokeOpacity: isSelected ? 1 : 0.72,
+          strokeWidth: isSelected ? 2.25 : 1.75,
+          strokeDasharray: '5 4',
         },
-        label: 'LoopBack',
-        labelStyle: {
-          fill: '#fcd34d',
-          fontSize: 10,
-          fontWeight: 600,
-          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-        },
-        labelBgStyle: {
-          fill: '#0f172a',
-          fillOpacity: 0.92,
-          stroke: '#f59e0b',
-          strokeWidth: 1,
-        },
-        labelBgPadding: [6, 3],
-        labelBgBorderRadius: 4,
+        ...(isSelected
+          ? {
+              label: 'LoopBack',
+              labelStyle: {
+                fill: '#fcd34d',
+                fontSize: 10,
+                fontWeight: 600,
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              },
+              labelBgStyle: {
+                fill: '#0b0b0d',
+                fillOpacity: 0.92,
+                stroke: '#f59e0b',
+                strokeWidth: 1,
+              },
+              labelBgPadding: [6, 3] as [number, number],
+              labelBgBorderRadius: 4,
+            }
+          : {}),
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: '#f59e0b',
-          width: 16,
-          height: 16,
+          color: stroke,
+          width: 15,
+          height: 15,
         },
         data: { edgeKind: 'LoopBack' },
       };
+    }
     default:
       return edge.kind satisfies never;
   }
@@ -576,8 +845,14 @@ export function handleCanvasConnection(
 }
 
 function getMiniMapNodeColor(node: Node): string {
-  if (node.id.startsWith(TURN_BG_PREFIX)) {
+  if (
+    node.id.startsWith(TURN_BG_PREFIX) ||
+    node.id.startsWith(VISUAL_CONSULT_CHIP_PREFIX)
+  ) {
     return 'transparent';
+  }
+  if (node.id.startsWith(VISUAL_LOOP_ROUTER_PREFIX)) {
+    return '#52525b';
   }
   const flowNode = useFlowGraphStore
     .getState()
@@ -617,6 +892,1181 @@ function findContainingTurnId(
     }
   }
   return null;
+}
+
+export interface FlowCanvasTopologyInput {
+  readonly graph: FlowGraph;
+  readonly turnContainers: readonly TurnContainerLayout[];
+  readonly endTerminationTurnId: string | null;
+  readonly loopGroups: readonly LoopExecutionGroup[];
+  readonly loopGroupByControllerId: ReadonlyMap<NodeId, LoopExecutionGroup>;
+  readonly loopParentMap: ReadonlyMap<NodeId, LoopExecutionGroup>;
+  readonly internalLoopEdgeIds: ReadonlySet<string>;
+  readonly availableAgents: readonly AgentProfile[];
+  readonly liveTurnPositions: ReadonlyMap<string, NodePosition>;
+  readonly selectedNodeId: NodeId | null;
+  readonly selectedEdgeId: string | null;
+  readonly highlightedAgentId: AgentId | null;
+  readonly highlightedConsultNameLower?: string | null | undefined;
+  readonly activeTurnFilter?: string | null | undefined;
+  readonly activeRound: FlowRoundDef | null;
+  readonly roundTurnSet: ReadonlySet<string>;
+  readonly hideTalkLines: boolean;
+  readonly showAllDataWires: boolean;
+  readonly heatMode: FlowCanvasHeatMode;
+  readonly registry: PluginRegistry;
+  readonly onAddStepInsideLoop?: ((loopNodeId: NodeId) => void) | undefined;
+  readonly onSelectTurn?: ((turnId: string) => void) | undefined;
+  readonly onAddAgentToTurn?: ((turnId: string) => void) | undefined;
+  readonly onRenameTurn?: ((turnId: string, nextTitle: string) => void) | undefined;
+}
+
+export interface FlowCanvasTopologyResult {
+  readonly rfNodes: readonly PrometheonFlowNode[];
+  readonly rfEdges: readonly Edge[];
+  readonly appearancesByAgentId: ReadonlyMap<AgentId, ReadonlySet<string>>;
+}
+
+interface ResolvedConsultPartner {
+  readonly key: string;
+  readonly agentId: AgentId | null;
+  readonly agentName: string;
+  readonly dotColor: string;
+}
+
+interface TurnConsultChipEntry {
+  readonly chipId: string;
+  readonly turnId: string;
+  readonly slug: string;
+  readonly agentId: AgentId | null;
+  readonly agentName: string;
+  readonly dotColor: string;
+  readonly maxWidthPx: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+interface ConsultEdgeLink {
+  readonly id: string;
+  readonly sourceNodeId: NodeId;
+  readonly chipId: string;
+}
+
+interface MacroPipelineBlock {
+  readonly rfId: string;
+  readonly entryHandle: string;
+  readonly exitHandle: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly centerY: number;
+}
+
+function isWorkspaceInputNode(node: FlowNode): boolean {
+  if (!('Input' in node.kind)) {
+    return false;
+  }
+  const value = node.kind.Input.value;
+  if (value !== 'Skip' && 'Workspace' in value) {
+    return true;
+  }
+  return node.ui_meta?.input_media_kind === 'Workspace';
+}
+
+function isExternalAutoDecisionGate(
+  node: FlowNode,
+  effectiveTurnId: string | null,
+  isInsideLoop: boolean,
+): boolean {
+  return (
+    'Harness' in node.kind &&
+    node.ui_meta?.gate_role === 'AutoDecision' &&
+    effectiveTurnId === null &&
+    !isInsideLoop
+  );
+}
+
+function buildEffectiveTurnByNodeId(
+  nodes: readonly FlowNode[],
+  loopParentMap: ReadonlyMap<NodeId, LoopExecutionGroup>,
+): ReadonlyMap<NodeId, string | null> {
+  const nodeById = new Map<NodeId, FlowNode>();
+  for (const node of nodes) {
+    nodeById.set(node.id, node);
+  }
+  const result = new Map<NodeId, string | null>();
+  for (const node of nodes) {
+    if ('Start' in node.kind || 'End' in node.kind) {
+      result.set(node.id, null);
+      continue;
+    }
+    const directTurn = node.ui_meta?.turn_id?.trim() ?? '';
+    if (directTurn.length > 0) {
+      result.set(node.id, directTurn);
+      continue;
+    }
+    const parentLoop = loopParentMap.get(node.id);
+    if (parentLoop !== undefined) {
+      const loopTurn =
+        nodeById.get(parentLoop.loopNodeId)?.ui_meta?.turn_id?.trim() ?? '';
+      result.set(node.id, loopTurn.length > 0 ? loopTurn : null);
+      continue;
+    }
+    result.set(node.id, null);
+  }
+  return result;
+}
+
+function resolveConsultPartnerProfile(
+  rawRef: string,
+  agentById: ReadonlyMap<AgentId, AgentProfile>,
+  agentByNameLower: ReadonlyMap<string, AgentProfile>,
+  fallbackIndex: number,
+  explicitAgentId?: AgentId | null,
+): ResolvedConsultPartner | null {
+  const trimmed = rawRef.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  const explicitTrimmed = explicitAgentId?.trim() ?? '';
+  const matched =
+    (explicitTrimmed.length > 0 ? agentById.get(explicitTrimmed) : undefined) ??
+    agentById.get(trimmed) ??
+    agentByNameLower.get(trimmed.toLowerCase());
+
+  if (matched !== undefined) {
+    return {
+      key: `id:${matched.id}`,
+      agentId: matched.id,
+      agentName: matched.name,
+      dotColor: resolveAgentDotColor(matched.ui_meta?.icon_color, fallbackIndex),
+    };
+  }
+
+  const fallbackId = explicitTrimmed.length > 0 ? explicitTrimmed : null;
+  return {
+    key: fallbackId !== null ? `id:${fallbackId}` : `name:${trimmed.toLowerCase()}`,
+    agentId: fallbackId,
+    agentName: trimmed,
+    dotColor: resolveAgentDotColor(null, fallbackIndex),
+  };
+}
+
+function buildTurnConsultData(params: {
+  readonly nodes: readonly FlowNode[];
+  readonly edges: readonly FlowEdge[];
+  readonly turnContainers: readonly TurnContainerLayout[];
+  readonly effectiveTurnByNodeId: ReadonlyMap<NodeId, string | null>;
+  readonly availableAgents: readonly AgentProfile[];
+  readonly liveTurnPositions: ReadonlyMap<string, NodePosition>;
+}): {
+  readonly chipsByTurnId: ReadonlyMap<string, readonly TurnConsultChipEntry[]>;
+  readonly consultNamesByTurnId: ReadonlyMap<string, readonly string[]>;
+  readonly consultLinks: readonly ConsultEdgeLink[];
+  readonly appearancesByAgentId: ReadonlyMap<AgentId, ReadonlySet<string>>;
+} {
+  const {
+    nodes,
+    edges,
+    turnContainers,
+    effectiveTurnByNodeId,
+    availableAgents,
+    liveTurnPositions,
+  } = params;
+
+  const nodeById = new Map<NodeId, FlowNode>();
+  for (const node of nodes) {
+    nodeById.set(node.id, node);
+  }
+
+  const agentById = new Map<AgentId, AgentProfile>();
+  const agentByNameLower = new Map<string, AgentProfile>();
+  for (const agent of availableAgents) {
+    agentById.set(agent.id, agent);
+    agentByNameLower.set(agent.name.trim().toLowerCase(), agent);
+  }
+
+  const chipsByTurnId = new Map<string, TurnConsultChipEntry[]>();
+  const consultNamesByTurnId = new Map<string, readonly string[]>();
+  const consultLinks: ConsultEdgeLink[] = [];
+  const appearancesByAgentId = new Map<AgentId, Set<string>>();
+
+  const recordAppearance = (agentId: AgentId | null, turnKey: string): void => {
+    if (agentId === null || agentId.trim().length === 0) {
+      return;
+    }
+    let set = appearancesByAgentId.get(agentId);
+    if (set === undefined) {
+      set = new Set<string>();
+      appearancesByAgentId.set(agentId, set);
+    }
+    set.add(turnKey);
+  };
+
+  for (const node of nodes) {
+    if ('Start' in node.kind || 'End' in node.kind) {
+      continue;
+    }
+    const agentId = node.ui_meta?.agent_id?.trim() ?? '';
+    if (agentId.length === 0) {
+      continue;
+    }
+    const turnId = effectiveTurnByNodeId.get(node.id) ?? null;
+    recordAppearance(
+      agentId,
+      turnId !== null ? turnId : `__unassigned__:${node.id}`,
+    );
+  }
+
+  for (const layout of turnContainers) {
+    const turnId = layout.turn.id;
+    const partnerOrder: ResolvedConsultPartner[] = [];
+    const partnerByKey = new Map<string, ResolvedConsultPartner>();
+    const linkTargets = new Map<string, Set<NodeId>>();
+    let fallbackIndex = 0;
+
+    const registerPartner = (
+      workingNodeId: NodeId,
+      partner: ResolvedConsultPartner | null,
+    ): void => {
+      if (partner === null) {
+        return;
+      }
+      if (!partnerByKey.has(partner.key)) {
+        partnerByKey.set(partner.key, partner);
+        partnerOrder.push(partner);
+        fallbackIndex += 1;
+      }
+      let sources = linkTargets.get(partner.key);
+      if (sources === undefined) {
+        sources = new Set<NodeId>();
+        linkTargets.set(partner.key, sources);
+      }
+      sources.add(workingNodeId);
+    };
+
+    // 1. Working nodes in this turn declaring consult_agent_names
+    for (const node of nodes) {
+      if (
+        'Start' in node.kind ||
+        'End' in node.kind ||
+        'LoopController' in node.kind
+      ) {
+        continue;
+      }
+      if ((effectiveTurnByNodeId.get(node.id) ?? null) !== turnId) {
+        continue;
+      }
+      const consultNames = node.ui_meta?.consult_agent_names ?? [];
+      for (const rawName of consultNames) {
+        const partner = resolveConsultPartnerProfile(
+          rawName,
+          agentById,
+          agentByNameLower,
+          fallbackIndex,
+        );
+        registerPartner(node.id, partner);
+      }
+    }
+
+    // 2. Cross-turn Conversation edges where one node belongs to this turn and the other to a different turn
+    for (const edge of edges) {
+      if (edge.kind !== 'Forward' || edge.interaction !== 'Conversation') {
+        continue;
+      }
+      const srcTurn = effectiveTurnByNodeId.get(edge.source_node) ?? null;
+      const tgtTurn = effectiveTurnByNodeId.get(edge.target_node) ?? null;
+      if (srcTurn === null || tgtTurn === null || srcTurn === tgtTurn) {
+        continue;
+      }
+      let workingNodeId: NodeId | null = null;
+      let partnerNode: FlowNode | undefined;
+      if (srcTurn === turnId) {
+        workingNodeId = edge.source_node;
+        partnerNode = nodeById.get(edge.target_node);
+      } else if (tgtTurn === turnId) {
+        workingNodeId = edge.target_node;
+        partnerNode = nodeById.get(edge.source_node);
+      }
+      if (workingNodeId === null || partnerNode === undefined) {
+        continue;
+      }
+      const displayRef =
+        partnerNode.ui_meta?.agent_name?.trim() || partnerNode.label.trim();
+      const partner = resolveConsultPartnerProfile(
+        displayRef,
+        agentById,
+        agentByNameLower,
+        fallbackIndex,
+        partnerNode.ui_meta?.agent_id ?? null,
+      );
+      registerPartner(workingNodeId, partner);
+    }
+
+    if (partnerOrder.length === 0) {
+      continue;
+    }
+
+    const effectiveTurnPos = liveTurnPositions.get(turnId) ?? {
+      x: layout.x,
+      y: layout.y,
+    };
+    const horizontalPad = 16;
+    const chipGap = 8;
+    const chipCount = partnerOrder.length;
+    const usableWidth = Math.max(96, layout.width - horizontalPad * 2);
+    const slotWidth = Math.floor(
+      (usableWidth - chipGap * Math.max(0, chipCount - 1)) /
+        Math.max(1, chipCount),
+    );
+    const chipMaxWidth = Math.max(64, Math.min(120, slotWidth));
+    const chipY = effectiveTurnPos.y + layout.height - 34;
+
+    const usedSlugs = new Set<string>();
+    const entries: TurnConsultChipEntry[] = [];
+    const names: string[] = [];
+
+    for (let idx = 0; idx < partnerOrder.length; idx += 1) {
+      const partner = partnerOrder[idx];
+      if (partner === undefined) {
+        continue;
+      }
+      const baseSlug = slugifyConsultPartner(partner.agentName);
+      let slug = baseSlug;
+      let suffix = 2;
+      while (usedSlugs.has(slug)) {
+        slug = `${baseSlug}-${String(suffix)}`;
+        suffix += 1;
+      }
+      usedSlugs.add(slug);
+
+      const chipId = `${VISUAL_CONSULT_CHIP_PREFIX}${turnId}__${slug}`;
+      const chipX =
+        effectiveTurnPos.x + horizontalPad + idx * (chipMaxWidth + chipGap);
+
+      entries.push({
+        chipId,
+        turnId,
+        slug,
+        agentId: partner.agentId,
+        agentName: partner.agentName,
+        dotColor: partner.dotColor,
+        maxWidthPx: chipMaxWidth,
+        x: chipX,
+        y: chipY,
+      });
+      names.push(partner.agentName);
+      recordAppearance(partner.agentId, turnId);
+
+      const sources = linkTargets.get(partner.key);
+      if (sources !== undefined) {
+        for (const sourceNodeId of sources) {
+          consultLinks.push({
+            id: `${VISUAL_CONSULT_EDGE_PREFIX}${turnId}__${sourceNodeId}__${slug}`,
+            sourceNodeId,
+            chipId,
+          });
+        }
+      }
+    }
+
+    chipsByTurnId.set(turnId, entries);
+    consultNamesByTurnId.set(turnId, names);
+  }
+
+  return {
+    chipsByTurnId,
+    consultNamesByTurnId,
+    consultLinks,
+    appearancesByAgentId,
+  };
+}
+
+function buildMacroSpineEdges(params: {
+  readonly nodes: readonly FlowNode[];
+  readonly edges: readonly FlowEdge[];
+  readonly turnContainers: readonly TurnContainerLayout[];
+  readonly effectiveTurnByNodeId: ReadonlyMap<NodeId, string | null>;
+  readonly loopParentMap: ReadonlyMap<NodeId, LoopExecutionGroup>;
+  readonly liveTurnPositions: ReadonlyMap<string, NodePosition>;
+}): readonly Edge[] {
+  const {
+    nodes,
+    edges,
+    turnContainers,
+    effectiveTurnByNodeId,
+    loopParentMap,
+    liveTurnPositions,
+  } = params;
+
+  if (turnContainers.length === 0) {
+    return [];
+  }
+
+  const startNode = nodes.find((node) => 'Start' in node.kind);
+  const endNode = nodes.find((node) => 'End' in node.kind);
+
+  const turnIndexById = new Map<string, number>();
+  for (let idx = 0; idx < turnContainers.length; idx += 1) {
+    const layout = turnContainers[idx];
+    if (layout !== undefined) {
+      turnIndexById.set(layout.turn.id, idx);
+    }
+  }
+
+  const externalGates: FlowNode[] = [];
+  for (const node of nodes) {
+    const turnId = effectiveTurnByNodeId.get(node.id) ?? null;
+    if (isExternalAutoDecisionGate(node, turnId, loopParentMap.has(node.id))) {
+      externalGates.push(node);
+    }
+  }
+
+  const gatesByAfterTurnIndex = new Map<number, FlowNode[]>();
+  for (const gate of externalGates) {
+    let bestInTurnIndex: number | null = null;
+    let bestOutTurnIndex: number | null = null;
+
+    for (const edge of edges) {
+      if (edge.kind !== 'Forward' || edge.interaction === 'NextRound') {
+        continue;
+      }
+      if (edge.target_node === gate.id) {
+        const srcTurnId = effectiveTurnByNodeId.get(edge.source_node) ?? null;
+        if (srcTurnId !== null) {
+          const idx = turnIndexById.get(srcTurnId);
+          if (idx !== undefined && (bestInTurnIndex === null || idx > bestInTurnIndex)) {
+            bestInTurnIndex = idx;
+          }
+        }
+      }
+      if (edge.source_node === gate.id) {
+        const tgtTurnId = effectiveTurnByNodeId.get(edge.target_node) ?? null;
+        if (tgtTurnId !== null) {
+          const idx = turnIndexById.get(tgtTurnId);
+          if (idx !== undefined && (bestOutTurnIndex === null || idx < bestOutTurnIndex)) {
+            bestOutTurnIndex = idx;
+          }
+        }
+      }
+    }
+
+    let afterTurnIndex: number;
+    if (bestInTurnIndex !== null) {
+      afterTurnIndex = bestInTurnIndex;
+    } else if (bestOutTurnIndex !== null) {
+      afterTurnIndex = bestOutTurnIndex - 1;
+    } else {
+      afterTurnIndex = -1;
+      for (let idx = 0; idx < turnContainers.length; idx += 1) {
+        const layout = turnContainers[idx];
+        if (layout === undefined) {
+          continue;
+        }
+        const pos = liveTurnPositions.get(layout.turn.id) ?? {
+          x: layout.x,
+          y: layout.y,
+        };
+        if (gate.position.x > pos.x + layout.width * 0.5) {
+          afterTurnIndex = idx;
+        }
+      }
+    }
+
+    const bucket = gatesByAfterTurnIndex.get(afterTurnIndex);
+    if (bucket === undefined) {
+      gatesByAfterTurnIndex.set(afterTurnIndex, [gate]);
+    } else {
+      bucket.push(gate);
+    }
+  }
+
+  for (const bucket of gatesByAfterTurnIndex.values()) {
+    bucket.sort((a, b) =>
+      Math.abs(a.position.y - b.position.y) >= 120
+        ? a.position.y - b.position.y
+        : a.position.x - b.position.x,
+    );
+  }
+
+  const macroBlocks: MacroPipelineBlock[] = [];
+  const pushGateBlock = (gate: FlowNode): void => {
+    macroBlocks.push({
+      rfId: gate.id,
+      entryHandle: '__visual_macro_in__',
+      exitHandle: '__visual_macro_out__',
+      x: gate.position.x,
+      y: gate.position.y,
+      width: 224,
+      height: 112,
+      centerY: gate.position.y + 56,
+    });
+  };
+
+  for (const gate of gatesByAfterTurnIndex.get(-1) ?? []) {
+    pushGateBlock(gate);
+  }
+
+  for (let idx = 0; idx < turnContainers.length; idx += 1) {
+    const layout = turnContainers[idx];
+    if (layout === undefined) {
+      continue;
+    }
+    const pos = liveTurnPositions.get(layout.turn.id) ?? {
+      x: layout.x,
+      y: layout.y,
+    };
+    macroBlocks.push({
+      rfId: `${TURN_BG_PREFIX}${layout.turn.id}`,
+      entryHandle: 'turn-entry',
+      exitHandle: 'turn-exit',
+      x: pos.x,
+      y: pos.y,
+      width: layout.width,
+      height: layout.height,
+      centerY: pos.y + layout.height / 2,
+    });
+    for (const gate of gatesByAfterTurnIndex.get(idx) ?? []) {
+      pushGateBlock(gate);
+    }
+  }
+
+  const spineEdges: Edge[] = [];
+  const firstBlock = macroBlocks[0];
+  const lastBlock = macroBlocks[macroBlocks.length - 1];
+
+  if (startNode !== undefined && firstBlock !== undefined) {
+    spineEdges.push({
+      id: `${VISUAL_SPINE_PREFIX}start__${firstBlock.rfId}`,
+      source: startNode.id,
+      sourceHandle: 'out',
+      target: firstBlock.rfId,
+      targetHandle: firstBlock.entryHandle,
+      type: 'smoothstep',
+      selectable: false,
+      deletable: false,
+      focusable: false,
+      zIndex: 4,
+      style: {
+        stroke: '#52525b',
+        strokeWidth: 1.75,
+      },
+      markerEnd: {
+        type: MarkerType.ArrowClosed,
+        color: '#71717a',
+        width: 14,
+        height: 14,
+      },
+    });
+  }
+
+  for (let idx = 0; idx < macroBlocks.length - 1; idx += 1) {
+    const curr = macroBlocks[idx];
+    const next = macroBlocks[idx + 1];
+    if (curr === undefined || next === undefined) {
+      continue;
+    }
+    const isRowWrap = next.x < curr.x && next.centerY - curr.centerY >= 140;
+    const stepEdge: BuiltInEdge = {
+      id: isRowWrap
+        ? `${VISUAL_SPINE_PREFIX}wrap__${curr.rfId}__${next.rfId}`
+        : `${VISUAL_SPINE_PREFIX}${String(idx)}__${curr.rfId}__${next.rfId}`,
+      source: curr.rfId,
+      sourceHandle: curr.exitHandle,
+      target: next.rfId,
+      targetHandle: next.entryHandle,
+      type: 'smoothstep',
+      pathOptions: isRowWrap
+        ? { borderRadius: 12, offset: 28 }
+        : { borderRadius: 8, offset: 20 },
+      selectable: false,
+      deletable: false,
+      focusable: false,
+      zIndex: 4,
+      style: {
+        stroke: '#52525b',
+        strokeWidth: 1.75,
+      },
+      markerEnd: {
+        type: MarkerType.ArrowClosed,
+        color: '#71717a',
+        width: 14,
+        height: 14,
+      },
+    };
+    spineEdges.push(stepEdge);
+  }
+
+  if (endNode !== undefined && lastBlock !== undefined) {
+    spineEdges.push({
+      id: VISUAL_END_EDGE_ID,
+      source: lastBlock.rfId,
+      sourceHandle: lastBlock.exitHandle,
+      target: endNode.id,
+      targetHandle: 'visual-end-in',
+      type: 'smoothstep',
+      selectable: false,
+      deletable: false,
+      focusable: false,
+      zIndex: 4,
+      style: {
+        stroke: '#52525b',
+        strokeWidth: 1.75,
+      },
+      markerEnd: {
+        type: MarkerType.ArrowClosed,
+        color: '#10b981',
+        width: 14,
+        height: 14,
+      },
+    });
+  }
+
+  return spineEdges;
+}
+
+export function buildFlowCanvasTopology(
+  input: FlowCanvasTopologyInput,
+): FlowCanvasTopologyResult {
+  const {
+    graph,
+    turnContainers,
+    endTerminationTurnId,
+    loopGroups,
+    loopGroupByControllerId,
+    loopParentMap,
+    internalLoopEdgeIds,
+    availableAgents,
+    liveTurnPositions,
+    selectedNodeId,
+    selectedEdgeId,
+    highlightedAgentId,
+    highlightedConsultNameLower,
+    activeTurnFilter,
+    activeRound,
+    roundTurnSet,
+    hideTalkLines,
+    showAllDataWires,
+    heatMode,
+    registry,
+    onAddStepInsideLoop,
+    onSelectTurn,
+    onAddAgentToTurn,
+    onRenameTurn,
+  } = input;
+
+  const { nodes, edges } = graph;
+  const nodeById = new Map<NodeId, FlowNode>();
+  for (const node of nodes) {
+    nodeById.set(node.id, node);
+  }
+
+  const effectiveTurnByNodeId = buildEffectiveTurnByNodeId(nodes, loopParentMap);
+  const consultData = buildTurnConsultData({
+    nodes,
+    edges,
+    turnContainers,
+    effectiveTurnByNodeId,
+    availableAgents,
+    liveTurnPositions,
+  });
+
+  const hasTurnFilter =
+    activeTurnFilter !== undefined && activeTurnFilter !== null;
+  const hasRoundFilter = activeRound !== null;
+  const matchesFocusTurn = (turnId: string | null | undefined): boolean => {
+    if (hasTurnFilter) {
+      return turnId === activeTurnFilter;
+    }
+    if (hasRoundFilter) {
+      return turnId !== undefined && turnId !== null && roundTurnSet.has(turnId);
+    }
+    return true;
+  };
+
+  const turnGroupNodes: PrometheonTurnGroupFlowNode[] = turnContainers.map(
+    (layout) => {
+      const livePosition = liveTurnPositions.get(layout.turn.id);
+      const matchesTurn = matchesFocusTurn(layout.turn.id);
+      const mergedConsultNames =
+        consultData.consultNamesByTurnId.get(layout.turn.id) ??
+        layout.consultAgentNames;
+      return {
+        id: `${TURN_BG_PREFIX}${layout.turn.id}`,
+        type: 'prometheon-turn-group',
+        position: livePosition ?? { x: layout.x, y: layout.y },
+        zIndex: -1,
+        selectable: false,
+        draggable: true,
+        dragHandle: '.turn-group-drag-handle',
+        focusable: false,
+        className: matchesTurn
+          ? 'transition-opacity'
+          : 'opacity-35 transition-opacity',
+        data: {
+          layout,
+          active:
+            activeTurnFilter === layout.turn.id ||
+            roundTurnSet.has(layout.turn.id),
+          consultAgentNames: mergedConsultNames,
+          onSelectTurn,
+          onAddAgentToTurn,
+          onRenameTurn,
+        },
+      };
+    },
+  );
+
+  const loopPackageNodes: PrometheonLoopPackageFlowNode[] = [];
+  const topLevelNodes: PrometheonStandardFlowNode[] = [];
+  const packagedChildNodes: (
+    | PrometheonStandardFlowNode
+    | PrometheonVisualLoopRouterFlowNode
+  )[] = [];
+  const visualConsultChipNodes: PrometheonVisualConsultChipFlowNode[] = [];
+  const visualRouterLoopIds = new Set<NodeId>();
+
+  const noopAddStep = (_loopNodeId: NodeId): void => undefined;
+
+  for (const flowNode of nodes) {
+    const loopGroup = loopGroupByControllerId.get(flowNode.id);
+    if (loopGroup !== undefined) {
+      const matchesTurn =
+        matchesFocusTurn(flowNode.ui_meta?.turn_id) ||
+        loopGroup.memberNodeIds.some((memberId) =>
+          matchesFocusTurn(effectiveTurnByNodeId.get(memberId)),
+        );
+      loopPackageNodes.push({
+        id: flowNode.id,
+        type: 'prometheon-loop-package',
+        position: {
+          x: loopGroup.bounds.x,
+          y: loopGroup.bounds.y,
+        },
+        style: {
+          width: loopGroup.bounds.width,
+          height: loopGroup.bounds.height,
+        },
+        className: matchesTurn
+          ? 'transition-opacity'
+          : 'opacity-35 transition-opacity',
+        zIndex: 0,
+        selected: flowNode.id === selectedNodeId,
+        data: {
+          flowNode,
+          packagedStepCount: loopGroup.memberNodeIds.length,
+          onAddStepInsideLoop: onAddStepInsideLoop ?? noopAddStep,
+        },
+      });
+      continue;
+    }
+
+    const matchesTurn = matchesFocusTurn(effectiveTurnByNodeId.get(flowNode.id));
+    const nodeAgentId = flowNode.ui_meta?.agent_id?.trim() ?? '';
+    const isSameAgentHighlighted =
+      highlightedAgentId !== null &&
+      highlightedAgentId.length > 0 &&
+      nodeAgentId === highlightedAgentId;
+
+    const parentGroup = loopParentMap.get(flowNode.id);
+    if (parentGroup !== undefined) {
+      packagedChildNodes.push({
+        id: flowNode.id,
+        type: 'prometheon-node',
+        parentId: parentGroup.loopNodeId,
+        position: {
+          x: flowNode.position.x - parentGroup.bounds.x,
+          y: flowNode.position.y - parentGroup.bounds.y,
+        },
+        className: matchesTurn
+          ? 'transition-opacity'
+          : 'opacity-35 transition-opacity',
+        zIndex: 10,
+        selected: flowNode.id === selectedNodeId,
+        data: {
+          flowNode,
+          registry,
+          heatMode,
+          isSameAgentHighlighted,
+        },
+      });
+      continue;
+    }
+
+    topLevelNodes.push({
+      id: flowNode.id,
+      type: 'prometheon-node',
+      position: {
+        x: flowNode.position.x,
+        y: flowNode.position.y,
+      },
+      className: matchesTurn
+        ? 'transition-opacity'
+        : 'opacity-35 transition-opacity',
+      zIndex: 5,
+      selected: flowNode.id === selectedNodeId,
+      data: {
+        flowNode,
+        registry,
+        heatMode,
+        isSameAgentHighlighted,
+      },
+    });
+  }
+
+  for (const group of loopGroups) {
+    if (group.memberNodeIds.length === 0) {
+      continue;
+    }
+    const hasExplicitLoopRouter = group.memberNodeIds.some(
+      (memberId) => nodeById.get(memberId)?.ui_meta?.gate_role === 'LoopRouter',
+    );
+    if (hasExplicitLoopRouter) {
+      continue;
+    }
+    visualRouterLoopIds.add(group.loopNodeId);
+    const matchesLoopTurn =
+      matchesFocusTurn(nodeById.get(group.loopNodeId)?.ui_meta?.turn_id) ||
+      group.memberNodeIds.some((memberId) =>
+        matchesFocusTurn(effectiveTurnByNodeId.get(memberId)),
+      );
+    packagedChildNodes.push({
+      id: `${VISUAL_LOOP_ROUTER_PREFIX}${group.loopNodeId}`,
+      type: 'prometheon-visual-loop-router',
+      parentId: group.loopNodeId,
+      position: {
+        x: 16,
+        y: Math.max(
+          48,
+          Math.round(group.bounds.height / 2) - VISUAL_ROUTER_HEIGHT / 2,
+        ),
+      },
+      selectable: false,
+      draggable: false,
+      focusable: false,
+      zIndex: 10,
+      className: matchesLoopTurn
+        ? 'transition-opacity'
+        : 'opacity-35 transition-opacity',
+      style: VISUAL_ROUTER_WRAPPER_STYLE,
+      data: {
+        loopNodeId: group.loopNodeId,
+      },
+    });
+  }
+
+  for (const layout of turnContainers) {
+    const turnChips = consultData.chipsByTurnId.get(layout.turn.id);
+    if (turnChips === undefined) {
+      continue;
+    }
+    const matchesTurn = matchesFocusTurn(layout.turn.id);
+    for (const chip of turnChips) {
+      const highlightedByAgentId =
+        highlightedAgentId !== null &&
+        highlightedAgentId.length > 0 &&
+        chip.agentId === highlightedAgentId;
+      const highlightedByName =
+        highlightedConsultNameLower !== undefined &&
+        highlightedConsultNameLower !== null &&
+        highlightedConsultNameLower.length > 0 &&
+        chip.agentName.trim().toLowerCase() === highlightedConsultNameLower;
+      visualConsultChipNodes.push({
+        id: chip.chipId,
+        type: 'prometheon-visual-consult-chip',
+        position: { x: chip.x, y: chip.y },
+        selectable: false,
+        draggable: false,
+        focusable: false,
+        zIndex: 12,
+        className: matchesTurn
+          ? 'transition-opacity'
+          : 'opacity-35 transition-opacity',
+        style: VISUAL_CHIP_WRAPPER_STYLE,
+        data: {
+          turnId: chip.turnId,
+          slug: chip.slug,
+          agentId: chip.agentId,
+          agentName: chip.agentName,
+          dotColor: chip.dotColor,
+          highlighted: highlightedByAgentId || highlightedByName,
+          maxWidthPx: chip.maxWidthPx,
+        },
+      });
+    }
+  }
+
+  const workspaceFanOutTargets = new Map<NodeId, Set<NodeId>>();
+  for (const edge of edges) {
+    const sourceNode = nodeById.get(edge.source_node);
+    if (sourceNode !== undefined && isWorkspaceInputNode(sourceNode)) {
+      let targets = workspaceFanOutTargets.get(sourceNode.id);
+      if (targets === undefined) {
+        targets = new Set<NodeId>();
+        workspaceFanOutTargets.set(sourceNode.id, targets);
+      }
+      targets.add(edge.target_node);
+    }
+  }
+
+  const externalAutoGateIds = new Set<NodeId>();
+  for (const node of nodes) {
+    const turnId = effectiveTurnByNodeId.get(node.id) ?? null;
+    if (isExternalAutoDecisionGate(node, turnId, loopParentMap.has(node.id))) {
+      externalAutoGateIds.add(node.id);
+    }
+  }
+
+  const hasTurns = turnContainers.length > 0;
+
+  const visibleRawEdges = edges.filter((edge) => {
+    if (edge.id === selectedEdgeId) {
+      return true;
+    }
+    if (
+      hideTalkLines &&
+      edge.kind === 'Forward' &&
+      edge.interaction === 'Conversation'
+    ) {
+      return false;
+    }
+    if (showAllDataWires) {
+      return true;
+    }
+    if (edge.kind === 'LoopBack' || internalLoopEdgeIds.has(edge.id)) {
+      return true;
+    }
+    if (edge.kind === 'Forward' && edge.interaction === 'NextRound') {
+      return true;
+    }
+
+    const sourceNode = nodeById.get(edge.source_node);
+    const srcTurn = effectiveTurnByNodeId.get(edge.source_node) ?? null;
+    const tgtTurn = effectiveTurnByNodeId.get(edge.target_node) ?? null;
+
+    // 1. Hide Input broadcast wires crossing turns or Workspace Input fan-out >= 2 targets
+    if (sourceNode !== undefined && 'Input' in sourceNode.kind) {
+      if (hasTurns && (srcTurn !== null || tgtTurn !== null) && srcTurn !== tgtTurn) {
+        return false;
+      }
+      if (
+        isWorkspaceInputNode(sourceNode) &&
+        (workspaceFanOutTargets.get(sourceNode.id)?.size ?? 0) >= 2
+      ) {
+        return false;
+      }
+    }
+
+    // 2. Hide cross-turn Conversation wires (represented by Consult Chips)
+    if (edge.kind === 'Forward' && edge.interaction === 'Conversation') {
+      if (srcTurn !== null && tgtTurn !== null && srcTurn !== tgtTurn) {
+        return false;
+      }
+    }
+
+    // 3. Hide cross-turn OutputHandoff wires between different turns or external AutoDecision gates
+    if (
+      edge.kind === 'Forward' &&
+      (edge.interaction === undefined ||
+        edge.interaction === null ||
+        edge.interaction === 'OutputHandoff')
+    ) {
+      if (srcTurn !== null && tgtTurn !== null && srcTurn !== tgtTurn) {
+        return false;
+      }
+      if (
+        (srcTurn !== null && externalAutoGateIds.has(edge.target_node)) ||
+        (tgtTurn !== null && externalAutoGateIds.has(edge.source_node))
+      ) {
+        return false;
+      }
+      if (hasTurns && sourceNode !== undefined && 'Start' in sourceNode.kind) {
+        return false;
+      }
+    }
+
+    return true;
+  });
+
+  const rfEdges: Edge[] = visibleRawEdges.map((edge) => {
+    const isSelected = edge.id === selectedEdgeId;
+    const isInternal = internalLoopEdgeIds.has(edge.id);
+    const base = toReactFlowEdge(edge, {
+      isInternalLoopEdge: isInternal,
+      selected: isSelected,
+    });
+
+    if (!showAllDataWires) {
+      if (
+        edge.kind === 'Forward' &&
+        edge.source_port === 'continue' &&
+        visualRouterLoopIds.has(edge.source_node)
+      ) {
+        const stroke = isSelected ? '#38bdf8' : '#71717a';
+        return {
+          ...base,
+          source: `${VISUAL_LOOP_ROUTER_PREFIX}${edge.source_node}`,
+          sourceHandle: 'router-out',
+          type: 'smoothstep',
+          style: {
+            stroke,
+            strokeWidth: isSelected ? 2.2 : 1.5,
+            strokeDasharray: '4 3',
+          },
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            color: stroke,
+            width: 13,
+            height: 13,
+          },
+        };
+      }
+
+      if (
+        edge.kind === 'LoopBack' &&
+        visualRouterLoopIds.has(edge.target_node)
+      ) {
+        const stroke = isSelected ? '#f59e0b' : '#d97706';
+        return {
+          ...base,
+          target: `${VISUAL_LOOP_ROUTER_PREFIX}${edge.target_node}`,
+          targetHandle: 'router-feedback',
+          type: 'smoothstep',
+          animated: false,
+          style: {
+            stroke,
+            strokeOpacity: isSelected ? 1 : 0.5,
+            strokeWidth: isSelected ? 2.2 : 1.5,
+            strokeDasharray: '4 4',
+          },
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            color: stroke,
+            width: 13,
+            height: 13,
+          },
+        };
+      }
+    }
+
+    return base;
+  });
+
+  // Consult Chip dotted amber talk-lines
+  if (!hideTalkLines) {
+    for (const link of consultData.consultLinks) {
+      rfEdges.push({
+        id: link.id,
+        type: 'default',
+        source: link.sourceNodeId,
+        sourceHandle: '__visual_consult_out__',
+        target: link.chipId,
+        targetHandle: 'consult-in',
+        selectable: false,
+        deletable: false,
+        focusable: false,
+        zIndex: 15,
+        style: {
+          stroke: '#d97706',
+          strokeOpacity: 0.62,
+          strokeWidth: 1.35,
+          strokeDasharray: '3 4',
+        },
+      });
+    }
+  }
+
+  // Macro Pipeline Spine vs raw-wire Start/End visual anchors
+  if (!showAllDataWires) {
+    const spineEdges = buildMacroSpineEdges({
+      nodes,
+      edges,
+      turnContainers,
+      effectiveTurnByNodeId,
+      loopParentMap,
+      liveTurnPositions,
+    });
+    rfEdges.push(...spineEdges);
+  } else {
+    const startNode = nodes.find((node) => 'Start' in node.kind);
+    const endNode = nodes.find((node) => 'End' in node.kind);
+    const initialTurnContainer = turnContainers[0];
+    const finalTurnContainer =
+      (endTerminationTurnId !== null
+        ? turnContainers.find(
+            (container) => container.turn.id === endTerminationTurnId,
+          )
+        : undefined) ?? turnContainers[turnContainers.length - 1];
+
+    if (
+      startNode !== undefined &&
+      initialTurnContainer !== undefined &&
+      !edges.some((edge) => edge.source_node === startNode.id)
+    ) {
+      rfEdges.push({
+        id: '__visual_start_to_initial_turn__',
+        source: startNode.id,
+        sourceHandle: 'out',
+        target: `${TURN_BG_PREFIX}${initialTurnContainer.turn.id}`,
+        targetHandle: 'turn-entry',
+        type: 'smoothstep',
+        selectable: false,
+        deletable: false,
+        focusable: false,
+        zIndex: 4,
+        style: {
+          stroke: '#52525b',
+          strokeWidth: 1.75,
+          strokeDasharray: '5 4',
+        },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: '#71717a',
+          width: 14,
+          height: 14,
+        },
+      });
+    }
+
+    if (endNode !== undefined && finalTurnContainer !== undefined) {
+      rfEdges.push({
+        id: VISUAL_END_EDGE_ID,
+        source: `${TURN_BG_PREFIX}${finalTurnContainer.turn.id}`,
+        sourceHandle: 'turn-exit',
+        target: endNode.id,
+        targetHandle: 'visual-end-in',
+        type: 'smoothstep',
+        selectable: false,
+        deletable: false,
+        focusable: false,
+        zIndex: 4,
+        style: {
+          stroke: '#52525b',
+          strokeWidth: 1.75,
+          strokeDasharray: '5 4',
+        },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: '#10b981',
+          width: 14,
+          height: 14,
+        },
+      });
+    }
+  }
+
+  return {
+    rfNodes: [
+      ...turnGroupNodes,
+      ...loopPackageNodes,
+      ...topLevelNodes,
+      ...packagedChildNodes,
+      ...visualConsultChipNodes,
+    ],
+    rfEdges,
+    appearancesByAgentId: consultData.appearancesByAgentId,
+  };
 }
 
 function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
@@ -660,6 +2110,12 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     readonly edgeId: string;
   } | null>(null);
   const [heatMode, setHeatMode] = useState<FlowCanvasHeatMode>('none');
+  const [showAllDataWires, setShowAllDataWires] = useState<boolean>(false);
+  const [focusedConsultTarget, setFocusedConsultTarget] = useState<{
+    readonly flowId: FlowNode['id'];
+    readonly agentId: AgentId | null;
+    readonly agentName: string;
+  } | null>(null);
   const [quickAddOverlay, setQuickAddOverlay] = useState<{
     readonly flowId: FlowNode['id'];
     readonly state: QuickAddState;
@@ -938,7 +2394,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         const rightmost = turnMembers.reduce((best, node) =>
           node.position.x > best.position.x ? node : best,
         );
-        candidateX = rightmost.position.x + 360;
+        candidateX = rightmost.position.x + 252;
         candidateY = rightmost.position.y;
       }
       let guard = 0;
@@ -946,11 +2402,11 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         guard < 24 &&
         storeState.nodes.some(
           (node) =>
-            Math.abs(node.position.x - candidateX) < 280 &&
-            Math.abs(node.position.y - candidateY) < 200,
+            Math.abs(node.position.x - candidateX) < 232 &&
+            Math.abs(node.position.y - candidateY) < 120,
         )
       ) {
-        candidateY += 260;
+        candidateY += 136;
         guard += 1;
       }
 
@@ -965,255 +2421,111 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     [availableAgents, turnContainers, setSelectedEdgeId],
   );
 
-  // React Flow v12 subflows require every parent node to precede its children in the nodes array.
-  const rfNodes = useMemo<PrometheonFlowNode[]>(() => {
-    const hasTurnFilter =
-      activeTurnFilter !== undefined && activeTurnFilter !== null;
-    const hasRoundFilter = activeRound !== null;
-    const matchesFocusTurn = (turnId: string | null | undefined): boolean => {
-      if (hasTurnFilter) {
-        return turnId === activeTurnFilter;
-      }
-      if (hasRoundFilter) {
-        return (
-          turnId !== undefined && turnId !== null && roundTurnSet.has(turnId)
-        );
-      }
-      return true;
-    };
+  const selectedFlowNode = useMemo<FlowNode | null>(
+    () =>
+      selectedNodeId !== null
+        ? (nodes.find((node) => node.id === selectedNodeId) ?? null)
+        : null,
+    [nodes, selectedNodeId],
+  );
 
-    const turnGroupNodes: PrometheonTurnGroupFlowNode[] = turnContainers.map(
-      (layout) => {
-        const livePosition = liveTurnPositions.get(layout.turn.id);
-        const matchesTurn = matchesFocusTurn(layout.turn.id);
-        return {
-          id: `${TURN_BG_PREFIX}${layout.turn.id}`,
-          type: 'prometheon-turn-group',
-          position: livePosition ?? { x: layout.x, y: layout.y },
-          zIndex: -1,
-          selectable: false,
-          draggable: true,
-          dragHandle: '.turn-group-drag-handle',
-          focusable: false,
-          className: matchesTurn
-            ? 'transition-opacity'
-            : 'opacity-35 transition-opacity',
-          data: {
-            layout,
-            active:
-              activeTurnFilter === layout.turn.id ||
-              roundTurnSet.has(layout.turn.id),
-            onSelectTurn: handleSelectTurn,
-            onAddAgentToTurn: handleAddAgentToTurn,
-            onRenameTurn: handleRenameTurn,
-          },
-        };
-      },
-    );
+  const activeConsultTarget =
+    focusedConsultTarget !== null && focusedConsultTarget.flowId === flowId
+      ? focusedConsultTarget
+      : null;
 
-    const loopPackageNodes: PrometheonLoopPackageFlowNode[] = [];
-    const topLevelNodes: PrometheonStandardFlowNode[] = [];
-    const packagedChildNodes: PrometheonStandardFlowNode[] = [];
-    const nodeTurnById = new Map<NodeId, string | null>();
-    if (hasTurnFilter || hasRoundFilter) {
-      for (const node of nodes) {
-        nodeTurnById.set(node.id, node.ui_meta?.turn_id ?? null);
-      }
+  const highlightedAgentId = useMemo<AgentId | null>(() => {
+    const selectedAgentId = selectedFlowNode?.ui_meta?.agent_id?.trim() ?? '';
+    if (selectedAgentId.length > 0) {
+      return selectedAgentId;
     }
+    return activeConsultTarget?.agentId ?? null;
+  }, [selectedFlowNode, activeConsultTarget]);
 
-    for (const flowNode of nodes) {
-      const loopGroup = loopGroupByControllerId.get(flowNode.id);
-      if (loopGroup !== undefined) {
-        const matchesTurn =
-          matchesFocusTurn(flowNode.ui_meta?.turn_id) ||
-          loopGroup.memberNodeIds.some((memberId) =>
-            matchesFocusTurn(nodeTurnById.get(memberId)),
-          );
-        loopPackageNodes.push({
-          id: flowNode.id,
-          type: 'prometheon-loop-package',
-          position: {
-            x: loopGroup.bounds.x,
-            y: loopGroup.bounds.y,
-          },
-          style: {
-            width: loopGroup.bounds.width,
-            height: loopGroup.bounds.height,
-          },
-          className: matchesTurn
-            ? 'transition-opacity'
-            : 'opacity-35 transition-opacity',
-          zIndex: 0,
-          selected: flowNode.id === selectedNodeId,
-          data: {
-            flowNode,
-            packagedStepCount: loopGroup.memberNodeIds.length,
-            onAddStepInsideLoop: handleAddStepInsideLoop,
-          },
-        });
-        continue;
-      }
-
-      const matchesTurn = matchesFocusTurn(flowNode.ui_meta?.turn_id);
-      const parentGroup = loopParentMap.get(flowNode.id);
-      if (parentGroup !== undefined) {
-        packagedChildNodes.push({
-          id: flowNode.id,
-          type: 'prometheon-node',
-          parentId: parentGroup.loopNodeId,
-          position: {
-            x: flowNode.position.x - parentGroup.bounds.x,
-            y: flowNode.position.y - parentGroup.bounds.y,
-          },
-          className: matchesTurn
-            ? 'transition-opacity'
-            : 'opacity-35 transition-opacity',
-          zIndex: 10,
-          selected: flowNode.id === selectedNodeId,
-          data: {
-            flowNode,
-            registry,
-            heatMode,
-          },
-        });
-        continue;
-      }
-
-      topLevelNodes.push({
-        id: flowNode.id,
-        type: 'prometheon-node',
-        position: {
-          x: flowNode.position.x,
-          y: flowNode.position.y,
-        },
-        className: matchesTurn
-          ? 'transition-opacity'
-          : 'opacity-35 transition-opacity',
-        zIndex: 5,
-        selected: flowNode.id === selectedNodeId,
-        data: {
-          flowNode,
-          registry,
-          heatMode,
-        },
-      });
-    }
-
-    return [
-      ...turnGroupNodes,
-      ...loopPackageNodes,
-      ...topLevelNodes,
-      ...packagedChildNodes,
-    ];
-  }, [
-    turnContainers,
-    liveTurnPositions,
-    nodes,
-    selectedNodeId,
-    registry,
-    heatMode,
-    loopGroupByControllerId,
-    loopParentMap,
-    handleAddStepInsideLoop,
-    handleSelectTurn,
-    handleAddAgentToTurn,
-    handleRenameTurn,
-    activeTurnFilter,
-    activeRound,
-    roundTurnSet,
-  ]);
-
-  const rfEdges = useMemo<Edge[]>(() => {
-    const mappedEdges = edges
-      .filter(
-        (edge) =>
-          !(
-            hideTalkLines &&
-            edge.kind === 'Forward' &&
-            edge.interaction === 'Conversation'
-          ),
-      )
-      .map((edge) =>
-        toReactFlowEdge(edge, {
-          isInternalLoopEdge: internalLoopEdgeIds.has(edge.id),
-          selected: edge.id === selectedEdgeId,
-        }),
-      );
-
-    const startNode = nodes.find((node) => 'Start' in node.kind);
-    const endNode = nodes.find((node) => 'End' in node.kind);
-    const initialTurnContainer = turnContainers[0];
-    const finalTurnContainer =
-      (endTerminationTurnId !== null
-        ? turnContainers.find(
-            (container) => container.turn.id === endTerminationTurnId,
-          )
-        : undefined) ?? turnContainers[turnContainers.length - 1];
-
+  const highlightedConsultNameLower = useMemo<string | null>(() => {
     if (
-      startNode !== undefined &&
-      initialTurnContainer !== undefined &&
-      !edges.some((edge) => edge.source_node === startNode.id)
+      selectedFlowNode !== null &&
+      (selectedFlowNode.ui_meta?.agent_id?.trim() ?? '').length > 0
     ) {
-      mappedEdges.push({
-        id: '__visual_start_to_initial_turn__',
-        source: startNode.id,
-        sourceHandle: 'out',
-        target: `${TURN_BG_PREFIX}${initialTurnContainer.turn.id}`,
-        targetHandle: 'turn-entry',
-        type: 'smoothstep',
-        selectable: false,
-        deletable: false,
-        zIndex: 4,
-        style: {
-          stroke: '#52525b',
-          strokeWidth: 1.75,
-          strokeDasharray: '5 4',
-        },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: '#71717a',
-          width: 14,
-          height: 14,
-        },
-      });
+      return null;
     }
-
-    if (endNode !== undefined && finalTurnContainer !== undefined) {
-      mappedEdges.push({
-        id: '__visual_turn_to_end__',
-        source: `${TURN_BG_PREFIX}${finalTurnContainer.turn.id}`,
-        sourceHandle: 'turn-exit',
-        target: endNode.id,
-        targetHandle: 'visual-end-in',
-        type: 'smoothstep',
-        selectable: false,
-        deletable: false,
-        zIndex: 4,
-        style: {
-          stroke: '#52525b',
-          strokeWidth: 1.75,
-          strokeDasharray: '5 4',
-        },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          color: '#10b981',
-          width: 14,
-          height: 14,
-        },
-      });
+    if (
+      activeConsultTarget !== null &&
+      activeConsultTarget.agentId === null &&
+      activeConsultTarget.agentName.trim().length > 0
+    ) {
+      return activeConsultTarget.agentName.trim().toLowerCase();
     }
+    return null;
+  }, [selectedFlowNode, activeConsultTarget]);
 
-    return mappedEdges;
-  }, [
-    edges,
-    nodes,
-    turnContainers,
-    endTerminationTurnId,
-    hideTalkLines,
-    internalLoopEdgeIds,
-    selectedEdgeId,
-  ]);
+  const topology = useMemo<FlowCanvasTopologyResult>(
+    () =>
+      buildFlowCanvasTopology({
+        graph: currentGraph,
+        turnContainers,
+        endTerminationTurnId,
+        loopGroups,
+        loopGroupByControllerId,
+        loopParentMap,
+        internalLoopEdgeIds,
+        availableAgents,
+        liveTurnPositions,
+        selectedNodeId,
+        selectedEdgeId,
+        highlightedAgentId,
+        highlightedConsultNameLower,
+        activeTurnFilter,
+        activeRound,
+        roundTurnSet,
+        hideTalkLines,
+        showAllDataWires,
+        heatMode,
+        registry,
+        onAddStepInsideLoop: handleAddStepInsideLoop,
+        onSelectTurn: handleSelectTurn,
+        onAddAgentToTurn: handleAddAgentToTurn,
+        onRenameTurn: handleRenameTurn,
+      }),
+    [
+      currentGraph,
+      turnContainers,
+      endTerminationTurnId,
+      loopGroups,
+      loopGroupByControllerId,
+      loopParentMap,
+      internalLoopEdgeIds,
+      availableAgents,
+      liveTurnPositions,
+      selectedNodeId,
+      selectedEdgeId,
+      highlightedAgentId,
+      highlightedConsultNameLower,
+      activeTurnFilter,
+      activeRound,
+      roundTurnSet,
+      hideTalkLines,
+      showAllDataWires,
+      heatMode,
+      registry,
+      handleAddStepInsideLoop,
+      handleSelectTurn,
+      handleAddAgentToTurn,
+      handleRenameTurn,
+    ],
+  );
+
+  const rfNodes = useMemo<PrometheonFlowNode[]>(
+    () => [...topology.rfNodes],
+    [topology],
+  );
+
+  const rfEdges = useMemo<Edge[]>(
+    () => [...topology.rfEdges],
+    [topology],
+  );
+
+  const appearancesByAgentId = topology.appearancesByAgentId;
 
   const onNodesChange = useCallback<OnNodesChange<PrometheonFlowNode>>(
     (changes) => {
@@ -1278,7 +2590,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         if (
           change.type !== 'position' ||
           change.position === undefined ||
-          change.id.startsWith(TURN_BG_PREFIX)
+          change.id.startsWith(TURN_BG_PREFIX) ||
+          change.id.startsWith(VISUAL_PREFIX)
         ) {
           continue;
         }
@@ -1311,6 +2624,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         if (change.type === 'position' && change.position !== undefined) {
           if (
             change.id.startsWith(TURN_BG_PREFIX) ||
+            change.id.startsWith(VISUAL_PREFIX) ||
             loopGroupByControllerId.has(change.id)
           ) {
             continue;
@@ -1332,7 +2646,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           });
         } else if (
           change.type === 'remove' &&
-          !change.id.startsWith(TURN_BG_PREFIX)
+          !change.id.startsWith(TURN_BG_PREFIX) &&
+          !change.id.startsWith(VISUAL_PREFIX)
         ) {
           removeNode(change.id);
         }
@@ -1388,12 +2703,68 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       if (node.type === 'prometheon-turn-group') {
         return;
       }
+      if (node.type === 'prometheon-visual-loop-router') {
+        setFlowCheckNotice(null);
+        setFocusedConsultTarget(null);
+        setSelectedEdgeId(null);
+        setQuickAddState(null);
+        selectNode(node.data.loopNodeId);
+        return;
+      }
+      if (node.type === 'prometheon-visual-consult-chip') {
+        const { agentId, agentName } = node.data;
+        const turnCount =
+          agentId !== null
+            ? (appearancesByAgentId.get(agentId)?.size ?? 1)
+            : 1;
+        const noticeLabel =
+          agentId !== null
+            ? turnCount === 1
+              ? `Same agent: ${agentName} · active in 1 turn`
+              : `Same agent: ${agentName} · active across ${String(turnCount)} turns`
+            : `Consult partner: ${agentName}`;
+
+        setSelectedEdgeId(null);
+        setQuickAddState(null);
+        selectNode(null);
+        setFocusedConsultTarget({
+          flowId,
+          agentId,
+          agentName,
+        });
+        setFlowCheckNotice({
+          flowId,
+          label: noticeLabel,
+        });
+
+        if (
+          agentId !== null &&
+          rfInstance !== null &&
+          typeof rfInstance.fitView === 'function'
+        ) {
+          const matchingWorkingNodes = nodes.filter(
+            (entry) => entry.ui_meta?.agent_id === agentId,
+          );
+          if (matchingWorkingNodes.length > 0) {
+            void rfInstance.fitView({
+              nodes: [
+                ...matchingWorkingNodes.map((entry) => ({ id: entry.id })),
+                { id: node.id },
+              ],
+              padding: 0.25,
+              duration: 240,
+            });
+          }
+        }
+        return;
+      }
       if (
         node.type === 'prometheon-node' &&
         ('Start' in node.data.flowNode.kind ||
           'End' in node.data.flowNode.kind)
       ) {
         selectNode(null);
+        setFocusedConsultTarget(null);
         setSelectedEdgeId(null);
         setQuickAddState(null);
         const initialTurnContainer = turnContainers[0];
@@ -1417,6 +2788,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         return;
       }
       setFlowCheckNotice(null);
+      setFocusedConsultTarget(null);
       setSelectedEdgeId(null);
       setQuickAddState(null);
       selectNode(node.id);
@@ -1429,14 +2801,17 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       onChangeTurnFilter,
       rfInstance,
       flowId,
+      appearancesByAgentId,
+      nodes,
     ],
   );
 
   const onEdgeClick = useCallback(
     (_event: unknown, edge: Edge): void => {
-      if (edge.id.startsWith('__visual_')) {
+      if (edge.id.startsWith(VISUAL_PREFIX)) {
         return;
       }
+      setFocusedConsultTarget(null);
       setSelectedEdgeId(edge.id);
       setQuickAddState(null);
       selectNode(null);
@@ -1449,6 +2824,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     setSelectedEdgeId(null);
     setQuickAddState(null);
     setFlowCheckNotice(null);
+    setFocusedConsultTarget(null);
   }, [selectNode, setSelectedEdgeId, setQuickAddState]);
 
   const handleDragOver = useCallback(
@@ -1672,13 +3048,13 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     [edges, selectedEdgeId],
   );
 
-  const selectedFlowNode = useMemo<FlowNode | null>(
-    () =>
-      selectedNodeId !== null
-        ? (nodes.find((node) => node.id === selectedNodeId) ?? null)
-        : null,
-    [nodes, selectedNodeId],
-  );
+  const selectedAgentTurnCount = useMemo<number>(() => {
+    const agentId = selectedFlowNode?.ui_meta?.agent_id?.trim() ?? '';
+    if (agentId.length === 0) {
+      return 0;
+    }
+    return appearancesByAgentId.get(agentId)?.size ?? 0;
+  }, [selectedFlowNode, appearancesByAgentId]);
 
   const nodeLabelById = useMemo<ReadonlyMap<string, string>>(() => {
     const map = new Map<string, string>();
@@ -1689,7 +3065,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   }, [nodes]);
 
   const hasVisualEndEdge = useMemo<boolean>(
-    () => rfEdges.some((edge) => edge.id === '__visual_turn_to_end__'),
+    () => rfEdges.some((edge) => edge.id === VISUAL_END_EDGE_ID),
     [rfEdges],
   );
 
@@ -1700,8 +3076,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       data-edge-mode={edgeMode}
       data-edge-interaction={edgeInteraction ?? 'OutputHandoff'}
       data-hide-talk-lines={hideTalkLines ? 'true' : 'false'}
+      data-show-data-wires={showAllDataWires ? 'true' : 'false'}
       data-heat-mode={heatMode}
-      data-visual-end-edge-id={hasVisualEndEdge ? '__visual_turn_to_end__' : ''}
+      data-visual-end-edge-id={hasVisualEndEdge ? VISUAL_END_EDGE_ID : ''}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
       onDoubleClick={handleCanvasDoubleClick}
@@ -1736,6 +3113,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               aria-label="Clear flow check focus"
               onClick={(): void => {
                 setFlowCheckNotice(null);
+                setFocusedConsultTarget(null);
                 onChangeTurnFilter?.(null);
               }}
               className="inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded text-emerald-300/80 hover:bg-emerald-500/20 hover:text-emerald-100"
@@ -1781,6 +3159,28 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         >
           <Maximize2 className="h-3 w-3" aria-hidden="true" />
           <span>Fit</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="flow-canvas-toggle-data-wires"
+          aria-pressed={showAllDataWires}
+          title={
+            showAllDataWires
+              ? 'Hide cross-turn broadcast data wires'
+              : 'Show all raw port-to-port data wires'
+          }
+          onClick={(): void => {
+            setShowAllDataWires((prev) => !prev);
+          }}
+          className={
+            showAllDataWires
+              ? 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-sky-500/45 bg-sky-500/15 px-2.5 text-[11px] font-medium text-sky-200 transition-colors hover:bg-sky-500/25'
+              : 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#0b0b0d]/90 px-2.5 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-600 hover:bg-zinc-900 hover:text-zinc-100'
+          }
+        >
+          <Network className="h-3 w-3" aria-hidden="true" />
+          <span>Data wires</span>
         </button>
 
         <div className="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-800 bg-[#0b0b0d]/90 px-2 text-[11px] text-zinc-300">
@@ -2082,6 +3482,15 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           <span className="max-w-44 truncate text-xs font-semibold text-zinc-100">
             {selectedFlowNode.label}
           </span>
+
+          {selectedAgentTurnCount >= 2 ? (
+            <span
+              data-testid="same-agent-multi-turn-badge"
+              className="inline-flex h-6 items-center rounded-full border border-amber-500/35 bg-amber-500/10 px-2 text-[10px] font-medium text-amber-200"
+            >
+              {`Same agent · ${String(selectedAgentTurnCount)} turns`}
+            </span>
+          ) : null}
 
           <button
             type="button"

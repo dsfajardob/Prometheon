@@ -30,7 +30,10 @@ import {
   createParallelFanOutFlow,
   createStarterAgents,
   defaultDefinitionRegistry,
+  deriveEndTerminationTurnId,
+  detectLoopExecutionGroups,
   getHarnessClass,
+  getLoopParentMap,
   listBuiltInFlowGraphTemplates,
   listCliHarnessClasses,
   parseFlowConfigFile,
@@ -46,8 +49,9 @@ import type {
   HarnessConfigApiClient,
   RunEventHandlers,
 } from '@prometheon/domain';
+import { createDefaultPluginRegistry } from '../registry';
 import { FlowWorkbench } from '../FlowWorkbench';
-import { toReactFlowEdge } from '../FlowCanvas';
+import { buildFlowCanvasTopology, toReactFlowEdge } from '../FlowCanvas';
 
 function createMockFlowClient(
   initialFlows: readonly FlowSummary[] = [],
@@ -510,7 +514,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(within(canvas).getByTestId('node-card-agent-qa')).toBeTruthy();
     expect(within(canvas).getByTestId('loop-package-grid-dev-loop')).toBeTruthy();
 
-    // Edge conversions: OutputHandoff (#38bdf8), Conversation (#eab308 dotted), NextRound (#94a3b8 dashed), LoopBack (#f59e0b)
+    // Edge conversions: OutputHandoff (#64748b / #38bdf8 selected), Conversation (#d97706 dotted, no label unless selected), NextRound (#71717a dashed), LoopBack (#d97706)
     const handoffEdge = activeState.edges.find(
       (edge) =>
         edge.kind === 'Forward' &&
@@ -540,20 +544,35 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       nextRoundEdge !== undefined &&
       loopBackEdge !== undefined
     ) {
-      expect(toReactFlowEdge(handoffEdge).style?.stroke).toBe('#38bdf8');
+      expect(toReactFlowEdge(handoffEdge).style?.stroke).toBe('#64748b');
+      expect(toReactFlowEdge(handoffEdge, { selected: true }).style?.stroke).toBe(
+        '#38bdf8',
+      );
+      expect(
+        toReactFlowEdge(handoffEdge, { isInternalLoopEdge: true }).style?.stroke,
+      ).toBe('#94a3b8');
+
       const rfTalk = toReactFlowEdge(conversationEdge);
-      expect(rfTalk.label).toBe('Talk');
-      expect(rfTalk.style?.stroke).toBe('#eab308');
+      expect(rfTalk.label).toBeUndefined();
+      expect(rfTalk.style?.stroke).toBe('#d97706');
       expect(rfTalk.style?.strokeDasharray).toBe('3 4');
+      expect(toReactFlowEdge(conversationEdge, { selected: true }).label).toBe(
+        'Talk',
+      );
 
       const rfNextRound = toReactFlowEdge(nextRoundEdge);
       expect(rfNextRound.label).toBe('next round');
-      expect(rfNextRound.style?.stroke).toBe('#94a3b8');
+      expect(rfNextRound.style?.stroke).toBe('#71717a');
       expect(rfNextRound.style?.strokeDasharray).toBe('6 4');
 
       const rfLoopBack = toReactFlowEdge(loopBackEdge);
-      expect(rfLoopBack.animated).toBe(true);
-      expect(rfLoopBack.style?.stroke).toBe('#f59e0b');
+      expect(rfLoopBack.animated).toBe(false);
+      expect(rfLoopBack.label).toBeUndefined();
+      expect(rfLoopBack.style?.stroke).toBe('#d97706');
+      expect(rfLoopBack.style?.strokeDasharray).toBe('5 4');
+      expect(toReactFlowEdge(loopBackEdge, { selected: true }).label).toBe(
+        'LoopBack',
+      );
     }
 
     // Toggle Hide talk lines
@@ -1584,5 +1603,249 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       screen.getByTestId('flow-template-card-flw_imported_tpl_review'),
     ).toBeTruthy();
     expect(container.querySelector('input[type="password"]')).toBeNull();
+  });
+
+  it('9) renders connected Consult Agent Chips, Same-agent multi-turn identity badges & highlights, Palette In-N-turns pills, Visual Loop Router, and Data wires toggle with Macro Spine', async () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockFlow = createMockFlowClient();
+    const mockHarness = createMockHarnessClient(starterAgents);
+
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockFlow}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+    });
+
+    fireEvent.click(
+      screen.getByTestId('use-flow-template-tpl_software_factory'),
+    );
+    expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+
+    const canvas = screen.getByTestId('flow-canvas');
+
+    // 1. Visual ⇄ ▷ Router renders inside dev-loop and clicking it selects dev-loop
+    const devRouter = within(canvas).getByTestId('visual-loop-router-dev-loop');
+    expect(devRouter.textContent).toContain('⇄ ▷ Router');
+    fireEvent.click(devRouter);
+    expect(useFlowGraphStore.getState().selectedNodeId).toBe('dev-loop');
+    act(() => {
+      useFlowGraphStore.getState().selectNode(null);
+    });
+
+    // 2. Connected Consult Agent Chips render under Turns 1, 2, and 3 while sr-only turn-group-consults-* preserves testids
+    const chipTurn1Backend = within(canvas).getByTestId(
+      'visual-consult-chip-turn_1_spec-backend-dev',
+    );
+    const chipTurn1Frontend = within(canvas).getByTestId(
+      'visual-consult-chip-turn_1_spec-frontend-dev',
+    );
+    const chipTurn2Architect = within(canvas).getByTestId(
+      'visual-consult-chip-turn_2_plan-architect',
+    );
+    const chipTurn3Pm = within(canvas).getByTestId(
+      'visual-consult-chip-turn_3_impl-pm',
+    );
+    expect(chipTurn1Backend.getAttribute('data-agent-id')).toBe(
+      'agt_starter_backend',
+    );
+    expect(chipTurn1Frontend.getAttribute('data-agent-id')).toBe(
+      'agt_starter_frontend',
+    );
+    expect(chipTurn2Architect.getAttribute('data-agent-id')).toBe(
+      'agt_starter_architect',
+    );
+    expect(chipTurn3Pm.getAttribute('data-agent-id')).toBe('agt_starter_pm');
+
+    const srConsultsTurn1 = within(canvas).getByTestId(
+      'turn-group-consults-turn_1_spec',
+    );
+    expect(srConsultsTurn1.className).toContain('sr-only');
+    expect(srConsultsTurn1.textContent).toContain('Backend Dev');
+
+    // 3. Clicking Consult Chip PM highlights all PM working nodes & chips across turns and sets flowCheckNotice without mutating graph
+    const nodeCountBeforeChipClick = useFlowGraphStore.getState().nodes.length;
+    const edgeCountBeforeChipClick = useFlowGraphStore.getState().edges.length;
+    fireEvent.click(chipTurn3Pm);
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(
+      nodeCountBeforeChipClick,
+    );
+    expect(useFlowGraphStore.getState().edges).toHaveLength(
+      edgeCountBeforeChipClick,
+    );
+    const checkChip = screen.getByTestId('flow-canvas-check-chip');
+    expect(checkChip.textContent).toContain('Same agent: PM');
+    expect(checkChip.textContent).toContain('3 turns');
+    expect(chipTurn3Pm.getAttribute('data-same-agent-highlight')).toBe('true');
+    expect(chipTurn3Pm.className).toContain('ring-amber-400/60');
+
+    // 4. Selecting agent-pm shows same-agent-multi-turn-badge in flow-node-quick-bar & highlights PM chips
+    fireEvent.click(within(canvas).getByTestId('node-card-agent-pm'));
+    const quickBar = screen.getByTestId('flow-node-quick-bar');
+    expect(
+      within(quickBar).getByTestId('same-agent-multi-turn-badge').textContent,
+    ).toBe('Same agent · 3 turns');
+    expect(
+      within(canvas)
+        .getByTestId('visual-consult-chip-turn_3_impl-pm')
+        .getAttribute('data-same-agent-highlight'),
+    ).toBe('true');
+
+    // Palette sidebar shows "In 2 turns" badge for PM
+    const paletteSidebar = screen.getByTestId('flow-graph-palette-sidebar');
+    expect(
+      within(paletteSidebar).getByTestId('palette-agent-turns-agt_starter_pm')
+        .textContent,
+    ).toBe('In 2 turns');
+
+    // 5. Data wires toggle defaults to false and toggles raw broadcast wires on/off
+    const dataWiresBtn = screen.getByTestId('flow-canvas-toggle-data-wires');
+    expect(dataWiresBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(canvas.getAttribute('data-show-data-wires')).toBe('false');
+    fireEvent.click(dataWiresBtn);
+    expect(dataWiresBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(canvas.getAttribute('data-show-data-wires')).toBe('true');
+    fireEvent.click(dataWiresBtn);
+    expect(dataWiresBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // 6. Verify topology filtering, Macro Spine (including row-wrap), and Hide talk lines edge behavior
+    const sfGraph = useFlowGraphStore.getState().toFlowGraph();
+    const wrappedGraph: FlowGraph = {
+      ...sfGraph,
+      nodes: sfGraph.nodes.map((node) =>
+        node.ui_meta?.turn_id === 'turn_5_ship'
+          ? {
+              ...node,
+              position: { x: node.position.x - 3000, y: node.position.y + 420 },
+            }
+          : node,
+      ),
+    };
+    const turnContainers = turnRoundFlowEngine.computeTurnGroupContainers(
+      wrappedGraph,
+    );
+    const loopGroups = detectLoopExecutionGroups(
+      wrappedGraph.nodes,
+      wrappedGraph.edges,
+    );
+    const loopGroupMap = new Map(
+      loopGroups.map((g) => [g.loopNodeId, g] as const),
+    );
+    const loopParentMap = getLoopParentMap(loopGroups);
+    const internalLoopIds = new Set(
+      loopGroups.flatMap((g) => g.internalEdgeIds),
+    );
+
+    const readableTopology = buildFlowCanvasTopology({
+      graph: wrappedGraph,
+      turnContainers,
+      endTerminationTurnId: deriveEndTerminationTurnId(wrappedGraph),
+      loopGroups,
+      loopGroupByControllerId: loopGroupMap,
+      loopParentMap,
+      internalLoopEdgeIds: internalLoopIds,
+      availableAgents: starterAgents,
+      liveTurnPositions: new Map(),
+      selectedNodeId: null,
+      selectedEdgeId: null,
+      highlightedAgentId: null,
+      activeRound: null,
+      roundTurnSet: new Set(),
+      hideTalkLines: false,
+      showAllDataWires: false,
+      heatMode: 'none',
+      registry: createDefaultPluginRegistry(),
+    });
+
+    // Cross-turn Workspace broadcast & cross-turn OutputHandoff wires are hidden in readable mode
+    expect(
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-ws-backend'),
+    ).toBe(false);
+    expect(
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-arch-pm'),
+    ).toBe(false);
+    // Intra-turn & NextRound edges remain visible
+    expect(
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-brief-arch'),
+    ).toBe(true);
+    expect(
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-review-writer'),
+    ).toBe(true);
+    // Macro Pipeline Spine arrows connect Start -> Turn 1 -> Turn 2 -> Gate -> Turn 3 -> Turn 4 -> (row-wrap) -> Turn 5 -> End
+    const spineEdges = readableTopology.rfEdges.filter((e) =>
+      e.id.startsWith('__visual_spine__'),
+    );
+    expect(spineEdges.length).toBeGreaterThanOrEqual(5);
+    expect(
+      spineEdges.some((e) => e.id.startsWith('__visual_spine__wrap__')),
+    ).toBe(true);
+    expect(
+      readableTopology.rfEdges.some((e) => e.id === '__visual_turn_to_end__'),
+    ).toBe(true);
+    // Dotted consult curves appear when hideTalkLines=false and disappear when hideTalkLines=true
+    const consultEdgesVisible = readableTopology.rfEdges.filter((e) =>
+      e.id.startsWith('__visual_consult_edge__'),
+    );
+    expect(consultEdgesVisible.length).toBeGreaterThan(0);
+
+    const hiddenTalkTopology = buildFlowCanvasTopology({
+      graph: wrappedGraph,
+      turnContainers,
+      endTerminationTurnId: deriveEndTerminationTurnId(wrappedGraph),
+      loopGroups,
+      loopGroupByControllerId: loopGroupMap,
+      loopParentMap,
+      internalLoopEdgeIds: internalLoopIds,
+      availableAgents: starterAgents,
+      liveTurnPositions: new Map(),
+      selectedNodeId: null,
+      selectedEdgeId: null,
+      highlightedAgentId: null,
+      activeRound: null,
+      roundTurnSet: new Set(),
+      hideTalkLines: true,
+      showAllDataWires: false,
+      heatMode: 'none',
+      registry: createDefaultPluginRegistry(),
+    });
+    expect(
+      hiddenTalkTopology.rfEdges.some((e) =>
+        e.id.startsWith('__visual_consult_edge__'),
+      ),
+    ).toBe(false);
+
+    // Raw Data wires mode shows all broadcast wires again
+    const rawWiresTopology = buildFlowCanvasTopology({
+      graph: wrappedGraph,
+      turnContainers,
+      endTerminationTurnId: deriveEndTerminationTurnId(wrappedGraph),
+      loopGroups,
+      loopGroupByControllerId: loopGroupMap,
+      loopParentMap,
+      internalLoopEdgeIds: internalLoopIds,
+      availableAgents: starterAgents,
+      liveTurnPositions: new Map(),
+      selectedNodeId: null,
+      selectedEdgeId: null,
+      highlightedAgentId: null,
+      activeRound: null,
+      roundTurnSet: new Set(),
+      hideTalkLines: false,
+      showAllDataWires: true,
+      heatMode: 'none',
+      registry: createDefaultPluginRegistry(),
+    });
+    expect(
+      rawWiresTopology.rfEdges.some((e) => e.id === 'edge-sf-ws-backend'),
+    ).toBe(true);
+    expect(
+      rawWiresTopology.rfEdges.some((e) => e.id === 'edge-sf-arch-pm'),
+    ).toBe(true);
   });
 });

@@ -14,11 +14,11 @@ interface TonePalette {
 }
 
 const PREVIEW_TONES: readonly TonePalette[] = [
-  { stroke: 'rgba(99, 102, 241, 0.45)', fill: '#121521', label: '#a5b4fc' },
-  { stroke: 'rgba(139, 92, 246, 0.45)', fill: '#171321', label: '#c4b5fd' },
-  { stroke: 'rgba(16, 185, 129, 0.45)', fill: '#101c17', label: '#6ee7b7' },
-  { stroke: 'rgba(245, 158, 11, 0.45)', fill: '#1e1811', label: '#fcd34d' },
-  { stroke: 'rgba(14, 165, 233, 0.45)', fill: '#111922', label: '#7dd3fc' },
+  { stroke: 'rgba(255, 255, 255, 0.12)', fill: '#131418', label: '#a1a1aa' },
+  { stroke: 'rgba(255, 255, 255, 0.12)', fill: '#131418', label: '#a1a1aa' },
+  { stroke: 'rgba(16, 185, 129, 0.3)', fill: '#131418', label: '#6ee7b7' },
+  { stroke: 'rgba(217, 119, 6, 0.3)', fill: '#131418', label: '#fbbf24' },
+  { stroke: 'rgba(255, 255, 255, 0.12)', fill: '#131418', label: '#a1a1aa' },
 ];
 
 function getTonePalette(index: number): TonePalette {
@@ -26,9 +26,9 @@ function getTonePalette(index: number): TonePalette {
   const idx = ((index % len) + len) % len;
   return (
     PREVIEW_TONES[idx] ?? {
-      stroke: 'rgba(99, 102, 241, 0.45)',
-      fill: '#121521',
-      label: '#a5b4fc',
+      stroke: 'rgba(255, 255, 255, 0.12)',
+      fill: '#131418',
+      label: '#a1a1aa',
     }
   );
 }
@@ -170,8 +170,8 @@ export function MiniFlowGraphPreview(
                 width={String(Math.max(8, boxWidth - 10))}
                 height="20"
                 rx="3"
-                fill="rgba(245, 158, 11, 0.08)"
-                stroke="#f59e0b"
+                fill="rgba(217, 119, 6, 0.08)"
+                stroke="rgba(217, 119, 6, 0.65)"
                 strokeWidth="1"
                 strokeDasharray="3 2"
               />
@@ -207,10 +207,10 @@ export function MiniFlowGraphPreview(
         <path
           d="M 88 58 Q 160 65 232 58"
           fill="none"
-          stroke="#eab308"
+          stroke="#d97706"
           strokeWidth="1"
           strokeDasharray="2 3"
-          opacity="0.75"
+          opacity="0.7"
         />
       ) : null}
 

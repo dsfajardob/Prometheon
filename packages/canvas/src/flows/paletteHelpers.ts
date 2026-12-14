@@ -64,8 +64,8 @@ export function allocateNextPalettePosition(
   const col = existingCount % 4;
   const row = Math.floor(existingCount / 4) % 4;
   return {
-    x: 120 + col * 140,
-    y: 120 + row * 120,
+    x: 120 + col * 252,
+    y: 120 + row * 136,
   };
 }
 
