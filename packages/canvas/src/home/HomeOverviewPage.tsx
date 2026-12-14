@@ -23,24 +23,24 @@ import {
 } from '@prometheon/domain';
 import type { AttentionResolutionDecision } from '@prometheon/domain';
 import {
-  Badge,
+  ActionMenu,
   Button,
+  DropdownMenuItem,
   ErrorBanner,
   FieldErrorText,
   FolderPickerModal,
+  PageContainer,
+  PageHeader,
+  SectionHeading,
+  StatTile,
 } from '@prometheon/ui';
 import {
-  AlertCircle,
-  ArrowRight,
-  Clock,
   Folder,
   FolderOpen,
-  FolderPlus,
   GitBranch,
   HardDrive,
   Play,
-  Sparkles,
-  Trash2,
+  Plus,
 } from 'lucide-react';
 import {
   buildInputClassName,
@@ -453,133 +453,317 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   return (
     <main
       data-testid="home-overview-page"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background px-8 py-7 text-foreground"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
     >
-      <div className="mx-auto max-w-5xl space-y-8">
-        {/* Top Header */}
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-6">
-          <div className="space-y-1.5">
-            <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-              Home
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              Human decisions, active sessions, 30-day pulse, and project
-              workspaces.
-            </p>
-          </div>
+      <PageContainer>
+        <PageHeader
+          title="Home"
+          actions={
+            <>
+              <Button
+                variant="secondary"
+                size="md"
+                ariaPressed={isCreateFormVisible}
+                onClick={(): void => {
+                  setShowNewProjectForm((prev) => !prev);
+                }}
+                testId="home-open-project-button"
+              >
+                <FolderOpen aria-hidden="true" />
+                <span>Open project</span>
+              </Button>
+              <Button
+                variant="primary"
+                size="md"
+                onClick={(): void => {
+                  onOpenNewSession?.();
+                }}
+                testId="home-new-session-button"
+              >
+                <Plus aria-hidden="true" />
+                <span>New session</span>
+              </Button>
+            </>
+          }
+        />
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Button
-              variant="secondary"
-              size="md"
-              onClick={(): void => {
-                setShowNewProjectForm((prev) => !prev);
-              }}
-              testId="home-open-project-button"
-            >
-              <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>+ Open project</span>
-            </Button>
+        {resolvedErrorMessage !== null ? (
+          <ErrorBanner
+            title="Project workspace error"
+            messages={[resolvedErrorMessage]}
+            onDismiss={handleDismissError}
+            testId="project-home-error-banner"
+          />
+        ) : null}
 
-            <Button
-              variant="primary"
-              size="md"
-              onClick={(): void => {
-                onOpenNewSession?.();
-              }}
-              testId="home-new-session-button"
+        {isCreateFormVisible ? (
+          <section
+            data-testid="new-project-form-panel"
+            aria-labelledby="home-new-project-heading"
+            className="rounded-lg border border-border bg-card p-5 shadow-card"
+          >
+            <div className="mb-4 space-y-0.5">
+              <h2
+                id="home-new-project-heading"
+                className="text-sm font-semibold tracking-tight text-card-foreground"
+              >
+                Open a folder as a project
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Prometheon keeps its metadata in FLOW_DATA_DIR, so your folder
+                stays clean.
+              </p>
+            </div>
+
+            <form
+              onSubmit={handleProjectFormSubmit}
+              noValidate
+              className="space-y-4"
+              data-testid="new-project-form"
             >
-              <span>+ New session</span>
-            </Button>
-          </div>
-        </header>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor="home-new-project-root-path"
+                    className="flex items-center gap-1 text-xs font-medium text-foreground"
+                  >
+                    <span>Workspace root folder</span>
+                    <span aria-hidden="true" className="text-status-error">
+                      *
+                    </span>
+                  </label>
+                  <div className="flex items-stretch gap-2">
+                    <input
+                      id="home-new-project-root-path"
+                      name="root_path"
+                      type="text"
+                      required
+                      value={rootPath}
+                      disabled={submittingProject}
+                      onChange={(event: ChangeEvent<HTMLInputElement>): void => {
+                        setRootPath(event.currentTarget.value);
+                        clearLocalFieldError('root_path');
+                      }}
+                      placeholder="/Users/you/projects/my-workspace"
+                      aria-invalid={rootPathError !== undefined}
+                      aria-describedby={
+                        rootPathError !== undefined
+                          ? 'home-new-project-root-path-hint new-project-root-path-error'
+                          : 'home-new-project-root-path-hint'
+                      }
+                      className={buildInputClassName(
+                        rootPathError !== undefined,
+                        'font-mono text-xs',
+                      )}
+                    />
+                    {/* Raw button so it stretches to the field's height. */}
+                    <button
+                      type="button"
+                      disabled={submittingProject}
+                      data-testid="browse-root-folder-button"
+                      onClick={(): void => {
+                        setIsFolderPickerOpen(true);
+                      }}
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-secondary px-3 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      Browse…
+                    </button>
+                  </div>
+                  <p
+                    id="home-new-project-root-path-hint"
+                    className="text-[11px] leading-4 text-muted-foreground"
+                  >
+                    Any writable local folder, Git or not.
+                  </p>
+                  <FieldErrorText
+                    id="new-project-root-path-error"
+                    message={rootPathError}
+                    testId="new-project-root-path-error"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor="home-new-project-name"
+                    className="flex items-center gap-1 text-xs font-medium text-foreground"
+                  >
+                    <span>Project name</span>
+                    <span aria-hidden="true" className="text-status-error">
+                      *
+                    </span>
+                  </label>
+                  <input
+                    id="home-new-project-name"
+                    name="name"
+                    type="text"
+                    required
+                    value={name}
+                    disabled={submittingProject}
+                    onChange={(event: ChangeEvent<HTMLInputElement>): void => {
+                      setName(event.currentTarget.value);
+                      clearLocalFieldError('name');
+                    }}
+                    placeholder="e.g., Prometheon Web App"
+                    aria-invalid={nameError !== undefined}
+                    {...(nameError !== undefined
+                      ? { 'aria-describedby': 'new-project-name-error' }
+                      : {})}
+                    className={buildInputClassName(nameError !== undefined)}
+                  />
+                  <FieldErrorText
+                    id="new-project-name-error"
+                    message={nameError}
+                    testId="new-project-name-error"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor="home-new-project-description"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    Description
+                  </label>
+                  <input
+                    id="home-new-project-description"
+                    name="description"
+                    type="text"
+                    value={description}
+                    disabled={submittingProject}
+                    onChange={(event: ChangeEvent<HTMLInputElement>): void => {
+                      setDescription(event.currentTarget.value);
+                      clearLocalFieldError('description');
+                    }}
+                    placeholder="Short summary of this workspace"
+                    aria-invalid={descriptionError !== undefined}
+                    {...(descriptionError !== undefined
+                      ? {
+                          'aria-describedby': 'new-project-description-error',
+                        }
+                      : {})}
+                    className={buildInputClassName(
+                      descriptionError !== undefined,
+                    )}
+                  />
+                  <FieldErrorText
+                    id="new-project-description-error"
+                    message={descriptionError}
+                    testId="new-project-description-error"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor="home-new-project-subdir"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    Asset output subfolder
+                  </label>
+                  <input
+                    id="home-new-project-subdir"
+                    name="asset_output_subdir"
+                    type="text"
+                    value={assetOutputSubdir}
+                    disabled={submittingProject}
+                    onChange={(event: ChangeEvent<HTMLInputElement>): void => {
+                      setAssetOutputSubdir(event.currentTarget.value);
+                      clearLocalFieldError('asset_output_subdir');
+                    }}
+                    placeholder="outputs"
+                    aria-invalid={subdirError !== undefined}
+                    {...(subdirError !== undefined
+                      ? { 'aria-describedby': 'new-project-subdir-error' }
+                      : {})}
+                    className={buildInputClassName(
+                      subdirError !== undefined,
+                      'font-mono text-xs',
+                    )}
+                  />
+                  <FieldErrorText
+                    id="new-project-subdir-error"
+                    message={subdirError}
+                    testId="new-project-subdir-error"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="md"
+                  onClick={(): void => {
+                    setShowNewProjectForm(false);
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  size="md"
+                  disabled={submittingProject}
+                  testId="create-project-submit"
+                >
+                  {submittingProject ? 'Creating project…' : 'Create project'}
+                </Button>
+              </div>
+            </form>
+          </section>
+        ) : null}
 
         {/* 1. Needs you */}
         <section
           data-testid="home-section-needs-you"
-          aria-labelledby="home-needs-you-heading"
-          className="space-y-3"
+          aria-label="Needs you"
+          className="space-y-2"
         >
-          <div className="flex items-center gap-2.5">
-            <h2
-              id="home-needs-you-heading"
-              className="text-sm font-semibold tracking-tight text-foreground"
-            >
-              Needs you
-            </h2>
-            <Badge
-              tone={attentionItems.length > 0 ? 'warning' : 'neutral'}
-              testId="home-needs-you-count"
-              className="tabular-nums"
-            >
-              {String(attentionItems.length)}
-            </Badge>
-          </div>
+          <SectionHeading
+            title="Needs you"
+            count={attentionItems.length > 0 ? attentionItems.length : undefined}
+            countTestId="home-needs-you-count"
+          />
 
           {attentionItems.length === 0 ? (
-            <div
+            <p
               data-testid="home-needs-you-empty"
-              className="rounded-xl border border-border bg-card px-4 py-3.5 text-xs text-muted-foreground shadow-2xs"
+              className="text-[13px] text-muted-foreground"
             >
-              Nothing waiting on you right now.
-            </div>
+              Nothing is waiting on you.
+            </p>
           ) : (
-            <div className="space-y-2">
+            <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
               {attentionItems.map((item) => {
                 const resolution = getAttentionDecision(item.kind);
                 const isResolving = resolvingAttentionId === item.id;
                 const hasSessionTarget = item.session_id.trim().length > 0;
 
                 return (
-                  <div
+                  <li
                     key={item.id}
                     data-testid={`attention-item-${item.id}`}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-2xs transition-colors hover:border-border-strong"
+                    className="flex items-center gap-3 px-4 py-3"
                   >
-                    <div className="flex min-w-0 flex-1 items-start gap-3">
-                      <span
-                        aria-hidden="true"
-                        className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${getAttentionDotClass(item.kind)}`}
-                      />
-                      <div className="min-w-0 space-y-1.5">
-                        <p className="text-sm font-medium text-card-foreground">
-                          {item.sentence}
-                        </p>
-                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                          <Badge tone="neutral">{item.project_name}</Badge>
-                          <span className="truncate rounded-md border border-border bg-muted px-2 py-0.5 text-secondary-foreground">
-                            {item.session_title}
-                          </span>
-                          <span className="inline-flex items-center gap-1 tabular-nums text-muted-foreground">
-                            <Clock className="h-3 w-3" aria-hidden="true" />
-                            <span>
-                              {formatRelativeTime(item.waiting_since_utc_ms)}
-                            </span>
-                          </span>
-                        </div>
-                      </div>
+                    <span
+                      aria-hidden="true"
+                      className={`size-2 shrink-0 rounded-full ${getAttentionDotClass(item.kind)}`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13px] font-medium text-card-foreground">
+                        {item.sentence}
+                      </p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {`${item.project_name} · ${item.session_title} · `}
+                        <span className="tabular-nums">
+                          {formatRelativeTime(item.waiting_since_utc_ms)}
+                        </span>
+                      </p>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
-                      {resolution !== null && onResolveAttention !== undefined ? (
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          disabled={isResolving}
-                          testId={`attention-resolve-${item.id}`}
-                          onClick={(): void => {
-                            void handleResolveClick(item, resolution.decision);
-                          }}
-                        >
-                          <span>
-                            {isResolving ? 'Working...' : resolution.label}
-                          </span>
-                        </Button>
-                      ) : null}
-
+                    <div className="flex shrink-0 items-center gap-1.5">
                       {hasSessionTarget ? (
                         <Button
-                          variant="secondary"
+                          variant="ghost"
                           size="sm"
                           testId={`attention-open-session-${item.id}`}
                           onClick={(): void => {
@@ -591,263 +775,186 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                             );
                           }}
                         >
-                          <span>Open session</span>
+                          Open session
+                        </Button>
+                      ) : null}
+
+                      {resolution !== null && onResolveAttention !== undefined ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={isResolving}
+                          testId={`attention-resolve-${item.id}`}
+                          onClick={(): void => {
+                            void handleResolveClick(item, resolution.decision);
+                          }}
+                        >
+                          {isResolving ? 'Working…' : resolution.label}
                         </Button>
                       ) : null}
                     </div>
-                  </div>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
           )}
         </section>
 
         {/* 2. Continue */}
         <section
           data-testid="home-section-continue"
-          aria-labelledby="home-continue-heading"
-          className="space-y-3"
+          aria-label="Continue"
+          className="space-y-2"
         >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <h2
-                id="home-continue-heading"
-                className="text-sm font-semibold tracking-tight text-foreground"
-              >
-                Continue
-              </h2>
-              <Badge tone="neutral" className="tabular-nums">
-                {String(displayedSessions.length)}
-              </Badge>
-            </div>
-          </div>
+          <SectionHeading
+            title="Continue"
+            count={
+              displayedSessions.length > 0 ? displayedSessions.length : undefined
+            }
+          />
 
           {displayedSessions.length === 0 ? (
-            <div
+            <p
               data-testid="home-continue-empty"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-4 text-xs text-muted-foreground shadow-2xs"
+              className="text-[13px] text-muted-foreground"
             >
-              <span>
-                No active sessions yet. Start a new session to orchestrate a
-                team or single agent.
-              </span>
-              {onOpenNewSession !== undefined ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={onOpenNewSession}
-                >
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Start session</span>
-                </Button>
-              ) : null}
-            </div>
+              No sessions yet. Start one to put an agent or a team to work.
+            </p>
           ) : (
-            <div className="space-y-2.5">
+            <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
               {displayedSessions.map((session) => {
-                const totalCards = session.cards.length;
-                const doneCards = session.cards.filter(
-                  (card) => card.column === 'Done',
-                ).length;
-                const totalTurns = session.turns.length;
-                const doneTurns = session.turns.filter(
-                  (turn) => turn.status === 'Done' || turn.status === 'Skipped',
-                ).length;
-                const progressLabel =
-                  totalCards > 0
-                    ? `${String(doneCards)}/${String(totalCards)} cards`
-                    : `${String(doneTurns)}/${String(totalTurns)} turns`;
                 const standSummary = describeSessionStand(session);
 
                 return (
-                  <div
+                  <li
                     key={session.id}
                     data-testid={`home-continue-card-${session.id}`}
-                    className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3.5 shadow-2xs transition-colors hover:border-border-strong lg:flex-row lg:items-center lg:justify-between"
+                    className="flex items-center gap-3 px-4 py-3"
                   >
-                    <div className="min-w-0 flex-1 space-y-2">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <span
-                          aria-hidden="true"
-                          className={`h-2 w-2 shrink-0 rounded-full ${getSessionStatusLightClass(session.status)}`}
-                        />
-                        <button
-                          type="button"
-                          onClick={(): void => {
-                            onOpenSession(session.id);
-                          }}
-                          className="min-w-0 truncate text-left text-sm font-semibold text-card-foreground hover:text-primary"
-                        >
-                          {session.title}
-                        </button>
-                        <Badge tone="neutral">{session.project_name}</Badge>
-                        {session.current_round > 0 ? (
-                          <span className="rounded-full border border-border bg-muted px-2 py-0.5 font-mono text-[10px] tabular-nums text-secondary-foreground">
-                            {`Round ${String(session.current_round)}`}
-                          </span>
-                        ) : null}
-                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                          {progressLabel}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-3">
-                        {/* Clickable personalized turn dot strip */}
-                        {session.turns.length > 0 ? (
-                          <div
-                            role="group"
-                            aria-label={`Turns for ${session.title}`}
-                            className="flex items-center gap-1.5 rounded-lg border border-border bg-muted px-2.5 py-1"
-                          >
-                            {session.turns.map((turn) => {
-                              const isCurrent =
-                                turn.id === session.active_turn_id ||
-                                turn.status === 'Running' ||
-                                turn.status === 'WaitingForYou';
-                              return (
-                                <button
-                                  key={turn.id}
-                                  type="button"
-                                  title={`${turn.title} (${turn.status})`}
-                                  aria-label={`Open turn ${turn.title}`}
-                                  data-testid={`continue-turn-dot-${session.id}-${turn.id}`}
-                                  onClick={(): void => {
-                                    onOpenSession(session.id, 'turn');
-                                  }}
-                                  className="inline-flex cursor-pointer items-center justify-center p-0.5 transition-transform hover:scale-125"
-                                >
-                                  <span
-                                    className={getTurnDotClass(turn, isCurrent)}
-                                  />
-                                </button>
-                              );
-                            })}
-                          </div>
-                        ) : null}
-
-                        <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                          {standSummary}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-2">
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        testId={`home-continue-session-${session.id}`}
+                    <span
+                      aria-hidden="true"
+                      className={`size-2 shrink-0 rounded-full ${getSessionStatusLightClass(session.status)}`}
+                    />
+                    <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
+                      <button
+                        type="button"
+                        title={session.title}
                         onClick={(): void => {
                           onOpenSession(session.id);
                         }}
+                        className="min-w-0 max-w-[60%] shrink-0 cursor-pointer truncate rounded-sm text-left text-[13px] font-medium text-card-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                       >
-                        <Play className="h-3 w-3" aria-hidden="true" />
-                        <span>Continue</span>
-                      </Button>
+                        {session.title}
+                      </button>
+                      <span
+                        title={`${session.project_name} · ${standSummary}`}
+                        className="min-w-0 truncate text-xs tabular-nums text-muted-foreground"
+                      >
+                        {`${session.project_name} · ${standSummary}`}
+                      </span>
                     </div>
-                  </div>
+
+                    {session.turns.length > 0 ? (
+                      <div
+                        role="group"
+                        aria-label={`Turns for ${session.title}`}
+                        className="hidden shrink-0 items-center gap-0.5 sm:flex"
+                      >
+                        {session.turns.map((turn) => {
+                          const isCurrent =
+                            turn.id === session.active_turn_id ||
+                            turn.status === 'Running' ||
+                            turn.status === 'WaitingForYou';
+                          return (
+                            <button
+                              key={turn.id}
+                              type="button"
+                              title={`${turn.title} (${turn.status})`}
+                              aria-label={`Open turn ${turn.title}`}
+                              data-testid={`continue-turn-dot-${session.id}-${turn.id}`}
+                              onClick={(): void => {
+                                onOpenSession(session.id, 'turn');
+                              }}
+                              className="inline-flex size-4 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                            >
+                              <span className={getTurnDotClass(turn, isCurrent)} />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      testId={`home-continue-session-${session.id}`}
+                      onClick={(): void => {
+                        onOpenSession(session.id);
+                      }}
+                    >
+                      <Play aria-hidden="true" />
+                      <span>Continue</span>
+                    </Button>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
           )}
         </section>
 
         {/* 3. The last 30 days */}
         <section
           data-testid="home-section-last-30-days"
-          aria-labelledby="home-last-30-days-heading"
-          className="space-y-3"
+          aria-label="The last 30 days"
+          className="space-y-2"
         >
-          <div className="flex items-center justify-between gap-2">
-            <h2
-              id="home-last-30-days-heading"
-              className="text-sm font-semibold tracking-tight text-foreground"
-            >
-              The last 30 days
-            </h2>
-            <span className="text-[11px] text-muted-foreground">
-              Rolling 30-day workspace activity
-            </span>
-          </div>
+          <SectionHeading
+            title="The last 30 days"
+          />
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-            <div className="rounded-xl border border-border bg-card p-3.5 shadow-2xs">
-              <p className="text-[11px] font-medium text-muted-foreground">
-                Sessions
-              </p>
-              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-card-foreground">
-                {`${String(overview.completedSessions)} / ${String(overview.totalSessions)}`}
-              </p>
-              <p className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
-                {`${String(overview.activeSessions)} active`}
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-border bg-card p-3.5 shadow-2xs">
-              <p className="text-[11px] font-medium text-muted-foreground">
-                Turns executed
-              </p>
-              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-card-foreground">
-                {String(overview.turnsCompleted)}
-              </p>
-              <p className="mt-0.5 text-[11px] text-muted-foreground">
-                Completed turns
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-border bg-card p-3.5 shadow-2xs">
-              <p className="text-[11px] font-medium text-muted-foreground">
-                Cards delivered
-              </p>
-              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-card-foreground">
-                {`${String(overview.cardsDone)} / ${String(overview.cardsTotal)}`}
-              </p>
-              <p className="mt-0.5 text-[11px] text-muted-foreground">
-                Board progress
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-border bg-card p-3.5 shadow-2xs">
-              <p className="text-[11px] font-medium text-muted-foreground">
-                Tokens
-              </p>
-              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-card-foreground">
-                {formatCompactTokens(
-                  overview.totalInputTokens + overview.totalOutputTokens,
-                )}
-              </p>
-              <p className="mt-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-                {`${formatCompactTokens(overview.totalInputTokens)} in · ${formatCompactTokens(overview.totalOutputTokens)} out`}
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-border bg-card p-3.5 shadow-2xs">
-              <p className="text-[11px] font-medium text-muted-foreground">
-                Cost
-              </p>
-              <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-card-foreground">
-                {`$${overview.billedUsd.toFixed(2)} CLI`}
-              </p>
-              <p className="mt-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-                {`$${overview.apiEquivalentUsd.toFixed(2)} API-eq`}
-              </p>
-            </div>
+            <StatTile
+              label="Sessions completed"
+              value={`${String(overview.completedSessions)} / ${String(overview.totalSessions)}`}
+              hint={`${String(overview.activeSessions)} active`}
+            />
+            <StatTile
+              label="Turns completed"
+              value={String(overview.turnsCompleted)}
+            />
+            <StatTile
+              label="Cards done"
+              value={`${String(overview.cardsDone)} / ${String(overview.cardsTotal)}`}
+            />
+            <StatTile
+              label="Tokens"
+              value={formatCompactTokens(
+                overview.totalInputTokens + overview.totalOutputTokens,
+              )}
+              hint={`${formatCompactTokens(overview.totalInputTokens)} in · ${formatCompactTokens(overview.totalOutputTokens)} out`}
+            />
+            <StatTile
+              label="Cost"
+              value={
+                <>
+                  {`$${overview.billedUsd.toFixed(2)}`}{' '}
+                  <span className="text-xs font-normal tracking-normal text-muted-foreground">
+                    CLI
+                  </span>
+                </>
+              }
+              hint={`$${overview.apiEquivalentUsd.toFixed(2)} API-eq`}
+            />
           </div>
 
-          {/* 30-day sparkline + What happened feed */}
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-5">
-            <div className="flex flex-col justify-between rounded-xl border border-border bg-card p-4 shadow-2xs lg:col-span-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-card-foreground">
-                  Daily activity
-                </span>
-                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                  30 days
-                </span>
-              </div>
-
+            <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-card lg:col-span-2">
+              <h3 className="text-xs font-medium text-muted-foreground">
+                Daily activity
+              </h3>
               <div
                 aria-label="30-day daily activity sparkline"
-                className="mt-4 flex h-16 items-end gap-1"
+                className="flex h-16 items-end gap-1"
               >
                 {overview.dailyBuckets.map((bucket) => {
                   const score =
@@ -856,7 +963,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       : bucket.turnsCompleted * 1000;
                   const heightPercent =
                     score === 0
-                      ? 8
+                      ? 6
                       : Math.max(
                           18,
                           Math.round((score / maxBucketActivity) * 100),
@@ -871,7 +978,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       className={
                         hasActivity
                           ? 'flex-1 rounded-xs bg-primary/85 transition-colors hover:bg-primary'
-                          : 'flex-1 rounded-xs bg-muted'
+                          : 'flex-1 rounded-xs bg-accent'
                       }
                     />
                   );
@@ -879,13 +986,13 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               </div>
             </div>
 
-            <div className="rounded-xl border border-border bg-card p-4 shadow-2xs lg:col-span-3">
-              <p className="mb-2.5 text-xs font-medium text-card-foreground">
+            <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-card lg:col-span-3">
+              <h3 className="text-xs font-medium text-muted-foreground">
                 What happened
-              </p>
+              </h3>
               {overview.recentActivity.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  No turn activity recorded in the last 30 days.
+                <p className="text-[13px] text-muted-foreground">
+                  No turn activity in the last 30 days.
                 </p>
               ) : (
                 <ul className="space-y-1.5">
@@ -895,7 +1002,10 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       className="flex items-center justify-between gap-3 text-xs"
                     >
                       <div className="flex min-w-0 flex-1 items-center gap-2">
-                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-idle" />
+                        <span
+                          aria-hidden="true"
+                          className="size-1.5 shrink-0 rounded-full bg-status-idle"
+                        />
                         <span className="truncate text-card-foreground">
                           {entry.text}
                         </span>
@@ -905,7 +1015,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                         onClick={(): void => {
                           onOpenSession(entry.sessionId);
                         }}
-                        className="shrink-0 truncate text-[11px] text-muted-foreground hover:text-foreground"
+                        className="max-w-[40%] shrink-0 cursor-pointer truncate text-[11px] text-muted-foreground transition-colors hover:text-foreground"
                       >
                         {entry.sessionTitle}
                       </button>
@@ -920,295 +1030,30 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
         {/* 4. Projects */}
         <section
           data-testid="home-section-projects"
-          aria-labelledby="home-projects-heading"
-          className="space-y-3"
+          aria-label="Projects"
+          className="space-y-2"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <h2
-                id="home-projects-heading"
-                className="text-sm font-semibold tracking-tight text-foreground"
-              >
-                Projects
-              </h2>
-              <Badge
-                tone="neutral"
-                testId="project-count-badge"
-                className="tabular-nums"
-              >
-                {String(sortedProjects.length)}
-              </Badge>
-            </div>
-
-            <Button
-              variant="secondary"
-              size="sm"
-              testId="toggle-new-project-form"
-              onClick={(): void => {
-                setShowNewProjectForm((prev) => !prev);
-              }}
-            >
-              <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isCreateFormVisible ? 'Hide form' : '+ New project'}</span>
-            </Button>
-          </div>
-
-          {resolvedErrorMessage !== null ? (
-            <ErrorBanner
-              title="Project Workspace Error"
-              messages={[resolvedErrorMessage]}
-              onDismiss={handleDismissError}
-              testId="project-home-error-banner"
-            />
-          ) : null}
-
-          {isCreateFormVisible ? (
-            <div
-              data-testid="new-project-form-panel"
-              className="rounded-xl border border-border bg-card p-5 shadow-2xs"
-            >
-              <div className="mb-4 flex items-center justify-between gap-2 border-b border-border pb-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-card-foreground">
-                    Open Folder / New Project
-                  </h3>
-                  <p className="text-xs text-muted-foreground">
-                    Orchestrator metadata stays in FLOW_DATA_DIR — your folder
-                    remains clean.
-                  </p>
-                </div>
-              </div>
-
-              <form
-                onSubmit={handleProjectFormSubmit}
-                noValidate
-                className="space-y-4"
-                data-testid="new-project-form"
-              >
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="home-new-project-name"
-                      className="flex items-center gap-1 text-xs font-medium text-foreground"
-                    >
-                      <span>Project Name</span>
-                      <span aria-hidden="true" className="text-status-error">
-                        *
-                      </span>
-                    </label>
-                    <input
-                      id="home-new-project-name"
-                      name="name"
-                      type="text"
-                      required
-                      value={name}
-                      disabled={submittingProject}
-                      onChange={(event: ChangeEvent<HTMLInputElement>): void => {
-                        setName(event.currentTarget.value);
-                        clearLocalFieldError('name');
-                      }}
-                      placeholder="e.g., Prometheon Web App"
-                      aria-invalid={nameError !== undefined}
-                      {...(nameError !== undefined
-                        ? { 'aria-describedby': 'new-project-name-error' }
-                        : {})}
-                      className={buildInputClassName(nameError !== undefined)}
-                    />
-                    <FieldErrorText
-                      id="new-project-name-error"
-                      message={nameError}
-                      testId="new-project-name-error"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="home-new-project-root-path"
-                      className="flex items-center gap-1 text-xs font-medium text-foreground"
-                    >
-                      <span>Workspace Root Folder</span>
-                      <span aria-hidden="true" className="text-status-error">
-                        *
-                      </span>
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        id="home-new-project-root-path"
-                        name="root_path"
-                        type="text"
-                        required
-                        value={rootPath}
-                        disabled={submittingProject}
-                        onChange={(
-                          event: ChangeEvent<HTMLInputElement>,
-                        ): void => {
-                          setRootPath(event.currentTarget.value);
-                          clearLocalFieldError('root_path');
-                        }}
-                        placeholder="/Users/you/projects/my-workspace"
-                        aria-invalid={rootPathError !== undefined}
-                        aria-describedby={
-                          rootPathError !== undefined
-                            ? 'home-new-project-root-path-hint new-project-root-path-error'
-                            : 'home-new-project-root-path-hint'
-                        }
-                        className={buildInputClassName(
-                          rootPathError !== undefined,
-                          'font-mono text-xs',
-                        )}
-                      />
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="md"
-                        disabled={submittingProject}
-                        testId="browse-root-folder-button"
-                        onClick={(): void => {
-                          setIsFolderPickerOpen(true);
-                        }}
-                        className="shrink-0"
-                      >
-                        Browse...
-                      </Button>
-                    </div>
-                    <p
-                      id="home-new-project-root-path-hint"
-                      className="text-[11px] leading-4 text-muted-foreground"
-                    >
-                      Existing writable local folder (Git or non-Git).
-                    </p>
-                    <FieldErrorText
-                      id="new-project-root-path-error"
-                      message={rootPathError}
-                      testId="new-project-root-path-error"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="home-new-project-description"
-                      className="text-xs font-medium text-foreground"
-                    >
-                      Description
-                    </label>
-                    <input
-                      id="home-new-project-description"
-                      name="description"
-                      type="text"
-                      value={description}
-                      disabled={submittingProject}
-                      onChange={(event: ChangeEvent<HTMLInputElement>): void => {
-                        setDescription(event.currentTarget.value);
-                        clearLocalFieldError('description');
-                      }}
-                      placeholder="Short summary of this workspace"
-                      aria-invalid={descriptionError !== undefined}
-                      {...(descriptionError !== undefined
-                        ? {
-                            'aria-describedby':
-                              'new-project-description-error',
-                          }
-                        : {})}
-                      className={buildInputClassName(
-                        descriptionError !== undefined,
-                      )}
-                    />
-                    <FieldErrorText
-                      id="new-project-description-error"
-                      message={descriptionError}
-                      testId="new-project-description-error"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="home-new-project-subdir"
-                      className="text-xs font-medium text-foreground"
-                    >
-                      Asset Output Subfolder
-                    </label>
-                    <input
-                      id="home-new-project-subdir"
-                      name="asset_output_subdir"
-                      type="text"
-                      value={assetOutputSubdir}
-                      disabled={submittingProject}
-                      onChange={(event: ChangeEvent<HTMLInputElement>): void => {
-                        setAssetOutputSubdir(event.currentTarget.value);
-                        clearLocalFieldError('asset_output_subdir');
-                      }}
-                      placeholder="outputs"
-                      aria-invalid={subdirError !== undefined}
-                      {...(subdirError !== undefined
-                        ? { 'aria-describedby': 'new-project-subdir-error' }
-                        : {})}
-                      className={buildInputClassName(
-                        subdirError !== undefined,
-                        'font-mono text-xs',
-                      )}
-                    />
-                    <FieldErrorText
-                      id="new-project-subdir-error"
-                      message={subdirError}
-                      testId="new-project-subdir-error"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={(): void => {
-                      setShowNewProjectForm(false);
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    disabled={submittingProject}
-                    testId="create-project-submit"
-                  >
-                    <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>
-                      {submittingProject
-                        ? 'Creating Project...'
-                        : 'Create Project'}
-                    </span>
-                  </Button>
-                </div>
-              </form>
-            </div>
-          ) : null}
+          <SectionHeading
+            title="Projects"
+            count={sortedProjects.length > 0 ? sortedProjects.length : undefined}
+            countTestId="project-count-badge"
+          />
 
           {loadingProjects ? (
             <p
               data-testid="projects-loading"
-              className="py-4 text-xs text-muted-foreground"
+              className="text-[13px] text-muted-foreground"
             >
-              Loading saved project workspaces...
+              Loading projects…
             </p>
           ) : sortedProjects.length === 0 ? (
             <div
               data-testid="projects-empty-state"
-              className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-card/70 p-8 text-center"
+              className="flex flex-wrap items-center gap-x-3 gap-y-2"
             >
-              <AlertCircle
-                className="h-5 w-5 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <div className="space-y-1">
-                <p className="text-sm font-medium text-foreground">
-                  No project workspaces yet
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Browse a local folder to bind your first workspace.
-                </p>
-              </div>
+              <p className="text-[13px] text-muted-foreground">
+                No projects yet. Pick a local folder to start one.
+              </p>
               <Button
                 variant="secondary"
                 size="sm"
@@ -1218,8 +1063,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                   setIsFolderPickerOpen(true);
                 }}
               >
-                <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Browse folder to create project</span>
+                <FolderOpen aria-hidden="true" />
+                <span>Browse folders</span>
               </Button>
             </div>
           ) : (
@@ -1245,106 +1090,92 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     data-testid={`project-card-${project.id}`}
                     className={
                       isActive
-                        ? 'flex flex-col justify-between gap-3 rounded-xl border border-primary/50 bg-card p-4 shadow-2xs transition-colors'
-                        : 'flex flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-2xs transition-colors hover:border-border-strong'
+                        ? 'relative flex flex-col gap-1.5 rounded-lg border border-border bg-card px-4 py-3.5 shadow-card ring-1 ring-primary/50 transition-[box-shadow,border-color]'
+                        : 'relative flex flex-col gap-1.5 rounded-lg border border-border bg-card px-4 py-3.5 shadow-card transition-[box-shadow,border-color] hover:border-border-strong hover:shadow-raised'
                     }
                   >
-                    <div className="space-y-2.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <Folder
-                            className="h-4 w-4 shrink-0 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                          <h3 className="truncate text-sm font-semibold text-card-foreground">
-                            {project.name}
-                          </h3>
-                        </div>
-
+                    <div className="flex items-center gap-2">
+                      <Folder
+                        className="size-4 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                      <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-card-foreground">
+                        <button
+                          type="button"
+                          data-testid={`open-project-${project.id}`}
+                          aria-label={`Open project ${project.name}`}
+                          title={`Open ${project.name}`}
+                          onClick={(): void => {
+                            void onOpenProject(project.id);
+                          }}
+                          className="cursor-pointer text-left after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring/50"
+                        >
+                          {project.name}
+                        </button>
+                      </h3>
+                      <span
+                        data-testid={`project-git-badge-${project.id}`}
+                        className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"
+                      >
                         {hasGitBranch ? (
-                          <Badge
-                            tone="info"
-                            testId={`project-git-badge-${project.id}`}
-                          >
-                            <GitBranch
-                              className="h-3 w-3 shrink-0"
-                              aria-hidden="true"
-                            />
-                            <span>{gitBranch}</span>
-                          </Badge>
+                          <>
+                            <GitBranch className="size-3" aria-hidden="true" />
+                            <span className="font-mono">{gitBranch}</span>
+                          </>
                         ) : (
-                          <Badge
-                            tone="neutral"
-                            testId={`project-git-badge-${project.id}`}
-                          >
-                            <HardDrive
-                              className="h-3 w-3 shrink-0"
-                              aria-hidden="true"
-                            />
+                          <>
+                            <HardDrive className="size-3" aria-hidden="true" />
                             <span>Non-Git</span>
-                          </Badge>
+                          </>
                         )}
-                      </div>
-
-                      <div
-                        data-testid={`project-root-badge-${project.id}`}
-                        title={project.root_path}
-                        className="truncate rounded-md border border-border bg-muted px-2 py-1 font-mono text-[11px] text-secondary-foreground"
+                      </span>
+                      <ActionMenu
+                        ariaLabel={`More actions for ${project.name}`}
+                        testId={`project-menu-${project.id}`}
+                        className="relative z-10 -my-1 -mr-1.5"
                       >
-                        {project.root_path}
-                      </div>
-
-                      <p className="truncate text-xs text-muted-foreground">
-                        {latestSession !== null
-                          ? `${latestSession.title} · ${describeSessionStand(latestSession)}`
-                          : project.description.trim().length > 0
-                            ? project.description
-                            : 'No sessions yet'}
-                      </p>
+                        <DropdownMenuItem
+                          destructive
+                          disabled={isDeleting}
+                          testId={`remove-project-${project.id}`}
+                          onSelect={(): void => {
+                            void runDeleteProject(project.id);
+                          }}
+                        >
+                          <span>{isDeleting ? 'Removing…' : 'Remove'}</span>
+                          <span className="text-[11px] text-muted-foreground">
+                            Files stay on disk
+                          </span>
+                        </DropdownMenuItem>
+                      </ActionMenu>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 border-t border-border pt-3">
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        testId={`open-project-${project.id}`}
-                        onClick={(): void => {
-                          void onOpenProject(project.id);
-                        }}
-                      >
-                        <span>Open project</span>
-                        <ArrowRight
-                          className="h-3.5 w-3.5"
-                          aria-hidden="true"
-                        />
-                      </Button>
+                    <p
+                      data-testid={`project-root-badge-${project.id}`}
+                      title={project.root_path}
+                      className="truncate font-mono text-[11px] text-muted-foreground"
+                    >
+                      {project.root_path}
+                    </p>
 
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={isDeleting}
-                        testId={`remove-project-${project.id}`}
-                        title="Removes only Prometheon metadata — files on disk are never deleted"
-                        onClick={(): void => {
-                          void runDeleteProject(project.id);
-                        }}
-                        className="text-muted-foreground hover:text-status-error"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{isDeleting ? 'Removing...' : 'Remove'}</span>
-                      </Button>
-                    </div>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {latestSession !== null
+                        ? `${latestSession.title} · ${describeSessionStand(latestSession)}`
+                        : project.description.trim().length > 0
+                          ? project.description
+                          : 'No sessions yet'}
+                    </p>
                   </article>
                 );
               })}
             </div>
           )}
         </section>
-      </div>
+      </PageContainer>
 
       <FolderPickerModal
         isOpen={isFolderPickerOpen}
-        title="Select Workspace Root Folder"
+        title="Select workspace root folder"
         initialPath={rootPath.trim().length > 0 ? rootPath.trim() : undefined}
         requireWritable={true}
         onBrowse={browseHandler}
