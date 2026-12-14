@@ -502,9 +502,9 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
     <section
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       data-resolved-theme={resolvedTheme}
-      className="flex flex-col overflow-hidden rounded-lg border border-border bg-muted text-foreground"
+      className="flex flex-col overflow-hidden rounded-lg bg-muted text-foreground"
     >
-      <header className="flex items-center justify-between gap-2 border-b border-border bg-card px-3 py-2">
+      <header className="flex items-center justify-between gap-2 px-3 pt-2.5 pb-1.5">
         <div className="flex items-center gap-2">
           <svg
             aria-hidden="true"
@@ -519,8 +519,8 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
             <path d="M2.5 4.25L6.25 8L2.5 11.75" />
             <path d="M8.25 11.75H13.5" />
           </svg>
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-card-foreground">
-            Live Terminal
+          <span className="text-xs font-medium text-foreground">
+            Live terminal
           </span>
         </div>
         <div className="flex items-center gap-1.5">
@@ -621,7 +621,7 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
               type="button"
               data-testid="xterm-jump-live-tail"
               onClick={handleJumpToLiveTail}
-              className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-primary/40 bg-popover px-3 py-1 text-xs font-medium text-popover-foreground shadow-md transition-colors hover:border-primary hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+              className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-popover px-3 py-1 text-xs font-medium shadow-pop text-popover-foreground shadow-md transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
             >
               <ArrowDown className="h-3 w-3 text-primary" aria-hidden="true" />
               <span>Jump to live tail</span>

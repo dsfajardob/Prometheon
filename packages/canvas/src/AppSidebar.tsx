@@ -429,26 +429,11 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
         aria-label="Folder-backed project switcher"
         className={
           sidebarCollapsed
-            ? 'shrink-0 px-2 pb-2'
+            ? 'hidden'
             : 'shrink-0 space-y-1 px-2 pt-3 pb-2'
         }
       >
-        {sidebarCollapsed ? (
-          <button
-            type="button"
-            data-testid="sidebar-global-agent-library"
-            aria-label="Global Agent Library"
-            title="Global Agent Library"
-            onClick={handleOpenGlobalAgentLibrary}
-            className={
-              activePage === 'agents'
-                ? 'flex h-8 w-full cursor-pointer items-center justify-center rounded-md bg-primary/14 text-primary transition-colors'
-                : 'flex h-8 w-full cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
-            }
-          >
-            <Bot className="h-4 w-4" aria-hidden="true" />
-          </button>
-        ) : (
+        {sidebarCollapsed ? null : (
           <>
             <div className="flex h-6 items-center justify-between pr-0.5 pl-2.5">
               <span className="text-[11px] font-medium text-muted-foreground/80">

@@ -367,7 +367,7 @@ function WorkspaceSnapshotCard(
             </div>
             <pre
               data-testid={`diff-preview-${portId}`}
-              className="max-h-64 overflow-auto rounded-md border border-border bg-muted p-2 font-mono text-[11px] leading-5"
+              className="max-h-64 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] leading-5"
             >
               {previewLines.map((line, index) => (
                 <div
@@ -395,7 +395,7 @@ function WorkspaceSnapshotCard(
   return (
     <div
       data-testid={`workspace-snapshot-${portId}`}
-      className="space-y-2.5 rounded-lg border border-border bg-muted/40 p-3"
+      className="space-y-2.5 rounded-lg bg-muted/50 p-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
@@ -548,7 +548,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
           <div className="mt-2 space-y-1">
             <pre
               data-testid={`asset-preview-${handle.hash}`}
-              className="max-h-56 overflow-auto rounded-md border border-border bg-muted p-2.5 font-mono text-[11px] leading-5 text-foreground whitespace-pre-wrap break-words"
+              className="max-h-56 overflow-auto rounded-md bg-muted p-2.5 font-mono text-[11px] leading-5 text-foreground whitespace-pre-wrap break-words"
             >
               {shownText.length > 0 ? shownText : '(empty asset)'}
             </pre>
@@ -569,7 +569,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
   return (
     <div
       data-testid={`asset-card-${handle.hash}`}
-      className="rounded-lg border border-border bg-muted/40 p-3"
+      className="rounded-lg bg-muted/50 p-3"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
@@ -616,7 +616,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
             href={assetUrl}
             download={handle.filename}
             data-testid={`asset-download-${handle.hash}`}
-            className="inline-flex h-7 items-center justify-center rounded-md border border-border bg-secondary px-2.5 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+            className="inline-flex h-7 items-center justify-center rounded-md bg-secondary px-2.5 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
           >
             Download
           </a>

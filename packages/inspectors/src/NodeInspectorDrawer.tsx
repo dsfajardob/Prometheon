@@ -143,7 +143,7 @@ function renderNodeKindMetadata(kind: NodeKind): ReactElement {
         <p className="text-xs text-muted-foreground">
           Configured input payload:
         </p>
-        <pre className="max-h-48 overflow-auto rounded-md border border-border bg-muted p-2.5 font-mono text-[11px] leading-5 text-foreground">
+        <pre className="max-h-48 overflow-auto rounded-md bg-muted p-2.5 font-mono text-[11px] leading-5 text-foreground">
           {JSON.stringify(kind.Input.value, null, 2)}
         </pre>
       </div>
@@ -168,7 +168,7 @@ function renderNodeKindMetadata(kind: NodeKind): ReactElement {
         <div>
           <dt className="text-muted-foreground">Prompt Template</dt>
           <dd className="mt-0.5">
-            <pre className="max-h-36 overflow-auto rounded-md border border-border bg-muted p-2 font-mono text-[11px] leading-5 text-foreground whitespace-pre-wrap break-words">
+            <pre className="max-h-36 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] leading-5 text-foreground whitespace-pre-wrap break-words">
               {prompt_template.length > 0 ? prompt_template : '(empty)'}
             </pre>
           </dd>
@@ -244,7 +244,7 @@ function renderNodeKindMetadata(kind: NodeKind): ReactElement {
               {policy.until_data.map((predicate, index) => (
                 <li
                   key={`predicate-${String(index)}`}
-                  className="rounded border border-border bg-muted px-2 py-1 font-mono text-[11px] tabular-nums text-foreground"
+                  className="rounded-sm bg-muted px-2 py-1 font-mono text-[11px] tabular-nums text-foreground"
                 >
                   #{String(index)}: {formatDataPredicate(predicate)}
                 </li>
@@ -372,9 +372,9 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
           {runtime.breakReason !== null ? (
             <div
               data-testid="inspector-break-reason"
-              className="flex flex-wrap items-center gap-2 rounded-md border border-status-warning/35 bg-status-warning/12 px-2.5 py-1.5 text-xs text-foreground"
+              className="flex flex-wrap items-center gap-2 rounded-md bg-status-warning/12 px-2.5 py-1.5 text-xs text-foreground"
             >
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-status-warning">
+              <span className="text-[11px] font-medium text-status-warning">
                 Break Reason
               </span>
               <span className="font-mono tabular-nums">
@@ -513,7 +513,7 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
               {outputsJson !== null ? (
                 <pre
                   data-testid="inspector-raw-outputs"
-                  className="max-h-64 overflow-auto rounded-md border border-border bg-muted p-2.5 font-mono text-[11px] leading-5 text-foreground"
+                  className="max-h-64 overflow-auto rounded-md bg-muted p-2.5 font-mono text-[11px] leading-5 text-foreground"
                 >
                   {outputsJson}
                 </pre>
@@ -544,7 +544,7 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
         <div
           role="tablist"
           aria-label="Node inspector sections"
-          className="flex items-center gap-1 rounded-lg border border-border bg-muted p-1"
+          className="flex items-center gap-0.5 rounded-md bg-muted p-0.5"
         >
           <button
             ref={(element): void => {
