@@ -2089,7 +2089,8 @@ function getMiniMapNodeColor(node: Node): string {
     case 'Harness':
       return 'var(--primary)';
     case 'LoopController':
-      return 'var(--status-warning)';
+      // A loop package is a container: keep it a soft wash so the agents inside read.
+      return 'color-mix(in oklab, var(--status-warning) 32%, transparent)';
     default:
       return kindTag satisfies never;
   }
@@ -5058,9 +5059,22 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     ],
   );
 
+  // The canvas is fully controlled from the flow store, so React Flow's measured node
+  // sizes are fed back here. Without them the nodes never carry `measured` and the
+  // MiniMap (which reads dimensions from the node objects it is given) draws nothing.
+  const [measuredNodeSizes, setMeasuredNodeSizes] = useState<
+    ReadonlyMap<string, { readonly width: number; readonly height: number }>
+  >(() => new Map());
+
   const rfNodes = useMemo<PrometheonFlowNode[]>(
-    () => [...topology.rfNodes],
-    [topology],
+    () =>
+      topology.rfNodes.map((node) => {
+        const size = measuredNodeSizes.get(node.id);
+        return size === undefined
+          ? node
+          : { ...node, measured: { width: size.width, height: size.height } };
+      }),
+    [topology, measuredNodeSizes],
   );
 
   const rfEdges = useMemo<Edge[]>(
@@ -5082,6 +5096,38 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         readonly id: NodeId;
         readonly selected: boolean;
       }> | null = null;
+
+      const hasDimensionChange = changes.some(
+        (change) =>
+          change.type === 'dimensions' && change.dimensions !== undefined,
+      );
+      if (hasDimensionChange) {
+        setMeasuredNodeSizes((prev) => {
+          let next: Map<
+            string,
+            { readonly width: number; readonly height: number }
+          > | null = null;
+          for (const change of changes) {
+            if (change.type !== 'dimensions' || change.dimensions === undefined) {
+              continue;
+            }
+            const { width, height } = change.dimensions;
+            const known = (next ?? prev).get(change.id);
+            if (
+              known !== undefined &&
+              known.width === width &&
+              known.height === height
+            ) {
+              continue;
+            }
+            if (next === null) {
+              next = new Map(prev);
+            }
+            next.set(change.id, { width, height });
+          }
+          return next ?? prev;
+        });
+      }
 
       // Pass 0: handle draggable TurnGroupContainer drags & selection changes
       for (const change of changes) {
