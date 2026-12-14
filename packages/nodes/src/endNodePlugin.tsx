@@ -22,10 +22,10 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
       data-testid={`node-card-${node.id}`}
       title="Visual flow termination — derived from the final turn"
       className={joinClassNames(
-        'relative inline-flex items-center gap-2 rounded-full border border-dashed px-3.5 py-1.5 text-xs font-medium shadow-md backdrop-blur-xs transition-all',
+        'relative inline-flex h-[36px] items-center gap-1.5 rounded-full border px-3 text-xs font-medium shadow-sm transition-colors',
         selected
-          ? 'border-emerald-400/75 bg-[#18181d] text-zinc-100 ring-2 ring-emerald-400/20'
-          : 'border-zinc-700/90 bg-[#121215]/90 text-zinc-200 hover:border-zinc-500',
+          ? 'border-zinc-400 bg-[#1a1b21] text-zinc-100 ring-1 ring-zinc-400/25'
+          : 'border-zinc-700/80 bg-[#16171c] text-zinc-200 hover:border-zinc-500',
       )}
     >
       <Handle
@@ -33,12 +33,12 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
         position={Position.Left}
         id="visual-end-in"
         isConnectable={false}
-        className="!pointer-events-none !h-2 !w-2 !border-0 !bg-emerald-400/70"
+        className="!pointer-events-none !h-1.5 !w-1.5 !min-h-0 !min-w-0 !border-0 !bg-emerald-400/70"
       />
       <Square
         className={joinClassNames(
-          'h-3.5 w-3.5 shrink-0',
-          isSucceeded ? 'text-emerald-400' : 'text-emerald-400/80',
+          'h-3 w-3 shrink-0',
+          isSucceeded ? 'text-emerald-400' : 'text-zinc-400',
         )}
         aria-hidden="true"
       />
