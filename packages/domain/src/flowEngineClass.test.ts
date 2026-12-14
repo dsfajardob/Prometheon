@@ -7,6 +7,13 @@ import {
   getFlowEngineClass,
   getNodeCardDimensions,
   hasNodeCardOverlap,
+  INTER_BLOCK_GAP_X,
+  INTER_ROW_CORRIDOR_Y,
+  TURN_GROUP_CONSULT_FOOTER_HEIGHT,
+  TURN_GROUP_MIN_HEIGHT,
+  TURN_GROUP_MIN_WIDTH,
+  TURN_GROUP_PAD_BOTTOM,
+  TURN_GROUP_PAD_TOP,
   turnRoundFlowEngine,
   TurnRoundFlowEngineClass,
 } from './flowEngineClass';
@@ -35,6 +42,12 @@ function rectsOverlap(a: TurnContainerLayout, b: TurnContainerLayout): boolean {
     a.y < b.y + b.height &&
     a.y + a.height > b.y
   );
+}
+
+function rectGap(a: TurnContainerLayout, b: TurnContainerLayout): number {
+  const gapX = Math.max(a.x - (b.x + b.width), b.x - (a.x + a.width));
+  const gapY = Math.max(a.y - (b.y + b.height), b.y - (a.y + a.height));
+  return Math.max(gapX, gapY);
 }
 
 describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', () => {
@@ -139,13 +152,23 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     ]);
     expect(turn3.consultAgentNames).toEqual(['Architect', 'PM']);
     expect(turn4.consultAgentNames).toEqual([]);
-    expect(turn5.consultAgentNames).toEqual([]);
+    expect(turn5.consultAgentNames).toEqual(['Architect', 'PM']);
 
-    // Footer height adds 40px when consultAgentNames.length > 0
-    expect(turn4.height).toBe(72 + 112 + 40);
-    expect(turn2.height).toBe(72 + 224 + 40 + 40);
-    expect(turn5.height).toBe(72 + 224 + 40);
-    expect(turn2.height - turn5.height).toBe(40);
+    // Footer height adds TURN_GROUP_CONSULT_FOOTER_HEIGHT (48px) when consultAgentNames.length > 0
+    expect(turn4.height).toBe(TURN_GROUP_MIN_HEIGHT);
+    expect(turn2.height).toBe(
+      TURN_GROUP_PAD_TOP +
+        96 +
+        TURN_GROUP_PAD_BOTTOM +
+        TURN_GROUP_CONSULT_FOOTER_HEIGHT,
+    );
+    expect(turn5.height).toBe(
+      TURN_GROUP_PAD_TOP +
+        96 +
+        TURN_GROUP_PAD_BOTTOM +
+        TURN_GROUP_CONSULT_FOOTER_HEIGHT,
+    );
+    expect(turn2.height - turn4.height).toBe(38);
 
     for (let i = 0; i < containers.length; i += 1) {
       for (let j = i + 1; j < containers.length; j += 1) {
@@ -168,7 +191,11 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
           expect(rectsOverlap(containers[i]!, containers[j]!)).toBe(false);
           const a = containers[i]!;
           const b = containers[j]!;
-          expect(a.x + a.width <= b.x || b.x + b.width <= a.x).toBe(true);
+          expect(rectGap(a, b)).toBeGreaterThanOrEqual(36);
+          const sameRowRightward = b.x >= a.x + a.width + 36;
+          const wrappedDownward =
+            b.y >= a.y + a.height + INTER_ROW_CORRIDOR_Y;
+          expect(sameRowRightward || wrappedDownward).toBe(true);
         }
       }
     }
@@ -177,29 +204,36 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     const startNode = sf.nodes.find((n) => 'Start' in n.kind)!;
     const inputNode = sf.nodes.find((n) => 'Input' in n.kind)!;
     const loopNode = sf.nodes.find((n) => 'LoopController' in n.kind)!;
-    const gateNode = sf.nodes.find(
-      (n) => 'Harness' in n.kind && n.ui_meta?.gate_role !== null,
+    const autoGateNode = sf.nodes.find(
+      (n) => 'Harness' in n.kind && n.ui_meta?.gate_role === 'AutoDecision',
+    )!;
+    const reviewGateNode = sf.nodes.find(
+      (n) => 'Harness' in n.kind && n.ui_meta?.gate_role === 'HumanReview',
     )!;
     const agentNode = sf.nodes.find(
       (n) => 'Harness' in n.kind && n.ui_meta?.gate_role === null,
     )!;
 
-    expect(getNodeCardDimensions(startNode)).toEqual({ width: 128, height: 48 });
+    expect(getNodeCardDimensions(startNode)).toEqual({ width: 96, height: 38 });
     expect(getNodeCardDimensions(inputNode)).toEqual({
-      width: 280,
-      height: 176,
+      width: 204,
+      height: 84,
     });
     expect(getNodeCardDimensions(loopNode)).toEqual({
-      width: 288,
-      height: 210,
-    });
-    expect(getNodeCardDimensions(gateNode)).toEqual({
-      width: 224,
+      width: 240,
       height: 112,
     });
+    expect(getNodeCardDimensions(autoGateNode)).toEqual({
+      width: 132,
+      height: 64,
+    });
+    expect(getNodeCardDimensions(reviewGateNode)).toEqual({
+      width: 184,
+      height: 76,
+    });
     expect(getNodeCardDimensions(agentNode)).toEqual({
-      width: 288,
-      height: 224,
+      width: 212,
+      height: 96,
     });
 
     const scrambled: FlowGraph = {
@@ -349,11 +383,11 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
     expect(containersWithEmpty).toHaveLength(2);
     const emptyContainer = containersWithEmpty[1]!;
     expect(emptyContainer.turn.id).toBe(addedTurn.id);
-    expect(emptyContainer.width).toBe(280);
-    expect(emptyContainer.height).toBe(200);
+    expect(emptyContainer.width).toBe(TURN_GROUP_MIN_WIDTH);
+    expect(emptyContainer.height).toBe(TURN_GROUP_MIN_HEIGHT);
     expect(emptyContainer.memberNodeIds).toEqual([]);
     expect(emptyContainer.x).toBeGreaterThanOrEqual(
-      containersWithEmpty[0]!.x + containersWithEmpty[0]!.width + 100,
+      containersWithEmpty[0]!.x + containersWithEmpty[0]!.width + INTER_BLOCK_GAP_X,
     );
 
     const customRound = useFlowGraphStore

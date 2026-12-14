@@ -169,12 +169,12 @@ export function createBlankTurnAwareFlow(name?: string): FlowGraph {
     start_node: {
       node_id: 'node-start',
       label: 'Start',
-      position: { x: 40, y: 280 },
+      position: { x: 20, y: 120 },
     },
     end_node: {
       node_id: 'node-end',
       label: 'End',
-      position: { x: 640, y: 280 },
+      position: { x: 500, y: 120 },
     },
     rounds: [
       {
@@ -201,7 +201,7 @@ export function createBlankTurnAwareFlow(name?: string): FlowGraph {
         media_kind: 'Workspace',
         value: makeWorkspaceValue('.'),
         turn_id: 'turn_1_spec',
-        position: { x: 260, y: 220 },
+        position: { x: 200, y: 100 },
       },
     ],
     agents: [],
