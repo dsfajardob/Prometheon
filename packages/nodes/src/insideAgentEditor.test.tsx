@@ -150,7 +150,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     ).toBe('>_ CLI');
     expect(
       screen.getByTestId(`agent-raw-cli-badge-${agent.id}`).textContent,
-    ).toBe('>_ Raw CLI');
+    ).toBe('Raw CLI');
     expect(
       screen.getByTestId(`agent-shell-badge-${agent.id}`).textContent,
     ).toContain('shell');
@@ -258,6 +258,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     });
     expect(screen.queryByTestId('agent-empty-prompts-notice')).toBeNull();
 
+    fireEvent.click(screen.getByTestId('agent-editor-more-actions'));
     fireEvent.click(screen.getByTestId('agent-editor-prompt-lab-btn'));
     expect(screen.getByTestId('agent-prompt-lab-panel').textContent).toContain(
       'Work on Auth Middleware in /workspace/prometheon',
@@ -266,6 +267,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     // Toggle Brain write & Archive & Loop guard
     fireEvent.click(screen.getByLabelText(/May write to the Brain/));
     fireEvent.click(screen.getByTestId('agent-stop-on-repeat'));
+    fireEvent.click(screen.getByTestId('agent-editor-more-actions'));
     fireEvent.click(screen.getByTestId('agent-editor-archive-btn'));
     expect(screen.getByTestId('agent-archived-badge')).toBeDefined();
 
@@ -276,6 +278,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     );
 
     // Delete button callback
+    fireEvent.click(screen.getByTestId('agent-editor-more-actions'));
     fireEvent.click(screen.getByTestId('agent-editor-delete-btn'));
     expect(onDelete).toHaveBeenCalledWith(agent);
 
@@ -316,6 +319,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     );
 
     // Apply Builder preset
+    fireEvent.click(screen.getByTestId('agent-editor-more-actions'));
     fireEvent.click(screen.getByTestId('agent-editor-builder-btn'));
     fireEvent.click(screen.getByTestId('agent-builder-preset-qa-reviewer'));
     const nameInput = screen.getByLabelText(/^Name/);
@@ -586,7 +590,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     ).toBe('Class');
     expect(
       screen.getByTestId(`agent-raw-cli-badge-${pmAgent.id}`).textContent,
-    ).toBe('>_ Raw CLI');
+    ).toBe('Raw CLI');
   });
 
   it('closes Versions, Builder, Prompt lab, and Choose picture popovers via Escape or Close button with zero placeholder/CustomProgram text', () => {
@@ -608,16 +612,19 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     expect(container.textContent?.toLowerCase()).not.toContain('placeholder');
     expect(container.textContent).not.toContain('CustomProgram');
 
+    fireEvent.click(screen.getByTestId('agent-editor-more-actions'));
     fireEvent.click(screen.getByTestId('agent-editor-versions-btn'));
     expect(screen.getByTestId('agent-versions-popover')).toBeDefined();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('agent-versions-popover')).toBeNull();
 
+    fireEvent.click(screen.getByTestId('agent-editor-more-actions'));
     fireEvent.click(screen.getByTestId('agent-editor-builder-btn'));
     expect(screen.getByTestId('agent-builder-popover')).toBeDefined();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('agent-builder-popover')).toBeNull();
 
+    fireEvent.click(screen.getByTestId('agent-editor-more-actions'));
     fireEvent.click(screen.getByTestId('agent-editor-prompt-lab-btn'));
     expect(screen.getByTestId('agent-prompt-lab-panel')).toBeDefined();
     fireEvent.keyDown(window, { key: 'Escape' });

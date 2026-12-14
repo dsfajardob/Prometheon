@@ -164,8 +164,10 @@ describe('Redesigned Agents Page & InsideAgentEditor', () => {
 
     // Archived agent hidden initially; visible when Show archived checked
     expect(screen.queryByTestId('agent-card-agt_archived_test')).toBeNull();
+    fireEvent.click(screen.getByTestId('agents-more-actions'));
     fireEvent.click(screen.getByTestId('agents-show-archived'));
     expect(screen.getByTestId('agent-card-agt_archived_test')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('agents-more-actions'));
     fireEvent.click(screen.getByTestId('agents-show-archived'));
     expect(screen.queryByTestId('agent-card-agt_archived_test')).toBeNull();
 
