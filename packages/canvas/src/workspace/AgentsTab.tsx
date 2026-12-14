@@ -107,8 +107,8 @@ const SCOPE_FILTER_OPTIONS: readonly {
   readonly label: string;
 }[] = [
   { id: 'all', label: 'All' },
-  { id: 'global', label: 'Global Library' },
-  { id: 'project', label: 'Project Only' },
+  { id: 'global', label: 'Global library' },
+  { id: 'project', label: 'Project only' },
 ];
 
 const CATEGORY_DISPLAY_ORDER: readonly AgentCategory[] = [
@@ -482,7 +482,6 @@ function buildDraftAgentFromDescription(
 export function AgentsTab(props: AgentsTabProps): ReactElement {
   const {
     projectId,
-    projectName,
     agents,
     providers,
     loadingProviders = false,
@@ -1377,10 +1376,12 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
 
   const headerMeta: ReactElement = (
     <span className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground">
-      <span className="truncate">
-        {isProjectContext ? (projectName ?? 'Workspace') : 'Global agent library'}
-      </span>
-      <span aria-hidden="true">·</span>
+      {!isProjectContext ? (
+        <>
+          <span className="truncate">Global agent library</span>
+          <span aria-hidden="true">·</span>
+        </>
+      ) : null}
       <span data-testid="agents-count-badge" className="shrink-0 tabular-nums">
         {countLabel}
       </span>

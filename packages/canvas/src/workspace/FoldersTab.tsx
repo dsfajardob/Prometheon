@@ -9,19 +9,22 @@ import type {
   UpdateProjectRequest,
 } from '@prometheon/contracts';
 import {
+  ActionMenu,
   Badge,
   Button,
+  DropdownMenuItem,
   ErrorBanner,
   FieldErrorText,
   FolderPickerModal,
   NativeSelect,
+  PageContainer,
   Panel,
+  SectionHeading,
 } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import {
   CheckCircle2,
   Folder,
-  FolderGit2,
   FolderPlus,
   GitBranch,
   HardDrive,
@@ -370,32 +373,19 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
   return (
     <section
       data-testid="folders-tab"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background p-6 text-foreground"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background text-foreground"
     >
-      <div className="mx-auto max-w-5xl space-y-5">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2">
-              <span
-                aria-hidden="true"
-                className="flex h-7 w-7 items-center justify-center rounded-lg border border-border bg-card text-secondary-foreground shadow-2xs"
-              >
-                <FolderGit2 className="h-4 w-4" />
-              </span>
-              <h2 className="text-lg font-semibold tracking-tight text-foreground">
-                Workspace Folders &amp; Deliverable Sink
-              </h2>
-            </div>
-            <p className="max-w-2xl text-xs text-muted-foreground">
-              Manage the primary deliverable folder, standalone generated asset
-              subfolder, and additional linked reference or output directories
-              injected into Layer 3 of every agent system prompt.
-            </p>
-          </div>
-          <Badge tone="neutral" className="tabular-nums">
-            {`${String(project.linked_folders.length)} linked folder${project.linked_folders.length === 1 ? '' : 's'}`}
-          </Badge>
-        </header>
+      <PageContainer width="wide" className="gap-6 [&>*]:max-w-5xl">
+        <div className="flex min-w-0 flex-col gap-1">
+          <SectionHeading
+            title="Folders"
+            count={project.linked_folders.length}
+          />
+          <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">
+            Where deliverables and generated assets land, plus extra reference
+            or output folders every agent is told about.
+          </p>
+        </div>
 
         <ErrorBanner
           title="Folder Configuration Error"
@@ -404,12 +394,9 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
           testId="folders-error-banner"
         />
 
-        <Panel
-          title="Primary Workspace Root (Deliverable Sink)"
-          testId="primary-folder-panel"
-        >
+        <Panel title="Project root" testId="primary-folder-panel">
           <div className="space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border bg-muted/60 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 flex-1 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <Folder
@@ -418,7 +405,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   />
                   <span
                     data-testid="primary-root-path"
-                    className="font-mono text-xs font-semibold text-foreground break-all"
+                    className="font-mono text-xs text-foreground break-all"
                   >
                     {project.root_path}
                   </span>
@@ -445,15 +432,21 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   )}
 
                   {hasPrimaryGitBranch ? (
-                    <Badge tone="info" testId="primary-git-branch-pill">
+                    <span
+                      data-testid="primary-git-branch-pill"
+                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+                    >
                       <GitBranch className="h-3 w-3" aria-hidden="true" />
-                      <span>{primaryGitBranch}</span>
-                    </Badge>
+                      <span className="font-mono">{primaryGitBranch}</span>
+                    </span>
                   ) : (
-                    <Badge tone="neutral" testId="primary-git-branch-pill">
+                    <span
+                      data-testid="primary-git-branch-pill"
+                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+                    >
                       <HardDrive className="h-3 w-3" aria-hidden="true" />
                       <span>Non-Git workspace</span>
-                    </Badge>
+                    </span>
                   )}
                 </div>
               </div>
@@ -471,7 +464,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                     htmlFor="folders-asset-output-subdir"
                     className="text-xs font-medium text-foreground"
                   >
-                    Asset Output Subfolder
+                    Asset output subfolder
                   </label>
                   <input
                     id="folders-asset-output-subdir"
@@ -503,14 +496,14 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
 
                 <Button
                   type="submit"
-                  variant="primary"
+                  variant="secondary"
                   size="md"
                   disabled={isBusy || !isSubdirDirty}
                   testId="save-subdir-button"
                   className="shrink-0"
                 >
                   <Save className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{savingSubdir ? 'Saving...' : 'Save Subfolder'}</span>
+                  <span>{savingSubdir ? 'Saving...' : 'Save subfolder'}</span>
                 </Button>
               </div>
 
@@ -520,9 +513,9 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   className="text-[11px] leading-4 text-muted-foreground"
                 >
                   Standalone generated assets materialize under{' '}
-                  <code className="font-mono text-primary">
+                  <span className="font-mono break-all text-foreground">
                     {outputSinkPreview}
-                  </code>
+                  </span>
                 </p>
 
                 {subdirSavedFeedback && !isSubdirDirty ? (
@@ -546,13 +539,13 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
           </div>
         </Panel>
 
-        <Panel title="Linked Folders" testId="linked-folders-panel">
+        <Panel title="Linked folders" testId="linked-folders-panel">
           {project.linked_folders.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
+            <p className="text-[13px] text-muted-foreground">
               No linked folders configured for this workspace yet.
             </p>
           ) : (
-            <div className="space-y-2.5" data-testid="linked-folders-list">
+            <div className="-my-1" data-testid="linked-folders-list">
               {project.linked_folders.map((folder) => {
                 const accessMeta = getFolderAccessMeta(folder.access);
                 const folderGitBranch = folder.git_branch ?? null;
@@ -564,7 +557,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   <div
                     key={folder.id}
                     data-testid={`linked-folder-item-${folder.id}`}
-                    className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border bg-muted/40 p-3.5"
+                    className="flex flex-wrap items-start justify-between gap-3 border-t border-border py-3 first:border-t-0"
                   >
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
@@ -580,7 +573,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                             tone="info"
                             testId={`linked-folder-primary-badge-${folder.id}`}
                           >
-                            Primary Output
+                            Primary output
                           </Badge>
                         ) : null}
                         <Badge
@@ -590,15 +583,17 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                           {accessMeta.label}
                         </Badge>
                         {hasFolderGit ? (
-                          <Badge tone="info">
+                          <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
                             <GitBranch
                               className="h-3 w-3"
                               aria-hidden="true"
                             />
-                            <span>{folderGitBranch}</span>
-                          </Badge>
+                            <span className="font-mono">{folderGitBranch}</span>
+                          </span>
                         ) : (
-                          <Badge tone="neutral">Non-Git</Badge>
+                          <span className="text-[11px] text-muted-foreground">
+                            Non-Git
+                          </span>
                         )}
                         {!folder.is_writable_on_disk ? (
                           <Badge
@@ -613,7 +608,10 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                         ) : null}
                       </div>
 
-                      <p className="font-mono text-[11px] text-primary break-all">
+                      <p
+                        title={folder.path}
+                        className="font-mono text-[11px] text-muted-foreground break-all"
+                      >
                         {folder.path}
                       </p>
 
@@ -625,19 +623,28 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                     </div>
 
                     {!folder.is_primary_output ? (
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        disabled={isBusy}
-                        onClick={(): void => {
-                          void runRemoveLinkedFolder(folder.id);
-                        }}
-                        ariaLabel={`Remove folder ${folder.label}`}
-                        testId={`remove-linked-folder-${folder.id}`}
-                      >
-                        <Trash2 className="h-3 w-3" aria-hidden="true" />
-                        <span>{isRemoving ? 'Removing...' : 'Remove'}</span>
-                      </Button>
+                      isRemoving ? (
+                        <span className="text-[11px] text-muted-foreground">
+                          Removing...
+                        </span>
+                      ) : (
+                        <ActionMenu
+                          ariaLabel={`More actions for folder ${folder.label}`}
+                          testId={`linked-folder-menu-${folder.id}`}
+                        >
+                          <DropdownMenuItem
+                            destructive
+                            disabled={isBusy}
+                            testId={`remove-linked-folder-${folder.id}`}
+                            onSelect={(): void => {
+                              void runRemoveLinkedFolder(folder.id);
+                            }}
+                          >
+                            <span>Remove folder</span>
+                            <Trash2 aria-hidden="true" />
+                          </DropdownMenuItem>
+                        </ActionMenu>
+                      )
                     ) : null}
                   </div>
                 );
@@ -646,7 +653,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
           )}
         </Panel>
 
-        <Panel title="Link Additional Folder" testId="link-folder-panel">
+        <Panel title="Link a folder" testId="link-folder-panel">
           <form
             onSubmit={handleAddFolderSubmit}
             noValidate
@@ -659,7 +666,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   htmlFor="link-folder-path"
                   className="flex items-center gap-1 text-xs font-medium text-foreground"
                 >
-                  <span>Folder Path</span>
+                  <span>Folder path</span>
                   <span aria-hidden="true" className="text-status-error">
                     *
                   </span>
@@ -744,7 +751,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
 
               <NativeSelect
                 id="link-folder-access"
-                label="Access Mode"
+                label="Access mode"
                 value={newAccess}
                 onChange={handleAccessChange}
                 options={FOLDER_ACCESS_OPTIONS}
@@ -804,13 +811,13 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
               >
                 <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>
-                  {addingFolder ? 'Linking Folder...' : 'Link Additional Folder'}
+                  {addingFolder ? 'Linking folder...' : 'Link folder'}
                 </span>
               </Button>
             </div>
           </form>
         </Panel>
-      </div>
+      </PageContainer>
 
       <FolderPickerModal
         isOpen={isFolderPickerOpen}

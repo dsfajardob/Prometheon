@@ -11,16 +11,16 @@ import {
   Badge,
   Button,
   ErrorBanner,
+  PageContainer,
   Panel,
   PromptTextarea,
+  SectionHeading,
 } from '@prometheon/ui';
 import {
-  ArrowRight,
   CheckCircle2,
   Layers,
   RotateCcw,
   Save,
-  Sparkles,
 } from 'lucide-react';
 import { extractSubmissionError, mergeFieldErrors } from './shared';
 
@@ -147,22 +147,14 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
   return (
     <section
       data-testid="instruction-tab"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background p-6 text-foreground"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background text-foreground"
     >
-      <div className="mx-auto max-w-5xl space-y-5">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                aria-hidden="true"
-                className="flex h-7 w-7 items-center justify-center rounded-lg border border-border bg-card text-secondary-foreground shadow-2xs"
-              >
-                <Sparkles className="h-4 w-4" />
-              </span>
-              <h2 className="text-lg font-semibold tracking-tight text-foreground">
-                Core System Instruction
-              </h2>
-              {isDirty ? (
+      <PageContainer width="wide" className="gap-6 [&>*]:max-w-5xl">
+        <div className="flex min-w-0 flex-col gap-1">
+          <SectionHeading
+            title="Project instruction"
+            hint={
+              isDirty ? (
                 <Badge tone="warning" testId="instruction-dirty-badge">
                   Unsaved changes
                 </Badge>
@@ -171,27 +163,35 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
                   <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                   <span>Saved</span>
                 </Badge>
-              ) : null}
-            </div>
-            <p className="max-w-2xl text-xs text-muted-foreground">
-              Shared project rules and architecture guidance injected into every
-              worker run in{' '}
-              <strong className="text-foreground">{project.name}</strong>.
-              Default template headings alone are automatically stripped to keep
-              runs at zero overhead.
-            </p>
-          </div>
-
-          {isEffectivelyEmpty ? (
-            <Badge tone="info" testId="instruction-status-pill">
-              Empty default headings — omitted at runtime (0 tokens)
-            </Badge>
-          ) : (
-            <Badge tone="success" testId="instruction-status-pill">
-              Active — injected as Layer 2 in worker system prompts
-            </Badge>
-          )}
-        </header>
+              ) : undefined
+            }
+            actions={
+              <span
+                data-testid="instruction-status-pill"
+                className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+              >
+                <span
+                  aria-hidden="true"
+                  className={
+                    isEffectivelyEmpty
+                      ? 'size-1.5 shrink-0 rounded-full bg-status-idle'
+                      : 'size-1.5 shrink-0 rounded-full bg-status-success'
+                  }
+                />
+                <span>
+                  {isEffectivelyEmpty
+                    ? 'Empty default headings — omitted at runtime (0 tokens)'
+                    : 'Active — injected as Layer 2 in worker system prompts'}
+                </span>
+              </span>
+            }
+          />
+          <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">
+            Shared rules and architecture guidance added to every worker run in{' '}
+            <span className="text-foreground">{project.name}</span>. Headings
+            left empty are dropped, so they cost nothing.
+          </p>
+        </div>
 
         <ErrorBanner
           title="Instruction Save Error"
@@ -200,10 +200,7 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
           testId="instruction-error-banner"
         />
 
-        <Panel
-          title="Project Instruction Markdown"
-          testId="instruction-editor-panel"
-        >
+        <div data-testid="instruction-editor-panel">
           <form
             onSubmit={handleFormSubmit}
             noValidate
@@ -212,7 +209,7 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
           >
             <PromptTextarea
               id="project-core-instruction"
-              label="Core System Instruction"
+              label="Core system instruction"
               value={draft}
               onChange={handleDraftChange}
               rows={14}
@@ -225,17 +222,17 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
               testId="instruction-textarea"
             />
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <Button
                 type="button"
-                variant="secondary"
+                variant="ghost"
                 size="sm"
                 disabled={isBusy || draft === DEFAULT_CORE_INSTRUCTION}
                 onClick={handleResetToDefault}
                 testId="reset-instruction-button"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Reset to Default Headings</span>
+                <span>Reset to default headings</span>
               </Button>
 
               <div className="flex items-center gap-2.5">
@@ -258,40 +255,24 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
                   testId="save-instruction-button"
                 >
                   <Save className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{isBusy ? 'Saving...' : 'Save Instruction'}</span>
+                  <span>{isBusy ? 'Saving...' : 'Save instruction'}</span>
                 </Button>
               </div>
             </div>
           </form>
-        </Panel>
+        </div>
 
         <Panel
-          title="Deterministic 3-Layer Prompt Composition"
+          title="How each run's prompt is built"
           testId="prompt-composition-preview"
         >
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-              <Badge tone="info">1. agent_system</Badge>
-              <ArrowRight
-                className="h-3.5 w-3.5 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <Badge tone={isEffectivelyEmpty ? 'neutral' : 'success'}>
-                2. project_instruction
-              </Badge>
-              <ArrowRight
-                className="h-3.5 w-3.5 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <Badge tone="accent">3. project_folders</Badge>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
               <div
                 data-testid="composition-layer-1"
-                className="space-y-2 rounded-lg border border-border bg-muted/60 p-3"
+                className="space-y-2"
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                   <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground">
                     <Layers className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>1. agent_system</span>
@@ -310,13 +291,11 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
               <div
                 data-testid="composition-layer-2"
                 className={
-                  isEffectivelyEmpty
-                    ? 'space-y-2 rounded-lg border border-dashed border-border bg-muted/40 p-3'
-                    : 'space-y-2 rounded-lg border border-status-success/35 bg-status-success/10 p-3'
+                  isEffectivelyEmpty ? 'space-y-2 opacity-70' : 'space-y-2'
                 }
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-status-success">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground">
                     <Layers className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>2. project_instruction</span>
                   </span>
@@ -337,10 +316,10 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
 
               <div
                 data-testid="composition-layer-3"
-                className="space-y-2 rounded-lg border border-border bg-muted/60 p-3"
+                className="space-y-2"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-status-accent">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground">
                     <Layers className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>3. project_folders</span>
                   </span>
@@ -362,7 +341,7 @@ export function InstructionTab(props: InstructionTabProps): ReactElement {
             </div>
           </div>
         </Panel>
-      </div>
+      </PageContainer>
     </section>
   );
 }
