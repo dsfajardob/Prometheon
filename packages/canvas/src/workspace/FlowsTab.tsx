@@ -20,7 +20,9 @@ import {
   Button,
   ErrorBanner,
   NativeSelect,
+  PageContainer,
   Panel,
+  SectionHeading,
 } from '@prometheon/ui';
 import type { BadgeTone, NativeSelectOption } from '@prometheon/ui';
 import {
@@ -30,7 +32,6 @@ import {
   Play,
   Sparkles,
   Users,
-  Workflow,
 } from 'lucide-react';
 import { BaseFlowCanvas } from './BaseFlowCanvas';
 import { extractSubmissionError } from './shared';
@@ -329,39 +330,22 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
   return (
     <section
       data-testid="flows-tab"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background p-6 text-foreground"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background text-foreground"
     >
-      <div className="mx-auto max-w-6xl space-y-5">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2">
-              <span
-                aria-hidden="true"
-                className="flex h-7 w-7 items-center justify-center rounded-lg border border-border bg-card text-secondary-foreground shadow-2xs"
-              >
-                <Workflow className="h-4 w-4" />
-              </span>
-              <h2 className="text-lg font-semibold tracking-tight text-foreground">
-                Base Flows
-              </h2>
-              <Badge
-                tone="neutral"
-                testId="flows-count-badge"
-                className="tabular-nums"
-              >
-                {`${String(projectFlows.length)} built-in`}
-              </Badge>
-            </div>
-            <p className="max-w-2xl text-xs text-muted-foreground">
-              Bind saved Agent Profiles directly on each Base Flow graph.
-              Deliverables materialize inside{' '}
-              <code className="font-mono text-primary">
-                {project.root_path}
-              </code>
-              .
-            </p>
-          </div>
-        </header>
+      <PageContainer width="wide" className="gap-6">
+        <div className="flex min-w-0 flex-col gap-1">
+          <SectionHeading
+            title="Base flows"
+            count={projectFlows.length}
+            countTestId="flows-count-badge"
+          />
+          <p className="truncate text-xs text-muted-foreground">
+            {'Bind saved agents on each flow. Deliverables land in '}
+            <span title={project.root_path} className="font-mono text-[11px]">
+              {project.root_path}
+            </span>
+          </p>
+        </div>
 
         <ErrorBanner
           title="Flow Validation Error"
@@ -378,18 +362,13 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
             Loading Base Flows for this workspace...
           </p>
         ) : projectFlows.length === 0 ? (
-          <div
+          <p
             data-testid="flows-empty-state"
-            className="space-y-2 rounded-xl border border-dashed border-border bg-card/70 p-8 text-center"
+            className="text-[13px] text-muted-foreground"
           >
-            <p className="text-sm font-medium text-foreground">
-              No Base Flows available
-            </p>
-            <p className="text-xs text-muted-foreground">
-              Base Flows are seeded automatically when the daemon initializes
-              this project workspace.
-            </p>
-          </div>
+            No base flows yet. They are added automatically when the daemon
+            sets up this project.
+          </p>
         ) : (
           <>
             {/* Base Flow Selector Cards */}
@@ -420,70 +399,65 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                     }}
                     className={
                       isSelected
-                        ? 'flex w-full cursor-pointer flex-col gap-2.5 rounded-xl border border-primary bg-card p-4 text-left shadow-sm transition-colors'
-                        : 'flex w-full cursor-pointer flex-col gap-2.5 rounded-xl border border-border bg-card p-4 text-left shadow-2xs transition-colors hover:border-border-strong'
+                        ? 'flex w-full cursor-pointer flex-col gap-2 rounded-lg border border-border bg-card p-4 text-left shadow-card ring-1 ring-primary/50 transition-[border-color,box-shadow] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+                        : 'flex w-full cursor-pointer flex-col gap-2 rounded-lg border border-border bg-card p-4 text-left shadow-card transition-[border-color,box-shadow] hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
                     }
                   >
                     <div className="flex items-start justify-between gap-3">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          aria-hidden="true"
-                          className={
-                            flowView.template.kind === 'SingleAgent'
-                              ? 'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-status-running/40 bg-status-running/12 text-status-running'
-                              : 'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-status-accent/40 bg-status-accent/12 text-status-accent'
-                          }
-                        >
-                          {flowView.template.kind === 'SingleAgent' ? (
-                            <Sparkles className="h-3.5 w-3.5" />
-                          ) : (
-                            <Users className="h-3.5 w-3.5" />
-                          )}
-                        </span>
+                      <div className="flex min-w-0 items-start gap-2">
+                        {flowView.template.kind === 'SingleAgent' ? (
+                          <Sparkles
+                            className="mt-1 h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Users
+                            className="mt-1 h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                        )}
                         <div className="min-w-0">
-                          <h3 className="truncate text-sm font-semibold text-card-foreground">
+                          <h3 className="truncate text-sm font-semibold tracking-tight text-card-foreground">
                             {flowView.template.name}
                           </h3>
-                          <p className="font-mono text-[10px] text-muted-foreground">
+                          <p className="truncate font-mono text-[11px] text-muted-foreground">
                             {flowView.template.id}
                           </p>
                         </div>
                       </div>
 
-                      <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-                        <Badge
-                          tone={badgeMeta.tone}
-                          testId={`flow-readiness-badge-${flowView.template.id}`}
-                        >
-                          {badgeMeta.label}
-                        </Badge>
-                        {!flowView.template.runnable_in_current_tier ? (
-                          <Badge
-                            tone={
-                              validSlots === totalSlots && totalSlots > 0
-                                ? 'success'
-                                : 'warning'
-                            }
-                            testId={`flow-slots-badge-${flowView.template.id}`}
-                          >
-                            {validSlots === totalSlots && totalSlots > 0
-                              ? 'Ready'
-                              : 'Needs Agents'}
-                          </Badge>
-                        ) : null}
-                      </div>
+                      <Badge
+                        tone={badgeMeta.tone}
+                        testId={`flow-readiness-badge-${flowView.template.id}`}
+                        className="shrink-0"
+                      >
+                        {badgeMeta.label}
+                      </Badge>
                     </div>
 
                     <p className="text-xs leading-relaxed text-muted-foreground">
                       {flowView.template.summary}
                     </p>
 
-                    <div className="flex items-center justify-between gap-2 border-t border-border pt-2 text-[11px] tabular-nums text-muted-foreground">
-                      <span>
+                    <div className="mt-auto flex items-center justify-between gap-2 pt-1 text-[11px] tabular-nums text-muted-foreground">
+                      <span
+                        data-testid={`flow-slots-badge-${flowView.template.id}`}
+                        className={
+                          validSlots === totalSlots && totalSlots > 0
+                            ? 'text-status-success'
+                            : 'text-muted-foreground'
+                        }
+                      >
                         {`${String(validSlots)} / ${String(totalSlots)} role slot${totalSlots === 1 ? '' : 's'} ready`}
                       </span>
-                      <span className="font-medium text-primary">
-                        {isSelected ? 'Viewing Graph' : 'Inspect & Bind'}
+                      <span
+                        className={
+                          isSelected
+                            ? 'font-medium text-foreground'
+                            : 'font-medium text-primary'
+                        }
+                      >
+                        {isSelected ? 'Showing graph' : 'Inspect & bind'}
                       </span>
                     </div>
                   </button>
@@ -494,23 +468,18 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
             {activeFlowView !== null ? (
               <>
                 {/* Read-only React Flow Topology Preview with Inline Slot Pickers */}
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-xs font-semibold text-foreground">
-                        {`${activeFlowView.template.name} Topology`}
-                      </h3>
-                      <Badge tone="neutral">Read-Only Graph</Badge>
-                      {assigningSlot ? (
+                <div className="space-y-3">
+                  <SectionHeading
+                    title={`${activeFlowView.template.name} graph`}
+                    hint="Read-only. Pick an agent on any role node to bind or swap it."
+                    actions={
+                      assigningSlot ? (
                         <Badge tone="info" testId="flow-assigning-badge">
                           Saving slot binding...
                         </Badge>
-                      ) : null}
-                    </div>
-                    <span className="text-[11px] text-muted-foreground">
-                      Select an agent directly on any role node to bind or swap.
-                    </span>
-                  </div>
+                      ) : undefined
+                    }
+                  />
 
                   <BaseFlowCanvas
                     project={project}
@@ -540,7 +509,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                             htmlFor="single-agent-brief"
                             className="text-xs font-medium text-foreground"
                           >
-                            Task Brief
+                            Task brief
                           </label>
                           <textarea
                             id="single-agent-brief"
@@ -555,14 +524,14 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                             }}
                             placeholder="Describe the deliverable or code change to execute in this project folder..."
                             data-testid="single-agent-brief-input"
-                            className="w-full rounded-md border border-input bg-card px-3 py-2 text-sm text-card-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50"
+                            className="w-full rounded-md border border-input bg-field px-2.5 py-2 text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50"
                           />
                         </div>
 
                         <div className="flex flex-col justify-between gap-3 lg:col-span-5">
                           <NativeSelect
                             id="single-agent-spec-select"
-                            label="Attach Active Spec (optional)"
+                            label="Attach active spec (optional)"
                             value={effectiveSpecId}
                             onChange={setSelectedSpecId}
                             options={specSelectOptions}
@@ -605,7 +574,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                         <div
                           role="status"
                           data-testid="single-agent-launched-run"
-                          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-status-success/40 bg-status-success/10 px-3.5 py-2.5 text-xs text-foreground"
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-status-success/10 px-3.5 py-2.5 text-xs text-foreground"
                         >
                           <div className="flex flex-wrap items-center gap-2">
                             <CheckCircle2
@@ -620,7 +589,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                             </Badge>
                             <code
                               data-testid="launched-run-id"
-                              className="rounded border border-status-success/30 bg-card px-2 py-0.5 font-mono text-[11px] tabular-nums text-card-foreground"
+                              className="font-mono text-[11px] tabular-nums text-muted-foreground"
                             >
                               {launchedRun.run_id}
                             </code>
@@ -689,7 +658,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
             ) : null}
           </>
         )}
-      </div>
+      </PageContainer>
     </section>
   );
 }

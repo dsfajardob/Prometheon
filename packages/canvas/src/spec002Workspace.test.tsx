@@ -1288,6 +1288,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
     });
 
     // Attempting to delete the bound agent surfaces 409 agent_in_use banner
+    fireEvent.click(screen.getByTestId('agent-actions-menu-agt_bound_worker'));
     fireEvent.click(screen.getByTestId('agent-delete-agt_bound_worker'));
     await waitFor(() => {
       expect(spec002.deleteAgentMock).toHaveBeenCalledWith('agt_bound_worker');

@@ -1,13 +1,12 @@
 import type { ReactElement } from 'react';
 import type { Session, SessionTurn, TurnId } from '@prometheon/contracts';
-import { Diamond, Plus } from 'lucide-react';
+import { Diamond } from 'lucide-react';
 import { formatDurationCompact, formatTokensCompact } from './sessionFormatters';
 
 export interface SessionTurnLineProps {
   readonly session: Session;
   readonly selectedTurnId: TurnId | null;
   readonly onSelectTurn: (turnId: TurnId) => void;
-  readonly onOpenAddTurn: () => void;
 }
 
 function deriveTurnCircleBadge(turn: SessionTurn, index: number): string {
@@ -41,12 +40,12 @@ function getCircleClasses(turn: SessionTurn): string {
     case 'Done':
     case 'Running':
     case 'WaitingForYou':
-      return 'border-status-success bg-status-success text-primary-foreground';
+      return 'bg-status-success text-primary-solid-foreground';
     case 'Failed':
-      return 'border-status-error bg-status-error text-primary-foreground';
+      return 'bg-status-error text-primary-solid-foreground';
     case 'Pending':
     case 'Skipped':
-      return 'border-border-strong bg-secondary text-muted-foreground';
+      return 'bg-secondary text-muted-foreground';
     default: {
       const unreachable: never = turn.status;
       return unreachable;
@@ -127,7 +126,7 @@ function groupTurnsForDisplay(turns: readonly SessionTurn[]): readonly TurnGroup
 }
 
 export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
-  const { session, selectedTurnId, onSelectTurn, onOpenAddTurn } = props;
+  const { session, selectedTurnId, onSelectTurn } = props;
   const groups = groupTurnsForDisplay(session.turns);
 
   const renderTurnNode = (turn: SessionTurn, index: number): ReactElement => {
@@ -141,17 +140,18 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
         key={turn.id}
         type="button"
         data-testid={`turn-line-node-${turn.id}`}
+        aria-pressed={isSelected}
         onClick={() => {
           onSelectTurn(turn.id);
         }}
         className={
           isSelected
-            ? 'group flex min-w-[96px] max-w-[136px] flex-col items-center rounded-lg border border-primary/50 bg-accent px-3 py-2 text-center shadow-2xs transition-colors'
-            : 'group flex min-w-[92px] max-w-[136px] flex-col items-center rounded-lg border border-transparent px-3 py-2 text-center transition-colors hover:border-border hover:bg-accent/60'
+            ? 'group flex min-w-[92px] max-w-[136px] flex-col items-center rounded-lg bg-primary/14 px-3 py-1.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+            : 'group flex min-w-[92px] max-w-[136px] flex-col items-center rounded-lg px-3 py-1.5 text-center transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
         }
       >
         <span
-          className={`flex h-7 w-7 items-center justify-center rounded-full border text-[11px] font-semibold tracking-tight tabular-nums ${getCircleClasses(turn)}`}
+          className={`flex size-6 items-center justify-center rounded-full text-[11px] font-semibold tracking-tight tabular-nums ${getCircleClasses(turn)}`}
         >
           {badge}
         </span>
@@ -168,14 +168,8 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
   return (
     <div
       data-testid="session-turn-line"
-      className="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-border bg-background px-4 py-2.5"
+      className="flex shrink-0 items-center overflow-x-auto px-4 py-1.5"
     >
-      {session.yolo_enabled ? (
-        <span className="shrink-0 rounded border border-status-warning/40 bg-status-warning/12 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-status-warning">
-          YOLO
-        </span>
-      ) : null}
-
       <div className="flex flex-1 items-center gap-1.5">
         {groups.map((group, groupIndex) => {
           const connector =
@@ -198,14 +192,14 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
                 className="flex shrink-0 items-center"
               >
                 {connector}
-                <div className="relative flex items-center gap-2 rounded-xl border border-dashed border-border-strong bg-muted/60 px-2.5 pb-1.5 pt-3.5">
-                  <span className="absolute -top-2 left-3 bg-background px-1.5 text-[9px] font-semibold uppercase tracking-widest tabular-nums text-muted-foreground">
-                    ROUND {String(group.roundGroup)}
+                <div className="flex items-center gap-1">
+                  <span className="mr-1 shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">
+                    Round {String(group.roundGroup)}
                   </span>
                   {group.entries.map((entry, innerIdx) => (
                     <div key={entry.turn.id} className="flex items-center gap-1">
                       {innerIdx > 0 ? (
-                        <span className="h-px w-4 border-t border-dashed border-border-strong" />
+                        <span className="h-px w-3 bg-border-strong" />
                       ) : null}
                       {renderTurnNode(entry.turn, entry.index)}
                     </div>
@@ -229,16 +223,6 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
             </div>
           );
         })}
-
-        <button
-          type="button"
-          data-testid="turn-line-add"
-          onClick={onOpenAddTurn}
-          title="Add personalized turn"
-          className="ml-2 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-dashed border-border-strong bg-card text-muted-foreground transition-colors hover:border-primary hover:text-foreground"
-        >
-          <Plus className="h-3.5 w-3.5" />
-        </button>
       </div>
     </div>
   );

@@ -181,6 +181,7 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
     expect(container.querySelector('input[type="password"]')).toBeNull();
 
     // Open Import Agent JSON modal
+    fireEvent.click(screen.getByTestId('agents-more-actions'));
     fireEvent.click(screen.getByTestId('agents-import-json-button'));
     const modal = screen.getByTestId('agent-import-json-modal');
     expect(modal.textContent).toContain('Import Declarative Agent JSON');
@@ -316,6 +317,7 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       />,
     );
 
+    fireEvent.click(screen.getByTestId('agents-more-actions'));
     fireEvent.click(screen.getByTestId('agents-import-json-button'));
     const modal = screen.getByTestId('agent-import-json-modal');
 
@@ -373,6 +375,7 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       />,
     );
 
+    fireEvent.click(screen.getByTestId('agents-more-actions'));
     fireEvent.click(screen.getByTestId('agents-import-json-button'));
     const modal = screen.getByTestId('agent-import-json-modal');
     const textarea = within(modal).getByTestId('agent-import-json-textarea');
@@ -475,6 +478,7 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
 
     render(<StoreBoundAgentsHarness />);
 
+    fireEvent.click(screen.getByTestId('agents-more-actions'));
     fireEvent.click(screen.getByTestId('agents-import-json-button'));
     const modal = screen.getByTestId('agent-import-json-modal');
     fireEvent.change(

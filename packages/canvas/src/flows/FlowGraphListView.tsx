@@ -96,13 +96,12 @@ function getNodeKindBadgeInfo(node: FlowNode): NodeKindBadgeInfo {
     case 'Start':
       return {
         label: '▷ Start',
-        className: 'border-border bg-secondary text-secondary-foreground',
+        className: 'bg-secondary text-secondary-foreground',
       };
     case 'End':
       return {
         label: '□ End',
-        className:
-          'border-status-success/40 bg-status-success/12 text-status-success',
+        className: 'bg-status-success/14 text-status-success',
       };
     case 'Input': {
       const media = node.ui_meta?.input_media_kind;
@@ -110,27 +109,24 @@ function getNodeKindBadgeInfo(node: FlowNode): NodeKindBadgeInfo {
         media !== undefined && media !== null ? ` · ${media}` : '';
       return {
         label: `Input${suffix}`,
-        className:
-          'border-status-running/40 bg-status-running/12 text-status-running',
+        className: 'bg-status-running/14 text-status-running',
       };
     }
     case 'Harness':
       if (node.ui_meta?.gate_role === 'AutoDecision') {
         return {
-          label: '◇ Auto Gate',
-          className:
-            'border-border-strong bg-secondary text-secondary-foreground',
+          label: 'Auto gate',
+          className: 'bg-secondary text-secondary-foreground',
         };
       }
       return {
         label: node.ui_meta?.agent_role ?? 'Agent',
-        className: 'border-primary/35 bg-primary/12 text-primary',
+        className: 'bg-secondary text-secondary-foreground',
       };
     case 'LoopController':
       return {
-        label: '⇄ Loop',
-        className:
-          'border-status-warning/40 bg-status-warning/12 text-status-warning',
+        label: 'Loop',
+        className: 'bg-status-warning/14 text-status-warning',
       };
     default:
       return tag satisfies never;
@@ -302,26 +298,17 @@ export function FlowGraphListView(
   return (
     <div
       data-testid="flow-graph-list-view"
-      className="min-h-full bg-canvas p-4 text-foreground"
+      className="min-h-full bg-canvas px-6 pt-4 pb-8 text-foreground"
     >
-      <div className="mx-auto max-w-6xl space-y-5">
+      <div className="mx-auto max-w-6xl space-y-6">
         {/* Top bar */}
-        <header className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3">
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-card-foreground">
-                {flowName}
-              </h2>
-              <span className="rounded-full border border-border bg-secondary px-2 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
-                {`${String(nodes.length)} nodes · ${String(edges.length)} connections`}
-              </span>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Manage step assignments, named step outputs, and node connections.
-            </p>
-          </div>
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs tabular-nums text-muted-foreground">
+            <span className="sr-only">{flowName}: </span>
+            {`${String(nodes.length)} ${nodes.length === 1 ? 'node' : 'nodes'} · ${String(edges.length)} ${edges.length === 1 ? 'connection' : 'connections'}`}
+          </p>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {defaultAgent !== undefined ? (
               <button
                 type="button"
@@ -329,32 +316,30 @@ export function FlowGraphListView(
                 onClick={(): void => {
                   onAddAgent(defaultAgent);
                 }}
-                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-secondary px-3 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-secondary px-3 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >
-                <Plus className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-                <span>Quick Add Agent</span>
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Add agent</span>
               </button>
             ) : null}
 
             <button
               type="button"
               data-testid="flow-list-tidy-layout"
+              title="Auto-tidy the graph layout"
               onClick={(): void => {
                 autoLayoutGraph();
               }}
-              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-secondary px-3 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
-              <Sparkles
-                className="h-3.5 w-3.5 text-primary"
-                aria-hidden="true"
-              />
-              <span>Tidy graph layout</span>
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Tidy layout</span>
             </button>
 
             <div
               role="group"
               aria-label="Flow view mode"
-              className="inline-flex items-center rounded-lg border border-border bg-muted p-0.5"
+              className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
             >
               <button
                 type="button"
@@ -363,7 +348,7 @@ export function FlowGraphListView(
                 onClick={(): void => {
                   onChangeViewMode('graph');
                 }}
-                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
               >
                 <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Graph</span>
@@ -375,7 +360,7 @@ export function FlowGraphListView(
                 onClick={(): void => {
                   onChangeViewMode('list');
                 }}
-                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md bg-card px-2.5 text-xs font-semibold text-card-foreground shadow-2xs"
+                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm bg-card px-2.5 text-xs font-medium text-foreground shadow-card"
               >
                 <List className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>List</span>
@@ -387,39 +372,41 @@ export function FlowGraphListView(
         {lastConnectionError !== null ? (
           <div
             role="alert"
-            className="rounded-lg border border-status-error/45 bg-status-error/10 px-3 py-2 text-xs text-status-error"
+            className="rounded-md bg-status-error/12 px-3 py-2 text-xs text-status-error"
           >
             {lastConnectionError}
           </div>
         ) : null}
 
         {/* Nodes & Turns Table */}
-        <section className="overflow-hidden rounded-xl border border-border bg-card">
-          <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Nodes & Steps
+        <section className="space-y-2">
+          <div className="flex min-h-7 items-center justify-between gap-3">
+            <h3 className="text-sm font-semibold tracking-tight text-foreground">
+              Nodes and steps
             </h3>
             {activeTurnFilter !== null ? (
-              <span className="text-[11px] font-medium text-primary">
-                Highlighting active step filter
+              <span className="text-xs text-muted-foreground">
+                Rows in the selected step are highlighted
               </span>
             ) : null}
           </div>
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-card">
             <table
               data-testid="flow-list-nodes-table"
               className="w-full border-collapse text-left text-xs"
             >
               <thead>
-                <tr className="border-b border-border bg-muted/60 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                  <th className="px-4 py-2.5">Node</th>
-                  <th className="px-4 py-2.5">Kind / Role</th>
-                  <th className="px-4 py-2.5">Output</th>
-                  <th className="px-4 py-2.5">Step</th>
-                  <th className="px-4 py-2.5 text-right">Actions</th>
+                <tr className="text-[11px] font-medium text-muted-foreground">
+                  <th className="px-4 pt-3 pb-2 font-medium">Node</th>
+                  <th className="px-4 pt-3 pb-2 font-medium">Kind / role</th>
+                  <th className="px-4 pt-3 pb-2 font-medium">Output</th>
+                  <th className="px-4 pt-3 pb-2 font-medium">Step</th>
+                  <th className="px-4 pt-3 pb-2 text-right font-medium">
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border">
+              <tbody>
                 {nodes.map((node) => {
                   const kindBadge = getNodeKindBadgeInfo(node);
                   const outputKind = resolveNodeOutputKind(node);
@@ -438,10 +425,10 @@ export function FlowGraphListView(
                       data-testid={`flow-list-node-row-${node.id}`}
                       className={
                         isSelected
-                          ? 'bg-accent/70'
+                          ? 'border-t border-border bg-primary/14'
                           : matchesActiveTurn
-                            ? 'bg-primary/5 hover:bg-accent/40'
-                            : 'hover:bg-accent/40'
+                            ? 'border-t border-border bg-primary/6 hover:bg-accent/50'
+                            : 'border-t border-border hover:bg-accent/50'
                       }
                     >
                       <td className="px-4 py-2.5">
@@ -464,20 +451,23 @@ export function FlowGraphListView(
                             {node.label}
                           </button>
                         )}
-                        <div className="font-mono text-[10px] text-muted-foreground">
+                        <div
+                          title={node.id}
+                          className="max-w-44 truncate font-mono text-[10px] text-muted-foreground"
+                        >
                           {node.id}
                         </div>
                       </td>
                       <td className="px-4 py-2.5">
                         <span
-                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${kindBadge.className}`}
+                          className={`inline-flex items-center whitespace-nowrap rounded-sm px-1.5 py-0.5 text-[11px] font-medium ${kindBadge.className}`}
                         >
                           {kindBadge.label}
                         </span>
                       </td>
                       <td className="px-4 py-2.5">
                         <span
-                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${outputStyle.className}`}
+                          className={`inline-flex items-center rounded-sm border-transparent px-1.5 py-0.5 font-mono text-[10px] font-medium ${outputStyle.className}`}
                         >
                           {outputStyle.label}
                         </span>
@@ -509,7 +499,7 @@ export function FlowGraphListView(
                                 nextTurnId.length > 0 ? nextTurnId : null,
                               );
                             }}
-                            className="h-7 rounded-md border border-input bg-card px-2 text-xs text-card-foreground focus:border-ring focus:outline-none"
+                            className="h-7 rounded-md border border-input bg-field px-2 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
                           >
                             <option value="">Unassigned</option>
                             {orderedTurns.map((turn) => (
@@ -529,12 +519,9 @@ export function FlowGraphListView(
                               onClick={(): void => {
                                 quickConnectNewAgent(node.id, defaultAgent);
                               }}
-                              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-secondary px-2 text-[11px] font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
+                              className="inline-flex h-7 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                             >
-                              <Plus
-                                className="h-3 w-3 text-primary"
-                                aria-hidden="true"
-                              />
+                              <Plus className="h-3 w-3" aria-hidden="true" />
                               <span>Connect next</span>
                             </button>
                           ) : null}
@@ -555,7 +542,7 @@ export function FlowGraphListView(
                                   },
                                 });
                               }}
-                              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-card px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:border-destructive/40 hover:bg-destructive/12 hover:text-destructive"
+                              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                             >
                               <Trash2 className="h-3 w-3" aria-hidden="true" />
                               <span>Remove</span>
@@ -572,9 +559,9 @@ export function FlowGraphListView(
         </section>
 
         {/* Connections Table */}
-        <section className="overflow-hidden rounded-xl border border-border bg-card">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+        <section className="space-y-2">
+          <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold tracking-tight text-foreground">
               Connections
             </h3>
 
@@ -591,7 +578,7 @@ export function FlowGraphListView(
                   onChange={(event): void => {
                     setManualSourceId(event.currentTarget.value);
                   }}
-                  className="h-7 rounded-md border border-input bg-card px-2 text-xs text-card-foreground focus:border-ring focus:outline-none"
+                  className="h-7 rounded-md border border-input bg-field px-2 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
                 >
                   {connectableSourceNodes.map((node) => (
                     <option key={node.id} value={node.id}>
@@ -610,7 +597,7 @@ export function FlowGraphListView(
                   onChange={(event): void => {
                     setManualTargetId(event.currentTarget.value);
                   }}
-                  className="h-7 rounded-md border border-input bg-card px-2 text-xs text-card-foreground focus:border-ring focus:outline-none"
+                  className="h-7 rounded-md border border-input bg-field px-2 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
                 >
                   {connectableTargetNodes.map((node) => (
                     <option key={node.id} value={node.id}>
@@ -628,7 +615,7 @@ export function FlowGraphListView(
                       setManualMode(raw);
                     }
                   }}
-                  className="h-7 rounded-md border border-input bg-card px-2 text-xs text-card-foreground focus:border-ring focus:outline-none"
+                  className="h-7 rounded-md border border-input bg-field px-2 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
                 >
                   <option value="OutputHandoff">Output handoff</option>
                   <option value="Conversation">Talk line</option>
@@ -639,37 +626,36 @@ export function FlowGraphListView(
                   type="button"
                   data-testid="flow-list-connect-submit"
                   onClick={handleCreateManualConnection}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-secondary px-2.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-secondary px-2.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
-                  <Plus
-                    className="h-3 w-3 text-primary"
-                    aria-hidden="true"
-                  />
+                  <Plus className="h-3 w-3" aria-hidden="true" />
                   <span>Connect</span>
                 </button>
               </div>
             ) : null}
           </div>
           {edges.length === 0 ? (
-            <div className="px-4 py-6 text-center text-xs text-muted-foreground">
-              No connections yet. Use &ldquo;+ Connect next&rdquo; above or
-              switch back to Graph view to wire nodes.
-            </div>
+            <p className="text-[13px] text-muted-foreground">
+              No connections yet. Use Connect next above, or wire nodes in the
+              graph.
+            </p>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-card">
               <table
                 data-testid="flow-list-edges-table"
                 className="w-full border-collapse text-left text-xs"
               >
                 <thead>
-                  <tr className="border-b border-border bg-muted/60 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                    <th className="px-4 py-2.5">Source</th>
-                    <th className="px-4 py-2.5">Target</th>
-                    <th className="px-4 py-2.5">Mode</th>
-                    <th className="px-4 py-2.5 text-right">Actions</th>
+                  <tr className="text-[11px] font-medium text-muted-foreground">
+                    <th className="px-4 pt-3 pb-2 font-medium">Source</th>
+                    <th className="px-4 pt-3 pb-2 font-medium">Target</th>
+                    <th className="px-4 pt-3 pb-2 font-medium">Type</th>
+                    <th className="px-4 pt-3 pb-2 text-right font-medium">
+                      <span className="sr-only">Actions</span>
+                    </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-border">
+                <tbody>
                   {edges.map((edge) => {
                     const sourceLabel =
                       nodeLabelById.get(edge.source_node) ?? edge.source_node;
@@ -681,7 +667,7 @@ export function FlowGraphListView(
                       <tr
                         key={edge.id}
                         data-testid={`flow-list-edge-row-${edge.id}`}
-                        className="hover:bg-accent/40"
+                        className="border-t border-border hover:bg-accent/50"
                       >
                         <td className="px-4 py-2.5">
                           <span className="font-medium text-card-foreground">
@@ -722,7 +708,7 @@ export function FlowGraphListView(
                                 args.interaction,
                               );
                             }}
-                            className="h-7 rounded-md border border-input bg-card px-2 text-xs text-card-foreground focus:border-ring focus:outline-none"
+                            className="h-7 rounded-md border border-input bg-field px-2 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
                           >
                             <option value="OutputHandoff">Output handoff</option>
                             <option value="Conversation">Talk line</option>
@@ -737,7 +723,7 @@ export function FlowGraphListView(
                             onClick={(): void => {
                               removeEdge(edge.id);
                             }}
-                            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-card px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:border-destructive/40 hover:bg-destructive/12 hover:text-destructive"
+                            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                           >
                             <Trash2 className="h-3 w-3" aria-hidden="true" />
                             <span>Delete</span>

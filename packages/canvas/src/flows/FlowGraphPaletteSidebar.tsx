@@ -62,14 +62,14 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
   {
     kind: 'Harness',
     label: 'Agent',
-    subtitle: 'Generic CLI harness node',
+    subtitle: 'Any CLI harness',
     testId: 'palette-add-harness',
     icon: <Bot className="h-3.5 w-3.5 text-primary" aria-hidden="true" />,
   },
   {
     kind: 'LoopController',
-    label: '⇄ Loop',
-    subtitle: 'Bounded cycle package',
+    label: 'Loop',
+    subtitle: 'Repeat agents in rounds',
     testId: 'palette-add-loop',
     icon: (
       <Repeat
@@ -80,8 +80,8 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
   },
   {
     kind: 'AutoGate',
-    label: '◇ Auto Gate',
-    subtitle: 'select · auto decision gate',
+    label: 'Auto gate',
+    subtitle: 'Route on an automatic decision',
     testId: 'palette-add-gate',
     icon: (
       <Diamond
@@ -251,7 +251,7 @@ export function FlowGraphPaletteSidebar(
         onDragStart={(event): void => {
           setPaletteDragPayload(event, { type: 'agent', agentId: agent.id });
         }}
-        className="group flex cursor-grab items-center justify-between gap-1.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent/65 active:cursor-grabbing"
+        className="group flex cursor-grab items-center justify-between gap-1.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent active:cursor-grabbing"
       >
         <div className="flex min-w-0 flex-1 items-start gap-2">
           <span
@@ -297,7 +297,7 @@ export function FlowGraphPaletteSidebar(
           onClick={(): void => {
             onAddAgent(agent);
           }}
-          className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground opacity-55 transition-[opacity,background-color,color] group-hover:opacity-100 hover:bg-card hover:text-foreground"
+          className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-[opacity,background-color,color] group-hover:opacity-100 hover:bg-card hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           <Plus className="h-3 w-3" aria-hidden="true" />
         </button>
@@ -309,16 +309,14 @@ export function FlowGraphPaletteSidebar(
     <aside
       data-testid="flow-graph-palette-sidebar"
       aria-label="Flow nodes and agents palette"
-      className="prometheon-sidebar-scroll flex h-full w-56 shrink-0 flex-col overflow-y-auto border-r border-sidebar-border bg-sidebar p-2.5 text-sidebar-foreground"
+      className="prometheon-sidebar-scroll flex h-full w-56 shrink-0 flex-col gap-5 overflow-y-auto border-r border-sidebar-border bg-sidebar px-2 pt-3 pb-2 text-sidebar-foreground"
     >
       {/* Section A: Nodes */}
-      <section aria-label="Nodes palette" className="space-y-1.5">
-        <div className="flex items-center justify-between px-1">
-          <h2 className="text-[11px] font-medium text-muted-foreground">
-            Nodes
-          </h2>
-          <span className="text-[10px] text-muted-foreground/75">
-            Drag or +
+      <section aria-label="Nodes palette" className="space-y-1">
+        <div className="flex items-center justify-between px-2">
+          <h2 className="text-xs font-medium text-muted-foreground">Nodes</h2>
+          <span className="text-[11px] text-muted-foreground/70">
+            Drag or click
           </span>
         </div>
 
@@ -338,7 +336,7 @@ export function FlowGraphPaletteSidebar(
               onClick={(): void => {
                 onAddNodeKind(option.kind);
               }}
-              className="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/65"
+              className="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               <div className="flex min-w-0 items-center gap-2">
                 {option.icon}
@@ -352,7 +350,7 @@ export function FlowGraphPaletteSidebar(
                 </div>
               </div>
               <Plus
-                className="h-3 w-3 shrink-0 text-muted-foreground opacity-55 transition-opacity group-hover:opacity-100"
+                className="h-3 w-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
                 aria-hidden="true"
               />
             </button>
@@ -360,25 +358,21 @@ export function FlowGraphPaletteSidebar(
         </div>
       </section>
 
-      <div className="my-2.5 h-px bg-sidebar-border" aria-hidden="true" />
-
       {/* Section B: Agents */}
       <section
         aria-label="Agents palette"
-        className="flex min-h-0 flex-1 flex-col space-y-2"
+        className="flex min-h-0 flex-1 flex-col space-y-1.5"
       >
-        <div className="flex items-center justify-between px-1">
-          <h2 className="text-[11px] font-medium text-muted-foreground">
-            Agents
-          </h2>
-          <span className="text-[10px] tabular-nums text-muted-foreground/80">
+        <div className="flex items-baseline gap-2 px-2">
+          <h2 className="text-xs font-medium text-muted-foreground">Agents</h2>
+          <span className="text-[11px] tabular-nums text-muted-foreground/70">
             {String(availableAgents.length)}
           </span>
         </div>
 
         <div className="relative flex items-center">
           <Search
-            className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-muted-foreground"
+            className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-muted-foreground"
             aria-hidden="true"
           />
           <input
@@ -390,14 +384,14 @@ export function FlowGraphPaletteSidebar(
               setSearchQuery(event.target.value);
             }}
             placeholder="Filter agents..."
-            className="h-7 w-full rounded-md border border-input bg-card pr-2 pl-8 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
+            className="h-7 w-full rounded-md border border-transparent bg-transparent pr-2 pl-7 text-xs text-sidebar-foreground placeholder:text-muted-foreground transition-colors hover:bg-accent/60 focus:border-ring focus:bg-field focus:ring-2 focus:ring-ring/25 focus:outline-none"
           />
         </div>
 
-        <div className="space-y-3 pb-2">
+        <div className="space-y-2 pb-2">
           {cliHarnesses.length > 0 ? (
             <div className="space-y-0.5">
-              <div className="px-1 text-[10.5px] font-medium text-muted-foreground">
+              <div className="px-2 pt-1 text-[11px] text-muted-foreground/80">
                 CLI harnesses
               </div>
               <div>
@@ -408,7 +402,7 @@ export function FlowGraphPaletteSidebar(
 
           {roleAndCustomAgents.length > 0 ? (
             <div className="space-y-0.5">
-              <div className="px-1 text-[10.5px] font-medium text-muted-foreground">
+              <div className="px-2 pt-1 text-[11px] text-muted-foreground/80">
                 Role agents
               </div>
               <div>
@@ -418,7 +412,7 @@ export function FlowGraphPaletteSidebar(
           ) : null}
 
           {cliHarnesses.length === 0 && roleAndCustomAgents.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-border px-2.5 py-3 text-center text-[11px] text-muted-foreground">
+            <p className="px-2 py-2 text-[13px] text-muted-foreground">
               No agents match &ldquo;{searchQuery.trim()}&rdquo;.
             </p>
           ) : null}

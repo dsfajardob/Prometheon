@@ -8,7 +8,7 @@ import {
   formatValidationError,
 } from '@prometheon/domain';
 import { Button, ErrorBanner } from '@prometheon/ui';
-import { FileCode2, Upload, X } from 'lucide-react';
+import { Upload, X } from 'lucide-react';
 
 export interface FlowImportModalProps {
   readonly isOpen: boolean;
@@ -168,27 +168,21 @@ export function FlowImportModal(
       role="dialog"
       aria-modal="true"
       aria-labelledby="flow-import-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
     >
-      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl">
-        <div className="flex items-center justify-between gap-3 border-b border-border bg-card px-5 py-3.5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <FileCode2
-              className="h-4 w-4 shrink-0 text-status-running"
-              aria-hidden="true"
-            />
-            <div className="min-w-0">
-              <h2
-                id="flow-import-modal-title"
-                className="truncate text-sm font-semibold text-card-foreground"
-              >
-                Import Declarative Flow JSON
-              </h2>
-              <p className="truncate text-xs text-muted-foreground">
-                Upload or paste a schema-validated FlowConfigFile (.json) with
-                turns, rounds, agents, and connections.
-              </p>
-            </div>
+      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop">
+        <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-3.5">
+          <div className="min-w-0">
+            <h2
+              id="flow-import-modal-title"
+              className="truncate text-sm font-semibold tracking-tight text-popover-foreground"
+            >
+              Import flow JSON
+            </h2>
+            <p className="truncate text-xs text-muted-foreground">
+              Upload or paste a flow config file with its steps, agents and
+              connections.
+            </p>
           </div>
 
           <button
@@ -197,16 +191,16 @@ export function FlowImportModal(
             data-testid="flow-import-close"
             disabled={isSubmitting}
             onClick={handleClose}
-            className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
+            className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
           {errors.length > 0 ? (
             <ErrorBanner
-              title="Invalid Flow Definition"
+              title="This flow definition isn’t valid"
               messages={errors}
               testId="flow-import-error-banner"
               onDismiss={(): void => {
@@ -218,15 +212,11 @@ export function FlowImportModal(
           <div className="space-y-1.5">
             <label
               htmlFor="flow-import-file-input"
-              className="block text-xs font-medium text-popover-foreground"
+              className="block text-xs font-medium text-muted-foreground"
             >
-              Load .json file
+              Load a .json file
             </label>
-            <div className="flex flex-wrap items-center gap-2.5 rounded-lg border border-input bg-muted px-3 py-2">
-              <Upload
-                className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
+            <div className="flex flex-wrap items-center gap-2.5">
               <input
                 id="flow-import-file-input"
                 type="file"
@@ -234,10 +224,10 @@ export function FlowImportModal(
                 data-testid="flow-import-file-input"
                 disabled={isSubmitting}
                 onChange={handleFileChange}
-                className="min-w-0 flex-1 text-xs text-foreground file:mr-3 file:cursor-pointer file:rounded-md file:border file:border-border file:bg-secondary file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-secondary-foreground hover:file:bg-accent"
+                className="min-w-0 flex-1 text-xs text-muted-foreground file:mr-3 file:h-8 file:cursor-pointer file:rounded-md file:border-0 file:bg-secondary file:px-3 file:text-xs file:font-medium file:text-secondary-foreground hover:file:bg-accent"
               />
               {selectedFileName !== null ? (
-                <span className="truncate font-mono text-[11px] text-primary">
+                <span className="truncate font-mono text-[11px] text-foreground">
                   {selectedFileName}
                 </span>
               ) : null}
@@ -247,9 +237,9 @@ export function FlowImportModal(
           <div className="space-y-1.5">
             <label
               htmlFor="flow-import-json-textarea"
-              className="block text-xs font-medium text-popover-foreground"
+              className="block text-xs font-medium text-muted-foreground"
             >
-              Raw FlowConfigFile JSON
+              Or paste the JSON
             </label>
             <textarea
               id="flow-import-json-textarea"
@@ -265,7 +255,7 @@ export function FlowImportModal(
               rows={12}
               spellCheck={false}
               placeholder='{"schema_version": 1, "flow_id": "flw_custom_flow", "engine_class": "TurnRoundFlowEngine", ...}'
-              className="w-full rounded-lg border border-input bg-muted p-3 font-mono text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
+              className="w-full rounded-md border border-input bg-field p-3 font-mono text-xs leading-relaxed text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
             />
           </div>
 
@@ -284,10 +274,10 @@ export function FlowImportModal(
           </label>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-border bg-card px-5 py-3">
+        <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
           <Button
-            variant="ghost"
-            size="sm"
+            variant="secondary"
+            size="md"
             onClick={handleClose}
             disabled={isSubmitting}
             testId="flow-import-cancel"
@@ -296,7 +286,7 @@ export function FlowImportModal(
           </Button>
           <Button
             variant="primary"
-            size="sm"
+            size="md"
             disabled={isSubmitting}
             onClick={(): void => {
               void handleSubmit();
@@ -308,8 +298,8 @@ export function FlowImportModal(
               {isSubmitting
                 ? 'Importing...'
                 : asTemplate
-                  ? 'Import Template'
-                  : 'Import Flow'}
+                  ? 'Import template'
+                  : 'Import flow'}
             </span>
           </Button>
         </div>

@@ -24,6 +24,7 @@ import {
   RotateCcw,
   Send,
 } from 'lucide-react';
+import { Button, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
 import {
   formatDateTimeStamp,
   formatDurationCompact,
@@ -322,187 +323,168 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     });
   };
 
+  const hasStateAction =
+    turn.status === 'Pending' ||
+    turn.status === 'WaitingForYou' ||
+    turn.status === 'Failed';
+
   return (
     <div
       data-testid="session-view-turn"
-      className="mx-auto max-w-4xl space-y-6 px-6 py-6 text-foreground"
+      className="mx-auto max-w-4xl space-y-8 px-6 pt-4 pb-12 text-foreground"
     >
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <span className="flex h-7 w-7 items-center justify-center rounded-full border border-border-strong bg-secondary text-xs font-semibold tabular-nums text-secondary-foreground">
-            {getTurnBadgeText(turn)}
-          </span>
-          <h2 className="text-base font-semibold text-foreground">
-            {turn.title}
-          </h2>
-          <span
-            className={`inline-flex items-center gap-1.5 text-xs font-medium ${getStatusPillClass(turn.status)}`}
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-current" />
-            {formatTurnStatusLabel(turn.status)}
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            data-testid="turn-edit-button"
-            onClick={() => {
-              onEditTurn(turn);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-card-foreground shadow-2xs hover:border-border-strong hover:bg-accent"
-          >
-            <Pencil className="h-3 w-3 text-muted-foreground" />
-            Edit turn
-          </button>
-
-          {turn.status === 'Pending' ? (
-            <button
-              type="button"
-              onClick={() => {
-                void onUpdateTurn(turn.id, {
-                  status: 'Running',
-                  add_activity: `Started ${turn.title}`,
-                });
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-card-foreground shadow-2xs hover:border-border-strong hover:bg-accent"
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold tabular-nums text-secondary-foreground">
+              {getTurnBadgeText(turn)}
+            </span>
+            <h2 className="truncate text-base font-semibold tracking-tight text-foreground">
+              {turn.title}
+            </h2>
+            <span
+              className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-medium ${getStatusPillClass(turn.status)}`}
             >
-              <Play className="h-3 w-3 text-status-success" />
-              Start turn
-            </button>
-          ) : null}
+              <span className="size-1.5 rounded-full bg-current" />
+              {formatTurnStatusLabel(turn.status)}
+            </span>
+          </div>
 
-          {turn.status === 'WaitingForYou' ? (
-            <button
-              type="button"
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              variant="ghost"
+              testId="turn-edit-button"
               onClick={() => {
-                void onCompleteTurn(turn.id, null);
+                onEditTurn(turn);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-status-success/40 bg-status-success/12 px-3 py-1.5 text-xs font-medium text-status-success hover:bg-status-success/20"
             >
-              <Check className="h-3 w-3" />
-              Approve &amp; Continue
-            </button>
-          ) : null}
+              <Pencil />
+              Edit turn
+            </Button>
 
-          {turn.status === 'Failed' ? (
-            <button
-              type="button"
-              onClick={() => {
-                void onUpdateTurn(turn.id, {
-                  status: 'Running',
-                  add_activity: `Retried ${turn.title}`,
-                });
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-status-warning/40 bg-status-warning/10 px-3 py-1.5 text-xs font-medium text-status-warning hover:bg-status-warning/20"
-            >
-              <RotateCcw className="h-3 w-3" />
-              Retry
-            </button>
-          ) : null}
+            {canCompleteWithoutOutput ? (
+              <Button
+                variant="secondary"
+                testId="turn-complete-no-output"
+                onClick={() => {
+                  void onCompleteTurn(turn.id, null);
+                }}
+              >
+                <Check />
+                Complete (no output)
+              </Button>
+            ) : null}
 
-          {canCompleteWithoutOutput ? (
-            <button
-              type="button"
-              data-testid="turn-complete-no-output"
-              onClick={() => {
-                void onCompleteTurn(turn.id, null);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-secondary px-3 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-accent hover:text-accent-foreground"
-            >
-              <Check className="h-3 w-3 text-status-success" />
-              Complete (no output)
-            </button>
-          ) : null}
-        </div>
-      </div>
+            {turn.status === 'Pending' ? (
+              <Button
+                variant="primary"
+                onClick={() => {
+                  void onUpdateTurn(turn.id, {
+                    status: 'Running',
+                    add_activity: `Started ${turn.title}`,
+                  });
+                }}
+              >
+                <Play />
+                Start turn
+              </Button>
+            ) : null}
 
-      {/* Metadata strip */}
-      <div className="grid grid-cols-4 gap-4 border-b border-border pb-4 text-xs">
-        <div>
-          <div className="border-b border-dotted border-border-strong pb-0.5 text-[11px] text-muted-foreground">
-            Round
-          </div>
-          <div className="mt-1.5 font-medium tabular-nums text-foreground">
-            {String(turn.round)}
-          </div>
-        </div>
-        <div>
-          <div className="border-b border-dotted border-border-strong pb-0.5 text-[11px] text-muted-foreground">
-            Started
-          </div>
-          <div className="mt-1.5 font-medium tabular-nums text-foreground">
-            {formatDateTimeStamp(turn.started_at_utc_ms)}
-          </div>
-        </div>
-        <div>
-          <div className="border-b border-dotted border-border-strong pb-0.5 text-[11px] text-muted-foreground">
-            Ended
-          </div>
-          <div className="mt-1.5 font-medium tabular-nums text-foreground">
-            {formatDateTimeStamp(turn.ended_at_utc_ms)}
-          </div>
-        </div>
-        <div>
-          <div className="border-b border-dotted border-border-strong pb-0.5 text-[11px] text-muted-foreground">
-            Duration
-          </div>
-          <div className="mt-1.5 font-medium tabular-nums text-foreground">
-            {turn.duration_ms > 0
-              ? formatDurationCompact(turn.duration_ms)
-              : '—'}
-          </div>
-        </div>
-      </div>
+            {turn.status === 'WaitingForYou' ? (
+              <Button
+                variant="primary"
+                onClick={() => {
+                  void onCompleteTurn(turn.id, null);
+                }}
+              >
+                <Check />
+                Approve &amp; Continue
+              </Button>
+            ) : null}
 
-      {/* Requires & Expected output */}
-      <div className="grid grid-cols-2 gap-6">
-        <div>
-          <h3 className="border-b border-border pb-2 text-xs font-medium text-muted-foreground">
-            Requires
-          </h3>
-          <p className="mt-3 flex items-center gap-2 text-xs text-foreground">
-            <Check className="h-3.5 w-3.5 text-status-success" />
-            <span>{turn.requires || 'Workspace ready'}</span>
-          </p>
+            {turn.status === 'Failed' ? (
+              <Button
+                variant="primary"
+                onClick={() => {
+                  void onUpdateTurn(turn.id, {
+                    status: 'Running',
+                    add_activity: `Retried ${turn.title}`,
+                  });
+                }}
+              >
+                <RotateCcw />
+                Retry
+              </Button>
+            ) : null}
+          </div>
         </div>
-        <div>
-          <h3 className="border-b border-border pb-2 text-xs font-medium text-muted-foreground">
-            Expected output
-          </h3>
-          <p className="mt-3 text-xs text-secondary-foreground">
-            {formatTurnOutputExpectation(turn.output_spec)}
-          </p>
-        </div>
+
+        {/* Metadata */}
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-4 text-xs sm:grid-cols-4">
+          <div>
+            <dt className="text-xs text-muted-foreground">Round</dt>
+            <dd className="mt-1 font-medium tabular-nums text-foreground">
+              {String(turn.round)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs text-muted-foreground">Started</dt>
+            <dd className="mt-1 font-medium tabular-nums text-foreground">
+              {formatDateTimeStamp(turn.started_at_utc_ms)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs text-muted-foreground">Ended</dt>
+            <dd className="mt-1 font-medium tabular-nums text-foreground">
+              {formatDateTimeStamp(turn.ended_at_utc_ms)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs text-muted-foreground">Duration</dt>
+            <dd className="mt-1 font-medium tabular-nums text-foreground">
+              {turn.duration_ms > 0
+                ? formatDurationCompact(turn.duration_ms)
+                : '—'}
+            </dd>
+          </div>
+          <div className="col-span-2">
+            <dt className="text-xs text-muted-foreground">Requires</dt>
+            <dd className="mt-1 flex items-center gap-1.5 text-foreground">
+              <Check className="size-3.5 text-status-success" />
+              <span>{turn.requires || 'Workspace ready'}</span>
+            </dd>
+          </div>
+          <div className="col-span-2">
+            <dt className="text-xs text-muted-foreground">Expected output</dt>
+            <dd className="mt-1 text-foreground">
+              {formatTurnOutputExpectation(turn.output_spec)}
+            </dd>
+          </div>
+        </dl>
       </div>
 
       {/* Inline output completion form when active & output allowed */}
       {canCompleteWithOutput ? (
-        <form
-          onSubmit={handleCompleteWithOutput}
-          className="rounded-xl border border-border bg-card p-3.5 shadow-2xs"
-        >
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-xs font-medium text-card-foreground">
-              Record turn output &amp; complete
-            </span>
-            <span className="text-[11px] text-muted-foreground">
-              Requirement: {turn.output_spec.requirement}
-            </span>
-          </div>
+        <form onSubmit={handleCompleteWithOutput} className="space-y-2">
+          <SectionHeading
+            title="Record output and complete"
+            hint={`${turn.output_spec.requirement} output`}
+          />
           <div className="grid grid-cols-12 gap-2">
             <input
               type="text"
               data-testid="turn-output-label-input"
+              aria-label="Output label"
               value={outputLabel}
               onChange={(e) => {
                 setOutputLabel(e.target.value);
               }}
               placeholder="Output label (e.g. Architecture notes)"
-              className="col-span-4 rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+              className={`${FIELD_CLASS} col-span-4`}
             />
             <select
+              aria-label="Output kind"
               value={outputKind}
               onChange={(e) => {
                 const found = ALL_OUTPUT_KINDS.find(
@@ -512,7 +494,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                   setOutputKind(found);
                 }
               }}
-              className="col-span-2 rounded-lg border border-input bg-background px-2 py-1.5 text-xs text-foreground focus:border-ring focus:outline-none"
+              className={`${FIELD_CLASS} col-span-2 px-2`}
             >
               {ALL_OUTPUT_KINDS.map((kind) => (
                 <option key={kind} value={kind}>
@@ -523,132 +505,124 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             <input
               type="text"
               data-testid="turn-output-summary-input"
+              aria-label="Output summary"
               value={outputSummary}
               onChange={(e) => {
                 setOutputSummary(e.target.value);
               }}
               placeholder="Summary of what was done..."
-              className="col-span-4 rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+              className={`${FIELD_CLASS} col-span-4`}
             />
-            <button
+            <Button
               type="submit"
-              data-testid="turn-complete-with-output"
-              className="col-span-2 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90"
+              variant={hasStateAction ? 'secondary' : 'primary'}
+              testId="turn-complete-with-output"
+              className="col-span-2"
             >
               Complete with output
-            </button>
+            </Button>
           </div>
         </form>
       ) : null}
 
-      {/* Structured Kanban Cards Contract (when turn supports Cards) */}
+      {/* Structured cards (when turn supports Cards) */}
       {turnSupportsCards && onSyncTurnCards !== undefined ? (
-        <section
-          data-testid="turn-structured-cards-panel"
-          className="space-y-3 rounded-xl border border-border bg-card p-4 shadow-2xs"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Kanban className="h-3.5 w-3.5 text-status-running" />
-              <h3 className="text-xs font-semibold text-card-foreground">
-                Structured Kanban Cards Contract
-              </h3>
-              <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                author: {resolvedCardProducerName}
-              </span>
-            </div>
-            <button
-              type="button"
-              data-testid="turn-draft-cards-from-brief"
-              onClick={() => {
-                setCardsJsonDraft(
-                  buildDraftCardsJsonFromBrief(
-                    session.brief,
-                    turn.title,
-                    resolvedCardProducerName,
-                  ),
-                );
-                setCardsSyncError(null);
-                setCardsSyncSuccess(null);
-              }}
-              className="rounded-lg border border-border bg-secondary px-2.5 py-1 text-[11px] font-medium text-secondary-foreground hover:border-border-strong hover:text-foreground"
-            >
-              Draft template from brief
-            </button>
-          </div>
+        <section data-testid="turn-structured-cards-panel" className="space-y-2">
+          <SectionHeading
+            title="Structured cards"
+            hint={`author: ${resolvedCardProducerName}`}
+            actions={
+              <Button
+                variant="ghost"
+                size="sm"
+                testId="turn-draft-cards-from-brief"
+                onClick={() => {
+                  setCardsJsonDraft(
+                    buildDraftCardsJsonFromBrief(
+                      session.brief,
+                      turn.title,
+                      resolvedCardProducerName,
+                    ),
+                  );
+                  setCardsSyncError(null);
+                  setCardsSyncSuccess(null);
+                }}
+              >
+                Draft template from brief
+              </Button>
+            }
+          />
 
           <textarea
             rows={6}
             data-testid="turn-cards-json-input"
+            aria-label="Structured cards JSON"
             value={cardsJsonDraft}
             onChange={(e) => {
               setCardsJsonDraft(e.target.value);
             }}
             placeholder='{"cards":[{"code":"C-1","title":"...","brief":"...","acceptance_criteria":"...","tags":["core"],"depends_on_codes":[],"size":"M"}]}'
-            className="w-full rounded-lg border border-input bg-muted px-3 py-2 font-mono text-[11px] text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+            className="w-full rounded-md border border-input bg-field px-3 py-2 font-mono text-[11px] text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
           />
 
-          {cardsSyncError !== null ? (
-            <div
-              data-testid="turn-cards-sync-error"
-              className="flex items-center gap-2 rounded-lg border border-status-error/40 bg-status-error/10 px-3 py-2 text-xs text-status-error"
-            >
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-status-error" />
-              <span>{cardsSyncError}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 text-xs">
+              {cardsSyncError !== null ? (
+                <span
+                  data-testid="turn-cards-sync-error"
+                  className="inline-flex items-center gap-1.5 text-status-error"
+                >
+                  <AlertTriangle className="size-3.5 shrink-0" />
+                  <span>{cardsSyncError}</span>
+                </span>
+              ) : cardsSyncSuccess !== null ? (
+                <span className="inline-flex items-center gap-1.5 text-status-success">
+                  <Check className="size-3.5 shrink-0" />
+                  <span>{cardsSyncSuccess}</span>
+                </span>
+              ) : null}
             </div>
-          ) : null}
-
-          {cardsSyncSuccess !== null ? (
-            <div className="flex items-center gap-2 rounded-lg border border-status-success/40 bg-status-success/10 px-3 py-2 text-xs text-status-success">
-              <Check className="h-3.5 w-3.5 shrink-0 text-status-success" />
-              <span>{cardsSyncSuccess}</span>
-            </div>
-          ) : null}
-
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              data-testid="turn-sync-cards-submit"
+            <Button
+              variant="secondary"
+              testId="turn-sync-cards-submit"
               disabled={syncingCards}
               onClick={() => {
                 void handleSyncCards();
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-40"
             >
+              <Kanban />
               Sync cards to Board
-            </button>
+            </Button>
           </div>
         </section>
       ) : null}
 
       {/* Outputs */}
-      <section className="space-y-2.5">
-        <h3 className="border-b border-border pb-2 text-xs font-medium text-muted-foreground">
-          Outputs
-        </h3>
+      <section className="space-y-1">
+        <SectionHeading title="Outputs" count={turn.outputs.length} />
         {turn.outputs.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-[13px] text-muted-foreground">
             No output recorded for this turn.
           </p>
         ) : (
-          <div className="space-y-2">
+          <ul>
             {turn.outputs.map((output) => (
-              <div
+              <li
                 key={output.id}
-                className="flex items-center justify-between gap-4 rounded-xl border border-border bg-card px-4 py-3 shadow-2xs"
+                className="flex items-center justify-between gap-4 border-t border-border py-2.5 first:border-t-0"
               >
-                <div className="flex items-center gap-3">
+                <div className="flex min-w-0 items-center gap-3">
                   {output.card_code !== null && output.card_code !== undefined ? (
                     <span className="font-mono text-xs text-muted-foreground">
                       {output.card_code}
                     </span>
                   ) : (
-                    <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground">
                       {output.kind}
                     </span>
                   )}
-                  <div>
-                    <div className="text-xs font-medium text-card-foreground">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-foreground">
                       {output.label}
                     </div>
                     <div className="mt-0.5 text-[11px] text-muted-foreground">
@@ -656,73 +630,74 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex shrink-0 items-center gap-3">
                   {output.kind === 'Cards' &&
                   kanbanAvailable &&
                   onOpenBoard !== undefined ? (
-                    <button
-                      type="button"
-                      data-testid="turn-output-open-board"
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      testId="turn-output-open-board"
                       onClick={onOpenBoard}
-                      className="rounded-md border border-status-running/40 bg-status-running/12 px-2.5 py-1 text-[11px] font-medium text-status-running hover:bg-status-running/20"
                     >
                       View on Board
-                    </button>
+                    </Button>
                   ) : null}
                   {output.branch_or_path !== null &&
                   output.branch_or_path !== undefined ? (
-                    <span className="font-mono text-[11px] text-muted-foreground">
+                    <span
+                      className="max-w-56 truncate font-mono text-[11px] text-muted-foreground"
+                      title={output.branch_or_path}
+                    >
                       {output.branch_or_path}
                     </span>
                   ) : null}
                   {output.status_badge !== null &&
                   output.status_badge !== undefined ? (
-                    <span className="rounded-md border border-border-strong bg-secondary px-2 py-0.5 text-[11px] font-medium text-secondary-foreground">
+                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground">
                       {output.status_badge}
                     </span>
                   ) : null}
                 </div>
-              </div>
+              </li>
             ))}
-          </div>
+          </ul>
         )}
       </section>
 
       {/* Agents */}
-      <section className="space-y-2.5">
-        <h3 className="border-b border-border pb-2 text-xs font-medium text-muted-foreground">
-          Agents
-        </h3>
+      <section className="space-y-1">
+        <SectionHeading title="Agents" count={turn.agents.length} />
         {turn.agents.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-[13px] text-muted-foreground">
             {turn.human_gate
               ? 'No agent runs in this turn: waiting for you.'
               : 'No agent runs recorded for this turn.'}
           </p>
         ) : (
-          <div className="space-y-2">
+          <ul>
             {turn.agents.map((exec) => {
               const totalTok =
                 exec.tokens.input_tokens + exec.tokens.output_tokens;
               return (
-                <div
+                <li
                   key={`${exec.agent_name}-${exec.model_label}`}
-                  className="flex items-center justify-between rounded-xl border border-border bg-card px-4 py-2.5 text-xs shadow-2xs"
+                  className="flex items-center justify-between gap-4 border-t border-border py-2.5 text-xs first:border-t-0"
                 >
-                  <div className="flex items-center gap-3">
-                    <span className="font-medium text-card-foreground">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="font-medium text-foreground">
                       {exec.agent_name}
                     </span>
-                    <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                    <span className="font-mono text-[11px] text-muted-foreground">
                       {exec.model_label}
                     </span>
                     {exec.note !== null && exec.note !== undefined ? (
-                      <span className="text-[11px] text-muted-foreground">
+                      <span className="truncate text-[11px] text-muted-foreground">
                         {exec.note}
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
+                  <div className="flex shrink-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
                     <span>
                       {exec.duration_ms > 0
                         ? formatDurationCompact(exec.duration_ms)
@@ -733,28 +708,26 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                       {formatTurnStatusLabel(exec.status)}
                     </span>
                   </div>
-                </div>
+                </li>
               );
             })}
-          </div>
+          </ul>
         )}
       </section>
 
       {/* Conversation */}
-      <section className="space-y-3">
-        <h3 className="border-b border-border pb-2 text-xs font-medium text-muted-foreground">
-          Conversation
-        </h3>
+      <section className="space-y-2">
+        <SectionHeading title="Conversation" />
         {turn.conversation.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-[13px] text-muted-foreground">
             No question, answer or brief was exchanged.
           </p>
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             {turn.conversation.map((item) => (
               <div
                 key={item.id}
-                className="rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs shadow-2xs"
+                className="rounded-md bg-muted/50 px-3.5 py-2.5 text-xs"
               >
                 <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                   <span className="font-medium text-secondary-foreground">
@@ -767,7 +740,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                     )}
                   </span>
                 </div>
-                <p className="mt-1 text-card-foreground">{item.text}</p>
+                <p className="mt-1 text-foreground">{item.text}</p>
               </div>
             ))}
           </div>
@@ -776,36 +749,37 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         <form onSubmit={handleSendMessage} className="flex gap-2">
           <input
             type="text"
+            aria-label="Message to this turn"
             value={messageText}
             onChange={(e) => {
               setMessageText(e.target.value);
             }}
             placeholder="Post an answer or brief note to this turn..."
-            className="flex-1 rounded-lg border border-input bg-card px-3 py-1.5 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+            className={`${FIELD_CLASS} flex-1`}
           />
-          <button
+          <Button
             type="submit"
+            variant="secondary"
             disabled={messageText.trim().length === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-secondary px-3 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-40"
           >
-            <Send className="h-3 w-3" />
+            <Send />
             Send
-          </button>
+          </Button>
         </form>
       </section>
 
       {/* Activity */}
-      <section className="space-y-2.5">
-        <h3 className="border-b border-border pb-2 text-xs font-medium text-muted-foreground">
-          Activity
-        </h3>
+      <section className="space-y-2">
+        <SectionHeading title="Activity" />
         {turn.activity.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No activity logged yet.</p>
+          <p className="text-[13px] text-muted-foreground">
+            No activity logged yet.
+          </p>
         ) : (
-          <div className="space-y-1.5 font-mono text-[11px]">
+          <div className="space-y-1.5 text-xs">
             {turn.activity.map((entry) => (
               <div key={entry.id} className="flex items-baseline gap-4">
-                <span className="w-20 shrink-0 tabular-nums text-muted-foreground">
+                <span className="w-20 shrink-0 text-[11px] tabular-nums text-muted-foreground">
                   {formatRelativeTime(
                     entry.timestamp_utc_ms,
                     Math.max(renderClockMs, session.updated_at_utc_ms),
@@ -838,7 +812,7 @@ export function TurnView(props: TurnViewProps): ReactElement {
     return (
       <div
         data-testid="session-view-turn"
-        className="mx-auto max-w-4xl px-6 py-10 text-center text-xs text-muted-foreground"
+        className="mx-auto max-w-4xl px-6 py-10 text-center text-[13px] text-muted-foreground"
       >
         Select or add a personalized turn from the turn line above.
       </div>

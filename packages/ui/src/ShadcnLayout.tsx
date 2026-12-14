@@ -13,7 +13,7 @@ export function Card(props: CardProps): ReactElement {
     <div
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
       className={cn(
-        'flex flex-col rounded-lg border border-border bg-card text-card-foreground shadow-2xs',
+        'flex flex-col rounded-lg border border-border bg-card text-card-foreground shadow-card',
         props.className,
       )}
     >
@@ -26,7 +26,7 @@ export function CardHeader(props: CardProps): ReactElement {
   return (
     <div
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
-      className={cn('flex flex-col gap-1 border-b border-border px-4 py-3', props.className)}
+      className={cn('flex flex-col gap-1 px-4 pt-4', props.className)}
     >
       {props.children}
     </div>
@@ -70,7 +70,7 @@ export function CardFooter(props: CardProps): ReactElement {
   return (
     <div
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
-      className={cn('flex items-center gap-2 border-t border-border px-4 py-3', props.className)}
+      className={cn('flex items-center gap-2 px-4 pb-4', props.className)}
     >
       {props.children}
     </div>
@@ -157,7 +157,7 @@ export function Empty(props: EmptyProps): ReactElement {
     <div
       {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
       className={cn(
-        'flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border bg-card/60 px-6 py-8 text-center',
+        'flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border-strong/70 px-6 py-10 text-center',
         props.className,
       )}
     >
@@ -186,7 +186,7 @@ export function EmptyMedia(props: EmptyMediaProps): ReactElement {
     <div
       className={cn(
         variant === 'icon'
-          ? 'flex size-10 items-center justify-center rounded-lg border border-border bg-secondary text-muted-foreground [&_svg]:size-5'
+          ? 'flex size-10 items-center justify-center rounded-lg bg-secondary text-muted-foreground [&_svg]:size-5'
           : 'flex items-center justify-center',
         className,
       )}

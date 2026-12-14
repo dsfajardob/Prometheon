@@ -31,14 +31,14 @@ function getVariantClasses(variant: ButtonVariant): string {
   switch (variant) {
     case 'primary':
     case 'default':
-      return 'border-primary bg-primary text-primary-foreground hover:opacity-92 active:opacity-85 shadow-2xs';
+      return 'border-transparent bg-primary-solid text-primary-solid-foreground shadow-primary hover:brightness-110 active:brightness-95';
     case 'secondary':
-      return 'border-border bg-secondary text-secondary-foreground hover:border-border-strong hover:bg-accent hover:text-accent-foreground active:opacity-90';
+      return 'border-transparent bg-secondary text-secondary-foreground hover:bg-accent hover:text-accent-foreground active:opacity-90';
     case 'outline':
-      return 'border-border bg-card text-card-foreground hover:border-border-strong hover:bg-accent hover:text-accent-foreground';
+      return 'border-border bg-transparent text-foreground hover:border-border-strong hover:bg-accent/60 hover:text-accent-foreground';
     case 'danger':
     case 'destructive':
-      return 'border-destructive/45 bg-destructive/12 text-destructive hover:border-destructive/75 hover:bg-destructive/20 active:bg-destructive/25';
+      return 'border-transparent bg-destructive/12 text-destructive hover:bg-destructive/20 active:bg-destructive/25';
     case 'ghost':
       return 'border-transparent bg-transparent text-muted-foreground hover:bg-accent hover:text-accent-foreground active:opacity-90';
     case 'link':
@@ -90,7 +90,7 @@ export function Button(props: ButtonProps): ReactElement {
       {...(ariaPressed !== undefined ? { 'aria-pressed': ariaPressed } : {})}
       {...(title !== undefined ? { title } : {})}
       className={cn(
-        'inline-flex items-center justify-center gap-1.5 border font-medium select-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45 [&_svg]:size-3.5 [&_svg]:shrink-0',
+        'inline-flex items-center justify-center gap-1.5 border font-medium whitespace-nowrap select-none transition-[background-color,border-color,color,box-shadow,filter,opacity] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none [&_svg]:size-3.5 [&_svg]:shrink-0',
         getVariantClasses(variant),
         getSizeClasses(size),
         className,

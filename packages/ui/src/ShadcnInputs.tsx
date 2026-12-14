@@ -82,7 +82,7 @@ export function Input(props: InputProps): ReactElement {
       {...(onKeyDown !== undefined ? { onKeyDown } : {})}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       className={cn(
-        'h-8 w-full rounded-md border border-input bg-card px-2.5 text-xs text-card-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 aria-[invalid=true]:border-destructive aria-[invalid=true]:focus:ring-destructive/25 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground',
+        'h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-card-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 aria-[invalid=true]:border-destructive aria-[invalid=true]:focus:ring-destructive/25 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground',
         className,
       )}
     />
@@ -151,7 +151,7 @@ export function Textarea(props: TextareaProps): ReactElement {
       {...(onKeyDown !== undefined ? { onKeyDown } : {})}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       className={cn(
-        'w-full resize-y rounded-md border border-input bg-card px-2.5 py-2 text-xs leading-relaxed text-card-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 aria-[invalid=true]:border-destructive aria-[invalid=true]:focus:ring-destructive/25 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground',
+        'w-full resize-y rounded-md border border-input bg-field px-2.5 py-2 text-xs leading-relaxed text-card-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 aria-[invalid=true]:border-destructive aria-[invalid=true]:focus:ring-destructive/25 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground',
         className,
       )}
     />
@@ -198,7 +198,7 @@ export function Select(props: SelectProps): ReactElement {
         {...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {})}
         {...(ariaInvalid !== undefined ? { 'aria-invalid': ariaInvalid } : {})}
         {...(testId !== undefined ? { 'data-testid': testId } : {})}
-        className="h-8 w-full appearance-none rounded-md border border-input bg-card pl-2.5 pr-7 text-xs text-card-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground"
+        className="h-8 w-full appearance-none rounded-md border border-input bg-field pl-2.5 pr-7 text-xs text-card-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground"
       >
         {children}
       </select>
@@ -280,7 +280,7 @@ export function ToggleGroup(props: ToggleGroupProps): ReactElement {
         {...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {})}
         {...(testId !== undefined ? { 'data-testid': testId } : {})}
         className={cn(
-          'inline-flex items-center gap-0.5 rounded-md border border-border bg-muted p-0.5',
+          'inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5',
           className,
         )}
       >
@@ -338,7 +338,7 @@ export function ToggleGroupItem(props: ToggleGroupItemProps): ReactElement {
         'inline-flex items-center justify-center gap-1.5 rounded-sm font-medium transition-colors select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45 [&_svg]:size-3.5 [&_svg]:shrink-0',
         sizeClass,
         active
-          ? 'bg-card text-card-foreground shadow-2xs'
+          ? 'bg-card text-card-foreground shadow-card'
           : 'text-muted-foreground hover:text-foreground',
         className,
       )}

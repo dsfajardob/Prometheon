@@ -127,6 +127,7 @@ describe('SessionWorkspace & 9 Views', () => {
       );
     });
 
+    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
     fireEvent.click(screen.getByTestId('session-deliver-now'));
     await waitFor(() => {
       expect(screen.getByText(/Delivered, round 3/)).toBeDefined();
@@ -250,6 +251,7 @@ describe('SessionWorkspace & 9 Views', () => {
       '4 Review',
     );
 
+    fireEvent.click(screen.getByTestId('session-graph-view-options'));
     const talkBtn = screen.getByTestId('graph-toggle-talk-lines');
     expect(talkBtn.textContent).toBe('Hide talk lines');
     fireEvent.click(talkBtn);

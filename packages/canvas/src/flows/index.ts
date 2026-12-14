@@ -30,8 +30,6 @@ export type { FlowsDirectoryShelfProps } from './FlowsDirectoryShelf';
 export { FlowsOverviewPage } from './FlowsOverviewPage';
 export type { FlowsOverviewPageProps } from './FlowsOverviewPage';
 
-export { FlowTurnsStrip } from './FlowTurnsStrip';
-export type { FlowTurnsStripProps } from './FlowTurnsStrip';
 
 export { FlowUpperTimelineHeader } from './FlowUpperTimelineHeader';
 export type { FlowUpperTimelineHeaderProps } from './FlowUpperTimelineHeader';

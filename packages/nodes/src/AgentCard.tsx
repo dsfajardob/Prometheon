@@ -10,14 +10,15 @@ import type {
   EffortLevel,
   PlanQuotaWindow,
 } from '@prometheon/contracts';
-import { Badge, Button, IdenticonAvatar } from '@prometheon/ui';
 import {
-  Copy,
-  Pencil,
-  Terminal,
-  Trash2,
-  TriangleAlert,
-} from 'lucide-react';
+  ActionMenu,
+  Badge,
+  Button,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  IdenticonAvatar,
+} from '@prometheon/ui';
+import { Copy, Pencil, Terminal, Trash2, TriangleAlert } from 'lucide-react';
 import {
   getAgentCategoryMeta,
   getAgentIconColorMeta,
@@ -36,6 +37,11 @@ export interface AgentCardProps {
   readonly compact?: boolean | undefined;
   readonly viewMode?: 'cards' | 'list' | undefined;
   readonly scopeLabel?: string | undefined;
+  /**
+   * Show the category label in the meta line. Grouped rosters that already
+   * head each section with the category pass `false` to avoid repeating it.
+   */
+  readonly showCategory?: boolean | undefined;
   readonly onSelect?: ((agent: AgentProfile) => void) | undefined;
   readonly onEdit?: ((agent: AgentProfile) => void) | undefined;
   readonly onDuplicate?: ((agent: AgentProfile) => void) | undefined;
@@ -50,6 +56,16 @@ export interface AgentCardProps {
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
 }
+
+/** Quiet field recipe shared by the inline model & effort selects. */
+const QUIET_SELECT_CLASS =
+  'h-8 min-w-0 rounded-md border border-input bg-field px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-default disabled:opacity-70';
+
+/** Borderless pill: the helper styles carry a border color we deliberately drop. */
+const QUIET_PILL_CLASS =
+  'inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap';
+
+const MAX_CAPABILITY_PILLS = 3;
 
 function formatRuntimePill(
   runtime: AgentRuntimeConfig,
@@ -101,16 +117,14 @@ function renderQuotaWindow(
         <span className="truncate text-muted-foreground">{window.label}</span>
         <span
           className={joinClassNames(
-            'inline-flex shrink-0 items-center gap-1 font-mono tabular-nums',
+            'inline-flex shrink-0 items-center gap-1 tabular-nums',
             isCritical
               ? 'font-medium text-status-error'
               : 'text-muted-foreground',
           )}
         >
           {trimmedReset.length > 0 && clampedPercent === 0 ? (
-            <span className="font-sans text-muted-foreground">
-              {trimmedReset}
-            </span>
+            <span className="text-muted-foreground">{trimmedReset}</span>
           ) : null}
           <span>{`${String(roundedPercent)}%`}</span>
           {isCritical ? (
@@ -134,6 +148,14 @@ function renderQuotaWindow(
   );
 }
 
+function MetaSeparator(): ReactElement {
+  return (
+    <span aria-hidden="true" className="text-muted-foreground/60">
+      ·
+    </span>
+  );
+}
+
 export function AgentCard(props: AgentCardProps): ReactElement {
   const {
     agent,
@@ -141,6 +163,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     compact = false,
     viewMode = 'cards',
     scopeLabel,
+    showCategory = true,
     onSelect,
     onEdit,
     onDuplicate,
@@ -153,13 +176,12 @@ export function AgentCard(props: AgentCardProps): ReactElement {
   const isListLayout = !compact && viewMode === 'list';
   const outputKind = getOutputContractKind(agent.output_contract);
   const outputBadge = getOutputKindBadgeStyle(outputKind);
-  const runtimeSummary = formatRuntimePill(agent.runtime, providers);
   const cliMissing = isAgentCliMissing(agent, providers);
   const trimmedScope = scopeLabel?.trim() ?? '';
   const uiMeta = agent.ui_meta ?? null;
   const category = uiMeta?.category ?? 'None';
   const categoryMeta =
-    category !== 'None' ? getAgentCategoryMeta(category) : null;
+    showCategory && category !== 'None' ? getAgentCategoryMeta(category) : null;
   const isArchived = uiMeta?.archived ?? false;
   const quotaWindows = !compact ? (uiMeta?.quota_windows ?? []) : [];
 
@@ -182,31 +204,9 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     (onEdit !== undefined ||
       onDuplicate !== undefined ||
       onDelete !== undefined);
+  const hasMenuActions = onDuplicate !== undefined || onDelete !== undefined;
 
   const primaryClickHandler = onSelect ?? onEdit;
-
-  const avatarElement: ReactElement =
-    iconGlyph.length > 0 ? (
-      <div
-        data-seed={agent.id}
-        data-testid={`agent-avatar-${agent.id}`}
-        aria-label={agent.name}
-        className={joinClassNames(
-          'flex shrink-0 items-center justify-center rounded-xl border font-mono font-semibold select-none',
-          compact ? 'h-8 w-8 text-xs' : 'h-10 w-10 text-sm',
-          iconColorMeta.boxClassName,
-        )}
-      >
-        <span>{iconGlyph}</span>
-      </div>
-    ) : (
-      <IdenticonAvatar
-        seed={agent.id}
-        name={agent.name}
-        size={compact ? 32 : 40}
-        testId={`agent-avatar-${agent.id}`}
-      />
-    );
 
   // Quick model & effort selector options (non-compact cli_harness only)
   const cliRuntime =
@@ -232,6 +232,13 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     supportedEfforts !== null && supportedEfforts.length === 0;
   const availableEfforts: readonly EffortLevel[] =
     supportedEfforts !== null ? supportedEfforts : ALL_EFFORT_LEVELS;
+
+  // The model & effort selects already show model and effort, so the meta line
+  // only names the harness when they are visible.
+  const runtimeSummary =
+    cliRuntime !== null
+      ? resolveProviderDisplayName(providers, cliRuntime.provider)
+      : formatRuntimePill(agent.runtime, providers);
 
   function handleQuickModelSelect(
     event: ChangeEvent<HTMLSelectElement>,
@@ -266,6 +273,212 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     onQuickModelChange(agent, cliRuntime.model, nextEffort);
   }
 
+  const avatarElement: ReactElement =
+    iconGlyph.length > 0 ? (
+      <div
+        data-seed={agent.id}
+        data-testid={`agent-avatar-${agent.id}`}
+        aria-label={agent.name}
+        className={joinClassNames(
+          'flex shrink-0 items-center justify-center rounded-lg font-mono font-semibold select-none',
+          compact ? 'h-8 w-8 text-xs' : 'h-9 w-9 text-xs',
+          iconColorMeta.boxClassName,
+        )}
+      >
+        <span>{iconGlyph}</span>
+      </div>
+    ) : (
+      <IdenticonAvatar
+        seed={agent.id}
+        name={agent.name}
+        size={compact ? 32 : 40}
+        testId={`agent-avatar-${agent.id}`}
+      />
+    );
+
+  // At most three quiet capability pills, most important first.
+  const capabilityPills: ReactElement[] = [];
+  if (cliMissing) {
+    capabilityPills.push(
+      <Badge key="cli-missing" tone="warning" testId="cli-missing-badge">
+        <TriangleAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>CLI Missing</span>
+      </Badge>,
+    );
+  }
+  capabilityPills.push(
+    <span
+      key="output"
+      data-testid={`agent-output-badge-${agent.id}`}
+      title={
+        outputKind === 'Cards'
+          ? 'Structured Kanban board cards output'
+          : `Output: ${outputBadge.label}`
+      }
+      className={joinClassNames(QUIET_PILL_CLASS, outputBadge.className)}
+    >
+      {outputBadge.label}
+    </span>,
+  );
+  if (hasNanoBanana) {
+    capabilityPills.push(
+      <span
+        key="nano-banana"
+        data-testid={`agent-nano-banana-badge-${agent.id}`}
+        className={joinClassNames(
+          QUIET_PILL_CLASS,
+          'bg-status-warning/14 text-status-warning',
+        )}
+      >
+        Nano Banana
+      </span>,
+    );
+  }
+  if (hasShell) {
+    capabilityPills.push(
+      <span
+        key="shell"
+        data-testid={`agent-shell-badge-${agent.id}`}
+        title="Can run shell commands"
+        className={joinClassNames(
+          QUIET_PILL_CLASS,
+          'bg-status-warning/14 text-status-warning',
+        )}
+      >
+        <TriangleAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>shell</span>
+      </span>,
+    );
+  }
+
+  const nameElement: ReactElement =
+    primaryClickHandler !== undefined ? (
+      <button
+        type="button"
+        onClick={(): void => {
+          primaryClickHandler(agent);
+        }}
+        className="min-w-0 cursor-pointer text-left focus-visible:underline focus-visible:outline-none"
+      >
+        <h3
+          title={agent.name}
+          className={joinClassNames(
+            'truncate font-semibold tracking-tight text-card-foreground transition-colors hover:text-primary',
+            compact ? 'text-xs leading-4' : 'text-sm leading-5',
+          )}
+        >
+          {agent.name}
+        </h3>
+      </button>
+    ) : (
+      <h3
+        title={agent.name}
+        className={joinClassNames(
+          'truncate font-semibold tracking-tight text-card-foreground',
+          compact ? 'text-xs leading-4' : 'text-sm leading-5',
+        )}
+      >
+        {agent.name}
+      </h3>
+    );
+
+  const actionsElement: ReactElement | null = showActions ? (
+    <div className="flex shrink-0 items-center gap-0.5">
+      {onEdit !== undefined ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          ariaLabel={`Edit ${agent.name}`}
+          title={`Edit ${agent.name}`}
+          testId={`agent-edit-${agent.id}`}
+          onClick={(): void => {
+            onEdit(agent);
+          }}
+        >
+          <Pencil className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>Edit</span>
+        </Button>
+      ) : null}
+      {hasMenuActions ? (
+        <ActionMenu
+          ariaLabel={`More actions for ${agent.name}`}
+          testId={`agent-actions-menu-${agent.id}`}
+        >
+          {onDuplicate !== undefined ? (
+            <DropdownMenuItem
+              testId={`agent-duplicate-${agent.id}`}
+              onSelect={(): void => {
+                onDuplicate(agent);
+              }}
+            >
+              <span>Duplicate</span>
+              <Copy aria-hidden="true" />
+            </DropdownMenuItem>
+          ) : null}
+          {onDuplicate !== undefined && onDelete !== undefined ? (
+            <DropdownMenuSeparator />
+          ) : null}
+          {onDelete !== undefined ? (
+            <DropdownMenuItem
+              destructive
+              testId={`agent-delete-${agent.id}`}
+              onSelect={(): void => {
+                onDelete(agent);
+              }}
+            >
+              <span>Delete</span>
+              <Trash2 aria-hidden="true" />
+            </DropdownMenuItem>
+          ) : null}
+        </ActionMenu>
+      ) : null}
+    </div>
+  ) : null;
+
+  const selectsElement: ReactElement | null =
+    cliRuntime !== null ? (
+      <div
+        className={joinClassNames(
+          'flex items-center gap-2',
+          isListLayout ? 'w-full lg:w-72' : '',
+        )}
+      >
+        <select
+          data-testid={`agent-card-model-select-${agent.id}`}
+          aria-label={`Model for ${agent.name}`}
+          value={cliRuntime.model}
+          disabled={onQuickModelChange === undefined}
+          onChange={handleQuickModelSelect}
+          className={joinClassNames(QUIET_SELECT_CLASS, 'flex-1')}
+        >
+          {catalogModels.map((model) => (
+            <option key={model.id} value={model.id}>
+              {model.label}
+            </option>
+          ))}
+          {!currentModelInCatalog && cliRuntime.model.trim().length > 0 ? (
+            <option value={cliRuntime.model}>{cliRuntime.model}</option>
+          ) : null}
+        </select>
+
+        <select
+          data-testid={`agent-card-effort-select-${agent.id}`}
+          aria-label={`Effort for ${agent.name}`}
+          value={cliRuntime.effort ?? ''}
+          disabled={onQuickModelChange === undefined || effortDisabled}
+          onChange={handleQuickEffortSelect}
+          className={joinClassNames(QUIET_SELECT_CLASS, 'w-24 shrink-0')}
+        >
+          <option value="">Default</option>
+          {availableEfforts.map((level) => (
+            <option key={level} value={level}>
+              {level}
+            </option>
+          ))}
+        </select>
+      </div>
+    ) : null;
+
   return (
     <article
       data-agent-id={agent.id}
@@ -273,181 +486,98 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       data-view-mode={viewMode}
       data-testid={testId ?? `agent-card-${agent.id}`}
       className={joinClassNames(
-        'flex border text-card-foreground transition-[border-color,box-shadow,background-color]',
+        'flex text-card-foreground',
         compact
-          ? 'flex-col gap-2 rounded-xl bg-muted/65 p-2.5'
+          ? 'flex-col gap-2 rounded-md bg-muted/50 p-2.5'
           : isListLayout
-            ? 'flex-col gap-3 rounded-xl bg-card px-4 py-3 hover:border-border-strong lg:flex-row lg:items-center lg:justify-between'
-            : 'flex-col gap-3 rounded-2xl bg-card p-4 hover:border-border-strong',
-        cliMissing ? 'border-status-warning/55' : 'border-border',
+            ? 'flex-col gap-3 rounded-lg border border-border bg-card px-4 py-3 shadow-card transition-[border-color,box-shadow] hover:border-border-strong lg:flex-row lg:items-center lg:gap-5'
+            : 'flex-col gap-3.5 rounded-lg border border-border bg-card p-4 shadow-card transition-[border-color,box-shadow] hover:border-border-strong hover:shadow-raised',
         isArchived ? 'opacity-65' : '',
         className,
       )}
     >
-      {/* Header + Description + Tag Pills */}
+      {/* Identity: avatar, name, role, one quiet meta line */}
       <div
         className={joinClassNames(
-          'flex min-w-0 flex-col gap-2.5',
+          'flex min-w-0 items-start gap-3',
           isListLayout ? 'flex-1' : '',
         )}
       >
-        <div className="flex items-start gap-3">
-          {avatarElement}
+        {avatarElement}
 
-          <div className="min-w-0 flex-1">
-            <div className="flex items-start justify-between gap-2">
-              {primaryClickHandler !== undefined ? (
-                <button
-                  type="button"
-                  onClick={(): void => {
-                    primaryClickHandler(agent);
-                  }}
-                  className="min-w-0 text-left focus-visible:outline-none focus-visible:underline"
-                >
-                  <h3
-                    title={agent.name}
-                    className={joinClassNames(
-                      'truncate font-semibold tracking-tight text-card-foreground transition-colors hover:text-primary',
-                      compact ? 'text-xs leading-4' : 'text-sm leading-5',
-                    )}
-                  >
-                    {agent.name}
-                  </h3>
-                </button>
-              ) : (
-                <h3
-                  title={agent.name}
-                  className={joinClassNames(
-                    'truncate font-semibold tracking-tight text-card-foreground',
-                    compact ? 'text-xs leading-4' : 'text-sm leading-5',
-                  )}
-                >
-                  {agent.name}
-                </h3>
-              )}
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-2">
+            {nameElement}
+            {isArchived ? (
+              <span className="shrink-0 text-[11px] text-muted-foreground">
+                Archived
+              </span>
+            ) : null}
+            {trimmedScope.length > 0 ? (
+              <span
+                data-testid={`agent-scope-${agent.id}`}
+                className="shrink-0 text-[11px] text-muted-foreground"
+              >
+                {trimmedScope}
+              </span>
+            ) : null}
+          </div>
 
-              <div className="flex shrink-0 items-center gap-1.5">
-                {categoryMeta !== null ? (
-                  <span
-                    data-testid={`agent-category-badge-${agent.id}`}
-                    className={joinClassNames(
-                      'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap',
-                      categoryMeta.badgeClassName,
-                    )}
-                  >
-                    {categoryMeta.displayBadge}
-                  </span>
-                ) : null}
+          <p
+            title={agent.role}
+            className={joinClassNames(
+              'text-muted-foreground',
+              compact || isListLayout
+                ? 'truncate text-[11px] leading-4'
+                : 'mt-0.5 line-clamp-2 text-xs leading-relaxed',
+            )}
+          >
+            {agent.role}
+          </p>
 
-                {isArchived ? (
-                  <Badge tone="neutral" className="shrink-0">
-                    Archived
-                  </Badge>
-                ) : null}
-
-                {trimmedScope.length > 0 ? (
-                  <Badge
-                    tone="neutral"
-                    testId={`agent-scope-${agent.id}`}
-                    className="shrink-0"
-                  >
-                    {trimmedScope}
-                  </Badge>
-                ) : null}
-              </div>
-            </div>
-
-            <p
-              title={agent.role}
-              className={joinClassNames(
-                'mt-0.5 text-muted-foreground',
-                compact || isListLayout
-                  ? 'truncate text-[11px] leading-4'
-                  : 'line-clamp-2 text-xs leading-relaxed',
-              )}
+          <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] leading-4 text-muted-foreground">
+            <span
+              data-testid={`agent-runtime-pill-${agent.id}`}
+              title={formatRuntimePill(agent.runtime, providers)}
+              className="inline-flex min-w-0 items-center gap-1"
             >
-              {agent.role}
-            </p>
+              <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">{runtimeSummary}</span>
+            </span>
+            {categoryMeta !== null ? (
+              <>
+                <MetaSeparator />
+                <span data-testid={`agent-category-badge-${agent.id}`}>
+                  {categoryMeta.displayBadge}
+                </span>
+              </>
+            ) : null}
+            {isRawCli ? (
+              <>
+                <MetaSeparator />
+                <span data-testid={`agent-raw-cli-badge-${agent.id}`}>
+                  Raw CLI
+                </span>
+              </>
+            ) : null}
+            {isDirectClass ? (
+              <>
+                <MetaSeparator />
+                <span
+                  data-testid={`agent-backing-class-badge-${agent.id}`}
+                  title={uiMeta?.harness_class ?? 'Direct CLI harness class'}
+                >
+                  Class
+                </span>
+              </>
+            ) : null}
+            <span className="ml-1 inline-flex flex-wrap items-center gap-1">
+              {capabilityPills.slice(0, MAX_CAPABILITY_PILLS)}
+            </span>
           </div>
         </div>
 
-        {/* Tag Pills Row */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span
-            data-testid={`agent-runtime-pill-${agent.id}`}
-            title={runtimeSummary}
-            className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-muted px-2 py-0.5 font-mono text-[11px] leading-4 text-foreground"
-          >
-            <Terminal
-              className="h-3 w-3 shrink-0 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <span className="truncate">{runtimeSummary}</span>
-          </span>
-
-          {isRawCli ? (
-            <span
-              data-testid={`agent-raw-cli-badge-${agent.id}`}
-              className="inline-flex items-center rounded-full border border-status-running/35 bg-status-running/10 px-2 py-0.5 text-[11px] font-medium leading-4 text-status-running whitespace-nowrap"
-            >
-              {'>_ Raw CLI'}
-            </span>
-          ) : null}
-
-          {isDirectClass ? (
-            <span
-              data-testid={`agent-backing-class-badge-${agent.id}`}
-              title={uiMeta?.harness_class ?? 'Direct CLI Harness Class'}
-              className="inline-flex items-center rounded-full border border-border bg-secondary px-2 py-0.5 font-mono text-[11px] font-medium leading-4 text-secondary-foreground whitespace-nowrap"
-            >
-              Class
-            </span>
-          ) : null}
-
-          {hasNanoBanana ? (
-            <span
-              data-testid={`agent-nano-banana-badge-${agent.id}`}
-              className="inline-flex items-center rounded-full border border-status-warning/35 bg-status-warning/10 px-2 py-0.5 text-[11px] font-medium leading-4 text-status-warning whitespace-nowrap"
-            >
-              Nano Banana
-            </span>
-          ) : null}
-
-          <span
-            data-testid={`agent-output-badge-${agent.id}`}
-            title={
-              outputKind === 'Cards'
-                ? 'Structured Kanban board cards output'
-                : undefined
-            }
-            className={joinClassNames(
-              'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap',
-              outputBadge.className,
-            )}
-          >
-            {outputBadge.label}
-          </span>
-
-          {hasShell ? (
-            <span
-              data-testid={`agent-shell-badge-${agent.id}`}
-              className="inline-flex items-center gap-1 rounded-full border border-status-warning/40 bg-status-warning/10 px-2 py-0.5 text-[11px] font-medium leading-4 text-status-warning whitespace-nowrap"
-            >
-              <TriangleAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>shell</span>
-            </span>
-          ) : null}
-
-          {cliMissing ? (
-            <Badge tone="warning" testId="cli-missing-badge">
-              <TriangleAlert
-                className="h-3 w-3 shrink-0"
-                aria-hidden="true"
-              />
-              <span>CLI Missing</span>
-            </Badge>
-          ) : null}
-        </div>
+        {!isListLayout ? actionsElement : null}
       </div>
 
       {/* Plan Quota Windows */}
@@ -467,110 +597,9 @@ export function AgentCard(props: AgentCardProps): ReactElement {
         </div>
       ) : null}
 
-      {/* Inline Model & Effort Dropdowns + Action Buttons */}
-      {cliRuntime !== null || showActions ? (
-        <div
-          className={joinClassNames(
-            'flex flex-col gap-2.5',
-            isListLayout ? 'lg:shrink-0 lg:items-end' : '',
-          )}
-        >
-          {cliRuntime !== null ? (
-            <div className="flex items-center gap-2">
-              <select
-                data-testid={`agent-card-model-select-${agent.id}`}
-                aria-label={`Model for ${agent.name}`}
-                value={cliRuntime.model}
-                disabled={onQuickModelChange === undefined}
-                onChange={handleQuickModelSelect}
-                className="h-8 min-w-0 flex-1 rounded-lg border border-input bg-muted px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-default disabled:opacity-80"
-              >
-                {catalogModels.map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.label}
-                  </option>
-                ))}
-                {!currentModelInCatalog && cliRuntime.model.trim().length > 0 ? (
-                  <option value={cliRuntime.model}>{cliRuntime.model}</option>
-                ) : null}
-              </select>
+      {selectsElement}
 
-              <select
-                data-testid={`agent-card-effort-select-${agent.id}`}
-                aria-label={`Effort for ${agent.name}`}
-                value={cliRuntime.effort ?? ''}
-                disabled={onQuickModelChange === undefined || effortDisabled}
-                onChange={handleQuickEffortSelect}
-                className="h-8 w-28 shrink-0 rounded-lg border border-input bg-muted px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-default disabled:opacity-60"
-              >
-                <option value="">Default</option>
-                {availableEfforts.map((level) => (
-                  <option key={level} value={level}>
-                    {level}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : null}
-
-          {showActions ? (
-            <div
-              className={joinClassNames(
-                'flex flex-wrap items-center justify-end gap-1.5',
-                !isListLayout ? 'border-t border-border pt-2.5' : '',
-              )}
-            >
-              {onEdit !== undefined ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  ariaLabel={`Edit ${agent.name}`}
-                  title={`Edit ${agent.name}`}
-                  testId={`agent-edit-${agent.id}`}
-                  onClick={(): void => {
-                    onEdit(agent);
-                  }}
-                >
-                  <Pencil className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Edit</span>
-                </Button>
-              ) : null}
-
-              {onDuplicate !== undefined ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  ariaLabel={`Duplicate ${agent.name}`}
-                  title={`Duplicate ${agent.name}`}
-                  testId={`agent-duplicate-${agent.id}`}
-                  onClick={(): void => {
-                    onDuplicate(agent);
-                  }}
-                >
-                  <Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Duplicate</span>
-                </Button>
-              ) : null}
-
-              {onDelete !== undefined ? (
-                <Button
-                  variant="danger"
-                  size="sm"
-                  ariaLabel={`Delete ${agent.name}`}
-                  title={`Delete ${agent.name}`}
-                  testId={`agent-delete-${agent.id}`}
-                  onClick={(): void => {
-                    onDelete(agent);
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Delete</span>
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+      {isListLayout ? actionsElement : null}
     </article>
   );
 }

@@ -16,13 +16,13 @@ export function Panel(props: PanelProps): ReactElement {
     <section
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       className={cn(
-        'rounded-lg border border-border bg-card text-card-foreground',
+        'rounded-lg border border-border bg-card text-card-foreground shadow-card',
         className,
       )}
     >
       {title !== undefined && title.length > 0 ? (
-        <header className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
-          <h3 className="text-xs font-semibold tracking-tight text-muted-foreground">
+        <header className="flex items-center justify-between gap-2 px-4 pt-3.5">
+          <h3 className="text-[13px] font-medium tracking-tight text-foreground">
             {title}
           </h3>
           {headerRight !== undefined ? (
@@ -30,7 +30,7 @@ export function Panel(props: PanelProps): ReactElement {
           ) : null}
         </header>
       ) : null}
-      <div className="p-3">{children}</div>
+      <div className="p-4">{children}</div>
     </section>
   );
 }

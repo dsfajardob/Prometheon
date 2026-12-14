@@ -1051,7 +1051,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             onCreateDirectory={handleCreateDirectory}
           />
 
-          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="prometheon-ambient flex min-w-0 flex-1 flex-col overflow-hidden">
             {activePage === 'flows' ? (
               flowsSubView === 'directory' ? (
                 <FlowsOverviewPage

@@ -359,6 +359,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     ).toContain('Nano Banana Asset Studio');
 
     // Confirmation Pop-up: Duplicate Template (Cancel aborts, Confirm duplicates)
+    fireEvent.click(screen.getByTestId('flow-template-menu-tpl_software_factory'));
     fireEvent.click(
       screen.getByTestId('duplicate-flow-template-tpl_software_factory'),
     );
@@ -368,6 +369,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(screen.queryByTestId('flow-confirm-modal')).toBeNull();
     expect(screen.getByTestId('flows-templates-count').textContent).toBe('4');
 
+    fireEvent.click(screen.getByTestId('flow-template-menu-tpl_software_factory'));
     fireEvent.click(
       screen.getByTestId('duplicate-flow-template-tpl_software_factory'),
     );
@@ -378,6 +380,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     });
 
     // Confirmation Pop-up: Delete Template (Cancel aborts, Confirm deletes)
+    fireEvent.click(screen.getByTestId('flow-template-menu-tpl_direct_cli_harness'));
     fireEvent.click(
       screen.getByTestId('delete-flow-template-tpl_direct_cli_harness'),
     );
@@ -387,6 +390,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     fireEvent.click(screen.getByTestId('flow-confirm-cancel'));
     expect(screen.getByTestId('flows-templates-count').textContent).toBe('5');
 
+    fireEvent.click(screen.getByTestId('flow-template-menu-tpl_direct_cli_harness'));
     fireEvent.click(
       screen.getByTestId('delete-flow-template-tpl_direct_cli_harness'),
     );
@@ -400,6 +404,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     });
 
     // Confirmation Pop-up: Duplicate & Delete Created Flow
+    fireEvent.click(screen.getByTestId('created-flow-menu-flow-parallel-fanout'));
     fireEvent.click(
       screen.getByTestId('duplicate-created-flow-flow-parallel-fanout'),
     );
@@ -409,6 +414,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     fireEvent.click(screen.getByTestId('flow-confirm-cancel'));
     expect(screen.getByTestId('flows-created-count').textContent).toBe('1');
 
+    fireEvent.click(screen.getByTestId('created-flow-menu-flow-parallel-fanout'));
     fireEvent.click(
       screen.getByTestId('duplicate-created-flow-flow-parallel-fanout'),
     );
@@ -418,6 +424,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       expect(screen.getByTestId('flows-created-count').textContent).toBe('2');
     });
 
+    fireEvent.click(screen.getByTestId('created-flow-menu-flow-parallel-fanout'));
     fireEvent.click(
       screen.getByTestId('delete-created-flow-flow-parallel-fanout'),
     );
@@ -427,6 +434,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     fireEvent.click(screen.getByTestId('flow-confirm-cancel'));
     expect(screen.getByTestId('flows-created-count').textContent).toBe('2');
 
+    fireEvent.click(screen.getByTestId('created-flow-menu-flow-parallel-fanout'));
     fireEvent.click(
       screen.getByTestId('delete-created-flow-flow-parallel-fanout'),
     );
@@ -498,16 +506,18 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       within(upperTimeline).queryByTestId('timeline-add-round'),
     ).toBeNull();
 
-    // Row 3 All steps & Step pills render cleanly
-    const turnsStrip = screen.getByTestId('flow-turns-strip');
+    // The Step DAG timeline is the single step navigator: All steps + clean step names
+    expect(screen.queryByTestId('flow-turns-strip')).toBeNull();
     expect(
-      within(turnsStrip).getByTestId('flow-turn-filter-all').textContent,
+      within(upperTimeline).getByTestId('flow-turn-filter-all').textContent,
     ).toContain('All steps');
     expect(
-      within(turnsStrip).getByTestId('flow-turn-pill-turn_1_spec').textContent,
+      within(upperTimeline).getByTestId('timeline-turn-label-turn_1_spec')
+        .textContent,
     ).toContain('1 Spec');
     expect(
-      within(turnsStrip).getByTestId('flow-turn-pill-turn_4_assets').textContent,
+      within(upperTimeline).getByTestId('timeline-turn-label-turn_4_assets')
+        .textContent,
     ).toContain('4 Review');
 
     // Start, Entry Inputs frame, End, Step Group Containers, and Agent/Loop nodes render on canvas
@@ -584,7 +594,8 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       );
     }
 
-    // Toggle Hide talk lines
+    // Toggle Hide talk lines (HUD View menu)
+    fireEvent.click(screen.getByTestId('flow-canvas-view-menu'));
     const toggleTalkBtn = screen.getByTestId('toggle-talk-lines');
     expect(canvas.getAttribute('data-hide-talk-lines')).toBe('false');
     fireEvent.click(toggleTalkBtn);
@@ -627,7 +638,8 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(droppedResearcher).toBeDefined();
     expect(droppedResearcher?.ui_meta?.turn_id).toBe('turn_1_spec');
 
-    // Open Config JSON modal
+    // Open Config JSON modal (toolbar overflow menu)
+    fireEvent.click(screen.getByTestId('toolbar-more-actions'));
     fireEvent.click(screen.getByTestId('toggle-flow-config-modal'));
     const configModal = screen.getByTestId('flow-config-json-modal');
     expect(configModal.textContent).toContain('TurnRoundFlowEngine');
@@ -673,11 +685,15 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(blankState.nodes).toHaveLength(3);
     expect(blankState.flowUiMeta?.turns).toHaveLength(1);
 
-    // Add a personalized turn via FlowTurnsStrip
-    fireEvent.change(screen.getByTestId('flow-add-turn-input'), {
+    // Add a personalized step via the timeline + Step, then name it in the step inspector it opens
+    fireEvent.click(screen.getByTestId('timeline-add-turn'));
+    const addedStepTitleInput = within(
+      screen.getByTestId('step-inspector-drawer'),
+    ).getByTestId('step-inspector-title-input');
+    fireEvent.change(addedStepTitleInput, {
       target: { value: '3 Review Gate' },
     });
-    fireEvent.click(screen.getByTestId('flow-add-turn-submit'));
+    fireEvent.blur(addedStepTitleInput);
 
     const turnsAfterAdd = useFlowGraphStore.getState().flowUiMeta?.turns ?? [];
     expect(turnsAfterAdd).toHaveLength(2);
@@ -687,7 +703,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(customTurn).toBeDefined();
     if (customTurn !== undefined) {
       expect(
-        screen.getByTestId(`flow-turn-pill-${customTurn.id}`).textContent,
+        screen.getByTestId(`timeline-turn-label-${customTurn.id}`).textContent,
       ).toContain('3 Review Gate');
     }
 
@@ -887,9 +903,10 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     fireEvent.click(screen.getByTestId('flow-toggle-palette-sidebar'));
     expect(screen.getByTestId('flow-graph-palette-sidebar')).toBeTruthy();
 
-    // Heat overlay selector updates data-heat-mode
+    // Heat overlay selector (HUD View menu) updates data-heat-mode
     const canvas = screen.getByTestId('flow-canvas');
     expect(canvas.getAttribute('data-heat-mode')).toBe('none');
+    fireEvent.click(screen.getByTestId('flow-canvas-view-menu'));
     fireEvent.change(screen.getByTestId('flow-canvas-heat-select'), {
       target: { value: 'tokens' },
     });
@@ -1038,16 +1055,16 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     );
     expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
 
-    // 1. All steps badge shows 5 steps, and step pills show clean step names
+    // 1. All steps badge shows 5 steps, and timeline steps show clean step names
     expect(screen.getByTestId('flow-turn-filter-all-count').textContent).toBe(
       '5',
     );
-    expect(screen.getByTestId('flow-turn-pill-turn_1_spec').textContent).toBe(
-      '1 Spec',
-    );
-    expect(screen.getByTestId('flow-turn-pill-turn_4_assets').textContent).toBe(
-      '4 Review',
-    );
+    expect(
+      screen.getByTestId('timeline-turn-label-turn_1_spec').textContent,
+    ).toBe('1 Spec');
+    expect(
+      screen.getByTestId('timeline-turn-label-turn_4_assets').textContent,
+    ).toBe('4 Review');
 
     // 2. Interactive Step Output Popover on Step 1 ("Out: spec · Text") renames output, changes type & conversation turns, and supports 1-click Undo
     const canvas = screen.getByTestId('flow-canvas');
@@ -1107,7 +1124,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(useFlowGraphStore.getState().selectedNodeId).toBeNull();
     expect(
       screen
-        .getByTestId('flow-turn-pill-turn_1_spec')
+        .getByTestId('timeline-turn-turn_1_spec')
         .getAttribute('aria-pressed'),
     ).toBe('true');
     expect(screen.getByTestId('flow-canvas-check-chip').textContent).toContain(
@@ -1121,7 +1138,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(useFlowGraphStore.getState().selectedNodeId).toBeNull();
     expect(
       screen
-        .getByTestId('flow-turn-pill-turn_1_spec')
+        .getByTestId('timeline-turn-turn_1_spec')
         .getAttribute('aria-pressed'),
     ).toBe('true');
   });
@@ -1267,6 +1284,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     });
 
     // Export JSON directly from a template card in FlowsOverviewPage
+    fireEvent.click(screen.getByTestId('flow-template-menu-tpl_software_factory'));
     fireEvent.click(
       screen.getByTestId('export-flow-template-tpl_software_factory'),
     );
@@ -1541,6 +1559,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     );
 
     // 5. FlowConfigModal exports lossless JSON with zero node-end connections
+    fireEvent.click(screen.getByTestId('toolbar-more-actions'));
     fireEvent.click(screen.getByTestId('toggle-flow-config-modal'));
     const exportedModal = screen.getByTestId('flow-config-json-modal');
     const exportedJsonText = within(exportedModal).getByTestId(
@@ -1572,6 +1591,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(
       screen.getByTestId('created-flow-card-flw_custom_review_factory'),
     ).toBeTruthy();
+    fireEvent.click(
+      screen.getByTestId('created-flow-menu-flw_custom_review_factory'),
+    );
     expect(
       screen.getByTestId('export-created-flow-flw_custom_review_factory'),
     ).toBeTruthy();
@@ -1998,8 +2020,8 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     fireEvent.click(screen.getByTestId('flows-create-new'));
     expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
 
-    // HUD controls: toolbar-theme-toggle, zoom-reset, undo
-    expect(screen.getByTestId('toolbar-theme-toggle')).toBeTruthy();
+    // HUD controls: theme toggle (app sidebar), zoom-reset, undo
+    expect(screen.getByTestId('theme-toggle')).toBeTruthy();
     const zoomResetBtn = screen.getByTestId('flow-canvas-zoom-reset');
     expect(zoomResetBtn.textContent).toMatch(/^\d+%$/);
     fireEvent.click(zoomResetBtn);

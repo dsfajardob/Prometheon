@@ -349,6 +349,6 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     fireEvent.click(within(tabsBar).getByTestId('session-tab-usage'));
     fireEvent.click(screen.getByText('Open in the dashboard'));
     expect(screen.getByTestId('page-dashboard')).toBeTruthy();
-    expect(screen.getByText('Sessions Usage Breakdown')).toBeTruthy();
+    expect(screen.getByText('Usage by session')).toBeTruthy();
   });
 });

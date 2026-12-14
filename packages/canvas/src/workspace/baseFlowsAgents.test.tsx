@@ -815,12 +815,14 @@ describe('AgentsTab', () => {
     );
 
     // Duplicate action works
+    fireEvent.click(screen.getByTestId('agent-actions-menu-agt_global_ok'));
     fireEvent.click(screen.getByTestId('agent-duplicate-agt_global_ok'));
     await waitFor(() => {
       expect(onDuplicateAgent).toHaveBeenCalledWith(globalInstalledAgent);
     });
 
     // Delete action displays 409 agent_in_use ErrorBanner showing project & flow slot
+    fireEvent.click(screen.getByTestId('agent-actions-menu-agt_global_ok'));
     fireEvent.click(screen.getByTestId('agent-delete-agt_global_ok'));
     await waitFor(() => {
       const errorBanner = screen.getByTestId('agents-error-banner');
@@ -851,7 +853,7 @@ describe('AgentsTab', () => {
       />,
     );
 
-    expect(screen.getByText('Global Agent Library')).toBeTruthy();
+    expect(screen.getByText('Global agent library')).toBeTruthy();
     expect(screen.queryByTestId('agent-scope-filter-tabs')).toBeNull();
     expect(screen.getByTestId('agent-card-agt_g1')).toBeTruthy();
     expect(screen.queryByTestId('agent-card-agt_p1')).toBeNull();

@@ -7,52 +7,6 @@ export interface MiniFlowGraphPreviewProps {
   readonly fallbackNodeCount?: number | undefined;
 }
 
-interface TonePalette {
-  readonly stroke: string;
-  readonly fill: string;
-  readonly label: string;
-}
-
-const PREVIEW_TONES: readonly TonePalette[] = [
-  {
-    stroke: 'var(--border-strong)',
-    fill: 'var(--card)',
-    label: 'var(--muted-foreground)',
-  },
-  {
-    stroke: 'var(--border-strong)',
-    fill: 'var(--card)',
-    label: 'var(--muted-foreground)',
-  },
-  {
-    stroke: 'var(--status-success)',
-    fill: 'var(--card)',
-    label: 'var(--status-success)',
-  },
-  {
-    stroke: 'var(--status-warning)',
-    fill: 'var(--card)',
-    label: 'var(--status-warning)',
-  },
-  {
-    stroke: 'var(--border-strong)',
-    fill: 'var(--card)',
-    label: 'var(--muted-foreground)',
-  },
-];
-
-function getTonePalette(index: number): TonePalette {
-  const len = PREVIEW_TONES.length;
-  const idx = ((index % len) + len) % len;
-  return (
-    PREVIEW_TONES[idx] ?? {
-      stroke: 'var(--border-strong)',
-      fill: 'var(--card)',
-      label: 'var(--muted-foreground)',
-    }
-  );
-}
-
 export function MiniFlowGraphPreview(
   props: MiniFlowGraphPreviewProps,
 ): ReactElement {
@@ -106,9 +60,8 @@ export function MiniFlowGraphPreview(
       height={68}
       role="img"
       aria-label={`Mini graph preview for ${flowId}`}
-      className="h-[68px] w-full rounded-lg border border-border bg-canvas"
+      className="h-[68px] w-full rounded-md bg-muted/60"
     >
-      <rect x="0" y="0" width="320" height="68" rx="6" fill="var(--canvas)" />
 
       {/* Left Start anchor */}
       <rect
@@ -146,7 +99,6 @@ export function MiniFlowGraphPreview(
       {Array.from({ length: segmentCount }).map((_, index) => {
         const x = areaStartX + index * (boxWidth + gap);
         const turn = sortedTurns[index];
-        const palette = getTonePalette(index);
         const hasLoop =
           (turn !== undefined && loopTurnIds.has(turn.id)) ||
           (hasUnassignedLoop && index === Math.floor(segmentCount / 2));
@@ -166,15 +118,16 @@ export function MiniFlowGraphPreview(
               width={String(boxWidth)}
               height="40"
               rx="6"
-              fill={palette.fill}
-              stroke={palette.stroke}
+              fill="var(--card)"
+              stroke={hasLoop ? 'var(--status-warning)' : 'var(--border-strong)'}
+              strokeOpacity={hasLoop ? 0.55 : 1}
               strokeWidth="1"
             />
             {turn !== undefined ? (
               <text
                 x={String(x + 6)}
                 y="25"
-                fill={palette.label}
+                fill="var(--muted-foreground)"
                 fontSize="8"
                 fontWeight="600"
                 fontFamily="var(--font-sans)"
@@ -203,8 +156,6 @@ export function MiniFlowGraphPreview(
                 height={turnNodesCount > 1 ? '14' : '10'}
                 rx="3"
                 fill="var(--secondary)"
-                stroke="var(--border)"
-                strokeWidth="0.9"
               />
             )}
 
@@ -227,10 +178,10 @@ export function MiniFlowGraphPreview(
         <path
           d="M 88 58 Q 160 65 232 58"
           fill="none"
-          stroke="var(--status-warning)"
+          stroke="var(--status-accent)"
           strokeWidth="1"
           strokeDasharray="2 3"
-          opacity="0.7"
+          opacity="0.6"
         />
       ) : null}
 
@@ -261,7 +212,7 @@ export function MiniFlowGraphPreview(
         x="299"
         y="37"
         textAnchor="middle"
-        fill="var(--status-success)"
+        fill="var(--muted-foreground)"
         fontSize="10"
         fontFamily="var(--font-mono)"
       >

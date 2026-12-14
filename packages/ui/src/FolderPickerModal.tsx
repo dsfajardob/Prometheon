@@ -306,7 +306,7 @@ function FolderPickerDialogContent(
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
       onClick={(event): void => {
         if (event.target === event.currentTarget) {
           onClose();
@@ -318,9 +318,9 @@ function FolderPickerDialogContent(
         aria-modal="true"
         aria-label={title}
         data-testid="folder-picker-modal"
-        className="flex h-[560px] max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl"
+        className="flex h-[560px] max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop"
       >
-        <header className="flex items-center justify-between gap-3 border-b border-border bg-card px-4 py-3">
+        <header className="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
           <div className="flex min-w-0 items-center gap-2">
             <svg
               aria-hidden="true"
@@ -440,7 +440,7 @@ function FolderPickerDialogContent(
                 setPathInput(event.currentTarget.value);
               }}
               placeholder="/path/to/folder"
-              className="h-8 min-w-0 flex-1 rounded-md border border-input bg-card px-3 font-mono text-xs text-card-foreground placeholder:text-muted-foreground transition-colors focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
+              className="h-8 min-w-0 flex-1 rounded-md border border-input bg-field px-3 font-mono text-xs text-card-foreground placeholder:text-muted-foreground transition-colors focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
             />
             <Button
               type="submit"
@@ -507,7 +507,7 @@ function FolderPickerDialogContent(
                   setFilterQuery(event.currentTarget.value);
                 }}
                 placeholder="Filter folders..."
-                className="h-7 min-w-[160px] flex-1 rounded-md border border-input bg-card px-2.5 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
+                className="h-7 min-w-[160px] flex-1 rounded-md border border-input bg-field px-2.5 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
               />
 
               <label className="flex cursor-pointer items-center gap-1.5 text-xs text-foreground select-none">
@@ -554,7 +554,7 @@ function FolderPickerDialogContent(
                   }}
                   onKeyDown={handleNewFolderKeyDown}
                   placeholder="New folder name..."
-                  className="h-7 min-w-0 flex-1 rounded-md border border-input bg-card px-2.5 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
+                  className="h-7 min-w-0 flex-1 rounded-md border border-input bg-field px-2.5 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
                 />
                 <Button
                   variant="primary"
@@ -699,7 +699,7 @@ function FolderPickerDialogContent(
           </div>
         </div>
 
-        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-card px-4 py-3">
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3">
           <div className="min-w-0 flex-1">
             <p className="truncate font-mono text-xs text-muted-foreground">
               {targetPath.length > 0 ? targetPath : 'No folder selected'}

@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import type {
   EdgeInteraction,
   EdgeKind,
@@ -8,17 +8,17 @@ import type {
 } from '@prometheon/contracts';
 import { useFlowGraphStore, useRunTelemetryStore } from '@prometheon/domain';
 import {
+  ActionMenu,
   Badge,
   Button,
+  DropdownMenuItem,
   RunStatusBadge,
-  ThemeToggle,
   TokenChip,
 } from '@prometheon/ui';
 import {
   ArrowLeft,
   ArrowRight,
   FileCode2,
-  Flame,
   Layers,
   MessageSquare,
   Play,
@@ -60,6 +60,8 @@ interface RunControlsTelemetryProps {
   readonly isCancellingRun: boolean;
   readonly onRun: () => void;
   readonly onCancel: () => void;
+  /** Rendered between the run state readout and the Run button (Save, menu). */
+  readonly secondaryActions?: ReactNode | undefined;
 }
 
 // Isolated telemetry subscriber so live 30 Hz run token/status updates never
@@ -71,6 +73,7 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
     isCancellingRun,
     onRun,
     onCancel,
+    secondaryActions,
   } = props;
 
   const activeRunId = useRunTelemetryStore((state) => state.activeRunId);
@@ -81,6 +84,9 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
   const isRunActive = runStatus === 'Queued' || runStatus === 'Running';
   const canRun = !isRunActive && !isStartingRun && !hasValidationErrors;
   const canCancel = activeRunId !== null && isRunActive && !isCancellingRun;
+  // Cancel only means something while a run is in flight; keep it mounted
+  // (disabled) while the cancel request is pending so the click target stays.
+  const showCancel = (activeRunId !== null && isRunActive) || isCancellingRun;
 
   return (
     <div
@@ -88,9 +94,46 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
       data-ws-state={wsState}
       className="flex items-center gap-1.5"
     >
+      <div className="mr-1 flex items-center gap-2">
+        {runStatus !== null ? (
+          <RunStatusBadge status={runStatus} testId="toolbar-run-status" />
+        ) : (
+          <span
+            data-testid="toolbar-run-status"
+            className="text-xs text-muted-foreground"
+          >
+            Idle
+          </span>
+        )}
+
+        {runStatus !== null ? (
+          <TokenChip
+            inputTokens={totalTokens.input_tokens}
+            outputTokens={totalTokens.output_tokens}
+            testId="toolbar-run-tokens"
+          />
+        ) : null}
+      </div>
+
+      {secondaryActions}
+
+      {showCancel ? (
+        <Button
+          variant="secondary"
+          size="md"
+          disabled={!canCancel}
+          onClick={onCancel}
+          title="Cancel active run"
+          testId="toolbar-cancel"
+        >
+          <Square aria-hidden="true" />
+          <span>{isCancellingRun ? 'Cancelling...' : 'Cancel'}</span>
+        </Button>
+      ) : null}
+
       <Button
         variant="primary"
-        size="sm"
+        size="md"
         disabled={!canRun}
         onClick={onRun}
         title={
@@ -100,40 +143,15 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
         }
         testId="toolbar-run"
       >
-        <Play className="h-3.5 w-3.5" aria-hidden="true" />
+        <Play aria-hidden="true" />
         <span>{isStartingRun ? 'Starting...' : 'Run'}</span>
       </Button>
-
-      <Button
-        variant="danger"
-        size="sm"
-        disabled={!canCancel}
-        onClick={onCancel}
-        title="Cancel active run"
-        testId="toolbar-cancel"
-      >
-        <Square className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{isCancellingRun ? 'Cancelling...' : 'Cancel'}</span>
-      </Button>
-
-      <div className="h-4 w-px bg-border" aria-hidden="true" />
-
-      {runStatus !== null ? (
-        <RunStatusBadge status={runStatus} testId="toolbar-run-status" />
-      ) : (
-        <Badge tone="neutral" testId="toolbar-run-status">
-          Idle
-        </Badge>
-      )}
-
-      <TokenChip
-        inputTokens={totalTokens.input_tokens}
-        outputTokens={totalTokens.output_tokens}
-        testId="toolbar-run-tokens"
-      />
     </div>
   );
 }
+
+const QUIET_SELECT_CLASS =
+  'h-8 max-w-[180px] cursor-pointer rounded-md border border-transparent bg-transparent px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none disabled:opacity-50';
 
 export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
   const {
@@ -185,39 +203,31 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
   return (
     <header
       data-testid="workbench-toolbar"
-      className="shrink-0 border-b border-border bg-background text-foreground"
+      className="shrink-0 bg-background text-foreground"
     >
-      <div className="flex min-h-12 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/80 px-3 py-1.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <div className="flex min-h-12 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3 py-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {onBackToFlows !== undefined ? (
-            <>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={onBackToFlows}
-                testId="back-to-flows-directory"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>← Flows</span>
-              </Button>
-              <div className="h-4 w-px bg-border" aria-hidden="true" />
-            </>
+            <Button
+              variant="ghost"
+              size="md"
+              onClick={onBackToFlows}
+              title="Back to all flows"
+              testId="back-to-flows-directory"
+              className="px-2"
+            >
+              <ArrowLeft aria-hidden="true" />
+              <span>Flows</span>
+            </Button>
           ) : (
-            <>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <span
-                  aria-hidden="true"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-border bg-card text-card-foreground"
-                >
-                  <Flame className="h-4 w-4 text-primary" />
-                </span>
-                <span className="text-sm font-semibold tracking-tight text-foreground">
-                  Prometheon
-                </span>
-              </div>
-              <div className="h-4 w-px bg-border" aria-hidden="true" />
-            </>
+            <span className="px-1 text-sm font-semibold tracking-tight text-foreground">
+              Prometheon
+            </span>
           )}
+
+          <span aria-hidden="true" className="text-muted-foreground/50">
+            /
+          </span>
 
           <input
             type="text"
@@ -228,7 +238,8 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               setMetadata(event.target.value, description);
             }}
             placeholder="Untitled flow"
-            className="h-7 w-36 rounded-md border border-input bg-card px-2.5 text-xs font-medium text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none xl:w-48"
+            title="Rename flow"
+            className="h-8 w-40 rounded-md border border-transparent bg-transparent px-2 text-sm font-semibold tracking-tight text-foreground placeholder:text-muted-foreground transition-colors hover:border-input focus:border-ring focus:bg-field focus:ring-2 focus:ring-ring/25 focus:outline-none xl:w-56"
           />
 
           {isDirty ? (
@@ -237,102 +248,99 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
             </Badge>
           ) : null}
 
-          <div className="h-4 w-px bg-border" aria-hidden="true" />
-
-          <div className="flex items-center gap-1">
-            <select
-              aria-label="Saved flows"
-              data-testid="toolbar-saved-flows"
-              disabled={isLoadingFlow}
-              value={savedFlowSelectValue}
-              onChange={(event): void => {
-                const selectedId = event.target.value;
-                if (selectedId.length > 0) {
-                  onSelectSavedFlow(selectedId);
-                }
-              }}
-              className="h-7 max-w-[140px] rounded-md border border-input bg-card px-2 text-xs text-card-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none disabled:opacity-50 xl:max-w-[180px]"
-            >
-              <option value="">
-                {savedFlows.length === 0
-                  ? 'Saved flows (0)'
-                  : `Saved flows (${String(savedFlows.length)})`}
+          <select
+            aria-label="Saved flows"
+            data-testid="toolbar-saved-flows"
+            disabled={isLoadingFlow}
+            value={savedFlowSelectValue}
+            onChange={(event): void => {
+              const selectedId = event.target.value;
+              if (selectedId.length > 0) {
+                onSelectSavedFlow(selectedId);
+              }
+            }}
+            className={QUIET_SELECT_CLASS}
+          >
+            <option value="">
+              {savedFlows.length === 0
+                ? 'Saved flows (0)'
+                : `Saved flows (${String(savedFlows.length)})`}
+            </option>
+            {savedFlows.map((summary) => (
+              <option key={summary.id} value={summary.id}>
+                {summary.name}
               </option>
-              {savedFlows.map((summary) => (
-                <option key={summary.id} value={summary.id}>
-                  {summary.name}
-                </option>
-              ))}
-            </select>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={onRefreshSavedFlows}
-              ariaLabel="Refresh saved flows"
-              title="Refresh saved flows"
-              testId="toolbar-refresh-flows"
-              className="px-1.5"
-            >
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            </Button>
-            {onToggleCatalog !== undefined ? (
-              <Button
-                variant={showCatalog ? 'secondary' : 'ghost'}
-                size="sm"
-                onClick={onToggleCatalog}
-                title="Toggle flows catalog & templates"
-                testId="toolbar-toggle-catalog"
-              >
-                <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Catalog</span>
-              </Button>
-            ) : null}
-          </div>
-        </div>
+            ))}
+          </select>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          <ThemeToggle compact testId="toolbar-theme-toggle" />
-
-          {onOpenConfigModal !== undefined ? (
+          {onToggleCatalog !== undefined ? (
             <Button
-              variant="ghost"
-              size="sm"
-              onClick={onOpenConfigModal}
-              testId="toggle-flow-config-modal"
+              variant={showCatalog ? 'secondary' : 'ghost'}
+              size="md"
+              onClick={onToggleCatalog}
+              title="Toggle flows catalog & templates"
+              testId="toolbar-toggle-catalog"
             >
-              <FileCode2
-                className="h-3.5 w-3.5 text-status-running"
-                aria-hidden="true"
-              />
-              <span>Config JSON</span>
+              <Layers aria-hidden="true" />
+              <span>Catalog</span>
             </Button>
           ) : null}
-
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={isSaving}
-            onClick={onSave}
-            testId="toolbar-save"
-          >
-            <Save className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{isSaving ? 'Saving...' : 'Save'}</span>
-          </Button>
-
-          <RunControlsTelemetry
-            hasValidationErrors={hasValidationErrors}
-            isStartingRun={isStartingRun}
-            isCancellingRun={isCancellingRun}
-            onRun={onRun}
-            onCancel={onCancel}
-          />
         </div>
+
+        <RunControlsTelemetry
+          hasValidationErrors={hasValidationErrors}
+          isStartingRun={isStartingRun}
+          isCancellingRun={isCancellingRun}
+          onRun={onRun}
+          onCancel={onCancel}
+          secondaryActions={
+            <>
+              <ActionMenu
+                ariaLabel="More flow actions"
+                testId="toolbar-more-actions"
+              >
+                {onOpenConfigModal !== undefined ? (
+                  <DropdownMenuItem
+                    testId="toggle-flow-config-modal"
+                    onSelect={onOpenConfigModal}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <FileCode2 aria-hidden="true" />
+                      <span>Config JSON</span>
+                    </span>
+                  </DropdownMenuItem>
+                ) : null}
+                <DropdownMenuItem
+                  testId="toolbar-refresh-flows"
+                  onSelect={onRefreshSavedFlows}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <RefreshCw aria-hidden="true" />
+                    <span>Refresh saved flows</span>
+                  </span>
+                </DropdownMenuItem>
+              </ActionMenu>
+
+              <Button
+                variant="secondary"
+                size="md"
+                disabled={isSaving}
+                onClick={onSave}
+                title="Save flow (⌘S)"
+                testId="toolbar-save"
+              >
+                <Save aria-hidden="true" />
+                <span>{isSaving ? 'Saving...' : 'Save'}</span>
+              </Button>
+            </>
+          }
+        />
       </div>
 
       {showBottomRow ? (
-        <div className="flex h-10 items-center justify-between gap-3 bg-muted/60 px-3">
+        <div className="flex h-10 items-center justify-between gap-3 px-3">
           <div className="flex items-center gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <span className="text-xs font-medium text-muted-foreground">
               Nodes
             </span>
             <div
@@ -386,13 +394,13 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
 
             <div className="h-4 w-px bg-border" aria-hidden="true" />
 
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Edge Mode
+            <span className="text-xs font-medium text-muted-foreground">
+              Connect with
             </span>
             <div
               role="group"
               aria-label="Edge mode"
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-muted p-0.5"
+              className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
             >
               <button
                 type="button"

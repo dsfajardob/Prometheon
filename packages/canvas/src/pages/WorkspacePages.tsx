@@ -19,6 +19,7 @@ import type {
   RunSingleAgentFlowRequest,
   Session,
   SessionId,
+  SessionStatus,
   SessionViewTab,
   SpecId,
   StartRunResponse,
@@ -52,20 +53,20 @@ import {
   Badge,
   Button,
   NodeStatusBadge,
-  Panel,
+  PageContainer,
+  PageHeader,
   RunStatusBadge,
+  SectionHeading,
+  StatTile,
   TokenChip,
 } from '@prometheon/ui';
+import type { BadgeTone } from '@prometheon/ui';
 import {
   Activity,
   ArrowRight,
-  BookOpen,
   Bot,
   Boxes,
-  Eye,
   Layers,
-  LayoutDashboard,
-  Terminal,
   Users,
   Workflow,
 } from 'lucide-react';
@@ -384,7 +385,7 @@ function HomePage(props: {
   return (
     <div
       data-testid="page-home"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
     >
       <HomeOverviewPage
         sessions={sessions}
@@ -408,6 +409,50 @@ function HomePage(props: {
   );
 }
 
+function formatCompactTokenCount(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    return `${(tokens / 1_000_000).toFixed(1)}M`;
+  }
+  if (tokens >= 1_000) {
+    return `${(tokens / 1_000).toFixed(1)}k`;
+  }
+  return String(tokens);
+}
+
+function getSessionStatusTone(status: SessionStatus): BadgeTone {
+  switch (status) {
+    case 'Completed':
+      return 'success';
+    case 'NeedsYou':
+      return 'warning';
+    case 'Failed':
+      return 'danger';
+    case 'Running':
+      return 'info';
+    case 'Paused':
+      return 'neutral';
+    default:
+      return status satisfies never;
+  }
+}
+
+function getSessionStatusLabel(status: SessionStatus): string {
+  switch (status) {
+    case 'NeedsYou':
+      return 'Needs you';
+    case 'Completed':
+    case 'Failed':
+    case 'Running':
+    case 'Paused':
+      return status;
+    default:
+      return status satisfies never;
+  }
+}
+
+/** Header cell recipe for rule-free tables: quiet label, no fill, no caps. */
+const TABLE_HEAD_CELL = 'pb-2 pr-4 text-[11px] font-medium text-muted-foreground';
+
 function DashboardActiveRunCard(props: {
   readonly onOpenFlows: () => void;
 }): ReactElement | null {
@@ -420,24 +465,37 @@ function DashboardActiveRunCard(props: {
   }
 
   return (
-    <Panel title="Active Run Telemetry" testId="dashboard-active-run">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className="font-mono text-xs tabular-nums text-secondary-foreground">
-            {activeRunId}
-          </span>
-          {runStatus !== null ? <RunStatusBadge status={runStatus} /> : null}
-          <TokenChip
-            inputTokens={totalTokens.input_tokens}
-            outputTokens={totalTokens.output_tokens}
-          />
-        </div>
-        <Button variant="primary" size="sm" onClick={props.onOpenFlows}>
-          <span>Inspect in Flows</span>
-          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-        </Button>
-      </div>
-    </Panel>
+    <section
+      data-testid="dashboard-active-run"
+      aria-label="Active run"
+      className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 shadow-card"
+    >
+      <span
+        aria-hidden="true"
+        className="size-2 shrink-0 animate-pulse rounded-full bg-status-running"
+      />
+      <span className="text-[13px] font-medium text-foreground">Active run</span>
+      <span
+        title={activeRunId}
+        className="min-w-0 truncate font-mono text-[11px] text-muted-foreground"
+      >
+        {activeRunId}
+      </span>
+      {runStatus !== null ? <RunStatusBadge status={runStatus} /> : null}
+      <TokenChip
+        inputTokens={totalTokens.input_tokens}
+        outputTokens={totalTokens.output_tokens}
+      />
+      <Button
+        variant="primary"
+        size="sm"
+        onClick={props.onOpenFlows}
+        className="ml-auto"
+      >
+        <span>Inspect in Flows</span>
+        <ArrowRight aria-hidden="true" />
+      </Button>
+    </section>
   );
 }
 
@@ -451,123 +509,71 @@ function DashboardPage(props: {
   return (
     <main
       data-testid="page-dashboard"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background p-8 text-foreground"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
     >
-      <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-6">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2.5">
-              <span
-                aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-secondary-foreground shadow-2xs"
-              >
-                <LayoutDashboard className="h-4 w-4" />
-              </span>
-              <h1 className="text-xl font-semibold tracking-tight text-foreground">
-                Dashboard
-              </h1>
-              <Badge tone="neutral">Last 30 days</Badge>
-            </div>
-            <p className="max-w-2xl text-sm text-muted-foreground">
-              Cross-session usage, turn progress, and zero-credential host CLI
-              consumption across your projects.
-            </p>
-          </div>
-          <Button variant="secondary" onClick={props.onOpenFlows}>
-            <span>Open Flows</span>
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-        </header>
+      <PageContainer>
+        <PageHeader
+          title="Dashboard"
+          meta={
+            <span className="text-xs text-muted-foreground">Last 30 days</span>
+          }
+        />
 
         <DashboardActiveRunCard onOpenFlows={props.onOpenFlows} />
 
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
-          <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
-            <div className="text-[11px] font-medium text-muted-foreground">
-              Sessions
-            </div>
-            <div className="mt-1 text-xl font-semibold tabular-nums text-card-foreground">
-              {`${String(overview.completedSessions)} / ${String(overview.totalSessions)}`}
-            </div>
-            <div className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
-              {`${String(overview.activeSessions)} active · ${String(overview.needsYouCount)} waiting`}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
-            <div className="text-[11px] font-medium text-muted-foreground">
-              Turns Completed
-            </div>
-            <div className="mt-1 text-xl font-semibold tabular-nums text-card-foreground">
-              {String(overview.turnsCompleted)}
-            </div>
-            <div className="mt-0.5 text-[11px] text-muted-foreground">
-              Personalized turns
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
-            <div className="text-[11px] font-medium text-muted-foreground">
-              Cards Done
-            </div>
-            <div className="mt-1 text-xl font-semibold tabular-nums text-card-foreground">
-              {`${String(overview.cardsDone)} / ${String(overview.cardsTotal)}`}
-            </div>
-            <div className="mt-0.5 text-[11px] text-muted-foreground">
-              Board deliverables
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
-            <div className="text-[11px] font-medium text-muted-foreground">
-              Tokens
-            </div>
-            <div className="mt-1 text-xl font-semibold tabular-nums text-card-foreground">
-              {totalTokens >= 1_000_000
-                ? `${(totalTokens / 1_000_000).toFixed(1)}M`
-                : totalTokens >= 1_000
-                  ? `${(totalTokens / 1_000).toFixed(1)}k`
-                  : String(totalTokens)}
-            </div>
-            <div className="mt-0.5 text-[11px] text-muted-foreground">
-              Host CLI telemetry
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
-            <div className="text-[11px] font-medium text-muted-foreground">
-              Billed · API-eq
-            </div>
-            <div className="mt-1 text-xl font-semibold tabular-nums text-card-foreground">
-              $0.00
-            </div>
-            <div className="mt-0.5 text-[11px] tabular-nums text-muted-foreground">
-              {`$${overview.apiEquivalentUsd.toFixed(2)} API-equivalent`}
-            </div>
-          </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          <StatTile
+            label="Sessions completed"
+            value={`${String(overview.completedSessions)} / ${String(overview.totalSessions)}`}
+            hint={`${String(overview.activeSessions)} active · ${String(overview.needsYouCount)} waiting`}
+          />
+          <StatTile
+            label="Turns completed"
+            value={String(overview.turnsCompleted)}
+          />
+          <StatTile
+            label="Cards done"
+            value={`${String(overview.cardsDone)} / ${String(overview.cardsTotal)}`}
+          />
+          <StatTile
+            label="Tokens"
+            value={formatCompactTokenCount(totalTokens)}
+            hint={`${formatCompactTokenCount(overview.totalInputTokens)} in · ${formatCompactTokenCount(overview.totalOutputTokens)} out`}
+          />
+          <StatTile
+            label="Cost"
+            value={`$${overview.billedUsd.toFixed(2)}`}
+            hint={`$${overview.apiEquivalentUsd.toFixed(2)} API-equivalent`}
+          />
         </div>
 
-        <Panel title="Sessions Usage Breakdown">
+        <section aria-label="Usage by session" className="space-y-2">
+          <SectionHeading
+            title="Usage by session"
+            count={sessions.length > 0 ? sessions.length : undefined}
+          />
           {sessions.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              No sessions recorded yet. Start a session from Home to track
-              per-turn and per-agent consumption.
+            <p className="text-[13px] text-muted-foreground">
+              No sessions yet. Usage per turn and agent shows up here once a
+              session runs.
             </p>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto rounded-lg border border-border bg-card px-4 pt-3 pb-1 shadow-card">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
-                  <tr className="border-b border-border text-[10px] uppercase tracking-wider text-muted-foreground">
-                    <th className="py-2 pr-4 font-medium">Session</th>
-                    <th className="py-2 pr-4 font-medium">Project</th>
-                    <th className="py-2 pr-4 font-medium">Status</th>
-                    <th className="py-2 pr-4 font-medium">Turns</th>
-                    <th className="py-2 pr-4 font-medium">Cards</th>
-                    <th className="py-2 pr-4 font-medium">API-eq</th>
-                    <th className="py-2 text-right font-medium">Inspect</th>
+                  <tr>
+                    <th className={TABLE_HEAD_CELL}>Session</th>
+                    <th className={TABLE_HEAD_CELL}>Project</th>
+                    <th className={TABLE_HEAD_CELL}>Status</th>
+                    <th className={`${TABLE_HEAD_CELL} text-right`}>Turns</th>
+                    <th className={`${TABLE_HEAD_CELL} text-right`}>Cards</th>
+                    <th className={`${TABLE_HEAD_CELL} text-right`}>API-eq</th>
+                    <th className="pb-2">
+                      <span className="sr-only">Actions</span>
+                    </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-border">
+                <tbody>
                   {sessions.map((session) => {
                     const usage = computeSessionUsage(session);
                     const doneTurns = session.turns.filter(
@@ -575,38 +581,28 @@ function DashboardPage(props: {
                         turn.status === 'Done' || turn.status === 'Skipped',
                     ).length;
                     return (
-                      <tr key={session.id}>
-                        <td className="py-2.5 pr-4 font-medium text-foreground">
+                      <tr key={session.id} className="border-t border-border">
+                        <td className="max-w-80 truncate py-2 pr-4 font-medium text-foreground">
                           {session.title}
                         </td>
-                        <td className="py-2.5 pr-4 text-muted-foreground">
+                        <td className="py-2 pr-4 text-muted-foreground">
                           {session.project_name}
                         </td>
-                        <td className="py-2.5 pr-4">
-                          <Badge
-                            tone={
-                              session.status === 'Completed'
-                                ? 'success'
-                                : session.status === 'NeedsYou'
-                                  ? 'warning'
-                                  : session.status === 'Failed'
-                                    ? 'danger'
-                                    : 'neutral'
-                            }
-                          >
-                            {session.status}
+                        <td className="py-2 pr-4">
+                          <Badge tone={getSessionStatusTone(session.status)}>
+                            {getSessionStatusLabel(session.status)}
                           </Badge>
                         </td>
-                        <td className="py-2.5 pr-4 font-mono tabular-nums text-secondary-foreground">
+                        <td className="py-2 pr-4 text-right tabular-nums text-secondary-foreground">
                           {`${String(doneTurns)} / ${String(session.turns.length)}`}
                         </td>
-                        <td className="py-2.5 pr-4 font-mono tabular-nums text-secondary-foreground">
+                        <td className="py-2 pr-4 text-right tabular-nums text-secondary-foreground">
                           {`${String(usage.cardsDone)} / ${String(usage.cardsTotal)}`}
                         </td>
-                        <td className="py-2.5 pr-4 font-mono tabular-nums text-secondary-foreground">
+                        <td className="py-2 pr-4 text-right tabular-nums text-secondary-foreground">
                           {`$${usage.apiEquivalentUsd.toFixed(2)}`}
                         </td>
-                        <td className="py-2.5 text-right">
+                        <td className="py-1.5 text-right">
                           <Button
                             variant="ghost"
                             size="sm"
@@ -616,11 +612,8 @@ function DashboardPage(props: {
                                 .openSession(session.id, 'usage');
                             }}
                           >
-                            <span>Open Usage</span>
-                            <ArrowRight
-                              className="h-3 w-3"
-                              aria-hidden="true"
-                            />
+                            <span>Open usage</span>
+                            <ArrowRight aria-hidden="true" />
                           </Button>
                         </td>
                       </tr>
@@ -630,8 +623,8 @@ function DashboardPage(props: {
               </table>
             </div>
           )}
-        </Panel>
-      </div>
+        </section>
+      </PageContainer>
     </main>
   );
 }
@@ -657,95 +650,101 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
       text: line.text,
     })),
   );
+  const isLive = activeRunId !== null;
 
   return (
     <main
       data-testid="page-watch"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background p-8 text-foreground"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
     >
-      <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-6">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2.5">
+      <PageContainer>
+        <PageHeader
+          title="Watch"
+          meta={
+            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
               <span
                 aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-secondary-foreground shadow-2xs"
-              >
-                <Eye className="h-4 w-4" />
-              </span>
-              <h1 className="text-xl font-semibold tracking-tight text-foreground">
-                Watch
-              </h1>
-              {activeRunId !== null ? (
-                <Badge tone="info">Live Run</Badge>
-              ) : (
-                <Badge tone="neutral">Idle</Badge>
-              )}
-            </div>
-            <p className="max-w-2xl text-sm text-muted-foreground">
-              Live execution monitor for active node telemetry, loop iterations,
-              and host CLI session streams.
-            </p>
-          </div>
-          <Button variant="primary" onClick={props.onOpenFlows}>
-            <span>
-              {activeRunId !== null ? 'Inspect in Flows' : 'Go to Flows'}
+                className={
+                  isLive
+                    ? 'size-2 animate-pulse rounded-full bg-status-running'
+                    : 'size-2 rounded-full bg-status-idle'
+                }
+              />
+              <span>{isLive ? 'Live run' : 'Idle'}</span>
             </span>
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-        </header>
+          }
+          {...(isLive
+            ? {
+                actions: (
+                  <Button variant="primary" onClick={props.onOpenFlows}>
+                    <span>Inspect in Flows</span>
+                    <ArrowRight aria-hidden="true" />
+                  </Button>
+                ),
+              }
+            : {})}
+        />
 
         {activeRunId !== null ? (
-          <div className="space-y-4">
-            <Panel title="Active Run Summary" testId="watch-active-run">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <Activity
-                    className="h-4 w-4 text-status-success"
-                    aria-hidden="true"
-                  />
-                  <span className="font-mono text-xs tabular-nums text-foreground">
-                    {activeRunId}
-                  </span>
-                  {runStatus !== null ? (
-                    <RunStatusBadge status={runStatus} />
-                  ) : null}
-                  <Badge tone="neutral">{`WS: ${wsState}`}</Badge>
-                </div>
-                <TokenChip
-                  inputTokens={totalTokens.input_tokens}
-                  outputTokens={totalTokens.output_tokens}
-                />
-              </div>
-            </Panel>
+          <>
+            <section
+              data-testid="watch-active-run"
+              aria-label="Active run"
+              className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 shadow-card"
+            >
+              <Activity
+                className="size-4 shrink-0 text-status-running"
+                aria-hidden="true"
+              />
+              <span
+                title={activeRunId}
+                className="min-w-0 truncate font-mono text-xs text-foreground"
+              >
+                {activeRunId}
+              </span>
+              {runStatus !== null ? <RunStatusBadge status={runStatus} /> : null}
+              <span className="font-mono text-[11px] text-muted-foreground">
+                {`WS: ${wsState}`}
+              </span>
+              <TokenChip
+                inputTokens={totalTokens.input_tokens}
+                outputTokens={totalTokens.output_tokens}
+              />
+            </section>
 
-            <Panel title="Per-Node Runtime Status">
+            <section aria-label="Nodes" className="space-y-2">
+              <SectionHeading
+                title="Nodes"
+                count={nodeSnapshots.length > 0 ? nodeSnapshots.length : undefined}
+              />
               {nodeSnapshots.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  Waiting for node execution events...
+                <p className="text-[13px] text-muted-foreground">
+                  Waiting for the first node to start…
                 </p>
               ) : (
-                <div className="overflow-x-auto">
+                <div className="overflow-x-auto rounded-lg border border-border bg-card px-4 pt-3 pb-1 shadow-card">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
-                      <tr className="border-b border-border text-[10px] uppercase tracking-wider text-muted-foreground">
-                        <th className="py-2 pr-4 font-semibold">Node</th>
-                        <th className="py-2 pr-4 font-semibold">Status</th>
-                        <th className="py-2 pr-4 font-semibold">Iteration</th>
-                        <th className="py-2 pr-4 font-semibold">Tokens</th>
-                        <th className="py-2 font-semibold">Break Reason</th>
+                      <tr>
+                        <th className={TABLE_HEAD_CELL}>Node</th>
+                        <th className={TABLE_HEAD_CELL}>Status</th>
+                        <th className={`${TABLE_HEAD_CELL} text-right`}>Round</th>
+                        <th className={TABLE_HEAD_CELL}>Tokens</th>
+                        <th className="pb-2 text-[11px] font-medium text-muted-foreground">
+                          Stopped because
+                        </th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-border">
+                    <tbody>
                       {nodeSnapshots.map((snapshot) => (
-                        <tr key={snapshot.nodeId}>
-                          <td className="py-2 pr-4 font-mono text-foreground">
+                        <tr key={snapshot.nodeId} className="border-t border-border">
+                          <td className="py-2 pr-4 font-mono text-[11px] text-foreground">
                             {snapshot.nodeId}
                           </td>
                           <td className="py-2 pr-4">
                             <NodeStatusBadge status={snapshot.status} />
                           </td>
-                          <td className="py-2 pr-4 font-mono tabular-nums text-secondary-foreground">
+                          <td className="py-2 pr-4 text-right tabular-nums text-secondary-foreground">
                             {String(snapshot.iteration)}
                           </td>
                           <td className="py-2 pr-4">
@@ -766,17 +765,18 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                   </table>
                 </div>
               )}
-            </Panel>
+            </section>
 
             {logEntries.length > 0 ? (
-              <Panel title="Live Stream Logs" testId="watch-live-logs">
-                <div className="max-h-64 space-y-1 overflow-y-auto rounded-md border border-border bg-muted p-3 font-mono text-[11px] leading-relaxed text-foreground">
+              <section
+                data-testid="watch-live-logs"
+                aria-label="Live logs"
+                className="space-y-2"
+              >
+                <SectionHeading title="Live logs" />
+                <div className="max-h-72 space-y-1 overflow-y-auto rounded-lg bg-muted p-3 font-mono text-[11px] leading-relaxed text-foreground">
                   {logEntries.map((entry) => (
                     <div key={entry.key} className="flex items-start gap-2">
-                      <Terminal
-                        className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground"
-                        aria-hidden="true"
-                      />
                       <span className="shrink-0 text-muted-foreground">
                         {`[${entry.nodeId}]`}
                       </span>
@@ -792,34 +792,44 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                     </div>
                   ))}
                 </div>
-              </Panel>
+              </section>
             ) : null}
-          </div>
+          </>
         ) : (
-          <Panel title="Multi-Run Watch Stream" testId="watch-idle-placeholder">
-            <div className="flex flex-col items-start gap-3 py-2">
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                No raw flow graph run is streaming right now. Start a flow from
-                a Project Workspace or the Flows editor, or inspect an active
-                turn-based session below.
+          <div data-testid="watch-idle-placeholder" className="space-y-6">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <p className="text-[13px] text-muted-foreground">
+                No flow run is streaming. Start one from a project or the Flows
+                editor.
               </p>
-              {liveSessions.length > 0 ? (
-                <div className="w-full space-y-2 pt-1">
+              <Button variant="secondary" size="sm" onClick={props.onOpenFlows}>
+                <span>Go to Flows</span>
+                <ArrowRight aria-hidden="true" />
+              </Button>
+            </div>
+
+            {liveSessions.length > 0 ? (
+              <section aria-label="Active sessions" className="space-y-2">
+                <SectionHeading
+                  title="Active sessions"
+                  count={liveSessions.length}
+                />
+                <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
                   {liveSessions.map((session) => (
-                    <div
+                    <li
                       key={session.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted px-3.5 py-2.5"
+                      className="flex items-center gap-3 px-4 py-3"
                     >
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="truncate text-xs font-medium text-foreground">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[13px] font-medium text-foreground">
                           {session.title}
-                        </div>
-                        <div className="truncate text-[11px] text-muted-foreground">
+                        </p>
+                        <p className="truncate text-xs text-muted-foreground">
                           {describeSessionStand(session)}
-                        </div>
+                        </p>
                       </div>
                       <Button
-                        variant="secondary"
+                        variant="ghost"
                         size="sm"
                         onClick={(): void => {
                           useNavigationStore
@@ -827,24 +837,17 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
                             .openSession(session.id, 'graph');
                         }}
                       >
-                        <span>Open Session Graph</span>
-                        <ArrowRight
-                          className="h-3.5 w-3.5"
-                          aria-hidden="true"
-                        />
+                        <span>Open graph</span>
+                        <ArrowRight aria-hidden="true" />
                       </Button>
-                    </div>
+                    </li>
                   ))}
-                </div>
-              ) : null}
-              <Button variant="secondary" size="sm" onClick={props.onOpenFlows}>
-                <span>Go to Flows</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
-            </div>
-          </Panel>
+                </ul>
+              </section>
+            ) : null}
+          </div>
         )}
-      </div>
+      </PageContainer>
     </main>
   );
 }
@@ -953,6 +956,10 @@ function AgentsPage(props: {
   );
 }
 
+/** Starter-pack card: one outline, icon + title, quiet tag, blurb, one action. */
+const LIBRARY_PACK_CARD =
+  'flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-card';
+
 function LibraryPage(props: {
   readonly onOpenFlows: () => void;
   readonly onOpenNewSession?: (() => void) | undefined;
@@ -960,53 +967,37 @@ function LibraryPage(props: {
   return (
     <main
       data-testid="page-library"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background p-8 text-foreground"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
     >
-      <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-6">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2.5">
-              <span
-                aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-secondary-foreground shadow-2xs"
-              >
-                <BookOpen className="h-4 w-4" />
-              </span>
-              <h1 className="text-xl font-semibold tracking-tight text-foreground">
-                Library
-              </h1>
-              <Badge tone="neutral">Starter Packs</Badge>
-            </div>
-            <p className="max-w-2xl text-sm text-muted-foreground">
-              Built-in flow and agent starter packs ready to use in your
-              sessions and project workspaces, plus reusable subflows and CAS
-              asset catalogs.
-            </p>
-          </div>
-        </header>
+      <PageContainer>
+        <PageHeader
+          title="Library"
+          description="Ready-made flows and agents to start from."
+        />
 
-        <Panel title="Built-in Flow & Agent Starter Packs">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div
+        <section aria-label="Starter packs" className="space-y-2">
+          <SectionHeading title="Starter packs" />
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <article
               data-testid="library-pack-single-agent"
-              className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-muted/60 p-4"
+              className={LIBRARY_PACK_CARD}
             >
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
-                    <Workflow
-                      className="h-4 w-4 text-secondary-foreground"
-                      aria-hidden="true"
-                    />
-                    <span>Single Agent Flow</span>
-                  </span>
-                  <Badge tone="neutral">1 Role</Badge>
-                </div>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  Run one configured CLI or specialist agent against a brief or
-                  spec and write deliverables directly into your project folder.
-                </p>
+              <div className="flex items-center gap-2">
+                <Workflow
+                  className="size-4 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-card-foreground">
+                  Single Agent Flow
+                </h3>
+                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                  1 role
+                </span>
               </div>
+              <p className="flex-1 text-xs leading-relaxed text-muted-foreground">
+                Run one CLI or specialist agent against a brief or spec and
+                write the results straight into your project folder.
+              </p>
               <Button
                 variant="secondary"
                 size="sm"
@@ -1014,32 +1005,31 @@ function LibraryPage(props: {
                 testId="library-open-flows"
                 className="self-start"
               >
-                <span>Open Flow Editor</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Open in Flows</span>
+                <ArrowRight aria-hidden="true" />
               </Button>
-            </div>
+            </article>
 
-            <div
+            <article
               data-testid="library-pack-software-team"
-              className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-muted/60 p-4"
+              className={LIBRARY_PACK_CARD}
             >
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
-                    <Users
-                      className="h-4 w-4 text-secondary-foreground"
-                      aria-hidden="true"
-                    />
-                    <span>Turn-Based Software Team</span>
-                  </span>
-                  <Badge tone="info">4 Roles</Badge>
-                </div>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  Coordinated Spec, Planning, Implementation, Review, and
-                  Integration turns backed by a Kanban board and human review
-                  gates.
-                </p>
+              <div className="flex items-center gap-2">
+                <Users
+                  className="size-4 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-card-foreground">
+                  Turn-based software team
+                </h3>
+                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                  4 roles
+                </span>
               </div>
+              <p className="flex-1 text-xs leading-relaxed text-muted-foreground">
+                Spec, plan, implement, review and integrate in turns, backed by
+                a board and human review gates.
+              </p>
               <Button
                 variant="secondary"
                 size="sm"
@@ -1053,31 +1043,31 @@ function LibraryPage(props: {
                 testId="library-start-team-session"
                 className="self-start"
               >
-                <span>Start Team Session</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Start a team session</span>
+                <ArrowRight aria-hidden="true" />
               </Button>
-            </div>
+            </article>
 
-            <div
+            <article
               data-testid="library-pack-starter-agents"
-              className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-muted/60 p-4"
+              className={LIBRARY_PACK_CARD}
             >
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
-                    <Bot
-                      className="h-4 w-4 text-secondary-foreground"
-                      aria-hidden="true"
-                    />
-                    <span>Starter CLI &amp; Role Agents</span>
-                  </span>
-                  <Badge tone="success">Zero Credentials</Badge>
-                </div>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  Preconfigured host CLI harnesses plus Architect, Backend Dev,
-                  Frontend Dev, PM, QA, and Artist templates.
-                </p>
+              <div className="flex items-center gap-2">
+                <Bot
+                  className="size-4 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-card-foreground">
+                  Starter agents
+                </h3>
+                <span className="shrink-0 text-[11px] text-muted-foreground">
+                  No API keys
+                </span>
               </div>
+              <p className="flex-1 text-xs leading-relaxed text-muted-foreground">
+                Your installed CLI harnesses plus Architect, Backend, Frontend,
+                PM, QA and Artist roles.
+              </p>
               <Button
                 variant="secondary"
                 size="sm"
@@ -1087,40 +1077,49 @@ function LibraryPage(props: {
                 testId="library-browse-agents"
                 className="self-start"
               >
-                <span>Browse Agents</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Browse agents</span>
+                <ArrowRight aria-hidden="true" />
               </Button>
-            </div>
+            </article>
           </div>
-        </Panel>
+        </section>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <Panel title="Reusable Subflows">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs text-muted-foreground">
-                Save and share parameterized turn sequences and verification
-                pipelines across local projects.
-              </p>
+        <section aria-label="Coming soon" className="space-y-2">
+          <SectionHeading title="Coming soon" />
+          <ul className="space-y-3">
+            <li className="flex items-start gap-3">
               <Layers
-                className="h-4 w-4 shrink-0 text-muted-foreground"
+                className="mt-0.5 size-4 shrink-0 text-muted-foreground"
                 aria-hidden="true"
               />
-            </div>
-          </Panel>
-          <Panel title="CAS Asset Catalog">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs text-muted-foreground">
-                Browse content-addressed diffs, logs, images, and 3D models
-                produced by prior sessions and runs.
-              </p>
+              <div className="min-w-0">
+                <p className="text-[13px] font-medium text-foreground">
+                  Reusable subflows
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Save and share parameterized turn sequences and verification
+                  pipelines across your projects.
+                </p>
+              </div>
+            </li>
+            <li className="flex items-start gap-3">
               <Boxes
-                className="h-4 w-4 shrink-0 text-muted-foreground"
+                className="mt-0.5 size-4 shrink-0 text-muted-foreground"
                 aria-hidden="true"
               />
-            </div>
-          </Panel>
-        </div>
-      </div>
+              <div className="min-w-0">
+                <p className="text-[13px] font-medium text-foreground">
+                  Asset catalog
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Browse the diffs, logs, images and 3D models produced by
+                  earlier sessions and runs.
+                </p>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </PageContainer>
     </main>
   );
 }

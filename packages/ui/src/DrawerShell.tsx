@@ -101,7 +101,7 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       style={{ width: `${String(widthPx)}px` }}
       className={cn(
-        'relative flex h-full max-w-[45vw] shrink-0 flex-col border-l border-border bg-background text-foreground shadow-lg',
+        'relative flex h-full max-w-[45vw] shrink-0 flex-col border-l border-border bg-background text-foreground shadow-pop',
       )}
     >
       {resizable ? (
@@ -115,7 +115,7 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
         />
       ) : null}
 
-      <header className="flex items-start justify-between gap-3 border-b border-border bg-card px-4 py-3">
+      <header className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold tracking-tight text-card-foreground">
             {title}

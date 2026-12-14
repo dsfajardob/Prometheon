@@ -235,8 +235,9 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Open in Turn tab/i }));
     expect(onOpenTurnTabSpy).toHaveBeenCalledWith('trn_calc_2');
 
+    fireEvent.click(screen.getByTestId('graph-inspector-menu'));
     fireEvent.click(
-      screen.getByRole('button', { name: /Add follow-up turn/i }),
+      screen.getByRole('menuitem', { name: /Add follow-up turn/i }),
     );
     expect(onOpenAddTurnSpy).toHaveBeenCalledTimes(1);
 
@@ -280,6 +281,7 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     );
 
     // Heat overlay (Token heat highlights highest-token turn R2)
+    fireEvent.click(screen.getByTestId('session-graph-view-options'));
     fireEvent.change(screen.getByLabelText('Graph heat overlay'), {
       target: { value: 'tokens' },
     });
@@ -297,9 +299,9 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
 
     // Follow toggle, Tidy reset layout button, and Fit button
     const followBtn = screen.getByTestId('session-graph-follow');
-    expect(followBtn.className).not.toContain('border-status-success/50');
+    expect(followBtn.getAttribute('aria-pressed')).toBe('false');
     fireEvent.click(followBtn);
-    expect(followBtn.className).toContain('border-status-success/50');
+    expect(followBtn.getAttribute('aria-pressed')).toBe('true');
 
     const tidyBtn = screen.getByTestId('session-graph-reset-layout');
     expect(tidyBtn.textContent).toContain('Tidy');
@@ -358,6 +360,7 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     ).toContain('Can talk');
 
     // Toggling talk lines off hides the on-agent "Can talk" footers cleanly
+    fireEvent.click(screen.getByTestId('session-graph-view-options'));
     fireEvent.click(screen.getByTestId('graph-toggle-talk-lines'));
     expect(
       screen.queryByTestId(

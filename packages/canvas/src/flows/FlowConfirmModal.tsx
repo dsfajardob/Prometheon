@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import type { ReactElement } from 'react';
 import { Button } from '@prometheon/ui';
-import { AlertTriangle, Copy, Trash2, X } from 'lucide-react';
+import { X } from 'lucide-react';
 
 export type FlowConfirmAction = 'duplicate' | 'delete';
 export type FlowConfirmTargetKind = 'flow' | 'template';
@@ -81,79 +81,57 @@ export function FlowConfirmModal(
       role="dialog"
       aria-modal="true"
       aria-labelledby="flow-confirm-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
     >
-      <div className="w-full max-w-md rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-2xl">
+      <div className="w-full max-w-md rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-pop">
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <span
-              aria-hidden="true"
-              className={
-                isDelete
-                  ? 'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-destructive/40 bg-destructive/12 text-destructive'
-                  : 'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-primary/40 bg-primary/12 text-primary'
-              }
+          <div className="min-w-0 space-y-0.5">
+            <h2
+              id="flow-confirm-modal-title"
+              className="text-sm font-semibold tracking-tight text-popover-foreground"
             >
-              {isDelete ? (
-                <Trash2 className="h-4 w-4" />
-              ) : (
-                <Copy className="h-4 w-4" />
-              )}
-            </span>
-            <div className="space-y-1">
-              <h2
-                id="flow-confirm-modal-title"
-                className="text-sm font-semibold text-popover-foreground"
-              >
-                {heading}
-              </h2>
-              <p className="text-xs font-medium text-muted-foreground">
-                {targetName}
-              </p>
-            </div>
+              {heading}
+            </h2>
+            <p className="truncate text-xs text-muted-foreground">
+              {targetName}
+            </p>
           </div>
 
           <button
             type="button"
             aria-label="Close confirmation dialog"
             onClick={onCancel}
-            className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+            className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="mt-4 rounded-lg border border-border bg-muted p-3 text-xs leading-relaxed text-muted-foreground">
+        <p className="mt-4 text-[13px] leading-relaxed text-muted-foreground">
           {isDelete ? (
-            <div className="flex items-start gap-2">
-              <AlertTriangle
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive"
-                aria-hidden="true"
-              />
-              <p>
-                This will permanently remove the{' '}
-                {targetKind === 'template' ? 'template' : 'flow'} definition{' '}
-                <code className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[11px] text-card-foreground">
-                  {configFilePath}
-                </code>{' '}
-                and cannot be undone.
-              </p>
-            </div>
-          ) : (
-            <p>
-              This will create an independent copy of{' '}
-              <code className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[11px] text-card-foreground">
+            <>
+              This permanently removes the{' '}
+              {targetKind === 'template' ? 'template' : 'flow'} definition{' '}
+              <span className="font-mono text-xs text-foreground">
                 {configFilePath}
-              </code>{' '}
-              along with its turns, rounds, agents, and connections.
-            </p>
+              </span>
+              . This can&rsquo;t be undone.
+            </>
+          ) : (
+            <>
+              This creates an independent copy of{' '}
+              <span className="font-mono text-xs text-foreground">
+                {configFilePath}
+              </span>{' '}
+              with its steps, rounds, agents and connections.
+            </>
           )}
-        </div>
+        </p>
 
         <div className="mt-5 flex items-center justify-end gap-2">
           <Button
-            variant="ghost"
-            size="sm"
+            variant="secondary"
+            size="md"
             onClick={onCancel}
             disabled={isPending}
             testId="flow-confirm-cancel"
@@ -162,7 +140,7 @@ export function FlowConfirmModal(
           </Button>
           <Button
             variant={isDelete ? 'danger' : 'primary'}
-            size="sm"
+            size="md"
             onClick={onConfirm}
             disabled={isPending}
             testId="flow-confirm-accept"

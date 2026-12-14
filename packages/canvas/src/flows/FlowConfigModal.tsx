@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { FlowConfigFileDocument, FlowGraph } from '@prometheon/contracts';
 import { turnRoundFlowEngine } from '@prometheon/domain';
 import { Badge, Button } from '@prometheon/ui';
-import { Check, Copy, Download, FileCode2, X } from 'lucide-react';
+import { Check, Copy, Download, X } from 'lucide-react';
 
 export interface FlowConfigModalProps {
   readonly isOpen: boolean;
@@ -96,30 +96,26 @@ export function FlowConfigModal(
       role="dialog"
       aria-modal="true"
       aria-labelledby="flow-config-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
     >
-      <div className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl">
-        <div className="flex items-center justify-between gap-3 border-b border-border bg-card px-5 py-3.5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <FileCode2
-              className="h-4 w-4 shrink-0 text-status-running"
-              aria-hidden="true"
-            />
-            <div className="min-w-0">
-              <h2
-                id="flow-config-modal-title"
-                className="truncate text-sm font-semibold text-card-foreground"
-              >
-                Declarative Flow Config JSON
-              </h2>
-              <p className="truncate font-mono text-[11px] text-muted-foreground">
-                {`${configDocument.file_path} -> ${configDocument.engine_class}`}
-              </p>
-            </div>
+      <div className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop">
+        <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5">
+          <div className="min-w-0">
+            <h2
+              id="flow-config-modal-title"
+              className="truncate text-sm font-semibold tracking-tight text-popover-foreground"
+            >
+              Flow config JSON
+            </h2>
+            <p
+              title={`${configDocument.file_path} → ${configDocument.engine_class}`}
+              className="truncate font-mono text-[11px] text-muted-foreground"
+            >
+              {`${configDocument.file_path} → ${configDocument.engine_class}`}
+            </p>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            <Badge tone="neutral">{configDocument.engine_class}</Badge>
+          <div className="flex shrink-0 items-center gap-1.5">
             {exported ? (
               <Badge tone="success" testId="flow-config-exported-badge">
                 Exported
@@ -135,7 +131,7 @@ export function FlowConfigModal(
               <span>Export .json</span>
             </Button>
             <Button
-              variant="secondary"
+              variant="ghost"
               size="sm"
               onClick={handleCopyJson}
               testId="flow-config-copy-json"
@@ -152,14 +148,14 @@ export function FlowConfigModal(
               aria-label="Close config JSON modal"
               data-testid="flow-config-close"
               onClick={handleClose}
-              className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-auto bg-muted p-4">
+        <div className="min-h-0 flex-1 overflow-auto bg-muted/60 px-5 py-4">
           <pre
             data-testid="flow-config-json-content"
             className="font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground"

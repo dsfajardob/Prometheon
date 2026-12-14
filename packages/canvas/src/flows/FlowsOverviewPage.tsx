@@ -7,18 +7,22 @@ import type {
   FlowRoundDef,
   FlowSummary,
   FlowTurnDef,
-  OutputKind,
 } from '@prometheon/contracts';
 import { turnRoundFlowEngine } from '@prometheon/domain';
-import { getOutputKindBadgeStyle } from '@prometheon/nodes';
-import { Badge, Button } from '@prometheon/ui';
+import {
+  ActionMenu,
+  Button,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  PageContainer,
+  PageHeader,
+  SectionHeading,
+  cn,
+} from '@prometheon/ui';
 import {
   ArrowUpRight,
   Copy,
   FileCode2,
-  FolderOpen,
-  Layers,
-  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -86,24 +90,6 @@ type PendingConfirmState =
       readonly template: FlowGraph;
     };
 
-function extractTemplateOutputKinds(
-  template: FlowGraph,
-): readonly OutputKind[] {
-  const seen = new Set<OutputKind>();
-  const ordered: OutputKind[] = [];
-  for (const node of template.nodes) {
-    if (!('Harness' in node.kind)) {
-      continue;
-    }
-    const kind: OutputKind = node.ui_meta?.agent_output_kind ?? 'Any';
-    if (!seen.has(kind)) {
-      seen.add(kind);
-      ordered.push(kind);
-    }
-  }
-  return ordered;
-}
-
 function getOrderedTurns(graph: FlowGraph): readonly FlowTurnDef[] {
   const turns = graph.ui_meta?.turns ?? [];
   return [...turns].sort(
@@ -116,6 +102,29 @@ function getOrderedRounds(graph: FlowGraph): readonly FlowRoundDef[] {
   return [...rounds].sort(
     (left, right) => left.order_index - right.order_index,
   );
+}
+
+const CARD_CLASS =
+  'flex flex-col gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground shadow-card transition-[border-color,box-shadow] hover:border-border-strong hover:shadow-raised';
+
+function pluralize(count: number, singular: string, plural: string): string {
+  return `${String(count)} ${count === 1 ? singular : plural}`;
+}
+
+function formatFlowMeta(
+  stepCount: number,
+  roundCount: number,
+  nodeCount: number,
+): string {
+  const parts: string[] = [];
+  if (stepCount > 0) {
+    parts.push(pluralize(stepCount, 'step', 'steps'));
+  }
+  if (roundCount > 0) {
+    parts.push(pluralize(roundCount, 'round', 'rounds'));
+  }
+  parts.push(pluralize(nodeCount, 'node', 'nodes'));
+  return parts.join(' · ');
 }
 
 export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
@@ -270,39 +279,25 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
   return (
     <div
       data-testid="flows-overview-page"
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-background text-foreground"
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto text-foreground"
     >
-      <div className="mx-auto w-full max-w-7xl space-y-8 px-6 py-6">
-        {/* Page Header */}
-        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-5">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Layers
-                className="h-4 w-4 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <h1 className="text-lg font-semibold tracking-tight text-foreground">
-                Flows
-              </h1>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Open a created flow or instantiate a pre-configured multi-turn
-              template into the dedicated graph editor.
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2">
+      <PageContainer width="wide">
+        <PageHeader
+          title="Flows"
+          description="Build a flow from scratch, or start from a template."
+          actions={
             <Button
-              variant="secondary"
-              size="sm"
+              variant="ghost"
+              size="md"
               onClick={onOpenActiveGraph}
+              title={`Open ${activeFlowGraph.name} in the editor`}
               testId="flows-open-active-graph"
             >
-              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{`Open Active Graph (${activeFlowGraph.name})`}</span>
+              <ArrowUpRight aria-hidden="true" />
+              <span>Open current flow</span>
             </Button>
-          </div>
-        </header>
+          }
+        />
 
         {/* Section 1 (Beginning): Created Flows */}
         <section
@@ -310,103 +305,153 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
           aria-label="Created flows"
           className="space-y-3"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-foreground">
-                Created Flows
-              </h2>
-              <Badge tone="neutral" testId="flows-created-count">
-                {String(createdItems.length)}
-              </Badge>
-            </div>
+          <SectionHeading
+            title="Created flows"
+            count={createdItems.length}
+            countTestId="flows-created-count"
+            actions={
+              <>
+                <Button
+                  variant="ghost"
+                  size="md"
+                  onClick={(): void => {
+                    setIsImportModalOpen(true);
+                  }}
+                  testId="flows-import-json-button"
+                >
+                  <Upload aria-hidden="true" />
+                  <span>Import JSON</span>
+                </Button>
 
-            <div className="flex items-center gap-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={(): void => {
-                  setIsImportModalOpen(true);
-                }}
-                testId="flows-import-json-button"
-              >
-                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Import JSON</span>
-              </Button>
-
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={onCreateNewFlow}
-                testId="flows-create-new"
-              >
-                <span>+ New Flow</span>
-              </Button>
-            </div>
-          </div>
+                <Button
+                  variant="primary"
+                  size="md"
+                  onClick={onCreateNewFlow}
+                  testId="flows-create-new"
+                >
+                  <span>+ New flow</span>
+                </Button>
+              </>
+            }
+          />
 
           {createdItems.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border bg-card/70 px-4 py-6 text-center text-xs text-muted-foreground">
-              No created or saved flows yet. Click{' '}
-              <span className="font-semibold text-foreground">+ New Flow</span>{' '}
-              or instantiate a template below.
-            </div>
+            <p className="text-[13px] text-muted-foreground">
+              No flows yet. Create one, or start from a template below.
+            </p>
           ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
               {createdItems.map((item) => {
                 const isActive = item.id === activeFlowId;
-                const configBadge = `flows/${item.id}.json -> ${turnRoundFlowEngine.className}`;
+                const configPath = `flows/${item.id}.json`;
                 return (
                   <article
                     key={item.id}
                     data-testid={`created-flow-card-${item.id}`}
-                    className={
-                      isActive
-                        ? 'flex flex-col justify-between gap-3 rounded-xl border border-primary/50 bg-card p-4 text-card-foreground shadow-xs ring-1 ring-primary/15'
-                        : 'flex flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4 text-card-foreground shadow-2xs transition-colors hover:border-border-strong'
-                    }
+                    className={cn(
+                      CARD_CLASS,
+                      isActive ? 'ring-1 ring-primary/50' : null,
+                    )}
                   >
-                    <div className="space-y-2.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 space-y-0.5">
-                          <h3 className="truncate text-sm font-semibold text-card-foreground">
-                            {item.name}
-                          </h3>
-                          <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-                            {item.description.trim().length > 0
-                              ? item.description
-                              : 'Turn-aware flow graph definition.'}
-                          </p>
-                        </div>
-                        {isActive ? (
-                          <Badge
-                            tone="success"
-                            testId={`created-flow-active-${item.id}`}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <h3 className="truncate text-sm font-semibold tracking-tight text-card-foreground">
+                          {item.name}
+                        </h3>
+                        <p className="line-clamp-2 min-h-8 text-xs leading-4 text-muted-foreground">
+                          {item.description.trim().length > 0
+                            ? item.description
+                            : 'No description yet.'}
+                        </p>
+                      </div>
+                      <ActionMenu
+                        ariaLabel={`More actions for ${item.name}`}
+                        testId={`created-flow-menu-${item.id}`}
+                      >
+                        <DropdownMenuItem
+                          testId={`duplicate-created-flow-${item.id}`}
+                          onSelect={(): void => {
+                            setConfirmState({
+                              open: true,
+                              action: 'duplicate',
+                              targetKind: 'flow',
+                              item,
+                            });
+                          }}
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <Copy aria-hidden="true" />
+                            <span>Duplicate</span>
+                          </span>
+                        </DropdownMenuItem>
+                        {item.graph !== null ? (
+                          <DropdownMenuItem
+                            testId={`export-created-flow-${item.id}`}
+                            onSelect={(): void => {
+                              if (item.graph !== null) {
+                                setExportModalGraph(item.graph);
+                              }
+                            }}
                           >
-                            Active
-                          </Badge>
+                            <span className="inline-flex items-center gap-2">
+                              <FileCode2 aria-hidden="true" />
+                              <span>Export JSON</span>
+                            </span>
+                          </DropdownMenuItem>
                         ) : null}
-                      </div>
-
-                      <div className="inline-flex max-w-full items-center gap-1.5 rounded border border-border bg-muted px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
-                        <FileCode2
-                          className="h-3 w-3 shrink-0 text-status-running"
-                          aria-hidden="true"
-                        />
-                        <span className="truncate">{configBadge}</span>
-                      </div>
-
-                      <MiniFlowGraphPreview
-                        flowId={item.id}
-                        graph={item.graph}
-                        fallbackNodeCount={item.nodeCount}
-                      />
-
-                      <p className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                        {`${String(item.turnCount)} ${item.turnCount === 1 ? 'turn' : 'turns'} · ${String(item.roundCount)} ${item.roundCount === 1 ? 'round' : 'rounds'} · ${String(item.nodeCount)} ${item.nodeCount === 1 ? 'node' : 'nodes'} · ${String(item.edgeCount)} ${item.edgeCount === 1 ? 'edge' : 'edges'}`}
-                      </p>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          destructive
+                          testId={`delete-created-flow-${item.id}`}
+                          onSelect={(): void => {
+                            setConfirmState({
+                              open: true,
+                              action: 'delete',
+                              targetKind: 'flow',
+                              item,
+                            });
+                          }}
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <Trash2 aria-hidden="true" />
+                            <span>Delete</span>
+                          </span>
+                        </DropdownMenuItem>
+                      </ActionMenu>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 border-t border-border pt-3">
+                    <MiniFlowGraphPreview
+                      flowId={item.id}
+                      graph={item.graph}
+                      fallbackNodeCount={item.nodeCount}
+                    />
+
+                    <div className="flex items-center justify-between gap-2">
+                      <p
+                        title={`${configPath} → ${turnRoundFlowEngine.className}`}
+                        className="flex min-w-0 items-center gap-1.5 truncate text-[11px] tabular-nums text-muted-foreground"
+                      >
+                        {isActive ? (
+                          <span
+                            data-testid={`created-flow-active-${item.id}`}
+                            className="inline-flex shrink-0 items-center gap-1 font-medium text-primary"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="size-1.5 rounded-full bg-primary"
+                            />
+                            Current
+                          </span>
+                        ) : null}
+                        {isActive ? <span aria-hidden="true">·</span> : null}
+                        <span className="truncate">
+                          {formatFlowMeta(
+                            item.turnCount,
+                            item.roundCount,
+                            item.nodeCount,
+                          )}
+                        </span>
+                      </p>
                       <Button
                         variant="secondary"
                         size="sm"
@@ -419,59 +464,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                         }}
                         testId={`open-created-flow-${item.id}`}
                       >
-                        <FolderOpen className="h-3 w-3" aria-hidden="true" />
-                        <span>Open Graph</span>
-                      </Button>
-
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={(): void => {
-                          setConfirmState({
-                            open: true,
-                            action: 'duplicate',
-                            targetKind: 'flow',
-                            item,
-                          });
-                        }}
-                        testId={`duplicate-created-flow-${item.id}`}
-                      >
-                        <Copy className="h-3 w-3" aria-hidden="true" />
-                        <span>Duplicate</span>
-                      </Button>
-
-                      {item.graph !== null ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={(): void => {
-                            if (item.graph !== null) {
-                              setExportModalGraph(item.graph);
-                            }
-                          }}
-                          testId={`export-created-flow-${item.id}`}
-                        >
-                          <FileCode2 className="h-3 w-3" aria-hidden="true" />
-                          <span>Export JSON</span>
-                        </Button>
-                      ) : null}
-
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={(): void => {
-                          setConfirmState({
-                            open: true,
-                            action: 'delete',
-                            targetKind: 'flow',
-                            item,
-                          });
-                        }}
-                        testId={`delete-created-flow-${item.id}`}
-                        className="ml-auto text-destructive hover:bg-destructive/12 hover:text-destructive"
-                      >
-                        <Trash2 className="h-3 w-3" aria-hidden="true" />
-                        <span>Delete</span>
+                        <span>Open</span>
                       </Button>
                     </div>
                   </article>
@@ -485,141 +478,48 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
         <section
           data-testid="flows-templates-section"
           aria-label="Flow templates"
-          className="space-y-3 border-t border-border pt-6"
+          className="space-y-3"
         >
-          <div className="flex flex-wrap items-center gap-2">
-            <Sparkles
-              className="h-3.5 w-3.5 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-foreground">
-              Templates
-            </h2>
-            <Badge tone="neutral" testId="flows-templates-count">
-              {String(templates.length)}
-            </Badge>
-            <span className="text-xs text-muted-foreground">
-              Pre-configured turn-based multi-agent flows (Software Factory,
-              Nano Banana, Code & QA verification loops)
-            </span>
-          </div>
+          <SectionHeading
+            title="Templates"
+            count={templates.length}
+            countTestId="flows-templates-count"
+          />
 
           {templates.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border bg-card/70 px-4 py-6 text-center text-xs text-muted-foreground">
+            <p className="text-[13px] text-muted-foreground">
               No templates available.
-            </div>
+            </p>
           ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
               {templates.map((tpl) => {
-                const orderedTurns = getOrderedTurns(tpl);
-                const orderedRounds = getOrderedRounds(tpl);
-                const outputKinds = extractTemplateOutputKinds(tpl);
-                const templateBadge = tpl.ui_meta?.template_badge ?? null;
-                const configBadge = `flow-templates/${tpl.id}.json -> ${tpl.ui_meta?.engine_class ?? turnRoundFlowEngine.className}`;
+                const configPath = `flow-templates/${tpl.id}.json → ${tpl.ui_meta?.engine_class ?? turnRoundFlowEngine.className}`;
 
                 return (
                   <article
                     key={tpl.id}
                     data-testid={`flow-template-card-${tpl.id}`}
-                    className="flex flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4 text-card-foreground shadow-2xs transition-colors hover:border-border-strong"
+                    className={CARD_CLASS}
                   >
-                    <div className="space-y-2.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <h3 className="text-sm font-semibold text-card-foreground">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <h3 className="truncate text-sm font-semibold tracking-tight text-card-foreground">
                           {tpl.name}
                         </h3>
-                        {templateBadge !== null ? (
-                          <Badge tone="neutral">{templateBadge}</Badge>
-                        ) : null}
-                      </div>
-
-                      <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-                        {tpl.description}
-                      </p>
-
-                      <div className="inline-flex max-w-full items-center gap-1.5 rounded border border-border bg-muted px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
-                        <FileCode2
-                          className="h-3 w-3 shrink-0 text-status-warning"
-                          aria-hidden="true"
-                        />
-                        <span className="truncate">{configBadge}</span>
-                      </div>
-
-                      <MiniFlowGraphPreview
-                        flowId={tpl.id}
-                        graph={tpl}
-                        fallbackNodeCount={tpl.nodes.length}
-                      />
-
-                      {orderedTurns.length > 0 || orderedRounds.length > 0 ? (
-                        <div className="flex flex-wrap items-center gap-1">
-                          {orderedTurns.map((turn) => (
-                            <span
-                              key={turn.id}
-                              className="rounded border border-border bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-secondary-foreground"
-                            >
-                              {turn.title}
-                            </span>
-                          ))}
-                          {orderedRounds.map((round) => (
-                            <span
-                              key={round.id}
-                              className="rounded border border-status-warning/35 bg-status-warning/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-status-warning"
-                            >
-                              {round.short_label}
-                            </span>
-                          ))}
-                        </div>
-                      ) : null}
-
-                      {outputKinds.length > 0 ? (
-                        <div className="flex flex-wrap gap-1">
-                          {outputKinds.map((kind) => {
-                            const style = getOutputKindBadgeStyle(kind);
-                            return (
-                              <span
-                                key={kind}
-                                className={`inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none ${style.className}`}
-                              >
-                                {style.label}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      ) : null}
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-                      <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                        {`${String(tpl.nodes.length)} nodes · ${String(tpl.edges.length)} edges`}
-                      </span>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          onClick={(): void => {
-                            onUseTemplate(tpl);
-                          }}
-                          testId={`use-flow-template-${tpl.id}`}
+                        <p
+                          title={tpl.description}
+                          className="line-clamp-2 min-h-8 text-xs leading-4 text-muted-foreground"
                         >
-                          <span>Use Template</span>
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={(): void => {
-                            setExportModalGraph(tpl);
-                          }}
-                          testId={`export-flow-template-${tpl.id}`}
-                        >
-                          <FileCode2 className="h-3 w-3" aria-hidden="true" />
-                          <span>Export JSON</span>
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={(): void => {
+                          {tpl.description}
+                        </p>
+                      </div>
+                      <ActionMenu
+                        ariaLabel={`More actions for ${tpl.name}`}
+                        testId={`flow-template-menu-${tpl.id}`}
+                      >
+                        <DropdownMenuItem
+                          testId={`duplicate-flow-template-${tpl.id}`}
+                          onSelect={(): void => {
                             setConfirmState({
                               open: true,
                               action: 'duplicate',
@@ -627,15 +527,28 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                               template: tpl,
                             });
                           }}
-                          testId={`duplicate-flow-template-${tpl.id}`}
                         >
-                          <Copy className="h-3 w-3" aria-hidden="true" />
-                          <span>Duplicate</span>
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={(): void => {
+                          <span className="inline-flex items-center gap-2">
+                            <Copy aria-hidden="true" />
+                            <span>Duplicate</span>
+                          </span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          testId={`export-flow-template-${tpl.id}`}
+                          onSelect={(): void => {
+                            setExportModalGraph(tpl);
+                          }}
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <FileCode2 aria-hidden="true" />
+                            <span>Export JSON</span>
+                          </span>
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          destructive
+                          testId={`delete-flow-template-${tpl.id}`}
+                          onSelect={(): void => {
                             setConfirmState({
                               open: true,
                               action: 'delete',
@@ -643,13 +556,42 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
                               template: tpl,
                             });
                           }}
-                          testId={`delete-flow-template-${tpl.id}`}
-                          className="text-destructive hover:bg-destructive/12 hover:text-destructive"
                         >
-                          <Trash2 className="h-3 w-3" aria-hidden="true" />
-                          <span>Delete</span>
-                        </Button>
-                      </div>
+                          <span className="inline-flex items-center gap-2">
+                            <Trash2 aria-hidden="true" />
+                            <span>Delete</span>
+                          </span>
+                        </DropdownMenuItem>
+                      </ActionMenu>
+                    </div>
+
+                    <MiniFlowGraphPreview
+                      flowId={tpl.id}
+                      graph={tpl}
+                      fallbackNodeCount={tpl.nodes.length}
+                    />
+
+                    <div className="flex items-center justify-between gap-2">
+                      <p
+                        title={configPath}
+                        className="min-w-0 truncate text-[11px] tabular-nums text-muted-foreground"
+                      >
+                        {formatFlowMeta(
+                          getOrderedTurns(tpl).length,
+                          getOrderedRounds(tpl).length,
+                          tpl.nodes.length,
+                        )}
+                      </p>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={(): void => {
+                          onUseTemplate(tpl);
+                        }}
+                        testId={`use-flow-template-${tpl.id}`}
+                      >
+                        <span>Use template</span>
+                      </Button>
                     </div>
                   </article>
                 );
@@ -657,7 +599,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
             </div>
           )}
         </section>
-      </div>
+      </PageContainer>
 
       <FlowConfirmModal
         isOpen={confirmState.open}

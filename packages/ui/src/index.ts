@@ -4,7 +4,12 @@ export type { BadgeProps, BadgeTone, BadgeVariant } from './Badge';
 export { Button } from './Button';
 export type { ButtonProps, ButtonSize, ButtonVariant } from './Button';
 
-export { cn, isEditableElementFocused, joinClassNames } from './classNames';
+export {
+  FIELD_CLASS,
+  cn,
+  isEditableElementFocused,
+  joinClassNames,
+} from './classNames';
 export type { ClassValue } from './classNames';
 
 export { DrawerShell } from './DrawerShell';
@@ -30,6 +35,21 @@ export type {
   NativeSelectOption,
   NativeSelectProps,
 } from './NativeSelect';
+
+export {
+  PageContainer,
+  PageHeader,
+  SectionHeading,
+  StatTile,
+} from './PageLayout';
+export type {
+  PageContainerProps,
+  PageContainerWidth,
+  PageHeaderProps,
+  SectionHeadingProps,
+  StatTileProps,
+  StatTileTone,
+} from './PageLayout';
 
 export { Panel } from './Panel';
 export type { PanelProps } from './Panel';
@@ -106,6 +126,7 @@ export type {
 } from './ShadcnLayout';
 
 export {
+  ActionMenu,
   AlertDialog,
   AlertDialogContent,
   AlertDialogDescription,
@@ -151,6 +172,7 @@ export {
   toast,
 } from './ShadcnOverlays';
 export type {
+  ActionMenuProps,
   CommandDialogProps,
   CommandGroupProps,
   CommandInputProps,
@@ -163,6 +185,7 @@ export type {
   PopoverContentProps,
   PopoverProps,
   PopoverTriggerProps,
+  PopoverTriggerVariant,
   TabsContentProps,
   TabsListProps,
   TabsProps,

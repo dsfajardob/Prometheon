@@ -24,6 +24,7 @@ import {
 } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
 import { AlertTriangle, FileUp, Kanban, Plus, Trash2, X, Zap } from 'lucide-react';
+import { Button, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
 
 export interface NewSessionModalProps {
   readonly isOpen: boolean;
@@ -49,6 +50,8 @@ interface EditableTurnDraft {
 }
 
 const CUSTOM_PRESET_ID = 'custom';
+
+const LABEL_CLASS = 'text-xs font-medium text-muted-foreground';
 
 function buildCustomBlankTurnDraft(): EditableTurnDraft {
   return {
@@ -352,9 +355,14 @@ function NewSessionModalBody(
     }
   };
 
+  const templateOptionClass = (active: boolean): string =>
+    active
+      ? 'inline-flex h-8 items-center gap-2 rounded-md bg-primary/14 px-3 text-xs font-medium text-foreground ring-1 ring-primary/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+      : 'inline-flex h-8 items-center gap-2 rounded-md bg-secondary px-3 text-xs text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
       onClick={(event): void => {
         if (event.target === event.currentTarget && !submitting) {
           onClose();
@@ -366,125 +374,137 @@ function NewSessionModalBody(
         aria-modal="true"
         aria-labelledby="new-session-modal-title"
         data-testid="new-session-modal"
-        className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
+        className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-xl border border-border bg-popover text-popover-foreground shadow-pop"
       >
-        <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
+        <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
           <div>
             <h2
               id="new-session-modal-title"
-              className="text-sm font-semibold text-popover-foreground"
+              className="text-sm font-semibold tracking-tight text-popover-foreground"
             >
               Start a personalized session
             </h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Configure your session brief and personalize each turn — turns can require an output, emit one optionally, or emit none.
+              Each turn can require an output, emit one optionally, or emit none.
             </p>
           </div>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon-sm"
             onClick={onClose}
             disabled={submitting}
-            aria-label="Close new session modal"
-            className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
+            ariaLabel="Close new session modal"
           >
-            <X className="h-4 w-4" />
-          </button>
+            <X className="size-4" />
+          </Button>
         </div>
 
         <form
           onSubmit={(event) => {
             void handleSubmit(event);
           }}
-          className="flex-1 space-y-4 overflow-y-auto px-5 py-4"
+          className="flex min-h-0 flex-1 flex-col"
         >
-          <div className="grid grid-cols-3 gap-3">
-            <label className="block">
-              <span className="text-xs font-medium text-foreground">
-                Project
-              </span>
-              <select
-                data-testid="new-session-project"
-                value={projectId}
-                onChange={(e) => {
-                  setProjectId(e.target.value);
-                }}
-                className="mt-1 w-full rounded-lg border border-input bg-card px-3 py-2 text-xs text-card-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
-              >
-                {projects.length === 0 ? (
-                  <option value="">Workspace</option>
-                ) : (
-                  projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))
-                )}
-              </select>
-            </label>
+          <div className="flex-1 space-y-6 overflow-y-auto px-5 py-5">
+            <div className="space-y-3">
+              <div className="grid grid-cols-3 gap-3">
+                <label className="block">
+                  <span className={LABEL_CLASS}>Project</span>
+                  <select
+                    data-testid="new-session-project"
+                    value={projectId}
+                    onChange={(e) => {
+                      setProjectId(e.target.value);
+                    }}
+                    className={`${FIELD_CLASS} mt-1 w-full`}
+                  >
+                    {projects.length === 0 ? (
+                      <option value="">Workspace</option>
+                    ) : (
+                      projects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </label>
 
-            <label className="col-span-2 block">
-              <span className="text-xs font-medium text-foreground">
-                Session title
-              </span>
-              <input
-                type="text"
-                required
-                data-testid="new-session-title"
-                value={title}
-                onChange={(e) => {
-                  setTitle(e.target.value);
-                }}
-                placeholder="e.g. Build interactive 3D asset inspector"
-                className="mt-1 w-full rounded-lg border border-input bg-card px-3 py-2 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
+                <label className="col-span-2 block">
+                  <span className={LABEL_CLASS}>Session title</span>
+                  <input
+                    type="text"
+                    required
+                    data-testid="new-session-title"
+                    value={title}
+                    onChange={(e) => {
+                      setTitle(e.target.value);
+                    }}
+                    placeholder="e.g. Build interactive 3D asset inspector"
+                    className={`${FIELD_CLASS} mt-1 w-full`}
+                  />
+                </label>
+              </div>
+
+              <label className="block">
+                <span className={LABEL_CLASS}>Spec / Brief</span>
+                <textarea
+                  rows={2}
+                  data-testid="new-session-brief"
+                  value={brief}
+                  onChange={(e) => {
+                    setBrief(e.target.value);
+                  }}
+                  placeholder="What should this session accomplish?"
+                  className={`${FIELD_CLASS} mt-1 h-auto w-full py-2`}
+                />
+              </label>
+            </div>
+
+            <section className="space-y-2">
+              <SectionHeading
+                title="Template"
+                actions={
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    testId="new-session-import-template-toggle"
+                    ariaPressed={showImportTemplate}
+                    onClick={() => {
+                      setShowImportTemplate((prev) => !prev);
+                      setImportTemplateError(null);
+                    }}
+                  >
+                    <FileUp />
+                    Import template JSON
+                  </Button>
+                }
               />
-            </label>
-          </div>
-
-          <label className="block">
-            <span className="text-xs font-medium text-foreground">
-              Spec / Brief
-            </span>
-            <textarea
-              rows={2}
-              data-testid="new-session-brief"
-              value={brief}
-              onChange={(e) => {
-                setBrief(e.target.value);
-              }}
-              placeholder="What should this session accomplish?"
-              className="mt-1 w-full rounded-lg border border-input bg-card px-3 py-2 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
-            />
-          </label>
-
-          <div className="space-y-2.5 rounded-lg border border-border bg-muted/60 px-3 py-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-medium text-muted-foreground">
-                  Session template:
-                </span>
+              <div
+                role="group"
+                aria-label="Session template"
+                className="flex flex-wrap gap-1.5"
+              >
                 {templates.map((doc) => {
                   const active = selectedTemplateId === doc.template_id;
                   return (
                     <button
                       key={doc.template_id}
                       type="button"
+                      aria-pressed={active}
                       data-testid={`new-session-template-${doc.template_id}`}
                       onClick={() => {
                         handleSelectTemplate(doc);
                       }}
-                      className={
-                        active
-                          ? 'inline-flex items-center gap-1.5 rounded-md border border-primary/50 bg-secondary px-2.5 py-1 text-[11px] font-medium text-foreground shadow-2xs'
-                          : 'inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-[11px] text-muted-foreground hover:border-border-strong hover:text-foreground'
-                      }
+                      className={templateOptionClass(active)}
                     >
                       <span>{doc.config.name}</span>
                       {doc.has_cards_contract ? (
                         <span
                           data-testid={`new-session-template-kanban-${doc.template_id}`}
-                          className="inline-flex items-center gap-1 rounded border border-status-running/40 bg-status-running/12 px-1.5 py-0.5 text-[10px] font-medium text-status-running"
+                          className="inline-flex items-center gap-1 rounded-sm bg-status-running/14 px-1.5 py-0.5 text-[10px] font-medium text-status-running"
                         >
-                          <Kanban className="h-2.5 w-2.5" />
+                          <Kanban className="size-2.5" />
                           Kanban Board
                         </span>
                       ) : null}
@@ -493,266 +513,267 @@ function NewSessionModalBody(
                 })}
                 <button
                   type="button"
+                  aria-pressed={selectedTemplateId === CUSTOM_PRESET_ID}
                   data-testid="new-session-preset-custom"
                   onClick={handleSelectCustom}
-                  className={
-                    selectedTemplateId === CUSTOM_PRESET_ID
-                      ? 'rounded-md border border-primary/50 bg-secondary px-2.5 py-1 text-[11px] font-medium text-foreground shadow-2xs'
-                      : 'rounded-md border border-border bg-card px-2.5 py-1 text-[11px] text-muted-foreground hover:border-border-strong hover:text-foreground'
-                  }
+                  className={templateOptionClass(
+                    selectedTemplateId === CUSTOM_PRESET_ID,
+                  )}
                 >
-                  Custom From Scratch
+                  Custom from scratch
                 </button>
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  data-testid="new-session-import-template-toggle"
-                  onClick={() => {
-                    setShowImportTemplate((prev) => !prev);
-                    setImportTemplateError(null);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2.5 py-1 text-[11px] text-secondary-foreground hover:border-border-strong hover:text-foreground"
-                >
-                  <FileUp className="h-3 w-3" />
-                  Import Session Template JSON
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="new-session-yolo"
-                  onClick={() => {
-                    setYoloEnabled((prev) => !prev);
-                  }}
-                  className={
-                    yoloEnabled
-                      ? 'inline-flex items-center gap-1.5 rounded-md border border-status-warning/40 bg-status-warning/12 px-2.5 py-1 text-[11px] font-medium text-status-warning'
-                      : 'inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-[11px] text-muted-foreground hover:border-border-strong hover:text-foreground'
-                  }
-                >
-                  <Zap className="h-3 w-3" />
-                  {yoloEnabled ? 'YOLO on' : 'YOLO off'}
-                </button>
-              </div>
-            </div>
-
-            {showImportTemplate ? (
-              <div className="space-y-2 rounded-lg border border-border bg-card p-2.5">
-                <textarea
-                  rows={4}
-                  data-testid="new-session-import-template-input"
-                  value={importTemplateJson}
-                  onChange={(e) => {
-                    setImportTemplateJson(e.target.value);
-                  }}
-                  placeholder='Paste SessionTemplateConfigFile JSON ({"schema_version":1,"template_id":"tpl_custom","name":"...",...})'
-                  className="w-full rounded border border-input bg-muted px-2.5 py-1.5 font-mono text-[11px] text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
-                />
-                {importTemplateError !== null ? (
-                  <div
-                    data-testid="new-session-import-template-error"
-                    className="flex items-center gap-2 rounded border border-status-error/40 bg-status-error/10 px-2.5 py-1.5 text-[11px] text-status-error"
-                  >
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-status-error" />
-                    <span>{importTemplateError}</span>
-                  </div>
-                ) : null}
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    data-testid="new-session-import-template-submit"
-                    onClick={handleImportTemplate}
-                    className="rounded-md bg-primary px-3 py-1 text-[11px] font-semibold text-primary-foreground hover:opacity-90"
-                  >
-                    Import template
-                  </button>
-                </div>
-              </div>
-            ) : null}
-          </div>
-
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium tabular-nums text-foreground">
-                Personalized turns ({String(turns.length)})
-              </span>
-              <button
-                type="button"
-                data-testid="new-session-add-turn"
-                onClick={addDraftTurn}
-                className="inline-flex items-center gap-1 rounded-md border border-border bg-secondary px-2.5 py-1 text-[11px] font-medium text-secondary-foreground hover:bg-accent hover:text-accent-foreground"
-              >
-                <Plus className="h-3 w-3" />
-                Add personalized turn
-              </button>
-            </div>
-
-            <div className="space-y-2">
-              {turns.map((turn, idx) => (
-                <div
-                  key={turn.key}
-                  data-testid={`new-session-turn-draft-${String(idx)}`}
-                  className="rounded-lg border border-border bg-muted/40 p-3"
-                >
-                  <div className="grid grid-cols-12 items-center gap-2">
-                    <input
-                      type="text"
-                      value={turn.title}
-                      onChange={(e) => {
-                        updateDraft(turn.key, { title: e.target.value });
-                      }}
-                      placeholder="Turn title"
-                      className="col-span-4 rounded border border-input bg-card px-2.5 py-1.5 text-xs text-card-foreground focus:border-ring focus:outline-none"
-                    />
-                    <select
-                      value={turn.requirement}
-                      aria-label={`Output requirement for ${turn.title}`}
-                      onChange={(e) => {
-                        const found = ALL_TURN_OUTPUT_REQUIREMENTS.find(
-                          (r) => r === e.target.value,
-                        );
-                        if (found !== undefined) {
-                          updateDraft(turn.key, { requirement: found });
-                        }
-                      }}
-                      className="col-span-3 rounded border border-input bg-card px-2 py-1.5 text-xs text-card-foreground focus:border-ring focus:outline-none"
+              {showImportTemplate ? (
+                <div className="space-y-2 pt-1">
+                  <textarea
+                    rows={4}
+                    data-testid="new-session-import-template-input"
+                    aria-label="Session template JSON"
+                    value={importTemplateJson}
+                    onChange={(e) => {
+                      setImportTemplateJson(e.target.value);
+                    }}
+                    placeholder='Paste SessionTemplateConfigFile JSON ({"schema_version":1,"template_id":"tpl_custom","name":"...",...})'
+                    className={`${FIELD_CLASS} h-auto w-full py-2 font-mono text-[11px]`}
+                  />
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      {importTemplateError !== null ? (
+                        <div
+                          data-testid="new-session-import-template-error"
+                          className="flex items-center gap-1.5 text-[11px] text-status-error"
+                        >
+                          <AlertTriangle className="size-3.5 shrink-0" />
+                          <span>{importTemplateError}</span>
+                        </div>
+                      ) : null}
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      testId="new-session-import-template-submit"
+                      onClick={handleImportTemplate}
                     >
-                      {ALL_TURN_OUTPUT_REQUIREMENTS.map((req) => (
-                        <option key={req} value={req}>
-                          Output: {req}
-                        </option>
-                      ))}
-                    </select>
-                    {turn.requirement !== 'None' ? (
-                      <select
-                        value={turn.expectedKind}
-                        aria-label={`Output kind for ${turn.title}`}
+                      Import template
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </section>
+
+            <section className="space-y-1">
+              <SectionHeading
+                title="Turns"
+                count={turns.length}
+                actions={
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    testId="new-session-add-turn"
+                    onClick={addDraftTurn}
+                  >
+                    <Plus />
+                    Add turn
+                  </Button>
+                }
+              />
+
+              <div>
+                {turns.map((turn, idx) => (
+                  <div
+                    key={turn.key}
+                    data-testid={`new-session-turn-draft-${String(idx)}`}
+                    className="space-y-2 border-t border-border py-3 first:border-t-0 first:pt-1"
+                  >
+                    <div className="grid grid-cols-12 items-center gap-2">
+                      <input
+                        type="text"
+                        value={turn.title}
+                        aria-label="Turn title"
                         onChange={(e) => {
-                          const found = ALL_OUTPUT_KINDS.find(
-                            (k) => k === e.target.value,
+                          updateDraft(turn.key, { title: e.target.value });
+                        }}
+                        placeholder="Turn title"
+                        className={`${FIELD_CLASS} col-span-4 font-medium`}
+                      />
+                      <select
+                        value={turn.requirement}
+                        aria-label={`Output requirement for ${turn.title}`}
+                        onChange={(e) => {
+                          const found = ALL_TURN_OUTPUT_REQUIREMENTS.find(
+                            (r) => r === e.target.value,
                           );
                           if (found !== undefined) {
-                            updateDraft(turn.key, { expectedKind: found });
+                            updateDraft(turn.key, { requirement: found });
                           }
                         }}
-                        className="col-span-2 rounded border border-input bg-card px-2 py-1.5 text-xs text-card-foreground focus:border-ring focus:outline-none"
+                        className={`${FIELD_CLASS} col-span-3 px-2`}
                       >
-                        {ALL_OUTPUT_KINDS.map((kind) => (
-                          <option key={kind} value={kind}>
-                            {kind}
+                        {ALL_TURN_OUTPUT_REQUIREMENTS.map((req) => (
+                          <option key={req} value={req}>
+                            Output: {req}
                           </option>
                         ))}
                       </select>
-                    ) : (
-                      <span className="col-span-2 text-[11px] text-muted-foreground">
-                        No output
-                      </span>
-                    )}
-                    <label className="col-span-2 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                      {turn.requirement !== 'None' ? (
+                        <select
+                          value={turn.expectedKind}
+                          aria-label={`Output kind for ${turn.title}`}
+                          onChange={(e) => {
+                            const found = ALL_OUTPUT_KINDS.find(
+                              (k) => k === e.target.value,
+                            );
+                            if (found !== undefined) {
+                              updateDraft(turn.key, { expectedKind: found });
+                            }
+                          }}
+                          className={`${FIELD_CLASS} col-span-2 px-2`}
+                        >
+                          {ALL_OUTPUT_KINDS.map((kind) => (
+                            <option key={kind} value={kind}>
+                              {kind}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="col-span-2 text-[11px] text-muted-foreground">
+                          No output
+                        </span>
+                      )}
+                      <label className="col-span-2 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <input
+                          type="checkbox"
+                          checked={turn.humanGate}
+                          onChange={(e) => {
+                            updateDraft(turn.key, {
+                              humanGate: e.target.checked,
+                            });
+                          }}
+                          className="size-3 accent-primary"
+                        />
+                        Human gate
+                      </label>
+                      <div className="col-span-1 flex justify-end">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => {
+                            removeDraftTurn(turn.key);
+                          }}
+                          ariaLabel={`Remove ${turn.title}`}
+                          className="hover:text-status-error"
+                        >
+                          <Trash2 />
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-12 gap-2">
                       <input
-                        type="checkbox"
-                        checked={turn.humanGate}
+                        type="text"
+                        value={turn.requires}
+                        aria-label="Requires"
+                        onChange={(e) => {
+                          updateDraft(turn.key, { requires: e.target.value });
+                        }}
+                        placeholder="Requires..."
+                        className={`${FIELD_CLASS} col-span-4`}
+                      />
+                      <input
+                        type="text"
+                        value={turn.outputDescription}
+                        aria-label="Output expectation note"
                         onChange={(e) => {
                           updateDraft(turn.key, {
-                            humanGate: e.target.checked,
+                            outputDescription: e.target.value,
                           });
                         }}
-                        className="h-3 w-3 accent-primary"
+                        placeholder="Output expectation note..."
+                        className={`${FIELD_CLASS} col-span-5`}
                       />
-                      Human gate
-                    </label>
-                    <div className="col-span-1 flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          removeDraftTurn(turn.key);
+                      <input
+                        type="text"
+                        value={turn.loopLabel}
+                        aria-label="Loop label"
+                        onChange={(e) => {
+                          updateDraft(turn.key, { loopLabel: e.target.value });
                         }}
-                        aria-label={`Remove ${turn.title}`}
-                        className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-status-error"
+                        placeholder="Loop label (opt.)"
+                        className={`${FIELD_CLASS} col-span-3`}
+                      />
+                    </div>
+
+                    {agents.length > 0 ? (
+                      <div
+                        role="group"
+                        aria-label={`Agents for ${turn.title}`}
+                        className="flex flex-wrap gap-1"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
+                        {agents.map((agent) => {
+                          const selected = turn.agentNames.includes(agent.name);
+                          return (
+                            <button
+                              key={agent.id}
+                              type="button"
+                              aria-pressed={selected}
+                              onClick={() => {
+                                toggleTurnAgent(turn.key, agent.name);
+                              }}
+                              className={
+                                selected
+                                  ? 'rounded-sm bg-primary/14 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+                                  : 'rounded-sm px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+                              }
+                            >
+                              {agent.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
                   </div>
-
-                  <div className="mt-2 grid grid-cols-12 gap-2">
-                    <input
-                      type="text"
-                      value={turn.requires}
-                      onChange={(e) => {
-                        updateDraft(turn.key, { requires: e.target.value });
-                      }}
-                      placeholder="Requires..."
-                      className="col-span-4 rounded border border-input bg-card px-2 py-1 text-[11px] text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      value={turn.outputDescription}
-                      onChange={(e) => {
-                        updateDraft(turn.key, {
-                          outputDescription: e.target.value,
-                        });
-                      }}
-                      placeholder="Output expectation note..."
-                      className="col-span-5 rounded border border-input bg-card px-2 py-1 text-[11px] text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      value={turn.loopLabel}
-                      onChange={(e) => {
-                        updateDraft(turn.key, { loopLabel: e.target.value });
-                      }}
-                      placeholder="Loop label (opt.)"
-                      className="col-span-3 rounded border border-input bg-card px-2 py-1 text-[11px] text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
-                    />
-                  </div>
-
-                  {agents.length > 0 ? (
-                    <div className="mt-2 flex flex-wrap gap-1">
-                      {agents.map((agent) => {
-                        const selected = turn.agentNames.includes(agent.name);
-                        return (
-                          <button
-                            key={agent.id}
-                            type="button"
-                            onClick={() => {
-                              toggleTurnAgent(turn.key, agent.name);
-                            }}
-                            className={
-                              selected
-                                ? 'rounded border border-status-success/50 bg-status-success/12 px-2 py-0.5 text-[10px] font-medium text-status-success'
-                                : 'rounded border border-border bg-card px-2 py-0.5 text-[10px] text-muted-foreground hover:border-border-strong hover:text-foreground'
-                            }
-                          >
-                            {agent.name}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            </section>
           </div>
 
-          <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={submitting}
-              className="rounded-lg border border-border bg-secondary px-3.5 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
+          <div className="flex items-center justify-between gap-2 border-t border-border px-5 py-3">
+            <Button
+              variant="ghost"
+              size="sm"
+              testId="new-session-yolo"
+              ariaPressed={yoloEnabled}
+              title="YOLO: run turns without stopping for approval"
+              onClick={() => {
+                setYoloEnabled((prev) => !prev);
+              }}
+              className={
+                yoloEnabled
+                  ? 'bg-status-warning/14 text-status-warning hover:bg-status-warning/20 hover:text-status-warning'
+                  : undefined
+              }
             >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              data-testid="new-session-submit"
-              disabled={submitting || title.trim().length === 0}
-              className="rounded-lg bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
-            >
-              Start session
-            </button>
+              <Zap />
+              {yoloEnabled ? 'YOLO on' : 'YOLO off'}
+            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="ghost"
+                onClick={onClose}
+                disabled={submitting}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                testId="new-session-submit"
+                disabled={submitting || title.trim().length === 0}
+              >
+                Start session
+              </Button>
+            </div>
           </div>
         </form>
       </div>
