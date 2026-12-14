@@ -1,12 +1,17 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import type { CSSProperties, ComponentType, ReactElement } from 'react';
 import type {
+  AgentProfile,
   Session,
   SessionTurn,
   TurnAgentExecution,
   TurnId,
   TurnStatus,
 } from '@prometheon/contracts';
+import {
+  defaultDefinitionRegistry,
+  useAgentRosterStore,
+} from '@prometheon/domain';
 import {
   Background,
   BackgroundVariant,
@@ -31,7 +36,6 @@ import {
   Clock,
   Cpu,
   Diamond,
-  GitBranch,
   List as ListIcon,
   Maximize2,
   MessageSquare,
@@ -50,6 +54,7 @@ import {
   formatTurnOutputExpectation,
   formatTurnStatusLabel,
 } from './sessionFormatters';
+import type { FitViewOptions } from '@xyflow/react';
 
 export interface SessionGraphViewProps {
   readonly session: Session;
@@ -92,8 +97,14 @@ export type GraphTurnNodeData = {
   readonly heatRatio: number;
   readonly showTalkLines: boolean;
   readonly selectedAgentKey: string | null;
+  readonly globalSelectedAgentKey?: string | null | undefined;
+  readonly globalSelectedAgentName?: string | null | undefined;
+  readonly verdictAgentKeys?: readonly string[] | undefined;
   readonly onInspect: (turnId: TurnId) => void;
   readonly onInspectAgent: (turnId: TurnId, agentKey: string) => void;
+  readonly onJumpToConsultTarget?:
+    | ((fromTurnId: TurnId, targetName: string) => void)
+    | undefined;
 };
 
 export type GraphTerminalFlowNode = Node<
@@ -113,11 +124,20 @@ export interface GraphTopology {
   readonly edges: readonly Edge[];
 }
 
-export const GRAPH_TURN_CARD_WIDTH = 310;
-export const GRAPH_COLUMN_SPACING = 460;
-export const GRAPH_ROW_SPACING = 330;
+export const GRAPH_TURN_CARD_WIDTH = 336;
+export const GRAPH_COLUMN_SPACING = 486;
+export const GRAPH_ROW_SPACING = 430;
 export const GRAPH_ORIGIN_X = 160;
 export const GRAPH_ORIGIN_Y = 48;
+export const GRAPH_FIT_MIN_ZOOM = 0.3;
+export const GRAPH_FIT_MAX_ZOOM = 1.2;
+export const GRAPH_FIT_PADDING = 0.1;
+
+const GRAPH_FIT_VIEW_OPTIONS: FitViewOptions = {
+  padding: GRAPH_FIT_PADDING,
+  minZoom: GRAPH_FIT_MIN_ZOOM,
+  maxZoom: GRAPH_FIT_MAX_ZOOM,
+};
 
 const TURNS_PER_ROW = 4;
 const PRO_OPTIONS = { hideAttribution: true } as const;
@@ -127,8 +147,121 @@ const TRANSPARENT_NODE_STYLE: CSSProperties = {
   padding: 0,
 };
 
+export interface AgentParticipationSummary {
+  readonly turnIdsByAgentKey: ReadonlyMap<string, ReadonlySet<TurnId>>;
+  readonly turnIdsByAgentName: ReadonlyMap<string, ReadonlySet<TurnId>>;
+}
+
 export function resolveTurnAgentKey(exec: TurnAgentExecution): string {
   return exec.agent_id ?? exec.agent_name;
+}
+
+export function computeAgentTurnParticipation(
+  turns: readonly SessionTurn[],
+): AgentParticipationSummary {
+  const byKey = new Map<string, Set<TurnId>>();
+  const byName = new Map<string, Set<TurnId>>();
+  const namesByKey = new Map<string, Set<string>>();
+  const keysByName = new Map<string, Set<string>>();
+
+  const addTurnToMap = (
+    map: Map<string, Set<TurnId>>,
+    id: string,
+    turnId: TurnId,
+  ): void => {
+    const existing = map.get(id);
+    if (existing !== undefined) {
+      existing.add(turnId);
+    } else {
+      map.set(id, new Set([turnId]));
+    }
+  };
+
+  for (const turn of turns) {
+    for (const exec of turn.agents) {
+      const key = resolveTurnAgentKey(exec);
+      const name = exec.agent_name.trim();
+      addTurnToMap(byKey, key, turn.id);
+      if (name.length > 0) {
+        addTurnToMap(byName, name, turn.id);
+        const linkedNames = namesByKey.get(key) ?? new Set<string>();
+        linkedNames.add(name);
+        namesByKey.set(key, linkedNames);
+        const linkedKeys = keysByName.get(name) ?? new Set<string>();
+        linkedKeys.add(key);
+        keysByName.set(name, linkedKeys);
+      }
+      for (const rawTarget of exec.consult_targets) {
+        const target = rawTarget.trim();
+        if (target.length > 0) {
+          addTurnToMap(byName, target, turn.id);
+        }
+      }
+    }
+  }
+
+  const mergedByKey = new Map<string, Set<TurnId>>();
+  for (const [key, turnSet] of byKey.entries()) {
+    const combined = new Set<TurnId>(turnSet);
+    const linkedNames = namesByKey.get(key);
+    if (linkedNames !== undefined) {
+      for (const name of linkedNames) {
+        const nameTurns = byName.get(name);
+        if (nameTurns !== undefined) {
+          for (const id of nameTurns) {
+            combined.add(id);
+          }
+        }
+      }
+    }
+    mergedByKey.set(key, combined);
+  }
+
+  const mergedByName = new Map<string, Set<TurnId>>();
+  for (const [name, turnSet] of byName.entries()) {
+    const combined = new Set<TurnId>(turnSet);
+    const linkedKeys = keysByName.get(name);
+    if (linkedKeys !== undefined) {
+      for (const key of linkedKeys) {
+        const keyTurns = mergedByKey.get(key);
+        if (keyTurns !== undefined) {
+          for (const id of keyTurns) {
+            combined.add(id);
+          }
+        }
+      }
+    }
+    mergedByName.set(name, combined);
+  }
+
+  return {
+    turnIdsByAgentKey: mergedByKey,
+    turnIdsByAgentName: mergedByName,
+  };
+}
+
+export function resolveAgentTurnCount(
+  summary: AgentParticipationSummary,
+  exec: TurnAgentExecution,
+): number {
+  const key = resolveTurnAgentKey(exec);
+  const name = exec.agent_name.trim();
+  const combined = new Set<TurnId>();
+  const keyTurns = summary.turnIdsByAgentKey.get(key);
+  if (keyTurns !== undefined) {
+    for (const id of keyTurns) {
+      combined.add(id);
+    }
+  }
+  if (name.length > 0) {
+    const nameTurns = summary.turnIdsByAgentName.get(name);
+    if (nameTurns !== undefined) {
+      for (const id of nameTurns) {
+        combined.add(id);
+      }
+    }
+  }
+  return combined.size;
 }
 
 function getAgentStatusDotClass(status: TurnStatus): string {
@@ -212,17 +345,17 @@ const GraphGateNode: ComponentType<NodeProps<GraphGateFlowNode>> = memo(
   ): ReactElement {
     const { data } = props;
     return (
-      <div className="relative flex flex-col items-center">
+      <div className="relative flex w-16 flex-col items-center">
         <Handle
           type="target"
           position={Position.Left}
           id="in"
           className="!h-2 !w-2 !border-zinc-700 !bg-zinc-600"
         />
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700/80 bg-[#121215] text-zinc-300 shadow">
+        <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700/80 bg-[#131418] text-zinc-300 shadow">
           <Diamond className="h-3.5 w-3.5" />
         </div>
-        <span className="mt-1 whitespace-nowrap text-[10px] text-zinc-400">
+        <span className="mt-1 whitespace-nowrap text-center text-[10px] text-zinc-400">
           {data.label}
         </span>
         <Handle
@@ -243,7 +376,7 @@ function getTurnHeatBorder(
   highlighted: boolean,
 ): string {
   if (highlighted) {
-    return 'border-emerald-400/70 ring-1 ring-emerald-400/35 bg-[#121815]';
+    return 'border-zinc-400 ring-1 ring-zinc-400/25 bg-[#16171c]';
   }
   if (heatMode !== 'none' && heatRatio > 0.65) {
     return 'border-amber-500/60 bg-amber-500/[0.08]';
@@ -251,19 +384,204 @@ function getTurnHeatBorder(
   if (heatMode !== 'none' && heatRatio > 0.3) {
     return 'border-sky-500/50 bg-sky-500/[0.06]';
   }
-  if (turn.status === 'Done') {
-    return 'border-emerald-500/30 bg-[#111614]';
+  switch (turn.status) {
+    case 'Done':
+      return 'border-emerald-500/25 bg-[#121614]';
+    case 'Running':
+      return 'border-sky-500/40 bg-[#111519]';
+    case 'WaitingForYou':
+      return 'border-amber-500/35 bg-[#161411]';
+    case 'Failed':
+      return 'border-rose-500/45 bg-[#181214]';
+    case 'Pending':
+    case 'Skipped':
+      return 'border-zinc-800/90 bg-[#131418]';
+    default: {
+      const unreachable: never = turn.status;
+      return unreachable;
+    }
   }
-  if (turn.status === 'Running') {
-    return 'border-sky-500/45 bg-[#10151a]';
+}
+
+function renderAgentStatusIndicator(status: TurnStatus): ReactElement {
+  if (status === 'Done') {
+    return <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" />;
   }
-  if (turn.status === 'WaitingForYou') {
-    return 'border-amber-500/45 bg-[#171410]';
+  return (
+    <span
+      className={`h-1.5 w-1.5 shrink-0 rounded-full ${getAgentStatusDotClass(status)}`}
+    />
+  );
+}
+
+interface AgentProfileIndex {
+  readonly byId: ReadonlyMap<string, AgentProfile>;
+  readonly byNameLower: ReadonlyMap<string, AgentProfile>;
+}
+
+function buildAgentProfileIndex(
+  rosterAgents: readonly AgentProfile[],
+  registryAgents: readonly AgentProfile[],
+): AgentProfileIndex {
+  const byId = new Map<string, AgentProfile>();
+  const byNameLower = new Map<string, AgentProfile>();
+
+  // Roster entries take precedence over built-in registry defaults when customized at runtime.
+  for (const profile of [...rosterAgents, ...registryAgents]) {
+    if (!byId.has(profile.id)) {
+      byId.set(profile.id, profile);
+    }
+    const nameKey = profile.name.trim().toLowerCase();
+    if (nameKey.length > 0 && !byNameLower.has(nameKey)) {
+      byNameLower.set(nameKey, profile);
+    }
   }
-  if (turn.status === 'Failed') {
-    return 'border-rose-500/50 bg-[#191114]';
+  return { byId, byNameLower };
+}
+
+function resolveAgentProfileForExec(
+  exec: TurnAgentExecution,
+  index: AgentProfileIndex,
+): AgentProfile | undefined {
+  if (exec.agent_id !== undefined && exec.agent_id !== null) {
+    return index.byId.get(exec.agent_id);
   }
-  return 'border-zinc-800 bg-[#121215]';
+  const nameKey = exec.agent_name.trim().toLowerCase();
+  return nameKey.length > 0 ? index.byNameLower.get(nameKey) : undefined;
+}
+
+function isVerifierAgent(
+  exec: TurnAgentExecution,
+  index: AgentProfileIndex,
+): boolean {
+  const profile = resolveAgentProfileForExec(exec, index);
+  return profile !== undefined && profile.output_contract.kind === 'verdict';
+}
+
+function partitionLoopStageAgents(
+  agents: readonly TurnAgentExecution[],
+  verdictAgentKeys?: readonly string[],
+): {
+  readonly workers: readonly TurnAgentExecution[];
+  readonly verifiers: readonly TurnAgentExecution[];
+} {
+  if (agents.length < 2) {
+    return { workers: agents, verifiers: [] };
+  }
+  let verifierKeySet: ReadonlySet<string>;
+  if (verdictAgentKeys !== undefined) {
+    verifierKeySet = new Set(verdictAgentKeys);
+  } else {
+    const index = buildAgentProfileIndex(
+      useAgentRosterStore.getState().agents,
+      defaultDefinitionRegistry.listAgents(),
+    );
+    verifierKeySet = new Set(
+      agents
+        .filter((exec) => isVerifierAgent(exec, index))
+        .map((exec) => resolveTurnAgentKey(exec)),
+    );
+  }
+  const verifiers = agents.filter((exec) =>
+    verifierKeySet.has(resolveTurnAgentKey(exec)),
+  );
+  const workers = agents.filter(
+    (exec) => !verifierKeySet.has(resolveTurnAgentKey(exec)),
+  );
+  if (workers.length === 0 || verifiers.length === 0) {
+    return { workers: agents, verifiers: [] };
+  }
+  return { workers, verifiers };
+}
+
+function LoopConnectorSvg(props: {
+  readonly mode: 'straight' | 'fork' | 'merge';
+}): ReactElement {
+  const { mode } = props;
+  return (
+    <svg
+      viewBox="0 0 16 40"
+      preserveAspectRatio="none"
+      aria-hidden="true"
+      className="h-9 w-2.5 shrink-0 text-zinc-600"
+    >
+      {mode === 'straight' ? (
+        <path
+          d="M 0 20 L 16 20"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.25"
+          strokeDasharray="2.5 2.5"
+        />
+      ) : mode === 'fork' ? (
+        <>
+          <path
+            d="M 0 20 C 7 20, 8 10, 16 10"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.25"
+            strokeDasharray="2.5 2.5"
+          />
+          <path
+            d="M 0 20 C 7 20, 8 30, 16 30"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.25"
+            strokeDasharray="2.5 2.5"
+          />
+        </>
+      ) : (
+        <>
+          <path
+            d="M 0 10 C 8 10, 9 20, 16 20"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.25"
+            strokeDasharray="2.5 2.5"
+          />
+          <path
+            d="M 0 30 C 8 30, 9 20, 16 20"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.25"
+            strokeDasharray="2.5 2.5"
+          />
+        </>
+      )}
+    </svg>
+  );
+}
+
+function collectTurnConsultTargets(
+  agents: readonly TurnAgentExecution[],
+): readonly string[] {
+  const targets: string[] = [];
+  const seen = new Set<string>();
+  for (const exec of agents) {
+    for (const rawTarget of exec.consult_targets) {
+      const target = rawTarget.trim();
+      if (target.length > 0 && !seen.has(target)) {
+        seen.add(target);
+        targets.push(target);
+      }
+    }
+  }
+  return targets;
+}
+
+function getAgentButtonSurfaceClass(params: {
+  readonly isPrimarySelected: boolean;
+  readonly isSharedIdentityMatch: boolean;
+  readonly baseClass: string;
+}): string {
+  const { isPrimarySelected, isSharedIdentityMatch, baseClass } = params;
+  if (isPrimarySelected) {
+    return 'border-sky-400/70 bg-zinc-900/95 ring-1 ring-sky-400/40';
+  }
+  if (isSharedIdentityMatch) {
+    return 'border-amber-400/50 bg-amber-500/[0.06] ring-1 ring-amber-400/50';
+  }
+  return baseClass;
 }
 
 function renderTurnHeaderIcon(status: TurnStatus): ReactElement {
@@ -299,6 +617,9 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       heatRatio,
       showTalkLines,
       selectedAgentKey,
+      globalSelectedAgentKey = null,
+      globalSelectedAgentName = null,
+      verdictAgentKeys,
     } = data;
     const totalTokens = turn.tokens.input_tokens + turn.tokens.output_tokens;
     const doneAgents = turn.agents.filter((a) => a.status === 'Done').length;
@@ -306,12 +627,86 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       turn.loop_label !== null &&
       turn.loop_label !== undefined &&
       turn.loop_label.trim().length > 0;
+    const consultTargets = collectTurnConsultTargets(turn.agents);
+    const { workers, verifiers } = partitionLoopStageAgents(
+      turn.agents,
+      verdictAgentKeys,
+    );
+
+    const isSharedAgentAppearance = (exec: TurnAgentExecution): boolean => {
+      const key = resolveTurnAgentKey(exec);
+      if (globalSelectedAgentKey !== null && key === globalSelectedAgentKey) {
+        return true;
+      }
+      if (
+        globalSelectedAgentName !== null &&
+        exec.agent_name.trim() === globalSelectedAgentName.trim()
+      ) {
+        return true;
+      }
+      return false;
+    };
+
+    const renderAgentCardButton = (
+      exec: TurnAgentExecution,
+      variant: 'loop' | 'standard',
+    ): ReactElement => {
+      const agentKey = resolveTurnAgentKey(exec);
+      const isAgentSelected = selectedAgentKey === agentKey;
+      const isSharedMatch = !isAgentSelected && isSharedAgentAppearance(exec);
+      const isLoopVariant = variant === 'loop';
+      return (
+        <button
+          key={agentKey}
+          type="button"
+          data-testid={`graph-turn-agent-${turn.id}-${agentKey}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            data.onInspectAgent(turn.id, agentKey);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              e.stopPropagation();
+              data.onInspectAgent(turn.id, agentKey);
+            }
+          }}
+          className={`w-full cursor-pointer border text-left text-[10px] transition-colors hover:border-zinc-600 hover:bg-zinc-900/90 ${
+            isLoopVariant
+              ? 'min-w-0 rounded-md px-2 py-1.5'
+              : 'rounded-lg px-2.5 py-1.5'
+          } ${getAgentButtonSurfaceClass({
+            isPrimarySelected: isAgentSelected,
+            isSharedIdentityMatch: isSharedMatch,
+            baseClass: isLoopVariant
+              ? 'border-zinc-800/90 bg-[#131418]'
+              : 'border-zinc-800/90 bg-[#0d0e12]',
+          })}`}
+        >
+          <div
+            className={`flex items-center justify-between ${isLoopVariant ? 'gap-1' : 'gap-2'}`}
+          >
+            <span className="truncate font-medium text-zinc-200">
+              {exec.agent_name}
+            </span>
+            {renderAgentStatusIndicator(exec.status)}
+          </div>
+          <div className="mt-0.5 truncate text-[9px] text-zinc-500">
+            {exec.model_label}
+            {!isLoopVariant && exec.duration_ms > 0
+              ? ` · ${formatDurationCompact(exec.duration_ms)}`
+              : ''}
+          </div>
+        </button>
+      );
+    };
 
     return (
       <div
         role="button"
         tabIndex={0}
         data-testid={`graph-node-${turn.id}`}
+        style={{ width: GRAPH_TURN_CARD_WIDTH }}
         onClick={() => {
           data.onInspect(turn.id);
         }}
@@ -321,7 +716,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             data.onInspect(turn.id);
           }
         }}
-        className={`relative w-[310px] cursor-pointer rounded-xl border p-3 text-left transition-opacity ${getTurnHeatBorder(turn, heatMode, heatRatio, highlighted)} ${dimmed ? 'opacity-40' : 'opacity-100'}`}
+        className={`relative cursor-pointer rounded-xl border p-3 text-left transition-opacity ${getTurnHeatBorder(turn, heatMode, heatRatio, highlighted)} ${dimmed ? 'opacity-40' : 'opacity-100'}`}
       >
         <Handle
           type="target"
@@ -341,7 +736,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           position={Position.Bottom}
           id="talk-in"
           style={{ left: '32%' }}
-          className="!h-2 !w-2 !border-amber-500/60 !bg-amber-400/80"
+          className="!h-2 !w-2 !border-amber-500/40 !bg-amber-600/50"
         />
 
         <div className="flex items-center justify-between gap-2">
@@ -369,118 +764,125 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
         </div>
 
         {turn.human_gate ? (
-          <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-zinc-800 bg-[#0b0b0d] px-2.5 py-2 text-[11px] text-zinc-300">
-            <User className="h-3.5 w-3.5 text-amber-400" />
-            <span>You &middot; auto</span>
+          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-zinc-800/90 bg-[#0d0e12] px-2.5 py-2 text-[11px] text-zinc-300">
+            <div className="flex items-center gap-2">
+              <User className="h-3.5 w-3.5 text-amber-400" />
+              <span>You &middot; auto</span>
+            </div>
+            {renderAgentStatusIndicator(turn.status)}
           </div>
         ) : hasLoop ? (
-          <div className="mt-2.5 rounded-lg border border-dashed border-zinc-700/80 bg-[#0b0b0d]/90 p-2">
-            <div className="mb-1.5 flex items-center gap-1 text-[10px] font-medium text-zinc-300">
-              <Repeat className="h-3 w-3 text-zinc-400" />
-              <span>{turn.loop_label}</span>
+          <div className="mt-2.5 rounded-lg border border-dashed border-zinc-700/80 bg-[#0d0e12]/95 p-2.5">
+            <div className="mb-2 flex items-center justify-between gap-2 text-[10px]">
+              <div className="flex items-center gap-1.5 font-medium text-zinc-200">
+                <Repeat className="h-3 w-3 text-zinc-400" />
+                <span>{turn.loop_label}</span>
+                {turn.status === 'Done' ? (
+                  <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+                ) : null}
+              </div>
+              <span className="rounded border border-zinc-800/90 bg-[#14151a] px-1.5 py-0.5 text-[9px] text-zinc-400">
+                {turn.status === 'Done'
+                  ? `${String(doneAgents)}/${String(turn.agents.length)} done`
+                  : formatTurnStatusLabel(turn.status)}
+              </span>
             </div>
-            <div className="mb-1.5 flex items-center gap-1.5 rounded border border-zinc-800 bg-[#121215] px-2 py-1 text-[10px] text-zinc-300">
-              <GitBranch className="h-3 w-3 text-zinc-400" />
-              <span>Router</span>
+            <div className="flex items-center gap-0.5">
+              <div
+                data-testid={`session-graph-loop-router-${turn.id}`}
+                className="flex shrink-0 items-center gap-0.5 rounded-md border border-zinc-700/80 bg-[#14161c] px-1.5 py-1 text-[10px] font-medium text-zinc-200"
+              >
+                <Repeat className="h-2.5 w-2.5 text-zinc-400" />
+                <Play className="h-2.5 w-2.5 text-zinc-300" />
+                <span className="ml-0.5">Router</span>
+              </div>
+              {workers.length > 0 ? (
+                <>
+                  <LoopConnectorSvg
+                    mode={workers.length > 1 ? 'fork' : 'straight'}
+                  />
+                  <div
+                    data-testid={`session-graph-loop-workers-${turn.id}`}
+                    className="flex min-w-0 flex-1 flex-col gap-1.5"
+                  >
+                    {workers.map((exec) => renderAgentCardButton(exec, 'loop'))}
+                  </div>
+                </>
+              ) : (
+                <span className="ml-2 text-[10px] text-zinc-500">
+                  No agents
+                </span>
+              )}
+              {verifiers.length > 0 ? (
+                <>
+                  <LoopConnectorSvg
+                    mode={workers.length > 1 ? 'merge' : 'straight'}
+                  />
+                  <div
+                    data-testid={`session-graph-loop-verifiers-${turn.id}`}
+                    className="flex w-[88px] shrink-0 flex-col gap-1.5"
+                  >
+                    {verifiers.map((exec) =>
+                      renderAgentCardButton(exec, 'loop'),
+                    )}
+                  </div>
+                </>
+              ) : null}
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              {turn.agents.map((exec) => {
-                const agentKey = resolveTurnAgentKey(exec);
-                const isAgentSelected = selectedAgentKey === agentKey;
-                return (
+          </div>
+        ) : (
+          <div className="mt-2.5 space-y-1.5">
+            {turn.agents.map((exec) => renderAgentCardButton(exec, 'standard'))}
+          </div>
+        )}
+
+        {consultTargets.length > 0 ? (
+          <div
+            data-testid={`graph-turn-consult-strip-${turn.id}`}
+            className="mt-1.5 flex flex-wrap items-start gap-x-2 gap-y-1 pt-0.5"
+          >
+            {consultTargets.map((target) => {
+              const isMatchedTarget =
+                globalSelectedAgentName !== null &&
+                globalSelectedAgentName.trim() === target;
+              return (
+                <div key={target} className="flex flex-col items-start">
+                  {showTalkLines ? (
+                    <span
+                      aria-hidden="true"
+                      className="ml-3 h-2.5 w-px border-l border-dotted border-amber-500/60"
+                    />
+                  ) : null}
                   <button
-                    key={agentKey}
                     type="button"
-                    data-testid={`graph-turn-agent-${turn.id}-${agentKey}`}
+                    data-testid={`graph-turn-consult-chip-${turn.id}-${target}`}
                     onClick={(e) => {
                       e.stopPropagation();
-                      data.onInspectAgent(turn.id, agentKey);
+                      data.onJumpToConsultTarget?.(turn.id, target);
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         e.stopPropagation();
-                        data.onInspectAgent(turn.id, agentKey);
+                        data.onJumpToConsultTarget?.(turn.id, target);
                       }
                     }}
-                    className={`w-full cursor-pointer rounded border px-2 py-1.5 text-left text-[10px] transition-colors hover:border-zinc-600 hover:bg-zinc-900/90 ${
-                      isAgentSelected
-                        ? 'border-sky-400/70 bg-zinc-900/95 ring-1 ring-sky-400/40'
-                        : 'border-zinc-800 bg-[#121215]'
+                    className={`inline-flex max-w-[146px] cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] transition-colors ${
+                      isMatchedTarget
+                        ? 'border-amber-400/60 bg-amber-500/15 text-amber-200 ring-1 ring-amber-400/50'
+                        : 'border-zinc-800/90 bg-[#0d0e12] text-zinc-300 hover:border-amber-500/45 hover:text-zinc-100'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="truncate font-medium text-zinc-200">
-                        {exec.agent_name}
-                      </span>
-                      <span
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${getAgentStatusDotClass(exec.status)}`}
-                      />
-                    </div>
-                    <div className="mt-0.5 truncate text-[9px] text-zinc-500">
-                      {exec.model_label}
-                    </div>
-                    {showTalkLines && exec.consult_targets.length > 0 ? (
-                      <div className="mt-1 truncate text-[9px] text-amber-400">
-                        &rarr; {exec.consult_targets.join(', ')}
-                      </div>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ) : (
-          <div className="mt-2.5 space-y-1.5">
-            {turn.agents.map((exec) => {
-              const agentKey = resolveTurnAgentKey(exec);
-              const isAgentSelected = selectedAgentKey === agentKey;
-              return (
-                <button
-                  key={agentKey}
-                  type="button"
-                  data-testid={`graph-turn-agent-${turn.id}-${agentKey}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    data.onInspectAgent(turn.id, agentKey);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      data.onInspectAgent(turn.id, agentKey);
-                    }
-                  }}
-                  className={`w-full cursor-pointer rounded-lg border px-2.5 py-1.5 text-left text-[10px] transition-colors hover:border-zinc-600 hover:bg-zinc-900/90 ${
-                    isAgentSelected
-                      ? 'border-sky-400/70 bg-zinc-900/95 ring-1 ring-sky-400/40'
-                      : 'border-zinc-800 bg-[#0b0b0d]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-medium text-zinc-200">
-                      {exec.agent_name}
+                    <span aria-hidden="true" className="text-amber-400/80">
+                      &bull;
                     </span>
-                    <span
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${getAgentStatusDotClass(exec.status)}`}
-                    />
-                  </div>
-                  <div className="mt-0.5 truncate text-[9px] text-zinc-500">
-                    {exec.model_label}
-                    {exec.duration_ms > 0
-                      ? ` · ${formatDurationCompact(exec.duration_ms)}`
-                      : ''}
-                  </div>
-                  {showTalkLines && exec.consult_targets.length > 0 ? (
-                    <div className="mt-0.5 truncate text-[9px] text-amber-400">
-                      consults {exec.consult_targets.join(', ')}
-                    </div>
-                  ) : null}
-                </button>
+                    <span className="truncate">{target}</span>
+                  </button>
+                </div>
               );
             })}
           </div>
-        )}
+        ) : null}
 
         <Handle
           type="source"
@@ -493,7 +895,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           position={Position.Bottom}
           id="talk-out"
           style={{ left: '68%' }}
-          className="!h-2 !w-2 !border-amber-500/60 !bg-amber-400/80"
+          className="!h-2 !w-2 !border-amber-500/40 !bg-amber-600/50"
         />
         <Handle
           type="source"
@@ -523,8 +925,12 @@ export function buildSessionGraphTopology(params: {
   } | null;
   readonly heatMode: HeatMode;
   readonly showTalkLines: boolean;
+  readonly agents?: readonly AgentProfile[] | undefined;
   readonly onInspect: (turnId: TurnId) => void;
   readonly onInspectAgent: (turnId: TurnId, agentKey: string) => void;
+  readonly onJumpToConsultTarget?:
+    | ((fromTurnId: TurnId, targetName: string) => void)
+    | undefined;
 }): GraphTopology {
   const {
     session,
@@ -533,9 +939,64 @@ export function buildSessionGraphTopology(params: {
     selectedAgentKey = null,
     heatMode,
     showTalkLines,
+    agents,
     onInspect,
     onInspectAgent,
+    onJumpToConsultTarget,
   } = params;
+
+  const agentProfileIndex = buildAgentProfileIndex(
+    agents ?? useAgentRosterStore.getState().agents,
+    defaultDefinitionRegistry.listAgents(),
+  );
+
+  const fallbackJumpToConsultTarget = (
+    fromTurnId: TurnId,
+    targetName: string,
+  ): void => {
+    const currentTurn = session.turns.find((t) => t.id === fromTurnId);
+    if (currentTurn === undefined) {
+      return;
+    }
+    const match = findTurnForConsultTarget(
+      session.turns,
+      currentTurn,
+      targetName,
+    );
+    if (match !== null) {
+      onInspectAgent(match.turn.id, resolveTurnAgentKey(match.agent));
+    }
+  };
+  const resolvedJumpToConsultTarget =
+    onJumpToConsultTarget ?? fallbackJumpToConsultTarget;
+
+  let globalSelectedAgentKey: string | null = null;
+  let globalSelectedAgentName: string | null = null;
+  if (selectedAgentKey !== null) {
+    globalSelectedAgentKey = selectedAgentKey.agentKey;
+    const sourceTurn = session.turns.find(
+      (t) => t.id === selectedAgentKey.turnId,
+    );
+    const matchedExec = sourceTurn?.agents.find(
+      (a) => resolveTurnAgentKey(a) === selectedAgentKey.agentKey,
+    );
+    if (matchedExec !== undefined) {
+      globalSelectedAgentName = matchedExec.agent_name;
+    } else {
+      for (const t of session.turns) {
+        const fallbackExec = t.agents.find(
+          (a) => resolveTurnAgentKey(a) === selectedAgentKey.agentKey,
+        );
+        if (fallbackExec !== undefined) {
+          globalSelectedAgentName = fallbackExec.agent_name;
+          break;
+        }
+      }
+      if (globalSelectedAgentName === null) {
+        globalSelectedAgentName = selectedAgentKey.agentKey;
+      }
+    }
+  }
 
   const maxTokens = session.turns.reduce(
     (acc, t) => Math.max(acc, t.tokens.input_tokens + t.tokens.output_tokens),
@@ -587,6 +1048,10 @@ export function buildSessionGraphTopology(params: {
         ? selectedAgentKey.agentKey
         : null;
 
+    const verdictAgentKeys = turn.agents
+      .filter((exec) => isVerifierAgent(exec, agentProfileIndex))
+      .map((exec) => resolveTurnAgentKey(exec));
+
     const turnNodeId = `graph-turn-${turn.id}`;
     nodes.push({
       id: turnNodeId,
@@ -603,8 +1068,12 @@ export function buildSessionGraphTopology(params: {
         heatRatio,
         showTalkLines,
         selectedAgentKey: activeAgentKeyForTurn,
+        globalSelectedAgentKey,
+        globalSelectedAgentName,
+        verdictAgentKeys,
         onInspect,
         onInspectAgent,
+        onJumpToConsultTarget: resolvedJumpToConsultTarget,
       },
     });
 
@@ -613,11 +1082,11 @@ export function buildSessionGraphTopology(params: {
       nodes.push({
         id: gateId,
         type: 'graph-gate',
-        position: { x: x - 92, y: y + 72 },
+        position: { x: x - 107, y: y + 72 },
         draggable: true,
         selectable: false,
         style: TRANSPARENT_NODE_STYLE,
-        data: { label: 'gate · auto' },
+        data: { label: 'select · auto' },
       });
       edges.push({
         id: `edge-${prevSourceId}-${gateId}`,
@@ -681,21 +1150,12 @@ export function buildSessionGraphTopology(params: {
             sourceHandle: 'talk-out',
             target: `graph-turn-${nextTurn.id}`,
             targetHandle: 'talk-in',
-            label: 'Talk',
-            labelStyle: { fill: '#fbbf24', fontSize: 10, fontWeight: 500 },
-            labelBgStyle: {
-              fill: '#121215',
-              fillOpacity: 0.95,
-              stroke: '#eab308',
-              strokeOpacity: 0.35,
-            },
-            labelBgPadding: [6, 2],
-            labelBgBorderRadius: 6,
             className: 'graph-talk-line-edge',
             style: {
-              stroke: '#eab308',
-              strokeWidth: 1.5,
-              strokeDasharray: '4 4',
+              stroke: '#d97706',
+              strokeOpacity: 0.45,
+              strokeWidth: 1.35,
+              strokeDasharray: '3 4',
             },
             data: { isTalkLine: true },
           });
@@ -864,12 +1324,19 @@ function SessionGraphCanvasInner(props: {
     }
     switch (focusTarget.kind) {
       case 'all':
-        void reactFlow.fitView({ padding: 0.16, duration: 240 });
+        void reactFlow.fitView({
+          padding: GRAPH_FIT_PADDING,
+          minZoom: GRAPH_FIT_MIN_ZOOM,
+          maxZoom: GRAPH_FIT_MAX_ZOOM,
+          duration: 240,
+        });
         return;
       case 'turn':
         void reactFlow.fitView({
           nodes: [{ id: `graph-turn-${focusTarget.turnId}` }],
           padding: 0.25,
+          minZoom: GRAPH_FIT_MIN_ZOOM,
+          maxZoom: GRAPH_FIT_MAX_ZOOM,
           duration: 240,
         });
         return;
@@ -881,6 +1348,8 @@ function SessionGraphCanvasInner(props: {
           void reactFlow.fitView({
             nodes: matchingNodes,
             padding: 0.25,
+            minZoom: GRAPH_FIT_MIN_ZOOM,
+            maxZoom: GRAPH_FIT_MAX_ZOOM,
             duration: 240,
           });
         }
@@ -896,14 +1365,19 @@ function SessionGraphCanvasInner(props: {
   const handleResetLayout = useCallback(() => {
     setCustomPositions(new Map());
     if (typeof reactFlow.fitView === 'function') {
-      void reactFlow.fitView({ padding: 0.16, duration: 240 });
+      void reactFlow.fitView({
+        padding: GRAPH_FIT_PADDING,
+        minZoom: GRAPH_FIT_MIN_ZOOM,
+        maxZoom: GRAPH_FIT_MAX_ZOOM,
+        duration: 240,
+      });
     }
   }, [reactFlow]);
 
   return (
     <div
       data-testid="session-graph-canvas"
-      className="relative h-[540px] min-h-[480px] w-full overflow-hidden rounded-xl border border-zinc-800/90 bg-[#0b0b0d]"
+      className="relative h-[clamp(480px,56vh,760px)] min-h-[480px] w-full overflow-hidden rounded-xl border border-zinc-800/90 bg-[#0b0b0d]"
     >
       <div className="absolute right-3 top-3 z-10 flex items-center gap-1.5">
         <button
@@ -933,7 +1407,12 @@ function SessionGraphCanvasInner(props: {
           data-testid="session-graph-fit"
           onClick={() => {
             if (typeof reactFlow.fitView === 'function') {
-              void reactFlow.fitView({ padding: 0.15, duration: 240 });
+              void reactFlow.fitView({
+                padding: GRAPH_FIT_PADDING,
+                minZoom: GRAPH_FIT_MIN_ZOOM,
+                maxZoom: GRAPH_FIT_MAX_ZOOM,
+                duration: 240,
+              });
             }
           }}
           className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-900"
@@ -953,6 +1432,9 @@ function SessionGraphCanvasInner(props: {
           nodesConnectable={false}
           elementsSelectable
           fitView
+          fitViewOptions={GRAPH_FIT_VIEW_OPTIONS}
+          minZoom={0.25}
+          maxZoom={1.5}
           colorMode="dark"
           proOptions={PRO_OPTIONS}
         >
@@ -1040,6 +1522,40 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     [onSelectTurn],
   );
 
+  const handleJumpToConsultTarget = useCallback(
+    (fromTurnId: TurnId, targetName: string) => {
+      const currentTurn = session.turns.find((t) => t.id === fromTurnId);
+      if (currentTurn === undefined) {
+        return;
+      }
+      const match = findTurnForConsultTarget(
+        session.turns,
+        currentTurn,
+        targetName,
+      );
+      if (match === null) {
+        return;
+      }
+      const targetAgentKey = resolveTurnAgentKey(match.agent);
+      onSelectTurn(match.turn.id);
+      setSelectedAgentKey({
+        turnId: match.turn.id,
+        agentKey: targetAgentKey,
+      });
+      setFocusTarget((prev) => ({
+        kind: 'turn',
+        turnId: match.turn.id,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+    },
+    [session.turns, onSelectTurn],
+  );
+
+  const agentParticipation = useMemo<AgentParticipationSummary>(
+    () => computeAgentTurnParticipation(session.turns),
+    [session.turns],
+  );
+
   const inspectedTurn =
     session.turns.find((t) => t.id === selectedTurnId) ??
     session.turns[0] ??
@@ -1076,6 +1592,15 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     };
   }, [inspectedTurn, resolvedSelectedAgent]);
 
+  const selectedAgentTurnCount = useMemo<number>(() => {
+    if (resolvedSelectedAgent === null) {
+      return 0;
+    }
+    return resolveAgentTurnCount(agentParticipation, resolvedSelectedAgent);
+  }, [agentParticipation, resolvedSelectedAgent]);
+
+  const rosterAgents = useAgentRosterStore((state) => state.agents);
+
   const topology = useMemo(
     () =>
       buildSessionGraphTopology({
@@ -1085,8 +1610,10 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         selectedAgentKey: effectiveSelectedAgentKey,
         heatMode,
         showTalkLines,
+        agents: rosterAgents,
         onInspect: handleInspectTurn,
         onInspectAgent: handleInspectAgent,
+        onJumpToConsultTarget: handleJumpToConsultTarget,
       }),
     [
       session,
@@ -1095,8 +1622,10 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       effectiveSelectedAgentKey,
       heatMode,
       showTalkLines,
+      rosterAgents,
       handleInspectTurn,
       handleInspectAgent,
+      handleJumpToConsultTarget,
     ],
   );
 
@@ -1419,13 +1948,22 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
             >
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-semibold text-zinc-100">
                       {resolvedSelectedAgent.agent_name}
                     </span>
                     <span className="rounded border border-zinc-800 bg-[#121215] px-1.5 py-0.5 text-[10px] text-zinc-400">
                       {resolvedSelectedAgent.agent_role}
                     </span>
+                    {selectedAgentTurnCount >= 2 ? (
+                      <span
+                        data-testid="session-graph-same-agent-badge"
+                        className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+                      >
+                        Same agent &middot; active in{' '}
+                        {String(selectedAgentTurnCount)} turns
+                      </span>
+                    ) : null}
                   </div>
                   <span
                     className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${getTurnStatusBadgeClass(resolvedSelectedAgent.status)}`}
@@ -1483,19 +2021,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                           type="button"
                           data-testid={`graph-consult-target-${target}`}
                           onClick={() => {
-                            const targetAgentKey = resolveTurnAgentKey(
-                              match.agent,
-                            );
-                            onSelectTurn(match.turn.id);
-                            setSelectedAgentKey({
-                              turnId: match.turn.id,
-                              agentKey: targetAgentKey,
-                            });
-                            setFocusTarget((prev) => ({
-                              kind: 'turn',
-                              turnId: match.turn.id,
-                              seq: (prev?.seq ?? 0) + 1,
-                            }));
+                            handleJumpToConsultTarget(inspectedTurn.id, target);
                           }}
                           className="inline-flex items-center gap-1 rounded border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300 hover:border-amber-400/60 hover:bg-amber-500/20"
                         >

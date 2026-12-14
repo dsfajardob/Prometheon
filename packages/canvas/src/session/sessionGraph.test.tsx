@@ -1,12 +1,22 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
+import { getViewportForBounds } from '@xyflow/react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Session, TurnId } from '@prometheon/contracts';
-import { createStarterSessions } from '@prometheon/domain';
+import type { AgentProfile, Session, TurnId } from '@prometheon/contracts';
+import {
+  createStarterAgents,
+  createStarterSessions,
+  useAgentRosterStore,
+} from '@prometheon/domain';
 import {
   GRAPH_COLUMN_SPACING,
+  GRAPH_FIT_MAX_ZOOM,
+  GRAPH_FIT_MIN_ZOOM,
+  GRAPH_FIT_PADDING,
   GRAPH_ORIGIN_X,
+  GRAPH_ORIGIN_Y,
+  GRAPH_ROW_SPACING,
   GRAPH_TURN_CARD_WIDTH,
   SessionGraphView,
   buildSessionGraphTopology,
@@ -60,6 +70,7 @@ function GraphHarness(props: {
 describe('SessionGraphView layout & interactivity (1440x900)', () => {
   afterEach(() => {
     cleanup();
+    useAgentRosterStore.getState().reset();
   });
 
   it('positions Turn, Gate, Start, and End nodes without horizontal overlap and routes talk lines on dedicated bottom handles', () => {
@@ -95,15 +106,21 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     }
 
     // Verify no gate node overlaps any turn node [x, x + GRAPH_TURN_CARD_WIDTH] on the same row
+    expect(GRAPH_ROW_SPACING).toBe(430);
     const estimatedGateWidth = 64;
     for (const gate of gateNodes) {
       expect(gate.draggable).toBe(true);
-      const gateRow = Math.floor((gate.position.y - 48) / 330);
+      expect(gate.data.label).toBe('select · auto');
+      const gateRow = Math.floor(
+        (gate.position.y - GRAPH_ORIGIN_Y) / GRAPH_ROW_SPACING,
+      );
       const gateLeft = gate.position.x;
       const gateRight = gate.position.x + estimatedGateWidth;
 
       for (const turn of turnNodes) {
-        const turnRow = Math.floor((turn.position.y - 48) / 330);
+        const turnRow = Math.floor(
+          (turn.position.y - GRAPH_ORIGIN_Y) / GRAPH_ROW_SPACING,
+        );
         if (turnRow !== gateRow) {
           continue;
         }
@@ -112,6 +129,12 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
         const overlapsHorizontally =
           gateLeft < turnRight && gateRight > turnLeft;
         expect(overlapsHorizontally).toBe(false);
+        if (gateRight <= turnLeft) {
+          expect(turnLeft - gateRight).toBeGreaterThanOrEqual(40);
+        }
+        if (gateLeft >= turnRight) {
+          expect(gateLeft - turnRight).toBeGreaterThanOrEqual(40);
+        }
       }
     }
 
@@ -128,16 +151,18 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
       expect(GRAPH_COLUMN_SPACING - GRAPH_TURN_CARD_WIDTH).toBe(150);
     }
 
-    // Verify talk-* edges use talk-out -> talk-in and smooth default curve distinct from main out -> in handoff
+    // Verify talk-* edges use talk-out -> talk-in and sober muted amber curve without loud Talk label banner
     const talkEdges = topology.edges.filter((e) => e.id.startsWith('talk-'));
     expect(talkEdges.length).toBeGreaterThan(0);
     for (const talkEdge of talkEdges) {
       expect(talkEdge.type).toBe('default');
       expect(talkEdge.sourceHandle).toBe('talk-out');
       expect(talkEdge.targetHandle).toBe('talk-in');
-      expect(talkEdge.label).toBe('Talk');
-      expect(talkEdge.style?.stroke).toBe('#eab308');
-      expect(talkEdge.style?.strokeDasharray).toBe('4 4');
+      expect(talkEdge.label).toBeUndefined();
+      expect(talkEdge.style?.stroke).toBe('#d97706');
+      expect(talkEdge.style?.strokeOpacity).toBe(0.45);
+      expect(talkEdge.style?.strokeWidth).toBe(1.35);
+      expect(talkEdge.style?.strokeDasharray).toBe('3 4');
     }
 
     const forwardEdges = topology.edges.filter(
@@ -288,5 +313,447 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Graph' }));
     expect(screen.getByTestId('session-graph-canvas')).toBeDefined();
+  });
+
+  it('renders readable dev-loop Router mini-flow and connected bottom consult chips that navigate on click', () => {
+    const session = makeStarterCalcSession();
+    const onSelectTurnSpy = vi.fn<(turnId: TurnId) => void>();
+    render(
+      <GraphHarness
+        session={session}
+        initialTurnId="trn_calc_1"
+        onSelectTurnSpy={onSelectTurnSpy}
+      />,
+    );
+
+    // Every loop turn renders explicit Router pill and retains agent testids
+    expect(
+      screen.getByTestId('session-graph-loop-router-trn_calc_r1').textContent,
+    ).toContain('Router');
+    expect(
+      screen.getByTestId('session-graph-loop-router-trn_calc_3').textContent,
+    ).toContain('Router');
+    expect(
+      screen.getByTestId('graph-turn-agent-trn_calc_3-agt_starter_backend'),
+    ).toBeDefined();
+    expect(
+      screen.getByTestId('graph-turn-agent-trn_calc_3-agt_starter_frontend'),
+    ).toBeDefined();
+    expect(
+      screen.getByTestId('graph-turn-agent-trn_calc_3-agt_starter_qa'),
+    ).toBeDefined();
+    expect(
+      screen.getByTestId('session-graph-loop-workers-trn_calc_3').textContent,
+    ).toContain('Backend Dev');
+    expect(
+      screen.getByTestId('session-graph-loop-verifiers-trn_calc_3').textContent,
+    ).toContain('QA');
+
+    // Noisy inline "consults ..." text is replaced by bottom consult strip with vertical dotted connector ticks
+    const turn2Node = screen.getByTestId('graph-node-trn_calc_2');
+    expect(turn2Node.textContent).not.toContain('consults ');
+    const consultStrip2 = screen.getByTestId('graph-turn-consult-strip-trn_calc_2');
+    expect(
+      consultStrip2.querySelectorAll('.border-dotted.border-amber-500\\/60')
+        .length,
+    ).toBeGreaterThan(0);
+
+    // Toggling talk lines off hides the vertical dotted connector ticks while preserving chips
+    fireEvent.click(screen.getByTestId('graph-toggle-talk-lines'));
+    expect(
+      consultStrip2.querySelectorAll('.border-dotted.border-amber-500\\/60'),
+    ).toHaveLength(0);
+    fireEvent.click(screen.getByTestId('graph-toggle-talk-lines'));
+    expect(
+      consultStrip2.querySelectorAll('.border-dotted.border-amber-500\\/60')
+        .length,
+    ).toBeGreaterThan(0);
+
+    // Clicking a bottom consult chip jumps to & inspects the target agent's turn
+    const backendChip = screen.getByTestId(
+      'graph-turn-consult-chip-trn_calc_2-Backend Dev',
+    );
+    expect(backendChip.textContent).toContain('Backend Dev');
+    fireEvent.click(backendChip);
+
+    expect(onSelectTurnSpy).toHaveBeenCalledWith('trn_calc_r1');
+    expect(
+      screen.getByTestId('graph-inspector-strip').textContent,
+    ).toContain('R1 Core Engine & Keypad');
+    expect(
+      screen.getByTestId('graph-agent-detail-panel').textContent,
+    ).toContain('Backend Dev');
+  });
+
+  it('highlights same-agent identity across turns and consult chips with active turn badge for PM, Architect, and Backend Dev', () => {
+    const baseSession = makeStarterCalcSession();
+    // Extend PM participation to 3 turns (working in trn_calc_1 + consulted in trn_calc_3 + working in trn_calc_5)
+    const multiPmSession: Session = {
+      ...baseSession,
+      turns: baseSession.turns.map((turn) => {
+        if (turn.id === 'trn_calc_3') {
+          return {
+            ...turn,
+            agents: turn.agents.map((exec) =>
+              exec.agent_name === 'QA'
+                ? { ...exec, consult_targets: ['PM'] }
+                : exec,
+            ),
+          };
+        }
+        if (turn.id === 'trn_calc_5') {
+          const pmExec = baseSession.turns[0]?.agents.find(
+            (a) => a.agent_name === 'PM',
+          );
+          if (pmExec !== undefined) {
+            return {
+              ...turn,
+              agents: [
+                ...turn.agents,
+                { ...pmExec, status: 'Pending', consult_targets: [] },
+              ],
+            };
+          }
+        }
+        return turn;
+      }),
+    };
+
+    // In starter session, PM is active in only 1 turn -> no same-agent badge
+    render(<GraphHarness session={baseSession} initialTurnId="trn_calc_1" />);
+    fireEvent.click(
+      screen.getByTestId('graph-turn-agent-trn_calc_1-agt_starter_pm'),
+    );
+    expect(screen.queryByTestId('session-graph-same-agent-badge')).toBeNull();
+    cleanup();
+
+    render(<GraphHarness session={multiPmSession} initialTurnId="trn_calc_1" />);
+
+    // 1. PM active in 3 turns -> badge + cross-turn card & consult chip highlight
+    fireEvent.click(
+      screen.getByTestId('graph-turn-agent-trn_calc_1-agt_starter_pm'),
+    );
+    expect(
+      screen.getByTestId('session-graph-same-agent-badge').textContent,
+    ).toContain('Same agent · active in 3 turns');
+    expect(
+      screen.getByTestId('graph-turn-agent-trn_calc_5-agt_starter_pm').className,
+    ).toContain('ring-amber-400/50');
+    expect(
+      screen.getByTestId('graph-turn-consult-chip-trn_calc_3-PM').className,
+    ).toContain('ring-amber-400/50');
+
+    // 2. Architect active in 2 turns -> badge + Turn 2 working card + Turn 1 consult chip highlight
+    fireEvent.click(
+      screen.getByTestId('graph-turn-agent-trn_calc_1-agt_starter_architect'),
+    );
+    expect(
+      screen.getByTestId('session-graph-same-agent-badge').textContent,
+    ).toContain('Same agent · active in 2 turns');
+    expect(
+      screen.getByTestId('graph-turn-agent-trn_calc_2-agt_starter_architect')
+        .className,
+    ).toContain('ring-amber-400/50');
+    expect(
+      screen.getByTestId('graph-turn-consult-chip-trn_calc_1-Architect')
+        .className,
+    ).toContain('ring-amber-400/50');
+
+    // 3. Backend Dev active in 4 turns -> badge + R2/3 working cards + Turn 2 consult chip highlight
+    fireEvent.click(
+      screen.getByTestId('graph-turn-agent-trn_calc_r1-agt_starter_backend'),
+    );
+    expect(
+      screen.getByTestId('session-graph-same-agent-badge').textContent,
+    ).toContain('Same agent · active in 4 turns');
+    expect(
+      screen.getByTestId('graph-turn-agent-trn_calc_r2-agt_starter_backend')
+        .className,
+    ).toContain('ring-amber-400/50');
+    expect(
+      screen.getByTestId('graph-turn-agent-trn_calc_3-agt_starter_backend')
+        .className,
+    ).toContain('ring-amber-400/50');
+    expect(
+      screen.getByTestId('graph-turn-consult-chip-trn_calc_2-Backend Dev')
+        .className,
+    ).toContain('ring-amber-400/50');
+  });
+
+  it('maintains zero bounding-box collisions and readable fitView zoom across 1280x800, 1440x900, 1920x1080, and 2560x1440', () => {
+    const session = makeStarterCalcSession();
+    const topology = buildSessionGraphTopology({
+      session,
+      filterMode: 'ALL',
+      selectedTurnId: session.turns[0]?.id ?? null,
+      heatMode: 'none',
+      showTalkLines: true,
+      onInspect: () => {},
+      onInspectAgent: () => {},
+    });
+
+    interface NodeRect {
+      readonly id: string;
+      readonly left: number;
+      readonly top: number;
+      readonly right: number;
+      readonly bottom: number;
+    }
+
+    const rects: NodeRect[] = topology.nodes.map((node) => {
+      if (node.type === 'graph-turn') {
+        const hasLoop =
+          node.data.turn.loop_label !== null &&
+          node.data.turn.loop_label !== undefined &&
+          node.data.turn.loop_label.trim().length > 0;
+        const hasConsults = node.data.turn.agents.some(
+          (a) => a.consult_targets.length > 0,
+        );
+        // Conservative tall bounds covering dev-loop + consult strips
+        const estimatedHeight = hasLoop
+          ? hasConsults
+            ? 320
+            : 270
+          : hasConsults
+            ? 240
+            : 190;
+        return {
+          id: node.id,
+          left: node.position.x,
+          top: node.position.y,
+          right: node.position.x + GRAPH_TURN_CARD_WIDTH,
+          bottom: node.position.y + estimatedHeight,
+        };
+      }
+      if (node.type === 'graph-gate') {
+        return {
+          id: node.id,
+          left: node.position.x,
+          top: node.position.y,
+          right: node.position.x + 64,
+          bottom: node.position.y + 56,
+        };
+      }
+      return {
+        id: node.id,
+        left: node.position.x,
+        top: node.position.y,
+        right: node.position.x + 74,
+        bottom: node.position.y + 34,
+      };
+    });
+
+    // Pairwise non-collision across every node on the graph
+    for (let i = 0; i < rects.length; i += 1) {
+      const a = rects[i];
+      if (a === undefined) {
+        continue;
+      }
+      for (let j = i + 1; j < rects.length; j += 1) {
+        const b = rects[j];
+        if (b === undefined) {
+          continue;
+        }
+        const overlaps =
+          a.left < b.right &&
+          a.right > b.left &&
+          a.top < b.bottom &&
+          a.bottom > b.top;
+        expect(overlaps).toBe(false);
+      }
+    }
+
+    // Verify generous vertical clearance between Row 0 bottom and Row 1 top for next-round routing
+    const row0Bottom = Math.max(
+      ...rects
+        .filter((r) => r.top === GRAPH_ORIGIN_Y)
+        .map((r) => r.bottom),
+    );
+    const row1Top = Math.min(
+      ...rects
+        .filter((r) => r.top >= GRAPH_ORIGIN_Y + GRAPH_ROW_SPACING)
+        .map((r) => r.top),
+    );
+    expect(row1Top - row0Bottom).toBeGreaterThanOrEqual(100);
+
+    const minX = Math.min(...rects.map((r) => r.left));
+    const minY = Math.min(...rects.map((r) => r.top));
+    const maxX = Math.max(...rects.map((r) => r.right));
+    const maxY = Math.max(...rects.map((r) => r.bottom));
+    const bounds = {
+      x: minX,
+      y: minY,
+      width: maxX - minX,
+      height: maxY - minY,
+    };
+
+    const resolutions: ReadonlyArray<{
+      readonly width: number;
+      readonly height: number;
+    }> = [
+      { width: 1280, height: 800 },
+      { width: 1440, height: 900 },
+      { width: 1920, height: 1080 },
+      { width: 2560, height: 1440 },
+    ];
+
+    let previousZoom = 0;
+    for (const res of resolutions) {
+      Object.defineProperty(window, 'innerWidth', {
+        writable: true,
+        configurable: true,
+        value: res.width,
+      });
+      Object.defineProperty(window, 'innerHeight', {
+        writable: true,
+        configurable: true,
+        value: res.height,
+      });
+
+      render(<GraphHarness session={session} />);
+      expect(screen.getByTestId('session-graph-canvas')).toBeDefined();
+      expect(screen.getByTestId('session-graph-fit')).toBeDefined();
+
+      const canvasWidth = res.width - 260;
+      const canvasHeight = Math.min(
+        760,
+        Math.max(480, Math.round(res.height * 0.56)),
+      );
+      const viewport = getViewportForBounds(
+        bounds,
+        canvasWidth,
+        canvasHeight,
+        GRAPH_FIT_MIN_ZOOM,
+        GRAPH_FIT_MAX_ZOOM,
+        GRAPH_FIT_PADDING,
+      );
+
+      expect(viewport.zoom).toBeGreaterThanOrEqual(0.35);
+      expect(viewport.zoom).toBeLessThanOrEqual(GRAPH_FIT_MAX_ZOOM);
+      expect(viewport.zoom).toBeGreaterThanOrEqual(previousZoom);
+      previousZoom = viewport.zoom;
+
+      // Projected graph fits cleanly within the canvas bounds with zero clipping
+      const projectedLeft = viewport.x + bounds.x * viewport.zoom;
+      const projectedTop = viewport.y + bounds.y * viewport.zoom;
+      const projectedRight =
+        viewport.x + (bounds.x + bounds.width) * viewport.zoom;
+      const projectedBottom =
+        viewport.y + (bounds.y + bounds.height) * viewport.zoom;
+
+      expect(projectedLeft).toBeGreaterThanOrEqual(-1);
+      expect(projectedTop).toBeGreaterThanOrEqual(-1);
+      expect(projectedRight).toBeLessThanOrEqual(canvasWidth + 1);
+      expect(projectedBottom).toBeLessThanOrEqual(canvasHeight + 1);
+
+      cleanup();
+    }
+  });
+
+  it('resolves loop verifier stage strictly via output_contract.kind === verdict from registry and roster, never hardcoded names or roles', () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const qaTemplate = starterAgents.find((a) => a.id === 'agt_starter_qa');
+    const backendTemplate = starterAgents.find(
+      (a) => a.id === 'agt_starter_backend',
+    );
+    if (qaTemplate === undefined || backendTemplate === undefined) {
+      throw new Error('Expected starter QA and Backend templates');
+    }
+
+    // 1. Custom "Release Gatekeeper" with NO qa/verifier/reviewer in name/role, but verdict contract -> verifier!
+    const gatekeeperAgent: AgentProfile = {
+      ...qaTemplate,
+      id: 'agt_custom_gatekeeper',
+      name: 'Release Gatekeeper',
+      role: 'Release Signoff',
+      output_contract: { kind: 'verdict' },
+    };
+
+    // 2. Agent literally named "QA" / role "Qa", but with code output_contract -> stays in workers!
+    const fakeQaCoderAgent: AgentProfile = {
+      ...backendTemplate,
+      id: 'agt_fake_qa_coder',
+      name: 'QA',
+      role: 'Qa',
+      output_contract: { kind: 'code', check_command: 'pnpm test' },
+    };
+
+    useAgentRosterStore.setState({
+      agents: [gatekeeperAgent, fakeQaCoderAgent],
+    });
+
+    const baseSession = makeStarterCalcSession();
+    const customSession: Session = {
+      ...baseSession,
+      turns: baseSession.turns.map((turn) => {
+        if (turn.id === 'trn_calc_r1') {
+          const workerExec = turn.agents[0];
+          if (workerExec === undefined) {
+            return turn;
+          }
+          // Case A: resolved by agent_id ('agt_custom_gatekeeper') + Case B: fake name 'QA' resolved to code contract
+          return {
+            ...turn,
+            agents: [
+              workerExec,
+              {
+                ...workerExec,
+                agent_id: 'agt_fake_qa_coder',
+                agent_name: 'QA',
+                agent_role: 'Qa',
+              },
+              {
+                ...workerExec,
+                agent_id: 'agt_custom_gatekeeper',
+                agent_name: 'Release Gatekeeper',
+                agent_role: 'Release Signoff',
+              },
+            ],
+          };
+        }
+        if (turn.id === 'trn_calc_r2') {
+          const workerExec = turn.agents[0];
+          if (workerExec === undefined) {
+            return turn;
+          }
+          // Case C: agent_id is null -> resolved by profile.name ('Release Gatekeeper') in roster
+          return {
+            ...turn,
+            agents: [
+              workerExec,
+              {
+                ...workerExec,
+                agent_id: null,
+                agent_name: 'Release Gatekeeper',
+                agent_role: 'Ops',
+              },
+            ],
+          };
+        }
+        return turn;
+      }),
+    };
+
+    render(<GraphHarness session={customSession} initialTurnId="trn_calc_r1" />);
+
+    const r1Workers = screen.getByTestId(
+      'session-graph-loop-workers-trn_calc_r1',
+    );
+    const r1Verifiers = screen.getByTestId(
+      'session-graph-loop-verifiers-trn_calc_r1',
+    );
+    expect(r1Workers.textContent).toContain('Backend Dev');
+    expect(r1Workers.textContent).toContain('QA');
+    expect(r1Verifiers.textContent).toContain('Release Gatekeeper');
+    expect(r1Verifiers.textContent).not.toContain('QA');
+
+    const r2Workers = screen.getByTestId(
+      'session-graph-loop-workers-trn_calc_r2',
+    );
+    const r2Verifiers = screen.getByTestId(
+      'session-graph-loop-verifiers-trn_calc_r2',
+    );
+    expect(r2Workers.textContent).toContain('Backend Dev');
+    expect(r2Verifiers.textContent).toContain('Release Gatekeeper');
   });
 });
