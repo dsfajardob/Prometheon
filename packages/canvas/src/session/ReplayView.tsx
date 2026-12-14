@@ -6,12 +6,20 @@ import type { ReplayAgentState, ReplayTurnState } from '@prometheon/domain';
 import {
   CheckCircle2,
   Maximize2,
+  Minus,
   Pause,
   Play,
+  Plus,
   Square,
   User,
 } from 'lucide-react';
+import { Button, SectionHeading } from '@prometheon/ui';
 import { formatClockTime } from './sessionFormatters';
+
+const HUD_BUTTON_CLASS =
+  'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
+const HUD_ICON_BUTTON_CLASS =
+  'inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
 
 export interface ReplayViewProps {
   readonly session: Session;
@@ -20,9 +28,9 @@ export interface ReplayViewProps {
 function getReplayTurnBoxClass(state: ReplayTurnState): string {
   switch (state) {
     case 'done':
-      return 'border-status-success/45 bg-status-success/8';
+      return 'border-border bg-card shadow-card';
     case 'active':
-      return 'border-status-warning/50 bg-status-warning/10';
+      return 'border-border bg-card shadow-card ring-1 ring-status-warning/50';
     case 'pending':
       return 'border-border bg-card opacity-55';
     default: {
@@ -87,32 +95,31 @@ export function ReplayView(props: ReplayViewProps): ReactElement {
   return (
     <div
       data-testid="session-view-replay"
-      className="mx-auto max-w-6xl space-y-4 px-6 py-5 text-foreground"
+      className="mx-auto max-w-6xl space-y-4 px-6 pt-4 pb-12 text-foreground"
     >
-      <p className="text-xs text-muted-foreground">
-        The session as it went, from what was stored. Nothing runs again.
-      </p>
-
       {/* Controls row */}
-      <div className="flex items-center gap-4">
-        <button
-          type="button"
-          data-testid="replay-play-toggle"
+      <div
+        className="flex items-center gap-4"
+        title="The session as it went, from what was stored. Nothing runs again."
+      >
+        <Button
+          variant="secondary"
+          testId="replay-play-toggle"
           onClick={handleTogglePlay}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-card-foreground shadow-2xs hover:border-border-strong hover:bg-accent"
+          className="shrink-0"
         >
           {isPlaying ? (
             <>
-              <Pause className="h-3.5 w-3.5" />
+              <Pause />
               Pause
             </>
           ) : (
             <>
-              <Play className="h-3.5 w-3.5" />
+              <Play />
               Play
             </>
           )}
-        </button>
+        </Button>
 
         <input
           type="range"
@@ -134,7 +141,7 @@ export function ReplayView(props: ReplayViewProps): ReactElement {
 
         <span
           data-testid="replay-clock"
-          className="shrink-0 font-mono text-xs tabular-nums text-secondary-foreground"
+          className="shrink-0 text-xs tabular-nums text-muted-foreground"
         >
           {formatClockTime(snapshot.currentTimestampMs)}
         </span>
@@ -143,17 +150,41 @@ export function ReplayView(props: ReplayViewProps): ReactElement {
       {/* Split panel */}
       <div className="grid grid-cols-12 gap-5">
         {/* Left: Visual Session Graph mini-map */}
-        <div className="relative col-span-8 min-h-[420px] overflow-hidden rounded-xl border border-border bg-canvas p-4">
-          <div className="absolute right-3 top-3 z-10 flex items-center gap-1.5">
+        <div className="relative col-span-8 min-h-[420px] overflow-hidden rounded-lg border border-border bg-canvas p-4">
+          <div className="absolute top-3 right-3 z-10 flex items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 shadow-pop backdrop-blur-md">
             <button
               type="button"
               onClick={() => {
                 setZoomScale(1);
               }}
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-popover px-2 py-1 text-[11px] text-popover-foreground shadow-2xs hover:bg-accent"
+              className={HUD_BUTTON_CLASS}
             >
-              <Maximize2 className="h-3 w-3" />
+              <Maximize2 className="size-3" />
               Fit
+            </button>
+            <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />
+            <button
+              type="button"
+              aria-label="Zoom out replay map"
+              onClick={() => {
+                setZoomScale((z) => Math.max(0.7, Math.round((z - 0.1) * 10) / 10));
+              }}
+              className={HUD_ICON_BUTTON_CLASS}
+            >
+              <Minus className="size-3" />
+            </button>
+            <span className="min-w-9 text-center text-[11px] tabular-nums text-muted-foreground">
+              {`${String(Math.round(zoomScale * 100))}%`}
+            </span>
+            <button
+              type="button"
+              aria-label="Zoom in replay map"
+              onClick={() => {
+                setZoomScale((z) => Math.min(1.4, Math.round((z + 0.1) * 10) / 10));
+              }}
+              className={HUD_ICON_BUTTON_CLASS}
+            >
+              <Plus className="size-3" />
             </button>
           </div>
 
@@ -162,9 +193,9 @@ export function ReplayView(props: ReplayViewProps): ReactElement {
               transform: `scale(${String(zoomScale)})`,
               transformOrigin: 'top left',
             }}
-            className="flex flex-wrap items-center gap-3 pt-4"
+            className="flex flex-wrap items-center gap-3 pt-12"
           >
-            <div className="flex h-8 w-14 items-center justify-center rounded-lg border border-border bg-card text-[10px] text-muted-foreground shadow-2xs">
+            <div className="flex h-8 w-14 items-center justify-center rounded-lg border border-border bg-card text-[10px] text-muted-foreground shadow-card">
               <Play className="mr-1 h-2.5 w-2.5" />
             </div>
 
@@ -172,7 +203,7 @@ export function ReplayView(props: ReplayViewProps): ReactElement {
               <div key={entry.turn.id} className="flex items-center gap-2">
                 <span className="h-px w-4 bg-border-strong" />
                 <div
-                  className={`min-w-[138px] rounded-xl border p-2.5 text-xs shadow-2xs transition-opacity ${getReplayTurnBoxClass(entry.state)}`}
+                  className={`min-w-[138px] rounded-lg border p-2.5 text-xs transition-opacity ${getReplayTurnBoxClass(entry.state)}`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-medium text-foreground">
@@ -183,12 +214,12 @@ export function ReplayView(props: ReplayViewProps): ReactElement {
                     ) : entry.state === 'active' ? (
                       <span className="h-2 w-2 rounded-full bg-status-warning" />
                     ) : (
-                      <span className="h-2 w-2 rounded-full border border-border-strong" />
+                      <span className="size-2 rounded-full bg-status-idle" />
                     )}
                   </div>
 
                   {entry.turn.human_gate ? (
-                    <div className="mt-2 flex items-center gap-1.5 rounded border border-border bg-muted px-2 py-1 text-[10px] text-muted-foreground">
+                    <div className="mt-2 flex items-center gap-1.5 rounded-sm bg-secondary px-2 py-1 text-[10px] text-muted-foreground">
                       <User className="h-3 w-3" />
                       <span>Human gate</span>
                     </div>
@@ -205,7 +236,7 @@ export function ReplayView(props: ReplayViewProps): ReactElement {
                           onMouseLeave={() => {
                             setHoveredAgent(null);
                           }}
-                          className="flex items-center gap-1 rounded border border-border bg-muted px-1.5 py-1 text-[10px] text-secondary-foreground"
+                          className="flex items-center gap-1 rounded-sm bg-secondary px-1.5 py-1 text-[10px] text-secondary-foreground"
                         >
                           <span
                             className={`h-1.5 w-1.5 rounded-full ${
@@ -225,7 +256,7 @@ export function ReplayView(props: ReplayViewProps): ReactElement {
                 {idx === snapshot.turns.length - 1 ? (
                   <>
                     <span className="h-px w-4 bg-border-strong" />
-                    <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground shadow-2xs">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground shadow-card">
                       <Square className="h-3 w-3" />
                     </div>
                   </>
@@ -235,42 +266,17 @@ export function ReplayView(props: ReplayViewProps): ReactElement {
           </div>
 
           {hoveredAgent !== null ? (
-            <div className="mt-4 inline-block rounded-lg border border-border bg-popover px-2.5 py-1 text-[11px] text-popover-foreground shadow">
+            <div className="mt-4 inline-block rounded-md border border-border bg-popover px-2.5 py-1 text-[11px] text-popover-foreground shadow-pop">
               {hoveredAgent}
             </div>
           ) : null}
-
-          <div className="absolute bottom-3 left-3 flex flex-col overflow-hidden rounded-lg border border-border bg-popover shadow-2xs">
-            <button
-              type="button"
-              aria-label="Zoom in replay map"
-              onClick={() => {
-                setZoomScale((z) => Math.min(1.4, Math.round((z + 0.1) * 10) / 10));
-              }}
-              className="border-b border-border px-2.5 py-1 text-xs text-popover-foreground hover:bg-accent"
-            >
-              +
-            </button>
-            <button
-              type="button"
-              aria-label="Zoom out replay map"
-              onClick={() => {
-                setZoomScale((z) => Math.max(0.7, Math.round((z - 0.1) * 10) / 10));
-              }}
-              className="px-2.5 py-1 text-xs text-popover-foreground hover:bg-accent"
-            >
-              -
-            </button>
-          </div>
         </div>
 
         {/* Right: Review runs + cards status feed */}
         <div className="col-span-4 space-y-4">
           <div>
-            <h3 className="text-xs font-medium text-secondary-foreground">
-              Review runs
-            </h3>
-            <ul className="mt-2 space-y-1.5 text-xs">
+            <SectionHeading title="Review runs" />
+            <ul className="mt-1 space-y-1.5 text-xs">
               {snapshot.agents.length === 0 ? (
                 <li className="text-muted-foreground">
                   No agent runs recorded yet.
@@ -298,10 +304,12 @@ export function ReplayView(props: ReplayViewProps): ReactElement {
             </ul>
           </div>
 
-          <div className="border-t border-border pt-3">
-            <div className="mb-2 text-[11px] font-medium tabular-nums text-muted-foreground">
-              Completed cards ({String(snapshot.cardsDoneCount)})
-            </div>
+          <div>
+            <SectionHeading
+              title="Completed cards"
+              count={snapshot.cardsDoneCount}
+              className="mb-1"
+            />
             <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1 text-[11px]">
               {snapshot.completedCards.length === 0 ? (
                 <p className="text-muted-foreground">
@@ -313,7 +321,7 @@ export function ReplayView(props: ReplayViewProps): ReactElement {
                     key={card.id}
                     className="flex items-baseline gap-2 text-secondary-foreground"
                   >
-                    <span className="font-mono text-muted-foreground">
+                    <span className="shrink-0 font-mono whitespace-nowrap text-muted-foreground">
                       {card.code}
                     </span>
                     <span className="truncate">{card.title}</span>
