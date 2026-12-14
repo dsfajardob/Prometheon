@@ -150,6 +150,20 @@ const TURN_CONTAINER_TONES: readonly TurnContainerTone[] = [
   'sky',
 ];
 
+/**
+ * Tint of the step at `stepIndex` (its position in step order). The canvas step
+ * frames and the Step DAG timeline both use it, so a step reads as the same
+ * thing in both places.
+ */
+export function getTurnContainerTone(stepIndex: number): TurnContainerTone {
+  const safeIndex = Number.isFinite(stepIndex)
+    ? Math.max(0, Math.trunc(stepIndex))
+    : 0;
+  return (
+    TURN_CONTAINER_TONES[safeIndex % TURN_CONTAINER_TONES.length] ?? 'slate'
+  );
+}
+
 export const TURN_GROUP_PAD_X: number = 28;
 export const TURN_GROUP_PAD_TOP: number = 54;
 export const TURN_GROUP_PAD_BOTTOM: number = 24;
@@ -1593,8 +1607,7 @@ function computeTurnGroupContainersInternal(
 
     const footerHeight =
       consultAgentNames.length > 0 ? TURN_GROUP_CONSULT_FOOTER_HEIGHT : 0;
-    const tone =
-      TURN_CONTAINER_TONES[index % TURN_CONTAINER_TONES.length] ?? 'slate';
+    const tone = getTurnContainerTone(index);
     const rawWidth = maxRight - minX + TURN_GROUP_PAD_X * 2;
     const rawHeight =
       maxBottom -
@@ -1702,8 +1715,7 @@ function computeTurnGroupContainersInternal(
       }
     }
 
-    const tone =
-      TURN_CONTAINER_TONES[index % TURN_CONTAINER_TONES.length] ?? 'slate';
+    const tone = getTurnContainerTone(index);
     slots[index] = {
       turn: { ...turn },
       tone,
