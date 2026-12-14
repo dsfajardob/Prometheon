@@ -14,7 +14,7 @@ import type {
 } from '@prometheon/contracts';
 import { createStarterAgents, useFlowGraphStore } from '@prometheon/domain';
 import { ErrorBanner, isEditableElementFocused } from '@prometheon/ui';
-import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { FlowCanvas } from '../FlowCanvas';
 import { LazyInspectorHost } from '../LazyInspectorHost';
 import { WorkbenchToolbar } from '../WorkbenchToolbar';
@@ -22,7 +22,6 @@ import { FlowConfigModal } from './FlowConfigModal';
 import { FlowGraphListView } from './FlowGraphListView';
 import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
 import type { FlowPaletteNodeKind } from './FlowGraphPaletteSidebar';
-import { FlowTurnsStrip } from './FlowTurnsStrip';
 import { FlowUpperTimelineHeader } from './FlowUpperTimelineHeader';
 import { StepInspectorDrawer } from './StepInspectorDrawer';
 import {
@@ -233,6 +232,11 @@ export function DedicatedFlowGraphView(
     [flowId, onChangeTurnFilter],
   );
 
+  const handleShowAllSteps = useCallback((): void => {
+    setActiveRoundFilter(null);
+    onChangeTurnFilter(null);
+  }, [onChangeTurnFilter]);
+
   const handleSelectRoundFilter = useCallback(
     (roundId: string | null): void => {
       setActiveRoundFilter(roundId);
@@ -378,26 +382,14 @@ export function DedicatedFlowGraphView(
         onSelectTurn={handleTimelineSelectStep}
         activeRoundFilter={effectiveRoundFilter}
         onSelectRound={handleSelectRoundFilter}
-      />
-
-      <FlowTurnsStrip
-        activeTurnFilter={activeTurnFilter}
-        onChangeTurnFilter={handleSelectTurnFilter}
-        activeRoundFilter={effectiveRoundFilter}
-        onChangeRoundFilter={handleSelectRoundFilter}
-        edgeMode={edgeMode}
-        edgeInteraction={edgeInteraction}
-        onChangeEdgeMode={onChangeEdgeMode}
-        onChangeEdgeInteraction={onChangeEdgeInteraction}
-        hideTalkLines={hideTalkLines}
-        onToggleHideTalkLines={onToggleHideTalkLines}
-        showRightViewControls
+        onShowAllSteps={handleShowAllSteps}
+        onStepAdded={handleSelectStep}
       />
 
       <main className="relative flex min-h-0 flex-1 overflow-hidden">
         {bannerMessages.length > 0 ? (
-          <div className="pointer-events-none absolute inset-x-0 top-3 z-40 flex justify-center px-4">
-            <div className="pointer-events-auto w-full max-w-xl shadow-lg">
+          <div className="pointer-events-none absolute inset-x-0 top-14 z-40 flex justify-center px-4">
+            <div className="pointer-events-auto w-full max-w-xl rounded-lg shadow-pop">
               <ErrorBanner
                 title={bannerTitle}
                 messages={bannerMessages}
@@ -416,35 +408,34 @@ export function DedicatedFlowGraphView(
           />
         ) : null}
 
-        {viewMode === 'graph' ? (
-          <button
-            type="button"
-            data-testid="flow-toggle-palette-sidebar"
-            aria-label={
-              isPaletteCollapsed
-                ? 'Expand palette sidebar'
-                : 'Collapse palette sidebar'
-            }
-            aria-expanded={!isPaletteCollapsed}
-            title={
-              isPaletteCollapsed
-                ? 'Expand palette sidebar'
-                : 'Collapse palette sidebar'
-            }
-            onClick={(): void => {
-              setIsPaletteCollapsed((prev) => !prev);
-            }}
-            className="flex h-full w-5 shrink-0 cursor-pointer items-center justify-center border-r border-border bg-sidebar text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-          >
-            {isPaletteCollapsed ? (
-              <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-          </button>
-        ) : null}
-
         <div className="relative min-h-0 min-w-0 flex-1">
+          {viewMode === 'graph' ? (
+            <button
+              type="button"
+              data-testid="flow-toggle-palette-sidebar"
+              aria-label={
+                isPaletteCollapsed
+                  ? 'Expand palette sidebar'
+                  : 'Collapse palette sidebar'
+              }
+              aria-expanded={!isPaletteCollapsed}
+              title={
+                isPaletteCollapsed
+                  ? 'Show agents & nodes'
+                  : 'Hide agents & nodes'
+              }
+              onClick={(): void => {
+                setIsPaletteCollapsed((prev) => !prev);
+              }}
+              className="absolute top-1/2 left-0 z-30 flex h-10 w-4 -translate-y-1/2 cursor-pointer items-center justify-center rounded-r-md bg-sidebar text-muted-foreground/70 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              {isPaletteCollapsed ? (
+                <ChevronRight className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <ChevronLeft className="h-3 w-3" aria-hidden="true" />
+              )}
+            </button>
+          ) : null}
           {viewMode === 'graph' ? (
             <div className="absolute inset-0">
               <FlowCanvas
@@ -455,6 +446,9 @@ export function DedicatedFlowGraphView(
                 selectedStepId={selectedStepId}
                 activeRoundFilter={effectiveRoundFilter}
                 hideTalkLines={hideTalkLines}
+                onChangeEdgeMode={onChangeEdgeMode}
+                onChangeEdgeInteraction={onChangeEdgeInteraction}
+                onToggleHideTalkLines={onToggleHideTalkLines}
                 paletteAgents={rosterAgents}
                 onChangeTurnFilter={handleSelectTurnFilter}
                 onSelectStep={handleSelectStep}
@@ -476,7 +470,7 @@ export function DedicatedFlowGraphView(
         </div>
 
         {inspectableNode !== null ? (
-          <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-2xl xl:contents">
+          <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
             <LazyInspectorHost
               node={inspectableNode}
               registry={registry}
@@ -487,7 +481,7 @@ export function DedicatedFlowGraphView(
             />
           </div>
         ) : selectedStep !== null ? (
-          <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-2xl xl:contents">
+          <div className="max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 max-xl:flex max-xl:shadow-pop xl:contents">
             <StepInspectorDrawer
               step={selectedStep}
               orderedSteps={orderedSteps}

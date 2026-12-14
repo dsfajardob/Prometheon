@@ -93,9 +93,12 @@ import {
   ArrowUpRight,
   Bot,
   Check,
+  ChevronDown,
   Copy,
   CornerDownRight,
   Diamond,
+  Eye,
+  EyeOff,
   FileInput,
   Flame,
   LayoutGrid,
@@ -286,6 +289,13 @@ export interface FlowCanvasProps {
   readonly viewMode?: 'graph' | 'list' | undefined;
   readonly onChangeViewMode?: ((mode: 'graph' | 'list') => void) | undefined;
   readonly onSave?: (() => void) | undefined;
+  /** When provided, the HUD shows the "Connect with" (Output / Talk line / Loop back) control. */
+  readonly onChangeEdgeMode?: ((mode: EdgeKind) => void) | undefined;
+  readonly onChangeEdgeInteraction?:
+    | ((interaction: EdgeInteraction) => void)
+    | undefined;
+  /** When provided, the HUD View menu offers a "Hide talk lines" toggle. */
+  readonly onToggleHideTalkLines?: (() => void) | undefined;
 }
 
 export interface ToReactFlowEdgeOptions {
@@ -429,6 +439,18 @@ const QUICK_ADD_NODE_OPTIONS: readonly QuickAddItem[] = [
     testId: 'quick-add-node-gate',
   },
 ];
+
+const HUD_BUTTON_CLASS =
+  'inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40';
+
+const HUD_ICON_BUTTON_CLASS =
+  'inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent';
+
+const HUD_SEGMENT_CLASS =
+  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground';
+
+const HUD_SEGMENT_ACTIVE_CLASS =
+  'inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm bg-card px-1.5 text-[11px] font-medium text-foreground shadow-card';
 
 function isFlowCanvasHeatMode(value: string): value is FlowCanvasHeatMode {
   return value === 'none' || value === 'tokens' || value === 'iterations';
@@ -4305,9 +4327,16 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     viewMode = 'graph',
     onChangeViewMode,
     onSave,
+    onChangeEdgeMode,
+    onChangeEdgeInteraction,
+    onToggleHideTalkLines,
   } = props;
 
   const { resolvedTheme } = useTheme();
+  const [isViewMenuOpen, setIsViewMenuOpen] = useState<boolean>(false);
+  const graphValidationErrorCount = useFlowGraphStore(
+    (state) => state.validationErrors.length,
+  );
 
   const flowId = useFlowGraphStore((state) => state.flowId);
   const flowName = useFlowGraphStore((state) => state.name);
@@ -5659,6 +5688,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         rect !== undefined && rect.height > 320 ? rect.height - 280 : 280;
       const left = Math.max(12, Math.min(rawLeft, maxLeft));
       const top = Math.max(12, Math.min(rawTop, maxTop));
+      // Opening Quick add dismisses the HUD View menu so only one floating
+      // panel is open at a time (and Escape closes the visible one).
+      setIsViewMenuOpen(false);
 
       let flowPosition: NodePosition = useAllocatedFallback
         ? allocateNextPalettePosition(useFlowGraphStore.getState().nodes.length)
@@ -6008,7 +6040,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       onDoubleClick={handleCanvasDoubleClick}
       className="relative h-full w-full bg-canvas text-foreground"
     >
-      {/* Responsive Top Floating HUD Row (Quick Add on Left, Unified Matte Controls on Right) */}
+      {/* Top floating chrome: Quick add on the left, one matte HUD bar on the right */}
       <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-start justify-between gap-2">
         <div className="pointer-events-auto flex items-center gap-1.5">
           <button
@@ -6022,7 +6054,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
               }
               openQuickAddAt(16, 52, true);
             }}
-            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-border bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-pop backdrop-blur-md transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
             <Plus className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
             <span>Quick add</span>
@@ -6032,7 +6064,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           {activeFlowCheckLabel !== null ? (
             <div
               data-testid="flow-canvas-check-chip"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-status-success/40 bg-status-success/12 px-2.5 text-[11px] font-medium text-status-success shadow-sm backdrop-blur-md"
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-status-success/14 pr-1 pl-2.5 text-[11px] font-medium text-status-success backdrop-blur-md"
             >
               <span>{activeFlowCheckLabel}</span>
               <button
@@ -6043,28 +6075,68 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                   setFocusedConsultTarget(null);
                   onChangeTurnFilter?.(null);
                 }}
-                className="inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded text-status-success hover:bg-status-success/20"
+                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-md text-status-success hover:bg-status-success/20"
               >
-                <X className="h-2.5 w-2.5" aria-hidden="true" />
+                <X className="h-3 w-3" aria-hidden="true" />
               </button>
             </div>
           ) : null}
         </div>
 
-        {/* Unified Matte Canvas HUD Toolbar */}
+        {/* Unified matte canvas HUD */}
         <div
           data-testid="flow-canvas-hud"
-          className="pointer-events-auto flex flex-wrap items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 shadow-sm backdrop-blur-md"
+          className="pointer-events-auto flex flex-wrap items-center gap-0.5 rounded-xl border border-border bg-popover/90 p-1 text-popover-foreground shadow-pop backdrop-blur-md"
         >
+          <span
+            className="inline-flex h-6 items-center gap-1.5 px-1.5 text-[11px]"
+            title={
+              graphValidationErrorCount === 0
+                ? 'Graph is valid'
+                : 'Graph has validation issues'
+            }
+          >
+            <span
+              aria-hidden="true"
+              className={
+                graphValidationErrorCount > 0
+                  ? 'size-1.5 rounded-full bg-status-error'
+                  : 'size-1.5 rounded-full bg-status-success'
+              }
+            />
+            <span
+              data-testid="toolbar-validation-status"
+              className={
+                graphValidationErrorCount > 0
+                  ? 'font-medium text-status-error'
+                  : 'font-medium text-foreground'
+              }
+            >
+              {graphValidationErrorCount === 0
+                ? 'Valid'
+                : graphValidationErrorCount === 1
+                  ? '1 issue'
+                  : `${String(graphValidationErrorCount)} issues`}
+            </span>
+            <span
+              data-testid="toolbar-graph-counts"
+              className="tabular-nums text-muted-foreground"
+            >
+              {`${String(nodes.length)} ${nodes.length === 1 ? 'node' : 'nodes'} · ${String(edges.length)} ${edges.length === 1 ? 'edge' : 'edges'}`}
+            </span>
+          </span>
+
+          <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
+
           {hasOverlap ? (
             <button
               type="button"
               data-testid="flow-canvas-fix-overlap"
               onClick={handleTidyLayout}
-              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-status-warning/15 px-2 text-[11px] font-medium text-status-warning transition-colors hover:bg-status-warning/25"
+              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-status-warning/14 px-2 text-[11px] font-medium text-status-warning transition-colors hover:bg-status-warning/24"
             >
               <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-              <span>Overlap detected · Tidy</span>
+              <span>Overlap · Tidy</span>
             </button>
           ) : null}
 
@@ -6072,14 +6144,14 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             type="button"
             data-testid="flow-canvas-undo"
             disabled={!canUndo}
+            aria-label="Undo"
             title="Undo last graph change (⌘Z)"
             onClick={(): void => {
               undoGraphMutation();
             }}
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+            className={HUD_ICON_BUTTON_CLASS}
           >
-            <Undo2 className="h-3 w-3" aria-hidden="true" />
-            <span>Undo</span>
+            <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
 
           <button
@@ -6087,9 +6159,9 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             data-testid="flow-canvas-auto-layout"
             title="Auto-tidy graph layout"
             onClick={handleTidyLayout}
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className={HUD_BUTTON_CLASS}
           >
-            <Sparkles className="h-3 w-3 text-primary" aria-hidden="true" />
+            <Sparkles className="h-3 w-3" aria-hidden="true" />
             <span>Tidy</span>
           </button>
 
@@ -6098,7 +6170,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             data-testid="flow-canvas-fit-view"
             title="Fit graph in viewport (F)"
             onClick={handleFitView}
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className={HUD_BUTTON_CLASS}
           >
             <Maximize2 className="h-3 w-3" aria-hidden="true" />
             <span>Fit</span>
@@ -6109,90 +6181,234 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
             data-testid="flow-canvas-zoom-reset"
             title="Reset zoom to 100%"
             onClick={handleZoomReset}
-            className="inline-flex h-6 cursor-pointer items-center justify-center rounded-md px-1.5 font-mono text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="inline-flex h-6 min-w-11 cursor-pointer items-center justify-center rounded-md px-1.5 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
           >
             {`${String(zoomPercent)}%`}
           </button>
 
-          <span className="mx-0.5 h-3.5 w-px bg-border" aria-hidden="true" />
-
-          <div className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground">
-            <Flame
-              className="h-3 w-3 text-status-warning/80"
-              aria-hidden="true"
-            />
-            <select
-              aria-label="Flow heat overlay"
-              data-testid="flow-canvas-heat-select"
-              value={heatMode}
-              onChange={(event): void => {
-                const raw = event.currentTarget.value;
-                if (isFlowCanvasHeatMode(raw)) {
-                  setHeatMode(raw);
-                }
-              }}
-              className="cursor-pointer bg-transparent text-[11px] text-muted-foreground focus:outline-none hover:text-foreground"
-            >
-              <option value="none" className="bg-popover text-popover-foreground">
-                Heat: off
-              </option>
-              <option
-                value="tokens"
-                className="bg-popover text-popover-foreground"
-              >
-                Tokens
-              </option>
-              <option
-                value="iterations"
-                className="bg-popover text-popover-foreground"
-              >
-                Rounds
-              </option>
-            </select>
-          </div>
-
-          {onChangeViewMode !== undefined ? (
+          {onChangeEdgeMode !== undefined ? (
             <>
-              <span className="mx-0.5 h-3.5 w-px bg-border" aria-hidden="true" />
+              <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
               <div
                 role="group"
-                aria-label="Flow view mode"
-                className="inline-flex items-center rounded-md bg-muted/75 p-0.5"
+                aria-label="Edge mode"
+                title="New connections draw as"
+                className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
               >
                 <button
                   type="button"
-                  data-testid="flow-view-mode-graph"
-                  aria-pressed={viewMode === 'graph'}
+                  aria-pressed={
+                    edgeMode === 'Forward' &&
+                    (edgeInteraction ?? 'OutputHandoff') === 'OutputHandoff'
+                  }
+                  data-testid="edge-mode-forward"
+                  title="New connections hand off an output"
                   onClick={(): void => {
-                    onChangeViewMode('graph');
+                    onChangeEdgeMode('Forward');
+                    onChangeEdgeInteraction?.('OutputHandoff');
                   }}
                   className={
-                    viewMode === 'graph'
-                      ? 'inline-flex h-5 cursor-pointer items-center gap-1 rounded bg-card px-2 text-[11px] font-semibold text-card-foreground shadow-2xs'
-                      : 'inline-flex h-5 cursor-pointer items-center gap-1 rounded px-2 text-[11px] font-medium text-muted-foreground hover:text-foreground'
+                    edgeMode === 'Forward' &&
+                    (edgeInteraction ?? 'OutputHandoff') === 'OutputHandoff'
+                      ? HUD_SEGMENT_ACTIVE_CLASS
+                      : HUD_SEGMENT_CLASS
                   }
                 >
-                  <LayoutGrid className="h-3 w-3" aria-hidden="true" />
-                  <span>Graph</span>
+                  <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                  <span>Output</span>
                 </button>
                 <button
                   type="button"
-                  data-testid="flow-view-mode-list"
-                  aria-pressed={viewMode === 'list'}
+                  aria-pressed={
+                    edgeMode === 'Forward' && edgeInteraction === 'Conversation'
+                  }
+                  data-testid="edge-mode-conversation"
+                  title="New connections let agents talk"
                   onClick={(): void => {
-                    onChangeViewMode('list');
+                    onChangeEdgeMode('Forward');
+                    onChangeEdgeInteraction?.('Conversation');
                   }}
                   className={
-                    viewMode === 'list'
-                      ? 'inline-flex h-5 cursor-pointer items-center gap-1 rounded bg-card px-2 text-[11px] font-semibold text-card-foreground shadow-2xs'
-                      : 'inline-flex h-5 cursor-pointer items-center gap-1 rounded px-2 text-[11px] font-medium text-muted-foreground hover:text-foreground'
+                    edgeMode === 'Forward' && edgeInteraction === 'Conversation'
+                      ? HUD_SEGMENT_ACTIVE_CLASS
+                      : HUD_SEGMENT_CLASS
                   }
                 >
-                  <List className="h-3 w-3" aria-hidden="true" />
-                  <span>List</span>
+                  <MessageSquare
+                    className={
+                      edgeMode === 'Forward' &&
+                      edgeInteraction === 'Conversation'
+                        ? 'h-3 w-3 text-status-accent'
+                        : 'h-3 w-3'
+                    }
+                    aria-hidden="true"
+                  />
+                  <span>Talk line</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={edgeMode === 'LoopBack'}
+                  data-testid="edge-mode-loopback"
+                  title="New connections loop back for another round"
+                  onClick={(): void => {
+                    onChangeEdgeMode('LoopBack');
+                  }}
+                  className={
+                    edgeMode === 'LoopBack'
+                      ? HUD_SEGMENT_ACTIVE_CLASS
+                      : HUD_SEGMENT_CLASS
+                  }
+                >
+                  <Repeat
+                    className={
+                      edgeMode === 'LoopBack'
+                        ? 'h-3 w-3 text-status-warning'
+                        : 'h-3 w-3'
+                    }
+                    aria-hidden="true"
+                  />
+                  <span>Loop back</span>
                 </button>
               </div>
             </>
+          ) : null}
+
+          <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
+
+          <Popover open={isViewMenuOpen} onOpenChange={setIsViewMenuOpen}>
+            <button
+              type="button"
+              data-testid="flow-canvas-view-menu"
+              aria-haspopup="menu"
+              aria-expanded={isViewMenuOpen}
+              title="View options: heat overlay, talk lines"
+              onClick={(): void => {
+                setIsViewMenuOpen((prev) => !prev);
+              }}
+              className={cn(
+                HUD_BUTTON_CLASS,
+                isViewMenuOpen || heatMode !== 'none' || hideTalkLines
+                  ? 'bg-accent text-accent-foreground'
+                  : null,
+              )}
+            >
+              <Eye className="h-3 w-3" aria-hidden="true" />
+              <span>View</span>
+              <ChevronDown className="h-3 w-3" aria-hidden="true" />
+            </button>
+            <PopoverContent
+              align="end"
+              testId="flow-canvas-view-popover"
+              className="w-56 space-y-1 p-1.5"
+            >
+              <label
+                htmlFor="flow-canvas-heat-select"
+                className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs text-popover-foreground"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Flame
+                    className="h-3.5 w-3.5 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <span>Heat</span>
+                </span>
+                <select
+                  id="flow-canvas-heat-select"
+                  aria-label="Flow heat overlay"
+                  data-testid="flow-canvas-heat-select"
+                  value={heatMode}
+                  onChange={(event): void => {
+                    const raw = event.currentTarget.value;
+                    if (isFlowCanvasHeatMode(raw)) {
+                      setHeatMode(raw);
+                    }
+                  }}
+                  className="h-7 cursor-pointer rounded-md border border-input bg-field px-1.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
+                >
+                  <option value="none" className="bg-popover text-popover-foreground">
+                    Off
+                  </option>
+                  <option
+                    value="tokens"
+                    className="bg-popover text-popover-foreground"
+                  >
+                    Tokens
+                  </option>
+                  <option
+                    value="iterations"
+                    className="bg-popover text-popover-foreground"
+                  >
+                    Rounds
+                  </option>
+                </select>
+              </label>
+
+              {onToggleHideTalkLines !== undefined ? (
+                <button
+                  type="button"
+                  data-testid="toggle-talk-lines"
+                  aria-pressed={hideTalkLines}
+                  onClick={onToggleHideTalkLines}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                >
+                  {hideTalkLines ? (
+                    <Eye
+                      className="h-3.5 w-3.5 text-status-accent"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <EyeOff
+                      className="h-3.5 w-3.5 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    {hideTalkLines ? 'Show talk lines' : 'Hide talk lines'}
+                  </span>
+                </button>
+              ) : null}
+            </PopoverContent>
+          </Popover>
+
+          {onChangeViewMode !== undefined ? (
+            <div
+              role="group"
+              aria-label="Flow view mode"
+              className="ml-0.5 inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
+            >
+              <button
+                type="button"
+                data-testid="flow-view-mode-graph"
+                aria-pressed={viewMode === 'graph'}
+                onClick={(): void => {
+                  onChangeViewMode('graph');
+                }}
+                className={
+                  viewMode === 'graph'
+                    ? HUD_SEGMENT_ACTIVE_CLASS
+                    : HUD_SEGMENT_CLASS
+                }
+              >
+                <LayoutGrid className="h-3 w-3" aria-hidden="true" />
+                <span>Graph</span>
+              </button>
+              <button
+                type="button"
+                data-testid="flow-view-mode-list"
+                aria-pressed={viewMode === 'list'}
+                onClick={(): void => {
+                  onChangeViewMode('list');
+                }}
+                className={
+                  viewMode === 'list'
+                    ? HUD_SEGMENT_ACTIVE_CLASS
+                    : HUD_SEGMENT_CLASS
+                }
+              >
+                <List className="h-3 w-3" aria-hidden="true" />
+                <span>List</span>
+              </button>
+            </div>
           ) : null}
         </div>
       </div>
@@ -6677,7 +6893,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
           size={1.2}
           color="var(--canvas-dots)"
         />
-        <Controls showInteractive={false} />
+        <Controls showInteractive={false} showFitView={false} />
         <MiniMap
           pannable
           zoomable
@@ -6707,6 +6923,9 @@ export function FlowCanvas(props: FlowCanvasProps): ReactElement {
         viewMode={props.viewMode}
         onChangeViewMode={props.onChangeViewMode}
         onSave={props.onSave}
+        onChangeEdgeMode={props.onChangeEdgeMode}
+        onChangeEdgeInteraction={props.onChangeEdgeInteraction}
+        onToggleHideTalkLines={props.onToggleHideTalkLines}
       />
     </ReactFlowProvider>
   );
