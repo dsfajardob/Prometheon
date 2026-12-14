@@ -169,7 +169,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                     cli_bin,
                     args_template,
                     prompt_template,
-                    output_globs: _,
+                    output_globs,
                 } => {
                     agents.push(FlowAgentBindingDef {
                         node_id: node.id.clone(),
@@ -193,6 +193,11 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                         gate_role: ui_meta.and_then(|meta| meta.gate_role),
                         consult_agent_names: ui_meta
                             .and_then(|meta| meta.consult_agent_names.clone()),
+                        output_globs: if output_globs.is_empty() {
+                            None
+                        } else {
+                            Some(output_globs.clone())
+                        },
                         position: node.position,
                     });
                 }
@@ -227,9 +232,24 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             },
         });
 
+        let end_ids: HashSet<&NodeId> = graph
+            .nodes
+            .iter()
+            .filter_map(|node| match node.kind {
+                NodeKind::End {} => Some(&node.id),
+                NodeKind::Start {}
+                | NodeKind::Input { .. }
+                | NodeKind::Harness { .. }
+                | NodeKind::LoopController { .. } => None,
+            })
+            .collect();
+
         let connections = graph
             .edges
             .iter()
+            .filter(|edge| {
+                !end_ids.contains(&edge.source_node) && !end_ids.contains(&edge.target_node)
+            })
             .map(|edge| FlowConnectionDef {
                 id: edge.id.clone(),
                 from_node: edge.source_node.clone(),
@@ -328,7 +348,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 cli_bin: agent.cli_bin.clone(),
                 args_template: agent.args_template.clone(),
                 prompt_template: agent.prompt_template.clone(),
-                output_globs: Vec::new(),
+                output_globs: agent.output_globs.clone().unwrap_or_default(),
             };
             let (inputs, outputs) = default_ports_for_kind(&kind);
             nodes.push(FlowNode {
@@ -362,6 +382,9 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
         let edges = config
             .connections
             .iter()
+            .filter(|conn| {
+                conn.from_node != config.end_node.node_id && conn.to_node != config.end_node.node_id
+            })
             .map(|conn| flow_contracts::FlowEdge {
                 id: conn.id.clone(),
                 source_node: conn.from_node.clone(),
@@ -416,7 +439,6 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::BTreeMap,
         num::NonZeroU32,
         path::{Path, PathBuf},
         sync::Arc,
@@ -740,15 +762,6 @@ mod tests {
                     kind: EdgeKind::LoopBack,
                     interaction: Some(EdgeInteraction::Conversation),
                 },
-                FlowEdge {
-                    id: "e5".to_owned(),
-                    source_node: NodeId::from("node_loop"),
-                    source_port: PortId::from(ports::LOOP_EXIT),
-                    target_node: NodeId::from("node_end"),
-                    target_port: PortId::from(ports::END_IN),
-                    kind: EdgeKind::Forward,
-                    interaction: Some(EdgeInteraction::OutputHandoff),
-                },
             ],
             ui_meta: Some(FlowGraphUiMeta {
                 turns: vec![FlowTurnDef {
@@ -781,10 +794,37 @@ mod tests {
         assert_eq!(config.inputs.len(), 1);
         assert_eq!(config.agents.len(), 1);
         assert_eq!(config.loops.len(), 1);
-        assert_eq!(config.connections.len(), 5);
+        assert_eq!(config.connections.len(), 4);
 
         let compiled = engine.compile_config_to_graph(&config)?;
         assert_eq!(compiled, original);
+
+        // Legacy End connections in either FlowGraph or FlowConfigFile are stripped automatically.
+        let mut legacy_graph = original.clone();
+        legacy_graph.edges.push(FlowEdge {
+            id: "e_legacy_end".to_owned(),
+            source_node: NodeId::from("node_loop"),
+            source_port: PortId::from(ports::LOOP_EXIT),
+            target_node: NodeId::from("node_end"),
+            target_port: PortId::from(ports::END_IN),
+            kind: EdgeKind::Forward,
+            interaction: Some(EdgeInteraction::OutputHandoff),
+        });
+        let extracted_legacy = engine.extract_config_file(&legacy_graph, true);
+        assert_eq!(extracted_legacy.connections.len(), 4);
+
+        let mut legacy_config = config.clone();
+        legacy_config.connections.push(FlowConnectionDef {
+            id: "e_legacy_end".to_owned(),
+            from_node: NodeId::from("node_loop"),
+            from_port: PortId::from(ports::LOOP_EXIT),
+            to_node: NodeId::from("node_end"),
+            to_port: PortId::from(ports::END_IN),
+            kind: EdgeKind::Forward,
+            interaction: EdgeInteraction::OutputHandoff,
+        });
+        let compiled_legacy = engine.compile_config_to_graph(&legacy_config)?;
+        assert_eq!(compiled_legacy.edges.len(), 4);
 
         // Compiling an invalid config (missing node referenced by connection) returns Err(InvalidInput).
         let mut bad_config = config.clone();
@@ -848,29 +888,19 @@ mod tests {
                 parent_loop_id: None,
                 gate_role: None,
                 consult_agent_names: None,
+                output_globs: None,
                 position: NodePosition { x: 340.0, y: 200.0 },
             }],
             loops: Vec::new(),
-            connections: vec![
-                FlowConnectionDef {
-                    id: "e_start_agent".to_owned(),
-                    from_node: NodeId::from("node_start"),
-                    from_port: PortId::from(ports::START_OUT),
-                    to_node: NodeId::from("node_agent"),
-                    to_port: PortId::from(ports::HARNESS_IN_PROMPT),
-                    kind: EdgeKind::Forward,
-                    interaction: EdgeInteraction::OutputHandoff,
-                },
-                FlowConnectionDef {
-                    id: "e_agent_end".to_owned(),
-                    from_node: NodeId::from("node_agent"),
-                    from_port: PortId::from(ports::HARNESS_OUT_TEXT),
-                    to_node: NodeId::from("node_end"),
-                    to_port: PortId::from(ports::END_IN),
-                    kind: EdgeKind::Forward,
-                    interaction: EdgeInteraction::OutputHandoff,
-                },
-            ],
+            connections: vec![FlowConnectionDef {
+                id: "e_start_agent".to_owned(),
+                from_node: NodeId::from("node_start"),
+                from_port: PortId::from(ports::START_OUT),
+                to_node: NodeId::from("node_agent"),
+                to_port: PortId::from(ports::HARNESS_IN_PROMPT),
+                kind: EdgeKind::Forward,
+                interaction: EdgeInteraction::OutputHandoff,
+            }],
         };
 
         let graph = engine.compile_config_to_graph(&config)?;
@@ -907,20 +937,7 @@ mod tests {
             report.nodes.get(&NodeId::from("node_agent")).map(|s| s.status),
             Some(NodeRunStatus::Succeeded)
         );
-        assert_eq!(
-            report.nodes.get(&NodeId::from("node_end")).map(|s| s.status),
-            Some(NodeRunStatus::Succeeded)
-        );
-
-        let end_outputs: &BTreeMap<PortId, FlowValue> = &report
-            .nodes
-            .get(&NodeId::from("node_end"))
-            .ok_or("missing end snapshot")?
-            .outputs;
-        assert_eq!(
-            end_outputs.get(&PortId::from(ports::END_IN)),
-            Some(&FlowValue::Text("done".to_owned()))
-        );
+        assert!(!report.nodes.contains_key(&NodeId::from("node_end")));
 
         Ok(())
     }

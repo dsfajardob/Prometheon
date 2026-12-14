@@ -529,6 +529,7 @@ mod tests {
             code: code.to_owned(),
             title: format!("Task {code}"),
             brief: String::new(),
+            acceptance_criteria: None,
             column,
             group_name: None,
             tags: Vec::new(),
@@ -595,11 +596,13 @@ mod tests {
         let sid = SessionId::generate();
         let mut turn = sample_turn(&sid, "Plan work", TurnStatus::WaitingForYou);
         turn.started_at_utc_ms = Some(3_000);
-        let card = sample_card(&sid, "C-1", BoardColumn::Blocked);
+        let mut card = sample_card(&sid, "C-1", BoardColumn::Blocked);
+        card.acceptance_criteria = Some("Passes clippy and all unit tests".to_owned());
 
         let session = Session {
             id: sid.clone(),
             project_id: None,
+            flow_id: Some(flow_contracts::FlowId::from("tpl_software_factory")),
             project_name: "Workspace".to_owned(),
             title: "Build Neon Backend".to_owned(),
             brief: "Implement sessions and fs browser".to_owned(),

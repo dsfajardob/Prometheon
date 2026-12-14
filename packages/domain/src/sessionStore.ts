@@ -10,12 +10,17 @@ import type {
   SessionCard,
   SessionId,
   SessionTurn,
+  SyncTurnCardsRequest,
   TurnId,
   TurnOutputRecord,
   UpdateSessionCardRequest,
   UpdateSessionRequest,
   UpdateSessionTurnRequest,
 } from '@prometheon/contracts';
+import {
+  getUnmetCardDependencies,
+  synchronizeSessionTurnCards,
+} from './kanbanRules';
 import {
   computeAttentionItems,
   createStarterSessions,
@@ -92,6 +97,12 @@ export interface SessionStoreState extends SessionStoreData {
   readonly removeCard: (
     sessionId: SessionId,
     cardId: CardId,
+    client?: Spec003ApiClient,
+  ) => Promise<Session | null>;
+  readonly syncTurnCards: (
+    sessionId: SessionId,
+    turnId: TurnId,
+    req: SyncTurnCardsRequest,
     client?: Spec003ApiClient,
   ) => Promise<Session | null>;
   readonly resolveAttentionItem: (
@@ -406,6 +417,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       const created: Session = {
         id: sessionId,
         project_id: req.project_id ?? null,
+        flow_id: req.flow_id ?? null,
         project_name:
           req.project_name !== undefined &&
           req.project_name !== null &&
@@ -463,6 +475,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       const updated: Session = {
         ...target,
         title: req.title ?? target.title,
+        flow_id:
+          req.flow_id !== undefined ? req.flow_id : (target.flow_id ?? null),
         status: req.status ?? target.status,
         yolo_enabled: req.yolo_enabled ?? target.yolo_enabled,
         delivered_round: req.delivered_round ?? target.delivered_round,
@@ -745,6 +759,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
             : nextCardCode(target.cards),
         title: req.title.trim(),
         brief: req.brief.trim(),
+        acceptance_criteria: req.acceptance_criteria ?? null,
         column: req.column,
         group_name: req.group_name ?? null,
         tags: [...req.tags],
@@ -782,6 +797,30 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       client?: Spec003ApiClient,
     ): Promise<Session | null> {
       set({ errorMessage: null });
+
+      const preflightSession = get().sessions.find((s) => s.id === sessionId);
+      if (req.column === 'InProgress' && preflightSession !== undefined) {
+        const preflightCard = preflightSession.cards.find(
+          (card) => card.id === cardId,
+        );
+        if (preflightCard !== undefined) {
+          const effectiveDeps =
+            req.depends_on_codes !== undefined && req.depends_on_codes !== null
+              ? req.depends_on_codes
+              : preflightCard.depends_on_codes;
+          const unmet = getUnmetCardDependencies(
+            { ...preflightCard, depends_on_codes: effectiveDeps },
+            preflightSession.cards,
+          );
+          if (unmet.length > 0) {
+            set({
+              errorMessage: `Cannot move card ${preflightCard.code} to InProgress: unmet dependencies (${unmet.join(', ')}).`,
+            });
+            return null;
+          }
+        }
+      }
+
       if (client !== undefined) {
         try {
           const updated = await client.updateSessionCard(
@@ -814,10 +853,16 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         if (card.id !== cardId) {
           return card;
         }
+        const isSentBackFromReview =
+          card.column === 'HumanReview' && req.column === 'InProgress';
         return {
           ...card,
           title: req.title ?? card.title,
           brief: req.brief ?? card.brief,
+          acceptance_criteria:
+            req.acceptance_criteria !== undefined
+              ? req.acceptance_criteria
+              : (card.acceptance_criteria ?? null),
           column: req.column ?? card.column,
           group_name:
             (req.group_name !== undefined ? req.group_name : card.group_name) ??
@@ -835,6 +880,13 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
               ? req.assigned_agent_name
               : card.assigned_agent_name) ?? null,
           size: req.size ?? card.size,
+          iteration: isSentBackFromReview ? 1 : card.iteration,
+          passed_qa_first_try: isSentBackFromReview
+            ? false
+            : card.passed_qa_first_try,
+          sent_back_count: isSentBackFromReview
+            ? card.sent_back_count + 1
+            : card.sent_back_count,
           updated_at_utc_ms: now,
         };
       });
@@ -886,6 +938,43 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         sessions: upsertSessionInList(state.sessions, updated),
       }));
       return updated;
+    },
+
+    async syncTurnCards(
+      sessionId: SessionId,
+      turnId: TurnId,
+      req: SyncTurnCardsRequest,
+      client?: Spec003ApiClient,
+    ): Promise<Session | null> {
+      set({ errorMessage: null });
+      if (client !== undefined) {
+        try {
+          const updated = await client.syncTurnCards(sessionId, turnId, req);
+          set((state) => ({
+            sessions: upsertSessionInList(state.sessions, updated),
+          }));
+          return updated;
+        } catch (err: unknown) {
+          if (err instanceof Spec002ApiError) {
+            set({ errorMessage: err.detail });
+            return null;
+          }
+        }
+      }
+
+      const target = get().sessions.find((s) => s.id === sessionId);
+      if (target === undefined) {
+        return null;
+      }
+      const synced = synchronizeSessionTurnCards(target, turnId, req);
+      if (!synced.ok) {
+        set({ errorMessage: synced.error });
+        return null;
+      }
+      set((state) => ({
+        sessions: upsertSessionInList(state.sessions, synced.session),
+      }));
+      return synced.session;
     },
 
     async resolveAttentionItem(

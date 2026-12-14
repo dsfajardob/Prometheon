@@ -146,7 +146,7 @@ describe('OOP CLI harness classes & config serializer', () => {
     const pm = agents.find((a) => a.id === 'agt_starter_pm');
     expect(pm?.output_contract).toEqual({
       kind: 'cards',
-      placeholder_note: 'Kanban board cards output (placeholder)',
+      placeholder_note: null,
     });
 
     const qa = agents.find((a) => a.id === 'agt_starter_qa');

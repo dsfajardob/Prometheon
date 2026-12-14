@@ -1,7 +1,10 @@
 import type { ComponentType } from 'react';
 import type {
+  AgentProfile,
   AssetHandle,
   BreakReason,
+  FlowEdge,
+  FlowGraph,
   FlowNode,
   FlowValue,
   LogStream,
@@ -76,6 +79,12 @@ export interface InspectorPanelProps {
   readonly apiBaseUrl: string;
   readonly onClose: () => void;
   readonly onUpdateNode?: (updated: FlowNode) => void;
+  readonly graph?: FlowGraph | undefined;
+  readonly rosterAgents?: readonly AgentProfile[] | undefined;
+  readonly registry?: PluginRegistry | undefined;
+  readonly onReplaceNode?:
+    | ((replacement: FlowNode, remappedEdges: readonly FlowEdge[]) => void)
+    | undefined;
 }
 
 export interface InspectorPlugin {
@@ -181,15 +190,7 @@ export function createDefaultPortsForKind(kind: NodeKind): {
   }
   if ('End' in kind) {
     return {
-      inputs: [
-        {
-          id: CANONICAL_PORTS.END_IN,
-          label: 'End',
-          data_type: 'Any',
-          required: false,
-          is_loop_feedback: false,
-        },
-      ],
+      inputs: [],
       outputs: [],
     };
   }

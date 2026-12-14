@@ -5,7 +5,10 @@
     clippy::wildcard_enum_match_arm
 )]
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use axum::{
     Json, Router,
@@ -15,19 +18,23 @@ use axum::{
 };
 use flow_contracts::{
     FlowConfigFile, FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowId,
-    generate_prefixed_ulid,
+    ValidationError, generate_prefixed_ulid,
 };
 use flow_engine::{TurnRoundFlowEngine, validate_flow};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
-    agent_configs::preconfigured_flow_graph_templates, error::DaemonError, routes::AppState,
+    agent_configs::preconfigured_flow_graph_templates_from,
+    db::DaemonDb,
+    definitions::detect_secret_pattern,
+    error::DaemonError,
+    routes::AppState,
 };
 
 pub const FLOWS_SUBDIR: &str = "flows";
 pub const FLOW_TEMPLATES_SUBDIR: &str = "flow-templates";
 const FLOW_TEMPLATES_SEEDED_MARKER: &str = ".seeded";
-const FLOW_TEMPLATES_LAYOUT_V3_MARKER: &str = ".layout-v3";
+const FLOW_TEMPLATES_LAYOUT_V4_MARKER: &str = ".layout-v4";
 
 const CANONICAL_TEMPLATE_ORDER: [&str; 4] = [
     "tpl_software_factory",
@@ -190,17 +197,21 @@ pub async fn load_flow_config_document(
     })
 }
 
-/// Seeds `{data_dir}/flow-templates/*.json` once when `.seeded` is absent, and migrates
-/// existing template files once when `.layout-v3` is absent without restoring deleted templates.
-pub async fn ensure_flow_templates_seeded(data_dir: &Path) -> Result<(), DaemonError> {
+/// Seeds `{data_dir}/flow-templates/*.json` once when `.seeded` is absent (using
+/// `custom_definitions_root` when provided), and migrates existing template files once when
+/// `.layout-v4` is absent without restoring deleted templates.
+pub async fn ensure_flow_templates_seeded_from(
+    data_dir: &Path,
+    custom_definitions_root: Option<&Path>,
+) -> Result<(), DaemonError> {
     let templates_dir = data_dir.join(FLOW_TEMPLATES_SUBDIR);
     let marker_path = templates_dir.join(FLOW_TEMPLATES_SEEDED_MARKER);
-    let layout_v3_path = templates_dir.join(FLOW_TEMPLATES_LAYOUT_V3_MARKER);
+    let layout_v4_path = templates_dir.join(FLOW_TEMPLATES_LAYOUT_V4_MARKER);
     let engine = TurnRoundFlowEngine;
 
     if !marker_path.exists() {
         tokio::fs::create_dir_all(&templates_dir).await?;
-        for template in preconfigured_flow_graph_templates() {
+        for template in preconfigured_flow_graph_templates_from(custom_definitions_root) {
             let path = flow_template_config_path(data_dir, &template.id);
             let config = engine.extract_config_file(&template, true);
             let pretty = serde_json::to_string_pretty(&config)?;
@@ -208,12 +219,12 @@ pub async fn ensure_flow_templates_seeded(data_dir: &Path) -> Result<(), DaemonE
         }
 
         atomic_write_text(&marker_path, "seeded\n").await?;
-        atomic_write_text(&layout_v3_path, "layout-v3\n").await?;
+        atomic_write_text(&layout_v4_path, "layout-v4\n").await?;
         return Ok(());
     }
 
-    if !layout_v3_path.exists() {
-        for template in preconfigured_flow_graph_templates() {
+    if !layout_v4_path.exists() {
+        for template in preconfigured_flow_graph_templates_from(custom_definitions_root) {
             let path = flow_template_config_path(data_dir, &template.id);
             if path.exists() {
                 let config = engine.extract_config_file(&template, true);
@@ -221,7 +232,277 @@ pub async fn ensure_flow_templates_seeded(data_dir: &Path) -> Result<(), DaemonE
                 atomic_write_text(&path, &format!("{pretty}\n")).await?;
             }
         }
-        atomic_write_text(&layout_v3_path, "layout-v3\n").await?;
+        atomic_write_text(&layout_v4_path, "layout-v4\n").await?;
+    }
+
+    Ok(())
+}
+
+/// Seeds `{data_dir}/flow-templates/*.json` once when `.seeded` is absent, and migrates
+/// existing template files once when `.layout-v4` is absent without restoring deleted templates.
+pub async fn ensure_flow_templates_seeded(data_dir: &Path) -> Result<(), DaemonError> {
+    ensure_flow_templates_seeded_from(data_dir, None).await
+}
+
+fn validate_flow_config_structure(
+    config: &FlowConfigFile,
+    require_one_based_order: bool,
+) -> Result<(), DaemonError> {
+    if config.schema_version != 1 {
+        return Err(DaemonError::Unprocessable(format!(
+            "Unsupported flow schema_version {}; expected 1",
+            config.schema_version
+        )));
+    }
+
+    if let Err(err) = validate_safe_flow_id(&config.flow_id) {
+        return Err(DaemonError::Unprocessable(err.to_string()));
+    }
+
+    if config.name.trim().is_empty() {
+        return Err(DaemonError::Unprocessable(
+            "Flow 'name' must not be empty".to_owned(),
+        ));
+    }
+
+    let expected_engine = TurnRoundFlowEngine.class_name();
+    if config.engine_class != expected_engine {
+        return Err(DaemonError::Unprocessable(format!(
+            "Unsupported flow engine_class '{}'; expected '{expected_engine}'",
+            config.engine_class
+        )));
+    }
+
+    if config.start_node.node_id.as_str().trim().is_empty() {
+        return Err(DaemonError::Unprocessable(
+            "Flow 'start_node.node_id' must not be empty".to_owned(),
+        ));
+    }
+    if config.end_node.node_id.as_str().trim().is_empty() {
+        return Err(DaemonError::Unprocessable(
+            "Flow 'end_node.node_id' must not be empty".to_owned(),
+        ));
+    }
+    if config.start_node.node_id == config.end_node.node_id {
+        return Err(DaemonError::Unprocessable(format!(
+            "Flow 'start_node.node_id' and 'end_node.node_id' must be distinct (both are '{}')",
+            config.start_node.node_id
+        )));
+    }
+
+    // Explicitly reject any connection touching end_node BEFORE compile_config_to_graph strips legacy edges.
+    let end_errors: Vec<ValidationError> = config
+        .connections
+        .iter()
+        .filter(|conn| {
+            conn.from_node == config.end_node.node_id || conn.to_node == config.end_node.node_id
+        })
+        .map(|conn| ValidationError::InvalidEndConnection {
+            edge_id: conn.id.clone(),
+            node_id: config.end_node.node_id.clone(),
+        })
+        .collect();
+    if !end_errors.is_empty() {
+        return Err(DaemonError::Validation(end_errors));
+    }
+
+    let mut turn_ids: HashSet<&str> = HashSet::with_capacity(config.turns.len());
+    for (idx, turn) in config.turns.iter().enumerate() {
+        let tid = turn.id.as_str();
+        if tid.trim().is_empty() {
+            return Err(DaemonError::Unprocessable(format!(
+                "turns[{idx}].id must not be empty"
+            )));
+        }
+        if !turn_ids.insert(tid) {
+            return Err(DaemonError::Unprocessable(format!(
+                "Duplicate turn id '{tid}' in flow config"
+            )));
+        }
+        if require_one_based_order && turn.order_index < 1 {
+            return Err(DaemonError::Unprocessable(format!(
+                "Turn '{tid}' order_index must be >= 1 (got {})",
+                turn.order_index
+            )));
+        }
+        if turn.title.trim().is_empty() {
+            return Err(DaemonError::Unprocessable(format!(
+                "Turn '{tid}' title must not be empty"
+            )));
+        }
+    }
+
+    let mut round_ids: HashSet<&str> = HashSet::with_capacity(config.rounds.len());
+    for (idx, round) in config.rounds.iter().enumerate() {
+        let rid = round.id.as_str();
+        if rid.trim().is_empty() {
+            return Err(DaemonError::Unprocessable(format!(
+                "rounds[{idx}].id must not be empty"
+            )));
+        }
+        if !round_ids.insert(rid) {
+            return Err(DaemonError::Unprocessable(format!(
+                "Duplicate round id '{rid}' in flow config"
+            )));
+        }
+        if require_one_based_order && round.order_index < 1 {
+            return Err(DaemonError::Unprocessable(format!(
+                "Round '{rid}' order_index must be >= 1 (got {})",
+                round.order_index
+            )));
+        }
+        if round.title.trim().is_empty() {
+            return Err(DaemonError::Unprocessable(format!(
+                "Round '{rid}' title must not be empty"
+            )));
+        }
+        for turn_id in &round.turn_ids {
+            if !turn_ids.contains(turn_id.as_str()) {
+                return Err(DaemonError::Unprocessable(format!(
+                    "Round '{rid}' references unknown turn_id '{turn_id}'"
+                )));
+            }
+        }
+    }
+
+    let agent_node_ids: HashSet<&str> = config
+        .agents
+        .iter()
+        .map(|agent| agent.node_id.as_str())
+        .collect();
+    let loop_node_ids: HashSet<&str> = config
+        .loops
+        .iter()
+        .map(|lp| lp.node_id.as_str())
+        .collect();
+
+    for input in &config.inputs {
+        if let Some(ref tid) = input.turn_id
+            && !turn_ids.contains(tid.as_str())
+        {
+            return Err(DaemonError::Unprocessable(format!(
+                "Input node '{}' references unknown turn_id '{tid}'",
+                input.node_id
+            )));
+        }
+    }
+
+    for agent in &config.agents {
+        if let Some(ref tid) = agent.turn_id
+            && !turn_ids.contains(tid.as_str())
+        {
+            return Err(DaemonError::Unprocessable(format!(
+                "Agent node '{}' references unknown turn_id '{tid}'",
+                agent.node_id
+            )));
+        }
+        if let Some(ref rid) = agent.round_id
+            && !round_ids.contains(rid.as_str())
+        {
+            return Err(DaemonError::Unprocessable(format!(
+                "Agent node '{}' references unknown round_id '{rid}'",
+                agent.node_id
+            )));
+        }
+        if let Some(ref lid) = agent.parent_loop_id
+            && !loop_node_ids.contains(lid.as_str())
+        {
+            return Err(DaemonError::Unprocessable(format!(
+                "Agent node '{}' references unknown parent_loop_id '{lid}'",
+                agent.node_id
+            )));
+        }
+    }
+
+    for lp in &config.loops {
+        if let Some(ref tid) = lp.turn_id
+            && !turn_ids.contains(tid.as_str())
+        {
+            return Err(DaemonError::Unprocessable(format!(
+                "Loop node '{}' references unknown turn_id '{tid}'",
+                lp.node_id
+            )));
+        }
+        if let Some(ref rid) = lp.round_id
+            && !round_ids.contains(rid.as_str())
+        {
+            return Err(DaemonError::Unprocessable(format!(
+                "Loop node '{}' references unknown round_id '{rid}'",
+                lp.node_id
+            )));
+        }
+        for member_id in &lp.member_node_ids {
+            if !agent_node_ids.contains(member_id.as_str()) {
+                return Err(DaemonError::Unprocessable(format!(
+                    "Loop node '{}' references unknown member_node_id '{member_id}'",
+                    lp.node_id
+                )));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Scans `{data_dir}/flows/*.json` on startup and registers any valid disk-defined flows
+/// not yet present in SQLite.
+pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(), DaemonError> {
+    let flows_dir = data_dir.join(FLOWS_SUBDIR);
+    if !flows_dir.is_dir() {
+        return Ok(());
+    }
+
+    let mut entries = tokio::fs::read_dir(&flows_dir).await?;
+    let mut paths = Vec::new();
+    while let Some(entry) = entries.next_entry().await? {
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let name_str = file_name.to_string_lossy();
+        if name_str.starts_with('.') {
+            continue;
+        }
+        if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+
+    let engine = TurnRoundFlowEngine;
+    for path in paths {
+        let Ok(raw_json) = tokio::fs::read_to_string(&path).await else {
+            continue;
+        };
+        if detect_secret_pattern(&raw_json).is_some() {
+            tracing::warn!(
+                path = %path.display(),
+                "ignoring disk flow json containing forbidden secret pattern"
+            );
+            continue;
+        }
+        let Ok(mut config) = serde_json::from_str::<FlowConfigFile>(&raw_json) else {
+            tracing::warn!(path = %path.display(), "ignoring malformed disk flow json");
+            continue;
+        };
+        if let Err(err) = validate_flow_config_structure(&config, false) {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "ignoring disk flow json that failed structural validation"
+            );
+            continue;
+        }
+        config.is_template = false;
+        let Ok(graph) = engine.compile_config_to_graph(&config) else {
+            tracing::warn!(path = %path.display(), "ignoring disk flow json that failed compilation");
+            continue;
+        };
+        if validate_flow(&graph).is_err() {
+            tracing::warn!(path = %path.display(), "ignoring disk flow json that failed validation");
+            continue;
+        }
+        if db.get_flow(&graph.id).await?.is_none() {
+            let _ = db.upsert_flow(&graph).await?;
+        }
     }
 
     Ok(())
@@ -236,9 +517,12 @@ fn canonical_template_rank(flow_id: &FlowId) -> (usize, &str) {
 }
 
 /// Reads and compiles all `{data_dir}/flow-templates/*.json` files via [`TurnRoundFlowEngine`],
-/// sorted deterministically.
-pub async fn list_flow_template_graphs(data_dir: &Path) -> Result<Vec<FlowGraph>, DaemonError> {
-    ensure_flow_templates_seeded(data_dir).await?;
+/// seeding from `custom_definitions_root` if provided, sorted deterministically.
+pub async fn list_flow_template_graphs_from(
+    data_dir: &Path,
+    custom_definitions_root: Option<&Path>,
+) -> Result<Vec<FlowGraph>, DaemonError> {
+    ensure_flow_templates_seeded_from(data_dir, custom_definitions_root).await?;
 
     let templates_dir = data_dir.join(FLOW_TEMPLATES_SUBDIR);
     let mut entries = tokio::fs::read_dir(&templates_dir).await?;
@@ -263,6 +547,12 @@ pub async fn list_flow_template_graphs(data_dir: &Path) -> Result<Vec<FlowGraph>
 
     graphs.sort_by(|a, b| canonical_template_rank(&a.id).cmp(&canonical_template_rank(&b.id)));
     Ok(graphs)
+}
+
+/// Reads and compiles all `{data_dir}/flow-templates/*.json` files via [`TurnRoundFlowEngine`],
+/// sorted deterministically.
+pub async fn list_flow_template_graphs(data_dir: &Path) -> Result<Vec<FlowGraph>, DaemonError> {
+    list_flow_template_graphs_from(data_dir, None).await
 }
 
 /// Loads the [`FlowConfigFileDocument`] for a template under `{data_dir}/flow-templates/{id}.json`.
@@ -350,13 +640,23 @@ pub async fn delete_flow_template_on_disk(
 
 // ─── REST ROUTER & HANDLERS ─────────────────────────────────────────────────
 
-/// Sub-router for declarative flow & flow-template config files, duplication, and deletion
-/// (nested under `/api`).
+/// Sub-router for declarative flow & flow-template config files, import/export, duplication,
+/// and deletion (nested under `/api`).
 pub fn flow_configs_router() -> Router<AppState> {
     Router::new()
+        .route("/flows/import", post(import_flow))
+        .route("/flows/{id}/export", get(export_flow))
         .route("/flows/{id}/config-file", get(get_flow_config_file))
         .route("/flows/{id}/duplicate", post(duplicate_flow))
         .route("/flow-graph-templates", get(list_flow_graph_templates))
+        .route(
+            "/flow-graph-templates/import",
+            post(import_flow_template),
+        )
+        .route(
+            "/flow-graph-templates/{id}/export",
+            get(export_flow_template),
+        )
         .route(
             "/flow-graph-templates/{id}/config-file",
             get(get_flow_template_config_file),
@@ -366,6 +666,80 @@ pub fn flow_configs_router() -> Router<AppState> {
             post(duplicate_flow_template),
         )
         .route("/flow-graph-templates/{id}", delete(delete_flow_template))
+}
+
+fn validate_and_compile_imported_flow(
+    raw_value: serde_json::Value,
+    is_template: bool,
+) -> Result<(FlowConfigFile, FlowGraph), DaemonError> {
+    let raw_text = serde_json::to_string(&raw_value)
+        .map_err(|err| DaemonError::Unprocessable(format!("Invalid JSON payload: {err}")))?;
+    if let Some(pattern) = detect_secret_pattern(&raw_text) {
+        return Err(DaemonError::Unprocessable(format!(
+            "Flow import rejected: forbidden secret/API-key pattern ({pattern}) detected"
+        )));
+    }
+
+    let mut config: FlowConfigFile = serde_json::from_value(raw_value).map_err(|err| {
+        DaemonError::Unprocessable(format!("Invalid FlowConfigFile schema: {err}"))
+    })?;
+
+    validate_flow_config_structure(&config, true)?;
+
+    config.is_template = is_template;
+    let graph = TurnRoundFlowEngine
+        .compile_config_to_graph(&config)
+        .map_err(|err| DaemonError::Unprocessable(err.to_string()))?;
+
+    if let Err(errors) = validate_flow(&graph) {
+        return Err(DaemonError::Validation(errors));
+    }
+
+    Ok((config, graph))
+}
+
+async fn import_flow(
+    State(state): State<AppState>,
+    Json(raw_value): Json<serde_json::Value>,
+) -> Result<(StatusCode, Json<FlowGraph>), DaemonError> {
+    let (_config, graph) = validate_and_compile_imported_flow(raw_value, false)?;
+    state.db.upsert_flow(&graph).await?;
+    let _ = sync_flow_config_file_on_disk(&state.data_dir, &graph).await?;
+    Ok((StatusCode::CREATED, Json(graph)))
+}
+
+async fn export_flow(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<FlowConfigFile>, DaemonError> {
+    let flow_id = FlowId::new(id);
+    let _ = validate_safe_flow_id(&flow_id).map_err(map_safe_id_err)?;
+    let Some(graph) = state.db.get_flow(&flow_id).await? else {
+        return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
+    };
+    let config = TurnRoundFlowEngine.extract_config_file(&graph, false);
+    Ok(Json(config))
+}
+
+async fn import_flow_template(
+    State(state): State<AppState>,
+    Json(raw_value): Json<serde_json::Value>,
+) -> Result<(StatusCode, Json<FlowGraph>), DaemonError> {
+    ensure_flow_templates_seeded(&state.data_dir).await?;
+    let (config, graph) = validate_and_compile_imported_flow(raw_value, true)?;
+    let path = flow_template_config_path(&state.data_dir, &config.flow_id);
+    let pretty = serde_json::to_string_pretty(&config)?;
+    atomic_write_text(&path, &format!("{pretty}\n")).await?;
+    Ok((StatusCode::CREATED, Json(graph)))
+}
+
+async fn export_flow_template(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<FlowConfigFile>, DaemonError> {
+    let template_id = FlowId::new(id);
+    let doc = load_flow_template_config_document(&state.data_dir, &template_id).await?;
+    Ok(Json(doc.config))
 }
 
 /// Deletes a persisted flow in SQLite and its `{data_dir}/flows/{id}.json` config file.
@@ -464,6 +838,8 @@ async fn delete_flow_template(
 mod tests {
     use tempfile::TempDir;
 
+    use crate::agent_configs::preconfigured_flow_graph_templates;
+
     use super::*;
 
     #[test]
@@ -489,7 +865,7 @@ mod tests {
         let templates = list_flow_template_graphs(tmp.path()).await?;
         assert_eq!(templates.len(), 4);
         assert!(tmp.path().join(FLOW_TEMPLATES_SUBDIR).join(FLOW_TEMPLATES_SEEDED_MARKER).exists());
-        assert!(tmp.path().join(FLOW_TEMPLATES_SUBDIR).join(FLOW_TEMPLATES_LAYOUT_V3_MARKER).exists());
+        assert!(tmp.path().join(FLOW_TEMPLATES_SUBDIR).join(FLOW_TEMPLATES_LAYOUT_V4_MARKER).exists());
 
         delete_flow_template_on_disk(tmp.path(), &FlowId::from("tpl_direct_cli_harness")).await?;
         let remaining = list_flow_template_graphs(tmp.path()).await?;
@@ -504,7 +880,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn layout_v3_migration_refreshes_existing_templates_without_restoring_deleted()
+    async fn layout_v4_migration_refreshes_existing_templates_without_restoring_deleted()
     -> Result<(), Box<dyn std::error::Error>> {
         let tmp = TempDir::new()?;
         let templates_dir = tmp.path().join(FLOW_TEMPLATES_SUBDIR);
@@ -535,7 +911,7 @@ mod tests {
                 .iter()
                 .any(|t| t.id.as_str() == "tpl_direct_cli_harness")
         );
-        assert!(templates_dir.join(FLOW_TEMPLATES_LAYOUT_V3_MARKER).exists());
+        assert!(templates_dir.join(FLOW_TEMPLATES_LAYOUT_V4_MARKER).exists());
 
         let sf = migrated
             .iter()

@@ -16,6 +16,8 @@ use crate::projects_db::ProjectsDbError;
 pub enum DaemonError {
     #[error("flow validation failed ({} issue(s))", .0.len())]
     Validation(Vec<ValidationError>),
+    #[error("unprocessable entity: {0}")]
+    Unprocessable(String),
     #[error("resource not found: {0}")]
     NotFound(String),
     #[error("bad request: {0}")]
@@ -48,8 +50,24 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
             StatusCode::UNPROCESSABLE_ENTITY,
             ApiErrorResponse {
                 code: "VALIDATION_FAILED".to_owned(),
-                message: format!("Flow validation failed with {} error(s)", errors.len()),
+                message: format!(
+                    "Flow validation failed with {} error(s): {}",
+                    errors.len(),
+                    errors
+                        .iter()
+                        .map(|e| format!("{e:?}"))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
                 validation_errors: errors.clone(),
+            },
+        ),
+        DaemonError::Unprocessable(message) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ApiErrorResponse {
+                code: "UNPROCESSABLE_ENTITY".to_owned(),
+                message: message.clone(),
+                validation_errors: Vec::new(),
             },
         ),
         DaemonError::NotFound(message) => (
@@ -224,6 +242,7 @@ impl From<DaemonError> for Spec002ApiError {
                 format!("Flow validation failed with {} error(s)", errors.len()),
                 Vec::new(),
             ),
+            DaemonError::Unprocessable(message) => Self::unprocessable(message, Vec::new()),
             DaemonError::Database(_)
             | DaemonError::Contract(_)
             | DaemonError::Engine(_)

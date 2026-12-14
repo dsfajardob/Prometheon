@@ -18,8 +18,7 @@ import type {
   OutputKind,
   PortSchema,
 } from '@prometheon/contracts';
-import { Badge, Button, NodeStatusBadge } from '@prometheon/ui';
-import type { BadgeTone } from '@prometheon/ui';
+import { Button, NodeStatusBadge } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import { ArrowLeftRight, Play, Terminal, User } from 'lucide-react';
 import { getOutputKindBadgeStyle } from './agentHelpers';
@@ -207,7 +206,6 @@ const AGENT_NODE_ROLE_PRESETS: readonly AgentNodeRolePreset[] = [
 
 interface ProfilePresentation {
   readonly label: string;
-  readonly tone: BadgeTone;
 }
 
 function extractBinaryBasename(cliBin: string): string {
@@ -223,7 +221,7 @@ function extractBinaryBasename(cliBin: string): string {
 function classifyCliProfile(cliBin: string): ProfilePresentation {
   const basename = extractBinaryBasename(cliBin);
   if (basename.length === 0) {
-    return { label: 'unset binary', tone: 'warning' };
+    return { label: 'unset binary' };
   }
 
   const lower = basename.toLowerCase();
@@ -237,14 +235,14 @@ function classifyCliProfile(cliBin: string): ProfilePresentation {
     stem === 'opencode' ||
     stem === 'hermes'
   ) {
-    return { label: stem, tone: 'info' };
+    return { label: stem };
   }
 
   if (lower.includes('fake') || lower.includes('fixture')) {
-    return { label: basename, tone: 'accent' };
+    return { label: basename };
   }
 
-  return { label: `custom: ${basename}`, tone: 'neutral' };
+  return { label: `custom: ${basename}` };
 }
 
 function parseOutputKind(raw: string): OutputKind | null {
@@ -271,13 +269,6 @@ function parseGateRole(raw: string): FlowGateRole | null {
     default:
       return null;
   }
-}
-
-function formatNodeOutputKindLabel(kind: OutputKind): string {
-  const style = getOutputKindBadgeStyle(kind);
-  return kind === 'Cards'
-    ? 'Output: Cards (Placeholder)'
-    : `Output: ${style.label}`;
 }
 
 function truncatePrompt(prompt: string, maxLength: number): string {
@@ -360,6 +351,7 @@ interface GateVariantCardProps {
 function renderGateHandles(
   side: 'in' | 'out',
   ports: readonly PortSchema[],
+  topClass: string,
 ): ReactElement | null {
   if (ports.length === 0) {
     return null;
@@ -368,29 +360,37 @@ function renderGateHandles(
   return (
     <div
       className={joinClassNames(
-        'pointer-events-none absolute top-1/2 z-10 flex -translate-y-1/2 flex-col gap-1.5',
+        'pointer-events-none absolute z-10 flex -translate-y-1/2 flex-col gap-1',
+        topClass,
         isInput ? 'left-0' : 'right-0',
       )}
     >
-      {ports.map((port) => (
-        <div
-          key={port.id}
-          data-testid={
-            isInput ? `port-row-in-${port.id}` : `port-row-out-${port.id}`
-          }
-          className="relative h-2.5 w-2.5"
-        >
-          <Handle
-            type={isInput ? 'target' : 'source'}
-            position={isInput ? Position.Left : Position.Right}
-            id={port.id}
-            className={joinClassNames(
-              '!pointer-events-auto !h-2.5 !w-2.5 !border-2 !border-zinc-950 transition-transform hover:scale-125',
-              port.is_loop_feedback ? '!bg-amber-400' : '!bg-zinc-400',
-            )}
-          />
-        </div>
-      ))}
+      {ports.map((port) => {
+        const portTitle = `${port.label} (${port.data_type})`;
+        return (
+          <div
+            key={port.id}
+            data-testid={
+              isInput ? `port-row-in-${port.id}` : `port-row-out-${port.id}`
+            }
+            className="relative h-2 w-2"
+          >
+            <Handle
+              type={isInput ? 'target' : 'source'}
+              position={isInput ? Position.Left : Position.Right}
+              id={port.id}
+              title={portTitle}
+              className={joinClassNames(
+                '!pointer-events-auto !h-1.5 !w-1.5 !min-h-0 !min-w-0 !border !border-zinc-950 transition-transform hover:!scale-150',
+                port.is_loop_feedback
+                  ? '!bg-amber-400 hover:!bg-amber-300'
+                  : '!bg-zinc-500 hover:!bg-zinc-200',
+              )}
+            />
+            <span className="sr-only">{portTitle}</span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -407,35 +407,50 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
     turnId,
   } = props;
   const outputStyle = getOutputKindBadgeStyle(outputKind);
+  const trimmedAgentId = node.ui_meta?.agent_id?.trim() ?? '';
 
-  let surfaceClass: string;
+  let wrapperClass: string;
+  let handleTopClass: string;
   let gateContent: ReactElement;
 
   switch (gateRole) {
     case 'AutoDecision': {
       const displayLabel =
         node.label.trim().length > 0 ? node.label : 'select cards · auto';
-      surfaceClass = selected
-        ? 'min-w-[190px] max-w-[240px] rounded-xl border border-zinc-200 bg-[#16161b]/95 px-4 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.6)] ring-2 ring-zinc-200/20 backdrop-blur-xs'
-        : 'min-w-[190px] max-w-[240px] rounded-xl border border-zinc-800 bg-[#121215]/95 px-4 py-2.5 shadow-[0_10px_28px_rgba(0,0,0,0.45)] backdrop-blur-xs hover:border-zinc-700';
+      wrapperClass = 'w-[132px] flex flex-col items-center gap-1.5';
+      handleTopClass = 'top-[20px]';
       gateContent = (
-        <div className="flex flex-col items-center gap-1.5 text-center">
-          <div className="flex items-center gap-2">
+        <div className="flex w-full flex-col items-center gap-1.5 text-center">
+          <div className="flex h-[40px] w-full items-center justify-center">
             <span
               aria-hidden="true"
-              className="flex h-6 w-6 rotate-45 items-center justify-center rounded-sm border border-zinc-600 bg-[#1a1a20] text-[11px] text-zinc-200"
+              className={joinClassNames(
+                'flex h-[34px] w-[34px] rotate-45 items-center justify-center rounded-md border bg-[#15161b] shadow-sm transition-colors',
+                selected
+                  ? 'border-zinc-400 ring-1 ring-zinc-400/25'
+                  : runtime?.status === 'Succeeded'
+                    ? 'border-emerald-500/45'
+                    : runtime?.status === 'Running'
+                      ? 'border-sky-500/50'
+                      : runtime?.status === 'Failed' ||
+                          runtime?.status === 'RolledBack'
+                        ? 'border-rose-500/50'
+                        : 'border-zinc-700 hover:border-zinc-500',
+              )}
             >
-              <span className="-rotate-45 leading-none">◇</span>
-            </span>
-            <span
-              data-testid="agent-node-gate-badge"
-              className="inline-flex items-center gap-1 rounded-full border border-zinc-700/80 bg-[#0b0b0d]/90 px-2 py-0.5 font-mono text-[10px] font-medium text-zinc-300"
-            >
-              <span>◇ auto</span>
+              <span className="-rotate-45 text-[10px] leading-none text-zinc-400">
+                {runtime?.status === 'Succeeded' ? '✓' : ''}
+              </span>
             </span>
           </div>
-          <span className="text-xs font-medium text-zinc-100">
+          <span
+            title={displayLabel}
+            className="max-w-full truncate text-[10px] font-medium leading-tight text-zinc-400"
+          >
             {displayLabel}
+          </span>
+          <span data-testid="agent-node-gate-badge" className="sr-only">
+            ◇ auto
           </span>
         </div>
       );
@@ -444,29 +459,29 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
     case 'LoopRouter': {
       const displayLabel =
         node.label.trim().length > 0 ? node.label : 'Router';
-      surfaceClass = selected
-        ? 'min-w-[175px] max-w-[230px] rounded-lg border border-emerald-400/75 bg-[#121816]/95 px-3.5 py-2 shadow-[0_12px_32px_rgba(0,0,0,0.6)] ring-2 ring-emerald-400/20 backdrop-blur-xs'
-        : 'min-w-[175px] max-w-[230px] rounded-lg border border-zinc-800 bg-[#121215]/95 px-3.5 py-2 shadow-[0_10px_28px_rgba(0,0,0,0.45)] backdrop-blur-xs hover:border-zinc-700';
+      wrapperClass = joinClassNames(
+        'w-[124px] rounded-lg border px-2.5 py-1.5 shadow-sm transition-colors',
+        selected
+          ? 'border-zinc-400 bg-[#181920] ring-1 ring-zinc-400/25'
+          : 'border-zinc-700/90 bg-[#15161b] hover:border-zinc-600',
+      );
+      handleTopClass = 'top-1/2';
       gateContent = (
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <ArrowLeftRight
-              className="h-3.5 w-3.5 shrink-0 text-zinc-400"
-              aria-hidden="true"
-            />
-            <Play
-              className="h-3 w-3 shrink-0 text-zinc-300"
-              aria-hidden="true"
-            />
-            <span className="truncate text-xs font-semibold text-zinc-100">
-              {displayLabel}
-            </span>
-          </div>
+        <div className="flex min-w-0 items-center justify-center gap-1.5">
+          <ArrowLeftRight
+            className="h-3 w-3 shrink-0 text-zinc-400"
+            aria-hidden="true"
+          />
+          <Play
+            className="h-2.5 w-2.5 shrink-0 text-zinc-300"
+            aria-hidden="true"
+          />
           <span
             data-testid="agent-node-gate-badge"
-            className="shrink-0 rounded border border-zinc-700/80 bg-[#0b0b0d]/90 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300"
+            className="truncate text-[11px] font-semibold leading-4 text-zinc-200"
           >
-            ⇄ ▷ Router
+            <span className="sr-only">⇄ ▷ </span>
+            {displayLabel}
           </span>
         </div>
       );
@@ -475,28 +490,52 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
     case 'HumanReview': {
       const displayLabel =
         node.label.trim().length > 0 ? node.label : 'You · auto';
-      surfaceClass = selected
-        ? 'min-w-[195px] max-w-[245px] rounded-xl border border-amber-400/75 bg-[#1e1812]/95 px-3.5 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.6)] ring-2 ring-amber-400/20 backdrop-blur-xs'
-        : 'min-w-[195px] max-w-[245px] rounded-xl border border-amber-500/35 bg-[#17130f]/95 px-3.5 py-2.5 shadow-[0_10px_28px_rgba(0,0,0,0.45)] backdrop-blur-xs hover:border-amber-400/55';
+      const roleSubline = node.ui_meta?.agent_role?.trim() ?? '';
+      const sublineText =
+        roleSubline.length > 0
+          ? roleSubline
+          : displayLabel === 'You · auto'
+            ? 'Human review gate'
+            : 'You · auto';
+      wrapperClass = joinClassNames(
+        'w-[184px] rounded-xl border px-3 py-2 shadow-sm transition-colors',
+        selected
+          ? 'border-amber-400/75 bg-[#1b1813] ring-1 ring-amber-400/25'
+          : 'border-amber-500/30 bg-[#171512] hover:border-amber-500/45',
+      );
+      handleTopClass = 'top-1/2';
       gateContent = (
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span
-              aria-hidden="true"
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-amber-500/35 bg-amber-500/15 text-amber-300"
-            >
-              <User className="h-3.5 w-3.5" aria-hidden="true" />
-            </span>
-            <span className="truncate text-xs font-medium text-amber-100">
-              {displayLabel}
-            </span>
+        <div className="space-y-0.5">
+          <div className="flex min-w-0 items-center justify-between gap-1.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-amber-400"
+              >
+                <User className="h-3 w-3" aria-hidden="true" />
+              </span>
+              <span
+                data-testid="agent-node-gate-badge"
+                className="truncate text-xs font-medium leading-4 text-amber-100"
+              >
+                {displayLabel}
+                {displayLabel !== 'You · auto' ? (
+                  <span className="sr-only"> (You · auto)</span>
+                ) : null}
+              </span>
+            </div>
+            {runtime?.status === 'Succeeded' ? (
+              <span
+                aria-hidden="true"
+                className="shrink-0 text-[11px] font-semibold leading-none text-emerald-400"
+              >
+                ✓
+              </span>
+            ) : null}
           </div>
-          <span
-            data-testid="agent-node-gate-badge"
-            className="shrink-0 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-200"
-          >
-            👤 You · auto
-          </span>
+          <p className="truncate pl-5.5 text-[10px] leading-4 text-zinc-400">
+            {sublineText}
+          </p>
         </div>
       );
       break;
@@ -511,39 +550,28 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
       data-selected={selected ? 'true' : 'false'}
       data-gate-role={gateRole}
       data-testid={`node-card-${node.id}`}
-      className={joinClassNames(
-        'relative text-zinc-100 transition-colors',
-        surfaceClass,
-      )}
+      {...(trimmedAgentId.length > 0 ? { 'data-agent-id': trimmedAgentId } : {})}
+      className={joinClassNames('relative text-zinc-100', wrapperClass)}
     >
-      {renderGateHandles('in', inputs)}
-      {renderGateHandles('out', outputs)}
+      {renderGateHandles('in', inputs, handleTopClass)}
+      {renderGateHandles('out', outputs, handleTopClass)}
 
-      <div className="space-y-1.5">
-        {gateContent}
+      {gateContent}
 
-        <div className="flex flex-wrap items-center justify-center gap-1.5">
-          <span
-            data-testid="agent-node-output-kind"
-            className={joinClassNames(
-              'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium leading-4 whitespace-nowrap',
-              outputStyle.className,
-            )}
-          >
-            {formatNodeOutputKindLabel(outputKind)}
-          </span>
-          {turnId.length > 0 ? (
-            <Badge tone="neutral" testId="agent-node-turn-badge">
-              {`Turn: ${turnId}`}
-            </Badge>
-          ) : null}
-          {runtime !== undefined ? (
-            <NodeStatusBadge
-              status={runtime.status}
-              testId={`node-status-${node.id}`}
-            />
-          ) : null}
-        </div>
+      <div className="sr-only">
+        <span data-testid="agent-node-output-kind">
+          <span className="sr-only">Output: </span>
+          {outputStyle.label}
+        </span>
+        {turnId.length > 0 ? (
+          <span data-testid="agent-node-turn-badge">{`Turn: ${turnId}`}</span>
+        ) : null}
+        {runtime !== undefined ? (
+          <NodeStatusBadge
+            status={runtime.status}
+            testId={`node-status-${node.id}`}
+          />
+        ) : null}
       </div>
     </div>
   );
@@ -561,11 +589,12 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
         kindLabel="Agent"
         kindBadgeTone="info"
         accentClass={HARNESS_ACCENT_CLASS}
-        icon={<Terminal className="h-3.5 w-3.5" aria-hidden="true" />}
+        icon={<Terminal className="h-3 w-3" aria-hidden="true" />}
         selected={selected}
         runtime={runtime}
         inputs={ports.inputs}
         outputs={ports.outputs}
+        agentId={node.ui_meta?.agent_id}
       >
         <p className="text-rose-300">Mismatched node kind for Agent plugin.</p>
       </NodeCardShell>
@@ -580,10 +609,8 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
 
   const turnId = node.ui_meta?.turn_id?.trim() ?? '';
   const agentRole = node.ui_meta?.agent_role?.trim() ?? '';
-  const subtitle =
-    agentRole.length > 0
-      ? `${agentRole} · ${profile.label}`
-      : `CLI Harness · ${profile.label}`;
+  const roleLabel = agentRole.length > 0 ? agentRole : 'CLI Harness';
+  const subtitle = `${profile.label} · ${roleLabel}`;
   const outputKind: OutputKind = node.ui_meta?.agent_output_kind ?? 'Any';
   const outputStyle = getOutputKindBadgeStyle(outputKind);
   const gateRole = node.ui_meta?.gate_role ?? null;
@@ -610,62 +637,72 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
       kindLabel="Agent"
       kindBadgeTone="info"
       accentClass={getAgentRoleAccentClass(node)}
-      icon={<Terminal className="h-3.5 w-3.5" aria-hidden="true" />}
+      icon={<Terminal className="h-3 w-3" aria-hidden="true" />}
       selected={selected}
       runtime={runtime}
       inputs={ports.inputs}
       outputs={ports.outputs}
-    >
-      <div className="space-y-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-1.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone={profile.tone} testId={`harness-profile-${node.id}`}>
-              <span className="font-mono">{profile.label}</span>
-            </Badge>
-            {turnId.length > 0 ? (
-              <Badge tone="neutral" testId="agent-node-turn-badge">
-                {`Turn: ${turnId}`}
-              </Badge>
-            ) : null}
-          </div>
-          <span
-            data-testid={`harness-globs-${node.id}`}
-            className="font-mono text-[10px] text-zinc-400"
-          >
-            {globLabel}
-          </span>
-        </div>
-
-        <p
-          data-testid={`agent-node-subtitle-${node.id}`}
-          title={subtitle}
-          className="truncate text-[11px] font-medium text-zinc-300"
-        >
-          {subtitle}
-        </p>
-
-        <div className="flex items-center">
+      widthClass="w-[212px]"
+      minHeightClass="min-h-[88px]"
+      agentId={node.ui_meta?.agent_id}
+      headerRight={
+        <div className="flex shrink-0 items-center gap-1">
+          {runtime?.status === 'Succeeded' ? (
+            <span
+              aria-hidden="true"
+              className="text-[11px] font-semibold leading-none text-emerald-400"
+            >
+              ✓
+            </span>
+          ) : null}
           <span
             data-testid="agent-node-output-kind"
             className={joinClassNames(
-              'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap',
+              'inline-flex items-center rounded border px-1.5 py-0 text-[9px] font-medium leading-4 whitespace-nowrap',
               outputStyle.className,
             )}
           >
-            {formatNodeOutputKindLabel(outputKind)}
+            <span className="sr-only">Output: </span>
+            {outputStyle.label}
+          </span>
+        </div>
+      }
+    >
+      <div className="space-y-0.5">
+        <div className="flex min-w-0 items-center gap-1 text-[10px] leading-4 text-zinc-400">
+          <span
+            data-testid={`harness-profile-${node.id}`}
+            className="shrink-0 font-mono text-zinc-300"
+          >
+            {profile.label}
+          </span>
+          <span
+            data-testid={`agent-node-subtitle-${node.id}`}
+            title={subtitle}
+            className="truncate text-zinc-500"
+          >
+            {`· ${roleLabel}`}
           </span>
         </div>
 
-        <p
-          data-testid={`harness-prompt-preview-${node.id}`}
-          title={harness.prompt_template}
-          className={joinClassNames(
-            'break-words text-[11px] leading-4 text-zinc-400',
-            selected ? 'line-clamp-3' : 'line-clamp-1',
-          )}
-        >
-          {truncatePrompt(harness.prompt_template, 110)}
-        </p>
+        {runtime === undefined ? (
+          <p
+            data-testid={`harness-prompt-preview-${node.id}`}
+            title={harness.prompt_template}
+            className="line-clamp-1 text-[10px] leading-4 text-zinc-500"
+          >
+            {truncatePrompt(harness.prompt_template, 72)}
+          </p>
+        ) : null}
+
+        <span data-testid={`harness-globs-${node.id}`} className="sr-only">
+          {globLabel}
+        </span>
+        {turnId.length > 0 ? (
+          <span data-testid="agent-node-turn-badge" className="sr-only">
+            {`Turn: ${turnId}`}
+          </span>
+        ) : null}
       </div>
     </NodeCardShell>
   );
@@ -862,7 +899,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           >
             {ALL_OUTPUT_KINDS.map((kind) => (
               <option key={kind} value={kind}>
-                {kind === 'Cards' ? 'Cards (Placeholder)' : kind}
+                {kind}
               </option>
             ))}
           </select>

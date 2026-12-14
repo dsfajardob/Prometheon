@@ -346,7 +346,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     });
   });
 
-  it('InsideAgentEditor renders personalized CLI harness commands, executes /status, /usage & /nano-banana, toggles Config JSON, and shows Cards placeholder notice', async () => {
+  it('InsideAgentEditor renders personalized CLI harness commands, executes /status, /usage & /nano-banana, toggles Config JSON, and shows structured Cards notice', async () => {
     const providers = makeProvidersFixture();
     const nanoArtist = makeRichAgentFixture({
       id: 'agt_01JNANOBANANA0000000000001',
@@ -465,12 +465,12 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
       command: '/nano-banana',
     });
 
-    // Switch Output type to Cards -> displays Kanban placeholder notice
+    // Switch Output type to Cards -> displays structured Kanban Cards notice
     fireEvent.change(screen.getByLabelText('Output type'), {
       target: { value: 'Cards' },
     });
-    expect(screen.getByTestId('cards-placeholder-notice').textContent).toContain(
-      'Kanban Cards placeholder',
+    expect(screen.getByTestId('cards-output-notice').textContent).toContain(
+      'Structured Kanban Cards',
     );
 
     // Rerender as Direct CLI Harness Class without async callback -> uses fallback preview
@@ -532,7 +532,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     );
   });
 
-  it('AgentCard renders Nano Banana pill, Cards · Placeholder badge, and Class indicator', () => {
+  it('AgentCard renders Nano Banana pill, Cards badge, and Class indicator', () => {
     const providers = makeProvidersFixture();
     const pmAgent = makeRichAgentFixture({
       id: 'agt_01JPM00000000000000000001',
@@ -555,7 +555,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
       },
       output_contract: {
         kind: 'cards',
-        placeholder_note: 'Kanban board cards output placeholder',
+        placeholder_note: 'Structured Kanban board cards output',
       },
       ui_meta: {
         category: 'Product',
@@ -580,7 +580,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     ).toBe('Nano Banana');
     expect(
       screen.getByTestId(`agent-output-badge-${pmAgent.id}`).textContent,
-    ).toBe('Cards · Placeholder');
+    ).toBe('Cards');
     expect(
       screen.getByTestId(`agent-backing-class-badge-${pmAgent.id}`).textContent,
     ).toBe('Class');

@@ -311,7 +311,7 @@ function buildOutputContract(draft: AgentDraft): OutputContract {
     case 'Cards':
       return {
         kind: 'cards',
-        placeholder_note: 'Kanban board cards output (placeholder)',
+        placeholder_note: 'Structured Kanban board cards output',
       };
     default: {
       const unreachable: never = draft.outputKind;

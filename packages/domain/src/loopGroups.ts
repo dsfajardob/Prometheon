@@ -20,15 +20,16 @@ export interface LoopExecutionGroup {
   readonly bounds: LoopGroupBounds;
 }
 
-export const LOOP_PACKAGE_HEADER_HEIGHT: number = 88;
-export const LOOP_PACKAGE_PADDING_X: number = 48;
-export const LOOP_PACKAGE_PADDING_BOTTOM: number = 44;
-export const LOOP_PACKAGE_MIN_WIDTH: number = 480;
-export const LOOP_PACKAGE_MIN_HEIGHT: number = 320;
-export const ESTIMATED_NODE_CARD_WIDTH: number = 310;
-export const ESTIMATED_NODE_CARD_HEIGHT: number = 210;
+export const LOOP_PACKAGE_HEADER_HEIGHT: number = 44;
+export const LOOP_PACKAGE_ROUTER_LANE_WIDTH: number = 136;
+export const LOOP_PACKAGE_PADDING_X: number = 28;
+export const LOOP_PACKAGE_PADDING_BOTTOM: number = 28;
+export const LOOP_PACKAGE_MIN_WIDTH: number = 380;
+export const LOOP_PACKAGE_MIN_HEIGHT: number = 176;
+export const ESTIMATED_NODE_CARD_WIDTH: number = 212;
+export const ESTIMATED_NODE_CARD_HEIGHT: number = 96;
 
-const LOOP_PACKAGE_HEADER_GAP = 24;
+const LOOP_PACKAGE_HEADER_GAP = 20;
 
 function isLoopControllerNode(node: FlowNode): boolean {
   return 'LoopController' in node.kind;
@@ -177,7 +178,7 @@ function computeGroupBounds(
 
   const x = Math.min(
     loopNode.position.x,
-    minMemberX - LOOP_PACKAGE_PADDING_X,
+    minMemberX - LOOP_PACKAGE_ROUTER_LANE_WIDTH,
   );
   const y = Math.min(
     loopNode.position.y,

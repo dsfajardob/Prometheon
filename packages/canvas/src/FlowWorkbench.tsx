@@ -6,6 +6,7 @@ import type {
   DetectedProvider,
   EdgeInteraction,
   EdgeKind,
+  FlowConfigFile,
   FlowGraph,
   FlowId,
   FlowNode,
@@ -20,6 +21,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   FlowApiError,
+  Spec002ApiError,
   createBlankTurnAwareFlow,
   createBoundedLoopFlow,
   createFlowApiClient,
@@ -27,6 +29,7 @@ import {
   createSpec002ApiClient,
   createSpec003ApiClient,
   createStarterAgents,
+  defaultDefinitionRegistry,
   formatValidationError,
   instantiateFlowFromTemplate,
   listBuiltInFlowGraphTemplates,
@@ -625,6 +628,62 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [resolvedHarnessClient],
   );
 
+  const handleImportFlow = useCallback(
+    async (
+      config: FlowConfigFile,
+      compiledGraph: FlowGraph,
+      asTemplate: boolean,
+    ): Promise<void> => {
+      let persistedGraph = compiledGraph;
+      if (resolvedHarnessClient.importFlowConfig !== undefined) {
+        try {
+          persistedGraph = await resolvedHarnessClient.importFlowConfig(
+            config,
+            asTemplate,
+          );
+        } catch (err: unknown) {
+          if (err instanceof FlowApiError || err instanceof Spec002ApiError) {
+            throw err;
+          }
+          // Ignore offline network errors and proceed with locally validated graph.
+        }
+      }
+
+      const normalizedGraph =
+        (persistedGraph.ui_meta?.turns.length ?? 0) > 0
+          ? turnRoundFlowEngine.ensureStartAndEndNodes(persistedGraph)
+          : persistedGraph;
+
+      if (asTemplate) {
+        setFlowTemplates((prev) => [
+          ...prev.filter((tpl) => tpl.id !== normalizedGraph.id),
+          normalizedGraph,
+        ]);
+        return;
+      }
+
+      disconnectRunStream();
+      useRunTelemetryStore.getState().reset();
+      setApiErrors([]);
+      setDeletedFlowIds((prev) => {
+        if (!prev.has(normalizedGraph.id)) {
+          return prev;
+        }
+        const next = new Set(prev);
+        next.delete(normalizedGraph.id);
+        return next;
+      });
+      setCreatedFlows((prev) => [
+        normalizedGraph,
+        ...prev.filter((flow) => flow.id !== normalizedGraph.id),
+      ]);
+      setActiveTurnFilter(null);
+      loadFlow(normalizedGraph);
+      setFlowsSubView('graph');
+    },
+    [disconnectRunStream, loadFlow, resolvedHarnessClient],
+  );
+
   const handleApplyProjectRepo = useCallback(
     (project: ProjectEntry): void => {
       useFlowGraphStore.getState().applyProjectRepoPath(project.repoPath);
@@ -849,6 +908,24 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [flowId, flowName, flowDescription, nodes, edges, flowUiMeta],
   );
 
+  const knownFlows = useMemo<readonly FlowGraph[]>(() => {
+    const byId = new Map<FlowId, FlowGraph>();
+    for (const flow of defaultDefinitionRegistry.listFlowTemplates()) {
+      byId.set(flow.id, flow);
+    }
+    for (const flow of defaultDefinitionRegistry.listCreatedFlows()) {
+      byId.set(flow.id, flow);
+    }
+    for (const flow of flowTemplates) {
+      byId.set(flow.id, flow);
+    }
+    for (const flow of createdFlows) {
+      byId.set(flow.id, flow);
+    }
+    byId.set(activeFlowGraph.id, activeFlowGraph);
+    return [...byId.values()];
+  }, [activeFlowGraph, createdFlows, flowTemplates]);
+
   const bannerMessages = useMemo<readonly string[]>(() => {
     const messages: string[] = [];
     if (lastConnectionError !== null && lastConnectionError.length > 0) {
@@ -885,6 +962,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         session={session}
         activeTab={activeSessionTab}
         agents={rosterAgents}
+        flows={knownFlows}
         spec003Client={resolvedSpec003Client}
         onChangeTab={setActiveSessionTab}
         onBackToHome={closeSession}
@@ -897,6 +975,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [
       activeSessionTab,
       closeSession,
+      knownFlows,
       resolvedSpec003Client,
       rosterAgents,
       setActivePage,
@@ -943,6 +1022,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
               onUseTemplate={handleUseFlowTemplate}
               onDuplicateTemplate={handleDuplicateTemplate}
               onDeleteTemplate={handleDeleteTemplate}
+              onImportFlow={handleImportFlow}
             />
           ) : (
             <DedicatedFlowGraphView

@@ -30,3 +30,11 @@ export type {
   DiffStatSummary,
   WorkspaceSnapshotEntry,
 } from './AssetAndDiffPanel';
+export { NodeReplacementPanel } from './NodeReplacementPanel';
+export type {
+  NodeReplacementEvaluationView,
+  NodeReplacementPanelProps,
+  ReplacementCandidateKindView,
+  ReplacementCandidateView,
+  ReplacementLostConfigView,
+} from './NodeReplacementPanel';

@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "template_id": "tpl_session_software_factory",
+  "name": "Software Factory Session",
+  "description": "5-turn Software Factory session with structured PM Kanban card planning, parallel Dev/QA implementation, human review, and integration.",
+  "flow_id": "tpl_software_factory",
+  "delivery_policy": "AfterEachRoundIntegration",
+  "commit_author_mode": "KeepAgentName",
+  "yolo_default": false,
+  "turns": [
+    {
+      "id": "turn_spec",
+      "order_index": 1,
+      "round": 1,
+      "title": "1 Spec",
+      "requires": "Product brief and repository workspace",
+      "output_spec": {
+        "requirement": "Required",
+        "expected_kind": "Text",
+        "description": "Architecture & product specification"
+      },
+      "human_gate": false,
+      "loop_label": null,
+      "agent_ids": [
+        "agt_starter_architect",
+        "agt_starter_pm"
+      ]
+    },
+    {
+      "id": "turn_planning",
+      "order_index": 2,
+      "round": 1,
+      "title": "2 Planning",
+      "requires": "Approved architecture specification",
+      "output_spec": {
+        "requirement": "Required",
+        "expected_kind": "Cards",
+        "description": "Dependency-ordered structured Kanban cards"
+      },
+      "human_gate": false,
+      "loop_label": null,
+      "agent_ids": [
+        "agt_starter_pm"
+      ]
+    },
+    {
+      "id": "turn_implementation",
+      "order_index": 3,
+      "round": 1,
+      "title": "3 Implementation",
+      "requires": "Selected wave cards from Kanban board",
+      "output_spec": {
+        "requirement": "Required",
+        "expected_kind": "Code",
+        "description": "Verified worktree commits"
+      },
+      "human_gate": false,
+      "loop_label": "dev-loop",
+      "agent_ids": [
+        "agt_starter_backend",
+        "agt_starter_frontend",
+        "agt_starter_qa"
+      ]
+    },
+    {
+      "id": "turn_review",
+      "order_index": 4,
+      "round": 1,
+      "title": "4 Review",
+      "requires": "QA-tested card diffs",
+      "output_spec": {
+        "requirement": "Required",
+        "expected_kind": "Verdict",
+        "description": "Human review sign-off"
+      },
+      "human_gate": true,
+      "loop_label": null,
+      "agent_ids": []
+    },
+    {
+      "id": "turn_integration",
+      "order_index": 5,
+      "round": 1,
+      "title": "5 Integration",
+      "requires": "Approved round cards",
+      "output_spec": {
+        "requirement": "Optional",
+        "expected_kind": "Text",
+        "description": "Combined verification & release summary"
+      },
+      "human_gate": false,
+      "loop_label": null,
+      "agent_ids": [
+        "agt_starter_writer"
+      ]
+    }
+  ]
+}

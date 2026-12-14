@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_starter_architect",
+  "name": "Architect",
+  "role": "System Architect",
+  "category": "Dev",
+  "backing_kind": "ConfigFile",
+  "harness_class": "ClaudeCodeHarness",
+  "provider": "ClaudeCode",
+  "model": "claude-opus-4-6",
+  "effort": "High",
+  "system_prompt": "You are a principal software architect. Commit shared traits and specta contracts first, partition work into conflict-free parallel git worktree slices, guard rolling quota below 95%, and keep interfaces minimal and strictly typed.",
+  "main_prompt": "Produce an architecture specification for {{project.name}} in `docs/architecture.md` addressing:\n\n{{brief}}",
+  "output_contract": {
+    "kind": "text",
+    "expected_files": [
+      "docs/architecture.md"
+    ]
+  },
+  "tools": {
+    "read": true,
+    "edit": true,
+    "shell": false,
+    "web": true,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "slash-commands",
+    "architecture-spec"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 12,
+    "max_consults": 4
+  },
+  "icon_glyph": "AR",
+  "icon_color": "#6366f1"
+}

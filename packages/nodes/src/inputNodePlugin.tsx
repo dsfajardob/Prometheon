@@ -350,11 +350,13 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
         kindLabel="Input"
         kindBadgeTone="info"
         accentClass={INPUT_ACCENT_CLASS}
-        icon={<Inbox className="h-3.5 w-3.5" aria-hidden="true" />}
+        icon={<Inbox className="h-3 w-3" aria-hidden="true" />}
         selected={selected}
         runtime={runtime}
         inputs={ports.inputs}
         outputs={ports.outputs}
+        widthClass="w-[204px]"
+        minHeightClass="min-h-[80px]"
       >
         <p className="text-rose-300">Mismatched node kind for Input plugin.</p>
       </NodeCardShell>
@@ -365,6 +367,10 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
   const mediaKind = inferInputMediaKind(node);
   const mediaTone = getMediaBadgeTone(mediaKind);
   const showSeparateModePill = summary.mode !== mediaKind;
+  const headerIcon =
+    summary.mode === 'Json' || summary.mode === 'Skip'
+      ? renderModeIcon(summary.mode)
+      : renderMediaIcon(mediaKind);
 
   return (
     <NodeCardShell
@@ -372,50 +378,77 @@ function InputNodeCard(props: NodeCardProps): ReactElement {
       title={node.label}
       kindLabel="Input"
       kindBadgeTone="info"
-      accentClass={INPUT_ACCENT_CLASS}
-      icon={<Inbox className="h-3.5 w-3.5" aria-hidden="true" />}
+      accentClass="border-zinc-700/70 bg-zinc-900/80 text-zinc-300"
+      icon={headerIcon}
       selected={selected}
       runtime={runtime}
       inputs={ports.inputs}
       outputs={ports.outputs}
-    >
-      <div className="space-y-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {summary.mode === 'Json' || summary.mode === 'Skip'
-            ? renderModeIcon(summary.mode)
-            : renderMediaIcon(mediaKind)}
-          <Badge tone={mediaTone} testId="input-node-media-badge">
+      widthClass="w-[204px]"
+      minHeightClass="min-h-[80px]"
+      headerRight={
+        <div className="flex shrink-0 items-center gap-1">
+          {runtime?.status === 'Succeeded' ? (
+            <span
+              aria-hidden="true"
+              className="text-[11px] font-semibold leading-none text-emerald-400"
+            >
+              ✓
+            </span>
+          ) : null}
+          <Badge
+            tone={mediaTone}
+            testId="input-node-media-badge"
+            className="px-1.5 py-0 text-[9px] leading-4"
+          >
             {mediaKind}
           </Badge>
-          {showSeparateModePill ? (
-            <Badge tone={summary.tone} testId={`input-value-mode-${node.id}`}>
-              {summary.mode}
-            </Badge>
-          ) : (
-            <span className="sr-only" data-testid={`input-value-mode-${node.id}`}>
-              {summary.mode}
-            </span>
-          )}
         </div>
+      }
+    >
+      <div className="space-y-0.5">
         <p
           data-testid={`input-preview-${node.id}`}
-          className={joinClassNames(
-            'break-words font-mono text-[11px] leading-4 text-zinc-300',
-            selected ? 'line-clamp-3' : 'line-clamp-1',
-          )}
+          className="line-clamp-1 font-mono text-[10px] leading-4 text-zinc-300"
           title={summary.primary}
         >
           {summary.primary}
         </p>
-        {summary.secondary !== undefined ? (
-          <p
-            data-testid={`input-preview-meta-${node.id}`}
-            className="truncate font-mono text-[10px] text-zinc-400"
-            title={summary.secondary}
+        {summary.secondary !== undefined || showSeparateModePill ? (
+          <div className="flex min-w-0 items-center gap-1.5 text-[10px] leading-4 text-zinc-500">
+            {showSeparateModePill ? (
+              <span
+                data-testid={`input-value-mode-${node.id}`}
+                className="shrink-0 font-mono text-zinc-400"
+              >
+                {summary.mode}
+              </span>
+            ) : (
+              <span
+                className="sr-only"
+                data-testid={`input-value-mode-${node.id}`}
+              >
+                {summary.mode}
+              </span>
+            )}
+            {summary.secondary !== undefined ? (
+              <span
+                data-testid={`input-preview-meta-${node.id}`}
+                className="truncate font-mono text-zinc-500"
+                title={summary.secondary}
+              >
+                {summary.secondary}
+              </span>
+            ) : null}
+          </div>
+        ) : (
+          <span
+            className="sr-only"
+            data-testid={`input-value-mode-${node.id}`}
           >
-            {summary.secondary}
-          </p>
-        ) : null}
+            {summary.mode}
+          </span>
+        )}
       </div>
     </NodeCardShell>
   );

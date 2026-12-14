@@ -40,10 +40,12 @@ pub use sessions_turns::{
     AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardId, CardSize,
     CommitAuthorMode, CreateDirectoryRequest, CreateSessionCardRequest, CreateSessionRequest,
     CreateSessionTurnInput, DeliveryPolicy, FsDirectoryEntry, FsShortcut, Session,
-    SessionAssetRecord, SessionCard, SessionId, SessionStatus, SessionTimelineSpan, SessionTurn,
-    TimelineSpanKind, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
-    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateSessionCardRequest,
-    UpdateSessionRequest, UpdateSessionTurnRequest,
+    SessionAssetRecord, SessionCard, SessionId, SessionStatus, SessionTemplateConfigFile,
+    SessionTemplateDocument, SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn,
+    StructuredCardDraft, SyncTurnCardsRequest, TimelineSpanKind, TurnActivityItem,
+    TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
+    TurnOutputSpec, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest,
 };
 pub use traits::{
     AssetStore, CliHarnessBackend, CliProviderDetector, ContractError, ContractResult,
@@ -479,6 +481,8 @@ pub struct FlowAgentBindingDef {
     pub gate_role: Option<FlowGateRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consult_agent_names: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_globs: Option<Vec<String>>,
     pub position: NodePosition,
 }
 
@@ -609,6 +613,10 @@ pub enum ValidationError {
         edge_id: String,
         target_node: NodeId,
         target_port: PortId,
+    },
+    InvalidEndConnection {
+        edge_id: String,
+        node_id: NodeId,
     },
     UnguardedCycle {
         nodes: Vec<NodeId>,
@@ -793,16 +801,7 @@ pub fn default_ports_for_kind(kind: &NodeKind) -> (Vec<PortSpec>, Vec<PortSpec>)
                 is_loop_feedback: false,
             }],
         ),
-        NodeKind::End {} => (
-            vec![PortSpec {
-                id: PortId::from(ports::END_IN),
-                label: "End".to_owned(),
-                data_type: PortDataType::Any,
-                required: false,
-                is_loop_feedback: false,
-            }],
-            Vec::new(),
-        ),
+        NodeKind::End {} => (Vec::new(), Vec::new()),
         NodeKind::Input { value } => {
             let data_type = value.data_type().unwrap_or(PortDataType::Any);
             (

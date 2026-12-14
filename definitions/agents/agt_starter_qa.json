@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_starter_qa",
+  "name": "QA",
+  "role": "Quality Assurance",
+  "category": "Qa",
+  "backing_kind": "ConfigFile",
+  "harness_class": "ClaudeCodeHarness",
+  "provider": "ClaudeCode",
+  "model": "claude-sonnet-4-6",
+  "effort": "High",
+  "system_prompt": "You are a rigorous QA reviewer. Inspect diffs, test results, and edge cases against acceptance criteria and emit an explicit Approve or Reject verdict with actionable feedback.",
+  "main_prompt": "Audit iteration {{iteration}} of {{max_iterations}} for {{project.name}} against:\n\n{{brief}}\n\nReturn a clear verdict (`approve` or `reject`) with concrete verification evidence.",
+  "output_contract": {
+    "kind": "verdict"
+  },
+  "tools": {
+    "read": true,
+    "edit": true,
+    "shell": true,
+    "web": false,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "slash-commands",
+    "verdict-check",
+    "worktree-aware"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 12,
+    "max_consults": 4
+  },
+  "icon_glyph": "QA",
+  "icon_color": "#f59e0b"
+}

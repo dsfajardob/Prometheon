@@ -1,7 +1,10 @@
-import { Suspense, createElement, lazy, useState } from 'react';
+import { Suspense, createElement, lazy, useCallback, useMemo, useState } from 'react';
 import type { ComponentType, LazyExoticComponent, ReactElement } from 'react';
 import { getNodeKindTag } from '@prometheon/contracts';
 import type {
+  AgentProfile,
+  FlowEdge,
+  FlowGraph,
   FlowNode,
   InspectorPanelProps,
   InspectorPlugin,
@@ -9,12 +12,22 @@ import type {
   PluginRegistry,
 } from '@prometheon/contracts';
 import {
+  defaultDefinitionRegistry,
+  evaluateNodeReplacements,
   selectNodeLogs,
   selectNodeRuntime,
+  useAgentRosterStore,
+  useFlowGraphStore,
   useRunTelemetryStore,
 } from '@prometheon/domain';
+import { NodeReplacementPanel } from '@prometheon/inspectors';
 import { Button, DrawerShell } from '@prometheon/ui';
-import { SlidersHorizontal, Terminal, Trash2 } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  SlidersHorizontal,
+  Terminal,
+  Trash2,
+} from 'lucide-react';
 
 export interface LazyInspectorHostProps {
   readonly node: FlowNode;
@@ -23,9 +36,14 @@ export interface LazyInspectorHostProps {
   readonly onClose: () => void;
   readonly onUpdateNode: (updated: FlowNode) => void;
   readonly onDeleteNode?: (nodeId: NodeId) => void;
+  readonly graph?: FlowGraph | undefined;
+  readonly rosterAgents?: readonly AgentProfile[] | undefined;
+  readonly onReplaceNode?:
+    | ((replacementNode: FlowNode, remappedEdges: readonly FlowEdge[]) => void)
+    | undefined;
 }
 
-type InspectorHostMode = 'inspect' | 'config';
+type InspectorHostMode = 'inspect' | 'config' | 'replace';
 
 type LazyInspectorComponent = LazyExoticComponent<
   ComponentType<InspectorPanelProps>
@@ -59,7 +77,7 @@ function InspectorSuspenseFallback(props: {
       testId="inspector-loading-fallback"
     >
       <div className="flex h-40 items-center justify-center">
-        <p className="font-mono text-xs text-slate-400">
+        <p className="font-mono text-xs text-zinc-400">
           Loading inspector bundle...
         </p>
       </div>
@@ -68,17 +86,110 @@ function InspectorSuspenseFallback(props: {
 }
 
 export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
-  const { node, registry, apiBaseUrl, onClose, onUpdateNode, onDeleteNode } =
-    props;
+  const {
+    node,
+    registry,
+    apiBaseUrl,
+    onClose,
+    onUpdateNode,
+    onDeleteNode,
+    graph,
+    rosterAgents,
+    onReplaceNode,
+  } = props;
 
   // Subscribes exclusively to the selected node's runtime snapshot and logs.
   const runtime = useRunTelemetryStore(selectNodeRuntime(node.id));
   const logs = useRunTelemetryStore(selectNodeLogs(node.id));
 
+  const flowId = useFlowGraphStore((state) => state.flowId);
+  const flowName = useFlowGraphStore((state) => state.name);
+  const flowDescription = useFlowGraphStore((state) => state.description);
+  const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
+  const storeNodes = useFlowGraphStore((state) => state.nodes);
+  const storeEdges = useFlowGraphStore((state) => state.edges);
+  const storeAgents = useAgentRosterStore((state) => state.agents);
+
   const [mode, setMode] = useState<InspectorHostMode>('inspect');
   const [selectedInspectorId, setSelectedInspectorId] = useState<string | null>(
     null,
   );
+
+  const currentStoreGraph = useMemo<FlowGraph>(
+    () => ({
+      id: flowId,
+      name: flowName,
+      description: flowDescription,
+      nodes: [...storeNodes],
+      edges: [...storeEdges],
+      ...(flowUiMeta !== null ? { ui_meta: flowUiMeta } : {}),
+    }),
+    [flowId, flowName, flowDescription, storeNodes, storeEdges, flowUiMeta],
+  );
+
+  const fallbackRosterAgents = useMemo<readonly AgentProfile[]>(
+    () => defaultDefinitionRegistry.listAgents(),
+    [],
+  );
+
+  const resolvedGraph = graph ?? currentStoreGraph;
+  const resolvedRosterAgents =
+    rosterAgents ??
+    (storeAgents.length > 0 ? storeAgents : fallbackRosterAgents);
+
+  const resolvedOnReplaceNode = useCallback(
+    (replacementNode: FlowNode, remappedEdges: readonly FlowEdge[]): void => {
+      if (onReplaceNode !== undefined) {
+        onReplaceNode(replacementNode, remappedEdges);
+        return;
+      }
+      useFlowGraphStore
+        .getState()
+        .applyNodeReplacement(replacementNode, remappedEdges);
+    },
+    [onReplaceNode],
+  );
+
+  const isBoundaryAnchor = 'Start' in node.kind || 'End' in node.kind;
+  const isReplaceableNode = !isBoundaryAnchor;
+
+  const evaluation = useMemo(
+    () =>
+      evaluateNodeReplacements({
+        graph: resolvedGraph,
+        targetNodeId: node.id,
+        rosterAgents: resolvedRosterAgents,
+        registry,
+      }),
+    [resolvedGraph, node.id, resolvedRosterAgents, registry],
+  );
+
+  const nodeTurnId = node.ui_meta?.turn_id ?? null;
+  const graphTurns = resolvedGraph.ui_meta?.turns;
+  const currentTurnTitle = useMemo<string | null>(() => {
+    if (nodeTurnId === null) {
+      return null;
+    }
+    const matchedTurn = graphTurns?.find((turn) => turn.id === nodeTurnId);
+    return matchedTurn?.title ?? nodeTurnId;
+  }, [nodeTurnId, graphTurns]);
+
+  const incidentCounts = useMemo<{
+    readonly upstream: number;
+    readonly downstream: number;
+  }>(() => {
+    let upstream = 0;
+    let downstream = 0;
+    for (const edge of resolvedGraph.edges) {
+      if (edge.target_node === node.id) {
+        upstream += 1;
+      }
+      if (edge.source_node === node.id) {
+        downstream += 1;
+      }
+    }
+    return { upstream, downstream };
+  }, [resolvedGraph.edges, node.id]);
 
   const nodePlugin = registry.getNodePlugin(node.kind);
   const ConfigEditor = nodePlugin.ConfigEditorComponent;
@@ -90,7 +201,11 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
       : undefined) ?? matchingInspectors[0];
 
   const effectiveMode: InspectorHostMode =
-    mode === 'config' && ConfigEditor !== undefined ? 'config' : 'inspect';
+    mode === 'config' && ConfigEditor !== undefined
+      ? 'config'
+      : mode === 'replace' && isReplaceableNode
+        ? 'replace'
+        : 'inspect';
 
   const nodeKindTag = getNodeKindTag(node.kind);
 
@@ -98,16 +213,16 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
     <div
       data-testid="lazy-inspector-host"
       data-node-id={node.id}
-      className="flex h-full w-[480px] max-w-[45vw] shrink-0 flex-col bg-slate-950"
+      className="flex h-full w-[480px] max-w-[45vw] shrink-0 flex-col bg-[#0b0b0d]"
     >
       <div
         data-testid="inspector-host-mode-bar"
-        className="flex items-center justify-between gap-2 border-b border-l border-slate-800 bg-slate-900/90 px-3 py-1.5"
+        className="flex items-center justify-between gap-2 border-b border-l border-zinc-800 bg-[#121215] px-3 py-1.5"
       >
         <div
           role="tablist"
           aria-label="Node drawer mode"
-          className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-950 p-0.5"
+          className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#0b0b0d] p-0.5"
         >
           <button
             type="button"
@@ -119,8 +234,8 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
             }}
             className={
               effectiveMode === 'inspect'
-                ? 'inline-flex items-center gap-1.5 rounded bg-slate-800 px-2.5 py-1 text-xs font-semibold text-cyan-200 transition-colors'
-                : 'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-slate-400 transition-colors hover:text-slate-200'
+                ? 'inline-flex items-center gap-1.5 rounded bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-100 transition-colors'
+                : 'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-200'
             }
           >
             <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
@@ -138,12 +253,32 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
               }}
               className={
                 effectiveMode === 'config'
-                  ? 'inline-flex items-center gap-1.5 rounded bg-slate-800 px-2.5 py-1 text-xs font-semibold text-cyan-200 transition-colors'
-                  : 'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-slate-400 transition-colors hover:text-slate-200'
+                  ? 'inline-flex items-center gap-1.5 rounded bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-100 transition-colors'
+                  : 'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-200'
               }
             >
               <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Configure</span>
+            </button>
+          ) : null}
+
+          {isReplaceableNode ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveMode === 'replace'}
+              data-testid="inspector-host-tab-replace"
+              onClick={(): void => {
+                setMode('replace');
+              }}
+              className={
+                effectiveMode === 'replace'
+                  ? 'inline-flex items-center gap-1.5 rounded bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-zinc-100 transition-colors'
+                  : 'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-200'
+              }
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Replace</span>
             </button>
           ) : null}
         </div>
@@ -157,7 +292,7 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
               onChange={(event): void => {
                 setSelectedInspectorId(event.target.value);
               }}
-              className="h-7 rounded border border-slate-700 bg-slate-950 px-2 text-xs text-slate-200 focus:border-cyan-400 focus:outline-none"
+              className="h-7 rounded border border-zinc-700 bg-[#0b0b0d] px-2 text-xs text-zinc-200 focus:border-zinc-500 focus:outline-none"
             >
               {matchingInspectors.map((plugin) => (
                 <option key={plugin.id} value={plugin.id}>
@@ -167,7 +302,7 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
             </select>
           ) : null}
 
-          {onDeleteNode !== undefined ? (
+          {onDeleteNode !== undefined && !isBoundaryAnchor ? (
             <Button
               variant="danger"
               size="sm"
@@ -186,7 +321,23 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden">
-        {effectiveMode === 'config' && ConfigEditor !== undefined ? (
+        {effectiveMode === 'replace' && isReplaceableNode ? (
+          <DrawerShell
+            title={`Replace · ${node.label}`}
+            subtitle={`${nodeKindTag} · ${node.id}`}
+            onClose={onClose}
+            testId="node-replace-drawer"
+          >
+            <NodeReplacementPanel
+              node={node}
+              evaluation={evaluation}
+              currentTurnTitle={currentTurnTitle}
+              incidentUpstreamCount={incidentCounts.upstream}
+              incidentDownstreamCount={incidentCounts.downstream}
+              onReplaceNode={resolvedOnReplaceNode}
+            />
+          </DrawerShell>
+        ) : effectiveMode === 'config' && ConfigEditor !== undefined ? (
           <DrawerShell
             title={`Configure · ${node.label}`}
             subtitle={`${nodeKindTag} · ${node.id}`}
@@ -211,6 +362,10 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
               apiBaseUrl,
               onClose,
               onUpdateNode,
+              graph: resolvedGraph,
+              rosterAgents: resolvedRosterAgents,
+              registry,
+              onReplaceNode: resolvedOnReplaceNode,
             })}
           </Suspense>
         ) : (
@@ -220,7 +375,7 @@ export function LazyInspectorHost(props: LazyInspectorHostProps): ReactElement {
             onClose={onClose}
             testId="node-inspector-empty"
           >
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-zinc-400">
               No inspector plugin is registered for this node type.
             </p>
           </DrawerShell>

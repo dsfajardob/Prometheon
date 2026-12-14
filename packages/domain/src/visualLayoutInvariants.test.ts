@@ -1,8 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import type { FlowGraph, FlowNode, NodeId } from '@prometheon/contracts';
+import {
+  CANONICAL_PORTS,
+  createDefaultPortsForKind,
+} from '@prometheon/contracts';
+import type {
+  FlowEdge,
+  FlowGraph,
+  FlowNode,
+  FlowTurnDef,
+  NodeId,
+  NodeKind,
+} from '@prometheon/contracts';
 import {
   autoLayoutFlowGraph,
   getNodeCardDimensions,
+  INTER_ROW_CORRIDOR_Y,
+  TURN_GROUP_CONSULT_FOOTER_HEIGHT,
+  TURN_GROUP_MIN_HEIGHT,
+  TURN_GROUP_MIN_WIDTH,
+  TURN_GROUP_PAD_BOTTOM,
+  TURN_GROUP_PAD_TOP,
+  TURN_GROUP_PAD_X,
   turnRoundFlowEngine,
 } from './flowEngineClass';
 import type { TurnContainerLayout } from './flowEngineClass';
@@ -11,7 +29,13 @@ import {
   createSoftwareFactoryTemplateFlow,
   listBuiltInFlowGraphTemplates,
 } from './flowTemplatesLibrary';
-import { detectLoopExecutionGroups } from './loopGroups';
+import {
+  detectLoopExecutionGroups,
+  LOOP_PACKAGE_HEADER_HEIGHT,
+  LOOP_PACKAGE_PADDING_BOTTOM,
+  LOOP_PACKAGE_PADDING_X,
+  LOOP_PACKAGE_ROUTER_LANE_WIDTH,
+} from './loopGroups';
 
 interface Rect {
   readonly x: number;
@@ -20,12 +44,68 @@ interface Rect {
   readonly height: number;
 }
 
+interface ViewportSpec {
+  readonly label: string;
+  readonly width: number;
+  readonly height: number;
+  readonly chromeWidth: number;
+  readonly chromeHeight: number;
+  readonly padding: number;
+}
+
 const MIN_VISUAL_GAP_PX = 36;
+const ROUTER_VISUAL_RIGHT_OFFSET_X = 124;
+const MIN_ROUTER_CLEARANCE_PX = 12;
+const LOOP_HEADER_GAP_PX = 20;
+
+const DESKTOP_VIEWPORTS: readonly ViewportSpec[] = [
+  {
+    label: '1280x800',
+    width: 1280,
+    height: 800,
+    chromeWidth: 276,
+    chromeHeight: 172,
+    padding: 0.12,
+  },
+  {
+    label: '1440x900',
+    width: 1440,
+    height: 900,
+    chromeWidth: 276,
+    chromeHeight: 172,
+    padding: 0.12,
+  },
+  {
+    label: '1920x1080',
+    width: 1920,
+    height: 1080,
+    chromeWidth: 276,
+    chromeHeight: 172,
+    padding: 0.12,
+  },
+  {
+    label: '2560x1440',
+    width: 2560,
+    height: 1440,
+    chromeWidth: 276,
+    chromeHeight: 172,
+    padding: 0.12,
+  },
+];
 
 function rectGap(a: Rect, b: Rect): number {
   const gapX = Math.max(a.x - (b.x + b.width), b.x - (a.x + a.width));
   const gapY = Math.max(a.y - (b.y + b.height), b.y - (a.y + a.height));
   return Math.max(gapX, gapY);
+}
+
+function rectsIntersect(a: Rect, b: Rect): boolean {
+  return (
+    a.x < b.x + b.width &&
+    a.x + a.width > b.x &&
+    a.y < b.y + b.height &&
+    a.y + a.height > b.y
+  );
 }
 
 function nodeRect(node: FlowNode): Rect {
@@ -84,6 +164,221 @@ function isExternalToTurns(node: FlowNode): boolean {
   );
 }
 
+function computeGraphBoundingBox(graph: FlowGraph): Rect {
+  const containers = turnRoundFlowEngine.computeTurnGroupContainers(graph);
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxRight = Number.NEGATIVE_INFINITY;
+  let maxBottom = Number.NEGATIVE_INFINITY;
+
+  for (const container of containers) {
+    minX = Math.min(minX, container.x);
+    minY = Math.min(minY, container.y);
+    maxRight = Math.max(maxRight, container.x + container.width);
+    maxBottom = Math.max(maxBottom, container.y + container.height);
+  }
+
+  for (const node of graph.nodes) {
+    const dims = getNodeCardDimensions(node);
+    minX = Math.min(minX, node.position.x);
+    minY = Math.min(minY, node.position.y);
+    maxRight = Math.max(maxRight, node.position.x + dims.width);
+    maxBottom = Math.max(maxBottom, node.position.y + dims.height);
+  }
+
+  if (!Number.isFinite(minX)) {
+    return { x: 0, y: 0, width: 1, height: 1 };
+  }
+
+  return {
+    x: minX,
+    y: minY,
+    width: Math.max(1, maxRight - minX),
+    height: Math.max(1, maxBottom - minY),
+  };
+}
+
+function computeFitViewZoom(bounds: Rect, viewport: ViewportSpec): number {
+  const canvasWidth = viewport.width - viewport.chromeWidth;
+  const canvasHeight = viewport.height - viewport.chromeHeight;
+  const usableWidth = canvasWidth * (1 - 2 * viewport.padding);
+  const usableHeight = canvasHeight * (1 - 2 * viewport.padding);
+  return Math.min(usableWidth / bounds.width, usableHeight / bounds.height);
+}
+
+function countContainerRows(
+  containers: readonly TurnContainerLayout[],
+): number {
+  if (containers.length === 0) {
+    return 0;
+  }
+  const sortedByY = [...containers].sort((a, b) => a.y - b.y);
+  let rows = 1;
+  let currentRowMaxBottom =
+    (sortedByY[0]?.y ?? 0) + (sortedByY[0]?.height ?? 0);
+
+  for (let i = 1; i < sortedByY.length; i += 1) {
+    const container = sortedByY[i];
+    if (container === undefined) {
+      continue;
+    }
+    if (container.y >= currentRowMaxBottom + INTER_ROW_CORRIDOR_Y - 20) {
+      rows += 1;
+      currentRowMaxBottom = container.y + container.height;
+    } else if (container.y + container.height > currentRowMaxBottom) {
+      currentRowMaxBottom = container.y + container.height;
+    }
+  }
+  return rows;
+}
+
+function buildSyntheticMultiTurnGraph(turnCount: number): FlowGraph {
+  const turns: FlowTurnDef[] = [];
+  const nodes: FlowNode[] = [];
+  const edges: FlowEdge[] = [];
+
+  const makeNode = (
+    id: NodeId,
+    label: string,
+    kind: NodeKind,
+    turnId: string | null,
+    extras?: {
+      readonly agentName?: string;
+      readonly consultAgentNames?: readonly string[];
+    },
+  ): FlowNode => {
+    const ports = createDefaultPortsForKind(kind);
+    return {
+      id,
+      label,
+      position: { x: 0, y: 0 },
+      kind,
+      inputs: ports.inputs,
+      outputs: ports.outputs,
+      ui_meta: {
+        turn_id: turnId,
+        round_id: 'round_1',
+        parent_loop_id: null,
+        gate_role: null,
+        consult_agent_names:
+          extras?.consultAgentNames !== undefined
+            ? [...extras.consultAgentNames]
+            : null,
+        agent_id: null,
+        agent_name: extras?.agentName ?? label,
+        agent_role: 'Agent',
+        agent_output_kind: 'Text',
+        input_media_kind: null,
+        loop_member_ids: null,
+      },
+    };
+  };
+
+  nodes.push(makeNode('node-start', 'Start', { Start: {} }, null));
+
+  let previousNodeId: NodeId | null = null;
+  for (let i = 1; i <= turnCount; i += 1) {
+    const turnId = `turn_${String(i)}`;
+    turns.push({
+      id: turnId,
+      order_index: i,
+      title: `${String(i)} Stage ${String(i)}`,
+      description: `Synthetic stage ${String(i)}`,
+    });
+
+    const primaryId = `agent-stage-${String(i)}-a`;
+    nodes.push(
+      makeNode(
+        primaryId,
+        `Agent ${String(i)}A`,
+        {
+          Harness: {
+            cli_bin: 'claude',
+            args_template: ['--prompt', '{{prompt}}'],
+            prompt_template: '{{prompt}}',
+            output_globs: [],
+          },
+        },
+        turnId,
+        i % 2 === 1 ? { consultAgentNames: ['Architect', 'QA'] } : undefined,
+      ),
+    );
+
+    if (previousNodeId !== null) {
+      edges.push({
+        id: `edge-stage-${String(i - 1)}-to-${String(i)}`,
+        source_node: previousNodeId,
+        source_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        target_node: primaryId,
+        target_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      });
+    }
+
+    if (i % 3 === 1) {
+      const secondaryId = `agent-stage-${String(i)}-b`;
+      nodes.push(
+        makeNode(
+          secondaryId,
+          `Agent ${String(i)}B`,
+          {
+            Harness: {
+              cli_bin: 'codex',
+              args_template: ['--prompt', '{{prompt}}'],
+              prompt_template: '{{prompt}}',
+              output_globs: [],
+            },
+          },
+          turnId,
+        ),
+      );
+      edges.push({
+        id: `edge-stage-${String(i)}-a-to-b`,
+        source_node: primaryId,
+        source_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+        target_node: secondaryId,
+        target_port: CANONICAL_PORTS.HARNESS_IN_PROMPT,
+        kind: 'Forward',
+        interaction: 'OutputHandoff',
+      });
+      previousNodeId = secondaryId;
+    } else {
+      previousNodeId = primaryId;
+    }
+  }
+
+  nodes.push(makeNode('node-end', 'End', { End: {} }, null));
+
+  const rawGraph: FlowGraph = {
+    id: `flow-synthetic-${String(turnCount)}`,
+    name: `Synthetic ${String(turnCount)}-Turn Pipeline`,
+    description: `Generated ${String(turnCount)}-turn graph for row-wrapping tests`,
+    nodes,
+    edges,
+    ui_meta: {
+      turns,
+      is_template: false,
+      template_badge: null,
+      rounds: [
+        {
+          id: 'round_1',
+          order_index: 1,
+          short_label: 'R1',
+          title: 'Round 1',
+          turn_ids: turns.map((t) => t.id),
+          auto_advance: true,
+        },
+      ],
+      active_round_id: 'round_1',
+      engine_class: turnRoundFlowEngine.className,
+      config_file_path: null,
+    },
+  };
+
+  return autoLayoutFlowGraph(rawGraph);
+}
+
 function assertGraphVisualInvariants(label: string, graph: FlowGraph): void {
   const declaredTurns = graph.ui_meta?.turns ?? [];
   const containers: readonly TurnContainerLayout[] =
@@ -106,6 +401,8 @@ function assertGraphVisualInvariants(label: string, graph: FlowGraph): void {
     if (a === undefined) {
       continue;
     }
+    expect(a.width).toBeGreaterThanOrEqual(TURN_GROUP_MIN_WIDTH);
+    expect(a.height).toBeGreaterThanOrEqual(TURN_GROUP_MIN_HEIGHT);
     for (let j = i + 1; j < containers.length; j += 1) {
       const b = containers[j];
       if (b === undefined) {
@@ -150,7 +447,7 @@ function assertGraphVisualInvariants(label: string, graph: FlowGraph): void {
     }
   }
 
-  // 4. Strict Loop Interior Anti-Clipping Invariant
+  // 4. Strict Loop Interior & Router-Lane Anti-Clipping Invariant
   const nodeById = new Map<NodeId, FlowNode>(
     graph.nodes.map((node) => [node.id, node] as const),
   );
@@ -163,20 +460,25 @@ function assertGraphVisualInvariants(label: string, graph: FlowGraph): void {
     if (group.memberNodeIds.length === 0) {
       continue;
     }
-    // Note: loopGroups.ts computes bounds.height using ESTIMATED_NODE_CARD_HEIGHT (210)
-    // + LOOP_PACKAGE_PADDING_BOTTOM (44) = 254, yielding 30px bottom clearance for 224px agent cards.
     const loopInterior = {
-      left: group.bounds.x + 44,
-      top: group.bounds.y + 104,
-      right: group.bounds.x + group.bounds.width - 44,
-      bottom: group.bounds.y + group.bounds.height - 30,
+      left: group.bounds.x + LOOP_PACKAGE_ROUTER_LANE_WIDTH,
+      top: group.bounds.y + LOOP_PACKAGE_HEADER_HEIGHT + LOOP_HEADER_GAP_PX,
+      right: group.bounds.x + group.bounds.width - LOOP_PACKAGE_PADDING_X,
+      bottom: group.bounds.y + group.bounds.height - LOOP_PACKAGE_PADDING_BOTTOM,
     };
+    const routerRight = group.bounds.x + ROUTER_VISUAL_RIGHT_OFFSET_X;
+
     for (const memberId of group.memberNodeIds) {
       const member = nodeById.get(memberId);
       expect(member).toBeDefined();
       if (member === undefined) {
         continue;
       }
+      expect(
+        member.position.x - routerRight,
+        `${label} loop ${group.loopNodeId} member ${memberId} router clearance`,
+      ).toBeGreaterThanOrEqual(MIN_ROUTER_CLEARANCE_PX);
+
       assertRectInside(
         `${label} loop ${group.loopNodeId} member ${memberId}`,
         nodeRect(member),
@@ -185,15 +487,27 @@ function assertGraphVisualInvariants(label: string, graph: FlowGraph): void {
     }
   }
 
-  // 5. Strict Turn Interior Anti-Clipping Invariant
+  // 5. Strict Turn Interior & Consult-Chip Footer Anti-Clipping Invariant
   for (const container of containers) {
-    const consultFooter = container.consultAgentNames.length > 0 ? 36 : 0;
+    const consultFooter =
+      container.consultAgentNames.length > 0
+        ? TURN_GROUP_CONSULT_FOOTER_HEIGHT
+        : 0;
     const turnInterior = {
-      left: container.x + 36,
-      top: container.y + 64,
-      right: container.x + container.width - 36,
-      bottom: container.y + container.height - 32 - consultFooter,
+      left: container.x + TURN_GROUP_PAD_X,
+      top: container.y + TURN_GROUP_PAD_TOP,
+      right: container.x + container.width - TURN_GROUP_PAD_X,
+      bottom: container.y + container.height - TURN_GROUP_PAD_BOTTOM - consultFooter,
     };
+    const footerRect: Rect | null =
+      consultFooter > 0
+        ? {
+            x: container.x,
+            y: container.y + container.height - TURN_GROUP_CONSULT_FOOTER_HEIGHT,
+            width: container.width,
+            height: TURN_GROUP_CONSULT_FOOTER_HEIGHT,
+          }
+        : null;
 
     for (const memberId of container.memberNodeIds) {
       const member = nodeById.get(memberId);
@@ -210,19 +524,32 @@ function assertGraphVisualInvariants(label: string, graph: FlowGraph): void {
           loopGroup.bounds,
           turnInterior,
         );
+        if (footerRect !== null) {
+          expect(
+            rectsIntersect(loopGroup.bounds, footerRect),
+            `${label} turn ${container.turn.id} loop bounds must not intersect consult footer`,
+          ).toBe(false);
+        }
       } else {
+        const rect = nodeRect(member);
         assertRectInside(
           `${label} turn ${container.turn.id} member ${memberId}`,
-          nodeRect(member),
+          rect,
           turnInterior,
         );
+        if (footerRect !== null) {
+          expect(
+            rectsIntersect(rect, footerRect),
+            `${label} turn ${container.turn.id} member ${memberId} must not intersect consult footer`,
+          ).toBe(false);
+        }
       }
     }
   }
 }
 
-describe('Visual layout invariants & anti-clipping guarantees', () => {
-  it('enforces turn container, card gap, loop interior, and turn interior invariants across all built-in templates, blank flow, and autoLayoutFlowGraph', () => {
+describe('Visual layout invariants & multi-resolution anti-clipping guarantees', () => {
+  it('enforces turn container, card gap, loop router-lane, and consult-footer invariants across all built-in templates, blank flow, and autoLayoutFlowGraph', () => {
     const templates = listBuiltInFlowGraphTemplates('/tmp/repo');
     expect(templates).toHaveLength(4);
 
@@ -235,28 +562,63 @@ describe('Visual layout invariants & anti-clipping guarantees', () => {
       })),
     };
 
-    const cases: readonly { readonly label: string; readonly graph: FlowGraph }[] = [
-      ...templates.map((graph) => ({ label: graph.name, graph })),
-      { label: 'Blank Flow', graph: createBlankTurnAwareFlow('Visual Test') },
-      {
-        label: 'AutoLayout Software Factory',
-        graph: autoLayoutFlowGraph(scrambledSoftwareFactory),
-      },
-    ];
+    const cases: readonly { readonly label: string; readonly graph: FlowGraph }[] =
+      [
+        ...templates.map((graph) => ({ label: graph.name, graph })),
+        { label: 'Blank Flow', graph: createBlankTurnAwareFlow('Visual Test') },
+        {
+          label: 'AutoLayout Software Factory',
+          graph: autoLayoutFlowGraph(scrambledSoftwareFactory),
+        },
+      ];
 
     for (const testCase of cases) {
       assertGraphVisualInvariants(testCase.label, testCase.graph);
     }
 
-    // Also verify Software Factory and Blank Flow specific container counts
-    expect(
-      turnRoundFlowEngine.computeTurnGroupContainers(sf),
-    ).toHaveLength(5);
+    // Software Factory canonical agent labels & consult-chip footer alignment
+    const pmPlanning = sf.nodes.find((n) => n.id === 'agent-pm');
+    const reviewGate = sf.nodes.find((n) => n.id === 'agent-review-gate');
+    expect(pmPlanning?.label).toBe('PM');
+    expect(pmPlanning?.ui_meta?.agent_id).toBe('agt_starter_pm');
+    expect(reviewGate?.label).toBe('You · auto');
+    expect(reviewGate?.ui_meta?.agent_name).toBe('You · auto');
+
+    const sfContainers = turnRoundFlowEngine.computeTurnGroupContainers(sf);
+    expect(sfContainers).toHaveLength(5);
+    expect(sfContainers[4]?.consultAgentNames).toEqual(['Architect', 'PM']);
+    expect(countContainerRows(sfContainers)).toBe(2);
+
     expect(
       turnRoundFlowEngine.computeTurnGroupContainers(
         createBlankTurnAwareFlow('Visual Test'),
       ),
     ).toHaveLength(1);
+  });
+
+  it('collects cross-turn Conversation edge partner names into consultAgentNames without overlap', () => {
+    const baseSf = createSoftwareFactoryTemplateFlow('/tmp/repo');
+    const crossTurnEdge: FlowEdge = {
+      id: 'edge-cross-turn-talk',
+      source_node: 'agent-architect',
+      source_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
+      target_node: 'agent-review-gate',
+      target_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
+      kind: 'Forward',
+      interaction: 'Conversation',
+    };
+    const withCrossTurnTalk = autoLayoutFlowGraph({
+      ...baseSf,
+      edges: [...baseSf.edges, crossTurnEdge],
+    });
+    assertGraphVisualInvariants('Cross-Turn Conversation Talk', withCrossTurnTalk);
+
+    const containers =
+      turnRoundFlowEngine.computeTurnGroupContainers(withCrossTurnTalk);
+    const turn1 = containers.find((c) => c.turn.id === 'turn_1_spec');
+    const turn4 = containers.find((c) => c.turn.id === 'turn_4_assets');
+    expect(turn1?.consultAgentNames).toContain('You · auto');
+    expect(turn4?.consultAgentNames).toContain('Architect');
   });
 
   it('anchors Start and End snugly around turns in autoLayoutFlowGraph including empty turns', () => {
@@ -273,9 +635,16 @@ describe('Visual layout invariants & anti-clipping guarantees', () => {
     const turn1 = blankContainers[0]!;
     const start = laidOutBlank.nodes.find((n) => 'Start' in n.kind)!;
     const end = laidOutBlank.nodes.find((n) => 'End' in n.kind)!;
-    expect(start.position.x + 128).toBeLessThan(turn1.x);
-    expect(turn1.x - (start.position.x + 128)).toBeLessThanOrEqual(80);
+    const startDims = getNodeCardDimensions(start);
+    expect(start.position.x + startDims.width).toBeLessThan(turn1.x);
+    expect(turn1.x - (start.position.x + startDims.width)).toBeGreaterThanOrEqual(
+      48,
+    );
+    expect(turn1.x - (start.position.x + startDims.width)).toBeLessThanOrEqual(
+      80,
+    );
     expect(end.position.x).toBeGreaterThan(turn1.x + turn1.width);
+    expect(end.position.x - (turn1.x + turn1.width)).toBeGreaterThanOrEqual(48);
     expect(end.position.x - (turn1.x + turn1.width)).toBeLessThanOrEqual(80);
 
     // Add an empty second turn and verify autoLayoutFlowGraph preserves >= 36px gaps
@@ -299,5 +668,70 @@ describe('Visual layout invariants & anti-clipping guarantees', () => {
       'AutoLayout With Empty Turn',
       laidOutWithEmpty,
     );
+  });
+
+  it('maintains readable fitView zoom across 1280x800, 1440x900, 1920x1080, and 2560x1440 for all 4 templates, blank flow, 6-turn, and 9-turn graphs', () => {
+    const templates = listBuiltInFlowGraphTemplates('/tmp/repo');
+    const blank = createBlankTurnAwareFlow('Zoom Baseline');
+    const sixTurn = buildSyntheticMultiTurnGraph(6);
+    const nineTurn = buildSyntheticMultiTurnGraph(9);
+
+    assertGraphVisualInvariants('Synthetic 6-Turn Pipeline', sixTurn);
+    assertGraphVisualInvariants('Synthetic 9-Turn Pipeline', nineTurn);
+
+    expect(
+      countContainerRows(
+        turnRoundFlowEngine.computeTurnGroupContainers(sixTurn),
+      ),
+    ).toBe(2);
+    expect(
+      countContainerRows(
+        turnRoundFlowEngine.computeTurnGroupContainers(nineTurn),
+      ),
+    ).toBeGreaterThanOrEqual(2);
+
+    // 1-3 turn templates stay on a single compact horizontal row
+    for (const tpl of templates) {
+      if ((tpl.ui_meta?.turns.length ?? 0) <= 3) {
+        expect(
+          countContainerRows(
+            turnRoundFlowEngine.computeTurnGroupContainers(tpl),
+          ),
+          `${tpl.name} should stay on 1 row`,
+        ).toBe(1);
+      }
+    }
+
+    const graphsToCheck: readonly { readonly label: string; readonly graph: FlowGraph }[] =
+      [
+        ...templates.map((g) => ({ label: g.name, graph: g })),
+        { label: 'Blank Flow', graph: blank },
+        { label: '6-Turn Pipeline', graph: sixTurn },
+        { label: '9-Turn Pipeline', graph: nineTurn },
+      ];
+
+    for (const entry of graphsToCheck) {
+      const bounds = computeGraphBoundingBox(entry.graph);
+      for (const viewport of DESKTOP_VIEWPORTS) {
+        const zoom = computeFitViewZoom(bounds, viewport);
+        expect(
+          zoom,
+          `${entry.label} at ${viewport.label} zoom (${zoom.toFixed(3)}) must remain legible`,
+        ).toBeGreaterThan(0.3);
+      }
+
+      if (entry.graph.id === 'tpl_software_factory') {
+        const vp1440 = DESKTOP_VIEWPORTS.find((v) => v.label === '1440x900')!;
+        const vp1920 = DESKTOP_VIEWPORTS.find((v) => v.label === '1920x1080')!;
+        expect(
+          computeFitViewZoom(bounds, vp1440),
+          'Software Factory zoom at 1440x900',
+        ).toBeGreaterThanOrEqual(0.48);
+        expect(
+          computeFitViewZoom(bounds, vp1920),
+          'Software Factory zoom at 1920x1080',
+        ).toBeGreaterThanOrEqual(0.65);
+      }
+    }
   });
 });

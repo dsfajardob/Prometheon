@@ -20,8 +20,11 @@ import type {
   SessionCard,
   SessionId,
   SessionStatus,
+  SessionTemplateConfigFile,
+  SessionTemplateDocument,
   SessionTimelineSpan,
   SessionTurn,
+  SyncTurnCardsRequest,
   TimelineSpanKind,
   TokenUsage,
   TurnActivityItem,
@@ -37,6 +40,11 @@ import type {
   UpdateSessionTurnRequest,
 } from '@prometheon/contracts';
 import {
+  listBuiltInSessionTemplates,
+  parseSessionTemplateConfigFile,
+  parseSessionTemplateDocument,
+} from './definitionRegistry';
+import {
   expectArray,
   expectBoolean,
   expectNullableNumber,
@@ -47,9 +55,11 @@ import {
   expectStringArray,
   fetchJson,
   fetchVoid,
+  isRecord,
   normalizeBaseUrl,
   parseNullableOutputKind,
   parseOutputKind,
+  Spec002ApiError,
 } from './wireHelpers';
 
 export interface Spec003ApiClient {
@@ -88,6 +98,16 @@ export interface Spec003ApiClient {
     req: UpdateSessionCardRequest,
   ): Promise<Session>;
   deleteSessionCard(sessionId: SessionId, cardId: CardId): Promise<Session>;
+  syncTurnCards(
+    sessionId: SessionId,
+    turnId: TurnId,
+    req: SyncTurnCardsRequest,
+  ): Promise<Session>;
+  listSessionTemplates(): Promise<SessionTemplateDocument[]>;
+  importSessionTemplate(
+    config: SessionTemplateConfigFile,
+  ): Promise<SessionTemplateDocument>;
+  exportSessionTemplate(id: string): Promise<SessionTemplateConfigFile>;
   listAttention(): Promise<AttentionItem[]>;
 }
 
@@ -440,6 +460,10 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     code: expectString(rec['code'], `${field}.code`),
     title: expectString(rec['title'], `${field}.title`),
     brief: expectString(rec['brief'], `${field}.brief`),
+    acceptance_criteria: expectNullableString(
+      rec['acceptance_criteria'],
+      `${field}.acceptance_criteria`,
+    ),
     column: parseBoardColumn(rec['column'], `${field}.column`),
     group_name: expectNullableString(rec['group_name'], `${field}.group_name`),
     tags: expectStringArray(rec['tags'], `${field}.tags`),
@@ -536,6 +560,7 @@ export function parseSession(
   return {
     id: expectString(rec['id'], `${field}.id`),
     project_id: expectNullableString(rec['project_id'], `${field}.project_id`),
+    flow_id: expectNullableString(rec['flow_id'], `${field}.flow_id`),
     project_name: expectString(rec['project_name'], `${field}.project_name`),
     title: expectString(rec['title'], `${field}.title`),
     brief: expectString(rec['brief'], `${field}.brief`),
@@ -783,6 +808,92 @@ export function createSpec003ApiClient(baseUrl: string): Spec003ApiClient {
         { method: 'DELETE' },
         (raw) => parseSession(raw, 'Session'),
       );
+    },
+
+    syncTurnCards(
+      sessionId: SessionId,
+      turnId: TurnId,
+      req: SyncTurnCardsRequest,
+    ): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/sync-cards`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    async listSessionTemplates(): Promise<SessionTemplateDocument[]> {
+      try {
+        return await fetchJson(
+          `${normalizedBase}/api/session-templates`,
+          { method: 'GET' },
+          (raw) =>
+            expectArray(raw, 'SessionTemplateDocument[]').map((item, idx) =>
+              parseSessionTemplateDocument(
+                item,
+                `SessionTemplateDocument[${String(idx)}]`,
+              ),
+            ),
+        );
+      } catch (err: unknown) {
+        if (err instanceof Spec002ApiError) {
+          throw err;
+        }
+        return [...listBuiltInSessionTemplates()];
+      }
+    },
+
+    importSessionTemplate(
+      config: SessionTemplateConfigFile,
+    ): Promise<SessionTemplateDocument> {
+      return fetchJson(
+        `${normalizedBase}/api/session-templates/import`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(config),
+        },
+        (raw) =>
+          parseSessionTemplateDocument(raw, 'SessionTemplateDocument'),
+      );
+    },
+
+    async exportSessionTemplate(
+      id: string,
+    ): Promise<SessionTemplateConfigFile> {
+      try {
+        return await fetchJson(
+          `${normalizedBase}/api/session-templates/${encodeURIComponent(id)}/config-file`,
+          { method: 'GET' },
+          (raw) => {
+            if (isRecord(raw) && isRecord(raw['config'])) {
+              return parseSessionTemplateConfigFile(
+                raw['config'],
+                'SessionTemplateDocument.config',
+              );
+            }
+            return parseSessionTemplateConfigFile(
+              raw,
+              'SessionTemplateConfigFile',
+            );
+          },
+        );
+      } catch (err: unknown) {
+        if (err instanceof Spec002ApiError) {
+          throw err;
+        }
+        const builtIn = listBuiltInSessionTemplates().find(
+          (doc) => doc.template_id === id,
+        );
+        if (builtIn !== undefined) {
+          return builtIn.config;
+        }
+        throw err;
+      }
     },
 
     listAttention(): Promise<AttentionItem[]> {

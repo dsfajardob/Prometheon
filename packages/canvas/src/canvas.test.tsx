@@ -30,10 +30,12 @@ import type { FlowApiClient, RunEventHandlers } from '@prometheon/domain';
 import {
   CANVAS_READY,
   FlowWorkbench,
+  createDefaultPluginRegistry,
   handleCanvasConnection,
   resolveApiBaseUrl,
   toReactFlowEdge,
 } from './index';
+import { buildFlowCanvasTopology } from './FlowCanvas';
 
 interface MockApiHarness {
   readonly client: FlowApiClient;
@@ -260,7 +262,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     expect(loopBackEdges).toHaveLength(1);
     expect(forwardEdges).toHaveLength(4);
 
-    // Verify React Flow edge conversion renders solid Forward vs animated dashed amber LoopBack
+    // Verify React Flow edge conversion renders sober carbon Forward vs dashed amber LoopBack
     const firstForward = forwardEdges[0];
     const firstLoopBack = loopBackEdges[0];
     expect(firstForward).toBeDefined();
@@ -268,13 +270,25 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     if (firstForward !== undefined && firstLoopBack !== undefined) {
       const rfForward = toReactFlowEdge(firstForward);
       expect(rfForward.animated).toBe(false);
-      expect(rfForward.style?.stroke).toBe('#38bdf8');
+      expect(rfForward.style?.stroke).toBe('#64748b');
+      expect(toReactFlowEdge(firstForward, { selected: true }).style?.stroke).toBe(
+        '#38bdf8',
+      );
+      expect(
+        toReactFlowEdge(firstForward, { isInternalLoopEdge: true }).style?.stroke,
+      ).toBe('#94a3b8');
 
       const rfLoopBack = toReactFlowEdge(firstLoopBack);
-      expect(rfLoopBack.animated).toBe(true);
-      expect(rfLoopBack.label).toBe('LoopBack');
-      expect(rfLoopBack.style?.stroke).toBe('#f59e0b');
-      expect(rfLoopBack.style?.strokeDasharray).toBe('6 4');
+      expect(rfLoopBack.animated).toBe(false);
+      expect(rfLoopBack.label).toBeUndefined();
+      expect(rfLoopBack.style?.stroke).toBe('#d97706');
+      expect(rfLoopBack.style?.strokeDasharray).toBe('5 4');
+
+      const rfSelectedLoopBack = toReactFlowEdge(firstLoopBack, {
+        selected: true,
+      });
+      expect(rfSelectedLoopBack.label).toBe('LoopBack');
+      expect(rfSelectedLoopBack.style?.stroke).toBe('#f59e0b');
     }
 
     expect(screen.getByTestId('node-card-loop-controller')).toBeTruthy();
@@ -837,5 +851,92 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     );
     expect(updatedGroups[0]?.memberNodeIds).toHaveLength(2);
     expect(updatedGroups[0]?.memberNodeIds.includes('harness-exit')).toBe(false);
+  });
+
+  it('10) renders visual ⇄ ▷ Router node inside packaged loops, routes continue/LoopBack via Router, and selects loop controller on click', async () => {
+    const mockApi = createMockApiClient();
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockApi.client}
+      />,
+    );
+    await waitFor(() => {
+      expect(mockApi.listFlowsMock).toHaveBeenCalledTimes(1);
+    });
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    fireEvent.click(screen.getByTestId('flows-open-active-graph'));
+
+    act(() => {
+      useFlowGraphStore.getState().loadFlow(createBoundedLoopFlow());
+    });
+
+    const routerEl = screen.getByTestId('visual-loop-router-loop-controller');
+    expect(routerEl.textContent).toContain('⇄ ▷ Router');
+    expect(useFlowGraphStore.getState().selectedNodeId).toBeNull();
+
+    // Clicking visual Router selects loop-controller and opens its inspector
+    fireEvent.click(routerEl);
+    expect(useFlowGraphStore.getState().selectedNodeId).toBe('loop-controller');
+    expect(screen.getByTestId('lazy-inspector-host')).toBeTruthy();
+
+    // Verify continue & LoopBack edges route through __visual_loop_router__loop-controller
+    const loopGraph = useFlowGraphStore.getState().toFlowGraph();
+    const groups = detectLoopExecutionGroups(loopGraph.nodes, loopGraph.edges);
+    const loopGroupMap = new Map(groups.map((g) => [g.loopNodeId, g] as const));
+    const loopParentMap = new Map(
+      groups.flatMap((g) =>
+        g.memberNodeIds.map((memberId) => [memberId, g] as const),
+      ),
+    );
+    const internalIds = new Set(groups.flatMap((g) => g.internalEdgeIds));
+
+    const topology = buildFlowCanvasTopology({
+      graph: loopGraph,
+      turnContainers: [],
+      endTerminationTurnId: null,
+      loopGroups: groups,
+      loopGroupByControllerId: loopGroupMap,
+      loopParentMap,
+      internalLoopEdgeIds: internalIds,
+      availableAgents: [],
+      liveTurnPositions: new Map(),
+      selectedNodeId: null,
+      selectedEdgeId: null,
+      highlightedAgentId: null,
+      activeRound: null,
+      roundTurnSet: new Set(),
+      hideTalkLines: false,
+      showAllDataWires: false,
+      heatMode: 'none',
+      registry: createDefaultPluginRegistry(),
+    });
+
+    const routerNode = topology.rfNodes.find(
+      (n) => n.id === '__visual_loop_router__loop-controller',
+    );
+    expect(routerNode).toBeDefined();
+    expect(routerNode?.parentId).toBe('loop-controller');
+    expect(routerNode?.selectable).toBe(false);
+    expect(routerNode?.draggable).toBe(false);
+
+    const continueEdge = topology.rfEdges.find(
+      (e) => e.id === 'edge-loop-continue',
+    );
+    expect(continueEdge?.source).toBe('__visual_loop_router__loop-controller');
+    expect(continueEdge?.sourceHandle).toBe('router-out');
+    expect(continueEdge?.target).toBe('harness-loop-body');
+    expect(continueEdge?.style?.stroke).toBe('#71717a');
+    expect(continueEdge?.style?.strokeDasharray).toBe('4 3');
+
+    const feedbackEdge = topology.rfEdges.find(
+      (e) => e.id === 'edge-loop-feedback',
+    );
+    expect(feedbackEdge?.target).toBe('__visual_loop_router__loop-controller');
+    expect(feedbackEdge?.targetHandle).toBe('router-feedback');
+    expect(feedbackEdge?.label).toBeUndefined();
+    expect(feedbackEdge?.style?.stroke).toBe('#d97706');
+    expect(feedbackEdge?.style?.strokeOpacity).toBe(0.5);
+    expect(feedbackEdge?.style?.strokeDasharray).toBe('4 4');
   });
 });

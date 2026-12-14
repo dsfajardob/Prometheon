@@ -1,0 +1,625 @@
+{
+  "schema_version": 1,
+  "flow_id": "tpl_software_factory",
+  "name": "Software Factory",
+  "description": "Multi-turn Software Factory graph with spec, structured PM planning cards, bounded Dev/QA implementation loop, human review, and integration delivery.",
+  "is_template": true,
+  "template_badge": "Multi-Turn Factory",
+  "engine_class": "TurnRoundFlowEngine",
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 200
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 1760,
+      "y": 740
+    }
+  },
+  "rounds": [
+    {
+      "id": "round_1",
+      "order_index": 1,
+      "short_label": "R1",
+      "title": "Spec & Planning",
+      "turn_ids": [
+        "turn_1_spec",
+        "turn_2_plan"
+      ],
+      "auto_advance": true
+    },
+    {
+      "id": "round_2",
+      "order_index": 2,
+      "short_label": "R2",
+      "title": "Implementation & Review",
+      "turn_ids": [
+        "turn_3_impl",
+        "turn_4_assets"
+      ],
+      "auto_advance": true
+    },
+    {
+      "id": "round_3",
+      "order_index": 3,
+      "short_label": "R3",
+      "title": "Integration",
+      "turn_ids": [
+        "turn_5_ship"
+      ],
+      "auto_advance": true
+    }
+  ],
+  "turns": [
+    {
+      "id": "turn_1_spec",
+      "order_index": 1,
+      "title": "1 Spec",
+      "description": "Clarify brief and architecture boundaries"
+    },
+    {
+      "id": "turn_2_plan",
+      "order_index": 2,
+      "title": "2 Planning",
+      "description": "Emit structured Kanban task cards"
+    },
+    {
+      "id": "turn_3_impl",
+      "order_index": 3,
+      "title": "3 Implementation",
+      "description": "Dev & QA bounded loop with conversation"
+    },
+    {
+      "id": "turn_4_assets",
+      "order_index": 4,
+      "title": "4 Review",
+      "description": "Human review gate and visual polish checks"
+    },
+    {
+      "id": "turn_5_ship",
+      "order_index": 5,
+      "title": "5 Integration",
+      "description": "Final docs, integration checks, and delivery"
+    }
+  ],
+  "inputs": [
+    {
+      "node_id": "input-workspace",
+      "label": "Workspace",
+      "media_kind": "Workspace",
+      "value": {
+        "Workspace": {
+          "repo_root": ".",
+          "commit_sha": "HEAD",
+          "hidden_ref": "HEAD",
+          "diff_asset": null
+        }
+      },
+      "turn_id": "turn_1_spec",
+      "position": {
+        "x": 200,
+        "y": 100
+      }
+    },
+    {
+      "node_id": "input-brief",
+      "label": "Product Brief",
+      "media_kind": "Text",
+      "value": {
+        "Text": "Build the requested feature end-to-end with verified tests, visual polish, and concise operator docs."
+      },
+      "turn_id": "turn_1_spec",
+      "position": {
+        "x": 200,
+        "y": 240
+      }
+    }
+  ],
+  "agents": [
+    {
+      "node_id": "agent-architect",
+      "label": "Architect",
+      "agent_id": "agt_starter_architect",
+      "agent_name": "Architect",
+      "agent_role": "System Architect",
+      "cli_bin": "claude",
+      "args_template": [
+        "--prompt",
+        "{{prompt}}"
+      ],
+      "prompt_template": "Clarify product brief and define crate/module boundaries in docs/architecture.md.",
+      "output_kind": "Text",
+      "turn_id": "turn_1_spec",
+      "round_id": "round_1",
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": [
+        "Backend Dev",
+        "Frontend Dev"
+      ],
+      "output_globs": [
+        "docs/architecture.md"
+      ],
+      "position": {
+        "x": 460,
+        "y": 100
+      }
+    },
+    {
+      "node_id": "agent-pm-spec",
+      "label": "PM",
+      "agent_id": "agt_starter_pm",
+      "agent_name": "PM",
+      "agent_role": "Product Manager",
+      "cli_bin": "claude",
+      "args_template": [
+        "--prompt",
+        "{{prompt}}"
+      ],
+      "prompt_template": "Validate acceptance criteria and scope alignment with Architect.",
+      "output_kind": "Text",
+      "turn_id": "turn_1_spec",
+      "round_id": "round_1",
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "docs/product-spec.md"
+      ],
+      "position": {
+        "x": 460,
+        "y": 240
+      }
+    },
+    {
+      "node_id": "agent-pm",
+      "label": "PM",
+      "agent_id": "agt_starter_pm",
+      "agent_name": "PM",
+      "agent_role": "Product Manager",
+      "cli_bin": "claude",
+      "args_template": [
+        "--prompt",
+        "{{prompt}}"
+      ],
+      "prompt_template": "Break the architecture spec into dependency-ordered structured Kanban cards.",
+      "output_kind": "Cards",
+      "turn_id": "turn_2_plan",
+      "round_id": "round_1",
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": [
+        "Architect",
+        "Backend Dev",
+        "Frontend Dev"
+      ],
+      "output_globs": [
+        "docs/cards.json"
+      ],
+      "position": {
+        "x": 780,
+        "y": 160
+      }
+    },
+    {
+      "node_id": "gate-select-cards",
+      "label": "select cards · auto",
+      "agent_id": null,
+      "agent_name": "select cards · auto",
+      "agent_role": "Auto Decision Gate",
+      "cli_bin": "claude",
+      "args_template": [
+        "--prompt",
+        "{{prompt}}"
+      ],
+      "prompt_template": "Select ready Kanban cards and dispatch them into the implementation loop.",
+      "output_kind": "Verdict",
+      "turn_id": null,
+      "round_id": "round_1",
+      "parent_loop_id": null,
+      "gate_role": "AutoDecision",
+      "consult_agent_names": null,
+      "output_globs": null,
+      "position": {
+        "x": 1080,
+        "y": 180
+      }
+    },
+    {
+      "node_id": "agent-backend-dev",
+      "label": "Backend Dev",
+      "agent_id": "agt_starter_backend",
+      "agent_name": "Backend Dev",
+      "agent_role": "Backend Engineer",
+      "cli_bin": "codex",
+      "args_template": [
+        "--prompt",
+        "{{prompt}}"
+      ],
+      "prompt_template": "Implement backend contracts, domain logic, and persistence in an isolated git worktree.",
+      "output_kind": "Code",
+      "turn_id": "turn_3_impl",
+      "round_id": "round_2",
+      "parent_loop_id": "dev-loop",
+      "gate_role": null,
+      "consult_agent_names": [
+        "Architect",
+        "PM"
+      ],
+      "output_globs": [
+        "crates/**/*.rs"
+      ],
+      "position": {
+        "x": 340,
+        "y": 680
+      }
+    },
+    {
+      "node_id": "agent-frontend-dev",
+      "label": "Frontend Dev",
+      "agent_id": "agt_starter_frontend",
+      "agent_name": "Frontend Dev",
+      "agent_role": "Frontend Engineer",
+      "cli_bin": "claude",
+      "args_template": [
+        "--prompt",
+        "{{prompt}}"
+      ],
+      "prompt_template": "Implement frontend views and wire them cleanly to Backend Dev contracts.",
+      "output_kind": "Code",
+      "turn_id": "turn_3_impl",
+      "round_id": "round_2",
+      "parent_loop_id": "dev-loop",
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "packages/**/*"
+      ],
+      "position": {
+        "x": 340,
+        "y": 820
+      }
+    },
+    {
+      "node_id": "agent-qa",
+      "label": "QA",
+      "agent_id": "agt_starter_qa",
+      "agent_name": "QA",
+      "agent_role": "Quality Assurance",
+      "cli_bin": "claude",
+      "args_template": [
+        "--prompt",
+        "{{prompt}}"
+      ],
+      "prompt_template": "Run workspace tests and linters; emit JSON verdict with /tests_passed.",
+      "output_kind": "Verdict",
+      "turn_id": "turn_3_impl",
+      "round_id": "round_2",
+      "parent_loop_id": "dev-loop",
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "qa-verdict.json"
+      ],
+      "position": {
+        "x": 600,
+        "y": 760
+      }
+    },
+    {
+      "node_id": "agent-review-gate",
+      "label": "You · auto",
+      "agent_id": "agt_starter_artist",
+      "agent_name": "You · auto",
+      "agent_role": "Human Review Gate",
+      "cli_bin": "agy",
+      "args_template": [
+        "--prompt",
+        "{{prompt}}"
+      ],
+      "prompt_template": "Verify visual polish and diff quality before human sign-off.",
+      "output_kind": "Verdict",
+      "turn_id": "turn_4_assets",
+      "round_id": "round_2",
+      "parent_loop_id": null,
+      "gate_role": "HumanReview",
+      "consult_agent_names": null,
+      "output_globs": null,
+      "position": {
+        "x": 960,
+        "y": 720
+      }
+    },
+    {
+      "node_id": "agent-writer",
+      "label": "Technical Writer",
+      "agent_id": "agt_starter_writer",
+      "agent_name": "Technical Writer",
+      "agent_role": "Integration & Docs",
+      "cli_bin": "claude",
+      "args_template": [
+        "--prompt",
+        "{{prompt}}"
+      ],
+      "prompt_template": "Synthesize architecture, verification results, and integration notes into docs/guide.md.",
+      "output_kind": "Text",
+      "turn_id": "turn_5_ship",
+      "round_id": "round_3",
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": [
+        "Architect",
+        "PM"
+      ],
+      "output_globs": [
+        "docs/guide.md"
+      ],
+      "position": {
+        "x": 1280,
+        "y": 700
+      }
+    },
+    {
+      "node_id": "gate-approve-fixes",
+      "label": "approve fixes · auto",
+      "agent_id": null,
+      "agent_name": "approve fixes · auto",
+      "agent_role": "Auto Decision Gate",
+      "cli_bin": "claude",
+      "args_template": [
+        "--prompt",
+        "{{prompt}}"
+      ],
+      "prompt_template": "Verify all integration checks pass and approve final round delivery.",
+      "output_kind": "Verdict",
+      "turn_id": "turn_5_ship",
+      "round_id": "round_3",
+      "parent_loop_id": null,
+      "gate_role": "AutoDecision",
+      "consult_agent_names": null,
+      "output_globs": null,
+      "position": {
+        "x": 1540,
+        "y": 720
+      }
+    }
+  ],
+  "loops": [
+    {
+      "node_id": "dev-loop",
+      "label": "dev-loop",
+      "turn_id": "turn_3_impl",
+      "round_id": "round_2",
+      "member_node_ids": [
+        "agent-backend-dev",
+        "agent-frontend-dev",
+        "agent-qa"
+      ],
+      "policy": {
+        "max_iterations": 5,
+        "max_duration_ms": 300000,
+        "max_loop_tokens": 120000,
+        "max_run_tokens": null,
+        "break_on_quota_warning": true,
+        "until_data": [
+          {
+            "JsonPointerTruthy": {
+              "port": "feedback",
+              "pointer": "/tests_passed"
+            }
+          }
+        ]
+      },
+      "position": {
+        "x": 200,
+        "y": 600
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "edge-sf-ws-arch",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-architect",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-brief-arch",
+      "from_node": "input-brief",
+      "from_port": "out",
+      "to_node": "agent-architect",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-brief-pm-spec",
+      "from_node": "input-brief",
+      "from_port": "out",
+      "to_node": "agent-pm-spec",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-arch-pm-spec-chat",
+      "from_node": "agent-architect",
+      "from_port": "text",
+      "to_node": "agent-pm-spec",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "Conversation"
+    },
+    {
+      "id": "edge-sf-arch-pm",
+      "from_node": "agent-architect",
+      "from_port": "text",
+      "to_node": "agent-pm",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-pm-spec-pm",
+      "from_node": "agent-pm-spec",
+      "from_port": "text",
+      "to_node": "agent-pm",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-pm-select",
+      "from_node": "agent-pm",
+      "from_port": "result",
+      "to_node": "gate-select-cards",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-select-loop",
+      "from_node": "gate-select-cards",
+      "from_port": "result",
+      "to_node": "dev-loop",
+      "to_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-ws-backend",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-backend-dev",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-ws-frontend",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-frontend-dev",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-ws-qa",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-qa",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-loop-backend",
+      "from_node": "dev-loop",
+      "from_port": "continue",
+      "to_node": "agent-backend-dev",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-loop-frontend",
+      "from_node": "dev-loop",
+      "from_port": "continue",
+      "to_node": "agent-frontend-dev",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-backend-frontend-chat",
+      "from_node": "agent-backend-dev",
+      "from_port": "text",
+      "to_node": "agent-frontend-dev",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "Conversation"
+    },
+    {
+      "id": "edge-sf-backend-qa",
+      "from_node": "agent-backend-dev",
+      "from_port": "text",
+      "to_node": "agent-qa",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-frontend-qa",
+      "from_node": "agent-frontend-dev",
+      "from_port": "text",
+      "to_node": "agent-qa",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-qa-loopback",
+      "from_node": "agent-qa",
+      "from_port": "result",
+      "to_node": "dev-loop",
+      "to_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-loop-review",
+      "from_node": "dev-loop",
+      "from_port": "exit",
+      "to_node": "agent-review-gate",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-ws-review",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-review-gate",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-review-writer",
+      "from_node": "agent-review-gate",
+      "from_port": "text",
+      "to_node": "agent-writer",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "NextRound"
+    },
+    {
+      "id": "edge-sf-ws-writer",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-writer",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-writer-approve",
+      "from_node": "agent-writer",
+      "from_port": "text",
+      "to_node": "gate-approve-fixes",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

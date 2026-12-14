@@ -1,9 +1,8 @@
 import type { ReactElement } from 'react';
-import { CANONICAL_PORTS, createDefaultPortsForKind } from '@prometheon/contracts';
+import { createDefaultPortsForKind } from '@prometheon/contracts';
 import type {
   FlowNode,
   NodeCardProps,
-  NodeConfigEditorProps,
   NodeId,
   NodeKind,
   NodePlugin,
@@ -21,24 +20,25 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
   return (
     <div
       data-testid={`node-card-${node.id}`}
-      title="Visual flow completion placeholder — click to check flow"
+      title="Visual flow termination — derived from the final turn"
       className={joinClassNames(
-        'relative inline-flex items-center gap-2 rounded-full border border-dashed px-3.5 py-1.5 text-xs font-medium shadow-md backdrop-blur-xs transition-all',
+        'relative inline-flex h-[36px] items-center gap-1.5 rounded-full border px-3 text-xs font-medium shadow-sm transition-colors',
         selected
-          ? 'border-emerald-400/75 bg-[#18181d] text-zinc-100 ring-2 ring-emerald-400/20'
-          : 'border-zinc-700/90 bg-[#121215]/90 text-zinc-200 hover:border-zinc-500',
+          ? 'border-zinc-400 bg-[#1a1b21] text-zinc-100 ring-1 ring-zinc-400/25'
+          : 'border-zinc-700/80 bg-[#16171c] text-zinc-200 hover:border-zinc-500',
       )}
     >
       <Handle
         type="target"
         position={Position.Left}
-        id={CANONICAL_PORTS.END_IN}
-        className="!h-2.5 !w-2.5 !border-2 !border-zinc-950 !bg-emerald-400 transition-transform hover:scale-125"
+        id="visual-end-in"
+        isConnectable={false}
+        className="!pointer-events-none !h-1.5 !w-1.5 !min-h-0 !min-w-0 !border-0 !bg-emerald-400/70"
       />
       <Square
         className={joinClassNames(
-          'h-3.5 w-3.5 shrink-0',
-          isSucceeded ? 'text-emerald-400' : 'text-emerald-400/80',
+          'h-3 w-3 shrink-0',
+          isSucceeded ? 'text-emerald-400' : 'text-zinc-400',
         )}
         aria-hidden="true"
       />
@@ -47,39 +47,11 @@ function EndNodeCard(props: NodeCardProps): ReactElement {
   );
 }
 
-function EndNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
-  const { node, onChange } = props;
-
-  return (
-    <div className="space-y-2">
-      <label
-        htmlFor={`end-label-${node.id}`}
-        className="block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
-      >
-        End Label
-      </label>
-      <input
-        id={`end-label-${node.id}`}
-        data-testid={`end-node-label-input-${node.id}`}
-        type="text"
-        value={node.label}
-        onChange={(event) => {
-          onChange({
-            ...node,
-            label: event.target.value,
-          });
-        }}
-        placeholder="End"
-        className="w-full rounded-md border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
-      />
-    </div>
-  );
-}
-
 export const endNodePlugin: NodePlugin = {
   kind: 'End',
   displayName: 'End',
-  description: 'Terminal anchor marking flow completion.',
+  description:
+    'Non-executable visual termination anchor derived from the final turn.',
   accentClass: 'border-emerald-500/40',
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = { End: {} };
@@ -93,16 +65,14 @@ export const endNodePlugin: NodePlugin = {
       outputs: ports.outputs,
     };
   },
-  getPorts(node: FlowNode): {
+  getPorts(): {
     readonly inputs: readonly PortSchema[];
     readonly outputs: readonly PortSchema[];
   } {
-    const defaults = createDefaultPortsForKind(node.kind);
     return {
-      inputs: node.inputs.length > 0 ? node.inputs : defaults.inputs,
-      outputs: node.outputs.length > 0 ? node.outputs : defaults.outputs,
+      inputs: [],
+      outputs: [],
     };
   },
   CardComponent: EndNodeCard,
-  ConfigEditorComponent: EndNodeConfigEditor,
 };

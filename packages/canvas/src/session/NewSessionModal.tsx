@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import {
   ALL_OUTPUT_KINDS,
@@ -8,15 +8,22 @@ import type {
   AgentProfile,
   CreateSessionRequest,
   CreateSessionTurnInput,
+  FlowId,
   OutputKind,
   Project,
   ProjectId,
   Session,
+  SessionTemplateConfigFile,
+  SessionTemplateDocument,
   TurnOutputRequirement,
 } from '@prometheon/contracts';
-import { useSessionStore } from '@prometheon/domain';
+import {
+  computeSessionTemplateHasCardsContract,
+  defaultDefinitionRegistry,
+  useSessionStore,
+} from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
-import { Plus, Trash2, X, Zap } from 'lucide-react';
+import { AlertTriangle, FileUp, Kanban, Plus, Trash2, X, Zap } from 'lucide-react';
 
 export interface NewSessionModalProps {
   readonly isOpen: boolean;
@@ -27,8 +34,6 @@ export interface NewSessionModalProps {
   readonly onClose: () => void;
   readonly onCreated: (session: Session) => void;
 }
-
-type TurnPresetKey = 'software-team' | 'discovery-optional' | 'custom';
 
 interface EditableTurnDraft {
   readonly key: string;
@@ -43,130 +48,77 @@ interface EditableTurnDraft {
   readonly agentNames: readonly string[];
 }
 
-function buildPresetDrafts(preset: TurnPresetKey): readonly EditableTurnDraft[] {
-  switch (preset) {
-    case 'software-team':
-      return [
-        {
-          key: 'draft-1',
-          title: '1 Spec',
-          round: 0,
-          requires: 'Project workspace brief',
-          requirement: 'Required',
-          expectedKind: 'Text',
-          outputDescription: 'Structured feature specification',
-          humanGate: false,
-          loopLabel: '',
-          agentNames: ['PM', 'Architect'],
-        },
-        {
-          key: 'draft-2',
-          title: '2 Planning',
-          round: 0,
-          requires: '1 Spec',
-          requirement: 'Required',
-          expectedKind: 'Data',
-          outputDescription: 'Dependency-ordered card breakdown',
-          humanGate: false,
-          loopLabel: '',
-          agentNames: ['Architect'],
-        },
-        {
-          key: 'draft-3',
-          title: '3 Implementation',
-          round: 1,
-          requires: '2 Planning',
-          requirement: 'Required',
-          expectedKind: 'Code',
-          outputDescription: 'Implementation commits & unit tests',
-          humanGate: false,
-          loopLabel: 'dev-loop',
-          agentNames: ['Backend Dev', 'Frontend Dev', 'QA'],
-        },
-        {
-          key: 'draft-4',
-          title: '4 Review',
-          round: 1,
-          requires: '3 Implementation',
-          requirement: 'Optional',
-          expectedKind: 'Verdict',
-          outputDescription: 'Human sign-off or revision notes',
-          humanGate: true,
-          loopLabel: '',
-          agentNames: ['QA'],
-        },
-        {
-          key: 'draft-5',
-          title: '5 Integration',
-          round: 1,
-          requires: '4 Review',
-          requirement: 'Required',
-          expectedKind: 'Code',
-          outputDescription: 'Merge verified round branch',
-          humanGate: false,
-          loopLabel: 'dev-loop',
-          agentNames: ['Orchestrator'],
-        },
-      ];
-    case 'discovery-optional':
-      return [
-        {
-          key: 'disc-1',
-          title: 'Workspace Exploration',
-          round: 1,
-          requires: 'Project workspace brief',
-          requirement: 'None',
-          expectedKind: 'Text',
-          outputDescription: 'Silent code & architecture exploration',
-          humanGate: false,
-          loopLabel: '',
-          agentNames: ['Architect'],
-        },
-        {
-          key: 'disc-2',
-          title: 'Spike & Visual Prototype',
-          round: 1,
-          requires: 'Workspace Exploration',
-          requirement: 'Optional',
-          expectedKind: 'Asset',
-          outputDescription: 'Emit mockups or code spike only if needed',
-          humanGate: false,
-          loopLabel: '',
-          agentNames: ['Frontend Dev', 'Concept Artist'],
-        },
-        {
-          key: 'disc-3',
-          title: 'Deliverable Build',
-          round: 1,
-          requires: 'Spike & Visual Prototype',
-          requirement: 'Required',
-          expectedKind: 'Code',
-          outputDescription: 'Final tested implementation',
-          humanGate: false,
-          loopLabel: 'dev-loop',
-          agentNames: ['Backend Dev', 'QA'],
-        },
-      ];
-    case 'custom':
-      return [
-        {
-          key: 'custom-1',
-          title: 'Turn 1',
-          round: 1,
-          requires: 'Session brief',
-          requirement: 'Optional',
-          expectedKind: 'Text',
-          outputDescription: 'Optional turn output based on what is done',
-          humanGate: false,
-          loopLabel: '',
-          agentNames: [],
-        },
-      ];
-    default: {
-      const unreachable: never = preset;
-      return unreachable;
-    }
+const CUSTOM_PRESET_ID = 'custom';
+
+function buildCustomBlankTurnDraft(): EditableTurnDraft {
+  return {
+    key: 'custom-1',
+    title: 'Turn 1',
+    round: 1,
+    requires: 'Session brief',
+    requirement: 'Optional',
+    expectedKind: 'Text',
+    outputDescription: 'Optional turn output based on what is done',
+    humanGate: false,
+    loopLabel: '',
+    agentNames: [],
+  };
+}
+
+function enrichTemplateDocument(
+  doc: SessionTemplateDocument,
+  agents: readonly AgentProfile[],
+): SessionTemplateDocument {
+  const flows = [
+    ...defaultDefinitionRegistry.listFlowTemplates(),
+    ...defaultDefinitionRegistry.listCreatedFlows(),
+  ];
+  const hasCards =
+    doc.has_cards_contract ||
+    computeSessionTemplateHasCardsContract(doc.config, agents, flows);
+  return hasCards === doc.has_cards_contract
+    ? doc
+    : { ...doc, has_cards_contract: hasCards };
+}
+
+function mapTemplateConfigToTurnDrafts(
+  config: SessionTemplateConfigFile,
+  agents: readonly AgentProfile[],
+): readonly EditableTurnDraft[] {
+  const agentById = new Map<string, AgentProfile>();
+  for (const agent of defaultDefinitionRegistry.listAgents()) {
+    agentById.set(agent.id, agent);
   }
+  for (const agent of agents) {
+    agentById.set(agent.id, agent);
+  }
+
+  const sortedTurns = [...config.turns].sort(
+    (a, b) => a.order_index - b.order_index,
+  );
+
+  return sortedTurns.map((turn, idx) => {
+    const resolvedAgentNames: string[] = [];
+    for (const agentId of turn.agent_ids ?? []) {
+      const profile = agentById.get(agentId);
+      const name = profile !== undefined ? profile.name : agentId;
+      if (!resolvedAgentNames.includes(name)) {
+        resolvedAgentNames.push(name);
+      }
+    }
+    return {
+      key: `${turn.id}-${String(idx)}`,
+      title: turn.title,
+      round: turn.round,
+      requires: turn.requires,
+      requirement: turn.output_spec.requirement,
+      expectedKind: turn.output_spec.expected_kind ?? 'Text',
+      outputDescription: turn.output_spec.description,
+      humanGate: turn.human_gate,
+      loopLabel: turn.loop_label ?? '',
+      agentNames: resolvedAgentNames,
+    };
+  });
 }
 
 function NewSessionModalBody(
@@ -181,21 +133,109 @@ function NewSessionModalBody(
     onCreated,
   } = props;
 
+  const initialTemplates = useMemo<readonly SessionTemplateDocument[]>(
+    () =>
+      defaultDefinitionRegistry
+        .listSessionTemplates()
+        .map((doc) => enrichTemplateDocument(doc, agents)),
+    [agents],
+  );
+
+  const [templates, setTemplates] =
+    useState<readonly SessionTemplateDocument[]>(initialTemplates);
+  const firstTemplate = templates[0];
+
   const [projectId, setProjectId] = useState<string>(
     defaultProjectId ?? projects[0]?.id ?? '',
   );
   const [title, setTitle] = useState<string>('');
   const [brief, setBrief] = useState<string>('');
-  const [yoloEnabled, setYoloEnabled] = useState<boolean>(false);
-  const [preset, setPreset] = useState<TurnPresetKey>('discovery-optional');
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
+    firstTemplate !== undefined ? firstTemplate.template_id : CUSTOM_PRESET_ID,
+  );
+  const [selectedFlowId, setSelectedFlowId] = useState<FlowId | null>(
+    firstTemplate !== undefined ? (firstTemplate.config.flow_id ?? null) : null,
+  );
+  const [yoloEnabled, setYoloEnabled] = useState<boolean>(
+    firstTemplate !== undefined ? firstTemplate.config.yolo_default : false,
+  );
   const [turns, setTurns] = useState<readonly EditableTurnDraft[]>(() =>
-    buildPresetDrafts('discovery-optional'),
+    firstTemplate !== undefined
+      ? mapTemplateConfigToTurnDrafts(firstTemplate.config, agents)
+      : [buildCustomBlankTurnDraft()],
+  );
+  const [showImportTemplate, setShowImportTemplate] = useState<boolean>(false);
+  const [importTemplateJson, setImportTemplateJson] = useState<string>('');
+  const [importTemplateError, setImportTemplateError] = useState<string | null>(
+    null,
   );
   const [submitting, setSubmitting] = useState<boolean>(false);
 
-  const handleSelectPreset = (nextPreset: TurnPresetKey): void => {
-    setPreset(nextPreset);
-    setTurns(buildPresetDrafts(nextPreset));
+  useEffect(() => {
+    if (
+      spec003Client === undefined ||
+      typeof spec003Client.listSessionTemplates !== 'function'
+    ) {
+      return undefined;
+    }
+    let cancelled = false;
+    void spec003Client
+      .listSessionTemplates()
+      .then((fetched) => {
+        if (cancelled || !Array.isArray(fetched) || fetched.length === 0) {
+          return;
+        }
+        setTemplates((prev) => {
+          const byId = new Map<string, SessionTemplateDocument>();
+          for (const existing of prev) {
+            byId.set(existing.template_id, existing);
+          }
+          for (const doc of fetched) {
+            byId.set(doc.template_id, enrichTemplateDocument(doc, agents));
+          }
+          return Array.from(byId.values());
+        });
+      })
+      .catch(() => {
+        // Offline or mocked client: fall back seamlessly to registered declarative templates.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [spec003Client, agents]);
+
+  const handleSelectTemplate = (doc: SessionTemplateDocument): void => {
+    setSelectedTemplateId(doc.template_id);
+    setSelectedFlowId(doc.config.flow_id ?? null);
+    setYoloEnabled(doc.config.yolo_default);
+    setTurns(mapTemplateConfigToTurnDrafts(doc.config, agents));
+  };
+
+  const handleSelectCustom = (): void => {
+    setSelectedTemplateId(CUSTOM_PRESET_ID);
+    setSelectedFlowId(null);
+    setYoloEnabled(false);
+    setTurns([buildCustomBlankTurnDraft()]);
+  };
+
+  const handleImportTemplate = (): void => {
+    const result =
+      defaultDefinitionRegistry.registerSessionTemplateJson(importTemplateJson);
+    if (!result.ok) {
+      setImportTemplateError(result.errors.join(' '));
+      return;
+    }
+    setImportTemplateError(null);
+    const enriched = enrichTemplateDocument(result.document, agents);
+    setTemplates((prev) => {
+      const filtered = prev.filter(
+        (item) => item.template_id !== enriched.template_id,
+      );
+      return [...filtered, enriched];
+    });
+    handleSelectTemplate(enriched);
+    setImportTemplateJson('');
+    setShowImportTemplate(false);
   };
 
   const updateDraft = (
@@ -279,6 +319,7 @@ function NewSessionModalBody(
 
     const req: CreateSessionRequest = {
       project_id: chosenProject?.id ?? null,
+      flow_id: selectedFlowId,
       project_name: chosenProject?.name ?? 'Workspace',
       title: trimmedTitle,
       brief: brief.trim() || trimmedTitle,
@@ -386,54 +427,120 @@ function NewSessionModalBody(
             />
           </label>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-800/80 bg-[#0b0b0d] px-3 py-2.5">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-medium text-zinc-400">
-                Turn preset:
-              </span>
-              {(
-                [
-                  { id: 'software-team', label: 'Software TeamTurns' },
-                  {
-                    id: 'discovery-optional',
-                    label: 'Discovery & Build (Optional Outputs)',
-                  },
-                  { id: 'custom', label: 'Custom From Scratch' },
-                ] as const
-              ).map((item) => (
+          <div className="space-y-2.5 rounded-lg border border-zinc-800/80 bg-[#0b0b0d] px-3 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-zinc-400">
+                  Session template:
+                </span>
+                {templates.map((doc) => {
+                  const active = selectedTemplateId === doc.template_id;
+                  return (
+                    <button
+                      key={doc.template_id}
+                      type="button"
+                      data-testid={`new-session-template-${doc.template_id}`}
+                      onClick={() => {
+                        handleSelectTemplate(doc);
+                      }}
+                      className={
+                        active
+                          ? 'inline-flex items-center gap-1.5 rounded-md border border-zinc-600 bg-zinc-800 px-2.5 py-1 text-[11px] font-medium text-zinc-100'
+                          : 'inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-[#121215] px-2.5 py-1 text-[11px] text-zinc-400 hover:text-zinc-200'
+                      }
+                    >
+                      <span>{doc.config.name}</span>
+                      {doc.has_cards_contract ? (
+                        <span
+                          data-testid={`new-session-template-kanban-${doc.template_id}`}
+                          className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300"
+                        >
+                          <Kanban className="h-2.5 w-2.5" />
+                          Kanban Board
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
                 <button
-                  key={item.id}
                   type="button"
-                  data-testid={`new-session-preset-${item.id}`}
-                  onClick={() => {
-                    handleSelectPreset(item.id);
-                  }}
+                  data-testid="new-session-preset-custom"
+                  onClick={handleSelectCustom}
                   className={
-                    preset === item.id
+                    selectedTemplateId === CUSTOM_PRESET_ID
                       ? 'rounded-md border border-zinc-600 bg-zinc-800 px-2.5 py-1 text-[11px] font-medium text-zinc-100'
                       : 'rounded-md border border-zinc-800 bg-[#121215] px-2.5 py-1 text-[11px] text-zinc-400 hover:text-zinc-200'
                   }
                 >
-                  {item.label}
+                  Custom From Scratch
                 </button>
-              ))}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="new-session-import-template-toggle"
+                  onClick={() => {
+                    setShowImportTemplate((prev) => !prev);
+                    setImportTemplateError(null);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-[#121215] px-2.5 py-1 text-[11px] text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
+                >
+                  <FileUp className="h-3 w-3" />
+                  Import Session Template JSON
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="new-session-yolo"
+                  onClick={() => {
+                    setYoloEnabled((prev) => !prev);
+                  }}
+                  className={
+                    yoloEnabled
+                      ? 'inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300'
+                      : 'inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-400 hover:text-zinc-200'
+                  }
+                >
+                  <Zap className="h-3 w-3" />
+                  {yoloEnabled ? 'YOLO on' : 'YOLO off'}
+                </button>
+              </div>
             </div>
 
-            <button
-              type="button"
-              data-testid="new-session-yolo"
-              onClick={() => {
-                setYoloEnabled((prev) => !prev);
-              }}
-              className={
-                yoloEnabled
-                  ? 'inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300'
-                  : 'inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-400 hover:text-zinc-200'
-              }
-            >
-              <Zap className="h-3 w-3" />
-              {yoloEnabled ? 'YOLO on' : 'YOLO off'}
-            </button>
+            {showImportTemplate ? (
+              <div className="space-y-2 rounded-lg border border-zinc-800 bg-[#121215] p-2.5">
+                <textarea
+                  rows={4}
+                  data-testid="new-session-import-template-input"
+                  value={importTemplateJson}
+                  onChange={(e) => {
+                    setImportTemplateJson(e.target.value);
+                  }}
+                  placeholder='Paste SessionTemplateConfigFile JSON ({"schema_version":1,"template_id":"tpl_custom","name":"...",...})'
+                  className="w-full rounded border border-zinc-800 bg-[#0b0b0d] px-2.5 py-1.5 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+                />
+                {importTemplateError !== null ? (
+                  <div
+                    data-testid="new-session-import-template-error"
+                    className="flex items-center gap-2 rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                    <span>{importTemplateError}</span>
+                  </div>
+                ) : null}
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    data-testid="new-session-import-template-submit"
+                    onClick={handleImportTemplate}
+                    className="rounded-md bg-zinc-100 px-3 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-white"
+                  >
+                    Import template
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </div>
 
           <div className="space-y-2.5">
@@ -574,7 +681,7 @@ function NewSessionModalBody(
 
                   {agents.length > 0 ? (
                     <div className="mt-2 flex flex-wrap gap-1">
-                      {agents.slice(0, 8).map((agent) => {
+                      {agents.map((agent) => {
                         const selected = turn.agentNames.includes(agent.name);
                         return (
                           <button

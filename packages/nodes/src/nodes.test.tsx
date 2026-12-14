@@ -550,14 +550,15 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       </div>,
     );
 
-    // Execution grid surface and HUD markers
+    // Sober inner container (no neon grid lines or HUD stickers)
     const grid = screen.getByTestId('loop-package-grid-loop_pkg');
-    expect(grid.className).toContain('prometheon-loop-grid');
-    expect(grid.style.backgroundSize).toBe(
-      '20px 20px, 20px 20px, 100px 100px, 100px 100px',
-    );
-    expect(grid.textContent).toContain('LOOP EXECUTION GRID • 20px');
-    expect(grid.textContent).toContain('LoopBack → feedback');
+    expect(grid.className).not.toContain('prometheon-loop-grid');
+    expect(grid.className).toContain('bg-[#0d0e12]/90');
+    expect(grid.textContent).not.toContain('LOOP EXECUTION GRID • 20px');
+    expect(grid.textContent).not.toContain('LoopBack → feedback');
+    const loopRoot = screen.getByTestId('node-card-loop_pkg');
+    expect(loopRoot.className).toContain('border-dashed');
+    expect(loopRoot.className).toContain('border-zinc-700/80');
 
     // Empty-grid hint & step count pill when packagedStepCount === 0
     expect(screen.getByTestId('loop-step-count-loop_pkg').textContent).toBe(
@@ -701,7 +702,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       { outputKind: 'Any', expectedLabel: 'Output: Any', turnId: null },
       {
         outputKind: 'Cards',
-        expectedLabel: 'Output: Cards (Placeholder)',
+        expectedLabel: 'Output: Cards',
         turnId: 'turn-pm',
       },
       { outputKind: 'Verdict', expectedLabel: 'Output: Verdict', turnId: 'turn-qa' },
@@ -797,7 +798,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     ).toContain('5 rounds');
   });
 
-  it('registers Start and End plugins in PluginRegistry, renders capsule nodes with canonical handles, and supports label editing', () => {
+  it('registers Start and End plugins in PluginRegistry, renders capsule nodes, enforces visual-only End node, and supports Start label editing', () => {
     const registry = createPluginRegistry(STARTER_NODE_PLUGINS, []);
     expect(registry.nodes.Start.kind).toBe('Start');
     expect(registry.nodes.Start.displayName).toBe('Start');
@@ -835,30 +836,33 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     cleanup();
 
     const endNode = endNodePlugin.createDefaultNode('end_1', { x: 500, y: 0 });
+    expect(endNode.inputs).toHaveLength(0);
+    expect(endNode.outputs).toHaveLength(0);
     const endPorts = endNodePlugin.getPorts(endNode);
-    expect(endPorts.inputs).toHaveLength(1);
-    expect(endPorts.inputs[0]?.id).toBe(CANONICAL_PORTS.END_IN);
+    expect(endPorts.inputs).toHaveLength(0);
     expect(endPorts.outputs).toHaveLength(0);
+    expect(endNodePlugin.ConfigEditorComponent).toBeUndefined();
 
     const EndCard = endNodePlugin.CardComponent;
     const { container: endContainer } = renderInReactFlow(
       <EndCard node={endNode} selected={false} runtime={undefined} />,
     );
-    expect(screen.getByTestId('node-card-end_1').textContent).toContain('End');
+    const endCardElement = screen.getByTestId('node-card-end_1');
+    expect(endCardElement.textContent).toContain('End');
+    expect(endCardElement.getAttribute('title')).toBe(
+      'Visual flow termination — derived from the final turn',
+    );
+    const visualEndHandle = endContainer.querySelector(
+      '[data-handleid="visual-end-in"]',
+    );
+    expect(visualEndHandle).not.toBeNull();
+    expect(visualEndHandle?.className).toContain('!pointer-events-none');
+    expect(
+      visualEndHandle?.classList.contains('connectable') ?? false,
+    ).toBe(false);
     expect(
       endContainer.querySelector(`[data-handleid="${CANONICAL_PORTS.END_IN}"]`),
-    ).not.toBeNull();
-
-    const EndEditor = endNodePlugin.ConfigEditorComponent;
-    expect(EndEditor).toBeDefined();
-    if (EndEditor !== undefined) {
-      const onEndChange = vi.fn<(updated: FlowNode) => void>();
-      render(<EndEditor node={endNode} onChange={onEndChange} />);
-      fireEvent.change(screen.getByTestId('end-node-label-input-end_1'), {
-        target: { value: 'Ship It' },
-      });
-      expect(onEndChange.mock.calls[0]?.[0]?.label).toBe('Ship It');
-    }
+    ).toBeNull();
   });
 
   it('renders TurnGroupContainer with title, completion indicator, subtitle/member count, tones, and consultAgentNames pills', () => {
@@ -1138,5 +1142,124 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     expect(emptyPlaceholder.textContent).toContain(
       'Drop an agent here or click + Agent',
     );
+  });
+
+  it('renders compact sober matte-carbon cards, diamond AutoDecision gate, and data-agent-id exposure', () => {
+    const baseAgent = harnessNodePlugin.createDefaultNode('agent_sober', {
+      x: 0,
+      y: 0,
+    });
+    const AgentCardComp = harnessNodePlugin.CardComponent;
+
+    const agentWithId: FlowNode = {
+      ...baseAgent,
+      label: 'Backend Dev',
+      ui_meta: {
+        agent_id: 'agt_shared_backend',
+        agent_role: 'Backend Engineer',
+        agent_output_kind: 'Code',
+        turn_id: 'turn_impl',
+      },
+    };
+    const { unmount: unmountAgent } = renderInReactFlow(
+      <AgentCardComp node={agentWithId} selected={false} runtime={undefined} />,
+    );
+    const agentCard = screen.getByTestId('node-card-agent_sober');
+    expect(agentCard.className).toContain('w-[212px]');
+    expect(agentCard.className).toContain('bg-[#16171c]');
+    expect(agentCard.getAttribute('data-agent-id')).toBe('agt_shared_backend');
+    unmountAgent();
+
+    const agentWithoutId: FlowNode = {
+      ...baseAgent,
+      id: 'agent_no_id',
+      label: 'Ephemeral Agent',
+    };
+    const { unmount: unmountNoId } = renderInReactFlow(
+      <AgentCardComp node={agentWithoutId} selected={false} runtime={undefined} />,
+    );
+    expect(
+      screen.getByTestId('node-card-agent_no_id').getAttribute('data-agent-id'),
+    ).toBeNull();
+    unmountNoId();
+
+    const inputNode = inputNodePlugin.createDefaultNode('input_sober', {
+      x: 0,
+      y: 0,
+    });
+    const InputCardComp = inputNodePlugin.CardComponent;
+    const { unmount: unmountInput } = renderInReactFlow(
+      <InputCardComp node={inputNode} selected={false} runtime={undefined} />,
+    );
+    const inputCard = screen.getByTestId('node-card-input_sober');
+    expect(inputCard.className).toContain('w-[204px]');
+    expect(inputCard.className).toContain('bg-[#16171c]');
+    unmountInput();
+
+    const autoGate: FlowNode = {
+      ...baseAgent,
+      id: 'gate_diamond',
+      label: 'select cards · auto',
+      ui_meta: {
+        gate_role: 'AutoDecision',
+        agent_output_kind: 'Verdict',
+      },
+    };
+    const { unmount: unmountGate } = renderInReactFlow(
+      <AgentCardComp node={autoGate} selected={false} runtime={undefined} />,
+    );
+    const gateCard = screen.getByTestId('node-card-gate_diamond');
+    expect(gateCard.className).toContain('w-[132px]');
+    expect(gateCard.getAttribute('data-gate-role')).toBe('AutoDecision');
+    const diamond = gateCard.querySelector('.rotate-45');
+    expect(diamond).not.toBeNull();
+    expect(diamond?.className).toContain('h-[34px]');
+    expect(diamond?.className).toContain('w-[34px]');
+    unmountGate();
+
+    const startNode = startNodePlugin.createDefaultNode('start_sober', {
+      x: 0,
+      y: 0,
+    });
+    const StartCardComp = startNodePlugin.CardComponent;
+    const { unmount: unmountStart } = renderInReactFlow(
+      <StartCardComp node={startNode} selected={false} runtime={undefined} />,
+    );
+    expect(screen.getByTestId('node-card-start_sober').className).toContain(
+      'h-[36px]',
+    );
+    unmountStart();
+
+    const endNode = endNodePlugin.createDefaultNode('end_sober', {
+      x: 0,
+      y: 0,
+    });
+    const EndCardComp = endNodePlugin.CardComponent;
+    const { unmount: unmountEnd } = renderInReactFlow(
+      <EndCardComp node={endNode} selected={false} runtime={undefined} />,
+    );
+    expect(screen.getByTestId('node-card-end_sober').className).toContain(
+      'h-[36px]',
+    );
+    unmountEnd();
+
+    const turn: FlowTurnDef = {
+      id: 'turn-sober',
+      order_index: 1,
+      title: 'Spec',
+      description: 'Spec turn',
+    };
+    render(
+      <TurnGroupContainer
+        turn={turn}
+        tone="slate"
+        width={260}
+        height={200}
+        memberCount={1}
+      />,
+    );
+    expect(
+      screen.getByTestId('turn-group-container-turn-sober').className,
+    ).toContain('bg-[#121317]/90');
   });
 });

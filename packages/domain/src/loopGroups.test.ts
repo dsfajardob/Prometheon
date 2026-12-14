@@ -22,6 +22,7 @@ import {
   LOOP_PACKAGE_MIN_WIDTH,
   LOOP_PACKAGE_PADDING_BOTTOM,
   LOOP_PACKAGE_PADDING_X,
+  LOOP_PACKAGE_ROUTER_LANE_WIDTH,
 } from './loopGroups';
 import { createBoundedLoopFlow } from './templates';
 import { validateFlowGraph } from './validation';
@@ -98,12 +99,13 @@ describe('detectLoopExecutionGroups & getLoopParentMap', () => {
       'edge-loop-feedback',
     ]);
 
-    // Loop Controller sits at (400, 120), Iterative Harness at (460, 240)
+    // Loop Controller sits at (400, 120), Iterative Harness at (460, 240).
+    // With LOOP_PACKAGE_ROUTER_LANE_WIDTH = 136, x = Math.min(400, 460 - 136) = 324.
     expect(group.bounds).toEqual({
-      x: 400,
+      x: 324,
       y: 120,
-      width: 480,
-      height: 374,
+      width: 380,
+      height: 244,
     });
 
     const inputNode = flow.nodes.find((node) => node.id === 'input-workspace');
@@ -120,9 +122,9 @@ describe('detectLoopExecutionGroups & getLoopParentMap', () => {
       harnessNode !== undefined &&
       exitNode !== undefined
     ) {
-      // Packaged harness sits inside package bounds with header clearance
+      // Packaged harness sits inside package bounds with router lane and header clearance
       expect(harnessNode.position.x).toBeGreaterThanOrEqual(
-        group.bounds.x + LOOP_PACKAGE_PADDING_X,
+        group.bounds.x + LOOP_PACKAGE_ROUTER_LANE_WIDTH,
       );
       expect(harnessNode.position.y).toBeGreaterThanOrEqual(
         group.bounds.y + LOOP_PACKAGE_HEADER_HEIGHT,
@@ -148,7 +150,7 @@ describe('detectLoopExecutionGroups & getLoopParentMap', () => {
     expect(parentMap.get('harness-exit')).toBeUndefined();
   });
 
-  it('returns minimum 480x320 bounds for an empty LoopController', () => {
+  it('returns minimum 380x176 bounds for an empty LoopController', () => {
     const emptyLoop = makeLoopControllerNode('loop-empty', 'Empty Loop', {
       x: 320,
       y: 160,
@@ -168,8 +170,8 @@ describe('detectLoopExecutionGroups & getLoopParentMap', () => {
         },
       },
     ]);
-    expect(LOOP_PACKAGE_MIN_WIDTH).toBe(480);
-    expect(LOOP_PACKAGE_MIN_HEIGHT).toBe(320);
+    expect(LOOP_PACKAGE_MIN_WIDTH).toBe(380);
+    expect(LOOP_PACKAGE_MIN_HEIGHT).toBe(176);
   });
 
   it('handles multi-step chains inside a loop and expands bounds around all packaged steps', () => {
@@ -235,7 +237,10 @@ describe('detectLoopExecutionGroups & getLoopParentMap', () => {
       'e-loopback',
     ]);
 
-    const expectedX = 300;
+    const expectedX = Math.min(
+      loopNode.position.x,
+      step1.position.x - LOOP_PACKAGE_ROUTER_LANE_WIDTH,
+    );
     const expectedY = 100;
     const expectedRight =
       step2.position.x + ESTIMATED_NODE_CARD_WIDTH + LOOP_PACKAGE_PADDING_X;
@@ -457,7 +462,10 @@ describe('useFlowGraphStore loop package & project actions', () => {
     const state = useFlowGraphStore.getState();
     expect(validateFlowGraph(state.toFlowGraph())).toEqual([]);
     const placed = state.nodes.find((node) => node.id === 'step-first');
-    expect(placed?.position).toEqual({ x: 260, y: 220 });
+    expect(placed?.position).toEqual({ x: 340, y: 160 });
+    expect(placed?.position.x).toBeGreaterThanOrEqual(
+      emptyLoop.position.x + LOOP_PACKAGE_ROUTER_LANE_WIDTH,
+    );
 
     // Reject duplicate node ID
     const dupResult = useFlowGraphStore
