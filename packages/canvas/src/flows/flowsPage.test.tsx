@@ -1681,8 +1681,13 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     );
     const checkChip = screen.getByTestId('flow-canvas-check-chip');
     expect(checkChip.textContent).toContain('Same agent: PM');
-    expect(checkChip.textContent).toContain('3 turns');
+    expect(checkChip.textContent).toContain('4 turns');
     expect(chipTurn3Pm.getAttribute('data-same-agent-highlight')).toBe('true');
+    expect(
+      within(canvas)
+        .getByTestId('visual-consult-chip-turn_5_ship-pm')
+        .getAttribute('data-same-agent-highlight'),
+    ).toBe('true');
     expect(chipTurn3Pm.className).toContain('ring-amber-400/60');
 
     // 4. Selecting agent-pm shows same-agent-multi-turn-badge in flow-node-quick-bar & highlights PM chips
@@ -1690,10 +1695,15 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     const quickBar = screen.getByTestId('flow-node-quick-bar');
     expect(
       within(quickBar).getByTestId('same-agent-multi-turn-badge').textContent,
-    ).toBe('Same agent · 3 turns');
+    ).toBe('Same agent · 4 turns');
     expect(
       within(canvas)
         .getByTestId('visual-consult-chip-turn_3_impl-pm')
+        .getAttribute('data-same-agent-highlight'),
+    ).toBe('true');
+    expect(
+      within(canvas)
+        .getByTestId('visual-consult-chip-turn_5_ship-pm')
         .getAttribute('data-same-agent-highlight'),
     ).toBe('true');
 
