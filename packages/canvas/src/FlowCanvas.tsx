@@ -121,6 +121,7 @@ import {
   createPaletteFlowNode,
   parseFlowPaletteDropPayload,
 } from './flows/paletteHelpers';
+import { useStepHoverStore } from './flows/stepHoverStore';
 
 export type FlowCanvasHeatMode = 'none' | 'tokens' | 'iterations';
 export type CardPopoverKind = 'consult' | 'data-in' | 'data-feeds';
@@ -1570,6 +1571,10 @@ const PrometheonTurnGroupNode: ComponentType<
     onRenameTurn,
   } = data;
   const resolvedConsultNames = consultAgentNames ?? layout.consultAgentNames;
+  // Only this frame re-renders when its step is pointed at in the Step DAG timeline.
+  const isPointedAtInTimeline = useStepHoverStore(
+    (state) => state.hoveredStepId === layout.turn.id,
+  );
 
   const outputSlot =
     stepOutputSpec !== undefined ? (
@@ -1606,6 +1611,7 @@ const PrometheonTurnGroupNode: ComponentType<
         outputSlot={outputSlot}
         consultAgentNames={[]}
         active={active}
+        highlighted={isPointedAtInTimeline}
         onSelectTurn={onSelectTurn}
         onAddAgentToTurn={onAddAgentToTurn}
         onRenameTurn={onRenameTurn}

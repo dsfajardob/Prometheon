@@ -1,13 +1,32 @@
-import { useMemo, useState } from 'react';
-import type { ReactElement } from 'react';
-import type { FlowNode, FlowRoundDef, FlowTurnDef } from '@prometheon/contracts';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent, ReactElement } from 'react';
+import type {
+  FlowNode,
+  FlowRoundDef,
+  FlowTurnDef,
+  NodeRuntimeState,
+} from '@prometheon/contracts';
 import {
   formatFlowStepOutputBadge,
+  getTurnContainerTone,
   resolveFlowStepOutputSpec,
   useFlowGraphStore,
+  useRunTelemetryStore,
 } from '@prometheon/domain';
-import { ArrowRight, HelpCircle, Repeat } from 'lucide-react';
+import type { TurnContainerTone } from '@prometheon/domain';
+import {
+  Check,
+  ChevronRight,
+  HelpCircle,
+  MessageSquare,
+  Play,
+  Plus,
+  Repeat,
+  Square,
+  X,
+} from 'lucide-react';
 import { FlowRoundsManagerPopover } from './FlowRoundsManagerPopover';
+import { useStepHoverStore } from './stepHoverStore';
 
 export interface FlowUpperTimelineHeaderProps {
   readonly activeTurnFilter: string | null;
@@ -17,7 +36,7 @@ export interface FlowUpperTimelineHeaderProps {
   readonly onSelectRound?: ((roundId: string | null) => void) | undefined;
   /** Clears the step filter (and round focus) so every step shows on the canvas. */
   readonly onShowAllSteps?: (() => void) | undefined;
-  /** Called with the id of a step created through `+ Step` (e.g. to open it for naming). */
+  /** Called with the id of a step created through "Add step" (e.g. to open it for naming). */
   readonly onStepAdded?: ((stepId: string) => void) | undefined;
 }
 
@@ -36,6 +55,19 @@ type TimelineSegment =
       readonly turn: FlowTurnDef;
     };
 
+/** What a step looks like while (or after) a run: derived from its agents' node status. */
+type StepRunState = 'idle' | 'running' | 'done' | 'failed';
+
+interface StepPreviewAnchor {
+  readonly stepId: string;
+  readonly left: number;
+}
+
+const STEP_PREVIEW_WIDTH_PX = 272;
+const STEP_PREVIEW_EDGE_GAP_PX = 8;
+const RUN_STATE_ENTRY_SEPARATOR = '\u0000';
+const RUN_STATE_FIELD_SEPARATOR = '\u0001';
+
 function parseTurnNumber(turn: FlowTurnDef, fallbackIndex: number): string {
   const match = /^(\d+)\b/.exec(turn.title.trim());
   if (match !== null && match[1] !== undefined) {
@@ -50,14 +82,140 @@ function parseTurnShortName(turn: FlowTurnDef): string {
   return stripped.length > 0 ? stripped : trimmed;
 }
 
-function StepDagConnector(): ReactElement {
+function summarizeStepRunState(
+  members: readonly FlowNode[],
+  nodesById: Readonly<Record<string, NodeRuntimeState>>,
+): StepRunState {
+  let agentCount = 0;
+  let finishedCount = 0;
+  let isRunning = false;
+  for (const member of members) {
+    const status = nodesById[member.id]?.status;
+    if (status === 'Running') {
+      isRunning = true;
+    }
+    if (!('Harness' in member.kind)) {
+      continue;
+    }
+    agentCount += 1;
+    if (status === 'Failed') {
+      return 'failed';
+    }
+    if (status === 'Succeeded' || status === 'Skipped') {
+      finishedCount += 1;
+    }
+  }
+  if (isRunning) {
+    return 'running';
+  }
+  return agentCount > 0 && finishedCount === agentCount ? 'done' : 'idle';
+}
+
+function parseStepRunStates(key: string): ReadonlyMap<string, StepRunState> {
+  const map = new Map<string, StepRunState>();
+  if (key.length === 0) {
+    return map;
+  }
+  for (const entry of key.split(RUN_STATE_ENTRY_SEPARATOR)) {
+    const separatorIndex = entry.lastIndexOf(RUN_STATE_FIELD_SEPARATOR);
+    if (separatorIndex <= 0) {
+      continue;
+    }
+    const state = entry.slice(separatorIndex + 1);
+    if (state === 'running' || state === 'done' || state === 'failed') {
+      map.set(entry.slice(0, separatorIndex), state);
+    }
+  }
+  return map;
+}
+
+/** Same tint family as the step's frame on the canvas, so the two read as one thing. */
+function getToneNodeClass(tone: TurnContainerTone): string {
+  switch (tone) {
+    case 'slate':
+      // Translucent ink so the neutral node still reads on the hover and selected fills.
+      return 'bg-foreground/10 text-foreground';
+    case 'violet':
+      return 'bg-status-accent/16 text-status-accent';
+    case 'emerald':
+      return 'bg-status-success/16 text-status-success';
+    case 'amber':
+      return 'bg-status-warning/16 text-status-warning';
+    case 'sky':
+      return 'bg-status-running/16 text-status-running';
+    default:
+      return tone satisfies never;
+  }
+}
+
+function getStepNodeClass(input: {
+  readonly tone: TurnContainerTone;
+  readonly isSelected: boolean;
+  readonly isEmpty: boolean;
+  readonly runState: StepRunState;
+}): string {
+  const { tone, isSelected, isEmpty, runState } = input;
+  if (runState === 'failed') {
+    return 'bg-status-error text-primary-foreground';
+  }
+  if (runState === 'done') {
+    return 'bg-status-success text-primary-foreground';
+  }
+  if (isSelected) {
+    return 'bg-primary-solid text-primary-solid-foreground shadow-primary';
+  }
+  if (isEmpty) {
+    return 'border border-dashed border-border-strong text-muted-foreground';
+  }
+  return getToneNodeClass(tone);
+}
+
+function describeStepRuns(
+  turn: FlowTurnDef,
+  members: readonly FlowNode[],
+): readonly string[] {
+  const lines: string[] = [];
+  const conversationTurns = turn.conversation_turns ?? 0;
+  if (conversationTurns > 0) {
+    lines.push(
+      `Conversation · ${String(conversationTurns)} ${conversationTurns === 1 ? 'turn' : 'turns'}`,
+    );
+  }
+  for (const member of members) {
+    if ('LoopController' in member.kind) {
+      const rounds = member.kind.LoopController.policy.max_iterations;
+      lines.push(
+        `Repeats up to ${String(rounds)} ${rounds === 1 ? 'round' : 'rounds'}`,
+      );
+    }
+  }
+  if (lines.length === 0) {
+    lines.push('Single pass');
+  }
+  return lines;
+}
+
+function StepRail(props: {
+  readonly tone?: 'default' | 'done' | undefined;
+  readonly withArrow?: boolean | undefined;
+}): ReactElement {
+  const { tone = 'default', withArrow = true } = props;
+  const lineClass =
+    tone === 'done' ? 'bg-status-success/70' : 'bg-border-strong';
+  const arrowClass =
+    tone === 'done' ? 'text-status-success' : 'text-muted-foreground/70';
   return (
-    <div
+    <span
       aria-hidden="true"
-      className="flex shrink-0 items-center px-0.5 text-muted-foreground/60"
+      className="flex min-w-6 max-w-24 flex-1 items-center"
     >
-      <ArrowRight className="h-3 w-3" />
-    </div>
+      <span className={`h-px min-w-0 flex-1 transition-colors ${lineClass}`} />
+      {withArrow ? (
+        <ChevronRight
+          className={`-ml-2 h-3 w-3 shrink-0 transition-colors ${arrowClass}`}
+        />
+      ) : null}
+    </span>
   );
 }
 
@@ -77,9 +235,19 @@ export function FlowUpperTimelineHeader(
   const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
   const nodes = useFlowGraphStore((state) => state.nodes);
 
+  const rootRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const railRef = useRef<HTMLDivElement>(null);
+  const [scrollEdges, setScrollEdges] = useState<{
+    readonly canScrollLeft: boolean;
+    readonly canScrollRight: boolean;
+  }>({ canScrollLeft: false, canScrollRight: false });
   const [isRoundsManagerOpen, setIsRoundsManagerOpen] =
     useState<boolean>(false);
   const [focusedRoundId, setFocusedRoundId] = useState<string | null>(null);
+  const [previewAnchor, setPreviewAnchor] = useState<StepPreviewAnchor | null>(
+    null,
+  );
 
   const sortedTurns = useMemo<readonly FlowTurnDef[]>(() => {
     const turns = flowUiMeta?.turns ?? [];
@@ -90,17 +258,6 @@ export function FlowUpperTimelineHeader(
     const rounds = flowUiMeta?.rounds ?? [];
     return [...rounds].sort((a, b) => a.order_index - b.order_index);
   }, [flowUiMeta]);
-
-  const populatedTurnIds = useMemo<ReadonlySet<string>>(() => {
-    const set = new Set<string>();
-    for (const node of nodes) {
-      const turnId = node.ui_meta?.turn_id;
-      if (turnId !== undefined && turnId !== null && turnId.length > 0) {
-        set.add(turnId);
-      }
-    }
-    return set;
-  }, [nodes]);
 
   const membersByTurnId = useMemo<ReadonlyMap<string, readonly FlowNode[]>>(
     () => {
@@ -128,6 +285,27 @@ export function FlowUpperTimelineHeader(
     });
     return map;
   }, [sortedTurns]);
+
+  // A serialized per-step summary keeps 30 Hz token/log telemetry from re-rendering the rail:
+  // the string only changes when a step actually starts, finishes or fails.
+  const stepRunStateKey = useRunTelemetryStore((state) => {
+    const entries: string[] = [];
+    for (const turn of sortedTurns) {
+      const runState = summarizeStepRunState(
+        membersByTurnId.get(turn.id) ?? [],
+        state.nodesById,
+      );
+      if (runState !== 'idle') {
+        entries.push(`${turn.id}${RUN_STATE_FIELD_SEPARATOR}${runState}`);
+      }
+    }
+    return entries.join(RUN_STATE_ENTRY_SEPARATOR);
+  });
+
+  const stepRunStateById = useMemo<ReadonlyMap<string, StepRunState>>(
+    () => parseStepRunStates(stepRunStateKey),
+    [stepRunStateKey],
+  );
 
   const timelineSegments = useMemo<readonly TimelineSegment[]>(() => {
     const segments: TimelineSegment[] = [];
@@ -175,77 +353,256 @@ export function FlowUpperTimelineHeader(
     return segments;
   }, [sortedRounds, sortedTurns]);
 
+  const syncScrollEdges = useCallback((): void => {
+    const scroller = scrollerRef.current;
+    if (scroller === null) {
+      return;
+    }
+    const canScrollLeft = scroller.scrollLeft > 1;
+    const canScrollRight =
+      scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 1;
+    setScrollEdges((prev) =>
+      prev.canScrollLeft === canScrollLeft &&
+      prev.canScrollRight === canScrollRight
+        ? prev
+        : { canScrollLeft, canScrollRight },
+    );
+  }, []);
+
+  // Long flows scroll sideways: fade the edge that hides more steps. Watching both the
+  // scroller (window resizes) and the rail (steps added, renamed, removed) keeps it right.
+  useEffect(() => {
+    syncScrollEdges();
+    const scroller = scrollerRef.current;
+    const rail = railRef.current;
+    if (
+      scroller === null ||
+      rail === null ||
+      typeof ResizeObserver === 'undefined'
+    ) {
+      return undefined;
+    }
+    const observer = new ResizeObserver(() => {
+      syncScrollEdges();
+    });
+    observer.observe(scroller);
+    observer.observe(rail);
+    return (): void => {
+      observer.disconnect();
+    };
+  }, [syncScrollEdges]);
+
+  // Never leave a canvas frame lit after the timeline goes away.
+  useEffect(() => {
+    return (): void => {
+      useStepHoverStore.getState().setHoveredStepId(null);
+    };
+  }, []);
+
+  const openStepPreview = (stepId: string, element: HTMLElement): void => {
+    const rootRect = rootRef.current?.getBoundingClientRect();
+    const stepRect = element.getBoundingClientRect();
+    const rawLeft = rootRect !== undefined ? stepRect.left - rootRect.left : 0;
+    const maxLeft =
+      rootRect !== undefined
+        ? Math.max(
+            STEP_PREVIEW_EDGE_GAP_PX,
+            rootRect.width - STEP_PREVIEW_WIDTH_PX - STEP_PREVIEW_EDGE_GAP_PX,
+          )
+        : rawLeft;
+    setPreviewAnchor({
+      stepId,
+      left: Math.min(Math.max(STEP_PREVIEW_EDGE_GAP_PX, rawLeft), maxLeft),
+    });
+    useStepHoverStore.getState().setHoveredStepId(stepId);
+  };
+
+  const closeStepPreview = (stepId: string): void => {
+    setPreviewAnchor((prev) => (prev?.stepId === stepId ? null : prev));
+    const hoverStore = useStepHoverStore.getState();
+    if (hoverStore.hoveredStepId === stepId) {
+      hoverStore.setHoveredStepId(null);
+    }
+  };
+
+  const dismissStepPreview = (): void => {
+    setPreviewAnchor(null);
+    useStepHoverStore.getState().setHoveredStepId(null);
+  };
+
+  const handleRailKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (
+      event.key !== 'ArrowRight' &&
+      event.key !== 'ArrowLeft' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return;
+    }
+    const stepButtons = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>(
+        'button[data-step-node="true"]',
+      ),
+    );
+    const currentIndex = stepButtons.findIndex(
+      (button) => button === document.activeElement,
+    );
+    if (currentIndex === -1) {
+      return;
+    }
+    event.preventDefault();
+    const lastIndex = stepButtons.length - 1;
+    const nextIndex =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? lastIndex
+          : event.key === 'ArrowRight'
+            ? Math.min(lastIndex, currentIndex + 1)
+            : Math.max(0, currentIndex - 1);
+    stepButtons[nextIndex]?.focus();
+  };
+
   const hasRoundFilter =
     activeRoundFilter !== undefined && activeRoundFilter !== null;
   const isAllStepsSelected = activeTurnFilter === null && !hasRoundFilter;
 
-  const renderTurnNode = (
+  const renderStepNode = (
     turn: FlowTurnDef,
     fallbackIndex: number,
   ): ReactElement => {
+    const members = membersByTurnId.get(turn.id) ?? [];
     const isSelected =
       activeTurnFilter === turn.id || selectedStepId === turn.id;
-    const isPopulated = isSelected || populatedTurnIds.has(turn.id);
-    const badgeNum = parseTurnNumber(turn, fallbackIndex);
+    const isEmpty = members.length === 0;
+    const runState = stepRunStateById.get(turn.id) ?? 'idle';
+    const stepNumber = parseTurnNumber(turn, fallbackIndex);
     const shortName = parseTurnShortName(turn);
-    const stepOutputSpec = resolveFlowStepOutputSpec(
-      turn,
-      membersByTurnId.get(turn.id) ?? [],
+    const stepOutputLabel = formatFlowStepOutputBadge(
+      resolveFlowStepOutputSpec(turn, members),
     );
-    const stepOutputLabel = formatFlowStepOutputBadge(stepOutputSpec);
+    const tone = getTurnContainerTone(
+      turnIndexById.get(turn.id) ?? fallbackIndex,
+    );
+    const hasLoop = members.some((member) => 'LoopController' in member.kind);
+    const isConversation = (turn.conversation_turns ?? 0) > 0;
 
     return (
       <button
         key={turn.id}
         type="button"
         data-testid={`timeline-turn-${turn.id}`}
+        data-step-node="true"
+        data-step-tone={tone}
+        data-step-run-state={runState}
         aria-pressed={isSelected}
         onClick={(): void => {
-          onSelectTurn(isSelected && activeTurnFilter === turn.id ? null : turn.id);
+          onSelectTurn(
+            isSelected && activeTurnFilter === turn.id ? null : turn.id,
+          );
         }}
-        title={`${turn.title} → out ${stepOutputLabel}${turn.description.length > 0 ? ` — ${turn.description}` : ''}`}
+        onMouseEnter={(event): void => {
+          openStepPreview(turn.id, event.currentTarget);
+        }}
+        onMouseLeave={(): void => {
+          closeStepPreview(turn.id);
+        }}
+        onFocus={(event): void => {
+          openStepPreview(turn.id, event.currentTarget);
+        }}
+        onBlur={(): void => {
+          closeStepPreview(turn.id);
+        }}
         className={
           isSelected
-            ? 'group flex min-w-[84px] max-w-[160px] cursor-pointer flex-col items-start gap-0.5 rounded-md bg-primary/14 px-2.5 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
-            : 'group flex min-w-[84px] max-w-[160px] cursor-pointer flex-col items-start gap-0.5 rounded-md px-2.5 py-1 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+            ? 'group flex shrink-0 cursor-pointer items-center gap-2 rounded-lg bg-primary/10 py-1 pr-2.5 pl-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+            : 'group flex shrink-0 cursor-pointer items-center gap-2 rounded-lg py-1 pr-2.5 pl-1 text-left transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
         }
       >
         <span
-          data-testid={`timeline-turn-label-${turn.id}`}
-          className="flex w-full min-w-0 items-baseline gap-1.5 text-xs"
+          aria-hidden="true"
+          className={`relative flex size-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums transition-[background-color,color,box-shadow,transform] duration-150 group-hover:scale-105 ${getStepNodeClass(
+            { tone, isSelected, isEmpty, runState },
+          )}`}
         >
-          <span
-            className={
-              isSelected
-                ? 'shrink-0 font-semibold tabular-nums text-primary'
-                : isPopulated
-                  ? 'shrink-0 tabular-nums text-muted-foreground'
-                  : 'shrink-0 tabular-nums text-muted-foreground/60'
-            }
-          >
-            {badgeNum}
-          </span>{' '}
-          <span className="truncate font-medium text-foreground">
-            {shortName}
-          </span>
+          {runState === 'running' ? (
+            <span className="absolute -inset-[3px] animate-pulse rounded-full ring-2 ring-status-running/70" />
+          ) : null}
+          {runState === 'done' ? (
+            <Check className="h-3.5 w-3.5" strokeWidth={3} />
+          ) : runState === 'failed' ? (
+            <X className="h-3.5 w-3.5" strokeWidth={3} />
+          ) : (
+            stepNumber
+          )}
         </span>
-        <span className="w-full truncate font-mono text-[10px] text-muted-foreground">
-          {stepOutputLabel}
+
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span
+              data-testid={`timeline-turn-label-${turn.id}`}
+              className={
+                isSelected
+                  ? 'max-w-[132px] truncate text-xs font-semibold text-foreground'
+                  : isEmpty
+                    ? 'max-w-[132px] truncate text-xs font-medium text-muted-foreground'
+                    : 'max-w-[132px] truncate text-xs font-medium text-foreground'
+              }
+            >
+              <span className="sr-only">{`${stepNumber} `}</span>
+              {shortName}
+            </span>
+            {hasLoop ? (
+              <Repeat
+                className="h-3 w-3 shrink-0 text-status-warning"
+                aria-hidden="true"
+              />
+            ) : null}
+            {isConversation ? (
+              <MessageSquare
+                className="h-3 w-3 shrink-0 text-status-accent"
+                aria-hidden="true"
+              />
+            ) : null}
+          </span>
+          <span className="flex min-w-0 items-center gap-1.5 font-mono text-[10px] leading-3 text-muted-foreground">
+            <span
+              aria-hidden="true"
+              className="size-1.5 shrink-0 rounded-[1.5px] bg-muted-foreground/60"
+            />
+            <span className="max-w-[132px] truncate">{stepOutputLabel}</span>
+          </span>
         </span>
       </button>
     );
   };
 
+  const previewTurn =
+    previewAnchor !== null
+      ? (sortedTurns.find((turn) => turn.id === previewAnchor.stepId) ?? null)
+      : null;
+  const previewMembers =
+    previewTurn !== null ? (membersByTurnId.get(previewTurn.id) ?? []) : [];
+  const previewAgentNames = previewMembers
+    .filter((member) => 'Harness' in member.kind)
+    .map((member) => member.label);
+
   return (
     <>
       <div
+        ref={rootRef}
         data-testid="flow-upper-timeline"
-        className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-3 pb-1.5"
+        className="relative z-30 flex shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-3 pb-2"
       >
-        <div className="prometheon-sidebar-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5">
-          <span className="shrink-0 px-1.5 text-xs font-medium text-muted-foreground">
-            Step DAG
-          </span>
+        <div
+          ref={scrollerRef}
+          onScroll={(): void => {
+            dismissStepPreview();
+            syncScrollEdges();
+          }}
+          className="prometheon-sidebar-scroll flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-0.5"
+        >
+          <h2 className="sr-only">Step DAG</h2>
 
           <button
             type="button"
@@ -275,22 +632,45 @@ export function FlowUpperTimelineHeader(
             </span>
           </button>
 
-          {timelineSegments.length === 0 ? (
-            <span className="px-2 text-xs text-muted-foreground">
-              No steps yet. Add one with + Step.
+          {/* The rail: Start cap, one numbered node per step, an add-step node, End cap. */}
+          <div
+            ref={railRef}
+            role="group"
+            aria-label="Steps in run order"
+            onKeyDown={handleRailKeyDown}
+            className="flex min-w-min flex-1 items-center"
+          >
+            <span
+              aria-hidden="true"
+              title="Start"
+              className="flex size-5 shrink-0 items-center justify-center rounded-full bg-secondary text-muted-foreground"
+            >
+              <Play className="h-2.5 w-2.5" fill="currentColor" />
             </span>
-          ) : (
-            <div className="flex items-center gap-0.5">
-              {timelineSegments.map((segment, segIndex) => (
+
+            {timelineSegments.map((segment, segIndex) => {
+              const previousSegment =
+                segIndex > 0 ? timelineSegments[segIndex - 1] : undefined;
+              const previousTurn =
+                previousSegment === undefined
+                  ? undefined
+                  : previousSegment.kind === 'turn'
+                    ? previousSegment.turn
+                    : previousSegment.turns[previousSegment.turns.length - 1];
+              const isPreviousDone =
+                previousTurn !== undefined &&
+                stepRunStateById.get(previousTurn.id) === 'done';
+
+              return (
                 <div
                   key={
                     segment.kind === 'round'
                       ? `seg-round-${segment.round.id}`
                       : `seg-turn-${segment.turn.id}`
                   }
-                  className="flex items-center"
+                  className="flex max-w-max flex-[1_1_auto] items-center"
                 >
-                  {segIndex > 0 ? <StepDagConnector /> : null}
+                  <StepRail tone={isPreviousDone ? 'done' : 'default'} />
 
                   {segment.kind === 'round' ? (
                     <div
@@ -341,19 +721,16 @@ export function FlowUpperTimelineHeader(
                       </div>
 
                       {segment.turns.length > 0 ? (
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center">
                           {segment.turns.map((turn, innerIdx) => (
-                            <div
-                              key={turn.id}
-                              className="flex items-center gap-1"
-                            >
+                            <div key={turn.id} className="flex items-center">
                               {innerIdx > 0 ? (
                                 <span
-                                  className="h-px w-3 border-t border-dashed border-border-strong"
+                                  className="h-px w-4 shrink-0 border-t border-dashed border-border-strong"
                                   aria-hidden="true"
                                 />
                               ) : null}
-                              {renderTurnNode(
+                              {renderStepNode(
                                 turn,
                                 turnIndexById.get(turn.id) ?? innerIdx,
                               )}
@@ -374,35 +751,84 @@ export function FlowUpperTimelineHeader(
                       )}
                     </div>
                   ) : (
-                    renderTurnNode(
+                    renderStepNode(
                       segment.turn,
                       turnIndexById.get(segment.turn.id) ?? segIndex,
                     )
                   )}
                 </div>
-              ))}
-            </div>
-          )}
+              );
+            })}
+
+            <StepRail withArrow={false} />
+
+            <button
+              type="button"
+              data-testid="timeline-add-turn"
+              onClick={(): void => {
+                const nextIndex = sortedTurns.length + 1;
+                const created = useFlowGraphStore
+                  .getState()
+                  .addFlowTurn(`${String(nextIndex)} Step ${String(nextIndex)}`);
+                onStepAdded?.(created.id);
+                // Bring the new node (and this button) back into view on long flows.
+                requestAnimationFrame(() => {
+                  const scroller = scrollerRef.current;
+                  if (scroller !== null) {
+                    scroller.scrollLeft = scroller.scrollWidth;
+                  }
+                });
+              }}
+              aria-label="Add step"
+              title="Add a step at the end of the flow"
+              className="group flex shrink-0 cursor-pointer items-center gap-2 rounded-lg p-1 text-left transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              <span
+                aria-hidden="true"
+                className="flex size-7 shrink-0 items-center justify-center rounded-full border border-dashed border-border-strong text-muted-foreground transition-[border-color,color,transform] duration-150 group-hover:scale-105 group-hover:border-primary group-hover:text-primary"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </span>
+              {timelineSegments.length === 0 ? (
+                <span className="text-xs font-medium text-muted-foreground transition-colors group-hover:text-foreground">
+                  Add the first step
+                </span>
+              ) : null}
+            </button>
+
+            <StepRail withArrow={false} />
+
+            <span
+              aria-hidden="true"
+              title="End"
+              className="flex size-5 shrink-0 items-center justify-center rounded-[5px] bg-secondary text-muted-foreground"
+            >
+              <Square className="h-2.5 w-2.5" fill="currentColor" />
+            </span>
+          </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            data-testid="timeline-add-turn"
-            onClick={(): void => {
-              const nextIndex = sortedTurns.length + 1;
-              const created = useFlowGraphStore
-                .getState()
-                .addFlowTurn(`${String(nextIndex)} Step ${String(nextIndex)}`);
-              onStepAdded?.(created.id);
-            }}
-            title="Add a step at the end of the flow"
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-          >
-            <span>+ Step</span>
-          </button>
+        {scrollEdges.canScrollLeft ? (
+          <span
+            aria-hidden="true"
+            data-testid="timeline-fade-left"
+            className="pointer-events-none absolute inset-y-0 left-3 w-10 bg-linear-to-r from-background to-transparent"
+          />
+        ) : null}
+        {scrollEdges.canScrollRight ? (
+          <span
+            aria-hidden="true"
+            data-testid="timeline-fade-right"
+            className={
+              sortedRounds.length > 0
+                ? 'pointer-events-none absolute inset-y-0 right-[8.5rem] w-10 bg-linear-to-l from-background to-transparent'
+                : 'pointer-events-none absolute inset-y-0 right-3 w-10 bg-linear-to-l from-background to-transparent'
+            }
+          />
+        ) : null}
 
-          {sortedRounds.length > 0 ? (
+        {sortedRounds.length > 0 ? (
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               data-testid="timeline-define-rounds"
@@ -423,8 +849,54 @@ export function FlowUpperTimelineHeader(
               />
               <span>Legacy rounds</span>
             </button>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
+
+        {previewAnchor !== null && previewTurn !== null ? (
+          <div
+            data-testid="timeline-step-preview"
+            role="tooltip"
+            style={{
+              left: `${String(previewAnchor.left)}px`,
+              width: `${String(STEP_PREVIEW_WIDTH_PX)}px`,
+            }}
+            className="pointer-events-none absolute top-full z-40 mt-1.5 flex flex-col gap-2.5 rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-pop"
+          >
+            <div className="flex flex-col gap-1">
+              <span className="text-xs font-semibold tracking-tight text-foreground">
+                {previewTurn.title}
+              </span>
+              {previewTurn.description.trim().length > 0 ? (
+                <span className="line-clamp-2 text-[11px] leading-4 text-muted-foreground">
+                  {previewTurn.description}
+                </span>
+              ) : null}
+            </div>
+
+            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[11px] leading-4">
+              <dt className="text-muted-foreground">Agents</dt>
+              <dd className="min-w-0 text-foreground">
+                {previewAgentNames.length > 0
+                  ? previewAgentNames.join(', ')
+                  : 'None yet — drag an agent into this step'}
+              </dd>
+              <dt className="text-muted-foreground">Runs</dt>
+              <dd className="min-w-0 text-foreground">
+                {describeStepRuns(previewTurn, previewMembers).join(' · ')}
+              </dd>
+              <dt className="text-muted-foreground">Hands off</dt>
+              <dd className="min-w-0 truncate font-mono text-[10.5px] text-foreground">
+                {formatFlowStepOutputBadge(
+                  resolveFlowStepOutputSpec(previewTurn, previewMembers),
+                )}
+              </dd>
+            </dl>
+
+            <span className="text-[10.5px] leading-4 text-muted-foreground">
+              Click to focus it on the canvas.
+            </span>
+          </div>
+        ) : null}
       </div>
 
       <FlowRoundsManagerPopover

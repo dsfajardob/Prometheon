@@ -19,6 +19,8 @@ export interface TurnGroupContainerProps {
   readonly outputSlot?: ReactNode | undefined;
   readonly consultAgentNames?: readonly string[] | undefined;
   readonly active?: boolean | undefined;
+  /** Lit while the matching step is pointed at in the Step DAG timeline. */
+  readonly highlighted?: boolean | undefined;
   readonly onSelectTurn?: ((turnId: string) => void) | undefined;
   readonly onAddAgentToTurn?: ((turnId: string) => void) | undefined;
   readonly onRenameTurn?: ((turnId: string, nextTitle: string) => void) | undefined;
@@ -79,7 +81,11 @@ function getContainerSurfaceClass(
   toneStyles: ToneStyles,
   isCompleted: boolean,
   active: boolean,
+  highlighted: boolean,
 ): string {
+  if (highlighted) {
+    return joinClassNames(toneStyles.surfaceClass, 'ring-2 ring-primary/55');
+  }
   if (active) {
     return joinClassNames(
       toneStyles.surfaceClass,
@@ -141,6 +147,7 @@ export function TurnGroupContainer(
     outputSlot,
     consultAgentNames,
     active,
+    highlighted,
     onSelectTurn,
     onAddAgentToTurn,
     onRenameTurn,
@@ -214,13 +221,19 @@ export function TurnGroupContainer(
       data-testid={`turn-group-container-${turn.id}`}
       data-turn-tone={tone}
       data-turn-active={active === true ? 'true' : 'false'}
+      data-turn-highlighted={highlighted === true ? 'true' : 'false'}
       style={{
         width: `${String(width)}px`,
         height: `${String(height)}px`,
       }}
       className={joinClassNames(
         'pointer-events-none select-none flex flex-col justify-between rounded-2xl border px-3.5 py-2.5 backdrop-blur-xs transition-[border-color,box-shadow,background-color]',
-        getContainerSurfaceClass(toneStyles, isCompleted, active === true),
+        getContainerSurfaceClass(
+          toneStyles,
+          isCompleted,
+          active === true,
+          highlighted === true,
+        ),
       )}
     >
       {/* Top Step Header — single clean typographic row */}
