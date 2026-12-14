@@ -470,8 +470,8 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
       data-flow-kind={flowView.template.kind}
       className={
         className !== undefined && className.length > 0
-          ? `relative h-[430px] w-full overflow-hidden rounded-xl border border-border bg-canvas ${className}`
-          : 'relative h-[430px] w-full overflow-hidden rounded-xl border border-border bg-canvas'
+          ? `relative h-[430px] w-full overflow-hidden rounded-lg border border-border bg-canvas ${className}`
+          : 'relative h-[430px] w-full overflow-hidden rounded-lg border border-border bg-canvas'
       }
     >
       <ReactFlow<BaseFlowCanvasNode>

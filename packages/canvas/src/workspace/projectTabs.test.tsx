@@ -136,6 +136,7 @@ describe('ProjectHomePage', () => {
     fireEvent.click(screen.getByTestId('open-project-prj_newer'));
     expect(onOpenProject).toHaveBeenCalledWith('prj_newer');
 
+    fireEvent.click(screen.getByTestId('project-menu-prj_older'));
     fireEvent.click(screen.getByTestId('remove-project-prj_older'));
     await waitFor(() => {
       expect(onDeleteProject).toHaveBeenCalledWith('prj_older');
@@ -694,7 +695,9 @@ describe('FoldersTab', () => {
 
     // Primary folder does not have a remove button; secondary folder does
     expect(screen.queryByTestId('remove-linked-folder-fld_primary')).toBeNull();
+    fireEvent.click(screen.getByTestId('linked-folder-menu-fld_docs'));
     expect(screen.getByTestId('remove-linked-folder-fld_docs')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('linked-folder-menu-fld_docs'));
 
     // Update asset_output_subdir
     fireEvent.change(screen.getByLabelText(/Asset Output Subfolder/i), {
@@ -739,6 +742,7 @@ describe('FoldersTab', () => {
     });
 
     // Remove the existing non-primary linked folder (Shared Docs)
+    fireEvent.click(screen.getByTestId('linked-folder-menu-fld_docs'));
     fireEvent.click(screen.getByTestId('remove-linked-folder-fld_docs'));
 
     await waitFor(() => {

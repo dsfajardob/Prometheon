@@ -13,7 +13,7 @@ import type {
   HarnessConfigApiClient,
   ProjectWorkspaceTab,
 } from '@prometheon/domain';
-import { Badge, Button } from '@prometheon/ui';
+import { Button } from '@prometheon/ui';
 import {
   ArrowLeft,
   Bot,
@@ -276,63 +276,53 @@ export function ProjectWorkspaceView(
       {/* Project Header Bar */}
       <header
         data-testid="project-workspace-header"
-        className="shrink-0 border-b border-border bg-card px-6 pt-4"
+        className="shrink-0 border-b border-border"
       >
-        <div className="mx-auto max-w-6xl space-y-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={onBackToProjects}
-                testId="back-to-projects-button"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Back to Home</span>
-              </Button>
+        <div className="mx-auto flex w-full max-w-7xl flex-col gap-3 px-8 pt-5">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={onBackToProjects}
+              testId="back-to-projects-button"
+              className="-ml-2.5"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Back to Home</span>
+            </Button>
 
-              <span
-                aria-hidden="true"
-                className="h-4 w-px bg-border"
-              />
+            <h1
+              data-testid="workspace-project-name"
+              className="truncate text-xl font-semibold tracking-tight text-foreground"
+            >
+              {project.name}
+            </h1>
 
-              <h1
-                data-testid="workspace-project-name"
-                className="truncate text-base font-semibold tracking-tight text-card-foreground"
-              >
-                {project.name}
-              </h1>
+            <span
+              data-testid="workspace-root-path-badge"
+              title={project.root_path}
+              className="inline-flex min-w-0 max-w-md items-center gap-1.5 font-mono text-[11px] text-muted-foreground"
+            >
+              <Folder className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">{project.root_path}</span>
+            </span>
 
-              <Badge
-                tone="neutral"
-                testId="workspace-root-path-badge"
-                className="max-w-md font-mono text-[11px] text-secondary-foreground"
-              >
-                <Folder
-                  className="h-3 w-3 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <span className="truncate">{project.root_path}</span>
-              </Badge>
-
+            <span
+              data-testid="workspace-git-branch-pill"
+              className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"
+            >
               {hasGitBranch ? (
-                <Badge tone="info" testId="workspace-git-branch-pill">
-                  <GitBranch
-                    className="h-3 w-3 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span>{gitBranch}</span>
-                </Badge>
+                <>
+                  <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span className="font-mono">{gitBranch}</span>
+                </>
               ) : (
-                <Badge tone="neutral" testId="workspace-git-branch-pill">
-                  <HardDrive
-                    className="h-3 w-3 shrink-0"
-                    aria-hidden="true"
-                  />
+                <>
+                  <HardDrive className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span>Non-Git</span>
-                </Badge>
+                </>
               )}
-            </div>
+            </span>
           </div>
 
           {/* 5 Focused Workspace Tabs */}
@@ -340,7 +330,7 @@ export function ProjectWorkspaceView(
             role="tablist"
             aria-label="Project workspace sections"
             data-testid="project-workspace-tablist"
-            className="flex flex-wrap items-center gap-1"
+            className="-ml-3 flex flex-wrap items-center gap-1"
           >
             {PROJECT_WORKSPACE_TABS.map((tab) => {
               const meta = getWorkspaceTabMeta(tab);
@@ -359,8 +349,8 @@ export function ProjectWorkspaceView(
                   }}
                   className={
                     isSelected
-                      ? 'inline-flex cursor-pointer items-center gap-2 border-b-2 border-primary px-3.5 py-2.5 text-xs font-semibold text-card-foreground transition-colors'
-                      : 'inline-flex cursor-pointer items-center gap-2 border-b-2 border-transparent px-3.5 py-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border-strong hover:text-card-foreground'
+                      ? '-mb-px inline-flex cursor-pointer items-center gap-2 border-b-2 border-primary px-3 py-2.5 text-xs font-medium text-foreground transition-colors'
+                      : '-mb-px inline-flex cursor-pointer items-center gap-2 border-b-2 border-transparent px-3 py-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground'
                   }
                 >
                   {meta.icon}

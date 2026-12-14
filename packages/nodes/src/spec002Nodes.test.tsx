@@ -234,7 +234,14 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
     );
     expect(
       screen.getByTestId(`agent-runtime-pill-${agent.id}`).textContent,
-    ).toBe('Claude Code · claude-sonnet-4-6 · High');
+    ).toBe('Claude Code');
+    // Model & effort live in the quiet inline selects, not a repeated pill.
+    const quickModelSelect = screen.getByTestId(
+      `agent-card-model-select-${agent.id}`,
+    );
+    expect(
+      quickModelSelect instanceof HTMLSelectElement && quickModelSelect.value,
+    ).toBe('claude-sonnet-4-6');
 
     const outputBadge = screen.getByTestId(`agent-output-badge-${agent.id}`);
     expect(outputBadge.textContent).toBe('Code');
@@ -242,7 +249,9 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
     expect(screen.queryByTestId('cli-missing-badge')).toBeNull();
 
     fireEvent.click(screen.getByTestId(`agent-edit-${agent.id}`));
+    fireEvent.click(screen.getByTestId(`agent-actions-menu-${agent.id}`));
     fireEvent.click(screen.getByTestId(`agent-duplicate-${agent.id}`));
+    fireEvent.click(screen.getByTestId(`agent-actions-menu-${agent.id}`));
     fireEvent.click(screen.getByTestId(`agent-delete-${agent.id}`));
 
     expect(onEdit).toHaveBeenCalledWith(agent);

@@ -27,8 +27,11 @@ import type {
   Value,
 } from '@prometheon/contracts';
 import {
+  ActionMenu,
   Badge,
   Button,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
   ErrorBanner,
   FieldErrorText,
   NativeSelect,
@@ -1330,7 +1333,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const maxConsultsError = getFieldError('budgets.max_consults');
 
   const inputBaseClass =
-    'h-9 w-full rounded-lg border bg-muted px-3 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring/20 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted/50 disabled:text-muted-foreground';
+    'h-8 w-full rounded-md border bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50';
 
   const selectedCategoryMeta = getAgentCategoryMeta(values.category);
   const iconColorMeta = getAgentIconColorMeta(values.iconColor);
@@ -1454,11 +1457,11 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       onSubmit={handleFormSubmit}
       data-testid="agent-profile-form"
       data-layout={layout}
-      className={joinClassNames('flex flex-col gap-6 text-foreground', className)}
+      className={joinClassNames('flex flex-col gap-9 text-foreground', className)}
     >
       {/* Top Action Bar for InsideAgentEditor / page layout */}
       {isPageLayout ? (
-        <header className="flex flex-col gap-3 border-b border-border pb-4">
+        <header className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2.5">
               <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">
@@ -1472,89 +1475,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                testId="agent-editor-versions-btn"
-                onClick={(): void => {
-                  setIsVersionsOpen((prev) => !prev);
-                  setIsBuilderOpen(false);
-                }}
-              >
-                <History className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Versions</span>
-              </Button>
-
-              <Button
-                type="button"
-                variant={isPromptLabOpen ? 'secondary' : 'ghost'}
-                size="sm"
-                testId="agent-editor-prompt-lab-btn"
-                onClick={(): void => {
-                  setIsPromptLabOpen((prev) => !prev);
-                }}
-              >
-                <FlaskConical
-                  className="h-3.5 w-3.5 shrink-0"
-                  aria-hidden="true"
-                />
-                <span>Prompt lab</span>
-              </Button>
-
-              <Button
-                type="button"
-                variant={isBuilderOpen ? 'secondary' : 'ghost'}
-                size="sm"
-                testId="agent-editor-builder-btn"
-                onClick={(): void => {
-                  setIsBuilderOpen((prev) => !prev);
-                  setIsVersionsOpen(false);
-                }}
-              >
-                <Sparkles
-                  className="h-3.5 w-3.5 shrink-0"
-                  aria-hidden="true"
-                />
-                <span>Builder</span>
-              </Button>
-
-              <Button
-                type="button"
-                variant={values.archived ? 'secondary' : 'ghost'}
-                size="sm"
-                ariaLabel={values.archived ? 'Unarchive agent' : 'Archive agent'}
-                title={values.archived ? 'Unarchive' : 'Archive'}
-                testId="agent-editor-archive-btn"
-                onClick={(): void => {
-                  setValues((prev) => ({ ...prev, archived: !prev.archived }));
-                }}
-              >
-                <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="sr-only">
-                  {values.archived ? 'Unarchive' : 'Archive'}
-                </span>
-              </Button>
-
-              {isEditing && onDelete !== undefined ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  testId="agent-editor-delete-btn"
-                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                  onClick={(): void => {
-                    onDelete(initialAgent);
-                  }}
-                >
-                  <Trash2
-                    className="h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span>Delete</span>
-                </Button>
-              ) : null}
-
               <Button
                 type="button"
                 variant="secondary"
@@ -1571,7 +1491,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
               <Button
                 type="button"
-                variant="secondary"
+                variant="ghost"
                 size="sm"
                 disabled={submitting}
                 onClick={onCancel}
@@ -1589,6 +1509,63 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
               >
                 {submitting ? 'Saving...' : 'Save'}
               </Button>
+
+              <ActionMenu
+                ariaLabel="More agent actions"
+                testId="agent-editor-more-actions"
+              >
+                <DropdownMenuItem
+                  testId="agent-editor-versions-btn"
+                  onSelect={(): void => {
+                    setIsVersionsOpen((prev) => !prev);
+                    setIsBuilderOpen(false);
+                  }}
+                >
+                  <span>Versions</span>
+                  <History aria-hidden="true" />
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  testId="agent-editor-prompt-lab-btn"
+                  onSelect={(): void => {
+                    setIsPromptLabOpen((prev) => !prev);
+                  }}
+                >
+                  <span>{isPromptLabOpen ? 'Hide prompt lab' : 'Prompt lab'}</span>
+                  <FlaskConical aria-hidden="true" />
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  testId="agent-editor-builder-btn"
+                  onSelect={(): void => {
+                    setIsBuilderOpen((prev) => !prev);
+                    setIsVersionsOpen(false);
+                  }}
+                >
+                  <span>Role templates</span>
+                  <Sparkles aria-hidden="true" />
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  testId="agent-editor-archive-btn"
+                  onSelect={(): void => {
+                    setValues((prev) => ({ ...prev, archived: !prev.archived }));
+                  }}
+                >
+                  <span>{values.archived ? 'Unarchive agent' : 'Archive agent'}</span>
+                  <Archive aria-hidden="true" />
+                </DropdownMenuItem>
+                {isEditing && onDelete !== undefined ? (
+                  <DropdownMenuItem
+                    destructive
+                    testId="agent-editor-delete-btn"
+                    onSelect={(): void => {
+                      onDelete(initialAgent);
+                    }}
+                  >
+                    <span>Delete agent</span>
+                    <Trash2 aria-hidden="true" />
+                  </DropdownMenuItem>
+                ) : null}
+              </ActionMenu>
             </div>
           </div>
 
@@ -1596,11 +1573,11 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           {isVersionsOpen ? (
             <div
               data-testid="agent-versions-popover"
-              className="rounded-xl border border-border bg-popover p-3 text-xs text-popover-foreground"
+              className="rounded-md bg-muted/50 p-3 text-xs text-foreground"
             >
               <div className="mb-2 flex items-center justify-between">
-                <span className="font-medium text-popover-foreground">
-                  Profile Versions
+                <span className="font-medium text-foreground">
+                  Profile versions
                 </span>
                 <button
                   type="button"
@@ -1617,7 +1594,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                   {versions.map((ver) => (
                     <li
                       key={ver.version}
-                      className="flex items-center justify-between rounded-lg bg-muted px-2.5 py-1.5"
+                      className="flex items-center justify-between py-1"
                     >
                       <span className="font-mono text-foreground">
                         {`v${String(ver.version)}`}
@@ -1643,11 +1620,11 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           {isBuilderOpen ? (
             <div
               data-testid="agent-builder-popover"
-              className="rounded-xl border border-border bg-popover p-3 text-popover-foreground"
+              className="rounded-md bg-muted/50 p-3 text-foreground"
             >
               <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs font-medium text-popover-foreground">
-                  Role Templates (Builder)
+                <span className="text-xs font-medium text-foreground">
+                  Role templates
                 </span>
                 <button
                   type="button"
@@ -1668,7 +1645,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                     onClick={(): void => {
                       handleApplyBuilderPreset(preset);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-muted px-2.5 py-1.5 text-xs text-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-secondary px-2.5 py-1.5 text-xs text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                   >
                     <span className="font-mono">{preset.iconGlyph}</span>
                     <span>{preset.label}</span>
@@ -1682,11 +1659,11 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           {isPromptLabOpen ? (
             <div
               data-testid="agent-prompt-lab-panel"
-              className="space-y-2 rounded-xl border border-border bg-popover p-3.5 text-xs text-popover-foreground"
+              className="space-y-2 rounded-md bg-muted/50 p-3.5 text-xs text-foreground"
             >
               <div className="flex items-center justify-between">
-                <span className="font-medium text-popover-foreground">
-                  Prompt Lab — Live Preview (with sample variables)
+                <span className="font-medium text-foreground">
+                  Prompt lab · live preview with sample variables
                 </span>
                 <button
                   type="button"
@@ -1699,7 +1676,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                 </button>
               </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="rounded-lg border border-border bg-muted p-2.5">
+                <div className="min-w-0">
                   <p className="mb-1 text-[11px] font-medium text-muted-foreground">
                     System prompt
                   </p>
@@ -1709,7 +1686,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                       : '(CLI built-in default)'}
                   </pre>
                 </div>
-                <div className="rounded-lg border border-border bg-muted p-2.5">
+                <div className="min-w-0">
                   <p className="mb-1 text-[11px] font-medium text-muted-foreground">
                     Main prompt
                   </p>
@@ -1729,10 +1706,10 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
               role="status"
               data-testid="agent-editor-test-banner"
               className={joinClassNames(
-                'flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs',
+                'flex items-center justify-between gap-2 rounded-md px-3 py-2 text-xs',
                 testResult.ok
-                  ? 'border-status-success/35 bg-status-success/10 text-status-success'
-                  : 'border-status-warning/40 bg-status-warning/10 text-status-warning',
+                  ? 'bg-status-success/10 text-status-success'
+                  : 'bg-status-warning/10 text-status-warning',
               )}
             >
               <span>{testResult.summary}</span>
@@ -1763,7 +1740,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       {!isEditing && hasProjectContext ? (
         <fieldset className="flex flex-col gap-1.5">
           <legend className="text-xs font-medium text-foreground">
-            Agent Scope
+            Agent scope
           </legend>
           <div
             role="radiogroup"
@@ -1772,10 +1749,10 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           >
             <label
               className={joinClassNames(
-                'flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors',
+                'flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors',
                 values.scope === 'global'
-                  ? 'border-primary bg-primary/10 text-primary'
-                  : 'border-border bg-card text-foreground hover:border-border-strong',
+                  ? 'bg-primary/14 text-foreground'
+                  : 'bg-secondary text-muted-foreground hover:bg-accent hover:text-foreground',
               )}
             >
               <input
@@ -1795,10 +1772,10 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
             <label
               className={joinClassNames(
-                'flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors',
+                'flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors',
                 values.scope === 'project'
-                  ? 'border-primary bg-primary/10 text-primary'
-                  : 'border-border bg-card text-foreground hover:border-border-strong',
+                  ? 'bg-primary/14 text-foreground'
+                  : 'bg-secondary text-muted-foreground hover:bg-accent hover:text-foreground',
               )}
             >
               <input
@@ -1818,7 +1795,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           </div>
         </fieldset>
       ) : (
-        <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2">
+        <div className="flex items-center gap-2">
           <span className="text-xs text-muted-foreground">Scope</span>
           <Badge tone={effectiveProjectId !== null ? 'info' : 'neutral'}>
             {effectiveProjectId !== null ? 'This Project' : 'Global Library'}
@@ -1828,11 +1805,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
       {/* Identity Section */}
       <section className="space-y-4">
-        <div className="border-b border-border pb-2">
-          <h2 className="text-xs font-medium text-muted-foreground">
-            Identity
-          </h2>
-        </div>
+        <h2 className="text-sm font-semibold tracking-tight text-foreground">Identity</h2>
 
         <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
           {/* Square Icon Preview + Choose picture */}
@@ -1840,7 +1813,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
             <div
               data-testid="agent-identity-icon-preview"
               className={joinClassNames(
-                'flex h-14 w-14 items-center justify-center rounded-xl border font-mono text-xl font-semibold select-none',
+                'flex h-14 w-14 items-center justify-center rounded-lg font-mono text-xl font-semibold select-none',
                 iconColorMeta.boxClassName,
               )}
             >
@@ -1862,7 +1835,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
             {isPicturePickerOpen ? (
               <div
                 data-testid="agent-picture-picker"
-                className="w-52 space-y-2.5 rounded-xl border border-border bg-popover p-3 text-popover-foreground"
+                className="w-52 space-y-2.5 rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-pop"
               >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-popover-foreground">
@@ -1893,10 +1866,10 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                           setValues((prev) => ({ ...prev, iconGlyph: glyph }));
                         }}
                         className={joinClassNames(
-                          'flex h-8 items-center justify-center rounded-md border font-mono text-xs transition-colors',
+                          'flex h-8 cursor-pointer items-center justify-center rounded-md font-mono text-xs transition-colors',
                           values.iconGlyph === glyph
-                            ? 'border-primary bg-primary/12 text-primary'
-                            : 'border-border bg-muted text-muted-foreground hover:border-border-strong hover:text-foreground',
+                            ? 'bg-primary/14 text-primary'
+                            : 'bg-secondary text-muted-foreground hover:bg-accent hover:text-foreground',
                         )}
                       >
                         {glyph}
@@ -1922,11 +1895,11 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                           }));
                         }}
                         className={joinClassNames(
-                          'h-5 w-5 rounded-full border transition-transform',
+                          'h-5 w-5 cursor-pointer rounded-full transition-[transform,opacity]',
                           color.swatchClassName,
                           values.iconColor === color.id
-                            ? 'scale-110 border-foreground ring-2 ring-ring/40'
-                            : 'border-border opacity-75 hover:opacity-100',
+                            ? 'scale-110 ring-2 ring-ring/60 ring-offset-2 ring-offset-popover'
+                            : 'opacity-75 hover:opacity-100',
                         )}
                       />
                     ))}
@@ -2025,9 +1998,9 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
             {/* Agent Kind Toggle (CLI Harness vs Custom Program (Source File)) */}
             <div className="flex flex-col gap-1.5">
               <span className="text-xs font-medium text-foreground">
-                Agent Kind
+                Agent kind
               </span>
-              <div className="flex flex-wrap gap-2">
+              <div className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
                 <button
                   type="button"
                   data-testid="agent-kind-cli-harness"
@@ -2037,10 +2010,10 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                     clearLocalErrors(['runtime.source_path']);
                   }}
                   className={joinClassNames(
-                    'rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
+                    'h-7 cursor-pointer rounded-sm px-3 text-xs font-medium transition-colors',
                     values.agentKind === 'cli_harness'
-                      ? 'border-primary bg-primary/12 text-primary'
-                      : 'border-border bg-card text-muted-foreground hover:border-border-strong hover:text-foreground',
+                      ? 'bg-card text-foreground shadow-card'
+                      : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
                   CLI Harness
@@ -2061,10 +2034,10 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                     ]);
                   }}
                   className={joinClassNames(
-                    'rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors',
+                    'h-7 cursor-pointer rounded-sm px-3 text-xs font-medium transition-colors',
                     values.agentKind === 'custom_program'
-                      ? 'border-primary bg-primary/12 text-primary'
-                      : 'border-border bg-card text-muted-foreground hover:border-border-strong hover:text-foreground',
+                      ? 'bg-card text-foreground shadow-card'
+                      : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
                   Custom Program (Source File)
@@ -2091,13 +2064,13 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                         setValues((prev) => ({ ...prev, category: meta.id }));
                       }}
                       className={joinClassNames(
-                        'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                        'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors',
                         isActive
-                          ? 'border-primary bg-primary/12 text-primary'
-                          : 'border-border bg-card text-muted-foreground hover:border-border-strong hover:text-foreground',
+                          ? 'bg-primary/14 text-foreground'
+                          : 'bg-secondary text-muted-foreground hover:bg-accent hover:text-foreground',
                       )}
                     >
-                      <span>{meta.displayBadge}</span>
+                      <span>{meta.label}</span>
                     </button>
                   );
                 })}
@@ -2114,8 +2087,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       {/* Runtime / Model Section */}
       {values.agentKind === 'cli_harness' ? (
         <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
-            <h2 className="text-xs font-medium text-muted-foreground">Model</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold tracking-tight text-foreground">Model</h2>
             <span className="inline-flex items-center gap-1 text-[11px] text-status-success">
               <ShieldCheck
                 className="h-3.5 w-3.5 shrink-0"
@@ -2206,9 +2179,9 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           {/* Plan Quota Window Card */}
           <div
             data-testid="agent-plan-quota-card"
-            className="space-y-3 rounded-xl border border-border bg-card p-3.5"
+            className="space-y-3 rounded-md bg-muted/50 p-3.5"
           >
-            <p className="text-xs font-medium text-card-foreground">
+            <p className="text-xs font-medium text-foreground">
               {`Plan of ${providerDisplayName}`}
             </p>
             <div className="space-y-2.5">
@@ -2222,7 +2195,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                       <span className="text-muted-foreground">{win.label}</span>
                       <span
                         className={joinClassNames(
-                          'inline-flex items-center gap-1 font-mono tabular-nums',
+                          'inline-flex items-center gap-1 tabular-nums',
                           isCritical
                             ? 'font-medium text-status-error'
                             : 'text-muted-foreground',
@@ -2272,7 +2245,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                   <span
                     key={fallbackModel}
                     data-testid={`agent-fallback-selected-${String(idx)}`}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-border bg-secondary px-2.5 py-1 text-xs text-secondary-foreground"
+                    className="inline-flex items-center gap-1.5 rounded-sm bg-secondary px-2 py-1 text-xs text-secondary-foreground"
                   >
                     <span>{fallbackModel}</span>
                     <button
@@ -2299,7 +2272,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                   onClick={(): void => {
                     handleAddFallbackModel(candidate);
                   }}
-                  className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 text-xs text-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-sm px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                 >
                   <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span>{candidate}</span>
@@ -2313,7 +2286,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                 onClick={(): void => {
                   setIsAddingFallback((prev) => !prev);
                 }}
-                className="inline-flex items-center gap-1 rounded-full border border-dashed border-border-strong bg-transparent px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-primary hover:text-foreground"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/10"
               >
                 <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span>Add a model</span>
@@ -2331,7 +2304,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                     setCustomFallbackInput(event.currentTarget.value);
                   }}
                   placeholder="e.g. claude-haiku-4-5"
-                  className="h-8 min-w-0 flex-1 rounded-lg border border-input bg-muted px-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring"
+                  className="h-8 min-w-0 flex-1 rounded-md border border-input bg-field px-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
                 />
                 <Button
                   type="button"
@@ -2366,7 +2339,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                     fallbackWhenJudging: checked,
                   }));
                 }}
-                className="h-3.5 w-3.5 rounded border-input bg-muted accent-primary"
+                className="h-3.5 w-3.5 accent-primary"
               />
               <span className="underline decoration-dotted underline-offset-4">
                 Also when it judges
@@ -2381,7 +2354,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           {activeProvider !== null && resolvedHarnessClass !== null ? (
             <div
               data-testid="agent-personalized-commands"
-              className="space-y-3 rounded-xl border border-border bg-card p-3.5"
+              className="space-y-3"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -2389,15 +2362,15 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                     className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
                     aria-hidden="true"
                   />
-                  <span className="font-mono text-xs font-medium text-card-foreground">
+                  <span className="font-mono text-xs font-medium text-foreground">
                     {`${resolvedHarnessClass} (${resolvedBinaryName ?? ''})`}
                   </span>
                   <span
                     className={joinClassNames(
-                      'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4',
+                      'inline-flex items-center rounded-sm px-1.5 py-0.5 text-[11px] font-medium leading-4',
                       backingKind === 'CliHarnessClass'
-                        ? 'border-status-running/35 bg-status-running/10 text-status-running'
-                        : 'border-border bg-secondary text-secondary-foreground',
+                        ? 'bg-status-running/14 text-status-running'
+                        : 'bg-secondary text-secondary-foreground',
                     )}
                   >
                     {backingKind === 'CliHarnessClass'
@@ -2432,15 +2405,15 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
               {isConfigJsonOpen && previewConfigJson.length > 0 ? (
                 <pre
                   data-testid="agent-config-json-preview"
-                  className="max-h-64 overflow-auto rounded-lg border border-border bg-muted p-3 font-mono text-[11px] leading-relaxed text-foreground"
+                  className="max-h-64 overflow-auto rounded-md bg-muted p-3 font-mono text-[11px] leading-relaxed text-foreground"
                 >
                   {previewConfigJson}
                 </pre>
               ) : null}
 
               <div className="space-y-1.5">
-                <p className="text-[11px] font-medium text-muted-foreground">
-                  Personalized CLI Commands
+                <p className="text-xs font-medium text-muted-foreground">
+                  Personalized commands
                 </p>
                 <div className="flex flex-wrap gap-1.5">
                   {personalizedCommands.map((cmd) => {
@@ -2455,7 +2428,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                         onClick={(): void => {
                           void handleRunPersonalizedCommand(cmd.command);
                         }}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-1 text-xs text-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground disabled:cursor-wait disabled:opacity-60"
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm bg-secondary px-2 py-1 text-xs text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:cursor-wait disabled:opacity-60"
                       >
                         <span className="font-mono text-foreground">
                           {cmd.command}
@@ -2472,14 +2445,14 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
               {harnessCommandError !== null ? (
                 <div
                   data-testid="harness-command-output"
-                  className="rounded-lg border border-status-error/35 bg-status-error/10 p-2.5 font-mono text-[11px] text-status-error"
+                  className="rounded-md bg-status-error/10 p-2.5 font-mono text-[11px] text-status-error"
                 >
                   {harnessCommandError}
                 </div>
               ) : harnessCommandOutput !== null ? (
                 <div
                   data-testid="harness-command-output"
-                  className="space-y-1.5 rounded-lg border border-border bg-muted p-2.5"
+                  className="space-y-1.5 rounded-md bg-muted p-2.5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                     <span className="font-mono text-foreground">
@@ -2501,11 +2474,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         </section>
       ) : (
         <section className="space-y-4">
-          <div className="border-b border-border pb-2">
-            <h2 className="text-xs font-medium text-muted-foreground">
-              Custom Source Runtime
-            </h2>
-          </div>
+          <h2 className="text-sm font-semibold tracking-tight text-foreground">Custom Source Runtime</h2>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1">
@@ -2563,7 +2532,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
           <label
             htmlFor="agent-custom-enabled"
-            className="flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs text-card-foreground"
+            className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
           >
             <input
               id="agent-custom-enabled"
@@ -2574,7 +2543,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                 const checked = event.currentTarget.checked;
                 setValues((prev) => ({ ...prev, customEnabled: checked }));
               }}
-              className="h-3.5 w-3.5 rounded border-input bg-muted accent-primary"
+              className="h-3.5 w-3.5 accent-primary"
             />
             <span>I have read this code, enable</span>
           </label>
@@ -2583,14 +2552,12 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
       {/* Prompts Section */}
       <section className="space-y-4">
-        <div className="border-b border-border pb-2">
-          <h2 className="text-xs font-medium text-muted-foreground">Prompts</h2>
-        </div>
+        <h2 className="text-sm font-semibold tracking-tight text-foreground">Prompts</h2>
 
         {promptsAreEmpty ? (
           <div
             data-testid="agent-empty-prompts-notice"
-            className="rounded-lg border border-status-running/30 bg-status-running/10 px-3 py-2 text-xs text-foreground"
+            className="text-[13px] text-muted-foreground"
           >
             Empty prompts keep this CLI&apos;s native built-in behavior without
             overriding its system prompt.
@@ -2634,11 +2601,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
       {/* Skills and tools Section */}
       <section className="space-y-4">
-        <div className="border-b border-border pb-2">
-          <h2 className="text-xs font-medium text-muted-foreground">
-            Skills and tools
-          </h2>
-        </div>
+        <h2 className="text-sm font-semibold tracking-tight text-foreground">Skills and tools</h2>
 
         <div className="space-y-1.5">
           <p className="text-xs font-medium text-foreground">Skills</p>
@@ -2667,10 +2630,10 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                       }));
                     }}
                     className={joinClassNames(
-                      'rounded-full border px-2.5 py-1 text-xs transition-colors',
+                      'cursor-pointer rounded-sm px-2 py-1 text-xs transition-colors',
                       selected
-                        ? 'border-primary bg-primary/12 text-primary'
-                        : 'border-border bg-card text-muted-foreground hover:border-border-strong hover:text-foreground',
+                        ? 'bg-primary/14 text-foreground'
+                        : 'bg-secondary text-muted-foreground hover:bg-accent hover:text-foreground',
                     )}
                   >
                     {skill.name}
@@ -2733,7 +2696,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                     onChange={(event): void => {
                       handleToolToggle(item.key, event.currentTarget.checked);
                     }}
-                    className="h-3.5 w-3.5 rounded border-input bg-muted accent-primary"
+                    className="h-3.5 w-3.5 accent-primary"
                   />
                   <span className="font-medium text-foreground">
                     {item.label}
@@ -2750,7 +2713,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
             <div
               role="note"
               data-testid="agent-shell-warning"
-              className="mt-2 flex items-start gap-2.5 rounded-xl border border-status-warning/40 bg-status-warning/10 px-3 py-2.5 text-xs leading-relaxed text-status-warning"
+              className="mt-2 flex items-start gap-2.5 rounded-md bg-status-warning/10 px-3 py-2.5 text-xs leading-relaxed text-status-warning"
             >
               <TriangleAlert
                 className="mt-0.5 h-4 w-4 shrink-0 text-status-warning"
@@ -2782,7 +2745,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                 const checked = event.currentTarget.checked;
                 setValues((prev) => ({ ...prev, brainWrite: checked }));
               }}
-              className="h-3.5 w-3.5 rounded border-input bg-muted accent-primary"
+              className="h-3.5 w-3.5 accent-primary"
             />
             <span className="font-medium text-foreground underline decoration-dotted underline-offset-4">
               May write to the Brain
@@ -2814,9 +2777,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
       {/* Output Section */}
       <section className="space-y-3">
-        <div className="border-b border-border pb-2">
-          <h2 className="text-xs font-medium text-muted-foreground">Output</h2>
-        </div>
+        <h2 className="text-sm font-semibold tracking-tight text-foreground">Output</h2>
 
         <NativeSelect
           id="agent-output-kind"
@@ -2867,7 +2828,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                 clearLocalErrors(['output_contract.expected_files']);
               }}
               className={joinClassNames(
-                'w-full resize-y rounded-lg border bg-muted px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50',
+                'w-full resize-y rounded-md border bg-field px-2.5 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50',
                 expectedFilesError !== undefined
                   ? 'border-status-error/70 focus:border-status-error focus:ring-status-error/25'
                   : 'border-input hover:border-border-strong',
@@ -2976,7 +2937,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           <div
             role="note"
             data-testid="cards-output-notice"
-            className="rounded-lg border border-primary/35 bg-primary/10 px-3 py-2 text-xs text-primary"
+            className="rounded-md bg-primary/10 px-3 py-2 text-xs text-foreground"
           >
             Structured Kanban Cards — this output contract materializes typed
             board cards in the Session Board view.
@@ -2986,11 +2947,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
       {/* Limits & Loop guard Section */}
       <fieldset className="space-y-4">
-        <div className="border-b border-border pb-2">
-          <legend className="text-xs font-medium text-muted-foreground">
-            Limits
-          </legend>
-        </div>
+        <legend className="mb-4 text-sm font-semibold tracking-tight text-foreground">Limits</legend>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="flex flex-col gap-1">
@@ -3023,7 +2980,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
               }}
               className={joinClassNames(
                 inputBaseClass,
-                'font-mono tabular-nums',
+                'tabular-nums',
                 timeoutError !== undefined
                   ? 'border-status-error/70 focus:border-status-error focus:ring-status-error/25'
                   : 'border-input hover:border-border-strong',
@@ -3065,7 +3022,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
               }}
               className={joinClassNames(
                 inputBaseClass,
-                'font-mono tabular-nums',
+                'tabular-nums',
                 maxTurnsError !== undefined
                   ? 'border-status-error/70 focus:border-status-error focus:ring-status-error/25'
                   : 'border-input hover:border-border-strong',
@@ -3107,7 +3064,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
               }}
               className={joinClassNames(
                 inputBaseClass,
-                'font-mono tabular-nums',
+                'tabular-nums',
                 maxConsultsError !== undefined
                   ? 'border-status-error/70 focus:border-status-error focus:ring-status-error/25'
                   : 'border-input hover:border-border-strong',
@@ -3137,7 +3094,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                 const checked = event.currentTarget.checked;
                 setValues((prev) => ({ ...prev, stopOnRepeat: checked }));
               }}
-              className="mt-0.5 h-3.5 w-3.5 rounded border-input bg-muted accent-primary"
+              className="mt-0.5 h-3.5 w-3.5 accent-primary"
             />
             <span className="leading-relaxed">
               <span className="font-medium text-foreground underline decoration-dotted underline-offset-4">

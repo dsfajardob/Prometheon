@@ -1123,6 +1123,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
       system_prompt: 'Do not embed sk-ant-api03-leak12345 in JSON configs.',
     };
 
+    fireEvent.click(screen.getByTestId('agents-more-actions'));
     fireEvent.click(screen.getByTestId('agents-import-json-button'));
     const agentImportModal = screen.getByTestId('agent-import-json-modal');
 
@@ -1613,6 +1614,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
 
     // Import agt_custom_backlog_architect (Cards contract)
     fireEvent.click(screen.getByTestId('nav-item-agents'));
+    fireEvent.click(screen.getByTestId('agents-more-actions'));
     fireEvent.click(screen.getByTestId('agents-import-json-button'));
     const agentModal = screen.getByTestId('agent-import-json-modal');
     fireEvent.change(

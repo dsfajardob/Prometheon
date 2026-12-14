@@ -7,18 +7,22 @@ import type {
   ProjectId,
 } from '@prometheon/contracts';
 import {
+  ActionMenu,
   Badge,
   Button,
+  DropdownMenuItem,
   ErrorBanner,
   FieldErrorText,
   FolderPickerModal,
+  PageContainer,
+  PageHeader,
   Panel,
+  SectionHeading,
 } from '@prometheon/ui';
 import {
   ArrowRight,
   Clock,
   Folder,
-  FolderGit2,
   FolderPlus,
   GitBranch,
   HardDrive,
@@ -259,46 +263,39 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
   return (
     <main
       data-testid="project-home-page"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background p-8 text-foreground"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background text-foreground"
     >
-      <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-6">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2.5">
+      <PageContainer width="default">
+        <PageHeader
+          title="Projects"
+          meta={
+            <span
+              data-testid="project-count-badge"
+              className="text-[13px] tabular-nums text-muted-foreground"
+            >
+              {`${String(sortedProjects.length)} saved`}
+            </span>
+          }
+          description={
+            <>
+              Bind a local folder as the place deliverables land, then set up
+              its flows and agents.{' '}
               <span
-                aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-secondary-foreground shadow-2xs"
+                data-testid="project-home-zero-credential-pill"
+                className="inline-flex items-center gap-1 text-status-success"
               >
-                <FolderGit2 className="h-4 w-4" />
+                <ShieldCheck
+                  className="h-3.5 w-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>Host-Native · Zero Credentials</span>
               </span>
-              <h1 className="text-xl font-semibold tracking-tight text-foreground">
-                Project Workspaces
-              </h1>
-              <Badge
-                tone="neutral"
-                testId="project-count-badge"
-                className="tabular-nums"
-              >
-                {`${String(sortedProjects.length)} saved`}
-              </Badge>
-            </div>
-            <p className="max-w-2xl text-sm text-muted-foreground">
-              Bind a local folder as your deliverable sink, configure built-in
-              Base Flows and Agent profiles, and keep workspace history neatly
-              isolated from your repository.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Badge tone="success" testId="project-home-zero-credential-pill">
-              <ShieldCheck
-                className="h-3.5 w-3.5 shrink-0"
-                aria-hidden="true"
-              />
-              <span>Host-Native · Zero Credentials</span>
-            </Badge>
+            </>
+          }
+          actions={
             <Button
-              variant="primary"
+              variant={isCreateFormVisible ? 'secondary' : 'primary'}
+              size="sm"
               onClick={(): void => {
                 setShowCreateForm((prev) => !prev);
               }}
@@ -306,13 +303,11 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
             >
               <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>
-                {isCreateFormVisible
-                  ? 'Hide New Project Form'
-                  : 'Open Folder / New Project'}
+                {isCreateFormVisible ? 'Hide new project form' : 'Open folder'}
               </span>
             </Button>
-          </div>
-        </header>
+          }
+        />
 
         <ErrorBanner
           title="Project Workspace Error"
@@ -322,10 +317,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
         />
 
         {isCreateFormVisible ? (
-          <Panel
-            title="Open Folder / New Project"
-            testId="new-project-form-panel"
-          >
+          <Panel title="Open a folder as a project" testId="new-project-form-panel">
             <form
               onSubmit={handleFormSubmit}
               noValidate
@@ -338,7 +330,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                     htmlFor="new-project-name"
                     className="flex items-center gap-1 text-xs font-medium text-foreground"
                   >
-                    <span>Project Name</span>
+                    <span>Project name</span>
                     <span aria-hidden="true" className="text-status-error">
                       *
                     </span>
@@ -373,7 +365,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                     htmlFor="new-project-root-path"
                     className="flex items-center gap-1 text-xs font-medium text-foreground"
                   >
-                    <span>Workspace Root Folder</span>
+                    <span>Workspace root folder</span>
                     <span aria-hidden="true" className="text-status-error">
                       *
                     </span>
@@ -468,7 +460,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                     htmlFor="new-project-subdir"
                     className="text-xs font-medium text-foreground"
                   >
-                    Asset Output Subfolder
+                    Asset output subfolder
                   </label>
                   <input
                     id="new-project-subdir"
@@ -510,10 +502,10 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
 
               <div
                 data-testid="clean-repo-guarantee-note"
-                className="flex items-start gap-2.5 rounded-md border border-border bg-muted px-3 py-2 text-xs text-secondary-foreground"
+                className="flex items-start gap-2 text-xs text-muted-foreground"
               >
                 <ShieldCheck
-                  className="mt-0.5 h-4 w-4 shrink-0 text-status-success"
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-success"
                   aria-hidden="true"
                 />
                 <span>{CLEAN_REPO_GUARANTEE_NOTE}</span>
@@ -528,9 +520,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                 >
                   <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
-                    {submitting
-                      ? 'Creating Project...'
-                      : 'Open Folder / Create Project'}
+                    {submitting ? 'Creating project...' : 'Create project'}
                   </span>
                 </Button>
               </div>
@@ -538,12 +528,14 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
           </Panel>
         ) : null}
 
-        <Panel title="Recent & Saved Projects" testId="recent-projects-panel">
-          <div className="space-y-3">
-            <p className="text-[11px] text-muted-foreground">
-              Ordered by most recently updated. Removing a project removes only
+        <section data-testid="recent-projects-panel" className="space-y-3">
+          <div className="space-y-1">
+            <SectionHeading title="Recent projects" />
+            <p className="text-xs text-muted-foreground">
+              Most recently updated first. Removing a project only removes
               Prometheon metadata — files on disk are never deleted.
             </p>
+          </div>
 
             {loading ? (
               <p
@@ -553,18 +545,13 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                 Loading saved project workspaces...
               </p>
             ) : sortedProjects.length === 0 ? (
-              <div
+              <p
                 data-testid="projects-empty-state"
-                className="space-y-2 rounded-lg border border-dashed border-border bg-muted/60 p-6 text-center"
+                className="text-[13px] text-muted-foreground"
               >
-                <p className="text-sm font-medium text-foreground">
-                  No project workspaces yet
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Bind any local writable folder above to launch your first Base
-                  Flow workspace.
-                </p>
-              </div>
+                No projects yet. Open any writable local folder to start your
+                first one.
+              </p>
             ) : (
               <div className="space-y-3" data-testid="projects-list">
                 {sortedProjects.map((project) => {
@@ -583,18 +570,14 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                       data-testid={`project-card-${project.id}`}
                       className={
                         isActive
-                          ? 'rounded-lg border border-primary/50 bg-card p-4 shadow-2xs transition-colors'
-                          : 'rounded-lg border border-border bg-muted/40 p-4 transition-colors hover:border-border-strong'
+                          ? 'rounded-lg border border-border bg-card p-4 shadow-card ring-1 ring-primary/50 transition-[border-color,box-shadow]'
+                          : 'rounded-lg border border-border bg-card p-4 shadow-card transition-[border-color,box-shadow] hover:border-border-strong'
                       }
                     >
                       <div className="flex flex-wrap items-start justify-between gap-4">
                         <div className="min-w-0 flex-1 space-y-2">
                           <div className="flex flex-wrap items-center gap-2">
-                            <FolderGit2
-                              className="h-4 w-4 shrink-0 text-primary"
-                              aria-hidden="true"
-                            />
-                            <h2 className="truncate text-sm font-semibold text-foreground">
+                            <h2 className="truncate text-sm font-semibold tracking-tight text-foreground">
                               {project.name}
                             </h2>
                             {isActive ? (
@@ -609,43 +592,42 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                           ) : null}
 
                           <div className="flex flex-wrap items-center gap-2">
-                            <Badge
-                              tone="neutral"
-                              testId={`project-root-badge-${project.id}`}
-                              className="max-w-full font-mono text-[11px] text-secondary-foreground"
+                            <span
+                              data-testid={`project-root-badge-${project.id}`}
+                              title={project.root_path}
+                              className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground"
                             >
                               <Folder
-                                className="h-3 w-3 shrink-0 text-primary"
+                                className="h-3 w-3 shrink-0"
                                 aria-hidden="true"
                               />
                               <span className="truncate">
                                 {project.root_path}
                               </span>
-                            </Badge>
+                            </span>
 
-                            {hasGitBranch ? (
-                              <Badge
-                                tone="info"
-                                testId={`project-git-badge-${project.id}`}
-                              >
-                                <GitBranch
-                                  className="h-3 w-3 shrink-0"
-                                  aria-hidden="true"
-                                />
-                                <span>{gitBranch}</span>
-                              </Badge>
-                            ) : (
-                              <Badge
-                                tone="neutral"
-                                testId={`project-git-badge-${project.id}`}
-                              >
-                                <HardDrive
-                                  className="h-3 w-3 shrink-0"
-                                  aria-hidden="true"
-                                />
-                                <span>Non-Git folder</span>
-                              </Badge>
-                            )}
+                            <span
+                              data-testid={`project-git-badge-${project.id}`}
+                              className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+                            >
+                              {hasGitBranch ? (
+                                <>
+                                  <GitBranch
+                                    className="h-3 w-3 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="font-mono">{gitBranch}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <HardDrive
+                                    className="h-3 w-3 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                  <span>Non-Git folder</span>
+                                </>
+                              )}
+                            </span>
 
                             <Badge
                               tone={accessMeta.tone}
@@ -669,36 +651,42 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                           </div>
                         </div>
 
-                        <div className="flex shrink-0 items-center gap-2">
+                        <div className="flex shrink-0 items-center gap-1">
                           <Button
-                            variant="primary"
+                            variant="secondary"
                             size="sm"
                             onClick={(): void => {
                               void runOpenProject(project.id);
                             }}
                             testId={`open-project-${project.id}`}
                           >
-                            <span>Open Workspace</span>
+                            <span>Open workspace</span>
                             <ArrowRight
                               className="h-3.5 w-3.5"
                               aria-hidden="true"
                             />
                           </Button>
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            disabled={isDeleting}
-                            onClick={(): void => {
-                              void runDeleteProject(project.id);
-                            }}
-                            title="Removes only Prometheon metadata — files on disk are never deleted"
-                            testId={`remove-project-${project.id}`}
-                          >
-                            <Trash2 className="h-3 w-3" aria-hidden="true" />
-                            <span>
-                              {isDeleting ? 'Removing...' : 'Remove Metadata'}
+                          {isDeleting ? (
+                            <span className="px-2 text-[11px] text-muted-foreground">
+                              Removing...
                             </span>
-                          </Button>
+                          ) : (
+                            <ActionMenu
+                              ariaLabel={`More actions for ${project.name}`}
+                              testId={`project-menu-${project.id}`}
+                            >
+                              <DropdownMenuItem
+                                destructive
+                                testId={`remove-project-${project.id}`}
+                                onSelect={(): void => {
+                                  void runDeleteProject(project.id);
+                                }}
+                              >
+                                <span>Remove metadata</span>
+                                <Trash2 aria-hidden="true" />
+                              </DropdownMenuItem>
+                            </ActionMenu>
+                          )}
                         </div>
                       </div>
                     </article>
@@ -706,9 +694,8 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                 })}
               </div>
             )}
-          </div>
-        </Panel>
-      </div>
+        </section>
+      </PageContainer>
 
       <FolderPickerModal
         isOpen={isFolderPickerOpen}

@@ -19,7 +19,7 @@ export interface ExtractedSubmissionError {
 }
 
 export const TEXT_INPUT_BASE_CLASS: string =
-  'h-9 w-full rounded-lg border bg-card px-3 text-sm text-card-foreground placeholder:text-muted-foreground transition-colors focus:outline-none focus:ring-2 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground';
+  'h-8 w-full rounded-md border bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:outline-none focus:ring-2 disabled:cursor-not-allowed disabled:opacity-50';
 
 export const TEXT_INPUT_NORMAL_BORDER: string =
   'border-input hover:border-border-strong focus:border-ring focus:ring-ring/25';

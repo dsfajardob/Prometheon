@@ -34,14 +34,20 @@ import {
   getAgentCategoryMeta,
   getDefaultProviderDisplayName,
 } from '@prometheon/nodes';
-import { Badge, Button, ErrorBanner } from '@prometheon/ui';
+import {
+  ActionMenu,
+  Button,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  ErrorBanner,
+  PageContainer,
+  PageHeader,
+  SectionHeading,
+} from '@prometheon/ui';
 import {
   ArrowLeft,
   Check,
-  CheckCircle2,
-  CircleSlash,
   Download,
-  FileCode2,
   LayoutGrid,
   List,
   RefreshCw,
@@ -101,8 +107,8 @@ const SCOPE_FILTER_OPTIONS: readonly {
   readonly label: string;
 }[] = [
   { id: 'all', label: 'All' },
-  { id: 'global', label: 'Global Library' },
-  { id: 'project', label: 'Project Only' },
+  { id: 'global', label: 'Global library' },
+  { id: 'project', label: 'Project only' },
 ];
 
 const CATEGORY_DISPLAY_ORDER: readonly AgentCategory[] = [
@@ -159,6 +165,15 @@ function buildProviderStripEntries(
       version: null,
     };
   });
+}
+
+/** `claude 2.1.0` -> `2.1.0`: the pill already names the CLI. */
+function formatProviderVersion(version: string): string {
+  const parts = version.trim().split(/\s+/);
+  const last = parts[parts.length - 1];
+  return parts.length > 1 && last !== undefined && /\d/.test(last)
+    ? last
+    : version;
 }
 
 function collectRosterErrorMessages(err: unknown): readonly string[] {
@@ -467,7 +482,6 @@ function buildDraftAgentFromDescription(
 export function AgentsTab(props: AgentsTabProps): ReactElement {
   const {
     projectId,
-    projectName,
     agents,
     providers,
     loadingProviders = false,
@@ -1184,45 +1198,49 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           data-testid="agent-profile-drawer"
           className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto bg-background"
         >
-          <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-3 px-6 pt-5">
-            <button
-              type="button"
-              onClick={handleCloseEditor}
-              className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+          <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-3 px-6 pt-6">
+            <nav
+              aria-label="Breadcrumb"
+              className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
             >
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Back to Agents</span>
-            </button>
-            <div className="flex items-center gap-2.5">
-              {exportableAgentJson !== null && editorState.mode === 'edit' ? (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={handleExportAgentJson}
-                  testId="agent-export-json-button"
-                >
-                  {exportedAgentId === editorState.agent.id ? (
-                    <Check
-                      className="h-3.5 w-3.5 text-status-success"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                  <span>
-                    {exportedAgentId === editorState.agent.id
-                      ? 'Exported'
-                      : 'Export .json'}
-                  </span>
-                </Button>
-              ) : null}
-              <span className="text-xs text-muted-foreground">
+              <button
+                type="button"
+                onClick={handleCloseEditor}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Back to Agents</span>
+              </button>
+              <span aria-hidden="true">/</span>
+              <span className="truncate">
                 {editorState.mode === 'edit'
                   ? `Edit Agent · ${editorState.agent.name}`
                   : 'New Agent Profile'}
               </span>
-            </div>
+            </nav>
+            {exportableAgentJson !== null && editorState.mode === 'edit' ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleExportAgentJson}
+                testId="agent-export-json-button"
+              >
+                {exportedAgentId === editorState.agent.id ? (
+                  <Check
+                    className="h-3.5 w-3.5 text-status-success"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>
+                  {exportedAgentId === editorState.agent.id
+                    ? 'Exported'
+                    : 'Export .json'}
+                </span>
+              </Button>
+            ) : null}
           </div>
 
           <InsideAgentEditor
@@ -1257,257 +1275,294 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     );
   }
 
+  const viewToggle: ReactElement = (
+    <div
+      role="group"
+      aria-label="Agent view mode"
+      className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
+    >
+      <button
+        type="button"
+        data-testid="agents-view-list"
+        aria-pressed={viewMode === 'list'}
+        aria-label="List view"
+        title="List view"
+        onClick={(): void => {
+          setViewMode('list');
+        }}
+        className={
+          viewMode === 'list'
+            ? 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm bg-card px-2.5 text-xs font-medium text-foreground shadow-card transition-colors'
+            : 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground'
+        }
+      >
+        <List className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>List</span>
+      </button>
+      <button
+        type="button"
+        data-testid="agents-view-cards"
+        aria-pressed={viewMode === 'cards'}
+        aria-label="Card view"
+        title="Card view"
+        onClick={(): void => {
+          setViewMode('cards');
+        }}
+        className={
+          viewMode === 'cards'
+            ? 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm bg-card px-2.5 text-xs font-medium text-foreground shadow-card transition-colors'
+            : 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-xs text-muted-foreground transition-colors hover:text-foreground'
+        }
+      >
+        <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>Cards</span>
+      </button>
+    </div>
+  );
+
+  const headerActions: ReactElement = (
+    <>
+      {viewToggle}
+      <ActionMenu
+        ariaLabel="More agent actions"
+        testId="agents-more-actions"
+        contentTestId="agents-more-actions-menu"
+      >
+        <DropdownMenuItem
+          testId="agents-import-json-button"
+          onSelect={handleOpenImportModal}
+        >
+          <span>Import agent JSON</span>
+          <Upload aria-hidden="true" />
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          testId="agents-show-archived"
+          onSelect={(): void => {
+            setShowArchived((prev) => !prev);
+          }}
+        >
+          <span>Show archived</span>
+          {showArchived ? (
+            <Check className="text-primary" aria-hidden="true" />
+          ) : null}
+        </DropdownMenuItem>
+      </ActionMenu>
+      <Button
+        variant="secondary"
+        size="sm"
+        testId="new-agent-by-chat-button"
+        onClick={(): void => {
+          setIsChatModalOpen(true);
+        }}
+      >
+        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>New agent by chat</span>
+      </Button>
+      <Button
+        variant="primary"
+        size="sm"
+        onClick={(): void => {
+          handleOpenCreateEditor();
+        }}
+        testId="new-agent-button"
+      >
+        <span>+ New agent</span>
+      </Button>
+    </>
+  );
+
+  const countLabel = `${String(visibleAgents.length)} agent${visibleAgents.length === 1 ? '' : 's'}`;
+
+  const headerMeta: ReactElement = (
+    <span className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground">
+      {!isProjectContext ? (
+        <>
+          <span className="truncate">Global agent library</span>
+          <span aria-hidden="true">·</span>
+        </>
+      ) : null}
+      <span data-testid="agents-count-badge" className="shrink-0 tabular-nums">
+        {countLabel}
+      </span>
+      {showArchived ? (
+        <>
+          <span aria-hidden="true">·</span>
+          <span className="shrink-0">archived shown</span>
+        </>
+      ) : null}
+    </span>
+  );
+
+  const chipClass = (selected: boolean): string =>
+    selected
+      ? 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md bg-primary/14 px-2.5 text-xs font-medium text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+      : 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
+
   return (
     <section
       data-testid="agents-tab"
       data-scope={isProjectContext ? 'project' : 'global'}
       className="flex min-h-0 flex-1 overflow-hidden bg-background text-foreground"
     >
-      <div className="prometheon-sidebar-scroll min-w-0 flex-1 overflow-y-auto px-8 py-6">
-        <div className="mx-auto max-w-6xl space-y-5">
-          {/* Header Bar matching agent_screen.png */}
-          <header className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-3">
-              <h2 className="text-xl font-semibold tracking-tight text-foreground">
-                {isProjectContext ? 'Agent Roster' : 'Agents'}
-              </h2>
-              {!isProjectContext ? (
-                <Badge tone="neutral">Global Agent Library</Badge>
-              ) : (
-                <Badge tone="neutral">{projectName ?? 'Workspace'}</Badge>
-              )}
-              <Badge
-                tone="neutral"
-                testId="agents-count-badge"
-                className="tabular-nums"
-              >
-                {`${String(visibleAgents.length)} agent${visibleAgents.length === 1 ? '' : 's'}`}
-              </Badge>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              {/* List | Cards Segmented Toggle */}
-              <div
-                role="group"
-                aria-label="Agent view mode"
-                className="inline-flex items-center rounded-lg border border-border bg-muted p-0.5"
-              >
-                <button
-                  type="button"
-                  data-testid="agents-view-list"
-                  aria-pressed={viewMode === 'list'}
-                  onClick={(): void => {
-                    setViewMode('list');
-                  }}
-                  className={
-                    viewMode === 'list'
-                      ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-card px-2.5 py-1 text-xs font-medium text-card-foreground shadow-2xs'
-                      : 'inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground'
-                  }
-                >
-                  <List className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>List</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="agents-view-cards"
-                  aria-pressed={viewMode === 'cards'}
-                  onClick={(): void => {
-                    setViewMode('cards');
-                  }}
-                  className={
-                    viewMode === 'cards'
-                      ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-card px-2.5 py-1 text-xs font-medium text-card-foreground shadow-2xs'
-                      : 'inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground'
-                  }
-                >
-                  <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Cards</span>
-                </button>
-              </div>
-
-              {/* Show archived */}
-              <label className="flex cursor-pointer items-center gap-1.5 px-1 text-xs text-muted-foreground select-none hover:text-foreground">
-                <input
-                  type="checkbox"
-                  data-testid="agents-show-archived"
-                  checked={showArchived}
-                  onChange={(event): void => {
-                    setShowArchived(event.currentTarget.checked);
-                  }}
-                  className="h-3.5 w-3.5 rounded border-input bg-card accent-primary"
-                />
-                <span>Show archived</span>
-              </label>
-
-              <Button
-                variant="secondary"
-                size="sm"
-                testId="agents-import-json-button"
-                onClick={handleOpenImportModal}
-              >
-                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Import Agent JSON</span>
-              </Button>
-
-              <Button
-                variant="secondary"
-                size="sm"
-                testId="new-agent-by-chat-button"
-                onClick={(): void => {
-                  setIsChatModalOpen(true);
-                }}
-              >
-                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>New agent by chat</span>
-              </Button>
-
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={(): void => {
-                  handleOpenCreateEditor();
-                }}
-                testId="new-agent-button"
-              >
-                <span>+ New agent</span>
-              </Button>
-            </div>
-          </header>
-
-          {/* Category Filter Pills Bar */}
-          <div
-            role="group"
-            aria-label="Filter agents by category"
-            className="flex flex-wrap items-center gap-1.5"
-          >
-            <button
-              type="button"
-              data-testid="agents-category-filter-All"
-              aria-pressed={categoryFilter === 'All'}
-              onClick={(): void => {
-                setCategoryFilter('All');
-              }}
-              className={
-                categoryFilter === 'All'
-                  ? 'inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary-solid px-3 py-1 text-xs font-medium text-primary-solid-foreground shadow-2xs transition-colors'
-                  : 'inline-flex cursor-pointer items-center gap-2 rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:text-foreground'
-              }
-            >
-              <span>All</span>
-              <span
-                className={
-                  categoryFilter === 'All'
-                    ? 'rounded-full bg-primary-solid-foreground/20 px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-primary-foreground'
-                    : 'rounded-full bg-muted px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-muted-foreground'
-                }
-              >
-                {String(scopedAndArchiveFilteredAgents.length)}
-              </span>
-            </button>
-
-            {visibleFilterCategories.map((cat) => {
-              const meta = getAgentCategoryMeta(cat);
-              const isSelected = categoryFilter === cat;
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  data-testid={`agents-category-filter-${cat}`}
-                  aria-pressed={isSelected}
-                  onClick={(): void => {
-                    setCategoryFilter(cat);
-                  }}
-                  className={
-                    isSelected
-                      ? 'inline-flex cursor-pointer items-center gap-2 rounded-full bg-primary-solid px-3 py-1 text-xs font-medium text-primary-solid-foreground shadow-2xs transition-colors'
-                      : 'inline-flex cursor-pointer items-center gap-2 rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:text-foreground'
-                  }
-                >
-                  <span>{meta.displayBadge}</span>
-                  <span
-                    className={
-                      isSelected
-                        ? 'rounded-full bg-primary-solid-foreground/20 px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-primary-foreground'
-                        : 'rounded-full bg-muted px-1.5 py-0.2 font-mono text-[10px] tabular-nums text-muted-foreground'
-                    }
+      <div className="prometheon-sidebar-scroll min-w-0 flex-1 overflow-y-auto">
+        <PageContainer width="wide" className="gap-6">
+          <div className="flex flex-col gap-4">
+            {isProjectContext ? (
+              <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+                <div className="flex min-w-0 flex-wrap items-center gap-3">
+                  {/* Scope filter (project context only) */}
+                  <div
+                    role="tablist"
+                    aria-label="Filter agents by scope"
+                    data-testid="agent-scope-filter-tabs"
+                    className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
                   >
-                    {String(categoryCounts[cat])}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                    {SCOPE_FILTER_OPTIONS.map((option) => {
+                      const isSelected = effectiveScopeFilter === option.id;
+                      const count = getScopeCount(option.id);
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isSelected}
+                          data-testid={`agent-scope-tab-${option.id}`}
+                          onClick={(): void => {
+                            setScopeFilter(option.id);
+                          }}
+                          className={
+                            isSelected
+                              ? 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm bg-card px-2.5 text-xs font-medium text-foreground shadow-card transition-colors'
+                              : 'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground'
+                          }
+                        >
+                          <span>{option.label}</span>
+                          <span className="tabular-nums text-muted-foreground">
+                            {String(count)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {headerMeta}
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {headerActions}
+                </div>
+              </div>
+            ) : (
+              <PageHeader title="Agents" meta={headerMeta} actions={headerActions} />
+            )}
 
-          {/* Detected Host CLIs Strip */}
-          <div
-            data-testid="detected-providers-strip"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2.5 shadow-2xs"
-          >
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider tabular-nums text-muted-foreground">
-                <Terminal
-                  className="h-3.5 w-3.5 text-muted-foreground"
-                  aria-hidden="true"
-                />
+            {/* Detected host CLIs: one quiet status line */}
+            <div
+              data-testid="detected-providers-strip"
+              className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground"
+            >
+              <span className="inline-flex items-center gap-1.5 tabular-nums">
+                <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>
-                  {`Host CLIs (${String(installedCount)}/${String(providerStrip.length)})`}
+                  {`Host CLIs ${String(installedCount)}/${String(providerStrip.length)}`}
                 </span>
               </span>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                {providerStrip.map((entry) => (
-                  <Badge
-                    key={entry.id}
-                    tone={entry.installed ? 'success' : 'neutral'}
-                    testId={`provider-pill-${entry.id}`}
+              {providerStrip.map((entry) => (
+                <span
+                  key={entry.id}
+                  data-testid={`provider-pill-${entry.id}`}
+                  title={
+                    entry.installed
+                      ? `${entry.displayName} is installed${entry.version !== null ? ` (${entry.version})` : ''}`
+                      : `${entry.displayName} is not installed`
+                  }
+                  className={
+                    entry.installed
+                      ? 'inline-flex items-center gap-1.5 px-1 text-xs text-foreground'
+                      : 'inline-flex items-center gap-1.5 px-1 text-xs text-muted-foreground'
+                  }
+                >
+                  <span
+                    aria-hidden="true"
                     className={
                       entry.installed
-                        ? 'font-mono text-[11px] tabular-nums'
-                        : 'font-mono text-[11px] opacity-65'
+                        ? 'size-1.5 shrink-0 rounded-full bg-status-success'
+                        : 'size-1.5 shrink-0 rounded-full bg-status-idle'
                     }
-                  >
-                    {entry.installed ? (
-                      <CheckCircle2
-                        className="h-3 w-3 shrink-0 text-status-success"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <CircleSlash
-                        className="h-3 w-3 shrink-0 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span>{entry.displayName}</span>
-                    {entry.installed && entry.version !== null ? (
-                      <span className="text-status-success">
-                        {entry.version}
-                      </span>
-                    ) : !entry.installed ? (
-                      <span className="text-muted-foreground">Uninstalled</span>
-                    ) : null}
-                  </Badge>
-                ))}
-              </div>
+                  />
+                  <span>{entry.displayName}</span>
+                  {entry.installed && entry.version !== null ? (
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      {formatProviderVersion(entry.version)}
+                    </span>
+                  ) : !entry.installed ? (
+                    <span>Uninstalled</span>
+                  ) : null}
+                </span>
+              ))}
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={isRefreshing}
+                onClick={(): void => {
+                  void runRefreshProviders();
+                }}
+                ariaLabel="Refresh CLIs"
+                title="Re-detect installed host CLIs"
+                testId="refresh-clis-button"
+              >
+                <RefreshCw
+                  className={
+                    isRefreshing ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'
+                  }
+                  aria-hidden="true"
+                />
+                <span>{isRefreshing ? 'Refreshing...' : 'Refresh'}</span>
+              </Button>
             </div>
 
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={isRefreshing}
-              onClick={(): void => {
-                void runRefreshProviders();
-              }}
-              testId="refresh-clis-button"
+            {/* Category filter chips */}
+            <div
+              role="group"
+              aria-label="Filter agents by category"
+              className="flex flex-wrap items-center gap-1"
             >
-              <RefreshCw
-                className={
-                  isRefreshing ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'
-                }
-                aria-hidden="true"
-              />
-              <span>{isRefreshing ? 'Refreshing...' : 'Refresh CLIs'}</span>
-            </Button>
+              <button
+                type="button"
+                data-testid="agents-category-filter-All"
+                aria-pressed={categoryFilter === 'All'}
+                onClick={(): void => {
+                  setCategoryFilter('All');
+                }}
+                className={chipClass(categoryFilter === 'All')}
+              >
+                <span>All</span>
+                <span className="tabular-nums text-muted-foreground">
+                  {String(scopedAndArchiveFilteredAgents.length)}
+                </span>
+              </button>
+
+              {visibleFilterCategories.map((cat) => {
+                const meta = getAgentCategoryMeta(cat);
+                const isSelected = categoryFilter === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    data-testid={`agents-category-filter-${cat}`}
+                    aria-pressed={isSelected}
+                    onClick={(): void => {
+                      setCategoryFilter(cat);
+                    }}
+                    className={chipClass(isSelected)}
+                  >
+                    <span>{cat === 'None' ? 'Uncategorized' : meta.label}</span>
+                    <span className="tabular-nums text-muted-foreground">
+                      {String(categoryCounts[cat])}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <ErrorBanner
@@ -1517,202 +1572,140 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             testId="agents-error-banner"
           />
 
-          {/* Scope Filter Tabs (Project Context Only) */}
-          {isProjectContext ? (
-            <div
-              role="tablist"
-              aria-label="Filter agents by scope"
-              data-testid="agent-scope-filter-tabs"
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              {SCOPE_FILTER_OPTIONS.map((option) => {
-                const isSelected = effectiveScopeFilter === option.id;
-                const count = getScopeCount(option.id);
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    data-testid={`agent-scope-tab-${option.id}`}
-                    onClick={(): void => {
-                      setScopeFilter(option.id);
-                    }}
-                    className={
-                      isSelected
-                        ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border-strong bg-secondary px-3 py-1.5 text-xs font-medium text-secondary-foreground shadow-2xs transition-colors'
-                        : 'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground'
-                    }
-                  >
-                    <span>{option.label}</span>
-                    <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-secondary-foreground">
-                      {String(count)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-
-          {/* Main Content + Right Library Callout (Global mode) */}
-          <div
-            className={
-              !isProjectContext
-                ? 'grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_220px]'
-                : 'block'
-            }
-          >
-            <div className="min-w-0">
-              {loadingAgents ? (
-                <p
-                  data-testid="agents-loading"
-                  className="py-6 text-xs text-muted-foreground"
-                >
-                  Loading agent profiles...
+          <div className="min-w-0">
+            {loadingAgents ? (
+              <p
+                data-testid="agents-loading"
+                className="py-6 text-[13px] text-muted-foreground"
+              >
+                Loading agent profiles...
+              </p>
+            ) : visibleAgents.length === 0 ? (
+              <div
+                data-testid="agents-empty-state"
+                className="flex flex-wrap items-center gap-3 py-6"
+              >
+                <p className="text-[13px] text-muted-foreground">
+                  No agents in this view yet. Create one backed by an installed
+                  host CLI to fill Base Flow role slots.
                 </p>
-              ) : visibleAgents.length === 0 ? (
-                <div
-                  data-testid="agents-empty-state"
-                  className="space-y-2 rounded-xl border border-dashed border-border bg-card/70 p-8 text-center"
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={(): void => {
+                    handleOpenCreateEditor();
+                  }}
+                  testId="empty-new-agent-button"
                 >
-                  <p className="text-sm font-medium text-foreground">
-                    No agent profiles in this view
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    Create an Agent Profile backed by an installed host CLI to
-                    bind it onto Base Flow role slots.
-                  </p>
-                  <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={(): void => {
-                        handleOpenCreateEditor();
-                      }}
-                      testId="empty-new-agent-button"
+                  <span>+ New agent</span>
+                </Button>
+                {onLoadStarterAgents !== undefined ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={(): void => {
+                      void onLoadStarterAgents();
+                    }}
+                    testId="load-starter-agents-button"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Load starter CLI &amp; role agents</span>
+                  </Button>
+                ) : null}
+              </div>
+            ) : (
+              <div data-testid="agents-roster-grid" className="space-y-8">
+                {groupedAgentSections.map((group) => {
+                  const meta = getAgentCategoryMeta(group.category);
+                  return (
+                    <section
+                      key={group.category}
+                      data-testid={`agents-group-${group.category}`}
+                      className="space-y-3"
                     >
-                      <span>+ New agent</span>
-                    </Button>
-                    {onLoadStarterAgents !== undefined ? (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={(): void => {
-                          void onLoadStarterAgents();
-                        }}
-                        testId="load-starter-agents-button"
-                      >
-                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Load starter CLI &amp; role agents</span>
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-              ) : (
-                <div data-testid="agents-roster-grid" className="space-y-6">
-                  {groupedAgentSections.map((group) => {
-                    const meta = getAgentCategoryMeta(group.category);
-                    const headingText =
-                      group.category === 'None'
-                        ? 'UNCATEGORIZED'
-                        : meta.displayBadge.toUpperCase();
+                      <SectionHeading
+                        title={
+                          group.category === 'None'
+                            ? 'Uncategorized'
+                            : meta.label
+                        }
+                        count={group.agents.length}
+                        countTestId={`agents-group-count-${group.category}`}
+                      />
 
-                    return (
-                      <section
-                        key={group.category}
-                        data-testid={`agents-group-${group.category}`}
-                        className="space-y-3"
+                      <div
+                        className={
+                          viewMode === 'list'
+                            ? 'flex flex-col gap-2'
+                            : 'grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3'
+                        }
                       >
-                        <div className="flex items-center gap-2">
-                          <span className="text-[11px] font-semibold tracking-wider text-muted-foreground">
-                            {headingText}
-                          </span>
-                          <span
-                            data-testid={`agents-group-count-${group.category}`}
-                            className="rounded-full border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-muted-foreground"
-                          >
-                            {String(group.agents.length)}
-                          </span>
-                        </div>
-
-                        <div
-                          className={
-                            viewMode === 'list'
-                              ? 'flex flex-col gap-2.5'
-                              : 'grid grid-cols-1 gap-4 lg:grid-cols-2'
-                          }
-                        >
-                          {group.agents.map((agent) => {
-                            const isProjectScoped =
-                              agent.project_id !== undefined &&
-                              agent.project_id !== null;
-                            return (
-                              <AgentCard
-                                key={agent.id}
-                                agent={agent}
-                                providers={providers}
-                                viewMode={viewMode}
-                                scopeLabel={
-                                  isProjectContext
-                                    ? isProjectScoped
-                                      ? 'Project'
-                                      : 'Global'
-                                    : undefined
-                                }
-                                onSelect={handleOpenEditEditor}
-                                onEdit={handleOpenEditEditor}
-                                onDuplicate={(selected): void => {
-                                  void runDuplicateAgent(selected);
-                                }}
-                                onDelete={(selected): void => {
-                                  void runDeleteAgent(selected);
-                                }}
-                                onQuickModelChange={(
+                        {group.agents.map((agent) => {
+                          const isProjectScoped =
+                            agent.project_id !== undefined &&
+                            agent.project_id !== null;
+                          return (
+                            <AgentCard
+                              key={agent.id}
+                              agent={agent}
+                              providers={providers}
+                              viewMode={viewMode}
+                              showCategory={false}
+                              scopeLabel={
+                                isProjectContext
+                                  ? isProjectScoped
+                                    ? 'Project'
+                                    : 'Global'
+                                  : undefined
+                              }
+                              onSelect={handleOpenEditEditor}
+                              onEdit={handleOpenEditEditor}
+                              onDuplicate={(selected): void => {
+                                void runDuplicateAgent(selected);
+                              }}
+                              onDelete={(selected): void => {
+                                void runDeleteAgent(selected);
+                              }}
+                              onQuickModelChange={(
+                                selected,
+                                nextModel,
+                                nextEffort,
+                              ): void => {
+                                void handleQuickModelChange(
                                   selected,
                                   nextModel,
                                   nextEffort,
-                                ): void => {
-                                  void handleQuickModelChange(
-                                    selected,
-                                    nextModel,
-                                    nextEffort,
-                                  );
-                                }}
-                              />
-                            );
-                          })}
-                        </div>
-                      </section>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Right-hand Library Callout Card matching agent_screen.png */}
-            {!isProjectContext ? (
-              <aside
-                data-testid="agents-library-callout"
-                className="space-y-2 rounded-2xl border border-border bg-card p-4 shadow-2xs"
-              >
-                <h3 className="text-xs font-semibold text-card-foreground">
-                  Library
-                </h3>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  Nothing is installed yet.{' '}
-                  <button
-                    type="button"
-                    data-testid="agents-open-library-link"
-                    onClick={handleOpenLibraryClick}
-                    className="cursor-pointer underline decoration-border-strong underline-offset-4 transition-colors hover:text-foreground"
-                  >
-                    Open the Library
-                  </button>
-                </p>
-              </aside>
-            ) : null}
+                                );
+                              }}
+                            />
+                          );
+                        })}
+                      </div>
+                    </section>
+                  );
+                })}
+              </div>
+            )}
           </div>
-        </div>
+
+          {/* Library: one quiet line instead of an empty side column */}
+          {!isProjectContext ? (
+            <p
+              data-testid="agents-library-callout"
+              className="text-[13px] text-muted-foreground"
+            >
+              Nothing from the Library is installed yet.{' '}
+              <button
+                type="button"
+                data-testid="agents-open-library-link"
+                onClick={handleOpenLibraryClick}
+                className="cursor-pointer text-foreground underline decoration-border-strong underline-offset-4 transition-colors hover:text-primary"
+              >
+                Open the Library
+              </button>
+            </p>
+          ) : null}
+        </PageContainer>
       </div>
 
       {/* Import Declarative Agent JSON Modal */}
@@ -1730,14 +1723,10 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             aria-modal="true"
             aria-labelledby="agent-import-modal-title"
             data-testid="agent-import-json-modal"
-            className="w-full max-w-2xl rounded-2xl border border-border bg-popover p-5 text-popover-foreground shadow-2xl"
+            className="w-full max-w-2xl rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-pop"
           >
-            <div className="mb-3 flex items-center justify-between gap-2 border-b border-border pb-3">
+            <div className="mb-2 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <FileCode2
-                  className="h-4 w-4 text-status-running"
-                  aria-hidden="true"
-                />
                 <h3
                   id="agent-import-modal-title"
                   className="text-sm font-semibold text-popover-foreground"
@@ -1757,7 +1746,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               </button>
             </div>
 
-            <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
+            <p className="mb-4 text-xs leading-relaxed text-muted-foreground">
               Upload a declarative{' '}
               <code className="font-mono text-foreground">AgentConfigFile</code>{' '}
               (<code className="font-mono text-foreground">.json</code>) or paste
@@ -1771,7 +1760,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               }}
               className="space-y-3"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted px-3 py-2.5">
+              <div className="flex flex-wrap items-center gap-3">
                 <label
                   htmlFor="agent-import-file-input"
                   className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground hover:text-primary"
@@ -1791,12 +1780,15 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   onChange={(event): void => {
                     void handleImportFileChange(event);
                   }}
-                  className="max-w-xs text-xs text-muted-foreground file:mr-2.5 file:cursor-pointer file:rounded-md file:border file:border-border file:bg-card file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-card-foreground hover:file:border-border-strong"
+                  className="max-w-xs text-xs text-muted-foreground file:mr-2.5 file:cursor-pointer file:rounded-md file:border-0 file:bg-secondary file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-secondary-foreground hover:file:bg-accent"
                 />
                 {importFileName !== null ? (
-                  <Badge tone="neutral" className="font-mono text-[11px]">
+                  <span
+                    title={importFileName}
+                    className="truncate font-mono text-[11px] text-muted-foreground"
+                  >
                     {importFileName}
-                  </Badge>
+                  </span>
                 ) : null}
               </div>
 
@@ -1823,7 +1815,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   placeholder={
                     '{\n  "schema_version": 1,\n  "agent_id": "agt_custom_planner",\n  "name": "Custom Planner",\n  "harness_class": "ClaudeCodeHarness"\n}'
                   }
-                  className="w-full rounded-xl border border-input bg-card p-3 font-mono text-xs leading-relaxed text-card-foreground placeholder:text-muted-foreground hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
+                  className="w-full rounded-md border border-input bg-field p-3 font-mono text-xs leading-relaxed text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
                 />
               </div>
 
@@ -1877,14 +1869,10 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             aria-modal="true"
             aria-label="New agent by chat"
             data-testid="new-agent-by-chat-modal"
-            className="w-full max-w-lg rounded-2xl border border-border bg-popover p-5 text-popover-foreground shadow-2xl"
+            className="w-full max-w-lg rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-pop"
           >
-            <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="mb-2 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Sparkles
-                  className="h-4 w-4 text-primary"
-                  aria-hidden="true"
-                />
                 <h3 className="text-sm font-semibold text-popover-foreground">
                   New agent by chat
                 </h3>
@@ -1916,7 +1904,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   setChatPrompt(event.currentTarget.value);
                 }}
                 placeholder="e.g. Rust backend architect on Claude"
-                className="w-full rounded-xl border border-input bg-card p-3 text-sm text-card-foreground placeholder:text-muted-foreground hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
+                className="w-full rounded-md border border-input bg-field p-3 text-sm text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
               />
 
               <div className="flex flex-wrap gap-1.5">
@@ -1927,7 +1915,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     onClick={(): void => {
                       setChatPrompt(suggestion);
                     }}
-                    className="rounded-full border border-border bg-secondary px-2.5 py-1 text-[11px] text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
+                    className="cursor-pointer rounded-sm bg-secondary px-2 py-1 text-[11px] text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                   >
                     {suggestion}
                   </button>
