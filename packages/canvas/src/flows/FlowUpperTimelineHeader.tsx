@@ -15,6 +15,10 @@ export interface FlowUpperTimelineHeaderProps {
   readonly onSelectTurn: (turnId: string | null) => void;
   readonly activeRoundFilter?: string | null | undefined;
   readonly onSelectRound?: ((roundId: string | null) => void) | undefined;
+  /** Clears the step filter (and round focus) so every step shows on the canvas. */
+  readonly onShowAllSteps?: (() => void) | undefined;
+  /** Called with the id of a step created through `+ Step` (e.g. to open it for naming). */
+  readonly onStepAdded?: ((stepId: string) => void) | undefined;
 }
 
 type TimelineSegment =
@@ -50,10 +54,9 @@ function StepDagConnector(): ReactElement {
   return (
     <div
       aria-hidden="true"
-      className="flex shrink-0 items-center gap-0.5 px-1 text-muted-foreground"
+      className="flex shrink-0 items-center px-0.5 text-muted-foreground/60"
     >
-      <span className="h-px w-3 bg-border-strong" />
-      <ArrowRight className="h-3 w-3 text-muted-foreground" />
+      <ArrowRight className="h-3 w-3" />
     </div>
   );
 }
@@ -67,6 +70,8 @@ export function FlowUpperTimelineHeader(
     onSelectTurn,
     activeRoundFilter,
     onSelectRound,
+    onShowAllSteps,
+    onStepAdded,
   } = props;
 
   const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
@@ -170,6 +175,10 @@ export function FlowUpperTimelineHeader(
     return segments;
   }, [sortedRounds, sortedTurns]);
 
+  const hasRoundFilter =
+    activeRoundFilter !== undefined && activeRoundFilter !== null;
+  const isAllStepsSelected = activeTurnFilter === null && !hasRoundFilter;
+
   const renderTurnNode = (
     turn: FlowTurnDef,
     fallbackIndex: number,
@@ -197,33 +206,30 @@ export function FlowUpperTimelineHeader(
         title={`${turn.title} → out ${stepOutputLabel}${turn.description.length > 0 ? ` — ${turn.description}` : ''}`}
         className={
           isSelected
-            ? 'group flex min-w-[84px] max-w-[148px] cursor-pointer flex-col items-start rounded-md bg-primary/10 px-2.5 py-1 text-left transition-colors'
-            : 'group flex min-w-[84px] max-w-[148px] cursor-pointer flex-col items-start rounded-md px-2.5 py-1 text-left transition-colors hover:bg-accent/60'
+            ? 'group flex min-w-[84px] max-w-[160px] cursor-pointer flex-col items-start gap-0.5 rounded-md bg-primary/14 px-2.5 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+            : 'group flex min-w-[84px] max-w-[160px] cursor-pointer flex-col items-start gap-0.5 rounded-md px-2.5 py-1 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
         }
       >
-        <div className="flex w-full items-center gap-1.5">
+        <span
+          data-testid={`timeline-turn-label-${turn.id}`}
+          className="flex w-full min-w-0 items-baseline gap-1.5 text-xs"
+        >
           <span
             className={
               isSelected
-                ? 'shrink-0 font-mono text-[10.5px] font-semibold tabular-nums text-primary'
+                ? 'shrink-0 font-semibold tabular-nums text-primary'
                 : isPopulated
-                  ? 'shrink-0 font-mono text-[10.5px] font-medium tabular-nums text-muted-foreground'
-                  : 'shrink-0 font-mono text-[10.5px] tabular-nums text-muted-foreground/60'
+                  ? 'shrink-0 tabular-nums text-muted-foreground'
+                  : 'shrink-0 tabular-nums text-muted-foreground/60'
             }
           >
             {badgeNum}
-          </span>
-          <span
-            className={
-              isSelected
-                ? 'line-clamp-1 text-xs font-semibold text-primary'
-                : 'line-clamp-1 text-xs font-medium text-foreground'
-            }
-          >
+          </span>{' '}
+          <span className="truncate font-medium text-foreground">
             {shortName}
           </span>
-        </div>
-        <span className="line-clamp-1 font-mono text-[9.5px] text-muted-foreground">
+        </span>
+        <span className="w-full truncate font-mono text-[10px] text-muted-foreground">
           {stepOutputLabel}
         </span>
       </button>
@@ -234,16 +240,44 @@ export function FlowUpperTimelineHeader(
     <>
       <div
         data-testid="flow-upper-timeline"
-        className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-4 py-1"
+        className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-3 pb-1.5"
       >
-        <div className="prometheon-sidebar-scroll flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-0.5">
-          <span className="shrink-0 pr-1 text-[11px] font-medium text-muted-foreground">
+        <div className="prometheon-sidebar-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5">
+          <span className="shrink-0 px-1.5 text-xs font-medium text-muted-foreground">
             Step DAG
           </span>
 
+          <button
+            type="button"
+            data-testid="flow-turn-filter-all"
+            aria-pressed={isAllStepsSelected}
+            title="Show every step on the canvas"
+            onClick={(): void => {
+              if (onShowAllSteps !== undefined) {
+                onShowAllSteps();
+                return;
+              }
+              onSelectTurn(null);
+              onSelectRound?.(null);
+            }}
+            className={
+              isAllStepsSelected
+                ? 'inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-primary/14 px-2 text-xs font-medium text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+                : 'inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+            }
+          >
+            <span>All steps</span>
+            <span
+              data-testid="flow-turn-filter-all-count"
+              className="tabular-nums text-muted-foreground"
+            >
+              {String(sortedTurns.length)}
+            </span>
+          </button>
+
           {timelineSegments.length === 0 ? (
             <span className="px-2 text-xs text-muted-foreground">
-              No steps configured yet — click + Step to structure this flow.
+              No steps yet. Add one with + Step.
             </span>
           ) : (
             <div className="flex items-center gap-0.5">
@@ -263,8 +297,8 @@ export function FlowUpperTimelineHeader(
                       data-testid={`timeline-round-container-${segment.round.id}`}
                       className={
                         activeRoundFilter === segment.round.id
-                          ? 'flex flex-col gap-1 rounded-xl border border-dashed border-status-warning/65 bg-status-warning/10 px-2.5 pb-1.5 pt-1.5 transition-colors'
-                          : 'flex flex-col gap-1 rounded-xl border border-dashed border-border-strong bg-muted/60 px-2.5 pb-1.5 pt-1.5 transition-colors'
+                          ? 'flex flex-col gap-1 rounded-lg border border-dashed border-status-warning/65 bg-status-warning/8 px-1.5 py-1 transition-colors'
+                          : 'flex flex-col gap-1 rounded-lg border border-dashed border-border-strong px-1.5 py-1 transition-colors'
                       }
                     >
                       <div className="flex items-center justify-between gap-2 px-0.5">
@@ -285,8 +319,8 @@ export function FlowUpperTimelineHeader(
                           title={`Focus ${segment.round.short_label} · ${segment.round.title}`}
                           className={
                             activeRoundFilter === segment.round.id
-                              ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-status-warning/60 bg-status-warning/15 px-2 py-0.5 text-[10px] font-semibold text-status-warning transition-colors'
-                              : 'inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-card px-2 py-0.5 text-[10px] font-medium text-card-foreground transition-colors hover:border-border-strong hover:bg-accent'
+                              ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-sm bg-status-warning/14 px-1.5 py-0.5 text-[10px] font-semibold text-status-warning transition-colors'
+                              : 'inline-flex cursor-pointer items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground'
                           }
                         >
                           <span className="font-mono font-semibold text-status-warning">
@@ -333,9 +367,9 @@ export function FlowUpperTimelineHeader(
                             setFocusedRoundId(segment.round.id);
                             setIsRoundsManagerOpen(true);
                           }}
-                          className="cursor-pointer rounded-lg border border-dashed border-border px-2.5 py-2 text-[10px] text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground"
+                          className="cursor-pointer rounded-md px-2 py-1.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                         >
-                          No turns assigned — click Define rounds
+                          No steps in this round yet
                         </button>
                       )}
                     </div>
@@ -357,11 +391,13 @@ export function FlowUpperTimelineHeader(
             data-testid="timeline-add-turn"
             onClick={(): void => {
               const nextIndex = sortedTurns.length + 1;
-              useFlowGraphStore
+              const created = useFlowGraphStore
                 .getState()
                 .addFlowTurn(`${String(nextIndex)} Step ${String(nextIndex)}`);
+              onStepAdded?.(created.id);
             }}
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            title="Add a step at the end of the flow"
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
             <span>+ Step</span>
           </button>
@@ -377,8 +413,8 @@ export function FlowUpperTimelineHeader(
               }}
               className={
                 isRoundsManagerOpen
-                  ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-status-warning/50 bg-status-warning/15 px-2.5 text-[11px] font-semibold text-status-warning transition-colors'
-                  : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-secondary px-2.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground'
+                  ? 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-status-warning/14 px-2.5 text-xs font-medium text-status-warning transition-colors'
+                  : 'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground'
               }
             >
               <HelpCircle
