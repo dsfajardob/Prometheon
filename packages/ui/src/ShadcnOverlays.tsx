@@ -482,11 +482,26 @@ export function Popover(props: PopoverProps): ReactElement {
   );
 }
 
+export type PopoverTriggerVariant = 'secondary' | 'ghost';
+
 export interface PopoverTriggerProps {
+  /** `secondary` is a quiet filled button; `ghost` has no fill until hovered. */
+  readonly variant?: PopoverTriggerVariant | undefined;
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
   readonly ariaLabel?: string | undefined;
   readonly children: ReactNode;
+}
+
+function getPopoverTriggerVariantClass(variant: PopoverTriggerVariant): string {
+  switch (variant) {
+    case 'secondary':
+      return 'h-8 px-2.5 bg-secondary text-secondary-foreground';
+    case 'ghost':
+      return 'h-7 px-2 text-muted-foreground';
+    default:
+      return variant satisfies never;
+  }
 }
 
 export function PopoverTrigger(props: PopoverTriggerProps): ReactElement {
@@ -503,7 +518,8 @@ export function PopoverTrigger(props: PopoverTriggerProps): ReactElement {
         ctx?.setOpen(!ctx.open);
       }}
       className={cn(
-        'inline-flex h-8 items-center gap-1.5 rounded-md border border-transparent bg-secondary px-2.5 text-xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+        'inline-flex items-center gap-1.5 rounded-md border border-transparent text-xs font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+        getPopoverTriggerVariantClass(props.variant ?? 'secondary'),
         props.className,
       )}
     >

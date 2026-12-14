@@ -17,6 +17,13 @@ export function cn(...parts: readonly ClassValue[]): string {
   return joinClassNames(...parts);
 }
 
+/**
+ * House recipe for text inputs, selects and textareas (see DESIGN.md §2.2):
+ * a hairline on the recessed `bg-field` surface with the shared focus ring.
+ */
+export const FIELD_CLASS: string =
+  'h-8 rounded-md border border-input bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
+
 export function isEditableElementFocused(
   target?: EventTarget | null,
 ): boolean {

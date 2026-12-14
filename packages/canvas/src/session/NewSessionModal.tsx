@@ -24,7 +24,7 @@ import {
 } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
 import { AlertTriangle, FileUp, Kanban, Plus, Trash2, X, Zap } from 'lucide-react';
-import { Button, SectionHeading } from '@prometheon/ui';
+import { Button, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
 
 export interface NewSessionModalProps {
   readonly isOpen: boolean;
@@ -50,9 +50,6 @@ interface EditableTurnDraft {
 }
 
 const CUSTOM_PRESET_ID = 'custom';
-
-const FIELD_CLASS =
-  'h-8 rounded-md border border-input bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
 
 const LABEL_CLASS = 'text-xs font-medium text-muted-foreground';
 

@@ -24,7 +24,7 @@ import {
   RotateCcw,
   Send,
 } from 'lucide-react';
-import { Button, SectionHeading } from '@prometheon/ui';
+import { Button, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
 import {
   formatDateTimeStamp,
   formatDurationCompact,
@@ -56,9 +56,6 @@ export interface TurnViewProps {
     optionalOutput?: TurnOutputRecord | null,
   ) => Promise<void> | void;
 }
-
-const FIELD_CLASS =
-  'h-8 rounded-md border border-input bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
 
 function getTurnBadgeText(turn: SessionTurn): string {
   const roundMatch = /^(R\d+)\b/i.exec(turn.title.trim());

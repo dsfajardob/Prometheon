@@ -28,7 +28,7 @@ import {
   RotateCcw,
   Search,
 } from 'lucide-react';
-import { Button } from '@prometheon/ui';
+import { Button, FIELD_CLASS } from '@prometheon/ui';
 import {
   formatBoardColumnLabel,
   formatRelativeTime,
@@ -47,9 +47,6 @@ export interface BoardViewProps {
 }
 
 const CARD_SIZES: readonly CardSize[] = ['S', 'M', 'L'];
-
-const FIELD_CLASS =
-  'h-8 rounded-md border border-input bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
 
 const PILL_CLASS = 'rounded-sm px-1.5 py-0.5 text-[11px] leading-4 tabular-nums';
 

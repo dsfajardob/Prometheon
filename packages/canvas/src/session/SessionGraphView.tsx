@@ -1567,7 +1567,7 @@ function SessionGraphCanvasInner(props: {
           <PopoverTrigger
             testId="session-graph-view-options"
             ariaLabel="View options"
-            className="h-7 bg-transparent px-2 text-[11px] text-muted-foreground"
+            variant="ghost"
           >
             <SlidersHorizontal className="size-3" />
             View

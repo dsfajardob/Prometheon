@@ -125,7 +125,7 @@ export function SectionHeading(props: SectionHeadingProps): ReactElement {
       className={cn('flex min-h-7 items-center justify-between gap-3', className)}
     >
       <div className="flex min-w-0 items-baseline gap-2">
-        <h2 className="truncate text-sm font-semibold tracking-tight text-foreground">
+        <h2 className="shrink-0 text-sm font-semibold tracking-tight text-foreground">
           {title}
         </h2>
         {count !== undefined ? (
@@ -133,7 +133,7 @@ export function SectionHeading(props: SectionHeadingProps): ReactElement {
             {...(countTestId !== undefined
               ? { 'data-testid': countTestId }
               : {})}
-            className="text-xs tabular-nums text-muted-foreground"
+            className="shrink-0 text-xs tabular-nums text-muted-foreground"
           >
             {String(count)}
           </span>

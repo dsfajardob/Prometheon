@@ -8,7 +8,7 @@ import type {
 } from '@prometheon/contracts';
 import { computePlanWaves } from '@prometheon/domain';
 import { AlertTriangle, CheckCircle2, GitBranch, Link2 } from 'lucide-react';
-import { Button } from '@prometheon/ui';
+import { Button, FIELD_CLASS } from '@prometheon/ui';
 import { formatBoardColumnLabel } from './sessionFormatters';
 
 export interface PlanViewProps {
@@ -44,9 +44,6 @@ function groupCardsByFeature(
     cards: buckets.get(groupName) ?? [],
   }));
 }
-
-const FIELD_CLASS =
-  'h-8 rounded-md border border-input bg-field px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
 
 function getColumnPillClass(card: SessionCard): string {
   switch (card.column) {

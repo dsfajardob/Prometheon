@@ -499,7 +499,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             <PopoverTrigger
               testId="session-delivery-trigger"
               ariaLabel={`Delivery: ${deliveryStateLabel}`}
-              className="h-7 bg-transparent px-2.5 text-muted-foreground"
+              variant="ghost"
             >
               <GitBranch className="size-3.5" />
               <span className="tabular-nums">{deliveryStateLabel}</span>
@@ -513,7 +513,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               <div className="flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold tracking-tight text-foreground tabular-nums">
-                    Delivered, round {String(session.delivered_round)}
+                    {session.delivered_round > 0
+                      ? `Delivered, round ${String(session.delivered_round)}`
+                      : 'Nothing delivered yet'}
                   </span>
                   <Button
                     variant="secondary"

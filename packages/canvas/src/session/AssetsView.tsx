@@ -14,11 +14,8 @@ import {
   Image as ImageIcon,
   ScrollText,
 } from 'lucide-react';
-import { SectionHeading } from '@prometheon/ui';
+import { FIELD_CLASS, SectionHeading } from '@prometheon/ui';
 import { formatAssetKindLabel, formatByteSize } from './sessionFormatters';
-
-const FIELD_CLASS =
-  'h-8 rounded-md border border-input bg-field px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
 
 export interface AssetsViewProps {
   readonly session: Session;

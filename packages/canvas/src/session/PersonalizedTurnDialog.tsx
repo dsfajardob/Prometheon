@@ -13,10 +13,7 @@ import type {
   UpdateSessionTurnRequest,
 } from '@prometheon/contracts';
 import { X } from 'lucide-react';
-import { Button } from '@prometheon/ui';
-
-const FIELD_CLASS =
-  'h-8 rounded-md border border-input bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
+import { Button, FIELD_CLASS } from '@prometheon/ui';
 
 const LABEL_CLASS = 'text-xs font-medium text-muted-foreground';
 

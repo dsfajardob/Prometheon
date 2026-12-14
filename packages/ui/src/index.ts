@@ -4,7 +4,12 @@ export type { BadgeProps, BadgeTone, BadgeVariant } from './Badge';
 export { Button } from './Button';
 export type { ButtonProps, ButtonSize, ButtonVariant } from './Button';
 
-export { cn, isEditableElementFocused, joinClassNames } from './classNames';
+export {
+  FIELD_CLASS,
+  cn,
+  isEditableElementFocused,
+  joinClassNames,
+} from './classNames';
 export type { ClassValue } from './classNames';
 
 export { DrawerShell } from './DrawerShell';
@@ -180,6 +185,7 @@ export type {
   PopoverContentProps,
   PopoverProps,
   PopoverTriggerProps,
+  PopoverTriggerVariant,
   TabsContentProps,
   TabsListProps,
   TabsProps,
