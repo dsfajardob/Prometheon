@@ -6,7 +6,7 @@ import type {
   OutputContract,
   OutputKind,
 } from '@prometheon/contracts';
-import { createStarterAgents } from '@prometheon/domain';
+import { createStarterAgents, useFlowGraphStore } from '@prometheon/domain';
 import { getOutputKindBadgeStyle } from '@prometheon/nodes';
 import {
   Bot,
@@ -36,6 +36,7 @@ export interface FlowGraphPaletteSidebarProps {
   readonly rosterAgents: readonly AgentProfile[];
   readonly onAddNodeKind: (kind: FlowPaletteNodeKind) => void;
   readonly onAddAgent: (agent: AgentProfile) => void;
+  readonly usedTurnCountByAgentId?: ReadonlyMap<string, number> | undefined;
 }
 
 interface PaletteNodeOption {
@@ -139,8 +140,43 @@ function setPaletteDragPayload(
 export function FlowGraphPaletteSidebar(
   props: FlowGraphPaletteSidebarProps,
 ): ReactElement {
-  const { rosterAgents, onAddNodeKind, onAddAgent } = props;
+  const { rosterAgents, onAddNodeKind, onAddAgent, usedTurnCountByAgentId } =
+    props;
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const graphNodes = useFlowGraphStore((state) => state.nodes);
+
+  const derivedTurnCountByAgentId = useMemo<ReadonlyMap<string, number>>(() => {
+    const turnsByAgentId = new Map<string, Set<string>>();
+    for (const node of graphNodes) {
+      if ('Start' in node.kind || 'End' in node.kind) {
+        continue;
+      }
+      const agentId = node.ui_meta?.agent_id?.trim() ?? '';
+      if (agentId.length === 0) {
+        continue;
+      }
+      const turnKey =
+        node.ui_meta?.turn_id !== undefined &&
+        node.ui_meta.turn_id !== null &&
+        node.ui_meta.turn_id.trim().length > 0
+          ? node.ui_meta.turn_id.trim()
+          : `__unassigned__:${node.id}`;
+      let turnSet = turnsByAgentId.get(agentId);
+      if (turnSet === undefined) {
+        turnSet = new Set<string>();
+        turnsByAgentId.set(agentId, turnSet);
+      }
+      turnSet.add(turnKey);
+    }
+    const counts = new Map<string, number>();
+    for (const [agentId, turnSet] of turnsByAgentId.entries()) {
+      counts.set(agentId, turnSet.size);
+    }
+    return counts;
+  }, [graphNodes]);
+
+  const activeTurnCountByAgentId =
+    usedTurnCountByAgentId ?? derivedTurnCountByAgentId;
 
   const availableAgents = useMemo<readonly AgentProfile[]>(
     () => (rosterAgents.length > 0 ? rosterAgents : createStarterAgents()),
@@ -182,6 +218,7 @@ export function FlowGraphPaletteSidebar(
     const outputKind = resolveOutputKind(agent.output_contract);
     const outputStyle = getOutputKindBadgeStyle(outputKind);
     const dotColor = resolveAgentDotColor(agent.ui_meta?.icon_color);
+    const usedTurnCount = activeTurnCountByAgentId.get(agent.id) ?? 0;
     const runtimeSummary =
       agent.runtime.runtime_kind === 'cli_harness'
         ? `${agent.runtime.provider} · ${agent.runtime.model}`
@@ -214,12 +251,24 @@ export function FlowGraphPaletteSidebar(
                 {outputStyle.label}
               </span>
             </div>
-            <p
-              title={runtimeSummary}
-              className="truncate font-mono text-[10px] text-zinc-400"
-            >
-              {runtimeSummary}
-            </p>
+            <div className="flex items-center justify-between gap-1.5">
+              <p
+                title={runtimeSummary}
+                className="min-w-0 truncate font-mono text-[10px] text-zinc-400"
+              >
+                {runtimeSummary}
+              </p>
+              {usedTurnCount > 0 ? (
+                <span
+                  data-testid={`palette-agent-turns-${agent.id}`}
+                  className="inline-flex shrink-0 items-center rounded border border-amber-500/30 bg-amber-500/10 px-1 py-0.5 text-[9px] font-medium leading-none text-amber-200/90"
+                >
+                  {usedTurnCount === 1
+                    ? 'In 1 turn'
+                    : `In ${String(usedTurnCount)} turns`}
+                </span>
+              ) : null}
+            </div>
           </div>
         </div>
 
