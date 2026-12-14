@@ -251,6 +251,7 @@ describe('SessionWorkspace & 9 Views', () => {
       '4 Review',
     );
 
+    fireEvent.click(screen.getByTestId('session-graph-view-options'));
     const talkBtn = screen.getByTestId('graph-toggle-talk-lines');
     expect(talkBtn.textContent).toBe('Hide talk lines');
     fireEvent.click(talkBtn);
