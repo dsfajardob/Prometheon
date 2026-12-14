@@ -28,6 +28,7 @@ import {
   RotateCcw,
   Search,
 } from 'lucide-react';
+import { Button } from '@prometheon/ui';
 import {
   formatBoardColumnLabel,
   formatRelativeTime,
@@ -46,6 +47,11 @@ export interface BoardViewProps {
 }
 
 const CARD_SIZES: readonly CardSize[] = ['S', 'M', 'L'];
+
+const FIELD_CLASS =
+  'h-8 rounded-md border border-input bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
+
+const PILL_CLASS = 'rounded-sm px-1.5 py-0.5 text-[11px] leading-4 tabular-nums';
 
 function renderCardStatusIcon(column: BoardColumn): ReactElement {
   switch (column) {
@@ -257,13 +263,13 @@ export function BoardView(props: BoardViewProps): ReactElement {
   return (
     <div
       data-testid="session-view-board"
-      className="space-y-4 px-5 py-4 text-foreground"
+      className="space-y-4 px-4 pt-2 pb-6 text-foreground"
     >
       {/* Filter bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <input
               type="text"
               value={searchQuery}
@@ -271,7 +277,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
                 setSearchQuery(e.target.value);
               }}
               placeholder="Search by title or ID"
-              className="w-56 rounded-lg border border-input bg-card py-1.5 pl-8 pr-3 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+              className={`${FIELD_CLASS} w-56 pl-8`}
             />
           </div>
 
@@ -281,7 +287,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
             onChange={(e) => {
               setAgentFilter(e.target.value);
             }}
-            className="rounded-lg border border-input bg-card px-2.5 py-1.5 text-xs text-card-foreground focus:border-ring focus:outline-none"
+            className={FIELD_CLASS}
           >
             <option value="ALL">All agents</option>
             {distinctAgents.map((name) => (
@@ -297,7 +303,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
             onChange={(e) => {
               setTagFilter(e.target.value);
             }}
-            className="rounded-lg border border-input bg-card px-2.5 py-1.5 text-xs text-card-foreground focus:border-ring focus:outline-none"
+            className={FIELD_CLASS}
           >
             <option value="ALL">All tags</option>
             {distinctTags.map((tag) => (
@@ -313,7 +319,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
             onChange={(e) => {
               setRoundFilter(e.target.value);
             }}
-            className="rounded-lg border border-input bg-card px-2.5 py-1.5 text-xs tabular-nums text-card-foreground focus:border-ring focus:outline-none"
+            className={`${FIELD_CLASS} tabular-nums`}
           >
             <option value="ALL">All rounds</option>
             {distinctRounds.map((round) => (
@@ -324,42 +330,41 @@ export function BoardView(props: BoardViewProps): ReactElement {
           </select>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {hasReadyBacklogCard && readyWaveBacklogCards.length > 0 ? (
-            <button
-              type="button"
-              data-testid="board-promote-ready-wave"
+            <Button
+              variant="ghost"
+              testId="board-promote-ready-wave"
               onClick={() => {
                 void handlePromoteReadyWave();
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-status-running/40 bg-status-running/12 px-3 py-1.5 text-xs font-medium text-status-running hover:bg-status-running/20"
             >
-              <Play className="h-3.5 w-3.5" />
-              Start Ready Wave
-            </button>
+              <Play />
+              Start ready wave
+            </Button>
           ) : null}
 
-          <button
-            type="button"
-            data-testid="board-add-card-toggle"
+          <Button
+            variant="secondary"
+            testId="board-add-card-toggle"
+            ariaPressed={showAddForm}
             onClick={() => {
               setShowAddForm((prev) => !prev);
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-card-foreground shadow-2xs hover:border-border-strong hover:bg-accent"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus />
             Add card
-          </button>
+          </Button>
         </div>
       </div>
 
       {errorMessage !== null ? (
         <div
           data-testid="board-error-banner"
-          className="flex items-center justify-between gap-3 rounded-lg border border-status-error/40 bg-status-error/10 px-3.5 py-2 text-xs text-status-error"
+          className="flex items-center justify-between gap-3 rounded-md bg-status-error/10 px-3.5 py-2 text-xs text-status-error"
         >
           <div className="flex items-center gap-2">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-status-error" />
+            <AlertTriangle className="size-3.5 shrink-0 text-status-error" />
             <span>{errorMessage}</span>
           </div>
           <button
@@ -378,7 +383,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
       {showAddForm ? (
         <form
           onSubmit={handleCreateCard}
-          className="grid grid-cols-12 gap-2 rounded-xl border border-border bg-card p-3 shadow-2xs"
+          className="grid grid-cols-12 gap-2 rounded-lg border border-border bg-card p-3 shadow-card"
         >
           <input
             type="text"
@@ -388,7 +393,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
               setNewTitle(e.target.value);
             }}
             placeholder="Card title..."
-            className="col-span-4 rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+            className={`${FIELD_CLASS} col-span-4`}
           />
           <input
             type="text"
@@ -397,7 +402,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
               setNewGroup(e.target.value);
             }}
             placeholder="Group (e.g. setup)"
-            className="col-span-2 rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+            className={`${FIELD_CLASS} col-span-2`}
           />
           <input
             type="text"
@@ -406,14 +411,15 @@ export function BoardView(props: BoardViewProps): ReactElement {
               setNewTags(e.target.value);
             }}
             placeholder="Tags (comma-separated)"
-            className="col-span-2 rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+            className={`${FIELD_CLASS} col-span-2`}
           />
           <select
+            aria-label="Assigned agent"
             value={newAgent}
             onChange={(e) => {
               setNewAgent(e.target.value);
             }}
-            className="col-span-1 rounded-lg border border-input bg-background px-2 py-1.5 text-xs text-foreground"
+            className={`${FIELD_CLASS} col-span-1 px-2`}
           >
             <option value="">Unassigned</option>
             {agents.map((a) => (
@@ -423,6 +429,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
             ))}
           </select>
           <select
+            aria-label="Column"
             value={newColumn}
             onChange={(e) => {
               const found = ALL_BOARD_COLUMNS.find((c) => c === e.target.value);
@@ -430,7 +437,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
                 setNewColumn(found);
               }
             }}
-            className="col-span-1 rounded-lg border border-input bg-background px-2 py-1.5 text-xs text-foreground"
+            className={`${FIELD_CLASS} col-span-1 px-2`}
           >
             {ALL_BOARD_COLUMNS.map((col) => (
               <option key={col} value={col}>
@@ -439,6 +446,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
             ))}
           </select>
           <select
+            aria-label="Size"
             value={newSize}
             onChange={(e) => {
               const found = CARD_SIZES.find((s) => s === e.target.value);
@@ -446,7 +454,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
                 setNewSize(found);
               }
             }}
-            className="col-span-1 rounded-lg border border-input bg-background px-2 py-1.5 text-xs text-foreground"
+            className={`${FIELD_CLASS} col-span-1 px-2`}
           >
             {CARD_SIZES.map((s) => (
               <option key={s} value={s}>
@@ -454,12 +462,9 @@ export function BoardView(props: BoardViewProps): ReactElement {
               </option>
             ))}
           </select>
-          <button
-            type="submit"
-            className="col-span-1 rounded-lg bg-primary-solid px-2.5 py-1.5 text-xs font-semibold text-primary-solid-foreground hover:opacity-90"
-          >
+          <Button type="submit" variant="primary" className="col-span-1">
             Create
-          </button>
+          </Button>
           <input
             type="text"
             data-testid="board-add-card-ac"
@@ -468,7 +473,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
               setNewAcceptanceCriteria(e.target.value);
             }}
             placeholder="Acceptance criteria (optional)..."
-            className="col-span-7 rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+            className={`${FIELD_CLASS} col-span-7`}
           />
           <input
             type="text"
@@ -478,7 +483,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
               setNewDependsOn(e.target.value);
             }}
             placeholder="Depends on codes (e.g. C-1, C-2)"
-            className="col-span-5 rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+            className={`${FIELD_CLASS} col-span-5`}
           />
         </form>
       ) : null}
@@ -486,50 +491,30 @@ export function BoardView(props: BoardViewProps): ReactElement {
       {session.cards.length === 0 ? (
         <div
           data-testid="board-empty-state"
-          className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-dashed border-border bg-card px-5 py-4"
+          className="flex flex-wrap items-center gap-x-3 gap-y-2"
         >
-          <div className="max-w-2xl space-y-1">
-            <h3 className="text-xs font-semibold text-card-foreground">
-              No Kanban cards yet
-            </h3>
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              This session declares a{' '}
-              <span className="font-medium text-foreground">Cards</span> output
-              contract. Structured cards emitted in card-producing turns will
-              appear here automatically, or you can add cards manually.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {cardProducingTurn !== undefined ? (
-              <button
-                type="button"
-                data-testid="board-empty-open-planning-turn"
-                onClick={() => {
-                  onSelectTurn?.(cardProducingTurn.id);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-status-running/40 bg-status-running/12 px-3 py-1.5 text-xs font-medium text-status-running hover:bg-status-running/20"
-              >
-                Go to card-producing turn
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
-            ) : null}
-            <button
-              type="button"
-              data-testid="board-empty-add-card"
+          <p className="text-[13px] text-muted-foreground">
+            No cards yet. Cards from card-producing turns appear here, or add
+            one by hand.
+          </p>
+          {cardProducingTurn !== undefined ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              testId="board-empty-open-planning-turn"
               onClick={() => {
-                setShowAddForm(true);
+                onSelectTurn?.(cardProducingTurn.id);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-secondary px-3 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-accent hover:text-accent-foreground"
             >
-              <Plus className="h-3.5 w-3.5" />
-              Add card
-            </button>
-          </div>
+              Go to card-producing turn
+              <ArrowRight />
+            </Button>
+          ) : null}
         </div>
       ) : null}
 
-      {/* 6 columns */}
-      <div className="grid grid-cols-6 gap-3 overflow-x-auto">
+      {/* Lanes */}
+      <div className="grid grid-cols-6 gap-2.5 overflow-x-auto">
         {ALL_BOARD_COLUMNS.map((column) => {
           const columnCards = filteredCards.filter(
             (card) => card.column === column,
@@ -538,18 +523,18 @@ export function BoardView(props: BoardViewProps): ReactElement {
             <div
               key={column}
               data-testid={`board-col-${column}`}
-              className="flex min-w-[200px] flex-col rounded-xl border border-border bg-muted/60"
+              className="flex min-w-[200px] flex-col rounded-lg bg-muted/40"
             >
-              <div className="flex items-center justify-between border-b border-border px-3 py-2.5">
-                <span className="text-[11px] font-semibold tracking-wider text-muted-foreground">
+              <div className="flex items-baseline gap-2 px-3 pt-2.5 pb-1">
+                <span className="text-xs font-medium text-foreground">
                   {formatBoardColumnLabel(column)}
                 </span>
-                <span className="rounded-full bg-card px-2 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground shadow-2xs">
+                <span className="text-xs tabular-nums text-muted-foreground">
                   {String(columnCards.length)}
                 </span>
               </div>
 
-              <div className="flex-1 space-y-2.5 p-2.5">
+              <div className="flex-1 space-y-2 p-2">
                 {columnCards.map((card) => {
                   const wave = waveByCardId.get(card.id) ?? 1;
                   const unmetDeps = getUnmetCardDependencies(
@@ -560,7 +545,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
                     <div
                       key={card.id}
                       data-testid={`board-card-${card.code}`}
-                      className="rounded-xl border border-border bg-card p-3 text-xs shadow-2xs"
+                      className="rounded-lg bg-card p-3 text-xs shadow-card"
                     >
                       <div className="flex items-center justify-between">
                         <span className="font-mono text-[11px] text-muted-foreground">
@@ -588,7 +573,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
                         {card.column !== 'Done' ? (
                           <span
                             data-testid={`board-card-wave-${card.code}`}
-                            className="rounded border border-status-running/35 bg-status-running/12 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-status-running"
+                            className={`${PILL_CLASS} bg-status-running/14 font-medium text-status-running`}
                           >
                             Wave {String(wave)}
                           </span>
@@ -596,7 +581,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
                         {card.tags.map((tag) => (
                           <span
                             key={tag}
-                            className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                            className={`${PILL_CLASS} bg-secondary text-secondary-foreground`}
                           >
                             {tag}
                           </span>
@@ -604,11 +589,15 @@ export function BoardView(props: BoardViewProps): ReactElement {
                         {card.group_name !== null &&
                         card.group_name !== undefined &&
                         card.group_name.length > 0 ? (
-                          <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                          <span
+                            className={`${PILL_CLASS} bg-secondary text-secondary-foreground`}
+                          >
                             group: {card.group_name}
                           </span>
                         ) : null}
-                        <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
+                        <span
+                          className={`${PILL_CLASS} bg-secondary text-muted-foreground`}
+                        >
                           iter {String(card.iteration)}/{String(card.max_iterations)}
                         </span>
                       </div>
@@ -616,23 +605,23 @@ export function BoardView(props: BoardViewProps): ReactElement {
                       {unmetDeps.length > 0 ? (
                         <div
                           data-testid={`board-card-blocked-deps-${card.code}`}
-                          className="mt-1.5 inline-flex items-center gap-1 rounded border border-status-warning/40 bg-status-warning/10 px-1.5 py-0.5 text-[10px] font-medium text-status-warning"
+                          className={`mt-1.5 inline-flex items-center gap-1 ${PILL_CLASS} bg-status-warning/14 font-medium text-status-warning`}
                         >
                           Waiting on {unmetDeps.join(', ')}
                         </div>
                       ) : null}
 
                       {card.depends_on_codes.length > 0 ? (
-                        <p className="mt-2 text-[10px] text-muted-foreground">
+                        <p className="mt-2 text-[11px] text-muted-foreground">
                           Depends on {card.depends_on_codes.join(', ')}
                         </p>
                       ) : null}
 
-                      <div className="mt-2.5 flex items-center justify-between border-t border-border pt-2 text-[10px] text-muted-foreground">
-                        <span>
+                      <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                        <span className="truncate">
                           by {card.assigned_agent_name ?? card.author_name}
                         </span>
-                        <span className="tabular-nums">
+                        <span className="shrink-0 tabular-nums">
                           {formatTokensCompact(card.total_tokens)} tok &middot;{' '}
                           {formatRelativeTime(
                             card.updated_at_utc_ms,
@@ -641,43 +630,44 @@ export function BoardView(props: BoardViewProps): ReactElement {
                         </span>
                       </div>
 
-                      <div className="mt-2 flex items-center justify-between gap-1.5">
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
                         {card.column === 'HumanReview' ? (
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              data-testid={`board-approve-${card.code}`}
+                          <div className="flex items-center gap-1">
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              testId={`board-approve-${card.code}`}
                               onClick={() => {
                                 void onUpdateCard(card.id, { column: 'Done' });
                               }}
-                              className="rounded border border-status-success/40 bg-status-success/10 px-2 py-0.5 text-[10px] font-medium text-status-success hover:bg-status-success/20"
+                              className="bg-status-success/14 text-status-success hover:bg-status-success/22 hover:text-status-success"
                             >
                               Approve
-                            </button>
-                            <button
-                              type="button"
-                              data-testid={`board-send-back-${card.code}`}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              testId={`board-send-back-${card.code}`}
                               onClick={() => {
                                 void onUpdateCard(card.id, {
                                   column: 'InProgress',
                                 });
                               }}
-                              className="rounded border border-status-warning/40 bg-status-warning/10 px-2 py-0.5 text-[10px] font-medium text-status-warning hover:bg-status-warning/20"
                             >
                               Send back
-                            </button>
+                            </Button>
                           </div>
                         ) : card.column === 'Blocked' ? (
-                          <button
-                            type="button"
+                          <Button
+                            variant="ghost"
+                            size="xs"
                             onClick={() => {
                               void onUpdateCard(card.id, { column: 'Backlog' });
                             }}
-                            className="inline-flex items-center gap-1 rounded border border-border-strong bg-secondary px-2 py-0.5 text-[10px] font-medium text-secondary-foreground hover:bg-accent"
                           >
-                            <RotateCcw className="h-2.5 w-2.5" />
+                            <RotateCcw />
                             Backlog
-                          </button>
+                          </Button>
                         ) : (
                           <span />
                         )}
@@ -693,7 +683,7 @@ export function BoardView(props: BoardViewProps): ReactElement {
                               void onUpdateCard(card.id, { column: found });
                             }
                           }}
-                          className="rounded border border-input bg-muted px-1.5 py-0.5 text-[10px] text-secondary-foreground focus:outline-none"
+                          className="h-6 cursor-pointer rounded-sm bg-transparent px-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                         >
                           {ALL_BOARD_COLUMNS.map((col) => (
                             <option key={col} value={col}>
