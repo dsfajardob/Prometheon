@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { Session } from '@prometheon/contracts';
 import { computeSessionUsage } from '@prometheon/domain';
+import { Button, SectionHeading, StatTile } from '@prometheon/ui';
 import {
   formatDurationCompact,
   formatTokensCompact,
@@ -23,99 +24,50 @@ export function UsageView(props: UsageViewProps): ReactElement {
   return (
     <div
       data-testid="session-view-usage"
-      className="mx-auto max-w-6xl space-y-5 px-6 py-5 text-foreground"
+      className="mx-auto max-w-6xl space-y-8 px-6 pt-4 pb-12 text-foreground"
     >
-      {onOpenGlobalDashboard !== undefined ? (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={onOpenGlobalDashboard}
-            className="text-xs text-secondary-foreground underline decoration-border-strong underline-offset-4 hover:text-foreground"
-          >
-            Open in the dashboard
-          </button>
+      <section className="space-y-3">
+        <SectionHeading
+          title="Totals"
+          actions={
+            onOpenGlobalDashboard !== undefined ? (
+              <Button variant="ghost" size="sm" onClick={onOpenGlobalDashboard}>
+                Open in the dashboard
+              </Button>
+            ) : undefined
+          }
+        />
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <StatTile
+            label="Tokens"
+            value={formatTokensCompact(totalTokens)}
+            hint={`${formatTokensCompact(usage.inputTokens)} in · ${formatTokensCompact(usage.outputTokens)} out · ${formatTokensCompact(usage.cachedTokens)} from cache`}
+          />
+          <StatTile
+            label="Wall time"
+            value={formatDurationCompact(usage.wallTimeMs)}
+          />
+          <StatTile
+            label="Cards done"
+            value={`${String(usage.cardsDone)} of ${String(usage.cardsTotal)}`}
+          />
+          <StatTile
+            label="Passed QA at once"
+            value={`${String(usage.passedQaAtOnce)} of ${String(usage.cardsDone)}`}
+            hint={`${String(usage.passedOnRetry)} on retry · ${String(usage.notPassed)} not passed`}
+          />
+          <StatTile
+            label="Cards sent back"
+            value={String(usage.cardsSentBack)}
+          />
+          <StatTile label="Billed" value={formatUsd(usage.billedUsd)} />
+          <StatTile
+            label="API-equivalent"
+            value={formatUsd(usage.apiEquivalentUsd)}
+            hint="What the same tokens would cost on the API"
+          />
         </div>
-      ) : null}
-
-      {/* Top row: 5 KPI cards, second row: 2 KPI cards (matches usage.png) */}
-      <div className="grid grid-cols-5 gap-3">
-        <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
-          <div className="inline-block border-b border-dotted border-border-strong pb-0.5 text-[11px] text-muted-foreground">
-            Tokens
-          </div>
-          <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-card-foreground">
-            {formatTokensCompact(totalTokens)}
-          </div>
-          <div className="mt-1.5 text-[11px] tabular-nums text-muted-foreground">
-            {formatTokensCompact(usage.inputTokens)} in &middot;{' '}
-            {formatTokensCompact(usage.outputTokens)} out &middot;{' '}
-            {formatTokensCompact(usage.cachedTokens)} from cache
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
-          <div className="inline-block border-b border-dotted border-border-strong pb-0.5 text-[11px] text-muted-foreground">
-            Wall time
-          </div>
-          <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-card-foreground">
-            {formatDurationCompact(usage.wallTimeMs)}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
-          <div className="inline-block border-b border-dotted border-border-strong pb-0.5 text-[11px] text-muted-foreground">
-            Cards done
-          </div>
-          <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-card-foreground">
-            {String(usage.cardsDone)} of {String(usage.cardsTotal)}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
-          <div className="inline-block border-b border-dotted border-border-strong pb-0.5 text-[11px] text-muted-foreground">
-            Passed QA at once
-          </div>
-          <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-card-foreground">
-            {String(usage.passedQaAtOnce)} of {String(usage.cardsDone)}
-          </div>
-          <div className="mt-1.5 text-[11px] tabular-nums text-muted-foreground">
-            {String(usage.passedOnRetry)} on retry &middot;{' '}
-            {String(usage.notPassed)} not passed
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
-          <div className="inline-block border-b border-dotted border-border-strong pb-0.5 text-[11px] text-muted-foreground">
-            Cards sent back
-          </div>
-          <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-card-foreground">
-            {String(usage.cardsSentBack)}
-          </div>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-5 gap-3">
-        <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
-          <div className="inline-block border-b border-dotted border-border-strong pb-0.5 text-[11px] text-muted-foreground">
-            Billed
-          </div>
-          <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-card-foreground">
-            {formatUsd(usage.billedUsd)}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-border bg-card p-4 shadow-2xs">
-          <div className="inline-block border-b border-dotted border-border-strong pb-0.5 text-[11px] text-muted-foreground">
-            API-equivalent
-          </div>
-          <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-card-foreground">
-            {formatUsd(usage.apiEquivalentUsd)}
-          </div>
-          <div className="mt-1.5 text-[11px] text-muted-foreground">
-            What the same tokens would cost on the API
-          </div>
-        </div>
-      </div>
+      </section>
 
       {usage.incompleteAgentNames.length > 0 ? (
         <div
@@ -132,14 +84,12 @@ export function UsageView(props: UsageViewProps): ReactElement {
       ) : null}
 
       {/* Agents table */}
-      <section className="space-y-2.5 pt-1">
-        <h3 className="text-xs font-medium text-secondary-foreground">
-          Agents
-        </h3>
-        <div className="overflow-x-auto rounded-xl border border-border bg-card shadow-2xs">
+      <section className="space-y-1">
+        <SectionHeading title="Agents" count={usage.agents.length} />
+        <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-border text-[11px] text-muted-foreground">
+              <tr className="text-[11px] text-muted-foreground">
                 <th className="px-3 py-2.5 font-medium">Agent</th>
                 <th className="px-2.5 py-2.5 text-right font-medium">Work</th>
                 <th className="px-2.5 py-2.5 text-right font-medium">Answers</th>
@@ -160,12 +110,12 @@ export function UsageView(props: UsageViewProps): ReactElement {
                 <th className="px-3 py-2.5 text-right font-medium">API-equ</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border font-mono text-[11px] tabular-nums text-card-foreground">
+            <tbody className="text-xs tabular-nums text-foreground">
               {usage.agents.length === 0 ? (
                 <tr>
                   <td
                     colSpan={14}
-                    className="px-4 py-6 text-center font-sans text-xs text-muted-foreground"
+                    className="border-t border-border px-3 py-4 text-[13px] text-muted-foreground"
                   >
                     No agent usage recorded in this session yet.
                   </td>
@@ -174,14 +124,14 @@ export function UsageView(props: UsageViewProps): ReactElement {
                 usage.agents.map((row) => (
                   <tr
                     key={row.agentName}
-                    className="transition-colors hover:bg-accent/50"
+                    className="border-t border-border transition-colors hover:bg-accent/50"
                   >
-                    <td className="px-3 py-2.5 font-sans">
-                      <span className="font-medium text-card-foreground">
+                    <td className="px-3 py-2.5">
+                      <span className="font-medium text-foreground">
                         {row.agentName}
                       </span>
                       {row.incomplete ? (
-                        <span className="ml-2 text-[10px] text-status-warning">
+                        <span className="ml-2 text-[11px] text-status-warning">
                           incomplete
                         </span>
                       ) : null}
@@ -192,25 +142,25 @@ export function UsageView(props: UsageViewProps): ReactElement {
                     <td className="px-2.5 py-2.5 text-right text-secondary-foreground">
                       {String(row.answersCount)}
                     </td>
-                    <td className="px-2.5 py-2.5 text-right text-card-foreground">
+                    <td className="px-2.5 py-2.5 text-right text-foreground">
                       {formatTokensInteger(row.inputTokens)}
                     </td>
-                    <td className="px-2.5 py-2.5 text-right text-card-foreground">
+                    <td className="px-2.5 py-2.5 text-right text-foreground">
                       {formatTokensInteger(row.outputTokens)}
                     </td>
                     <td className="px-2.5 py-2.5 text-right text-secondary-foreground">
                       {formatTokensInteger(row.cachedTokens)}
                     </td>
-                    <td className="px-2.5 py-2.5 text-right font-sans tabular-nums text-card-foreground">
+                    <td className="px-2.5 py-2.5 text-right text-foreground">
                       {formatDurationCompact(row.durationMs)}
                     </td>
-                    <td className="px-2.5 py-2.5 text-right font-sans tabular-nums text-secondary-foreground">
+                    <td className="px-2.5 py-2.5 text-right text-secondary-foreground">
                       {formatDurationCompact(row.avgDurationMs)}
                     </td>
-                    <td className="px-2.5 py-2.5 text-right text-card-foreground">
+                    <td className="px-2.5 py-2.5 text-right text-foreground">
                       {String(row.turnsCount)}
                     </td>
-                    <td className="px-2.5 py-2.5 text-right text-card-foreground">
+                    <td className="px-2.5 py-2.5 text-right text-foreground">
                       {String(row.validOutputPercent)}%
                     </td>
                     <td className="px-2.5 py-2.5 text-right text-muted-foreground">
@@ -219,10 +169,10 @@ export function UsageView(props: UsageViewProps): ReactElement {
                     <td className="px-2.5 py-2.5 text-right text-muted-foreground">
                       {row.limitHits > 0 ? String(row.limitHits) : '-'}
                     </td>
-                    <td className="px-2.5 py-2.5 text-right text-card-foreground">
+                    <td className="px-2.5 py-2.5 text-right text-foreground">
                       {formatUsd(row.billedUsd)}
                     </td>
-                    <td className="px-3 py-2.5 text-right text-card-foreground">
+                    <td className="px-3 py-2.5 text-right text-foreground">
                       {formatUsd(row.apiEquivalentUsd)}
                     </td>
                   </tr>

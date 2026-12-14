@@ -209,17 +209,17 @@ export function formatSessionStatusDotClass(status: SessionStatus): string {
 export function formatBoardColumnLabel(column: BoardColumn): string {
   switch (column) {
     case 'Backlog':
-      return 'BACKLOG';
+      return 'Backlog';
     case 'InProgress':
-      return 'IN PROGRESS';
+      return 'In progress';
     case 'ToTest':
-      return 'TO TEST';
+      return 'To test';
     case 'HumanReview':
-      return 'HUMAN REVIEW';
+      return 'Human review';
     case 'Done':
-      return 'DONE';
+      return 'Done';
     case 'Blocked':
-      return 'BLOCKED';
+      return 'Blocked';
     default: {
       const unreachable: never = column;
       return unreachable;
