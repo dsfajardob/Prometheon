@@ -39,8 +39,8 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
    - **Instance Isolation:** The daemon MUST always honor `--data-dir <PATH>` (`FLOW_DATA_DIR`) and `--port <PORT>` (including `127.0.0.1:0` ephemeral ports). Never hardcode global paths or fixed ports.
    - **Process Tree Cleanup:** Use Unix process groups (`setpgid`) on macOS/Linux and **Windows Job Objects** (`KILL_ON_JOB_CLOSE`) on Windows.
 4. **Work Lives in the Workspace (Prometheon Manages No Code, Assets or Outputs):**
-   - Agents work inside the target project/workspace folder. Everything they produce and everything that records their work (Git worktrees, run scratch folders and logs, assets, sessions, turns, cards, runs, the event log, project settings) lives in `<workspace>/.prometheon/`, or in the workspace itself as the user's own files where a flow puts them.
-   - `FLOW_DATA_DIR` holds only app-level config: agent, flow, harness and session-template definition files, app settings and the list of known workspaces. Never write code, assets, outputs, logs or records there.
+   - This is a rule about the product at run time: the agents of a flow work inside the user's target project/workspace folder. (Coding agents building Prometheon itself keep working in this repository's `.worktrees/`, §8.) Everything flow agents produce and everything that records their work (Git worktrees, run scratch folders and logs, assets, sessions, turns, cards, runs, the event log, project settings) lives in `<workspace>/.prometheon/`, or in the workspace itself as the user's own files where a flow puts them.
+   - `FLOW_DATA_DIR` holds only app-level config: agent, flow, harness and session-template definition files, app settings and the list of known workspaces. Never write code, assets, outputs, logs or records there. The one exception is an index for screens that span workspaces, which must be rebuildable from the workspaces alone.
    - Paths inside a workspace come only from `WorkspacePaths` (`crates/flow-contracts/src/workspace.rs`). `.prometheon/` is kept out of the user's Git status through `.git/info/exclude`; never edit the user's `.gitignore` for it.
    - A run or a session always has a workspace folder. Never fall back to the daemon's current directory.
 
@@ -85,7 +85,7 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
 │   ├── flow-engine/          # Pure functional graph typechecker, SCC loop & DAG scheduler
 │   ├── flow-harnesses/       # Concrete CLI harness classes, adapters + token/quota parsers
 │   ├── flow-git-cas/         # Git worktree driver (iter_N refs) + BLAKE3/reflink CAS
-│   ├── flow-daemon/          # Axum HTTP/WS server, SQLite WAL & definitions/FLOW_DATA_DIR JSON store
+│   ├── flow-daemon/          # Axum HTTP/WS server, definitions/FLOW_DATA_DIR JSON store & per-workspace SQLite stores
 │   └── flow-tauri/           # Thin Tauri v2 desktop wrapper booting flow-daemon
 ├── packages/
 │   ├── contracts/            # specta-generated TS types + UI plugin interfaces
@@ -133,7 +133,7 @@ All frontend work across `packages/{ui,nodes,inspectors,canvas}` MUST follow **[
 
 ### Roles
 - **Orchestrator:** owns the plan, the traits and wire types in `crates/flow-contracts`, the config schemas, the plugin interfaces in `packages/contracts`, and every merge decision. Answers sub-agents' questions and fixes the plan when a question exposes a gap.
-- **Implementation sub-agents:** one task of the plan each, from a self-contained brief (`scripts/orchestration/brief.py <task id>`), in their own worktree. They may add wire types, optional fields and trait methods that have a default; changing an existing trait method or required field is an orchestrator decision. They never edit the plan, `AGENTS.md` or `DESIGN.md`.
+- **Implementation sub-agents:** one task of the plan each, from a self-contained brief (`scripts/orchestration/brief.py <task id>`), in a worktree that is already prepared for them. They commit on their task branch only: they never merge, switch branches, create worktrees or run `dispatch.sh`. They may add wire types, optional fields and trait methods that have a default; changing an existing trait method or required field is an orchestrator decision. They never edit the plan, `AGENTS.md` or `DESIGN.md`.
 - **Reviewers:** review the diff before every merge into a feature or epic branch. Findings go back to the implementer and only the fix is reviewed again. UI diffs are also checked against [`DESIGN.md`](DESIGN.md).
 - **Quota:** check the sub-agent CLI's usage at every feature merge and pause dispatch when a rolling window is nearly used up; resume from the committed tracker.
 
@@ -144,17 +144,18 @@ All frontend work across `packages/{ui,nodes,inspectors,canvas}` MUST follow **[
 4. `task/<task id>` — One per task, from its feature branch, in the worktree `.worktrees/<task id>`.
 
 ### Task Protocol
+Steps marked *(orchestrator)* are never done by an implementation sub-agent.
 1. **Contracts First:** Shared Rust traits, wire types and the regenerated `specta` bindings (`packages/contracts/src/bindings.ts`) are merged before the tasks that implement them start.
-2. **One Git Worktree per Task:**
+2. **One Git Worktree per Task** *(orchestrator)*:
    ```bash
    scripts/orchestration/wt-new.sh <task id> task/<task id> feature/<EPIC>-<feature>
    scripts/orchestration/dispatch.sh <task id>      # the same, plus the brief and the sub-agent run
    ```
    - Modify **only** the files the task names so sibling worktrees merge conflict-free.
    - **Offline Worktree Verification:** Inside `.worktrees/*`, do **not** run `pnpm` (which triggers store/tarball network checks in sandboxed environments) or symlink root `node_modules`. `wt-new.sh` links per-package `packages/<pkg>/node_modules` to the root workspace; invoke the root's `node_modules/.bin/tsc`, `oxlint`, `vitest` and `~/.cargo/bin/cargo` directly.
-3. **Gate:** `scripts/orchestration/gate.sh <worktree> [--rust]` must exit 0 (TypeScript build, type-aware lint, UI tests, `DESIGN.md` token check and, with `--rust`, the Specta sync check, `cargo clippy -D warnings` and `cargo test`). Act on its exit status, never on filtered output.
-4. **Review, Then Merge:** Commit on `task/<task id>`, pass review, merge `--no-ff` into the feature branch, and remove the worktree, the task branch and `target/wt-<task id>` immediately. A finished feature is reviewed as a whole and merged `--no-ff` into its epic branch.
-5. **Record It:** After every merged task, update the tracker and the resume notes in `IMPLEMENTATION_PLAN.md` and commit.
+3. **Gate** *(implementer, then orchestrator again)*: `scripts/orchestration/gate.sh <worktree> [--rust]` must exit 0 (TypeScript build, type-aware lint, UI tests, `DESIGN.md` token check and, with `--rust`, the Specta sync check, `cargo clippy -D warnings` and `cargo test`). Add `--rust` whenever the diff touches `crates/` or `packages/contracts/src/bindings.ts`. Act on its exit status, never on filtered output. The implementer then commits on `task/<task id>` and stops.
+4. **Review, Then Merge** *(orchestrator)*: After the review passes, merge `--no-ff` into the feature branch and remove the worktree, the task branch and `target/wt-<task id>` immediately. A finished feature passes the gate and a review as a whole and is then merged `--no-ff` into its epic branch.
+5. **Record It** *(orchestrator)*: After every merged task, update the tracker and the resume notes in `IMPLEMENTATION_PLAN.md` and commit.
 
 ### Verification Gate Before Any Merge Request to `main`
 Present all five results on the epic branch before asking a human to merge to `main`:
