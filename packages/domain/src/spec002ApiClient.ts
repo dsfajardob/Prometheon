@@ -5,11 +5,14 @@ import type {
   AgentProfile,
   AgentRuntimeConfig,
   AgentUiMetadata,
+  ContextMode,
   CopySpecToProjectRequest,
   CopySpecToProjectResponse,
   CreateAgentProfileRequest,
   CreateProjectRequest,
   CreateProjectSpecRequest,
+  DataFieldDef,
+  DataFieldType,
   EffortId,
   FlowRoleSlot,
   FlowSlotEdge,
@@ -42,6 +45,7 @@ import type {
   UpdateProjectSpecRequest,
   Value,
 } from '@prometheon/contracts';
+import { ALL_DATA_FIELD_TYPES } from './agentFormRules';
 import {
   expectArray,
   expectBoolean,
@@ -529,6 +533,28 @@ function parseAgentRuntimeConfig(
   }
 }
 
+export function parseContextMode(value: unknown, field: string): ContextMode | null {
+  if (value === undefined || value === null) return null;
+  if (value === 'resume' || value === 'fresh') return value;
+  throw new Error(`Invalid ContextMode for ${field}`);
+}
+
+export function parseDataFieldType(value: unknown, field: string): DataFieldType {
+  const matched = ALL_DATA_FIELD_TYPES.find((item) => item === value);
+  if (matched !== undefined) return matched;
+  throw new Error(`Invalid DataFieldType for ${field}`);
+}
+
+export function parseDataFieldDef(value: unknown, field: string): DataFieldDef {
+  const rec = expectRecord(value, field);
+  return {
+    name: expectString(rec['name'], `${field}.name`),
+    field_type: parseDataFieldType(rec['field_type'], `${field}.field_type`),
+    ...(rec['required'] !== undefined ? { required: expectBoolean(rec['required'], `${field}.required`) } : {}),
+    ...(rec['description'] !== undefined ? { description: expectNullableString(rec['description'], `${field}.description`) } : {}),
+  };
+}
+
 export function parseOutputContract(value: unknown, field: string): OutputContract {
   const rec = expectRecord(value, field);
   const kind = expectString(rec['kind'], `${field}.kind`);
@@ -558,6 +584,9 @@ export function parseOutputContract(value: unknown, field: string): OutputContra
           rec['json_schema'] === undefined || rec['json_schema'] === null
             ? null
             : parseJsonValue(rec['json_schema'], `${field}.json_schema`),
+        ...(rec['fields'] !== undefined
+          ? { fields: rec['fields'] === null ? null : expectArray(rec['fields'], `${field}.fields`).map((item, idx) => parseDataFieldDef(item, `${field}.fields[${String(idx)}]`)) }
+          : {}),
       };
     case 'verdict':
       return { kind: 'verdict' };
@@ -696,6 +725,10 @@ function parseAgentUiMetadata(
       rec['capabilities'] === undefined || rec['capabilities'] === null
         ? null
         : expectStringArray(rec['capabilities'], `${field}.capabilities`),
+    ...(rec['context_mode'] !== undefined ? { context_mode: parseContextMode(rec['context_mode'], `${field}.context_mode`) } : {}),
+    ...(rec['env_names'] !== undefined ? { env_names: rec['env_names'] === null ? null : expectStringArray(rec['env_names'], `${field}.env_names`) } : {}),
+    ...(rec['sort_index'] !== undefined ? { sort_index: expectNullableNumber(rec['sort_index'], `${field}.sort_index`) } : {}),
+    ...(rec['avatar_file'] !== undefined ? { avatar_file: expectNullableString(rec['avatar_file'], `${field}.avatar_file`) } : {}),
   };
 }
 

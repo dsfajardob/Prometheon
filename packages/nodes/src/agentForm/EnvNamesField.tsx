@@ -1,11 +1,10 @@
 import { useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
+import { validateEnvNames } from '@prometheon/contracts';
 import { Button, FieldErrorText } from '@prometheon/ui';
 import { X } from 'lucide-react';
 import { joinClassNames } from '../classNames';
 import { INPUT_BASE_CLASS } from './shared';
-
-const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export interface EnvNamesFieldProps {
   readonly envNames: readonly string[];
@@ -29,21 +28,15 @@ export function EnvNamesField(props: EnvNamesFieldProps): ReactElement {
   function handleAddName(): void {
     const trimmed = draftName.trim();
     if (trimmed.length === 0) return;
-    if (trimmed.includes('=')) {
-      setInputError("Enter the variable name only (no '=' or value).");
-      return;
-    }
-    if (trimmed.length > 128 || !ENV_NAME_RE.test(trimmed)) {
-      setInputError(`Invalid environment variable name '${trimmed}'.`);
-      return;
-    }
-    if (envNames.some((n) => n.toUpperCase() === trimmed.toUpperCase())) {
-      setInputError(`Environment variable name '${trimmed}' is already listed.`);
+    const next = [...envNames, trimmed];
+    const err = validateEnvNames(next)[`env_names[${String(envNames.length)}]`];
+    if (err !== undefined) {
+      setInputError(err);
       return;
     }
     setInputError(null);
     setDraftName('');
-    onChange([...envNames, trimmed]);
+    onChange(next);
     clearLocalErrors(['env_names', 'ui_meta.env_names', `env_names[${String(envNames.length)}]`]);
   }
 

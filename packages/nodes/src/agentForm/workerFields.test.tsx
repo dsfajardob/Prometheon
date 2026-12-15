@@ -212,68 +212,77 @@ describe('WORKER-03 agent profile v2 fields & avatar (1440x900)', () => {
     });
   });
 
-  it('uploads and removes avatar picture in form and falls back to identicon on AgentCard', async () => {
-    const baseAgent = makeAgent();
-    const baseUiMeta = baseAgent.ui_meta;
-    if (baseUiMeta === undefined || baseUiMeta === null) {
-      throw new Error('Expected ui_meta on baseAgent fixture');
-    }
-    const withAvatar = makeAgent({
-      ui_meta: {
-        ...baseUiMeta,
-        avatar_file: 'agt_worker_01.avatar.png',
+  it('reopening a saved agent preserves env_names, context_mode, and data fields', () => {
+    const base = makeAgent();
+    if (base.ui_meta == null) throw new Error('Expected ui_meta');
+    const saved = makeAgent({
+      output_contract: {
+        kind: 'data',
+        json_schema: null,
+        fields: [
+          { name: 'score', field_type: 'number', required: true, description: 'Quality score' },
+          { name: 'summary', field_type: 'text', required: false, description: 'Short summary' },
+        ],
       },
+      ui_meta: { ...base.ui_meta, context_mode: 'resume', env_names: ['NODE_ENV', 'RUST_LOG'] },
     });
-    const onUploadAvatar = vi
-      .fn<(id: AgentId, file: File) => Promise<AgentProfile>>()
-      .mockResolvedValue(withAvatar);
-    const onDeleteAvatar = vi
-      .fn<(id: AgentId) => Promise<void>>()
-      .mockResolvedValue(undefined);
+
+    render(<AgentProfileForm initialAgent={saved} harnesses={HARNESSES} existingAgents={[saved]} onSubmit={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.getByTestId('env-name-chip-NODE_ENV')).toBeDefined();
+    expect(screen.getByTestId('env-name-chip-RUST_LOG')).toBeDefined();
+    expect(screen.getByTestId('data-field-name-0').getAttribute('value')).toBe('score');
+    expect(screen.getByTestId('data-field-name-1').getAttribute('value')).toBe('summary');
+  });
+
+  it('uploads and removes avatar without calling fetch, uses daemon avatar_file and versioned URL, and falls back to identicon', async () => {
+    const fetchSpy = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const baseAgent = makeAgent();
+    if (baseAgent.ui_meta == null) throw new Error('Expected ui_meta');
+    const withAvatar = makeAgent({
+      updated_at_utc_ms: 1700000009999,
+      ui_meta: { ...baseAgent.ui_meta, avatar_file: 'agt_worker_01.avatar.png' },
+    });
+    const onUploadAvatar = vi.fn<(id: AgentId, file: File) => Promise<AgentProfile | null>>().mockResolvedValue(withAvatar);
+    const onDeleteAvatar = vi.fn<(id: AgentId) => Promise<boolean>>().mockResolvedValue(true);
+    const resolveAvatarUrl = (id: AgentId, v: number): string => `http://127.0.0.1:4321/api/agents/${id}/avatar?v=${String(v)}`;
+    const onSubmit = vi.fn<(payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void>();
 
     render(
       <AgentProfileForm
-        initialAgent={baseAgent}
-        harnesses={HARNESSES}
-        existingAgents={[baseAgent]}
-        onUploadAvatar={onUploadAvatar}
-        onDeleteAvatar={onDeleteAvatar}
-        onSubmit={vi.fn()}
-        onCancel={vi.fn()}
+        initialAgent={baseAgent} harnesses={HARNESSES} existingAgents={[baseAgent]}
+        resolveAvatarUrl={resolveAvatarUrl} onUploadAvatar={onUploadAvatar} onDeleteAvatar={onDeleteAvatar}
+        onSubmit={onSubmit} onCancel={vi.fn()}
       />,
     );
 
-    const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'pic.png', {
-      type: 'image/png',
-    });
-    fireEvent.change(screen.getByTestId('agent-avatar-file-input'), {
-      target: { files: [pngFile] },
-    });
+    const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'local-pic.png', { type: 'image/png' });
+    fireEvent.change(screen.getByTestId('agent-avatar-file-input'), { target: { files: [pngFile] } });
 
-    await waitFor(() => {
-      expect(onUploadAvatar).toHaveBeenCalledWith('agt_worker_01', pngFile);
-    });
+    await waitFor(() => { expect(onUploadAvatar).toHaveBeenCalledWith('agt_worker_01', pngFile); });
     const previewImg = screen.getByTestId('agent-identity-icon-preview');
     expect(previewImg.tagName).toBe('IMG');
-    expect(previewImg.getAttribute('src')).toContain('/api/agents/agt_worker_01/avatar');
+    expect(previewImg.getAttribute('src')).toBe('http://127.0.0.1:4321/api/agents/agt_worker_01/avatar?v=1700000009999');
+
+    fireEvent.submit(screen.getByTestId('agent-profile-form'));
+    expect(onSubmit.mock.calls[0]?.[0]?.ui_meta?.avatar_file).toBe('agt_worker_01.avatar.png');
 
     fireEvent.click(screen.getByTestId('agent-avatar-remove-btn'));
-    await waitFor(() => {
-      expect(onDeleteAvatar).toHaveBeenCalledWith('agt_worker_01');
-    });
+    await waitFor(() => { expect(onDeleteAvatar).toHaveBeenCalledWith('agt_worker_01'); });
     expect(screen.getByTestId('agent-identity-icon-preview').tagName).not.toBe('IMG');
 
-    // AgentCard: shows <img> when ui_meta.avatar_file is set, falls back to identicon on error or when unset.
     cleanup();
-    const { rerender } = render(<AgentCard agent={withAvatar} harnesses={HARNESSES} />);
+    const { rerender } = render(<AgentCard agent={withAvatar} harnesses={HARNESSES} avatarUrl={resolveAvatarUrl(withAvatar.id, withAvatar.updated_at_utc_ms)} />);
     const cardAvatar = screen.getByTestId('agent-avatar-agt_worker_01');
     expect(cardAvatar.tagName).toBe('IMG');
-    expect(cardAvatar.getAttribute('src')).toBe('/api/agents/agt_worker_01/avatar');
-
+    expect(cardAvatar.getAttribute('src')).toBe('http://127.0.0.1:4321/api/agents/agt_worker_01/avatar?v=1700000009999');
     fireEvent.error(cardAvatar);
     expect(screen.getByTestId('agent-avatar-agt_worker_01').tagName).not.toBe('IMG');
-
+    rerender(<AgentCard agent={withAvatar} harnesses={HARNESSES} />);
+    expect(screen.getByTestId('agent-avatar-agt_worker_01').tagName).not.toBe('IMG');
     rerender(<AgentCard agent={baseAgent} harnesses={HARNESSES} />);
     expect(screen.getByTestId('agent-avatar-agt_worker_01').tagName).not.toBe('IMG');
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

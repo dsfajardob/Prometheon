@@ -20,13 +20,13 @@ import type {
 } from '@prometheon/contracts';
 import {
   Spec002ApiError,
-  createSpec003ApiClient,
   createWorkerApiClient,
   exportAgentProfileJson,
   mapApiErrorsToFields,
   parseAndValidateAgentConfigJson,
   useAgentRosterStore,
   useNavigationStore,
+  versionedAgentAvatarUrl,
 } from '@prometheon/domain';
 import type {
   HarnessConfigApiClient,
@@ -475,10 +475,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     () => workerClient ?? createWorkerApiClient(resolveApiBaseUrl()),
     [workerClient],
   );
-  const fallbackFsClient = useMemo(
-    () => createSpec003ApiClient(resolveApiBaseUrl()),
-    [],
-  );
+  const resolveAvatarUrl = (id: AgentId, updatedAtUtcMs: number): string =>
+    versionedAgentAvatarUrl(resolvedWorkerClient, id, updatedAtUtcMs);
   const [isRuntimeSettingsOpen, setIsRuntimeSettingsOpen] =
     useState<boolean>(false);
 
@@ -1335,6 +1333,9 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             serverErrors={editorServerErrors}
             submitting={submittingForm}
             configDocument={resolvedConfigDocument}
+            resolveAvatarUrl={resolveAvatarUrl}
+            onUploadAvatar={(id, file) => useAgentRosterStore.getState().uploadAgentAvatar(resolvedWorkerClient, id, file)}
+            onDeleteAvatar={(id) => useAgentRosterStore.getState().deleteAgentAvatar(resolvedWorkerClient, id)}
             onExecuteHarnessCommand={handleExecuteHarnessCommand}
             onPreviewHarnessInvocation={handlePreviewHarnessInvocation}
             onSubmit={handleFormSubmit}
@@ -1739,7 +1740,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                               harnesses={resolvedHarnesses}
                               avatarUrl={
                                 agent.ui_meta?.avatar_file
-                                  ? resolvedWorkerClient.agentAvatarUrl(agent.id)
+                                  ? resolveAvatarUrl(agent.id, agent.updated_at_utc_ms)
                                   : undefined
                               }
                               viewMode={viewMode}
@@ -2048,9 +2049,9 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         onClose={(): void => { setIsRuntimeSettingsOpen(false); }}
         harnesses={resolvedHarnesses}
         workerClient={resolvedWorkerClient}
-        onBrowseDirectory={onBrowseDirectory ?? ((p, h) => fallbackFsClient.browseDirectory(p, h))}
-        onCheckDirectory={onCheckDirectory ?? ((p) => fallbackFsClient.checkDirectory(p))}
-        onCreateDirectory={onCreateDirectory ?? ((parent, name) => fallbackFsClient.createDirectory({ parent_path: parent, name }))}
+        onBrowseDirectory={onBrowseDirectory}
+        onCheckDirectory={onCheckDirectory}
+        onCreateDirectory={onCreateDirectory}
       />
     </section>
   );

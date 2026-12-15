@@ -1,6 +1,8 @@
 import {
   buildAgentOutputContract,
   validateAgentFields,
+  validateDataFields,
+  validateEnvNames,
 } from '@prometheon/contracts';
 import type {
   AgentId,
@@ -103,12 +105,6 @@ export const KNOWN_INLINE_ERROR_FIELDS: ReadonlySet<string> = new Set([
   'budgets.max_consults',
 ]);
 
-const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const DATA_FIELD_NAME_RE = /^[a-z][a-z0-9_]*$/;
-const RESERVED_DATA_FIELDS: ReadonlySet<string> = new Set([
-  'type', 'usage', 'tool_calls', 'reasoning', 'kpis', 'brief', 'decisions',
-]);
-
 export function isKnownInlineErrorField(field: string): boolean {
   return (
     KNOWN_INLINE_ERROR_FIELDS.has(field) ||
@@ -195,6 +191,7 @@ export function createInitialFormValues(
       maxConsultsText: '',
       avatarCasHash: null,
       avatarFile: null,
+      avatarUpdatedAt: 0,
       contextMode: null,
       envNames: [],
       dataFields: [],
@@ -359,6 +356,7 @@ export function createInitialFormValues(
         : '',
     avatarCasHash: initialAgent.avatar_cas_hash ?? null,
     avatarFile: uiMeta.avatar_file ?? null,
+    avatarUpdatedAt: initialAgent.updated_at_utc_ms,
     contextMode: uiMeta.context_mode ?? null,
     envNames:
       uiMeta.env_names !== undefined && uiMeta.env_names !== null
@@ -415,42 +413,13 @@ export function validateFormValues(
     editingAgentId,
   });
 
-  const seenEnv = new Set<string>();
-  values.envNames.forEach((name, idx) => {
-    const key = `env_names[${String(idx)}]`;
-    if (name.length === 0 || name.length > 128 || !ENV_NAME_RE.test(name)) {
-      errors[key] = `Invalid environment variable name '${name}'.`;
-    } else if (seenEnv.has(name.toUpperCase())) {
-      errors[key] = `Environment variable name '${name}' is already listed.`;
-    } else {
-      seenEnv.add(name.toUpperCase());
-    }
-  });
-
-  if (values.outputKind === 'Data' && (values.dataFields.length > 0 || values.jsonSchema === null)) {
-    if (values.dataFields.length === 0) {
-      errors['output_contract.fields'] = 'Data output contract must declare at least one field.';
-    } else {
-      const seenField = new Set<string>();
-      values.dataFields.forEach((def, idx) => {
-        const nameKey = `output_contract.fields[${String(idx)}].name`;
-        if (!DATA_FIELD_NAME_RE.test(def.name)) {
-          errors[nameKey] = `Data field name '${def.name}' must use lowercase letters, digits, and underscores.`;
-        } else if (RESERVED_DATA_FIELDS.has(def.name)) {
-          errors[nameKey] = `Data field name '${def.name}' is reserved by the runtime envelope.`;
-        } else if (seenField.has(def.name)) {
-          errors[nameKey] = `Data field name '${def.name}' is already declared.`;
-        } else {
-          seenField.add(def.name);
-        }
-        if (def.description != null && /[\r\n]/.test(def.description)) {
-          errors[`output_contract.fields[${String(idx)}].description`] = 'Data field description must be a single line.';
-        }
-      });
-    }
-  }
-
-  return errors;
+  return {
+    ...errors,
+    ...validateEnvNames(values.envNames),
+    ...(values.outputKind === 'Data' && (values.dataFields.length > 0 || values.jsonSchema === null)
+      ? validateDataFields(values.dataFields)
+      : {}),
+  };
 }
 
 export function buildRuntimePayload(

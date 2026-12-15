@@ -73,13 +73,9 @@ export interface AgentProfileFormProps {
   ) => void | Promise<void>;
   readonly onCancel: () => void;
   readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
-  readonly resolveAvatarUrl?: ((agentId: AgentId) => string) | undefined;
-  readonly onUploadAvatar?:
-    | ((agentId: AgentId, file: File) => Promise<AgentProfile | null | void>)
-    | undefined;
-  readonly onDeleteAvatar?:
-    | ((agentId: AgentId) => Promise<boolean | void>)
-    | undefined;
+  readonly resolveAvatarUrl?: ((agentId: AgentId, updatedAtUtcMs: number) => string) | undefined;
+  readonly onUploadAvatar?: ((agentId: AgentId, file: File) => Promise<AgentProfile | null>) | undefined;
+  readonly onDeleteAvatar?: ((agentId: AgentId) => Promise<boolean>) | undefined;
   readonly onExecuteHarnessCommand?:
     | ((
         harnessId: HarnessId,
@@ -147,7 +143,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   // Rich editor UI state
   const [isPicturePickerOpen, setIsPicturePickerOpen] = useState<boolean>(false);
   const [uploadingAvatar, setUploadingAvatar] = useState<boolean>(false);
-  const [avatarRevision, setAvatarRevision] = useState<number>(0);
   const [isAddingFallback, setIsAddingFallback] = useState<boolean>(false);
   const [customFallbackInput, setCustomFallbackInput] = useState<string>('');
   const [isPromptLabOpen, setIsPromptLabOpen] = useState<boolean>(false);
@@ -203,7 +198,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     setLocalErrors({});
     setIsPicturePickerOpen(false);
     setUploadingAvatar(false);
-    setAvatarRevision(0);
     setIsAddingFallback(false);
     setIsPromptLabOpen(false);
     setIsBuilderOpen(false);
@@ -468,35 +462,22 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   ]);
 
   const activeAgentId: AgentId | null = isEditing ? initialAgent.id : null;
-  const baseAvatarUrl =
-    activeAgentId !== null
-      ? (resolveAvatarUrl?.(activeAgentId) ?? `/api/agents/${encodeURIComponent(activeAgentId)}/avatar`)
-      : null;
   const resolvedAvatarUrl: string | null =
-    baseAvatarUrl !== null && values.avatarFile !== null && values.avatarFile.trim().length > 0
-      ? `${baseAvatarUrl}${avatarRevision > 0 ? `?v=${String(avatarRevision)}` : ''}`
+    activeAgentId !== null &&
+    resolveAvatarUrl !== undefined &&
+    values.avatarFile !== null &&
+    values.avatarFile.trim().length > 0
+      ? resolveAvatarUrl(activeAgentId, values.avatarUpdatedAt)
       : null;
 
   async function handleUploadAvatarFile(file: File): Promise<void> {
-    if (activeAgentId === null || uploadingAvatar) return;
+    if (activeAgentId === null || uploadingAvatar || onUploadAvatar === undefined) return;
     setUploadingAvatar(true);
     clearLocalErrors(['avatar']);
     try {
-      let nextFile: string | null = file.name;
-      if (onUploadAvatar !== undefined) {
-        const updated = await onUploadAvatar(activeAgentId, file);
-        if (updated === null) return;
-        nextFile = updated?.ui_meta?.avatar_file ?? file.name;
-      } else {
-        const res = await fetch(`/api/agents/${encodeURIComponent(activeAgentId)}/avatar`, {
-          method: 'POST',
-          headers: file.type.length > 0 ? { 'Content-Type': file.type } : {},
-          body: file,
-        });
-        if (!res.ok) throw new Error((await res.text()).trim() || `Upload failed (${String(res.status)}).`);
-      }
-      setValues((prev) => ({ ...prev, avatarFile: nextFile }));
-      setAvatarRevision((prev) => prev + 1);
+      const updated = await onUploadAvatar(activeAgentId, file);
+      if (updated === null) return;
+      setValues((prev) => ({ ...prev, avatarFile: updated.ui_meta?.avatar_file ?? null, avatarUpdatedAt: updated.updated_at_utc_ms }));
     } catch (err: unknown) {
       setLocalErrors((prev) => ({ ...prev, avatar: err instanceof Error ? err.message : 'Failed to upload picture.' }));
     } finally {
@@ -505,16 +486,11 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   }
 
   async function handleRemoveAvatar(): Promise<void> {
-    if (activeAgentId === null || uploadingAvatar) return;
+    if (activeAgentId === null || uploadingAvatar || onDeleteAvatar === undefined) return;
     setUploadingAvatar(true);
     clearLocalErrors(['avatar']);
     try {
-      if (onDeleteAvatar !== undefined) {
-        if ((await onDeleteAvatar(activeAgentId)) === false) return;
-      } else {
-        const res = await fetch(`/api/agents/${encodeURIComponent(activeAgentId)}/avatar`, { method: 'DELETE' });
-        if (!res.ok) throw new Error(`Failed to remove picture (${String(res.status)}).`);
-      }
+      if (!(await onDeleteAvatar(activeAgentId))) return;
       setValues((prev) => ({ ...prev, avatarFile: null }));
     } catch (err: unknown) {
       setLocalErrors((prev) => ({ ...prev, avatar: err instanceof Error ? err.message : 'Failed to remove picture.' }));

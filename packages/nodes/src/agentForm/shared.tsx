@@ -62,6 +62,7 @@ export interface AgentFormValues {
   readonly maxConsultsText: string;
   readonly avatarCasHash: string | null;
   readonly avatarFile: string | null;
+  readonly avatarUpdatedAt: number;
   readonly contextMode: ContextMode | null;
   readonly envNames: readonly string[];
   readonly dataFields: readonly DataFieldDef[];
