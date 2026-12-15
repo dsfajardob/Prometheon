@@ -10,14 +10,16 @@ use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, ContractError, ContractResult, FlowValue, GitSnapshot,
     HarnessAdapter, HarnessRequest, NodeExecutionRequest, NodeExecutionResult, NodeExecutor,
     NodeId, NodeKind, PortId, QuotaStatus, RawLogChunk, RunEvent, RunEventSink, RunId,
-    WorktreeDriver, ports,
+    TokenUsage, WorktreeDriver, ports,
 };
 use tokio::sync::mpsc;
+
+use super::LeaseTrackingWorktreeDriver;
 
 /// [`NodeExecutor`] for CLI harness-backed `Agent` (`NodeKind::Harness`) nodes.
 pub struct AgentExecutor {
     data_dir: PathBuf,
-    worktree_driver: Arc<dyn WorktreeDriver>,
+    worktree_driver: Arc<LeaseTrackingWorktreeDriver>,
     asset_store: Arc<dyn AssetStore>,
     harness_adapter: Arc<dyn HarnessAdapter>,
     event_sink: Arc<dyn RunEventSink>,
@@ -27,7 +29,7 @@ impl AgentExecutor {
     #[must_use]
     pub fn new(
         data_dir: PathBuf,
-        worktree_driver: Arc<dyn WorktreeDriver>,
+        worktree_driver: Arc<LeaseTrackingWorktreeDriver>,
         asset_store: Arc<dyn AssetStore>,
         harness_adapter: Arc<dyn HarnessAdapter>,
         event_sink: Arc<dyn RunEventSink>,
@@ -38,6 +40,48 @@ impl AgentExecutor {
             asset_store,
             harness_adapter,
             event_sink,
+        }
+    }
+
+    async fn failed_result(
+        &self,
+        req: &NodeExecutionRequest,
+        worktree_path: Option<PathBuf>,
+        log_asset: Option<AssetHandle>,
+        token_usage: TokenUsage,
+        quota_status: QuotaStatus,
+        failure: String,
+    ) -> NodeExecutionResult {
+        let rolled_back_to_ref =
+            match (worktree_path.as_deref(), req.prev_clean_snapshot.as_ref()) {
+                (Some(wt_path), Some(prev_snap)) => match self
+                    .worktree_driver
+                    .rollback(wt_path, &prev_snap.hidden_ref)
+                    .await
+                {
+                    Ok(()) => Some(prev_snap.hidden_ref.clone()),
+                    Err(err) => {
+                        tracing::warn!(
+                            run_id = %req.run_id,
+                            node_id = %req.node.id,
+                            hidden_ref = %prev_snap.hidden_ref,
+                            error = %err,
+                            "failed to rollback worktree after execution error"
+                        );
+                        None
+                    }
+                },
+                (None, _) | (_, None) => None,
+            };
+
+        NodeExecutionResult {
+            token_usage,
+            quota_status,
+            log_asset,
+            worktree_path,
+            rolled_back_to_ref,
+            failure: Some(failure),
+            ..NodeExecutionResult::default()
         }
     }
 }
@@ -83,7 +127,8 @@ impl NodeExecutor for AgentExecutor {
         let mut worktree_path: Option<PathBuf> = None;
 
         let workdir = if let Some(base_snap) = base_workspace {
-            let reuse_existing = iteration > 1 && req.reuse_worktree.unwrap_or(false);
+            let reuse_existing =
+                iteration > 1 && self.worktree_driver.has_lease(&req.run_id, &node_id).await;
             let path = self
                 .worktree_driver
                 .acquire(&req.run_id, &node_id, &base_snap, reuse_existing)
@@ -94,7 +139,6 @@ impl NodeExecutor for AgentExecutor {
             scratch_dir.clone()
         };
 
-        // Materialize any `FlowValue::Asset` inputs into `{workdir}/.flow-inputs/{port_id}/{filename}`.
         for (port_id, value) in &req.inputs {
             match value {
                 FlowValue::Asset(handle) => {
@@ -153,7 +197,6 @@ impl NodeExecutor for AgentExecutor {
             .execute(harness_req, log_tx, req.cancel.clone())
             .await;
 
-        // Ensure all emitted log chunks are flushed before sealing or reporting state transitions.
         let _ = log_forwarder.await;
 
         let log_asset = seal_log_file_if_present(
@@ -165,20 +208,44 @@ impl NodeExecutor for AgentExecutor {
         )
         .await;
 
-        let outcome = exec_result?;
+        let outcome = match exec_result {
+            Ok(outcome) => outcome,
+            Err(ContractError::Cancelled) => return Err(ContractError::Cancelled),
+            Err(err) => {
+                return Ok(self
+                    .failed_result(
+                        &req,
+                        worktree_path,
+                        log_asset,
+                        TokenUsage::default(),
+                        QuotaStatus::Healthy,
+                        err.to_string(),
+                    )
+                    .await);
+            }
+        };
+
         let quota_exhausted = is_quota_exhausted(&outcome.quota_status);
 
-        // Treat a non-zero exit code without quota exhaustion and without structured JSON as failure.
         if outcome.exit_code != 0 && !quota_exhausted && outcome.stdout_json.is_none() {
-            return Err(ContractError::Harness(format!(
-                "harness node {} exited with status {}",
-                node_id, outcome.exit_code
-            )));
+            return Ok(self
+                .failed_result(
+                    &req,
+                    worktree_path,
+                    log_asset,
+                    outcome.token_usage,
+                    outcome.quota_status,
+                    format!(
+                        "harness node {} exited with status {}",
+                        node_id, outcome.exit_code
+                    ),
+                )
+                .await);
         }
 
         let mut outputs = BTreeMap::new();
-        let mut checkpoint_ref: Option<String> = None;
-        let mut rolled_back_to_ref: Option<String> = None;
+        let mut checkpoint_ref = None;
+        let mut rolled_back_to_ref = None;
 
         if let Some(wt_path) = worktree_path.as_deref() {
             if quota_exhausted && let Some(prev_snap) = req.prev_clean_snapshot.clone() {
@@ -207,7 +274,7 @@ impl NodeExecutor for AgentExecutor {
             }
         }
 
-        let mut first_captured_asset: Option<AssetHandle> = None;
+        let mut first_captured_asset = None;
         for captured_path in &outcome.captured_files {
             let (kind, mime) = classify_captured_file(captured_path);
             let handle = self
@@ -244,7 +311,7 @@ impl NodeExecutor for AgentExecutor {
             worktree_path,
             checkpoint_ref,
             rolled_back_to_ref,
-            break_reason: None,
+            failure: None,
         })
     }
 }

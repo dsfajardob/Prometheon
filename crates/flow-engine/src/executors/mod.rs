@@ -13,7 +13,7 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AssetStore, ContractResult, FlowGraph, FlowNode, FlowValue, GitSnapshot, HarnessAdapter,
-    NodeExecutor, NodeExecutorRegistry, NodeId, NodeKind, PortId, RunEventSink, RunId,
+    LoopPolicy, NodeExecutor, NodeExecutorRegistry, NodeId, NodeKind, PortId, RunEventSink, RunId,
     WorktreeDriver,
 };
 use tokio::sync::Mutex;
@@ -69,13 +69,16 @@ pub const fn is_visual_only_kind(kind: &NodeKind) -> bool {
     NodeKindKey::from_node_kind(kind).is_none()
 }
 
-/// Pure predicate returning `true` when `kind` is an iterative loop controller.
+/// Pure extractor returning the [`LoopPolicy`] when `kind` is an iterative loop controller.
 #[must_use]
-pub const fn is_loop_controller_kind(kind: &NodeKind) -> bool {
-    matches!(
-        NodeKindKey::from_node_kind(kind),
-        Some(NodeKindKey::LoopController)
-    )
+pub const fn loop_policy(kind: &NodeKind) -> Option<&LoopPolicy> {
+    match kind {
+        NodeKind::LoopController { policy } => Some(policy),
+        NodeKind::Start {}
+        | NodeKind::End {}
+        | NodeKind::Input { .. }
+        | NodeKind::Harness { .. } => None,
+    }
 }
 
 /// Human-readable label for any [`NodeKind`] used in validation diagnostics.
@@ -162,7 +165,7 @@ impl DefaultNodeExecutorRegistry {
     #[must_use]
     pub fn with_defaults(
         data_dir: PathBuf,
-        worktree_driver: Arc<dyn WorktreeDriver>,
+        worktree_driver: Arc<LeaseTrackingWorktreeDriver>,
         asset_store: Arc<dyn AssetStore>,
         harness_adapter: Arc<dyn HarnessAdapter>,
         event_sink: Arc<dyn RunEventSink>,
@@ -196,11 +199,6 @@ impl DefaultNodeExecutorRegistry {
         self.executors.insert(key, executor);
         self
     }
-
-    /// Removes the [`NodeExecutor`] registered for `key`, returning it if present.
-    pub fn unregister(&mut self, key: NodeKindKey) -> Option<Arc<dyn NodeExecutor>> {
-        self.executors.remove(&key)
-    }
 }
 
 impl NodeExecutorRegistry for DefaultNodeExecutorRegistry {
@@ -232,21 +230,6 @@ impl LeaseTrackingWorktreeDriver {
             .lock()
             .await
             .contains_key(&(run_id.clone(), node_id.clone()))
-    }
-
-    pub async fn path_for(&self, run_id: &RunId, node_id: &NodeId) -> Option<PathBuf> {
-        self.leases
-            .lock()
-            .await
-            .get(&(run_id.clone(), node_id.clone()))
-            .cloned()
-    }
-
-    pub async fn record_lease(&self, run_id: &RunId, node_id: &NodeId, path: PathBuf) {
-        self.leases
-            .lock()
-            .await
-            .insert((run_id.clone(), node_id.clone()), path);
     }
 
     pub async fn snapshot_for_run(&self, run_id: &RunId) -> BTreeMap<NodeId, PathBuf> {

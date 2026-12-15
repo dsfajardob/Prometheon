@@ -11,15 +11,15 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentId, AgentInvocation, AgentToolCall, AgentToolName, AgentToolResult, AssetHandle,
-    AssetKind, Blake3Hash, BreakReason, CardId, CardWorktree, CliProviderId, DeliverRequest,
-    DeliveryOutcome, DeliveryRecord, DetectedProvider, DiffSummary, EffortLevel, EnvChanges,
-    EventFilter, ExecuteHarnessCommandResponse, ExecutionContext, FlowConfigFile, FlowGraph,
-    FlowNode, FlowValue, GitIdentity, GitSnapshot, HarnessCapabilities, HarnessClassDescriptor,
-    HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessId,
-    HarnessReportSection, HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent,
-    NodeId, NodeKind, OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus,
-    RawLogChunk, RunEvent, RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent,
-    StreamSource, TakeBackOutcome, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring,
+    AssetKind, Blake3Hash, CardId, CardWorktree, CliProviderId, DeliverRequest, DeliveryOutcome,
+    DeliveryRecord, DetectedProvider, DiffSummary, EffortLevel, EnvChanges, EventFilter,
+    ExecuteHarnessCommandResponse, FlowConfigFile, FlowGraph, FlowNode, FlowValue, GitIdentity,
+    GitSnapshot, HarnessCapabilities, HarnessClassDescriptor, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessId, HarnessReportSection,
+    HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
+    OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent,
+    RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource,
+    TakeBackOutcome, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring,
 };
 
 #[derive(Debug, Error)]
@@ -129,14 +129,6 @@ pub trait HarnessAdapter: Send + Sync {
     ) -> ContractResult<HarnessOutcome>;
 }
 
-/// Snapshot supplied to a loop controller executor when evaluating end-of-round loop break rules.
-#[derive(Clone, Debug)]
-pub struct LoopEvaluationInput {
-    pub context: ExecutionContext,
-    pub entry_value: FlowValue,
-    pub evaluation_outputs: BTreeMap<PortId, FlowValue>,
-}
-
 #[derive(Clone, Debug)]
 pub struct NodeExecutionRequest {
     pub run_id: RunId,
@@ -145,30 +137,6 @@ pub struct NodeExecutionRequest {
     pub inputs: BTreeMap<PortId, FlowValue>,
     pub cancel: CancellationToken,
     pub prev_clean_snapshot: Option<GitSnapshot>,
-    pub reuse_worktree: Option<bool>,
-    pub loop_evaluation: Option<LoopEvaluationInput>,
-}
-
-impl NodeExecutionRequest {
-    #[must_use]
-    pub fn new(
-        run_id: RunId,
-        node: FlowNode,
-        iteration: u32,
-        inputs: BTreeMap<PortId, FlowValue>,
-        cancel: CancellationToken,
-    ) -> Self {
-        Self {
-            run_id,
-            node,
-            iteration,
-            inputs,
-            cancel,
-            prev_clean_snapshot: None,
-            reuse_worktree: None,
-            loop_evaluation: None,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -180,7 +148,7 @@ pub struct NodeExecutionResult {
     pub worktree_path: Option<PathBuf>,
     pub checkpoint_ref: Option<String>,
     pub rolled_back_to_ref: Option<String>,
-    pub break_reason: Option<BreakReason>,
+    pub failure: Option<String>,
 }
 
 #[async_trait]
