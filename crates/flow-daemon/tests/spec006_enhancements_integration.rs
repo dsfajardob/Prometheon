@@ -67,7 +67,7 @@ impl CliProviderDetector for StubDetector {
                     "/usr/local/bin/{}",
                     provider.binary_name()
                 ))),
-                catalog_models: provider.catalog_models(),
+                catalog_models: Vec::new(),
             })
             .collect()
     }

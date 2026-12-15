@@ -12,6 +12,7 @@ import type {
   EffortLevel,
   ExecuteHarnessCommandRequest,
   ExecuteHarnessCommandResponse,
+  HarnessClassDescriptor,
   OutputContract,
   ProjectId,
   UpdateAgentProfileRequest,
@@ -21,6 +22,7 @@ import {
   buildAgentConfigFileDocument,
   defaultDefinitionRegistry,
   getHarnessClass,
+  listCliHarnessClasses,
   mapApiErrorsToFields,
   useAgentRosterStore,
   useNavigationStore,
@@ -431,7 +433,10 @@ function buildDraftAgentFromDescription(
   const providerId = resolveProviderFromDescription(lower, providers);
   const detectedProvider = providers.find((p) => p.id === providerId);
   const defaultModel =
-    detectedProvider?.catalog_models[0]?.id ?? 'claude-sonnet-4-6';
+    detectedProvider?.catalog_models[0]?.id ??
+    defaultDefinitionRegistry.getHarness(providerId)?.default_model ??
+    defaultDefinitionRegistry.getHarness(providerId)?.models[0]?.id ??
+    '';
 
   const now = Date.now();
   const baseUi = createDefaultAgentUiMetadata();
@@ -532,6 +537,10 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     readonly agentId: AgentId;
     readonly doc: AgentConfigFileDocument;
   } | null>(null);
+  const [loadedHarnessesState, setLoadedHarnessesState] = useState<{
+    readonly client: HarnessConfigApiClient;
+    readonly descriptors: readonly HarnessClassDescriptor[];
+  } | null>(null);
 
   if (lastAgentsProp !== agents) {
     setLastAgentsProp(agents);
@@ -602,6 +611,37 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     }
     return [...byId.values()];
   }, [agents, sessionImportedAgents]);
+
+  const isEditorOpen = editorState !== null;
+
+  useEffect(() => {
+    if (!isEditorOpen || harnessClient === undefined) {
+      return undefined;
+    }
+    let cancelled = false;
+    void harnessClient
+      .listHarnesses()
+      .then((descriptors) => {
+        if (!cancelled && descriptors.length > 0) {
+          setLoadedHarnessesState({ client: harnessClient, descriptors });
+        }
+      })
+      .catch((): void => {
+        // Offline fallback uses shipped harness descriptors below.
+      });
+    return (): void => {
+      cancelled = true;
+    };
+  }, [isEditorOpen, harnessClient]);
+
+  const resolvedHarnessDescriptors = useMemo<readonly HarnessClassDescriptor[]>(
+    () =>
+      loadedHarnessesState !== null &&
+      loadedHarnessesState.client === harnessClient
+        ? loadedHarnessesState.descriptors
+        : listCliHarnessClasses().map((harness) => harness.toDescriptor()),
+    [loadedHarnessesState, harnessClient],
+  );
 
   const editingAgentId: AgentId | null =
     editorState !== null && editorState.mode === 'edit'
@@ -1255,6 +1295,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             serverErrors={editorServerErrors}
             submitting={submittingForm}
             configDocument={resolvedConfigDocument}
+            harnessDescriptors={resolvedHarnessDescriptors}
             onExecuteHarnessCommand={handleExecuteHarnessCommand}
             onSubmit={handleFormSubmit}
             onCancel={handleCloseEditor}

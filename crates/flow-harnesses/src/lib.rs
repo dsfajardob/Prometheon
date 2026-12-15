@@ -19,7 +19,7 @@ pub mod runner;
 
 pub use classes::{
     AntigravityHarness, ClaudeCodeHarness, CodexHarness, HermesHarness, OpenCodeHarness, PiHarness,
-    all_harness_backends, all_harness_descriptors, harness_backend_for,
+    all_harness_backends, all_harness_descriptors, execute_harness_command, harness_backend_for,
 };
 
 pub use coalescer::{CoalescedLogFrame, LOG_COALESCE_INTERVAL_MS, spawn_log_coalescer};

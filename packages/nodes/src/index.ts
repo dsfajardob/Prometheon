@@ -76,7 +76,6 @@ export {
   getDefaultProviderDisplayName,
   getHarnessClassNameForProvider,
   getOutputKindBadgeStyle,
-  getPersonalizedCommandsForProvider,
   isAgentCliMissing,
   runFallbackHarnessCommand,
 } from './agentHelpers';

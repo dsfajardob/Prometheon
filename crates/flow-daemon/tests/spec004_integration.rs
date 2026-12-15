@@ -66,7 +66,7 @@ impl CliProviderDetector for ConfigurableProviderDetector {
                     installed: true,
                     version: Some("1.0.0-stub".to_owned()),
                     resolved_path,
-                    catalog_models: provider.catalog_models(),
+                    catalog_models: Vec::new(),
                 }
             })
             .collect()

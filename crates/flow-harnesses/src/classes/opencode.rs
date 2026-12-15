@@ -2,7 +2,7 @@ use flow_contracts::{
     AgentInvocation, CliHarnessBackend, CliProviderId, HarnessCommandLine, HarnessCommandSpec,
 };
 
-use super::{command_spec, impl_cli_harness_backend, push_optional_flags};
+use super::{impl_cli_harness_backend, push_optional_flags};
 
 /// Concrete `CliHarnessBackend` implementation for OpenCode (`opencode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,43 +36,7 @@ impl_cli_harness_backend! {
         }
 
         fn supported_commands(&self) -> Vec<HarnessCommandSpec> {
-            vec![
-                command_spec(
-                    "/status",
-                    "OpenCode Status",
-                    "Inspect active OpenCode session and local model runtime",
-                    "opencode status",
-                    true,
-                ),
-                command_spec(
-                    "/usage",
-                    "Usage & Tokens",
-                    "Show OpenCode token consumption and quota windows",
-                    "opencode usage",
-                    true,
-                ),
-                command_spec(
-                    "/models",
-                    "Available Models",
-                    "List OpenCode local and host-configured models",
-                    "opencode models",
-                    true,
-                ),
-                command_spec(
-                    "/sessions",
-                    "List Sessions",
-                    "Inspect stored OpenCode sessions",
-                    "opencode sessions",
-                    true,
-                ),
-                command_spec(
-                    "/share",
-                    "Export Session",
-                    "Preview or export local OpenCode session summary",
-                    "opencode share",
-                    true,
-                ),
-            ]
+            Vec::new()
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {

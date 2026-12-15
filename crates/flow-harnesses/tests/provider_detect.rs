@@ -14,7 +14,7 @@ use std::{
 use flow_contracts::{
     ALL_CLI_PROVIDERS, AgentInvocation, CliHarnessBackend, CliProviderDetector, CliProviderId,
     ConversationMode, DetectedProvider, EffortLevel, HarnessAdapter, HarnessRequest, NodeId,
-    QuotaStatus, RawLogChunk, RunId, TokenUsage, ToolPermissions, static_catalog_models,
+    QuotaStatus, RawLogChunk, RunId, TokenUsage, ToolPermissions,
 };
 use flow_harnesses::{
     ClaudeCodeHarness, DEFAULT_CACHE_TTL, HeadlessHarnessAdapter, HostCliProviderDetector,
@@ -273,7 +273,7 @@ async fn caches_detection_results_for_ttl_and_honors_force_refresh()
 }
 
 #[tokio::test]
-async fn all_six_providers_expose_metadata_and_expected_catalog_models()
+async fn all_six_providers_expose_metadata_in_provider_order()
 -> Result<(), Box<dyn std::error::Error>> {
     let tmp = TempDir::new()?;
     let empty_dir = tmp.path().join("empty");
@@ -294,58 +294,8 @@ async fn all_six_providers_expose_metadata_and_expected_catalog_models()
     for entry in &detected {
         assert_eq!(entry.display_name, entry.id.display_name());
         assert_eq!(entry.binary_name, entry.id.binary_name());
-        assert!(
-            !entry.catalog_models.is_empty(),
-            "provider {:?} must expose a non-empty model catalog",
-            entry.id
-        );
-        assert_eq!(entry.catalog_models, static_catalog_models(entry.id));
+        assert!(entry.catalog_models.is_empty());
     }
-
-    // Spot-check expected effort matrices on flagship vs lightweight models.
-    let claude = find_provider(&detected, CliProviderId::ClaudeCode)?;
-    let opus = claude
-        .catalog_models
-        .iter()
-        .find(|m| m.id == "claude-opus-4-6")
-        .ok_or("missing claude-opus-4-6 in catalog")?;
-    assert_eq!(
-        opus.supported_efforts,
-        vec![
-            EffortLevel::Low,
-            EffortLevel::Medium,
-            EffortLevel::High,
-            EffortLevel::Max,
-        ]
-    );
-    let haiku = claude
-        .catalog_models
-        .iter()
-        .find(|m| m.id == "claude-haiku-4-5")
-        .ok_or("missing claude-haiku-4-5 in catalog")?;
-    assert!(haiku.supported_efforts.is_empty());
-
-    let codex = find_provider(&detected, CliProviderId::Codex)?;
-    let gpt54 = codex
-        .catalog_models
-        .iter()
-        .find(|m| m.id == "gpt-5.4")
-        .ok_or("missing gpt-5.4 in catalog")?;
-    assert!(gpt54.supported_efforts.contains(&EffortLevel::Max));
-    let codex_mini = codex
-        .catalog_models
-        .iter()
-        .find(|m| m.id == "gpt-5.3-codex-mini")
-        .ok_or("missing gpt-5.3-codex-mini in catalog")?;
-    assert!(codex_mini.supported_efforts.is_empty());
-
-    let agy = find_provider(&detected, CliProviderId::Antigravity)?;
-    let gemini_pro = agy
-        .catalog_models
-        .iter()
-        .find(|m| m.id == "gemini-3.1-pro")
-        .ok_or("missing gemini-3.1-pro in catalog")?;
-    assert!(gemini_pro.supported_efforts.contains(&EffortLevel::Max));
 
     Ok(())
 }
