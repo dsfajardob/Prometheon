@@ -6,7 +6,7 @@
 )]
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -17,6 +17,7 @@ use flow_contracts::{
 };
 use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
+use tokio::io::AsyncWriteExt;
 
 mod embedded_fallback {
     include!(concat!(env!("OUT_DIR"), "/embedded_definitions.rs"));
@@ -159,6 +160,151 @@ pub fn load_session_definition_entries() -> Vec<(String, String)> {
     load_session_definition_entries_from(None)
 }
 
+/// Atomically writes `contents` to `path` via a sibling `.tmp` file synced to disk.
+pub(crate) async fn atomic_write_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("definition.json");
+    let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .await?;
+    file.write_all(contents.as_bytes()).await?;
+    file.sync_all().await?;
+    drop(file);
+    if let Err(err) = tokio::fs::rename(&tmp_path, path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Restores `path` to `previous` (or deletes `path` when `previous` is `None`) if a subsequent
+/// index-row database write fails.
+pub(crate) async fn rollback_file(path: &Path, previous: Option<&str>) {
+    match previous {
+        Some(prev) => {
+            let _ = atomic_write_file(path, prev).await;
+        }
+        None => {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
+}
+
+/// Computes the BLAKE3 lowercase hex digest of a raw JSON definition string.
+#[must_use]
+pub fn content_hash(raw: &str) -> String {
+    blake3::hash(raw.as_bytes()).to_hex().to_string()
+}
+
+fn json_stem(file_name: &str) -> Option<&str> {
+    if file_name.starts_with('.') {
+        return None;
+    }
+    let path = Path::new(file_name);
+    if path.extension().and_then(|e| e.to_str()) != Some("json") {
+        return None;
+    }
+    path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty())
+}
+
+/// Collects candidate `(label, raw_json)` definition sources keyed by `.json` filename stem,
+/// overlaying user files in `user_dir` over `shipped` entries so user files win by `id`.
+/// An unreadable user file logs one warning and inserts `None` so callers keep any prior row.
+#[must_use]
+pub fn collect_definition_sources(
+    shipped: Vec<(String, String)>,
+    user_dir: Option<&Path>,
+) -> BTreeMap<String, Option<(String, String)>> {
+    let mut by_stem: BTreeMap<String, Option<(String, String)>> = BTreeMap::new();
+    for (file_name, raw_json) in shipped {
+        if let Some(stem) = json_stem(&file_name) {
+            by_stem.insert(stem.to_owned(), Some((file_name, raw_json)));
+        }
+    }
+    if let Some(dir) = user_dir
+        && let Ok(entries) = std::fs::read_dir(dir)
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            let Some(stem) = json_stem(&name_str) else {
+                continue;
+            };
+            if !path.is_file() {
+                continue;
+            }
+            let stem_owned = stem.to_owned();
+            match std::fs::read_to_string(&path) {
+                Ok(contents) => {
+                    by_stem.insert(stem_owned, Some((path.display().to_string(), contents)));
+                }
+                Err(err) => {
+                    tracing::warn!(path = %path.display(), error = %err, "failed to read definition json file");
+                    by_stem.insert(stem_owned, None);
+                }
+            }
+        }
+    }
+    by_stem
+}
+
+fn validate_json_def_entry<T: DeserializeOwned, U>(
+    file_name: &str,
+    raw_json: &str,
+    validate: impl FnOnce(&str, T) -> Result<U, String>,
+) -> Option<U> {
+    if let Some(pattern) = detect_secret_pattern(raw_json) {
+        tracing::warn!(
+            file = %file_name,
+            pattern,
+            "skipping definition json containing forbidden secret pattern"
+        );
+        return None;
+    }
+    let parsed: T = match serde_json::from_str(raw_json) {
+        Ok(value) => value,
+        Err(err) => {
+            tracing::warn!(file = %file_name, error = %err, "skipping malformed definition json");
+            return None;
+        }
+    };
+    match validate(file_name, parsed) {
+        Ok(validated) => Some(validated),
+        Err(err) => {
+            tracing::warn!(file = %file_name, error = %err, "skipping invalid definition json");
+            None
+        }
+    }
+}
+
+/// Validates a single definition source whose JSON `id_of` must equal `stem`, logging at most
+/// one warning when skipped.
+#[must_use]
+pub fn validate_definition_source<T: DeserializeOwned, U>(
+    stem: &str,
+    label: &str,
+    raw_json: &str,
+    id_of: impl FnOnce(&T) -> &str,
+    validate: impl FnOnce(T) -> Result<U, String>,
+) -> Option<U> {
+    validate_json_def_entry(label, raw_json, |_label, parsed: T| {
+        let id = id_of(&parsed);
+        if id != stem {
+            return Err(format!("file stem '{stem}' does not match definition id '{id}'"));
+        }
+        validate(parsed)
+    })
+}
+
 /// Parses and validates `(file_name, raw_json)` definition entries, skipping any entry with
 /// forbidden secrets, malformed JSON, or validation errors (logging a warning for each).
 #[must_use]
@@ -168,26 +314,8 @@ pub fn parse_json_defs<T: DeserializeOwned, U>(
 ) -> Vec<(String, U, String)> {
     let mut out = Vec::with_capacity(entries.len());
     for (file_name, raw_json) in entries {
-        if let Some(pattern) = detect_secret_pattern(&raw_json) {
-            tracing::warn!(
-                file = %file_name,
-                pattern,
-                "skipping definition json containing forbidden secret pattern"
-            );
-            continue;
-        }
-        let parsed: T = match serde_json::from_str(&raw_json) {
-            Ok(value) => value,
-            Err(err) => {
-                tracing::warn!(file = %file_name, error = %err, "skipping malformed definition json");
-                continue;
-            }
-        };
-        match validate(&file_name, parsed) {
-            Ok(validated) => out.push((file_name, validated, raw_json)),
-            Err(err) => {
-                tracing::warn!(file = %file_name, error = %err, "skipping invalid definition json");
-            }
+        if let Some(validated) = validate_json_def_entry(&file_name, &raw_json, &validate) {
+            out.push((file_name, validated, raw_json));
         }
     }
     out

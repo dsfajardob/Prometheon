@@ -353,16 +353,9 @@ async fn seed_defaults_creates_all_defined_agents_is_idempotent_and_writes_confi
         assert!(config_agents.iter().any(|a| a.id.as_str() == bonus_id));
     }
 
-    // Exactly expected.config_file .json files exist in {data_dir}/agents/
-    let agents_dir = data_dir.path().join("agents");
-    let mut disk_json_count = 0usize;
-    let mut entries = tokio::fs::read_dir(&agents_dir).await?;
-    while let Some(entry) = entries.next_entry().await? {
-        if entry.path().extension().and_then(|e| e.to_str()) == Some("json") {
-            disk_json_count += 1;
-        }
-    }
-    assert_eq!(disk_json_count, expected.config_file);
+    // Seeding shipped defaults populates the SQLite index directly from `definitions/agents/`
+    // without copying shipped definitions into `{data_dir}/agents/`.
+    assert!(!data_dir.path().join("agents").exists());
 
     daemon.shutdown().await;
     Ok(())
@@ -722,6 +715,253 @@ async fn invocation_preview_builds_command_line_and_rejects_unknown_harness() ->
     .await?;
     assert_eq!(missing_status, StatusCode::NOT_FOUND);
     assert!(err.detail.contains("MysteryCli"));
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[derive(Clone, Default)]
+struct WarnCapture(Arc<std::sync::Mutex<Vec<u8>>>);
+
+struct SharedVecWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for SharedVecWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if let Ok(mut g) = self.0.lock() {
+            g.extend_from_slice(buf);
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for WarnCapture {
+    type Writer = SharedVecWriter;
+    fn make_writer(&'a self) -> Self::Writer {
+        SharedVecWriter(Arc::clone(&self.0))
+    }
+}
+
+fn agent_main_prompt(profile: &AgentProfile) -> Option<&str> {
+    match &profile.runtime {
+        AgentRuntimeConfig::CliHarness { main_prompt, .. } => Some(main_prompt.as_str()),
+        AgentRuntimeConfig::CustomProgram { .. } => None,
+    }
+}
+
+#[tokio::test]
+async fn definition_files_are_truth_across_restarts_edits_deletes_shipped_updates_and_invalid_edits()
+-> TestResult {
+    if std::env::var_os("PROMETHEON_FND93_CHILD").is_none() {
+        let child_tmp = TempDir::new()?;
+        let (defs_dir, fake_bin) = (child_tmp.path().join("defs"), child_tmp.path().join("bin"));
+        let src_defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions");
+        for sub in ["agents", "flows", "harnesses", "sessions"] {
+            std::fs::create_dir_all(defs_dir.join(sub))?;
+            for entry in std::fs::read_dir(src_defs.join(sub))? {
+                let entry = entry?;
+                if entry.path().is_file() {
+                    std::fs::copy(entry.path(), defs_dir.join(sub).join(entry.file_name()))?;
+                }
+            }
+        }
+        std::fs::create_dir_all(&fake_bin)?;
+        for name in ["git", "claude", "codex", "agy", "pi", "hermes", "opencode"] {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let p = fake_bin.join(name);
+                std::fs::write(&p, format!("#!/bin/sh\necho '{name} 1.0.0-fake'\n"))?;
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))?;
+            }
+            #[cfg(windows)]
+            std::fs::write(fake_bin.join(format!("{name}.cmd")), format!("@echo {name} 1.0.0-fake\r\n"))?;
+        }
+        let new_path = std::env::join_paths(
+            std::iter::once(fake_bin)
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+        )?;
+        let out = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "definition_files_are_truth_across_restarts_edits_deletes_shipped_updates_and_invalid_edits", "--nocapture"])
+            .env("PATH", new_path)
+            .env("FLOW_DEFINITIONS_DIR", &defs_dir)
+            .env("PROMETHEON_FND93_CHILD", "1")
+            .output()?;
+        if !out.status.success() {
+            return Err(format!("child failed:\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).into());
+        }
+        return Ok(());
+    }
+
+    let capture = WarnCapture::default();
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .without_time()
+        .with_ansi(false)
+        .with_writer(capture.clone())
+        .try_init();
+
+    let defs_dir = PathBuf::from(std::env::var_os("FLOW_DEFINITIONS_DIR").ok_or("no defs dir")?);
+    let data_tmp = TempDir::new()?;
+    let data_dir = data_tmp.path().to_path_buf();
+    let cfg = DaemonConfig { data_dir: data_dir.clone(), port: 0, max_concurrency: 2, ..DaemonConfig::default() };
+
+    let d1 = start_daemon(cfg.clone()).await?;
+    assert_eq!(d1.state().provider_cache.get().await.len(), 6);
+    let make_req = |name: &str, prompt: &str, bk: Option<AgentBackingKind>| CreateAgentProfileRequest {
+        project_id: None,
+        name: name.to_owned(),
+        role: "Engineer".to_owned(),
+        avatar_cas_hash: None,
+        runtime: AgentRuntimeConfig::CliHarness {
+            provider: HarnessId::new("ClaudeCode"),
+            model: "claude-sonnet-4-6".to_owned(),
+            effort: Some(EffortId::new("high")),
+            system_prompt: "Strict.".to_owned(),
+            main_prompt: prompt.to_owned(),
+            tools: ToolPermissions { read: true, edit: true, shell: false, web: false, library_item_ids: vec![] },
+        },
+        output_contract: OutputContract::Any,
+        budgets: InvocationBudgets { timeout_secs: nz(120), max_turns: None, max_consults: None },
+        ui_meta: bk.map(|backing_kind| AgentUiMetadata { backing_kind: Some(backing_kind), ..AgentUiMetadata::default() }),
+    };
+
+    let (_, user_agent): (_, AgentProfile) = send_json(&d1, Method::POST, "/api/agents", Some(serde_json::to_value(make_req("User Agent", "USER_V1", None))?)).await?;
+    let (_, raw_agent): (_, AgentProfile) = send_json(&d1, Method::POST, "/api/agents", Some(serde_json::to_value(make_req("Raw CLI User", "RAW_V1", Some(AgentBackingKind::CliHarnessClass)))?)).await?;
+    let (user_agent_file, raw_agent_file) = (agent_config_path(&data_dir, &user_agent.id), agent_config_path(&data_dir, &raw_agent.id));
+    assert!(user_agent_file.is_file() && raw_agent_file.is_file());
+
+    let (_, shipped_fe): (_, AgentProfile) = send_json(&d1, Method::GET, "/api/agents/agt_starter_frontend", None).await?;
+    let mut fe_rt = shipped_fe.runtime.clone();
+    if let AgentRuntimeConfig::CliHarness { ref mut main_prompt, .. } = fe_rt {
+        *main_prompt = "USER_FE_OVERRIDE".to_owned();
+    }
+    let (fe_st, _): (_, AgentProfile) = send_json(&d1, Method::PUT, "/api/agents/agt_starter_frontend", Some(serde_json::to_value(UpdateAgentProfileRequest {
+        name: shipped_fe.name, role: shipped_fe.role, avatar_cas_hash: None, runtime: fe_rt,
+        output_contract: shipped_fe.output_contract, budgets: shipped_fe.budgets, ui_meta: shipped_fe.ui_meta,
+    })?)).await?;
+    assert_eq!(fe_st, StatusCode::OK);
+
+    let (_, tpls): (_, Vec<FlowGraph>) = send_json(&d1, Method::GET, "/api/flow-graph-templates", None).await?;
+    let base_tpl = tpls.first().ok_or("no template")?.clone();
+    for (fid, name) in [("flw_user_edit", "Flow V1"), ("flw_user_delete", "Delete Me")] {
+        let mut flow = base_tpl.clone();
+        flow.id = flow_contracts::FlowId::from(fid);
+        flow.name = name.to_owned();
+        if let Some(ref mut meta) = flow.ui_meta { meta.is_template = false; }
+        assert_eq!(send_json::<FlowGraph>(&d1, Method::PUT, &format!("/api/flows/{fid}"), Some(serde_json::to_value(&flow)?)).await?.0, StatusCode::OK);
+    }
+    let edit_flow_file = flow_daemon::flow_configs::flow_config_path(&data_dir, &flow_contracts::FlowId::from("flw_user_edit"));
+    let del_flow_file = flow_daemon::flow_configs::flow_config_path(&data_dir, &flow_contracts::FlowId::from("flw_user_delete"));
+    d1.shutdown().await;
+
+    // Edit user agent + flow files, delete one user flow file, and edit shipped definitions between starts.
+    let mut u_cfg: AgentConfigFile = serde_json::from_str(&std::fs::read_to_string(&user_agent_file)?)?;
+    u_cfg.main_prompt = "USER_EDITED_V2".to_owned();
+    std::fs::write(&user_agent_file, serde_json::to_string_pretty(&u_cfg)?)?;
+
+    let mut f_cfg: flow_contracts::FlowConfigFile = serde_json::from_str(&std::fs::read_to_string(&edit_flow_file)?)?;
+    f_cfg.name = "Flow Edited V2".to_owned();
+    std::fs::write(&edit_flow_file, serde_json::to_string_pretty(&f_cfg)?)?;
+    std::fs::remove_file(&del_flow_file)?;
+
+    for (id, prompt) in [("agt_starter_backend", "SHIPPED_BE_V2"), ("agt_starter_frontend", "SHIPPED_FE_IGNORED")] {
+        let p = defs_dir.join("agents").join(format!("{id}.json"));
+        let mut c: AgentConfigFile = serde_json::from_str(&std::fs::read_to_string(&p)?)?;
+        c.main_prompt = prompt.to_owned();
+        std::fs::write(&p, serde_json::to_string_pretty(&c)?)?;
+    }
+    let tpl_p = defs_dir.join("flows/tpl_direct_cli_harness.json");
+    let mut tpl_c: flow_contracts::FlowConfigFile = serde_json::from_str(&std::fs::read_to_string(&tpl_p)?)?;
+    tpl_c.name = "Shipped Template V2".to_owned();
+    std::fs::write(&tpl_p, serde_json::to_string_pretty(&tpl_c)?)?;
+
+    let d2 = start_daemon(cfg.clone()).await?;
+    assert_eq!(agent_main_prompt(&send_json::<AgentProfile>(&d2, Method::GET, &format!("/api/agents/{}", user_agent.id), None).await?.1), Some("USER_EDITED_V2"));
+    assert_eq!(send_json::<FlowGraph>(&d2, Method::GET, "/api/flows/flw_user_edit", None).await?.1.name, "Flow Edited V2");
+    assert_eq!(send_raw(&d2, Method::GET, "/api/flows/flw_user_delete", None).await?.0, StatusCode::NOT_FOUND);
+    assert_eq!(agent_main_prompt(&send_json::<AgentProfile>(&d2, Method::GET, "/api/agents/agt_starter_backend", None).await?.1), Some("SHIPPED_BE_V2"));
+    assert_eq!(agent_main_prompt(&send_json::<AgentProfile>(&d2, Method::GET, "/api/agents/agt_starter_frontend", None).await?.1), Some("USER_FE_OVERRIDE"));
+    assert_eq!(send_json::<Vec<FlowGraph>>(&d2, Method::GET, "/api/flow-graph-templates", None).await?.1.iter().find(|g| g.id.as_str() == "tpl_direct_cli_harness").map(|g| g.name.as_str()), Some("Shipped Template V2"));
+    let got_raw: AgentProfile = send_json(&d2, Method::GET, &format!("/api/agents/{}", raw_agent.id), None).await?.1;
+    assert_eq!(got_raw.ui_meta.as_ref().and_then(|m| m.backing_kind), Some(AgentBackingKind::CliHarnessClass));
+    assert_eq!(agent_main_prompt(&got_raw), Some("RAW_V1"));
+    d2.shutdown().await;
+
+    // Delete user agent file and corrupt raw agent + flow files; next start drops deleted row, keeps old valid rows, and logs one warning each.
+    std::fs::remove_file(&user_agent_file)?;
+    std::fs::write(&raw_agent_file, r#"{"secret":"sk-ant-forbidden-key-123456"}"#)?;
+    std::fs::write(&edit_flow_file, "{ malformed flow json")?;
+    if let Ok(mut g) = capture.0.lock() { g.clear(); }
+
+    let d3 = start_daemon(cfg).await?;
+    assert_eq!(send_raw(&d3, Method::GET, &format!("/api/agents/{}", user_agent.id), None).await?.0, StatusCode::NOT_FOUND);
+    assert_eq!(agent_main_prompt(&send_json::<AgentProfile>(&d3, Method::GET, &format!("/api/agents/{}", raw_agent.id), None).await?.1), Some("RAW_V1"));
+    assert_eq!(send_json::<FlowGraph>(&d3, Method::GET, "/api/flows/flw_user_edit", None).await?.1.name, "Flow Edited V2");
+
+    let warn_text = String::from_utf8_lossy(&capture.0.lock().map(|g| g.clone()).unwrap_or_default()).into_owned();
+    let raw_fname = format!("{}.json", raw_agent.id);
+    assert_eq!(warn_text.lines().filter(|l| l.contains(&raw_fname)).count(), 1, "warnings:\n{warn_text}");
+    assert_eq!(warn_text.lines().filter(|l| l.contains("flw_user_edit.json")).count(), 1, "warnings:\n{warn_text}");
+    d3.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn file_first_write_failure_preserves_db_and_legacy_db_gains_content_hash() -> TestResult {
+    use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
+
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    tokio::fs::create_dir_all(data_dir.join("agents")).await?;
+
+    let legacy_pool = SqlitePool::connect_with(
+        SqliteConnectOptions::new().filename(data_dir.join("state.db")).create_if_missing(true),
+    ).await?;
+    sqlx::raw_sql(
+        "CREATE TABLE flows (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, \
+         graph_json TEXT NOT NULL, node_count INTEGER NOT NULL, edge_count INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL); \
+         CREATE TABLE agent_profiles (id TEXT PRIMARY KEY, project_id TEXT, name TEXT NOT NULL, \
+         name_lower TEXT GENERATED ALWAYS AS (LOWER(name)) STORED, role TEXT NOT NULL, avatar_cas_hash TEXT, \
+         runtime_json TEXT NOT NULL, output_contract_json TEXT NOT NULL, budgets_json TEXT NOT NULL, \
+         created_at_utc_ms INTEGER NOT NULL, updated_at_utc_ms INTEGER NOT NULL); \
+         INSERT INTO agent_profiles (id, project_id, name, role, runtime_json, output_contract_json, budgets_json, created_at_utc_ms, updated_at_utc_ms) \
+         VALUES ('agt_legacy_row', NULL, 'Legacy Row', 'Dev', \
+         '{\"runtime_kind\":\"cli_harness\",\"provider\":\"ClaudeCode\",\"model\":\"claude-sonnet-4-6\",\"effort\":null,\"system_prompt\":\"\",\"main_prompt\":\"STALE_DB_PROMPT\",\"tools\":{\"read\":true,\"edit\":false,\"shell\":false,\"web\":false,\"library_item_ids\":[]}}', \
+         '{\"kind\":\"any\"}', '{\"timeout_secs\":60}', 1000, 1000);",
+    ).execute(&legacy_pool).await?;
+    legacy_pool.close().await;
+
+    let file_truth = serde_json::json!({
+        "schema_version": 1, "agent_id": "agt_legacy_row", "name": "Legacy Row", "role": "Dev",
+        "category": "Dev", "backing_kind": "ConfigFile", "harness_class": "ClaudeCodeHarness",
+        "provider": "ClaudeCode", "model": "claude-sonnet-4-6", "effort": null,
+        "system_prompt": "", "main_prompt": "FILE_TRUTH_PROMPT", "output_contract": { "kind": "any" },
+        "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] },
+        "fallback_models": [], "fallback_when_judging": false, "capabilities": [], "budgets": { "timeout_secs": 60 }
+    });
+    tokio::fs::write(agent_config_path(&data_dir, &flow_contracts::AgentId::new("agt_legacy_row")), serde_json::to_string_pretty(&file_truth)?).await?;
+
+    let daemon = start_spec004_daemon(&data_dir, None).await?;
+    let (_, upgraded): (_, AgentProfile) = send_json(&daemon, Method::GET, "/api/agents/agt_legacy_row", None).await?;
+    assert_eq!(agent_main_prompt(&upgraded), Some("FILE_TRUTH_PROMPT"));
+
+    tokio::fs::write(data_dir.join("flows"), "not-a-dir").await?;
+    let (_, templates): (_, Vec<FlowGraph>) = send_json(&daemon, Method::GET, "/api/flow-graph-templates", None).await?;
+    let mut blocked_flow = templates.first().ok_or("missing template")?.clone();
+    blocked_flow.id = flow_contracts::FlowId::from("flw_blocked");
+    assert_eq!(send_raw(&daemon, Method::PUT, "/api/flows/flw_blocked", Some(serde_json::to_value(&blocked_flow)?)).await?.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(daemon.state().db.get_flow(&blocked_flow.id).await?.is_none());
+
+    tokio::fs::remove_dir_all(data_dir.join("agents")).await?;
+    tokio::fs::write(data_dir.join("agents"), "not-a-dir").await?;
+    assert_eq!(send_raw(&daemon, Method::POST, "/api/agents", Some(serde_json::to_value(CreateAgentProfileRequest {
+        project_id: None, name: "Blocked Agent".to_owned(), role: "Dev".to_owned(), avatar_cas_hash: None,
+        runtime: upgraded.runtime, output_contract: OutputContract::Any, budgets: upgraded.budgets, ui_meta: None,
+    })?)).await?.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(daemon.state().db.list_agents().await?.len(), 1);
 
     daemon.shutdown().await;
     Ok(())

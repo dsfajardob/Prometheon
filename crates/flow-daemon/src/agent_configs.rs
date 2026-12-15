@@ -6,7 +6,7 @@
 )]
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
 };
 
@@ -28,18 +28,19 @@ use flow_harnesses::{
     DEFAULT_COMMAND_TIMEOUT, RunHarnessCommandError, known_harness_ids, preview_invocation,
     run_harness_command,
 };
-use tokio::io::AsyncWriteExt;
 
 use crate::{
     db::DaemonDb,
     definitions::{
-        agent_cli_id_errors, agent_runtime_cli_id_errors, build_harness_registry,
-        definition_sort_key, ensure_flow_config_cli_ids, ensure_no_secret,
-        load_agent_definition_entries_from, load_flow_definition_entries_from, parse_json_defs,
-        scan_json_defs,
+        agent_cli_id_errors, agent_runtime_cli_id_errors, atomic_write_file,
+        build_harness_registry, collect_definition_sources, content_hash, definition_sort_key,
+        ensure_flow_config_cli_ids, ensure_no_secret, load_agent_definition_entries_from,
+        load_flow_definition_entries_from, parse_json_defs, rollback_file,
+        validate_definition_source,
     },
     error::{DaemonError, Spec002ApiError},
     flow_configs::detect_raw_command_nodes_in_json,
+    projects_db::ProjectsDbError,
     routes::AppState,
 };
 
@@ -272,45 +273,110 @@ pub fn agent_profile_from_config_file(
     })
 }
 
-async fn atomic_write_json(path: &Path, contents: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
+/// Validates and atomically writes `{data_dir}/agents/{id}.json` for `config`, returning
+/// `(path, content_hash)`.
+pub(crate) async fn write_agent_config_struct(
+    data_dir: &Path,
+    config: &AgentConfigFile,
+) -> std::io::Result<(PathBuf, String)> {
+    let _ = validate_safe_agent_id(&config.agent_id)?;
+    let invalid = |msg: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg);
+    ensure_no_secret(config).map_err(|e| invalid(e.message))?;
+    if let Some(err) = agent_cli_id_errors(
+        "",
+        "",
+        Some(&config.model),
+        config.effort.as_ref().map(EffortId::as_str),
+        &config.fallback_models,
+    )
+    .into_iter()
+    .next()
+    {
+        return Err(invalid(err.message));
     }
-
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("agent.json");
-    let tmp_name = format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4());
-    let tmp_path = path.with_file_name(tmp_name);
-
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .await?;
-    file.write_all(contents.as_bytes()).await?;
-    file.sync_all().await?;
-    drop(file);
-
-    if let Err(err) = tokio::fs::rename(&tmp_path, path).await {
-        let _ = tokio::fs::remove_file(&tmp_path).await;
-        return Err(err);
-    }
-
-    Ok(())
+    let path = agent_config_path(data_dir, &config.agent_id);
+    let pretty = serde_json::to_string_pretty(config)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    let body = format!("{pretty}\n");
+    let hash = content_hash(&body);
+    atomic_write_file(&path, &body).await?;
+    Ok((path, hash))
 }
 
-/// Synchronizes `{data_dir}/agents/{id}.json` on disk for `profile`.
-///
-/// Removes any stale config file and returns `Ok(None)` for `CliHarnessClass` agents;
-/// otherwise writes pretty JSON and returns `Ok(Some(path))`.
+/// Writes `{data_dir}/agents/{id}.json` first and then creates or updates the SQLite global-agent
+/// index row, rolling back the file on disk if the database write fails.
+pub(crate) async fn persist_global_agent_config_file_first(
+    db: &DaemonDb,
+    data_dir: &Path,
+    profile: &AgentProfile,
+    config: &AgentConfigFile,
+    is_update: bool,
+) -> Result<AgentProfile, Spec002ApiError> {
+    let path = agent_config_path(data_dir, &profile.id);
+    let previous = tokio::fs::read_to_string(&path).await.ok();
+    let (_, hash) = write_agent_config_struct(data_dir, config)
+        .await
+        .map_err(|err| {
+            Spec002ApiError::internal(format!("Failed to write agent config file: {err}"))
+        })?;
+    let db_res = if is_update {
+        db.update_agent_with_hash(profile, Some(&hash))
+            .await
+            .map_err(Spec002ApiError::from)
+            .and_then(|opt| {
+                opt.ok_or_else(|| {
+                    Spec002ApiError::not_found(format!("Agent '{}' not found", profile.id))
+                })
+            })
+    } else {
+        db.create_agent_with_hash(profile, Some(&hash))
+            .await
+            .map_err(Spec002ApiError::from)
+    };
+    match db_res {
+        Ok(saved) => Ok(saved),
+        Err(err) => {
+            rollback_file(&path, previous.as_deref()).await;
+            Err(err)
+        }
+    }
+}
+
+/// Validates `profile`, writes `{data_dir}/agents/{id}.json` first, and persists the global-agent
+/// index row in SQLite.
+pub(crate) async fn persist_global_agent_profile_file_first(
+    db: &DaemonDb,
+    data_dir: &Path,
+    profile: &AgentProfile,
+    registry: &dyn HarnessRegistry,
+    is_update: bool,
+) -> Result<AgentProfile, Spec002ApiError> {
+    let invalid =
+        |msg: String| Spec002ApiError::internal(format!("Failed to write agent config file: {msg}"));
+    let _ = validate_safe_agent_id(&profile.id).map_err(|e| invalid(e.to_string()))?;
+    ensure_no_secret(profile)?;
+    if let Some(err) = agent_runtime_cli_id_errors(&profile.runtime, profile.ui_meta.as_ref())
+        .into_iter()
+        .next()
+    {
+        return Err(Spec002ApiError::unprocessable(err.message.clone(), vec![err]));
+    }
+    let config = export_agent_config_file(profile, registry).ok_or_else(|| {
+        invalid(format!(
+            "Agent '{}' cannot be serialized as AgentConfigFile",
+            profile.id
+        ))
+    })?;
+    persist_global_agent_config_file_first(db, data_dir, profile, &config, is_update).await
+}
+
+/// Synchronizes `{data_dir}/agents/{id}.json` on disk for `profile`, writing pretty JSON for
+/// every `CliHarness` agent (`CliHarnessClass` and `ConfigFile`).
 pub async fn sync_agent_config_file_on_disk(
     data_dir: &Path,
     profile: &AgentProfile,
     registry: &dyn HarnessRegistry,
 ) -> std::io::Result<Option<PathBuf>> {
-    let _ = validate_safe_agent_id(&profile.id)?;
     let invalid = |msg: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg);
     ensure_no_secret(profile).map_err(|e| invalid(e.message))?;
     if let Some(err) = agent_runtime_cli_id_errors(&profile.runtime, profile.ui_meta.as_ref())
@@ -319,20 +385,13 @@ pub async fn sync_agent_config_file_on_disk(
     {
         return Err(invalid(err.message));
     }
-    let path = agent_config_path(data_dir, &profile.id);
-
-    let Some(config) = build_agent_config_file(profile, registry) else {
-        match tokio::fs::remove_file(&path).await {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
-        }
-        return Ok(None);
-    };
-
-    let pretty = serde_json::to_string_pretty(&config)
-        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-    atomic_write_json(&path, &format!("{pretty}\n")).await?;
+    let config = export_agent_config_file(profile, registry).ok_or_else(|| {
+        invalid(format!(
+            "Agent '{}' cannot be serialized as AgentConfigFile",
+            profile.id
+        ))
+    })?;
+    let (path, _) = write_agent_config_struct(data_dir, &config).await?;
     Ok(Some(path))
 }
 
@@ -522,108 +581,92 @@ pub fn preconfigured_agent_profiles() -> Vec<AgentProfile> {
     preconfigured_agent_profiles_from(None)
 }
 
-/// Scans `{data_dir}/agents/*.json` for user-dropped declarative agent configs and registers any
-/// valid profiles not yet present in SQLite.
-pub async fn sync_disk_agents_into_db(
+async fn reconcile_global_agents(
     db: &DaemonDb,
     data_dir: &Path,
+    custom_definitions_root: Option<&Path>,
     registry: &dyn HarnessRegistry,
+    include_shipped: bool,
 ) -> Result<(), DaemonError> {
-    let agents_dir = data_dir.join(AGENTS_SUBDIR);
-    if !agents_dir.is_dir() {
-        return Ok(());
-    }
-
+    let shipped = if include_shipped {
+        load_agent_definition_entries_from(custom_definitions_root)
+    } else {
+        Vec::new()
+    };
+    let sources = collect_definition_sources(shipped, Some(&data_dir.join(AGENTS_SUBDIR)));
     let existing = db
-        .list_agents()
+        .list_agent_hashes()
         .await
         .map_err(|err| DaemonError::Database(err.to_string()))?;
-    let mut existing_ids: HashSet<String> = HashSet::with_capacity(existing.len());
-    let mut existing_names_lower: HashSet<String> = HashSet::with_capacity(existing.len());
-    for agent in &existing {
-        existing_ids.insert(agent.id.as_str().to_owned());
-        existing_names_lower.insert(agent.name.to_lowercase());
+
+    for id in existing.keys() {
+        if !sources.contains_key(id) {
+            db.delete_agent(&AgentId::new(id.clone()))
+                .await
+                .map_err(|err| DaemonError::Database(err.to_string()))?;
+        }
     }
 
     let ts_ms = now_utc_ms();
-    let parsed_profiles = scan_json_defs(
-        &agents_dir,
-        |cfg: &AgentConfigFile| cfg.agent_id.as_str(),
-        |cfg| agent_profile_from_config_file(&cfg, registry, ts_ms),
-    );
-
-    for (_path, profile, _raw) in parsed_profiles {
-        let id_str = profile.id.as_str().to_owned();
-        let name_lower = profile.name.to_lowercase();
-        if !existing_ids.contains(&id_str) && !existing_names_lower.contains(&name_lower) {
-            let inserted = db
-                .insert_seeded_agent(&profile)
-                .await
-                .map_err(|err| DaemonError::Database(err.to_string()))?;
-            if inserted {
-                existing_ids.insert(id_str);
-                existing_names_lower.insert(name_lower);
+    for (stem, source_opt) in sources {
+        let Some((label, raw_json)) = source_opt else {
+            continue;
+        };
+        let hash = content_hash(&raw_json);
+        if existing.get(&stem).and_then(Option::as_deref) == Some(hash.as_str()) {
+            continue;
+        }
+        let Some(profile) = validate_definition_source(
+            &stem,
+            &label,
+            &raw_json,
+            |cfg: &AgentConfigFile| cfg.agent_id.as_str(),
+            |cfg| agent_profile_from_config_file(&cfg, registry, ts_ms),
+        ) else {
+            continue;
+        };
+        match db.upsert_indexed_agent(&profile, &hash).await {
+            Ok(()) => {}
+            Err(ProjectsDbError::DuplicateAgentName) => {
+                tracing::warn!(
+                    file = %label,
+                    agent_id = %profile.id,
+                    name = %profile.name,
+                    "skipping agent definition with duplicate global agent name"
+                );
             }
+            Err(err) => return Err(DaemonError::Database(err.to_string())),
         }
     }
 
     Ok(())
 }
 
-/// Idempotently seeds all pre-configured global agents from `custom_definitions_root` (or default
-/// definitions root / embedded fallback) into SQLite, writes `{data_dir}/agents/{id}.json` for
-/// `ConfigFile` presets, and registers any valid declarative agent `.json` files placed directly in
-/// `{data_dir}/agents/`.
+/// Rebuilds the SQLite global-agent index from `{data_dir}/agents/*.json` (without shipped
+/// presets), upserting changed files, preserving prior rows on invalid files, and removing rows
+/// whose files were deleted.
+pub async fn sync_disk_agents_into_db(
+    db: &DaemonDb,
+    data_dir: &Path,
+    registry: &dyn HarnessRegistry,
+) -> Result<(), DaemonError> {
+    reconcile_global_agents(db, data_dir, None, registry, false).await
+}
+
+/// Rebuilds the SQLite global-agent index from shipped `definitions/agents/*.json` (via
+/// `custom_definitions_root` or default definitions root / embedded fallback) overlaid by user
+/// files in `{data_dir}/agents/*.json`, without copying shipped definitions into `data_dir`.
 pub async fn seed_preconfigured_agents_from_dir(
     db: &DaemonDb,
     data_dir: &Path,
     custom_definitions_root: Option<&Path>,
     registry: &dyn HarnessRegistry,
 ) -> Result<(), DaemonError> {
-    let existing = db
-        .list_agents()
-        .await
-        .map_err(|err| DaemonError::Database(err.to_string()))?;
-
-    let mut existing_ids: HashSet<String> = HashSet::with_capacity(existing.len());
-    let mut existing_names_lower: HashSet<String> = HashSet::with_capacity(existing.len());
-    for agent in &existing {
-        existing_ids.insert(agent.id.as_str().to_owned());
-        existing_names_lower.insert(agent.name.to_lowercase());
-    }
-
-    for preset in preconfigured_agent_profiles_with_registry(custom_definitions_root, registry) {
-        let id_str = preset.id.as_str().to_owned();
-        let name_lower = preset.name.to_lowercase();
-
-        let to_sync = if !existing_ids.contains(&id_str) && !existing_names_lower.contains(&name_lower) {
-            if db.insert_seeded_agent(&preset).await.map_err(|err| DaemonError::Database(err.to_string()))? {
-                existing_ids.insert(id_str);
-                existing_names_lower.insert(name_lower);
-                Some(&preset)
-            } else {
-                None
-            }
-        } else {
-            existing.iter().find(|agent| {
-                agent.id == preset.id
-                    && backing_kind_for_profile(agent) == AgentBackingKind::ConfigFile
-                    && !agent_config_path(data_dir, &agent.id).exists()
-            })
-        };
-        if let Some(profile) = to_sync
-            && let Err(err) = sync_agent_config_file_on_disk(data_dir, profile, registry).await
-        {
-            tracing::warn!(agent_id = %profile.id, error = %err, "failed to sync agent config file during seeding");
-        }
-    }
-
-    sync_disk_agents_into_db(db, data_dir, registry).await
+    reconcile_global_agents(db, data_dir, custom_definitions_root, registry, true).await
 }
 
-/// Idempotently seeds all pre-configured global agents into SQLite (bypassing host CLI
-/// installation checks), writes `{data_dir}/agents/{id}.json` for `ConfigFile` presets, and
-/// registers any valid declarative agent `.json` files placed directly in `{data_dir}/agents/`.
+/// Rebuilds the SQLite global-agent index from shipped `definitions/agents/*.json` overlaid by
+/// user files in `{data_dir}/agents/*.json`.
 pub async fn seed_preconfigured_agents(
     db: &DaemonDb,
     data_dir: &Path,
@@ -791,19 +834,22 @@ async fn import_agent_config(
                 )
             })?;
 
-    let saved = if state.db.get_agent(&profile.id).await?.is_some() {
-        state.db.update_agent(&profile).await?.ok_or_else(|| {
-            Spec002ApiError::not_found(format!("Agent '{}' not found", profile.id))
-        })?
-    } else {
-        state.db.create_agent(&profile).await?
-    };
+    let mut normalized_cfg = cfg;
+    normalized_cfg.name.clone_from(&profile.name);
+    normalized_cfg.role.clone_from(&profile.role);
+    if let AgentRuntimeConfig::CliHarness { ref model, .. } = profile.runtime {
+        normalized_cfg.model.clone_from(model);
+    }
 
-    sync_agent_config_file_on_disk(&state.data_dir, &saved, state.harness_registry.as_ref())
-        .await
-        .map_err(|err| {
-            Spec002ApiError::internal(format!("Failed to write agent config file: {err}"))
-        })?;
+    let is_update = state.db.get_agent(&profile.id).await?.is_some();
+    let saved = persist_global_agent_config_file_first(
+        &state.db,
+        &state.data_dir,
+        &profile,
+        &normalized_cfg,
+        is_update,
+    )
+    .await?;
 
     Ok((StatusCode::CREATED, Json(saved)))
 }
@@ -1134,11 +1180,12 @@ mod tests {
             .iter()
             .find(|p| p.id.as_str() == "agt_cli_antigravity")
             .ok_or("missing agt_cli_antigravity")?;
-        assert_eq!(
-            sync_agent_config_file_on_disk(tmp.path(), raw_agent, registry.as_ref()).await?,
-            None
+        assert!(
+            sync_agent_config_file_on_disk(tmp.path(), raw_agent, registry.as_ref())
+                .await?
+                .is_some()
         );
-        assert!(!agent_config_path(tmp.path(), &raw_agent.id).exists());
+        assert!(agent_config_path(tmp.path(), &raw_agent.id).exists());
 
         let raw_doc = load_agent_config_document(tmp.path(), raw_agent, registry.as_ref()).await?;
         assert_eq!(raw_doc.backing_kind, AgentBackingKind::CliHarnessClass);

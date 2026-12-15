@@ -306,18 +306,43 @@ async fn get_agent_in_pool(
     }
 }
 
+async fn sync_agent_ui_meta_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    agent_id: &str,
+    ui_meta: Option<&AgentUiMetadata>,
+) -> Result<(), ProjectsDbError> {
+    match ui_meta {
+        Some(meta) => {
+            let meta_json = serde_json::to_string(meta)?;
+            sqlx::query(
+                "INSERT INTO agent_ui_metadata (agent_id, ui_meta_json)
+                 VALUES (?1, ?2)
+                 ON CONFLICT(agent_id) DO UPDATE SET ui_meta_json = excluded.ui_meta_json",
+            )
+            .bind(agent_id)
+            .bind(meta_json)
+            .execute(&mut **tx)
+            .await?;
+        }
+        None => {
+            sqlx::query("DELETE FROM agent_ui_metadata WHERE agent_id = ?1")
+                .bind(agent_id)
+                .execute(&mut **tx)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 async fn insert_agent_in_pool(
     pool: &SqlitePool,
     profile: &AgentProfile,
     ignore_conflicts: bool,
+    global_content_hash: Option<Option<&str>>,
 ) -> Result<bool, ProjectsDbError> {
     let runtime_json = serde_json::to_string(&profile.runtime)?;
     let output_contract_json = serde_json::to_string(&profile.output_contract)?;
     let budgets_json = serde_json::to_string(&profile.budgets)?;
-    let ui_meta_json = match &profile.ui_meta {
-        Some(meta) => Some(serde_json::to_string(meta)?),
-        None => None,
-    };
 
     let mut tx = pool.begin().await?;
     let sql = if ignore_conflicts {
@@ -333,7 +358,6 @@ async fn insert_agent_in_pool(
             created_at_utc_ms, updated_at_utc_ms
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
     };
-
     let result = sqlx::query(sql)
         .bind(profile.id.as_str())
         .bind(&profile.name)
@@ -349,16 +373,17 @@ async fn insert_agent_in_pool(
         .map_err(map_agent_write_error)?;
 
     let inserted = result.rows_affected() > 0;
-    if inserted && let Some(ref meta_json) = ui_meta_json {
-        sqlx::query(
-            "INSERT INTO agent_ui_metadata (agent_id, ui_meta_json)
-             VALUES (?1, ?2)
-             ON CONFLICT(agent_id) DO UPDATE SET ui_meta_json = excluded.ui_meta_json",
-        )
-        .bind(profile.id.as_str())
-        .bind(meta_json)
-        .execute(&mut *tx)
-        .await?;
+    if inserted {
+        if let Some(Some(hash)) = global_content_hash {
+            sqlx::query("UPDATE agent_profiles SET content_hash = ?1 WHERE id = ?2")
+                .bind(hash)
+                .bind(profile.id.as_str())
+                .execute(&mut *tx)
+                .await?;
+        }
+        if profile.ui_meta.is_some() {
+            sync_agent_ui_meta_tx(&mut tx, profile.id.as_str(), profile.ui_meta.as_ref()).await?;
+        }
     }
 
     tx.commit().await?;
@@ -368,15 +393,12 @@ async fn insert_agent_in_pool(
 async fn update_agent_in_pool(
     pool: &SqlitePool,
     profile: &AgentProfile,
-    global_only: bool,
+    global_content_hash: Option<Option<&str>>,
 ) -> Result<Option<AgentProfile>, ProjectsDbError> {
     let runtime_json = serde_json::to_string(&profile.runtime)?;
     let output_contract_json = serde_json::to_string(&profile.output_contract)?;
     let budgets_json = serde_json::to_string(&profile.budgets)?;
-    let ui_meta_json = match &profile.ui_meta {
-        Some(meta) => Some(serde_json::to_string(meta)?),
-        None => None,
-    };
+    let global_only = global_content_hash.is_some();
 
     let mut tx = pool.begin().await?;
     let select_sql = if global_only {
@@ -395,23 +417,13 @@ async fn update_agent_in_pool(
 
     let update_sql = if global_only {
         "UPDATE agent_profiles
-         SET name = ?1,
-             role = ?2,
-             avatar_cas_hash = ?3,
-             runtime_json = ?4,
-             output_contract_json = ?5,
-             budgets_json = ?6,
-             updated_at_utc_ms = ?7
+         SET name = ?1, role = ?2, avatar_cas_hash = ?3, runtime_json = ?4,
+             output_contract_json = ?5, budgets_json = ?6, updated_at_utc_ms = ?7
          WHERE id = ?8 AND project_id IS NULL"
     } else {
         "UPDATE agent_profiles
-         SET name = ?1,
-             role = ?2,
-             avatar_cas_hash = ?3,
-             runtime_json = ?4,
-             output_contract_json = ?5,
-             budgets_json = ?6,
-             updated_at_utc_ms = ?7
+         SET name = ?1, role = ?2, avatar_cas_hash = ?3, runtime_json = ?4,
+             output_contract_json = ?5, budgets_json = ?6, updated_at_utc_ms = ?7
          WHERE id = ?8"
     };
     sqlx::query(update_sql)
@@ -427,25 +439,14 @@ async fn update_agent_in_pool(
         .await
         .map_err(map_agent_write_error)?;
 
-    match ui_meta_json {
-        Some(ref meta_json) => {
-            sqlx::query(
-                "INSERT INTO agent_ui_metadata (agent_id, ui_meta_json)
-                 VALUES (?1, ?2)
-                 ON CONFLICT(agent_id) DO UPDATE SET ui_meta_json = excluded.ui_meta_json",
-            )
+    if let Some(content_hash) = global_content_hash {
+        sqlx::query("UPDATE agent_profiles SET content_hash = ?1 WHERE id = ?2 AND project_id IS NULL")
+            .bind(content_hash)
             .bind(profile.id.as_str())
-            .bind(meta_json)
             .execute(&mut *tx)
             .await?;
-        }
-        None => {
-            sqlx::query("DELETE FROM agent_ui_metadata WHERE agent_id = ?1")
-                .bind(profile.id.as_str())
-                .execute(&mut *tx)
-                .await?;
-        }
     }
+    sync_agent_ui_meta_tx(&mut tx, profile.id.as_str(), profile.ui_meta.as_ref()).await?;
 
     tx.commit().await?;
     let mut updated = profile.clone();
@@ -615,6 +616,20 @@ impl DaemonDb {
         rows.iter().map(|row| row_to_agent_profile(row, None)).collect()
     }
 
+    /// Lists global `(agent_id, content_hash)` pairs for definition-index reconciliation.
+    pub async fn list_agent_hashes(&self) -> Result<BTreeMap<String, Option<String>>, ProjectsDbError> {
+        let rows = sqlx::query(
+            "SELECT id, content_hash FROM agent_profiles WHERE project_id IS NULL",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            out.insert(row.try_get("id")?, row.try_get("content_hash")?);
+        }
+        Ok(out)
+    }
+
     pub async fn get_agent(&self, id: &AgentId) -> Result<Option<AgentProfile>, ProjectsDbError> {
         get_agent_in_pool(self.pool(), id, None, true).await
     }
@@ -623,7 +638,15 @@ impl DaemonDb {
         &self,
         profile: &AgentProfile,
     ) -> Result<AgentProfile, ProjectsDbError> {
-        let _ = insert_agent_in_pool(self.pool(), profile, false).await?;
+        self.create_agent_with_hash(profile, None).await
+    }
+
+    pub async fn create_agent_with_hash(
+        &self,
+        profile: &AgentProfile,
+        content_hash: Option<&str>,
+    ) -> Result<AgentProfile, ProjectsDbError> {
+        let _ = insert_agent_in_pool(self.pool(), profile, false, Some(content_hash)).await?;
         Ok(profile.clone())
     }
 
@@ -631,14 +654,71 @@ impl DaemonDb {
         &self,
         profile: &AgentProfile,
     ) -> Result<bool, ProjectsDbError> {
-        insert_agent_in_pool(self.pool(), profile, true).await
+        insert_agent_in_pool(self.pool(), profile, true, Some(None)).await
     }
 
     pub async fn update_agent(
         &self,
         profile: &AgentProfile,
     ) -> Result<Option<AgentProfile>, ProjectsDbError> {
-        update_agent_in_pool(self.pool(), profile, true).await
+        self.update_agent_with_hash(profile, None).await
+    }
+
+    pub async fn update_agent_with_hash(
+        &self,
+        profile: &AgentProfile,
+        content_hash: Option<&str>,
+    ) -> Result<Option<AgentProfile>, ProjectsDbError> {
+        update_agent_in_pool(self.pool(), profile, Some(content_hash)).await
+    }
+
+    /// Upserts a global agent row built from a validated definition file with `content_hash`.
+    pub async fn upsert_indexed_agent(
+        &self,
+        profile: &AgentProfile,
+        content_hash: &str,
+    ) -> Result<(), ProjectsDbError> {
+        let runtime_json = serde_json::to_string(&profile.runtime)?;
+        let output_contract_json = serde_json::to_string(&profile.output_contract)?;
+        let budgets_json = serde_json::to_string(&profile.budgets)?;
+
+        let mut tx = self.pool().begin().await?;
+        let res = sqlx::query(
+            "INSERT INTO agent_profiles (
+                id, project_id, name, role, avatar_cas_hash,
+                runtime_json, output_contract_json, budgets_json,
+                created_at_utc_ms, updated_at_utc_ms, content_hash
+             ) VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                role = excluded.role,
+                avatar_cas_hash = excluded.avatar_cas_hash,
+                runtime_json = excluded.runtime_json,
+                output_contract_json = excluded.output_contract_json,
+                budgets_json = excluded.budgets_json,
+                updated_at_utc_ms = excluded.updated_at_utc_ms,
+                content_hash = excluded.content_hash
+             WHERE agent_profiles.project_id IS NULL",
+        )
+        .bind(profile.id.as_str())
+        .bind(&profile.name)
+        .bind(&profile.role)
+        .bind(profile.avatar_cas_hash.as_deref())
+        .bind(&runtime_json)
+        .bind(&output_contract_json)
+        .bind(&budgets_json)
+        .bind(profile.created_at_utc_ms)
+        .bind(profile.updated_at_utc_ms)
+        .bind(content_hash)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_agent_write_error)?;
+
+        if res.rows_affected() > 0 {
+            sync_agent_ui_meta_tx(&mut tx, profile.id.as_str(), profile.ui_meta.as_ref()).await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn delete_agent(&self, id: &AgentId) -> Result<bool, ProjectsDbError> {
@@ -1057,7 +1137,7 @@ impl WorkspaceDb {
         &self,
         profile: &AgentProfile,
     ) -> Result<AgentProfile, ProjectsDbError> {
-        let _ = insert_agent_in_pool(self.pool(), profile, false).await?;
+        let _ = insert_agent_in_pool(self.pool(), profile, false, None).await?;
         Ok(profile.clone())
     }
 
@@ -1065,7 +1145,7 @@ impl WorkspaceDb {
         &self,
         profile: &AgentProfile,
     ) -> Result<Option<AgentProfile>, ProjectsDbError> {
-        update_agent_in_pool(self.pool(), profile, false).await
+        update_agent_in_pool(self.pool(), profile, None).await
     }
 
     pub async fn delete_agent(&self, id: &AgentId) -> Result<bool, ProjectsDbError> {

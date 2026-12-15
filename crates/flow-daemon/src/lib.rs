@@ -170,10 +170,11 @@ async fn start_daemon_inner(
 
     let db = DaemonDb::connect(&config.data_dir).await?;
 
-    agent_configs::sync_disk_agents_into_db(&db, &config.data_dir, harness_registry.as_ref())
-        .await?;
     if seed_default_agents {
         agent_configs::seed_preconfigured_agents(&db, &config.data_dir, harness_registry.as_ref())
+            .await?;
+    } else {
+        agent_configs::sync_disk_agents_into_db(&db, &config.data_dir, harness_registry.as_ref())
             .await?;
     }
     flow_configs::ensure_flow_templates_seeded(&config.data_dir).await?;
