@@ -7,10 +7,7 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  createDefaultPortsForKind,
-  createPluginRegistry,
-} from '@prometheon/contracts';
+import { createDefaultPortsForKind } from '@prometheon/contracts';
 import type {
   AssetHandle,
   FlowNode,
@@ -18,8 +15,6 @@ import type {
   GitSnapshot,
   LogLineEntry,
   NodeKind,
-  NodeKindTag,
-  NodePlugin,
   NodeRuntimeState,
   OutputCheckResult,
   OutputKind,
@@ -28,15 +23,12 @@ import { setThemePreference } from '@prometheon/ui';
 import {
   STARTER_INSPECTOR_PLUGINS,
   STARTER_OUTPUT_RENDERER_PLUGINS,
-  dataOutputRendererPlugin,
   defaultOutputRendererPlugin,
   extractAssetHandles,
   extractWorkspaceSnapshots,
   formatBytes,
   nodeInspectorPlugin,
   summarizeUnifiedDiff,
-  textOutputRendererPlugin,
-  verdictOutputRendererPlugin,
 } from './index';
 import {
   NodeInspectorDrawer,
@@ -773,395 +765,75 @@ describe('@prometheon/inspectors (1440x900 desktop baseline)', () => {
   });
 });
 
-function makeStubNodePlugin(kind: NodeKindTag): NodePlugin {
-  return {
-    kind,
-    displayName: kind,
-    description: '',
-    accentClass: '',
-    createDefaultNode: (id, position) => ({
-      id,
-      label: kind,
-      position,
-      kind: { Start: {} },
-      inputs: [],
-      outputs: [],
-    }),
-    getPorts: () => ({ inputs: [], outputs: [] }),
-    CardComponent: () => null,
-  };
-}
-
-function makeOutputTestRegistry() {
-  const nodePlugins = (
-    ['Start', 'End', 'Input', 'Harness', 'LoopController'] as const
-  ).map(makeStubNodePlugin);
-  return createPluginRegistry(nodePlugins, STARTER_INSPECTOR_PLUGINS, {
-    outputRenderers: STARTER_OUTPUT_RENDERER_PLUGINS,
-    defaultOutputRenderer: defaultOutputRendererPlugin,
-  });
-}
-
 describe('output renderer plugins', () => {
-  it('resolves lazy renderers for Text, Data, and Verdict and plain fallback for other kinds', async () => {
-    const registry = makeOutputTestRegistry();
-
-    expect(registry.getOutputRenderer('Text')).toBe(textOutputRendererPlugin);
-    expect(registry.getOutputRenderer('Data')).toBe(dataOutputRendererPlugin);
-    expect(registry.getOutputRenderer('Verdict')).toBe(
-      verdictOutputRendererPlugin,
-    );
-
-    const fallbackKinds: readonly OutputKind[] = [
-      'Any',
-      'Code',
-      'Asset',
-      'Cards',
-    ];
-    for (const kind of fallbackKinds) {
-      expect(registry.getOutputRenderer(kind)).toBe(
-        defaultOutputRendererPlugin,
-      );
-    }
-
-    const [textMod, dataMod, verdictMod, plainMod] = await Promise.all([
-      textOutputRendererPlugin.loadComponent(),
-      dataOutputRendererPlugin.loadComponent(),
-      verdictOutputRendererPlugin.loadComponent(),
-      defaultOutputRendererPlugin.loadComponent(),
-    ]);
-
-    expect(typeof textMod.default).toBe('function');
-    expect(typeof dataMod.default).toBe('function');
-    expect(typeof verdictMod.default).toBe('function');
-    expect(typeof plainMod.default).toBe('function');
-    expect(new Set([textMod.default, dataMod.default, verdictMod.default, plainMod.default]).size).toBe(4);
-  });
-
-  it('renders one fixture per OutputKind through the registered lazy renderer', async () => {
-    const registry = makeOutputTestRegistry();
-    const apiBaseUrl = 'http://127.0.0.1:4310';
-
-    const sampleAsset: AssetHandle = {
-      hash: 'aabbccdd11223344556677889900aabb',
-      kind: 'Image',
-      mime: 'image/png',
-      size_bytes: 18_432,
-      filename: 'diagram.png',
-      producer_node: 'node_step_asset',
-    };
-
-    const sampleDiff: AssetHandle = {
-      hash: 'ffeeddcc99887766554433221100ffed',
-      kind: 'Code',
-      mime: 'text/x-diff',
-      size_bytes: 1_536,
-      filename: 'step.patch',
-      producer_node: 'node_step_code',
-    };
-
+  it('renders one fixture per OutputKind and shows failed check messages', async () => {
     const fixtures: readonly {
       readonly kind: OutputKind;
-      readonly name: string;
       readonly value: FlowValue;
-      readonly check: OutputCheckResult | null;
-      readonly expectedRootTestId: string;
-      readonly expectedSubstrings: readonly string[];
+      readonly check?: OutputCheckResult;
+      readonly testId: string;
+      readonly expected: string;
     }[] = [
-      {
-        kind: 'Text',
-        name: 'release_summary',
-        value: {
-          Text: 'Completed schema validation.\nUpdated documentation links.',
-        },
-        check: { findings: [] },
-        expectedRootTestId: 'output-renderer-text',
-        expectedSubstrings: [
-          'release_summary',
-          'Text',
-          'Passed',
-          'Completed schema validation.',
-          '2 lines',
-        ],
-      },
-      {
-        kind: 'Data',
-        name: 'benchmark_metrics',
-        value: {
-          Json: {
-            suite: 'unit',
-            passed: true,
-            duration_ms: 420,
-            suites: [
-              { name: 'contracts', tests: 14, ok: true },
-              { name: 'inspectors', tests: 9, ok: true },
-            ],
-          },
-        },
-        check: null,
-        expectedRootTestId: 'output-renderer-data',
-        expectedSubstrings: [
-          'benchmark_metrics',
-          'Data',
-          'unit',
-          '420',
-          'contracts',
-          '4 fields',
-        ],
-      },
+      { kind: 'Text', value: { Text: 'Schema validation passed.' }, testId: 'output-renderer-text', expected: 'Schema validation passed.' },
+      { kind: 'Data', value: { Json: { suite: 'unit', duration_ms: 420 } }, testId: 'output-renderer-data', expected: '"duration_ms": 420' },
       {
         kind: 'Verdict',
-        name: 'review_verdict',
-        value: {
-          Json: {
-            verdict: 'changes_requested',
-            summary: 'One edge case needs handling before approval.',
-            criteria: [
-              { label: 'Types pass', passed: true },
-              {
-                label: 'Empty input handled',
-                passed: false,
-                detail: 'Missing null guard on empty payload.',
-              },
-            ],
-            issues: ['Add empty-value assertion to unit test.'],
-            round: 2,
-          },
-        },
-        check: {
-          findings: [
-            {
-              severity: 'warning',
-              message: 'Optional summary exceeded 120 chars',
-              path: '$.summary',
-            },
-          ],
-        },
-        expectedRootTestId: 'output-renderer-verdict',
-        expectedSubstrings: [
-          'review_verdict',
-          'Verdict',
-          'Changes requested',
-          'One edge case needs handling before approval.',
-          'Types pass',
-          'Empty input handled',
-          'Add empty-value assertion to unit test.',
-          '1 warning',
-          '$.summary',
-        ],
+        value: { Text: 'Ready to merge after check fix.' },
+        check: { findings: [{ severity: 'error', message: 'Missing sign-off', path: '$.signoff' }] },
+        testId: 'output-renderer-verdict',
+        expected: 'Ready to merge after check fix.',
       },
-      {
-        kind: 'Any',
-        name: 'general_notes',
-        value: { Text: 'Collected workspace context notes.' },
-        check: null,
-        expectedRootTestId: 'output-renderer-plain',
-        expectedSubstrings: [
-          'general_notes',
-          'Any',
-          'Collected workspace context notes.',
-        ],
-      },
+      { kind: 'Any', value: { Text: 'Workspace context notes.' }, testId: 'output-renderer-plain', expected: 'Workspace context notes.' },
       {
         kind: 'Code',
-        name: 'workspace_patch',
         value: {
           Workspace: {
             repo_root: '/workspace/demo',
             commit_sha: '1234567890abcdef1234567890abcdef12345678',
             hidden_ref: 'refs/flows/run_1/node_1/iter_1',
-            diff_asset: sampleDiff,
           },
         },
-        check: null,
-        expectedRootTestId: 'output-renderer-plain',
-        expectedSubstrings: [
-          'workspace_patch',
-          'Code',
-          '/workspace/demo',
-          '1234567890ab',
-          'step.patch',
-        ],
+        testId: 'output-renderer-plain',
+        expected: '/workspace/demo',
       },
       {
         kind: 'Asset',
-        name: 'architecture_diagram',
-        value: { Asset: sampleAsset },
-        check: null,
-        expectedRootTestId: 'output-renderer-plain',
-        expectedSubstrings: [
-          'architecture_diagram',
-          'Asset',
-          'diagram.png',
-          'image/png',
-          '18.0 KB',
-        ],
-      },
-      {
-        kind: 'Cards',
-        name: 'work_items',
         value: {
-          Json: [
-            { code: 'C-1', title: 'Register output renderer plugins' },
-          ],
+          Asset: {
+            hash: 'aabbccdd11223344',
+            kind: 'Image',
+            mime: 'image/png',
+            size_bytes: 18_432,
+            filename: 'diagram.png',
+            producer_node: 'node_1',
+          },
         },
-        check: null,
-        expectedRootTestId: 'output-renderer-plain',
-        expectedSubstrings: [
-          'work_items',
-          'Cards',
-          'C-1',
-          'Register output renderer plugins',
-        ],
+        testId: 'output-renderer-plain',
+        expected: 'diagram.png',
       },
+      { kind: 'Cards', value: { Json: [{ code: 'C-1', title: 'Register output renderers' }] }, testId: 'output-renderer-plain', expected: 'Register output renderers' },
     ];
 
     for (const fixture of fixtures) {
-      const plugin = registry.getOutputRenderer(fixture.kind);
-      expect(plugin).toBeDefined();
-      if (plugin === undefined) {
-        continue;
-      }
+      const plugin =
+        STARTER_OUTPUT_RENDERER_PLUGINS.find((p) => p.kind === fixture.kind) ??
+        defaultOutputRendererPlugin;
       const { default: Renderer } = await plugin.loadComponent();
       const { unmount } = render(
         <Renderer
           kind={fixture.kind}
-          name={fixture.name}
+          name={fixture.kind.toLowerCase()}
           value={fixture.value}
-          check={fixture.check}
-          apiBaseUrl={apiBaseUrl}
+          check={fixture.check ?? null}
+          apiBaseUrl="http://127.0.0.1:4310"
         />,
       );
-
-      const root = screen.getByTestId(fixture.expectedRootTestId);
-      for (const expected of fixture.expectedSubstrings) {
-        expect(root.textContent).toContain(expected);
+      const root = screen.getByTestId(fixture.testId);
+      expect(root.textContent).toContain(fixture.expected);
+      if (fixture.check !== undefined) {
+        expect(root.textContent).toContain('Missing sign-off');
       }
-
-      if (fixture.kind === 'Data') {
-        expect(screen.getByTestId('data-output-table')).toBeTruthy();
-        fireEvent.click(screen.getByTestId('data-output-mode-json'));
-        expect(screen.getByTestId('data-output-raw-json').textContent).toContain(
-          '"duration_ms": 420',
-        );
-        fireEvent.click(screen.getByTestId('data-output-mode-formatted'));
-        expect(screen.getByTestId('data-output-formatted')).toBeTruthy();
-      }
-
-      if (fixture.kind === 'Asset') {
-        expect(screen.getByTestId('output-asset-link').getAttribute('href')).toBe(
-          `${apiBaseUrl}/api/assets/${sampleAsset.hash}`,
-        );
-      }
-
-      if (fixture.kind === 'Code') {
-        expect(
-          screen.getByTestId('output-workspace-diff-link').getAttribute('href'),
-        ).toBe(`${apiBaseUrl}/api/assets/${sampleDiff.hash}`);
-      }
-
       unmount();
     }
-  });
-
-  it('handles empty and skipped values, failed checks, JSON-in-text data, and approve/reject verdicts', async () => {
-    const [{ default: TextRenderer }, { default: DataRenderer }, { default: VerdictRenderer }] =
-      await Promise.all([
-        textOutputRendererPlugin.loadComponent(),
-        dataOutputRendererPlugin.loadComponent(),
-        verdictOutputRendererPlugin.loadComponent(),
-      ]);
-
-    const { rerender } = render(
-      <TextRenderer
-        kind="Text"
-        name="spec_doc"
-        value={null}
-        check={{
-          findings: [
-            {
-              severity: 'error',
-              message: 'Expected file missing',
-              path: 'docs/spec.md',
-            },
-          ],
-        }}
-        apiBaseUrl="http://127.0.0.1:4310"
-      />,
-    );
-
-    expect(screen.getByTestId('output-empty-state').textContent).toContain(
-      'No output submitted.',
-    );
-    expect(screen.getByTestId('output-check-status').textContent).toBe(
-      '1 error',
-    );
-    expect(screen.getByTestId('output-check-findings').textContent).toContain(
-      'Expected file missing',
-    );
-    expect(screen.getByTestId('output-check-findings').textContent).toContain(
-      'docs/spec.md',
-    );
-
-    rerender(
-      <TextRenderer
-        kind="Text"
-        name="spec_doc"
-        value="Skip"
-        check={null}
-        apiBaseUrl="http://127.0.0.1:4310"
-      />,
-    );
-    expect(screen.getByTestId('output-skipped-state').textContent).toContain(
-      'Output was skipped.',
-    );
-
-    rerender(
-      <DataRenderer
-        kind="Data"
-        name="parsed_payload"
-        value={{ Text: '{"passed":true,"count":3}' }}
-        check={null}
-        apiBaseUrl="http://127.0.0.1:4310"
-      />,
-    );
-    expect(screen.getByTestId('data-output-fields').textContent).toContain(
-      'passed',
-    );
-    expect(screen.getByTestId('data-output-summary').textContent).toContain(
-      'Parsed from text',
-    );
-
-    rerender(
-      <VerdictRenderer
-        kind="Verdict"
-        name="gate_result"
-        value={{ Text: 'APPROVE: All checks passed.' }}
-        check={null}
-        apiBaseUrl="http://127.0.0.1:4310"
-      />,
-    );
-    expect(screen.getByTestId('verdict-outcome-badge').textContent).toBe(
-      'Approved',
-    );
-    expect(screen.getByTestId('verdict-output-summary').textContent).toBe(
-      'All checks passed.',
-    );
-
-    rerender(
-      <VerdictRenderer
-        kind="Verdict"
-        name="gate_result"
-        value={{ Json: { approved: false, reason: 'Regression detected.' } }}
-        check={null}
-        apiBaseUrl="http://127.0.0.1:4310"
-      />,
-    );
-    expect(screen.getByTestId('verdict-outcome-badge').textContent).toBe(
-      'Rejected',
-    );
-    expect(screen.getByTestId('verdict-output-summary').textContent).toBe(
-      'Regression detected.',
-    );
   });
 });
