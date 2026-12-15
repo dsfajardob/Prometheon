@@ -5,7 +5,7 @@ use flow_contracts::{
 use serde_json::{Map, Value};
 
 use super::{
-    ev_conversation, ev_reasoning, ev_text, impl_cli_harness_backend,
+    combine_system_and_task, ev_conversation, ev_reasoning, ev_text, impl_cli_harness_backend,
     parse_structured_or_text_line, trimmed_model,
 };
 use crate::parser::{
@@ -66,11 +66,8 @@ impl_cli_harness_backend! {
                     args.push(format!("model_reasoning_effort=\"{trimmed}\""));
                 }
             }
-            let combined_prompt = if invocation.system_prompt.trim().is_empty() {
-                invocation.prompt.clone()
-            } else {
-                format!("{}\n\n{}", invocation.system_prompt, invocation.prompt)
-            };
+            let combined_prompt =
+                combine_system_and_task(&invocation.system_prompt, &invocation.prompt);
             args.push("--".to_owned());
             args.push(combined_prompt);
 

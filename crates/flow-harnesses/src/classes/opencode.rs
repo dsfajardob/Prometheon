@@ -5,8 +5,8 @@ use flow_contracts::{
 use serde_json::{Map, Value};
 
 use super::{
-    ev_conversation, ev_text, impl_cli_harness_backend, parse_structured_or_text_line,
-    push_optional_flags,
+    combine_system_and_task, ev_conversation, ev_text, impl_cli_harness_backend,
+    parse_structured_or_text_line, push_optional_flags,
 };
 use crate::parser::{
     first_non_empty_str, map_usage_fields, parse_generic_json_events, value_summary,
@@ -44,18 +44,23 @@ impl_cli_harness_backend! {
         }
 
         fn harness_capabilities(&self) -> HarnessCapabilities {
+            // `system_prompt` stays false: `opencode run` has no `--system-prompt` flag, so
+            // `build_invocation` folds it into the task prompt.
             HarnessCapabilities {
                 structured_stream: true,
-                system_prompt: true,
                 ..HarnessCapabilities::default()
             }
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["run".to_owned(), "--format".to_owned(), "json".to_owned()];
-            push_optional_flags(&mut args, invocation, "--effort", "--system-prompt");
+            // `opencode run` documents `--model` and `--format`, not `--effort` or `--system-prompt`.
+            push_optional_flags(&mut args, invocation, None, None);
             args.push("--".to_owned());
-            args.push(invocation.prompt.clone());
+            args.push(combine_system_and_task(
+                &invocation.system_prompt,
+                &invocation.prompt,
+            ));
 
             HarnessCommandLine {
                 program: self.binary_name().to_owned(),

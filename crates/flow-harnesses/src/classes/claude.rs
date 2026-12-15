@@ -52,7 +52,12 @@ impl_cli_harness_backend! {
                 "--output-format".to_owned(),
                 "json".to_owned(),
             ];
-            push_optional_flags(&mut args, invocation, "--effort", "--append-system-prompt");
+            push_optional_flags(
+                &mut args,
+                invocation,
+                Some("--effort"),
+                Some("--append-system-prompt"),
+            );
             args.push("--".to_owned());
             args.push(invocation.prompt.clone());
 

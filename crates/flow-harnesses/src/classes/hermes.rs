@@ -41,7 +41,12 @@ impl_cli_harness_backend! {
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["chat".to_owned()];
-            push_optional_flags(&mut args, invocation, "--effort", "--system-prompt");
+            push_optional_flags(
+                &mut args,
+                invocation,
+                Some("--effort"),
+                Some("--system-prompt"),
+            );
             args.push(format!("--query={}", invocation.prompt));
 
             HarnessCommandLine {

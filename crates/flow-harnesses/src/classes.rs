@@ -32,23 +32,35 @@ pub(crate) fn trimmed_model(invocation: &AgentInvocation) -> Option<&str> {
 pub(crate) fn push_optional_flags(
     args: &mut Vec<String>,
     invocation: &AgentInvocation,
-    effort_flag: &str,
-    system_prompt_flag: &str,
+    effort_flag: Option<&str>,
+    system_prompt_flag: Option<&str>,
 ) {
     if let Some(model) = trimmed_model(invocation) {
         args.push("--model".to_owned());
         args.push(model.to_owned());
     }
-    if let Some(ref level) = invocation.effort {
+    if let Some(flag) = effort_flag
+        && let Some(ref level) = invocation.effort
+    {
         let trimmed = level.as_str().trim();
         if !trimmed.is_empty() {
-            args.push(effort_flag.to_owned());
+            args.push(flag.to_owned());
             args.push(trimmed.to_owned());
         }
     }
-    if !invocation.system_prompt.trim().is_empty() {
-        args.push(system_prompt_flag.to_owned());
+    if let Some(flag) = system_prompt_flag
+        && !invocation.system_prompt.trim().is_empty()
+    {
+        args.push(flag.to_owned());
         args.push(invocation.system_prompt.clone());
+    }
+}
+
+pub(crate) fn combine_system_and_task(system_prompt: &str, prompt: &str) -> String {
+    if system_prompt.trim().is_empty() {
+        prompt.to_owned()
+    } else {
+        format!("{system_prompt}\n\n{prompt}")
     }
 }
 
@@ -202,12 +214,20 @@ mod tests {
                 backend.class_name(),
                 cmd.args
             );
-            assert!(
-                cmd.args.iter().any(|arg| arg.contains("high")),
-                "effort missing for {}: {:?}",
-                backend.class_name(),
-                cmd.args
-            );
+            if backend.harness_id().as_str() == "OpenCode" {
+                assert!(
+                    !cmd.args.iter().any(|arg| arg == "--effort"),
+                    "opencode run has no --effort flag: {:?}",
+                    cmd.args
+                );
+            } else {
+                assert!(
+                    cmd.args.iter().any(|arg| arg.contains("high")),
+                    "effort missing for {}: {:?}",
+                    backend.class_name(),
+                    cmd.args
+                );
+            }
             assert!(
                 cmd.args
                     .iter()
@@ -276,9 +296,7 @@ mod tests {
                     "model-a",
                     "--effort",
                     "max",
-                    "--system-prompt",
-                    "Follow DESIGN.md.\n",
-                    "--prompt=Generate hero banner.",
+                    "--prompt=Follow DESIGN.md.\n\n\nGenerate hero banner.",
                 ],
                 expected_minimal_args: &[
                     "--output-format",
@@ -374,12 +392,8 @@ mod tests {
                     "json",
                     "--model",
                     "model-e",
-                    "--effort",
-                    "high",
-                    "--system-prompt",
-                    "Prefer small functions.",
                     "--",
-                    "Implement parser.",
+                    "Prefer small functions.\n\nImplement parser.",
                 ],
                 expected_minimal_args: &["run", "--format", "json", "--", "Implement parser."],
             },
