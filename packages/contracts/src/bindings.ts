@@ -976,6 +976,15 @@ export type HarnessDescriptor = {
 	checked_versions?: string | null,
 };
 
+/**  What the daemon found on this computer for one harness. */
+export type HarnessDetection = {
+	harness_id: HarnessId,
+	installed: boolean,
+	version?: string | null,
+	resolved_path?: string | null,
+	login: LoginState,
+};
+
 /**
  *  Open identifier of a CLI harness, validated against the `HarnessRegistry` rather than a
  *  closed enum, so a new CLI is a harness class plus a definition file.
