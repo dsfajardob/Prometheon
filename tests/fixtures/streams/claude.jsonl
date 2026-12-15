@@ -1,0 +1,1 @@
+{"type":"result","subtype":"success","is_error":false,"result":"Applied parser patch.","session_id":"ses_claude_rec_01","total_cost_usd":0.0125,"usage":{"input_tokens":150,"cache_creation_input_tokens":20,"cache_read_input_tokens":80,"output_tokens":55}}

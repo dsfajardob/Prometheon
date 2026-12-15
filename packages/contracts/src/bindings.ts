@@ -1053,8 +1053,9 @@ export type HarnessStreamEvent =
 /**  A tool finished. */
 { type: "tool_result"; name: string; ok: boolean; summary: string; call_id?: string | null } | 
 /**
- *  Tokens spent. `usage.input_tokens` includes the cached ones; the optional figures are
- *  what the CLI reported on top, and are absent when it reported nothing.
+ *  Tokens spent. `usage.input_tokens` counts fresh input, including what the provider wrote
+ *  to its cache; input served FROM the cache is reported separately in `cached_input_tokens`.
+ *  The optional figures are absent when the CLI reported nothing.
  */
 { type: "usage"; usage: TokenUsage; scope: UsageScope; model?: string | null; cached_input_tokens?: number | null; reasoning_tokens?: number | null; 
 /**  The cost the CLI itself reported, in US dollars. */

@@ -15,10 +15,16 @@
 use std::{
     fmt::Write as _,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-use flow_daemon::{DaemonConfig, RunningDaemon, TAURI_APP_ORIGINS, start_daemon};
+use flow_daemon::{
+    DaemonConfig, DaemonError, DirLockError, RunningDaemon, TAURI_APP_ORIGINS, start_daemon,
+};
 use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder};
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -34,6 +40,12 @@ pub const DEFAULT_MAX_CONCURRENCY: usize = 4;
 /// Primary desktop window label matching `capabilities/default.json`.
 pub const MAIN_WINDOW_LABEL: &str = "main";
 
+/// Window label for the single-instance lock refusal notice.
+pub const LOCK_REFUSAL_WINDOW_LABEL: &str = "lock-refusal";
+
+const NOTICE_SCHEME: &str = "prometheon-notice";
+const NOTICE_PAGE_URL: &str = "prometheon-notice://localhost/lock-refusal";
+
 /// Window global property read by `packages/canvas/src/origin.ts`.
 pub const DAEMON_ORIGIN_GLOBAL: &str = "__PROMETHEON_DAEMON_ORIGIN__";
 
@@ -45,6 +57,19 @@ pub const FLOW_ALLOWED_ORIGINS_ENV: &str = "FLOW_ALLOWED_ORIGINS";
 
 /// Managed state holding the embedded daemon handle until application exit.
 struct ManagedDaemon(Mutex<Option<RunningDaemon>>);
+
+/// Immutable rendered HTML served to the lock refusal window via [`NOTICE_SCHEME`].
+struct ManagedNoticeHtml(String);
+
+/// Structured message shown when a second desktop instance is refused by the data-directory lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockRefusalMessage {
+    pub title: String,
+    pub summary: String,
+    pub holder: String,
+    pub data_dir: String,
+    pub guidance: String,
+}
 
 /// Formats a string as a double-quoted JavaScript/JSON string literal with extra
 /// HTML/line-separator escaping (`<`, `>`, `&`, U+2028, U+2029) so injection into a
@@ -211,6 +236,134 @@ pub fn resolve_initial_webview_url(
     }
 }
 
+fn format_started_ago(since_unix_secs: u64, now_unix_secs: u64) -> String {
+    let elapsed = now_unix_secs.saturating_sub(since_unix_secs);
+    let (n, unit) = match elapsed {
+        0..60 => return "started just now".to_owned(),
+        60..3_600 => (elapsed / 60, "minute"),
+        3_600..86_400 => (elapsed / 3_600, "hour"),
+        86_400.. => (elapsed / 86_400, "day"),
+    };
+    format!("started {n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
+/// Pure decision mapping a daemon startup error to a lock refusal notice when the data folder is locked.
+#[must_use]
+pub fn lock_refusal_message(err: &DaemonError, now_unix_secs: u64) -> Option<LockRefusalMessage> {
+    let DaemonError::Locked(DirLockError::AlreadyLocked { dir, holder }) = err else {
+        return None;
+    };
+    let holder = match holder {
+        None => "Another process (details unavailable)".to_owned(),
+        Some(owner) => {
+            let name = match owner.process.trim() {
+                "" => "unknown process",
+                process => process,
+            };
+            if owner.since_unix_secs == 0 {
+                format!("{name} (PID {})", owner.pid)
+            } else {
+                let started = format_started_ago(owner.since_unix_secs, now_unix_secs);
+                format!("{name} (PID {}), {started}", owner.pid)
+            }
+        }
+    };
+    Some(LockRefusalMessage {
+        title: "Prometheon is already running".to_owned(),
+        summary: "Another Prometheon is using this data folder, so this window can't open."
+            .to_owned(),
+        holder,
+        data_dir: dir.display().to_string(),
+        guidance: "Switch to the open Prometheon window, or quit it and try again.".to_owned(),
+    })
+}
+
+fn escape_html(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            c => escaped.push(c),
+        }
+    }
+    escaped
+}
+
+/// Renders the compact desktop refusal window HTML using `DESIGN.md` OKLCH tokens.
+#[must_use]
+pub fn render_lock_refusal_html(notice: &LockRefusalMessage) -> String {
+    let title = escape_html(&notice.title);
+    let summary = escape_html(&notice.summary);
+    let holder = escape_html(&notice.holder);
+    let data_dir = escape_html(&notice.data_dir);
+    let guidance = escape_html(&notice.guidance);
+    format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<title>{title}</title><style>
+:root {{ color-scheme: light; --font-sans: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; --font-mono: "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; --background: oklch(0.985 0.003 268); --foreground: oklch(0.190 0.012 270); --muted: oklch(0.958 0.005 268); --muted-foreground: oklch(0.490 0.016 268); --primary-solid: oklch(0.520 0.230 274); --primary-solid-foreground: oklch(0.985 0 0); --ring: oklch(0.520 0.230 274); --status-warning: oklch(0.660 0.165 68); --elevation-primary: 0 1px 2px oklch(0.520 0.230 274 / 0.30); }}
+@media (prefers-color-scheme: dark) {{ :root {{ color-scheme: dark; --background: oklch(0.160 0.014 274); --foreground: oklch(0.966 0.005 274); --muted: oklch(0.142 0.012 274); --muted-foreground: oklch(0.690 0.020 274); --primary-solid: oklch(0.560 0.215 277); --primary-solid-foreground: oklch(0.990 0 0); --ring: oklch(0.730 0.150 278); --status-warning: oklch(0.830 0.150 80); --elevation-primary: inset 0 1px 0 oklch(1 0 0 / 0.18), 0 1px 2px oklch(0 0 0 / 0.4), 0 4px 14px oklch(0.560 0.215 277 / 0.28); }} }}
+* {{ box-sizing: border-box; }}
+body {{ margin: 0; min-height: 100vh; padding: 20px 24px; display: flex; flex-direction: column; gap: 12px; background: var(--background); color: var(--foreground); font-family: var(--font-sans); font-size: 13px; line-height: 1.5; -webkit-font-smoothing: antialiased; }}
+.header {{ display: flex; align-items: center; gap: 10px; }}
+.dot {{ width: 8px; height: 8px; border-radius: 999px; background: var(--status-warning); flex-shrink: 0; }}
+h1 {{ margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.02em; }}
+p {{ margin: 0; color: var(--muted-foreground); }}
+dl {{ margin: 0; padding: 10px 12px; border-radius: 6px; background: var(--muted); display: grid; gap: 8px; }}
+dt {{ font-size: 11px; font-weight: 500; color: var(--foreground); }}
+dd {{ margin: 2px 0 0; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted-foreground); overflow-wrap: anywhere; }}
+.path {{ font-family: var(--font-mono); }}
+.actions {{ margin-top: auto; padding-top: 4px; display: flex; justify-content: flex-end; }}
+button {{ min-width: 76px; height: 32px; padding: 0 16px; border: 0; border-radius: 6px; background: var(--primary-solid); color: var(--primary-solid-foreground); font-family: var(--font-sans); font-size: 13px; font-weight: 500; box-shadow: var(--elevation-primary); cursor: pointer; transition: opacity 120ms ease; }}
+button:hover {{ opacity: 0.92; }}
+button:focus-visible {{ outline: 2px solid var(--ring); outline-offset: 2px; }}
+@media (prefers-reduced-motion: reduce) {{ button {{ transition: none; }} }}
+</style></head><body>
+<div class="header"><span class="dot" aria-hidden="true"></span><h1>{title}</h1></div>
+<p>{summary}</p>
+<dl><div><dt>Running process</dt><dd>{holder}</dd></div><div><dt>Data folder</dt><dd class="path">{data_dir}</dd></div></dl>
+<p>{guidance}</p>
+<form class="actions" action="/dismiss" method="get"><button type="submit" autofocus>OK</button></form>
+<script>window.addEventListener("keydown",function(e){{if(e.key==="Escape"||e.key==="Enter"){{e.preventDefault();window.location.assign("/dismiss");}}}});</script>
+</body></html>"#
+    )
+}
+
+fn show_lock_refusal_window<R: Runtime>(
+    app: &tauri::App<R>,
+    notice: &LockRefusalMessage,
+) -> Result<(), Box<dyn std::error::Error>> {
+    app.manage(ManagedNoticeHtml(render_lock_refusal_html(notice)));
+    let notice_url = Url::parse(NOTICE_PAGE_URL)?;
+    let initial_load = AtomicBool::new(true);
+    let dismiss_handle = app.handle().clone();
+    WebviewWindowBuilder::new(
+        app,
+        LOCK_REFUSAL_WINDOW_LABEL,
+        WebviewUrl::CustomProtocol(notice_url),
+    )
+    .title(&notice.title)
+    .inner_size(500.0, 300.0)
+    .resizable(false)
+    .minimizable(false)
+    .maximizable(false)
+    .center()
+    .focused(true)
+    .on_navigation(move |_| {
+        if initial_load.swap(false, Ordering::SeqCst) {
+            return true;
+        }
+        dismiss_handle.exit(1);
+        false
+    })
+    .build()?;
+    Ok(())
+}
+
 /// Gracefully shuts down and removes the managed embedded daemon if still running.
 fn shutdown_managed_daemon<R: Runtime>(app_handle: &AppHandle<R>) {
     let Some(state) = app_handle.try_state::<ManagedDaemon>() else {
@@ -247,7 +400,23 @@ fn init_tracing() {
 pub fn run() {
     init_tracing();
 
-    let builder = tauri::Builder::default().setup(|app| {
+    let builder = tauri::Builder::default()
+        .register_uri_scheme_protocol(NOTICE_SCHEME, |ctx, _request| {
+            let mut response = tauri::http::Response::new(Vec::new());
+            if ctx.webview_label() == LOCK_REFUSAL_WINDOW_LABEL
+                && let Some(html) = ctx.app_handle().try_state::<ManagedNoticeHtml>()
+            {
+                *response.body_mut() = html.0.as_bytes().to_vec();
+                response.headers_mut().insert(
+                    tauri::http::header::CONTENT_TYPE,
+                    tauri::http::header::HeaderValue::from_static("text/html; charset=utf-8"),
+                );
+            } else {
+                *response.status_mut() = tauri::http::StatusCode::NOT_FOUND;
+            }
+            response
+        })
+        .setup(|app| {
         let env_override = std::env::var_os(FLOW_DATA_DIR_ENV).map(PathBuf::from);
         let app_data_dir = app.path().app_data_dir().map_err(|err| err.to_string());
         let fallback_dir = std::env::temp_dir().join("prometheon-data");
@@ -273,8 +442,26 @@ pub fn run() {
                 .allowed_origins
                 .extend(extra.split(',').map(str::to_owned));
         }
-        let daemon = tauri::async_runtime::block_on(start_daemon(config))
-            .map_err(|err| Box::new(err) as Box<dyn std::error::Error>)?;
+        let daemon = match tauri::async_runtime::block_on(start_daemon(config)) {
+            Ok(daemon) => daemon,
+            Err(err) => {
+                let now_unix_secs = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                if let Some(notice) = lock_refusal_message(&err, now_unix_secs) {
+                    tracing::warn!(
+                        error = %err,
+                        "second Prometheon desktop instance refused by data directory lock"
+                    );
+                    eprintln!("{err} (or set {FLOW_DATA_DIR_ENV})");
+                    if show_lock_refusal_window(app, &notice).is_err() {
+                        std::process::exit(1);
+                    }
+                    return Ok(());
+                }
+                return Err(Box::new(err));
+            }
+        };
         let origin = daemon.origin();
 
         let initial_url = match resolve_initial_webview_url(&origin, has_static_dir) {
@@ -319,7 +506,14 @@ pub fn run() {
     };
 
     app.run(|app_handle, event| {
-        if let RunEvent::Exit = event {
+        if let RunEvent::ExitRequested {
+            code: None, api, ..
+        } = &event
+            && app_handle.try_state::<ManagedNoticeHtml>().is_some()
+        {
+            api.prevent_exit();
+            app_handle.exit(1);
+        } else if let RunEvent::Exit = event {
             shutdown_managed_daemon(app_handle);
         }
     });
@@ -334,13 +528,13 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use flow_daemon::TAURI_APP_ORIGINS;
+    use flow_daemon::{DaemonError, DirLockError, LockOwner, TAURI_APP_ORIGINS};
     use tauri::WebviewUrl;
 
     use super::{
-        DAEMON_ORIGIN_GLOBAL, DEFAULT_MAX_CONCURRENCY, build_daemon_config,
-        build_origin_init_script, resolve_data_dir, resolve_initial_webview_url,
-        resolve_static_dir, static_dir_candidates,
+        DAEMON_ORIGIN_GLOBAL, DEFAULT_MAX_CONCURRENCY, LockRefusalMessage, build_daemon_config,
+        build_origin_init_script, lock_refusal_message, render_lock_refusal_html, resolve_data_dir,
+        resolve_initial_webview_url, resolve_static_dir, static_dir_candidates,
     };
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -537,6 +731,84 @@ mod tests {
         assert_eq!(url.as_str(), format!("{origin}/"));
 
         daemon.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn lock_refusal_message_classifies_daemon_errors() {
+        let dir = PathBuf::from("/tmp/prometheon-data");
+        let now = 1_700_000_000;
+        let owner = |pid, name: &str, since| {
+            Some(LockOwner {
+                pid,
+                process: name.to_owned(),
+                since_unix_secs: since,
+            })
+        };
+
+        for (holder, expected_holder) in [
+            (owner(42, "flow-tauri", now - 10), "flow-tauri (PID 42), started just now"),
+            (owner(42, "flow-tauri", now - 720), "flow-tauri (PID 42), started 12 minutes ago"),
+            (owner(42, "flow-tauri", now - 3_600), "flow-tauri (PID 42), started 1 hour ago"),
+            (owner(7, "flow-daemon", now - 172_800), "flow-daemon (PID 7), started 2 days ago"),
+            (owner(99, "flow-daemon", 0), "flow-daemon (PID 99)"),
+            (owner(7, "   ", now - 60), "unknown process (PID 7), started 1 minute ago"),
+            (None, "Another process (details unavailable)"),
+        ] {
+            let err = DaemonError::Locked(DirLockError::AlreadyLocked {
+                dir: dir.clone(),
+                holder,
+            });
+            assert_eq!(
+                lock_refusal_message(&err, now),
+                Some(LockRefusalMessage {
+                    title: "Prometheon is already running".to_owned(),
+                    summary:
+                        "Another Prometheon is using this data folder, so this window can't open."
+                            .to_owned(),
+                    holder: expected_holder.to_owned(),
+                    data_dir: dir.display().to_string(),
+                    guidance: "Switch to the open Prometheon window, or quit it and try again."
+                        .to_owned(),
+                }),
+            );
+        }
+
+        for err in [
+            DaemonError::Locked(DirLockError::Io {
+                path: dir.join(".writer.lock"),
+                source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+            }),
+            DaemonError::Io(std::io::Error::other("address in use")),
+            DaemonError::Database("sqlite error".to_owned()),
+        ] {
+            assert_eq!(lock_refusal_message(&err, now), None);
+        }
+    }
+
+    #[test]
+    fn render_lock_refusal_html_escapes_fields_and_wires_dismiss()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let now = 1_700_000_000;
+        let err = DaemonError::Locked(DirLockError::AlreadyLocked {
+            dir: PathBuf::from(r#"/tmp/<prometheon>&"data""#),
+            holder: Some(LockOwner {
+                pid: 1234,
+                process: "<script>alert('x')</script>".to_owned(),
+                since_unix_secs: now - 720,
+            }),
+        });
+        let notice = lock_refusal_message(&err, now).ok_or("expected refusal notice")?;
+        let html = render_lock_refusal_html(&notice);
+
+        assert!(html.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
+        assert!(!html.contains("<script>alert"));
+        assert!(
+            html.contains(r#"<dd class="path">/tmp/&lt;prometheon&gt;&amp;&quot;data&quot;</dd>"#)
+        );
+        assert!(!html.contains("border: 1px"));
+        assert!(html.contains(r#"action="/dismiss""#));
+        assert!(html.contains(r#"e.key==="Escape"||e.key==="Enter""#));
         Ok(())
     }
 }

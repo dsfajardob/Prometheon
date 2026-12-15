@@ -13,9 +13,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flow_contracts::{
-    ALL_CLI_PROVIDERS, CliProviderDetector, CliProviderId, DetectedProvider, EffortLevel,
-};
+use flow_contracts::{ALL_CLI_PROVIDERS, CliProviderDetector, CliProviderId, DetectedProvider};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
@@ -24,7 +22,10 @@ use tokio::{
     time::Instant,
 };
 
-use crate::platform::{ProcessTreeGuard, configure_process_group};
+use crate::{
+    classes::harness_backend_for,
+    platform::{ProcessTreeGuard, configure_process_group},
+};
 
 /// Default per-CLI `--version` probe timeout (1500 ms per SPEC-002).
 pub const DEFAULT_PROBE_TIMEOUT_MS: u64 = 1_500;
@@ -105,8 +106,7 @@ impl HostCliProviderDetector {
         for (index, provider) in ALL_CLI_PROVIDERS.into_iter().enumerate() {
             let dirs_for_task = dirs.clone();
             join_set.spawn(async move {
-                let detected =
-                    probe_single_provider(provider, &dirs_for_task, probe_timeout).await;
+                let detected = probe_single_provider(provider, &dirs_for_task, probe_timeout).await;
                 (index, detected)
             });
         }
@@ -168,14 +168,15 @@ impl CliProviderDetector for HostCliProviderDetector {
 }
 
 fn missing_provider(provider: CliProviderId) -> DetectedProvider {
+    let backend = harness_backend_for(provider);
     DetectedProvider {
         id: provider,
-        display_name: provider.display_name().to_owned(),
-        binary_name: provider.binary_name().to_owned(),
+        display_name: backend.display_name().to_owned(),
+        binary_name: backend.binary_name().to_owned(),
         installed: false,
         version: None,
         resolved_path: None,
-        catalog_models: provider.catalog_models(),
+        catalog_models: Vec::new(),
     }
 }
 
@@ -184,19 +185,20 @@ async fn probe_single_provider(
     dirs: &[PathBuf],
     probe_timeout: Duration,
 ) -> DetectedProvider {
-    let Some(resolved_path) = resolve_binary_in_paths(provider.binary_name(), dirs).await else {
+    let backend = harness_backend_for(provider);
+    let Some(resolved_path) = resolve_binary_in_paths(backend.binary_name(), dirs).await else {
         return missing_provider(provider);
     };
 
     match probe_binary_version(&resolved_path, probe_timeout).await {
         Some(version) => DetectedProvider {
             id: provider,
-            display_name: provider.display_name().to_owned(),
-            binary_name: provider.binary_name().to_owned(),
+            display_name: backend.display_name().to_owned(),
+            binary_name: backend.binary_name().to_owned(),
             installed: true,
             version,
             resolved_path: Some(resolved_path),
-            catalog_models: provider.catalog_models(),
+            catalog_models: Vec::new(),
         },
         None => missing_provider(provider),
     }
@@ -379,147 +381,6 @@ fn first_non_empty_line(bytes: &[u8]) -> Option<String> {
         .map(str::to_owned)
 }
 
-const fn effort_cli_value(effort: EffortLevel) -> &'static str {
-    match effort {
-        EffortLevel::Low => "low",
-        EffortLevel::Medium => "medium",
-        EffortLevel::High => "high",
-        EffortLevel::Max => "max",
-    }
-}
-
-/// Pure helper that constructs clean, credential-free CLI invocation arguments for
-/// launching a single-agent headless harness run on the given provider.
-#[must_use]
-pub fn build_cli_invocation_args(
-    provider: CliProviderId,
-    model: &str,
-    effort: Option<EffortLevel>,
-    system_prompt: &str,
-    main_prompt: &str,
-) -> Vec<String> {
-    let trimmed_model = model.trim();
-    let trimmed_system = system_prompt.trim();
-
-    match provider {
-        CliProviderId::ClaudeCode => {
-            let mut args = vec![
-                "--print".to_owned(),
-                "--output-format".to_owned(),
-                "json".to_owned(),
-            ];
-            if !trimmed_model.is_empty() {
-                args.push("--model".to_owned());
-                args.push(trimmed_model.to_owned());
-            }
-            if let Some(level) = effort {
-                args.push("--effort".to_owned());
-                args.push(effort_cli_value(level).to_owned());
-            }
-            if !trimmed_system.is_empty() {
-                args.push("--append-system-prompt".to_owned());
-                args.push(system_prompt.to_owned());
-            }
-            args.push(main_prompt.to_owned());
-            args
-        }
-        CliProviderId::Codex => {
-            let mut args = vec!["exec".to_owned(), "--json".to_owned()];
-            if !trimmed_model.is_empty() {
-                args.push("--model".to_owned());
-                args.push(trimmed_model.to_owned());
-            }
-            if let Some(level) = effort {
-                args.push("-c".to_owned());
-                args.push(format!(
-                    "model_reasoning_effort=\"{}\"",
-                    effort_cli_value(level)
-                ));
-            }
-            let combined_prompt = if trimmed_system.is_empty() {
-                main_prompt.to_owned()
-            } else {
-                format!("{system_prompt}\n\n{main_prompt}")
-            };
-            args.push(combined_prompt);
-            args
-        }
-        CliProviderId::Antigravity => {
-            let mut args = vec!["--print".to_owned()];
-            if !trimmed_model.is_empty() {
-                args.push("--model".to_owned());
-                args.push(trimmed_model.to_owned());
-            }
-            if let Some(level) = effort {
-                args.push("--effort".to_owned());
-                args.push(effort_cli_value(level).to_owned());
-            }
-            if !trimmed_system.is_empty() {
-                args.push("--system-prompt".to_owned());
-                args.push(system_prompt.to_owned());
-            }
-            args.push(main_prompt.to_owned());
-            args
-        }
-        CliProviderId::Pi => {
-            let mut args = vec!["--print".to_owned()];
-            if !trimmed_model.is_empty() {
-                args.push("--model".to_owned());
-                args.push(trimmed_model.to_owned());
-            }
-            if let Some(level) = effort {
-                args.push("--thinking".to_owned());
-                args.push(effort_cli_value(level).to_owned());
-            }
-            if !trimmed_system.is_empty() {
-                args.push("--system-prompt".to_owned());
-                args.push(system_prompt.to_owned());
-            }
-            args.push(main_prompt.to_owned());
-            args
-        }
-        CliProviderId::Hermes => {
-            let mut args = vec!["chat".to_owned()];
-            if !trimmed_model.is_empty() {
-                args.push("--model".to_owned());
-                args.push(trimmed_model.to_owned());
-            }
-            if let Some(level) = effort {
-                args.push("--effort".to_owned());
-                args.push(effort_cli_value(level).to_owned());
-            }
-            if !trimmed_system.is_empty() {
-                args.push("--system-prompt".to_owned());
-                args.push(system_prompt.to_owned());
-            }
-            args.push("--query".to_owned());
-            args.push(main_prompt.to_owned());
-            args
-        }
-        CliProviderId::OpenCode => {
-            let mut args = vec![
-                "run".to_owned(),
-                "--format".to_owned(),
-                "json".to_owned(),
-            ];
-            if !trimmed_model.is_empty() {
-                args.push("--model".to_owned());
-                args.push(trimmed_model.to_owned());
-            }
-            if let Some(level) = effort {
-                args.push("--effort".to_owned());
-                args.push(effort_cli_value(level).to_owned());
-            }
-            if !trimmed_system.is_empty() {
-                args.push("--system-prompt".to_owned());
-                args.push(system_prompt.to_owned());
-            }
-            args.push(main_prompt.to_owned());
-            args
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,60 +405,5 @@ mod tests {
             candidate_filenames("claude", true),
             vec!["claude.exe", "claude.cmd", "claude.bat", "claude"]
         );
-    }
-
-    #[test]
-    fn builds_clean_credential_free_invocation_args_for_all_providers() {
-        for provider in ALL_CLI_PROVIDERS {
-            let args = build_cli_invocation_args(
-                provider,
-                "custom-model-1",
-                Some(EffortLevel::High),
-                "Follow strict typing.",
-                "Implement feature X.",
-            );
-
-            assert!(
-                args.iter().any(|arg| arg == "custom-model-1"),
-                "model missing for {provider:?}: {args:?}"
-            );
-            assert!(
-                args.iter().any(|arg| arg.contains("high")),
-                "effort missing for {provider:?}: {args:?}"
-            );
-            assert!(
-                args.iter().any(|arg| arg.contains("Follow strict typing.")),
-                "system prompt missing for {provider:?}: {args:?}"
-            );
-            assert!(
-                args.iter().any(|arg| arg.contains("Implement feature X.")),
-                "main prompt missing for {provider:?}: {args:?}"
-            );
-
-            for forbidden in ["--api-key", "--token", "API_KEY", "SECRET", "Bearer"] {
-                assert!(
-                    !args.iter().any(|arg| arg.contains(forbidden)),
-                    "credential flag '{forbidden}' must never appear in args for {provider:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn omits_optional_flags_when_model_effort_or_system_prompt_absent() {
-        let claude = build_cli_invocation_args(
-            CliProviderId::ClaudeCode,
-            "   ",
-            None,
-            "  \n ",
-            "Write tests",
-        );
-        assert_eq!(
-            claude,
-            vec!["--print", "--output-format", "json", "Write tests"]
-        );
-
-        let codex = build_cli_invocation_args(CliProviderId::Codex, "", None, "", "Write tests");
-        assert_eq!(codex, vec!["exec", "--json", "Write tests"]);
     }
 }
