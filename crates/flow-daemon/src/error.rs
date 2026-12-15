@@ -59,7 +59,12 @@ impl From<Vec<FieldValidationError>> for DaemonError {
 }
 
 fn api_error(code: &str, message: String) -> ApiErrorResponse {
-    ApiErrorResponse { code: code.to_owned(), message, validation_errors: Vec::new(), fields: None }
+    ApiErrorResponse {
+        code: code.to_owned(),
+        message,
+        validation_errors: Vec::new(),
+        fields: None,
+    }
 }
 
 /// Pure mapping from [`DaemonError`] to an HTTP status code and typed [`ApiErrorResponse`].
@@ -73,7 +78,11 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
                 message: format!(
                     "Flow validation failed with {} error(s): {}",
                     errors.len(),
-                    errors.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>().join("; ")
+                    errors
+                        .iter()
+                        .map(|e| format!("{e:?}"))
+                        .collect::<Vec<_>>()
+                        .join("; ")
                 ),
                 validation_errors: errors.clone(),
                 fields: None,
@@ -83,20 +92,41 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
             StatusCode::UNPROCESSABLE_ENTITY,
             ApiErrorResponse {
                 code: "UNPROCESSABLE_ENTITY".to_owned(),
-                message: fields.first().map_or_else(|| "Validation failed".to_owned(), |f| f.message.clone()),
+                message: fields
+                    .first()
+                    .map_or_else(|| "Validation failed".to_owned(), |f| f.message.clone()),
                 validation_errors: Vec::new(),
                 fields: Some(fields.clone()),
             },
         ),
-        DaemonError::Unprocessable(m) => (StatusCode::UNPROCESSABLE_ENTITY, api_error("UNPROCESSABLE_ENTITY", m.clone())),
+        DaemonError::Unprocessable(m) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            api_error("UNPROCESSABLE_ENTITY", m.clone()),
+        ),
         DaemonError::NotFound(m) => (StatusCode::NOT_FOUND, api_error("NOT_FOUND", m.clone())),
-        DaemonError::BadRequest(m) => (StatusCode::BAD_REQUEST, api_error("BAD_REQUEST", m.clone())),
-        DaemonError::Contract(ContractError::InvalidInput(m)) => (StatusCode::BAD_REQUEST, api_error("INVALID_INPUT", m.clone())),
-        DaemonError::Contract(ContractError::Cas(m)) if m.contains("not found") => (StatusCode::NOT_FOUND, api_error("ASSET_NOT_FOUND", m.clone())),
+        DaemonError::BadRequest(m) => {
+            (StatusCode::BAD_REQUEST, api_error("BAD_REQUEST", m.clone()))
+        }
+        DaemonError::Contract(ContractError::InvalidInput(m)) => (
+            StatusCode::BAD_REQUEST,
+            api_error("INVALID_INPUT", m.clone()),
+        ),
+        DaemonError::Contract(ContractError::Cas(m)) if m.contains("not found") => (
+            StatusCode::NOT_FOUND,
+            api_error("ASSET_NOT_FOUND", m.clone()),
+        ),
         DaemonError::Contract(
-            ContractError::Io(_) | ContractError::Git(_) | ContractError::Cas(_) | ContractError::Harness(_)
-            | ContractError::Database(_) | ContractError::Cancelled | ContractError::Other(_),
-        ) => (StatusCode::INTERNAL_SERVER_ERROR, api_error("INTERNAL_ERROR", err.to_string())),
+            ContractError::Io(_)
+            | ContractError::Git(_)
+            | ContractError::Cas(_)
+            | ContractError::Harness(_)
+            | ContractError::Database(_)
+            | ContractError::Cancelled
+            | ContractError::Other(_),
+        ) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            api_error("INTERNAL_ERROR", err.to_string()),
+        ),
         DaemonError::Engine(EngineError::Validation(errors)) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             ApiErrorResponse {
@@ -106,13 +136,23 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
                 fields: None,
             },
         ),
-        DaemonError::Engine(EngineError::Contract(_) | EngineError::Cancelled | EngineError::Execution(_)) => {
-            (StatusCode::INTERNAL_SERVER_ERROR, api_error("ENGINE_ERROR", err.to_string()))
-        }
-        DaemonError::Locked(lock_err) => (StatusCode::CONFLICT, api_error("DIRECTORY_LOCKED", lock_err.to_string())),
-        DaemonError::Database(_) | DaemonError::Io(_) | DaemonError::Serialization(_) | DaemonError::Internal(_) => {
-            (StatusCode::INTERNAL_SERVER_ERROR, api_error("INTERNAL_ERROR", err.to_string()))
-        }
+        DaemonError::Engine(
+            EngineError::Contract(_) | EngineError::Cancelled | EngineError::Execution(_),
+        ) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            api_error("ENGINE_ERROR", err.to_string()),
+        ),
+        DaemonError::Locked(lock_err) => (
+            StatusCode::CONFLICT,
+            api_error("DIRECTORY_LOCKED", lock_err.to_string()),
+        ),
+        DaemonError::Database(_)
+        | DaemonError::Io(_)
+        | DaemonError::Serialization(_)
+        | DaemonError::Internal(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            api_error("INTERNAL_ERROR", err.to_string()),
+        ),
     }
 }
 

@@ -639,10 +639,14 @@ mod tests {
     fn build_daemon_config_binds_ephemeral_loopback_with_data_dir() {
         let data_dir = PathBuf::from("/isolated/prometheon-data");
         let static_dir = Some(PathBuf::from("/isolated/canvas-dist"));
-        let expected_tauri: Vec<String> = TAURI_APP_ORIGINS.iter().map(|s| (*s).to_owned()).collect();
+        let expected_tauri: Vec<String> =
+            TAURI_APP_ORIGINS.iter().map(|s| (*s).to_owned()).collect();
 
-        let with_static =
-            build_daemon_config(data_dir.clone(), static_dir.clone(), Some("http://127.0.0.1:5173/"));
+        let with_static = build_daemon_config(
+            data_dir.clone(),
+            static_dir.clone(),
+            Some("http://127.0.0.1:5173/"),
+        );
         assert_eq!(with_static.host, "127.0.0.1");
         assert_eq!(with_static.port, 0);
         assert_eq!(with_static.max_concurrency, DEFAULT_MAX_CONCURRENCY);
@@ -697,7 +701,8 @@ mod tests {
         let config = build_daemon_config(sandbox.path().to_path_buf(), None, None);
         assert_eq!(config.host, "127.0.0.1");
         assert_eq!(config.port, 0);
-        let expected_tauri: Vec<String> = TAURI_APP_ORIGINS.iter().map(|s| (*s).to_owned()).collect();
+        let expected_tauri: Vec<String> =
+            TAURI_APP_ORIGINS.iter().map(|s| (*s).to_owned()).collect();
         assert_eq!(config.allowed_origins, expected_tauri);
 
         let daemon = flow_daemon::start_daemon(config).await?;
@@ -747,12 +752,27 @@ mod tests {
         };
 
         for (holder, expected_holder) in [
-            (owner(42, "flow-tauri", now - 10), "flow-tauri (PID 42), started just now"),
-            (owner(42, "flow-tauri", now - 720), "flow-tauri (PID 42), started 12 minutes ago"),
-            (owner(42, "flow-tauri", now - 3_600), "flow-tauri (PID 42), started 1 hour ago"),
-            (owner(7, "flow-daemon", now - 172_800), "flow-daemon (PID 7), started 2 days ago"),
+            (
+                owner(42, "flow-tauri", now - 10),
+                "flow-tauri (PID 42), started just now",
+            ),
+            (
+                owner(42, "flow-tauri", now - 720),
+                "flow-tauri (PID 42), started 12 minutes ago",
+            ),
+            (
+                owner(42, "flow-tauri", now - 3_600),
+                "flow-tauri (PID 42), started 1 hour ago",
+            ),
+            (
+                owner(7, "flow-daemon", now - 172_800),
+                "flow-daemon (PID 7), started 2 days ago",
+            ),
             (owner(99, "flow-daemon", 0), "flow-daemon (PID 99)"),
-            (owner(7, "   ", now - 60), "unknown process (PID 7), started 1 minute ago"),
+            (
+                owner(7, "   ", now - 60),
+                "unknown process (PID 7), started 1 minute ago",
+            ),
             (None, "Another process (details unavailable)"),
         ] {
             let err = DaemonError::Locked(DirLockError::AlreadyLocked {

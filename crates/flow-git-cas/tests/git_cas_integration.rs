@@ -115,7 +115,13 @@ async fn cas_put_dedup_readonly_open_materialize_and_validation() -> TestResult 
         .put_file(&src_file, AssetKind::Text, "text/plain", &producer)
         .await?;
     let handle_bytes = store
-        .put_bytes(payload, "report.txt", AssetKind::Text, "text/plain", &producer)
+        .put_bytes(
+            payload,
+            "report.txt",
+            AssetKind::Text,
+            "text/plain",
+            &producer,
+        )
         .await?;
 
     assert_eq!(handle_file.hash, handle_bytes.hash);
@@ -251,7 +257,12 @@ async fn cas_put_dedup_readonly_open_materialize_and_validation() -> TestResult 
     let large_file = src_dir.path().join("model.glb");
     tokio::fs::write(&large_file, &large_payload).await?;
     let large_handle = store
-        .put_file(&large_file, AssetKind::Model3d, "model/gltf-binary", &producer)
+        .put_file(
+            &large_file,
+            AssetKind::Model3d,
+            "model/gltf-binary",
+            &producer,
+        )
         .await?;
     assert_eq!(
         large_handle.hash.as_str(),
@@ -374,8 +385,7 @@ async fn parallel_worktree_isolation_and_hidden_ref_checkpoints() -> TestResult 
     assert!(!data_dir.path().join("cas").exists());
 
     // Source repository branches and working tree MUST remain completely untouched.
-    let branches =
-        run_git_test(repo_dir.path(), &["branch", "--format=%(refname:short)"]).await?;
+    let branches = run_git_test(repo_dir.path(), &["branch", "--format=%(refname:short)"]).await?;
     assert_eq!(branches, "main");
     let source_head = run_git_test(repo_dir.path(), &["rev-parse", "HEAD"]).await?;
     assert_eq!(source_head, base_snapshot.commit_sha);
@@ -461,7 +471,10 @@ async fn checkpoint_and_rollback_restores_exact_iteration_state() -> TestResult 
     // Rollback to iter_1 must restore tracked state and clean all untracked files/dirs.
     driver.rollback(&wt, iter1_ref).await?;
 
-    assert_eq!(tokio::fs::read_to_string(wt.join("src/lib.rs")).await?, iter1_lib);
+    assert_eq!(
+        tokio::fs::read_to_string(wt.join("src/lib.rs")).await?,
+        iter1_lib
+    );
     assert_eq!(
         tokio::fs::read_to_string(wt.join("notes.txt")).await?,
         "iteration 1 checkpoint"

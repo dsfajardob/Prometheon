@@ -429,11 +429,13 @@ async fn update_agent_in_pool(
         .map_err(map_agent_write_error)?;
 
     if let Some(content_hash) = global_content_hash {
-        sqlx::query("UPDATE agent_profiles SET content_hash = ?1 WHERE id = ?2 AND project_id IS NULL")
-            .bind(content_hash)
-            .bind(profile.id.as_str())
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE agent_profiles SET content_hash = ?1 WHERE id = ?2 AND project_id IS NULL",
+        )
+        .bind(content_hash)
+        .bind(profile.id.as_str())
+        .execute(&mut *tx)
+        .await?;
     }
     sync_agent_ui_meta_tx(&mut tx, profile.id.as_str(), profile.ui_meta.as_ref()).await?;
 
@@ -602,16 +604,19 @@ impl DaemonDb {
         .fetch_all(self.pool())
         .await?;
 
-        rows.iter().map(|row| row_to_agent_profile(row, None)).collect()
+        rows.iter()
+            .map(|row| row_to_agent_profile(row, None))
+            .collect()
     }
 
     /// Lists global `(agent_id, content_hash)` pairs for definition-index reconciliation.
-    pub async fn list_agent_hashes(&self) -> Result<BTreeMap<String, Option<String>>, ProjectsDbError> {
-        let rows = sqlx::query(
-            "SELECT id, content_hash FROM agent_profiles WHERE project_id IS NULL",
-        )
-        .fetch_all(self.pool())
-        .await?;
+    pub async fn list_agent_hashes(
+        &self,
+    ) -> Result<BTreeMap<String, Option<String>>, ProjectsDbError> {
+        let rows =
+            sqlx::query("SELECT id, content_hash FROM agent_profiles WHERE project_id IS NULL")
+                .fetch_all(self.pool())
+                .await?;
         let mut out = BTreeMap::new();
         for row in rows {
             out.insert(row.try_get("id")?, row.try_get("content_hash")?);
@@ -646,11 +651,13 @@ impl DaemonDb {
         id: &AgentId,
         content_hash: &str,
     ) -> Result<(), ProjectsDbError> {
-        sqlx::query("UPDATE agent_profiles SET content_hash = ?1 WHERE id = ?2 AND project_id IS NULL")
-            .bind(content_hash)
-            .bind(id.as_str())
-            .execute(self.pool())
-            .await?;
+        sqlx::query(
+            "UPDATE agent_profiles SET content_hash = ?1 WHERE id = ?2 AND project_id IS NULL",
+        )
+        .bind(content_hash)
+        .bind(id.as_str())
+        .execute(self.pool())
+        .await?;
         Ok(())
     }
 
@@ -1327,7 +1334,10 @@ mod tests {
         .bind(serde_json::to_string(&global_dev.budgets)?)
         .execute(db.pool())
         .await?;
-        assert_eq!(db.get_agent(&AgentId::new("agt_legacy_scoped")).await?, None);
+        assert_eq!(
+            db.get_agent(&AgentId::new("agt_legacy_scoped")).await?,
+            None
+        );
         assert_eq!(db.list_agents().await?.len(), 1);
 
         let proj_dev = sample_agent("Backend Dev", Some(w2.id.clone()), 2_200)?;

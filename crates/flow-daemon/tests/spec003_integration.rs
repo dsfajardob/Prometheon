@@ -24,9 +24,8 @@ use flow_contracts::{
     CreateDirectoryRequest, CreateProjectRequest, CreateSessionCardRequest, CreateSessionRequest,
     CreateSessionTurnInput, EffortId, HarnessDetection, HarnessId, HarnessRegistry,
     InvocationBudgets, LoginState, OutputContract, OutputKind, PlanQuotaWindow, Project,
-    ProjectSpecDetail,
-    Session, SessionStatus, ToolPermissions, TurnConversationItem, TurnOutputRecord,
-    TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
+    ProjectSpecDetail, Session, SessionStatus, ToolPermissions, TurnConversationItem,
+    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
     UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest, WorkspacePaths,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, acquire_dir_lock, start_daemon_with_detector};
@@ -920,7 +919,11 @@ async fn cross_workspace_sessions_and_attention_merge_and_skip_unavailable() -> 
     let mut projects = Vec::new();
     for (name, root) in [("Alpha", &ws_a), ("Beta", &ws_b)] {
         let body = json!({ "name": name, "description": "", "root_path": root });
-        projects.push(send_json::<Project>(&daemon, Method::POST, "/api/projects", Some(body)).await?.1);
+        projects.push(
+            send_json::<Project>(&daemon, Method::POST, "/api/projects", Some(body))
+                .await?
+                .1,
+        );
     }
     let mut sessions = Vec::new();
     for (proj, title) in [(&projects[0], "Alpha Ses"), (&projects[1], "Beta Ses")] {
@@ -932,32 +935,70 @@ async fn cross_workspace_sessions_and_attention_merge_and_skip_unavailable() -> 
                 "human_gate": true, "agent_names": []
             }]
         });
-        let ses = send_json::<Session>(&daemon, Method::POST, "/api/sessions", Some(body)).await?.1;
+        let ses = send_json::<Session>(&daemon, Method::POST, "/api/sessions", Some(body))
+            .await?
+            .1;
         let uri = format!("/api/sessions/{}/turns/{}", ses.id, ses.turns[0].id);
-        let upd = send_json::<Session>(&daemon, Method::PATCH, &uri, Some(json!({ "status": "WaitingForYou" }))).await?.1;
+        let upd = send_json::<Session>(
+            &daemon,
+            Method::PATCH,
+            &uri,
+            Some(json!({ "status": "WaitingForYou" })),
+        )
+        .await?
+        .1;
         sessions.push(upd);
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
 
-    let (s_st, merged_s): (_, Vec<Session>) = send_json(&daemon, Method::GET, "/api/sessions", None).await?;
-    let (a_st, merged_a): (_, Vec<AttentionItem>) = send_json(&daemon, Method::GET, "/api/attention", None).await?;
+    let (s_st, merged_s): (_, Vec<Session>) =
+        send_json(&daemon, Method::GET, "/api/sessions", None).await?;
+    let (a_st, merged_a): (_, Vec<AttentionItem>) =
+        send_json(&daemon, Method::GET, "/api/attention", None).await?;
     assert_eq!((s_st, a_st), (StatusCode::OK, StatusCode::OK));
-    assert_eq!(merged_s.iter().map(|s| &s.id).collect::<Vec<_>>(), vec![&sessions[1].id, &sessions[0].id]);
-    assert_eq!(merged_a.iter().map(|a| &a.session_id).collect::<Vec<_>>(), vec![&sessions[1].id, &sessions[0].id]);
+    assert_eq!(
+        merged_s.iter().map(|s| &s.id).collect::<Vec<_>>(),
+        vec![&sessions[1].id, &sessions[0].id]
+    );
+    assert_eq!(
+        merged_a.iter().map(|a| &a.session_id).collect::<Vec<_>>(),
+        vec![&sessions[1].id, &sessions[0].id]
+    );
     daemon.shutdown().await;
 
     // Move Beta away -> reported unavailable on /projects, skipped on /sessions & /attention.
     let moved_b = tmp.path().join("ws-b-moved");
     tokio::fs::rename(&ws_b, &moved_b).await?;
     let restarted = start_spec003_daemon(&data_dir).await?;
-    let (_, projs): (_, Vec<Project>) = send_json(&restarted, Method::GET, "/api/projects", None).await?;
-    assert_eq!(projs.iter().find(|p| p.id == projects[0].id).and_then(|p| p.available), Some(true));
-    assert_eq!(projs.iter().find(|p| p.id == projects[1].id).and_then(|p| p.available), Some(false));
-    let (s_st, part_s): (_, Vec<Session>) = send_json(&restarted, Method::GET, "/api/sessions", None).await?;
-    let (a_st, part_a): (_, Vec<AttentionItem>) = send_json(&restarted, Method::GET, "/api/attention", None).await?;
+    let (_, projs): (_, Vec<Project>) =
+        send_json(&restarted, Method::GET, "/api/projects", None).await?;
+    assert_eq!(
+        projs
+            .iter()
+            .find(|p| p.id == projects[0].id)
+            .and_then(|p| p.available),
+        Some(true)
+    );
+    assert_eq!(
+        projs
+            .iter()
+            .find(|p| p.id == projects[1].id)
+            .and_then(|p| p.available),
+        Some(false)
+    );
+    let (s_st, part_s): (_, Vec<Session>) =
+        send_json(&restarted, Method::GET, "/api/sessions", None).await?;
+    let (a_st, part_a): (_, Vec<AttentionItem>) =
+        send_json(&restarted, Method::GET, "/api/attention", None).await?;
     assert_eq!((s_st, a_st), (StatusCode::OK, StatusCode::OK));
-    assert_eq!(part_s.iter().map(|s| &s.id).collect::<Vec<_>>(), vec![&sessions[0].id]);
-    assert_eq!(part_a.iter().map(|a| &a.session_id).collect::<Vec<_>>(), vec![&sessions[0].id]);
+    assert_eq!(
+        part_s.iter().map(|s| &s.id).collect::<Vec<_>>(),
+        vec![&sessions[0].id]
+    );
+    assert_eq!(
+        part_a.iter().map(|a| &a.session_id).collect::<Vec<_>>(),
+        vec![&sessions[0].id]
+    );
     restarted.shutdown().await;
     tokio::fs::rename(&moved_b, &ws_b).await?;
 
@@ -965,10 +1006,17 @@ async fn cross_workspace_sessions_and_attention_merge_and_skip_unavailable() -> 
     let fresh = start_spec003_daemon(&fresh_dir).await?;
     for (name, root) in [("Alpha", &ws_a), ("Beta", &ws_b)] {
         let body = json!({ "name": name, "description": "", "root_path": root });
-        assert_eq!(send_json::<Project>(&fresh, Method::POST, "/api/projects", Some(body)).await?.0, StatusCode::CREATED);
+        assert_eq!(
+            send_json::<Project>(&fresh, Method::POST, "/api/projects", Some(body))
+                .await?
+                .0,
+            StatusCode::CREATED
+        );
     }
-    let (_, rebuilt_s): (_, Vec<Session>) = send_json(&fresh, Method::GET, "/api/sessions", None).await?;
-    let (_, rebuilt_a): (_, Vec<AttentionItem>) = send_json(&fresh, Method::GET, "/api/attention", None).await?;
+    let (_, rebuilt_s): (_, Vec<Session>) =
+        send_json(&fresh, Method::GET, "/api/sessions", None).await?;
+    let (_, rebuilt_a): (_, Vec<AttentionItem>) =
+        send_json(&fresh, Method::GET, "/api/attention", None).await?;
     assert_eq!((rebuilt_s.len(), rebuilt_a.len()), (2, 2));
     fresh.shutdown().await;
     Ok(())
@@ -988,45 +1036,142 @@ async fn writes_to_unavailable_workspace_return_409_with_folder_and_reason() -> 
 
     let tmp = TempDir::new()?;
     let (data_dir, ws_a, ws_b, ws_bad) = (
-        tmp.path().join("data"), tmp.path().join("ws-target"),
-        tmp.path().join("ws-healthy"), tmp.path().join("ws-bad"),
+        tmp.path().join("data"),
+        tmp.path().join("ws-target"),
+        tmp.path().join("ws-healthy"),
+        tmp.path().join("ws-bad"),
     );
-    for dir in [&ws_a, &ws_b, &ws_bad] { tokio::fs::create_dir_all(dir).await?; }
+    for dir in [&ws_a, &ws_b, &ws_bad] {
+        tokio::fs::create_dir_all(dir).await?;
+    }
     tokio::fs::write(WorkspacePaths::of(&ws_bad).root, "not a dir").await?;
 
     let daemon = start_spec003_daemon(&data_dir).await?;
-    assert_eq!(send_json::<ApiErrorEnvelope>(&daemon, Method::POST, "/api/projects", Some(json!({ "name": "Bad", "description": "", "root_path": ws_bad }))).await?.0, StatusCode::UNPROCESSABLE_ENTITY);
-    let proj_a = send_json::<Project>(&daemon, Method::POST, "/api/projects", Some(json!({ "name": "Target", "description": "", "root_path": ws_a }))).await?.1;
-    let proj_b = send_json::<Project>(&daemon, Method::POST, "/api/projects", Some(json!({ "name": "Healthy", "description": "", "root_path": ws_b }))).await?.1;
-    let spec_a = send_json::<ProjectSpecDetail>(&daemon, Method::POST, &format!("/api/projects/{}/specs", proj_a.id), Some(json!({ "title": "Spec A", "markdown_body": "# A" }))).await?.1;
-    let spec_b = send_json::<ProjectSpecDetail>(&daemon, Method::POST, &format!("/api/projects/{}/specs", proj_b.id), Some(json!({ "title": "Spec B", "markdown_body": "# B" }))).await?.1;
+    assert_eq!(
+        send_json::<ApiErrorEnvelope>(
+            &daemon,
+            Method::POST,
+            "/api/projects",
+            Some(json!({ "name": "Bad", "description": "", "root_path": ws_bad }))
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let proj_a = send_json::<Project>(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(json!({ "name": "Target", "description": "", "root_path": ws_a })),
+    )
+    .await?
+    .1;
+    let proj_b = send_json::<Project>(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(json!({ "name": "Healthy", "description": "", "root_path": ws_b })),
+    )
+    .await?
+    .1;
+    let spec_a = send_json::<ProjectSpecDetail>(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/specs", proj_a.id),
+        Some(json!({ "title": "Spec A", "markdown_body": "# A" })),
+    )
+    .await?
+    .1;
+    let spec_b = send_json::<ProjectSpecDetail>(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/specs", proj_b.id),
+        Some(json!({ "title": "Spec B", "markdown_body": "# B" })),
+    )
+    .await?
+    .1;
     let ses_a = send_json::<Session>(&daemon, Method::POST, "/api/sessions", Some(json!({ "project_id": proj_a.id, "title": "Ses A", "brief": "B", "yolo_enabled": false, "turns": [] }))).await?.1;
     let agt_a = send_json::<AgentProfile>(&daemon, Method::POST, "/api/agents", Some(json!({
         "project_id": proj_a.id, "name": "Scoped A", "role": "Dev",
         "runtime": { "runtime_kind": "cli_harness", "provider": "ClaudeCode", "model": "claude-sonnet-4-6", "system_prompt": "t", "main_prompt": "{{brief}}", "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] } },
         "output_contract": { "kind": "any" }, "budgets": { "timeout_secs": 30 }
     }))).await?.1;
-    assert_eq!(send_json::<ApiErrorEnvelope>(&daemon, Method::PATCH, "/api/specs/spc_missing", Some(json!({ "title": "X" }))).await?.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        send_json::<ApiErrorEnvelope>(
+            &daemon,
+            Method::PATCH,
+            "/api/specs/spc_missing",
+            Some(json!({ "title": "X" }))
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
 
-    let (folder_str, paths_a, ses_uri) = (proj_a.root_path.display().to_string(), WorkspacePaths::of(&proj_a.root_path), format!("/api/sessions/{}", ses_a.id));
+    let (folder_str, paths_a, ses_uri) = (
+        proj_a.root_path.display().to_string(),
+        WorkspacePaths::of(&proj_a.root_path),
+        format!("/api/sessions/{}", ses_a.id),
+    );
     let check_409 = |label: &str, (st, err): (StatusCode, ApiErrorEnvelope), reason: &str| {
         assert_eq!(st, StatusCode::CONFLICT, "{label}: {err:?}");
-        assert!(err.fields.iter().any(|f| f.code == "workspace_unavailable"), "{label}: {err:?}");
-        assert!(err.detail.contains(&folder_str) && err.detail.contains(reason), "{label}: {}", err.detail);
+        assert!(
+            err.fields.iter().any(|f| f.code == "workspace_unavailable"),
+            "{label}: {err:?}"
+        );
+        assert!(
+            err.detail.contains(&folder_str) && err.detail.contains(reason),
+            "{label}: {}",
+            err.detail
+        );
     };
 
     // 1. Locked: PATCH session + one locked check per helper path + healthy workspace still writable.
     daemon.state().workspaces.close_all().await;
     let lock_a = acquire_dir_lock(&paths_a.root)?;
     for (label, method, uri, body) in [
-        ("locked/session", Method::PATCH, ses_uri.clone(), Some(json!({ "title": "Upd" }))),
-        ("locked/find_spec", Method::PATCH, format!("/api/specs/{}", spec_a.spec.id), Some(json!({ "title": "Upd" }))),
-        ("locked/find_agent", Method::DELETE, format!("/api/agents/{}", agt_a.id), None),
-        ("locked/create_open", Method::POST, format!("/api/projects/{}/specs", proj_a.id), Some(json!({ "title": "New", "markdown_body": "#" }))),
+        (
+            "locked/session",
+            Method::PATCH,
+            ses_uri.clone(),
+            Some(json!({ "title": "Upd" })),
+        ),
+        (
+            "locked/find_spec",
+            Method::PATCH,
+            format!("/api/specs/{}", spec_a.spec.id),
+            Some(json!({ "title": "Upd" })),
+        ),
+        (
+            "locked/find_agent",
+            Method::DELETE,
+            format!("/api/agents/{}", agt_a.id),
+            None,
+        ),
+        (
+            "locked/create_open",
+            Method::POST,
+            format!("/api/projects/{}/specs", proj_a.id),
+            Some(json!({ "title": "New", "markdown_body": "#" })),
+        ),
     ] {
-        check_409(label, send_json(&daemon, method, &uri, body).await?, "in use by another Prometheon instance");
+        check_409(
+            label,
+            send_json(&daemon, method, &uri, body).await?,
+            "in use by another Prometheon instance",
+        );
     }
-    assert_eq!(send_json::<ProjectSpecDetail>(&daemon, Method::PATCH, &format!("/api/specs/{}", spec_b.spec.id), Some(json!({ "title": "Spec B Ok" }))).await?.0, StatusCode::OK);
+    assert_eq!(
+        send_json::<ProjectSpecDetail>(
+            &daemon,
+            Method::PATCH,
+            &format!("/api/specs/{}", spec_b.spec.id),
+            Some(json!({ "title": "Spec B Ok" }))
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
     drop(lock_a);
 
     // 2. Read-only .prometheon (skipped as root on Unix; RAII guard always restores permissions).
@@ -1037,14 +1182,34 @@ async fn writes_to_unavailable_workspace_return_409_with_folder_and_reason() -> 
             daemon.state().workspaces.close_all().await;
             std::fs::set_permissions(&paths_a.root, std::fs::Permissions::from_mode(0o555))?;
             let _restore = RestoreMode(paths_a.root.clone(), 0o755);
-            check_409("readonly", send_json(&daemon, Method::PATCH, &ses_uri, Some(json!({ "title": "Upd" }))).await?, "not writable");
+            check_409(
+                "readonly",
+                send_json(
+                    &daemon,
+                    Method::PATCH,
+                    &ses_uri,
+                    Some(json!({ "title": "Upd" })),
+                )
+                .await?,
+                "not writable",
+            );
         }
     }
 
     // 3. Missing folder.
     daemon.state().workspaces.close_all().await;
     tokio::fs::rename(&proj_a.root_path, tmp.path().join("ws-target-moved")).await?;
-    check_409("missing", send_json(&daemon, Method::PATCH, &ses_uri, Some(json!({ "title": "Upd" }))).await?, "missing");
+    check_409(
+        "missing",
+        send_json(
+            &daemon,
+            Method::PATCH,
+            &ses_uri,
+            Some(json!({ "title": "Upd" })),
+        )
+        .await?,
+        "missing",
+    );
 
     daemon.shutdown().await;
     Ok(())

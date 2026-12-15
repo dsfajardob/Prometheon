@@ -206,10 +206,9 @@ fn parse_seeded_marker(contents: &str) -> Option<HashMap<String, Option<String>>
         FLOW_TEMPLATES_SEEDED_V3_HEADER => Some(
             lines
                 .map(|line| match line.split_once('\t') {
-                    Some((id, hash)) => (
-                        id.to_owned(),
-                        (!hash.is_empty()).then(|| hash.to_owned()),
-                    ),
+                    Some((id, hash)) => {
+                        (id.to_owned(), (!hash.is_empty()).then(|| hash.to_owned()))
+                    }
                     None => (line.to_owned(), None),
                 })
                 .collect(),
@@ -275,7 +274,10 @@ pub async fn ensure_flow_templates_seeded_from(
             .await
             .unwrap_or_default();
         match parse_seeded_marker(&raw_marker) {
-            Some(map) => (map, !raw_marker.starts_with(FLOW_TEMPLATES_SEEDED_V3_HEADER)),
+            Some(map) => (
+                map,
+                !raw_marker.starts_with(FLOW_TEMPLATES_SEEDED_V3_HEADER),
+            ),
             None => (HashMap::new(), true),
         }
     };
@@ -629,7 +631,8 @@ fn json_flow_id(val: &serde_json::Value) -> &str {
 /// and `active_round_id` is set to the last round.
 pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(), DaemonError> {
     let existing = db.list_flow_hashes().await?;
-    let (sources, can_prune) = collect_definition_sources(Vec::new(), Some(&data_dir.join(FLOWS_SUBDIR)));
+    let (sources, can_prune) =
+        collect_definition_sources(Vec::new(), Some(&data_dir.join(FLOWS_SUBDIR)));
 
     if can_prune {
         for (id, hash_opt) in &existing {
@@ -658,7 +661,9 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
                 };
                 match export_res {
                     Ok(hash) => db.set_flow_content_hash(&flow_id, &hash).await?,
-                    Err(err) => tracing::warn!(flow_id = %flow_id, error = %err, "leaving legacy flow row unexported"),
+                    Err(err) => {
+                        tracing::warn!(flow_id = %flow_id, error = %err, "leaving legacy flow row unexported")
+                    }
                 }
             }
         }
@@ -668,7 +673,9 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
         if skip_rebuild.contains(&stem) {
             continue;
         }
-        let Some((label, raw_json)) = source_opt else { continue };
+        let Some((label, raw_json)) = source_opt else {
+            continue;
+        };
         let hash = content_hash(&raw_json);
         if existing.get(&stem).and_then(Option::as_deref) == Some(hash.as_str()) {
             continue;
@@ -678,7 +685,9 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
             &label,
             &raw_json,
             json_flow_id,
-            |raw_val: serde_json::Value| parse_valid_flow_config_value(raw_val, Some(false)).map(|(_, g)| g),
+            |raw_val: serde_json::Value| {
+                parse_valid_flow_config_value(raw_val, Some(false)).map(|(_, g)| g)
+            },
         ) {
             let _ = db.upsert_flow_with_hash(&graph, &hash).await?;
         }

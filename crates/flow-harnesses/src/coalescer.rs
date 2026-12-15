@@ -145,8 +145,8 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn coalesces_high_rate_burst_without_losing_bytes() -> Result<(), Box<dyn std::error::Error>>
-    {
+    async fn coalesces_high_rate_burst_without_losing_bytes()
+    -> Result<(), Box<dyn std::error::Error>> {
         let (raw_tx, raw_rx) = mpsc::channel::<RawLogChunk>(256);
         let (frame_tx, mut frame_rx) = mpsc::channel::<CoalescedLogFrame>(64);
 

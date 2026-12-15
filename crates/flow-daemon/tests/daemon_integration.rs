@@ -23,8 +23,8 @@ use flow_contracts::{
     AssetKind, AssetStore, Blake3Hash, BreakReason, CancelRunResponse, CliProviderDetector,
     DataPredicate, EdgeKind, EventPayload, FlowEdge, FlowGraph, FlowId, FlowNode, FlowSummary,
     FlowValue, GitSnapshot, HarnessDetection, HarnessId, InvocationBudgets, LogStream, LoginState,
-    LoopPolicy, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract,
-    OutputKind, PortDataType, PortId, QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunStatus,
+    LoopPolicy, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract, OutputKind,
+    PortDataType, PortId, QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunStatus,
     StartRunResponse, StoredEvent, TokenUsage, ToolPermissions, ValidationError,
     default_ports_for_kind, ports,
 };
@@ -502,7 +502,9 @@ async fn collect_ws_stored_events_stream<S: AsyncRead + AsyncWrite + Unpin>(
             }
             0x8 => {
                 if payload.len() < 2 || u16::from_be_bytes([payload[0], payload[1]]) != 1000 {
-                    return Err(format!("expected normal WS close code 1000, got {payload:?}").into());
+                    return Err(
+                        format!("expected normal WS close code 1000, got {payload:?}").into(),
+                    );
                 }
                 break;
             }
@@ -995,12 +997,14 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
         &daemon,
         Method::POST,
         "/api/projects",
-        Some(serde_json::to_value(flow_contracts::CreateProjectRequest {
-            name: "Parallel Repo".to_owned(),
-            description: String::new(),
-            root_path: initial_snap.repo_root.clone(),
-            asset_output_subdir: None,
-        })?),
+        Some(serde_json::to_value(
+            flow_contracts::CreateProjectRequest {
+                name: "Parallel Repo".to_owned(),
+                description: String::new(),
+                root_path: initial_snap.repo_root.clone(),
+                asset_output_subdir: None,
+            },
+        )?),
     )
     .await?;
     assert_eq!(proj_st, StatusCode::CREATED);
@@ -2326,12 +2330,9 @@ async fn origin_boundary_enforces_http_and_websocket_origins() -> TestResult {
     let tmp = TempDir::new()?;
     let snap = init_temp_git_repo(&tmp.path().join("repo")).await?;
     let dev_origin = "http://127.0.0.1:5173";
-    let daemon = start_test_daemon_with_origins(
-        &tmp.path().join("data"),
-        None,
-        vec![dev_origin.to_owned()],
-    )
-    .await?;
+    let daemon =
+        start_test_daemon_with_origins(&tmp.path().join("data"), None, vec![dev_origin.to_owned()])
+            .await?;
 
     let host = daemon.addr().to_string();
     let foreign_port = if daemon.addr().port() == 9999 {
@@ -2681,7 +2682,12 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
         name: "WS Store Flow".to_owned(),
         description: String::new(),
         nodes: vec![
-            make_node("in_ws", NodeKind::Input { value: FlowValue::Workspace(snap_a.clone()) }),
+            make_node(
+                "in_ws",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(snap_a.clone()),
+                },
+            ),
             make_agent_node("worker", Some("#fake tokens_in=5\nok"), &[]),
         ],
         edges: vec![make_edge(
@@ -2726,10 +2732,18 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
         ("SELECT COUNT(*) FROM runs", 1),
         ("SELECT COUNT(*) FROM node_runs", 2),
         ("SELECT COUNT(*) FROM project_specs", 1),
-        ("SELECT COUNT(*) FROM workspace_project WHERE core_instruction LIKE '%Never store%'", 1),
+        (
+            "SELECT COUNT(*) FROM workspace_project WHERE core_instruction LIKE '%Never store%'",
+            1,
+        ),
     ] {
-        let count: i64 = sqlx::query_scalar(sql).fetch_one(store_a.db().pool()).await?;
-        assert!(count >= min_rows, "expected >= {min_rows} for `{sql}`, got {count}");
+        let count: i64 = sqlx::query_scalar(sql)
+            .fetch_one(store_a.db().pool())
+            .await?;
+        assert!(
+            count >= min_rows,
+            "expected >= {min_rows} for `{sql}`, got {count}"
+        );
     }
     let state_cols: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('workspaces') ORDER BY cid ASC")
@@ -2737,7 +2751,13 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
             .await?;
     assert_eq!(
         state_cols,
-        vec!["id", "name", "root_path", "created_at_utc_ms", "updated_at_utc_ms"]
+        vec![
+            "id",
+            "name",
+            "root_path",
+            "created_at_utc_ms",
+            "updated_at_utc_ms"
+        ]
     );
 
     // LOCKING: A second daemon cannot open ws_a while the first daemon holds <ws_a>/.prometheon/.writer.lock.
@@ -2841,7 +2861,13 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
         .open(&ws_b)
         .await?
         .asset_store()
-        .put_bytes(b"beta-blob", "b.txt", AssetKind::Text, "text/plain", &NodeId::from("n_b"))
+        .put_bytes(
+            b"beta-blob",
+            "b.txt",
+            AssetKind::Text,
+            "text/plain",
+            &NodeId::from("n_b"),
+        )
         .await?;
     for id in [&proj_b.id, &proj_a.id] {
         let (del_st, _, _) = send_request(
@@ -2866,7 +2892,10 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
         let (st, _): (_, ApiErrorResponse) = send_json(&restarted, Method::GET, &uri, None).await?;
         assert_eq!(st, StatusCode::NOT_FOUND, "{uri}");
     }
-    assert_eq!(tokio::fs::read_to_string(ws_b.join("user-note.txt")).await?, "keep-me");
+    assert_eq!(
+        tokio::fs::read_to_string(ws_b.join("user-note.txt")).await?,
+        "keep-me"
+    );
     assert!(paths_b.store_db.is_file() && paths_a.store_db.is_file());
 
     restarted.shutdown().await;
@@ -2912,11 +2941,17 @@ async fn locked_workspace_is_reported_unavailable_without_failing_other_projects
         send_json(&restarted, Method::GET, "/api/projects", None).await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
-        projects.iter().find(|p| p.id == ids[0]).and_then(|p| p.available),
+        projects
+            .iter()
+            .find(|p| p.id == ids[0])
+            .and_then(|p| p.available),
         Some(true)
     );
     assert_eq!(
-        projects.iter().find(|p| p.id == ids[1]).and_then(|p| p.available),
+        projects
+            .iter()
+            .find(|p| p.id == ids[1])
+            .and_then(|p| p.available),
         Some(true)
     );
     let (ses_st, _): (_, Vec<Session>) =
@@ -2932,7 +2967,12 @@ async fn locked_workspace_is_reported_unavailable_without_failing_other_projects
     )
     .await?;
     assert_eq!(lock_st, StatusCode::CONFLICT);
-    assert!(lock_err.fields.iter().any(|f| f.code == "workspace_unavailable"));
+    assert!(
+        lock_err
+            .fields
+            .iter()
+            .any(|f| f.code == "workspace_unavailable")
+    );
     let (ok_st, _): (_, flow_contracts::ProjectSpecDetail) = send_json(
         &restarted,
         Method::POST,
@@ -2979,7 +3019,14 @@ async fn run_in_unlisted_folder_registers_workspace_survives_restart_and_validat
             ),
             make_node("end_1", NodeKind::End {}),
         ],
-        edges: vec![make_edge("e_bad", "in_ws", ports::INPUT_OUT, "end_1", "in", EdgeKind::Forward)],
+        edges: vec![make_edge(
+            "e_bad",
+            "in_ws",
+            ports::INPUT_OUT,
+            "end_1",
+            "in",
+            EdgeKind::Forward,
+        )],
         ui_meta: None,
     };
     assert!(
@@ -2999,7 +3046,12 @@ async fn run_in_unlisted_folder_registers_workspace_survives_restart_and_validat
         id: FlowId::from("flw-unlisted"),
         name: "Unlisted Run".to_owned(),
         description: String::new(),
-        nodes: vec![make_node("in_ws", NodeKind::Input { value: FlowValue::Workspace(snap) })],
+        nodes: vec![make_node(
+            "in_ws",
+            NodeKind::Input {
+                value: FlowValue::Workspace(snap),
+            },
+        )],
         edges: Vec::new(),
         ui_meta: None,
     };
@@ -3014,8 +3066,13 @@ async fn run_in_unlisted_folder_registers_workspace_survives_restart_and_validat
         send_json(&daemon, Method::POST, "/api/flows/flw-unlisted/runs", None).await?;
     assert_eq!(start_st, StatusCode::ACCEPTED);
     for _ in 0..50 {
-        let (_, d): (_, RunDetailsResponse) =
-            send_json(&daemon, Method::GET, &format!("/api/runs/{}", started.run_id), None).await?;
+        let (_, d): (_, RunDetailsResponse) = send_json(
+            &daemon,
+            Method::GET,
+            &format!("/api/runs/{}", started.run_id),
+            None,
+        )
+        .await?;
         if d.summary.status == RunStatus::Succeeded {
             break;
         }
@@ -3024,9 +3081,17 @@ async fn run_in_unlisted_folder_registers_workspace_survives_restart_and_validat
     daemon.shutdown().await;
 
     let restarted = start_test_daemon(&data_dir, None).await?;
-    let (after_st, details): (_, RunDetailsResponse) =
-        send_json(&restarted, Method::GET, &format!("/api/runs/{}", started.run_id), None).await?;
-    assert_eq!((after_st, details.summary.status), (StatusCode::OK, RunStatus::Succeeded));
+    let (after_st, details): (_, RunDetailsResponse) = send_json(
+        &restarted,
+        Method::GET,
+        &format!("/api/runs/{}", started.run_id),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        (after_st, details.summary.status),
+        (StatusCode::OK, RunStatus::Succeeded)
+    );
 
     restarted.shutdown().await;
     Ok(())
@@ -3066,15 +3131,38 @@ async fn delete_project_during_active_run_returns_409_and_lets_run_finish() -> T
         name: "Active Delete Guard".to_owned(),
         description: String::new(),
         nodes: vec![
-            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(snap) }),
+            make_node(
+                "ws_in",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(snap),
+                },
+            ),
             make_agent_node("worker", Some(&marker_task), &[]),
         ],
-        edges: vec![make_edge("e1", "ws_in", ports::INPUT_OUT, "worker", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward)],
+        edges: vec![make_edge(
+            "e1",
+            "ws_in",
+            ports::INPUT_OUT,
+            "worker",
+            ports::HARNESS_IN_WORKSPACE,
+            EdgeKind::Forward,
+        )],
         ui_meta: None,
     };
-    let _: (_, FlowGraph) = send_json(&daemon, Method::PUT, "/api/flows/flw-active-delete", Some(serde_json::to_value(&flow)?)).await?;
-    let (start_st, started): (_, StartRunResponse) =
-        send_json(&daemon, Method::POST, "/api/flows/flw-active-delete/runs", None).await?;
+    let _: (_, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw-active-delete",
+        Some(serde_json::to_value(&flow)?),
+    )
+    .await?;
+    let (start_st, started): (_, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw-active-delete/runs",
+        None,
+    )
+    .await?;
     assert_eq!(start_st, StatusCode::ACCEPTED);
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -3086,16 +3174,35 @@ async fn delete_project_during_active_run_returns_409_and_lets_run_finish() -> T
     }
 
     let proj_uri = format!("/api/projects/{}", project.id);
-    let (busy_st, busy_err): (_, ApiErrorEnvelope) = send_json(&daemon, Method::DELETE, &proj_uri, None).await?;
+    let (busy_st, busy_err): (_, ApiErrorEnvelope) =
+        send_json(&daemon, Method::DELETE, &proj_uri, None).await?;
     assert_eq!(busy_st, StatusCode::CONFLICT);
-    assert!(busy_err.fields.iter().any(|f| f.code == "project_has_active_run"));
-    assert_eq!(send_json::<Project>(&daemon, Method::GET, &proj_uri, None).await?.0, StatusCode::OK);
+    assert!(
+        busy_err
+            .fields
+            .iter()
+            .any(|f| f.code == "project_has_active_run")
+    );
+    assert_eq!(
+        send_json::<Project>(&daemon, Method::GET, &proj_uri, None)
+            .await?
+            .0,
+        StatusCode::OK
+    );
 
     let mut final_status = RunStatus::Running;
     for _ in 0..100 {
-        let (_, d): (_, RunDetailsResponse) =
-            send_json(&daemon, Method::GET, &format!("/api/runs/{}", started.run_id), None).await?;
-        if matches!(d.summary.status, RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled) {
+        let (_, d): (_, RunDetailsResponse) = send_json(
+            &daemon,
+            Method::GET,
+            &format!("/api/runs/{}", started.run_id),
+            None,
+        )
+        .await?;
+        if matches!(
+            d.summary.status,
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+        ) {
             final_status = d.summary.status;
             break;
         }
@@ -3143,16 +3250,37 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
         description: String::new(),
         nodes: vec![
             make_node("start_1", NodeKind::Start {}),
-            make_agent_node("worker", Some("#fake result_json='{\"ok\":true}'\nhello"), &[]),
+            make_agent_node(
+                "worker",
+                Some("#fake result_json='{\"ok\":true}'\nhello"),
+                &[],
+            ),
         ],
-        edges: vec![make_edge("e1", "start_1", ports::START_OUT, "worker", ports::HARNESS_IN_PROMPT, EdgeKind::Forward)],
+        edges: vec![make_edge(
+            "e1",
+            "start_1",
+            ports::START_OUT,
+            "worker",
+            ports::HARNESS_IN_PROMPT,
+            EdgeKind::Forward,
+        )],
         ui_meta: None,
     };
-    let (put_st, _): (_, FlowGraph) =
-        send_json(&daemon, Method::PUT, "/api/flows/flw-no-ws-input", Some(serde_json::to_value(&flow)?)).await?;
+    let (put_st, _): (_, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw-no-ws-input",
+        Some(serde_json::to_value(&flow)?),
+    )
+    .await?;
     assert_eq!(put_st, StatusCode::OK);
-    let (missing_st, _): (_, ApiErrorResponse) =
-        send_json(&daemon, Method::POST, "/api/flows/flw-no-ws-input/runs", None).await?;
+    let (missing_st, _): (_, ApiErrorResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw-no-ws-input/runs",
+        None,
+    )
+    .await?;
     assert_eq!(missing_st, StatusCode::UNPROCESSABLE_ENTITY);
 
     let valid_ws = tmp.path().join("valid-ws");
@@ -3173,9 +3301,20 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
                     }),
                 },
             ),
-            make_agent_node("worker", Some("#fake result_json='{\"ok\":true}'\nhello"), &[]),
+            make_agent_node(
+                "worker",
+                Some("#fake result_json='{\"ok\":true}'\nhello"),
+                &[],
+            ),
         ],
-        edges: vec![make_edge("e1", "ws_in", ports::INPUT_OUT, "worker", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward)],
+        edges: vec![make_edge(
+            "e1",
+            "ws_in",
+            ports::INPUT_OUT,
+            "worker",
+            ports::HARNESS_IN_WORKSPACE,
+            EdgeKind::Forward,
+        )],
         ui_meta: None,
     };
     let (put_ws_st, _): (_, FlowGraph) = send_json(
@@ -3194,10 +3333,20 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
         tmp.path().join("outside-target"),
         tmp.path().join("readonly-ws"),
         tmp.path().join("other-ws"),
-        tmp.path().join("outer-ws").join(".prometheon").join("nested"),
+        tmp.path()
+            .join("outer-ws")
+            .join(".prometheon")
+            .join("nested"),
         data_dir.join("nested-in-data"),
     );
-    for dir in [&symlink_ws, &symlink_target, &readonly_ws, &other_ws, &inside_store, &inside_data] {
+    for dir in [
+        &symlink_ws,
+        &symlink_target,
+        &readonly_ws,
+        &other_ws,
+        &inside_store,
+        &inside_data,
+    ] {
         tokio::fs::create_dir_all(dir).await?;
     }
     #[cfg(unix)]
@@ -3208,18 +3357,54 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
     }
 
     let mut invalid_cases: Vec<(&str, PathBuf, &str)> = vec![
-        ("/api/flows/flw-no-ws-input/runs", PathBuf::from("."), "absolute"),
-        ("/api/flows/flw-no-ws-input/runs", PathBuf::from("rel/ws"), "absolute"),
-        ("/api/flows/flw-no-ws-input/runs", tmp.path().join("missing"), "missing"),
-        ("/api/flows/flw-no-ws-input/runs", file_path, "not a directory"),
-        ("/api/flows/flw-no-ws-input/runs", inside_store, ".prometheon"),
-        ("/api/flows/flw-no-ws-input/runs", data_dir.clone(), "data folder"),
-        ("/api/flows/flw-no-ws-input/runs", inside_data, "data folder"),
-        ("/api/flows/flw-explicit-ws-input/runs", other_ws, "multiple distinct workspace folders"),
+        (
+            "/api/flows/flw-no-ws-input/runs",
+            PathBuf::from("."),
+            "absolute",
+        ),
+        (
+            "/api/flows/flw-no-ws-input/runs",
+            PathBuf::from("rel/ws"),
+            "absolute",
+        ),
+        (
+            "/api/flows/flw-no-ws-input/runs",
+            tmp.path().join("missing"),
+            "missing",
+        ),
+        (
+            "/api/flows/flw-no-ws-input/runs",
+            file_path,
+            "not a directory",
+        ),
+        (
+            "/api/flows/flw-no-ws-input/runs",
+            inside_store,
+            ".prometheon",
+        ),
+        (
+            "/api/flows/flw-no-ws-input/runs",
+            data_dir.clone(),
+            "data folder",
+        ),
+        (
+            "/api/flows/flw-no-ws-input/runs",
+            inside_data,
+            "data folder",
+        ),
+        (
+            "/api/flows/flw-explicit-ws-input/runs",
+            other_ws,
+            "multiple distinct workspace folders",
+        ),
     ];
     #[cfg(unix)]
     invalid_cases.extend([
-        ("/api/flows/flw-no-ws-input/runs", readonly_ws.clone(), "not writable"),
+        (
+            "/api/flows/flw-no-ws-input/runs",
+            readonly_ws.clone(),
+            "not writable",
+        ),
         ("/api/flows/flw-no-ws-input/runs", symlink_ws, "symlink"),
     ]);
     for (url, bad, expected_substr) in invalid_cases {
@@ -3227,10 +3412,17 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
             &daemon,
             Method::POST,
             url,
-            Some(serde_json::to_value(StartRunRequest { workspace_root: Some(bad.clone()) })?),
+            Some(serde_json::to_value(StartRunRequest {
+                workspace_root: Some(bad.clone()),
+            })?),
         )
         .await?;
-        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "path: {}", bad.display());
+        assert_eq!(
+            st,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "path: {}",
+            bad.display()
+        );
         assert!(
             err.message.to_lowercase().contains(expected_substr),
             "expected '{expected_substr}' in '{}' for {}",
@@ -3250,16 +3442,26 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
         &daemon,
         Method::POST,
         "/api/flows/flw-no-ws-input/runs",
-        Some(serde_json::to_value(StartRunRequest { workspace_root: Some(valid_ws.clone()) })?),
+        Some(serde_json::to_value(StartRunRequest {
+            workspace_root: Some(valid_ws.clone()),
+        })?),
     )
     .await?;
     assert_eq!(ok_st, StatusCode::ACCEPTED);
 
     let mut final_status = RunStatus::Queued;
     for _ in 0..80 {
-        let (_, details): (_, RunDetailsResponse) =
-            send_json(&daemon, Method::GET, &format!("/api/runs/{}", started.run_id), None).await?;
-        if matches!(details.summary.status, RunStatus::Succeeded | RunStatus::Failed) {
+        let (_, details): (_, RunDetailsResponse) = send_json(
+            &daemon,
+            Method::GET,
+            &format!("/api/runs/{}", started.run_id),
+            None,
+        )
+        .await?;
+        if matches!(
+            details.summary.status,
+            RunStatus::Succeeded | RunStatus::Failed
+        ) {
             final_status = details.summary.status;
             break;
         }
@@ -3394,7 +3596,10 @@ async fn ws_forced_reconnect_replays_since_seq_and_persists_loop_iterations_and_
     combined.extend(second_leg.clone());
     let seqs: Vec<u64> = combined.iter().map(|ev| ev.seq).collect();
     let expected_seqs: Vec<u64> = (1..=u64::try_from(combined.len())?).collect();
-    assert_eq!(seqs, expected_seqs, "expected contiguous seqs with no gap or duplicate");
+    assert_eq!(
+        seqs, expected_seqs,
+        "expected contiguous seqs with no gap or duplicate"
+    );
     assert!(matches!(
         combined.last().map(|ev| &ev.payload),
         Some(EventPayload::Run(RunEvent::RunStateChanged {
@@ -3414,11 +3619,12 @@ async fn ws_forced_reconnect_replays_since_seq_and_persists_loop_iterations_and_
 
     // 2. Verify compacted coalesced log rows and separate node_runs rows per loop iteration in store.db.
     let ws_db = flow_daemon::WorkspaceDb::connect(&WorkspacePaths::of(&repo_dir).store_db).await?;
-    let log_chunk_rows: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE run_id = ?1 AND kind = 'run.node_log_chunk'")
-            .bind(run_id.as_str())
-            .fetch_one(ws_db.pool())
-            .await?;
+    let log_chunk_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM events WHERE run_id = ?1 AND kind = 'run.node_log_chunk'",
+    )
+    .bind(run_id.as_str())
+    .fetch_one(ws_db.pool())
+    .await?;
     assert!(
         log_chunk_rows > 0 && log_chunk_rows < 30,
         "expected 100 burst log lines across 2 iterations to be stored compacted (< 30 rows), got {log_chunk_rows}"
@@ -3513,21 +3719,53 @@ async fn authored_flows_refuse_raw_command_nodes_and_convert_legacy_stored_rows_
     tokio::fs::create_dir_all(data_dir.join(FLOW_TEMPLATES_SUBDIR)).await?;
     tokio::fs::create_dir_all(data_dir.join(FLOWS_SUBDIR)).await?;
     tokio::fs::write(
-        data_dir.join(FLOW_TEMPLATES_SUBDIR).join("tpl_raw_dup.json"),
+        data_dir
+            .join(FLOW_TEMPLATES_SUBDIR)
+            .join("tpl_raw_dup.json"),
         serde_json::to_vec(&raw_flow_json("tpl_raw_dup", "raw_tpl_dup")?)?,
     )
     .await?;
 
     for (method, uri, body, expected_node) in [
-        (Method::PUT, "/api/flows/flw-raw-put", Some(raw_flow_json("flw-raw-put", "raw_put")?), "raw_put"),
-        (Method::POST, "/api/flows/import", Some(raw_flow_json("flw_raw_import", "raw_import")?), "raw_import"),
-        (Method::POST, "/api/flow-graph-templates/import", Some(raw_flow_json("tpl_raw_import", "raw_tpl_import")?), "raw_tpl_import"),
-        (Method::POST, "/api/flow-graph-templates/tpl_raw_dup/duplicate", None, "raw_tpl_dup"),
+        (
+            Method::PUT,
+            "/api/flows/flw-raw-put",
+            Some(raw_flow_json("flw-raw-put", "raw_put")?),
+            "raw_put",
+        ),
+        (
+            Method::POST,
+            "/api/flows/import",
+            Some(raw_flow_json("flw_raw_import", "raw_import")?),
+            "raw_import",
+        ),
+        (
+            Method::POST,
+            "/api/flow-graph-templates/import",
+            Some(raw_flow_json("tpl_raw_import", "raw_tpl_import")?),
+            "raw_tpl_import",
+        ),
+        (
+            Method::POST,
+            "/api/flow-graph-templates/tpl_raw_dup/duplicate",
+            None,
+            "raw_tpl_dup",
+        ),
     ] {
-        let (st, err): (StatusCode, ApiErrorResponse) = send_json(&daemon, method, uri, body).await?;
+        let (st, err): (StatusCode, ApiErrorResponse) =
+            send_json(&daemon, method, uri, body).await?;
         assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "uri: {uri}");
-        assert_eq!(err.validation_errors, vec![ValidationError::RawCommandNode { node_id: NodeId::from(expected_node) }]);
-        assert!(err.message.contains(expected_node), "uri {uri}: {}", err.message);
+        assert_eq!(
+            err.validation_errors,
+            vec![ValidationError::RawCommandNode {
+                node_id: NodeId::from(expected_node)
+            }]
+        );
+        assert!(
+            err.message.contains(expected_node),
+            "uri {uri}: {}",
+            err.message
+        );
     }
 
     // Escaping output_globs are refused with InvalidOutputGlob on save.
@@ -3535,18 +3773,33 @@ async fn authored_flows_refuse_raw_command_nodes_and_convert_legacy_stored_rows_
         id: FlowId::from("flw-bad-glob"),
         name: "Bad Glob Flow".to_owned(),
         description: String::new(),
-        nodes: vec![make_agent_node("glob_worker", None, &["out/*.txt", "../escape.txt", "/etc/passwd"])],
+        nodes: vec![make_agent_node(
+            "glob_worker",
+            None,
+            &["out/*.txt", "../escape.txt", "/etc/passwd"],
+        )],
         edges: Vec::new(),
         ui_meta: None,
     })?;
-    let (glob_st, glob_err): (StatusCode, ApiErrorResponse) =
-        send_json(&daemon, Method::PUT, "/api/flows/flw-bad-glob", Some(bad_glob_flow)).await?;
+    let (glob_st, glob_err): (StatusCode, ApiErrorResponse) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw-bad-glob",
+        Some(bad_glob_flow),
+    )
+    .await?;
     assert_eq!(glob_st, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         glob_err.validation_errors,
         vec![
-            ValidationError::InvalidOutputGlob { node_id: NodeId::from("glob_worker"), pattern: "../escape.txt".to_owned() },
-            ValidationError::InvalidOutputGlob { node_id: NodeId::from("glob_worker"), pattern: "/etc/passwd".to_owned() },
+            ValidationError::InvalidOutputGlob {
+                node_id: NodeId::from("glob_worker"),
+                pattern: "../escape.txt".to_owned()
+            },
+            ValidationError::InvalidOutputGlob {
+                node_id: NodeId::from("glob_worker"),
+                pattern: "/etc/passwd".to_owned()
+            },
         ]
     );
 
@@ -3557,7 +3810,14 @@ async fn authored_flows_refuse_raw_command_nodes_and_convert_legacy_stored_rows_
     )
     .await?;
     sync_disk_flows_into_db(&daemon.state().db, &data_dir).await?;
-    assert!(daemon.state().db.get_flow(&FlowId::from("flw_raw_disk")).await?.is_none());
+    assert!(
+        daemon
+            .state()
+            .db
+            .get_flow(&FlowId::from("flw_raw_disk"))
+            .await?
+            .is_none()
+    );
 
     let custom_defs = tmp.path().join("defs");
     tokio::fs::create_dir_all(custom_defs.join("flows")).await?;
@@ -3566,7 +3826,11 @@ async fn authored_flows_refuse_raw_command_nodes_and_convert_legacy_stored_rows_
         serde_json::to_vec(&raw_flow_json("tpl_bad_def", "raw_def")?)?,
     )
     .await?;
-    assert!(list_flow_template_graphs_from(&tmp.path().join("seed-check"), Some(&custom_defs)).await?.is_empty());
+    assert!(
+        list_flow_template_graphs_from(&tmp.path().join("seed-check"), Some(&custom_defs))
+            .await?
+            .is_empty()
+    );
 
     // 3. Reading a legacy stored SQLite row converts every Harness node into an Agent node,
     // reads legacy ui_meta.agent_id (ignoring removed display-copy fields), and drops escaping globs.
@@ -3609,7 +3873,12 @@ async fn authored_flows_refuse_raw_command_nodes_and_convert_legacy_stored_rows_
     let (get_st, converted): (StatusCode, FlowGraph) =
         send_json(&daemon, Method::GET, "/api/flows/flw-legacy-stored", None).await?;
     assert_eq!(get_st, StatusCode::OK);
-    assert!(!converted.nodes.iter().any(|n| matches!(n.kind, NodeKind::Harness { .. })));
+    assert!(
+        !converted
+            .nodes
+            .iter()
+            .any(|n| matches!(n.kind, NodeKind::Harness { .. }))
+    );
     assert_eq!(
         converted.nodes[0].kind,
         NodeKind::Agent {
@@ -3636,11 +3905,11 @@ async fn authored_flows_refuse_raw_command_nodes_and_convert_legacy_stored_rows_
 #[tokio::test]
 async fn project_run_isolates_worktree_snapshots_iter_1_and_parallel_branches_do_not_see_each_other()
 -> TestResult {
-    use std::collections::HashMap;
     use flow_contracts::{
         CreateAgentProfileRequest, CreateProjectRequest, Project, ProjectFlowView,
         RunProjectFlowRequest, UpdateFlowBindingRequest, WorkspacePaths,
     };
+    use std::collections::HashMap;
 
     let tmp = TempDir::new()?;
     let (data_dir, repo_dir) = (tmp.path().join("data"), tmp.path().join("proj-repo"));
@@ -3665,54 +3934,143 @@ async fn project_run_isolates_worktree_snapshots_iter_1_and_parallel_branches_do
         name: "Project Parallel".to_owned(),
         description: String::new(),
         nodes: vec![
-            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap) }),
-            make_agent_node("branch_a", Some("#fake edit=branch-a.txt content=\"cwd={{workdir}}\" sleep_ms=250\n{{brief}}"), &[]),
-            make_agent_node("branch_b", Some("#fake edit=branch-b.txt content=\"cwd={{workdir}}\" sleep_ms=250\n{{brief}}"), &[]),
+            make_node(
+                "ws_in",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(ws_snap),
+                },
+            ),
+            make_agent_node(
+                "branch_a",
+                Some("#fake edit=branch-a.txt content=\"cwd={{workdir}}\" sleep_ms=250\n{{brief}}"),
+                &[],
+            ),
+            make_agent_node(
+                "branch_b",
+                Some("#fake edit=branch-b.txt content=\"cwd={{workdir}}\" sleep_ms=250\n{{brief}}"),
+                &[],
+            ),
         ],
         edges: vec![
-            make_edge("ea", "ws_in", ports::INPUT_OUT, "branch_a", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-            make_edge("eb", "ws_in", ports::INPUT_OUT, "branch_b", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge(
+                "ea",
+                "ws_in",
+                ports::INPUT_OUT,
+                "branch_a",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "eb",
+                "ws_in",
+                ports::INPUT_OUT,
+                "branch_b",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
         ],
         ui_meta: None,
     };
-    assert_eq!(send_json::<FlowGraph>(&daemon, Method::PUT, "/api/flows/flw_proj_parallel", Some(serde_json::to_value(&par_flow)?)).await?.0, StatusCode::OK);
+    assert_eq!(
+        send_json::<FlowGraph>(
+            &daemon,
+            Method::PUT,
+            "/api/flows/flw_proj_parallel",
+            Some(serde_json::to_value(&par_flow)?)
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
 
-    let slots = HashMap::from([("branch_a".to_owned(), AgentId::new(FAKE_AGENT_ID)), ("branch_b".to_owned(), AgentId::new(FAKE_AGENT_ID))]);
-    assert_eq!(send_json::<ProjectFlowView>(&daemon, Method::PUT, &format!("/api/projects/{}/flows/flw_proj_parallel", project.id), Some(serde_json::to_value(UpdateFlowBindingRequest { slot_assignments: slots })?)).await?.0, StatusCode::OK);
+    let slots = HashMap::from([
+        ("branch_a".to_owned(), AgentId::new(FAKE_AGENT_ID)),
+        ("branch_b".to_owned(), AgentId::new(FAKE_AGENT_ID)),
+    ]);
+    assert_eq!(
+        send_json::<ProjectFlowView>(
+            &daemon,
+            Method::PUT,
+            &format!("/api/projects/{}/flows/flw_proj_parallel", project.id),
+            Some(serde_json::to_value(UpdateFlowBindingRequest {
+                slot_assignments: slots
+            })?)
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
 
     let (run_st, started): (StatusCode, StartRunResponse) = send_json(
         &daemon,
         Method::POST,
         &format!("/api/projects/{}/flows/flw_proj_parallel/runs", project.id),
-        Some(serde_json::to_value(RunProjectFlowRequest { brief: "parallel worktree check".to_owned(), spec_id: None })?),
+        Some(serde_json::to_value(RunProjectFlowRequest {
+            brief: "parallel worktree check".to_owned(),
+            spec_id: None,
+        })?),
     )
     .await?;
     assert_eq!(run_st, StatusCode::ACCEPTED);
 
     let ws_paths = WorkspacePaths::of(&project.root_path);
-    let wt_a = ws_paths.run_worktree(&started.run_id, &NodeId::from("branch_a")).ok_or("wt_a")?;
-    let wt_b = ws_paths.run_worktree(&started.run_id, &NodeId::from("branch_b")).ok_or("wt_b")?;
+    let wt_a = ws_paths
+        .run_worktree(&started.run_id, &NodeId::from("branch_a"))
+        .ok_or("wt_a")?;
+    let wt_b = ws_paths
+        .run_worktree(&started.run_id, &NodeId::from("branch_b"))
+        .ok_or("wt_b")?;
     let mut observed_live_worktrees = false;
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         if wt_a.join("branch-a.txt").is_file() && wt_b.join("branch-b.txt").is_file() {
             assert!(!wt_a.join("branch-b.txt").exists() && !wt_b.join("branch-a.txt").exists());
-            assert!(!project.root_path.join("branch-a.txt").exists() && !project.root_path.join("branch-b.txt").exists());
+            assert!(
+                !project.root_path.join("branch-a.txt").exists()
+                    && !project.root_path.join("branch-b.txt").exists()
+            );
             observed_live_worktrees = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
-    assert!(observed_live_worktrees, "expected both parallel worktrees populated concurrently during run");
+    assert!(
+        observed_live_worktrees,
+        "expected both parallel worktrees populated concurrently during run"
+    );
 
-    let events = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", started.run_id), Duration::from_secs(15)).await?;
-    assert!(matches!(events.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Succeeded, .. })));
-    assert!(!project.root_path.join("branch-a.txt").exists() && !project.root_path.join("branch-b.txt").exists());
+    let events = collect_ws_run_events(
+        &daemon,
+        &format!("/api/runs/{}/ws", started.run_id),
+        Duration::from_secs(15),
+    )
+    .await?;
+    assert!(matches!(
+        events.last(),
+        Some(RunEvent::RunStateChanged {
+            status: RunStatus::Succeeded,
+            ..
+        })
+    ));
+    assert!(
+        !project.root_path.join("branch-a.txt").exists()
+            && !project.root_path.join("branch-b.txt").exists()
+    );
 
-    for (node, own, other, wt) in [("branch_a", "branch-a.txt", "branch-b.txt", &wt_a), ("branch_b", "branch-b.txt", "branch-a.txt", &wt_b)] {
+    for (node, own, other, wt) in [
+        ("branch_a", "branch-a.txt", "branch-b.txt", &wt_a),
+        ("branch_b", "branch-b.txt", "branch-a.txt", &wt_b),
+    ] {
         let git_ref = format!("refs/flows/{}/{node}/iter_1", started.run_id);
-        let tree = run_git(&project.root_path, &["ls-tree", "-r", "--name-only", &git_ref]).await?;
-        assert!(tree.lines().any(|l| l == own) && !tree.lines().any(|l| l == other), "{node}: {tree}");
+        let tree = run_git(
+            &project.root_path,
+            &["ls-tree", "-r", "--name-only", &git_ref],
+        )
+        .await?;
+        assert!(
+            tree.lines().any(|l| l == own) && !tree.lines().any(|l| l == other),
+            "{node}: {tree}"
+        );
         let body = run_git(&project.root_path, &["show", &format!("{git_ref}:{own}")]).await?;
         assert_eq!(body.trim(), format!("cwd={}", wt.display()));
     }
@@ -3733,33 +4091,82 @@ async fn project_run_isolates_worktree_snapshots_iter_1_and_parallel_branches_do
                 effort: None,
                 system_prompt: String::new(),
                 main_prompt: "#fake edit=hero.png content=\"png\"\n{{brief}}".to_owned(),
-                tools: ToolPermissions { read: true, edit: true, shell: false, web: false, library_item_ids: Vec::new() },
+                tools: ToolPermissions {
+                    read: true,
+                    edit: true,
+                    shell: false,
+                    web: false,
+                    library_item_ids: Vec::new(),
+                },
             },
-            output_contract: OutputContract::Asset { accepted_mimes: vec!["image/png".to_owned()] },
+            output_contract: OutputContract::Asset {
+                accepted_mimes: vec!["image/png".to_owned()],
+            },
             budgets: fake_agent_profile().budgets,
             ui_meta: None,
         })?),
     )
     .await?;
-    let _: (StatusCode, ProjectFlowView) = send_json(&daemon, Method::PUT, &format!("/api/projects/{}/flows/flw_single_agent", project.id), Some(serde_json::to_value(UpdateFlowBindingRequest { slot_assignments: HashMap::from([("worker".to_owned(), asset_agent.id)]) })?)).await?;
-    let (_, asset_run): (StatusCode, StartRunResponse) = send_json(&daemon, Method::POST, &format!("/api/projects/{}/flows/flw_single_agent/runs", project.id), Some(serde_json::to_value(RunProjectFlowRequest { brief: "render".to_owned(), spec_id: None })?)).await?;
-    let asset_ev = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", asset_run.run_id), Duration::from_secs(15)).await?;
-    assert!(matches!(asset_ev.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Succeeded, .. })));
+    let _: (StatusCode, ProjectFlowView) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/projects/{}/flows/flw_single_agent", project.id),
+        Some(serde_json::to_value(UpdateFlowBindingRequest {
+            slot_assignments: HashMap::from([("worker".to_owned(), asset_agent.id)]),
+        })?),
+    )
+    .await?;
+    let (_, asset_run): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/flows/flw_single_agent/runs", project.id),
+        Some(serde_json::to_value(RunProjectFlowRequest {
+            brief: "render".to_owned(),
+            spec_id: None,
+        })?),
+    )
+    .await?;
+    let asset_ev = collect_ws_run_events(
+        &daemon,
+        &format!("/api/runs/{}/ws", asset_run.run_id),
+        Duration::from_secs(15),
+    )
+    .await?;
+    assert!(matches!(
+        asset_ev.last(),
+        Some(RunEvent::RunStateChanged {
+            status: RunStatus::Succeeded,
+            ..
+        })
+    ));
     assert!(!project.root_path.join("gen-assets").exists());
-    let asset_tree = run_git(&project.root_path, &["ls-tree", "-r", "--name-only", &format!("refs/flows/{}/worker/iter_1", asset_run.run_id)]).await?;
-    assert!(asset_tree.lines().any(|l| l == "gen-assets/hero.png"), "tree: {asset_tree}");
+    let asset_tree = run_git(
+        &project.root_path,
+        &[
+            "ls-tree",
+            "-r",
+            "--name-only",
+            &format!("refs/flows/{}/worker/iter_1", asset_run.run_id),
+        ],
+    )
+    .await?;
+    assert!(
+        asset_tree.lines().any(|l| l == "gen-assets/hero.png"),
+        "tree: {asset_tree}"
+    );
 
     daemon.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
-async fn subfolder_workspaces_work_at_subfolder_inside_worktree_and_run_concurrently() -> TestResult {
-    use std::collections::HashMap;
+async fn subfolder_workspaces_work_at_subfolder_inside_worktree_and_run_concurrently() -> TestResult
+{
     use flow_contracts::{
         CreateAgentProfileRequest, CreateProjectRequest, Project, ProjectFlowView,
         RunProjectFlowRequest, UpdateFlowBindingRequest,
     };
+    use std::collections::HashMap;
 
     let tmp = TempDir::new()?;
     let (data_dir, monorepo) = (tmp.path().join("data"), tmp.path().join("monorepo"));
@@ -3769,7 +4176,21 @@ async fn subfolder_workspaces_work_at_subfolder_inside_worktree_and_run_concurre
         tokio::fs::write(monorepo.join(sub).join("keep.txt"), sub).await?;
     }
     run_git(&monorepo, &["add", "-A"]).await?;
-    run_git(&monorepo, &["-c", "user.name=T", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-m", "add subfolders"]).await?;
+    run_git(
+        &monorepo,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "add subfolders",
+        ],
+    )
+    .await?;
 
     let daemon = start_test_daemon(&data_dir, None).await?;
     let (_, worker): (StatusCode, AgentProfile) = send_json(
@@ -3786,10 +4207,20 @@ async fn subfolder_workspaces_work_at_subfolder_inside_worktree_and_run_concurre
                 model: "hermes-default".to_owned(),
                 effort: None,
                 system_prompt: String::new(),
-                main_prompt: "#fake edit=sub-out.txt content=\"cwd={{workdir}}\" sleep_ms=120\n{{brief}}".to_owned(),
-                tools: ToolPermissions { read: true, edit: true, shell: false, web: false, library_item_ids: Vec::new() },
+                main_prompt:
+                    "#fake edit=sub-out.txt content=\"cwd={{workdir}}\" sleep_ms=120\n{{brief}}"
+                        .to_owned(),
+                tools: ToolPermissions {
+                    read: true,
+                    edit: true,
+                    shell: false,
+                    web: false,
+                    library_item_ids: Vec::new(),
+                },
             },
-            output_contract: OutputContract::Code { check_command: None },
+            output_contract: OutputContract::Code {
+                check_command: None,
+            },
             budgets: fake_agent_profile().budgets,
             ui_meta: None,
         })?),
@@ -3798,15 +4229,43 @@ async fn subfolder_workspaces_work_at_subfolder_inside_worktree_and_run_concurre
 
     let mut projects = Vec::new();
     for (name, sub) in [("Web App", "apps/web"), ("API App", "apps/api")] {
-        let (_, p): (StatusCode, Project) = send_json(&daemon, Method::POST, "/api/projects", Some(serde_json::to_value(CreateProjectRequest { name: name.to_owned(), description: String::new(), root_path: monorepo.join(sub), asset_output_subdir: None })?)).await?;
-        let _: (StatusCode, ProjectFlowView) = send_json(&daemon, Method::PUT, &format!("/api/projects/{}/flows/flw_single_agent", p.id), Some(serde_json::to_value(UpdateFlowBindingRequest { slot_assignments: HashMap::from([("worker".to_owned(), worker.id.clone())]) })?)).await?;
+        let (_, p): (StatusCode, Project) = send_json(
+            &daemon,
+            Method::POST,
+            "/api/projects",
+            Some(serde_json::to_value(CreateProjectRequest {
+                name: name.to_owned(),
+                description: String::new(),
+                root_path: monorepo.join(sub),
+                asset_output_subdir: None,
+            })?),
+        )
+        .await?;
+        let _: (StatusCode, ProjectFlowView) = send_json(
+            &daemon,
+            Method::PUT,
+            &format!("/api/projects/{}/flows/flw_single_agent", p.id),
+            Some(serde_json::to_value(UpdateFlowBindingRequest {
+                slot_assignments: HashMap::from([("worker".to_owned(), worker.id.clone())]),
+            })?),
+        )
+        .await?;
         projects.push((p, sub));
     }
 
-    let req_body = serde_json::to_value(RunProjectFlowRequest { brief: "build subfolder".to_owned(), spec_id: None })?;
+    let req_body = serde_json::to_value(RunProjectFlowRequest {
+        brief: "build subfolder".to_owned(),
+        spec_id: None,
+    })?;
     let (uri_a, uri_b) = (
-        format!("/api/projects/{}/flows/flw_single_agent/runs", projects[0].0.id),
-        format!("/api/projects/{}/flows/flw_single_agent/runs", projects[1].0.id),
+        format!(
+            "/api/projects/{}/flows/flw_single_agent/runs",
+            projects[0].0.id
+        ),
+        format!(
+            "/api/projects/{}/flows/flw_single_agent/runs",
+            projects[1].0.id
+        ),
     );
     let (res_a, res_b) = tokio::join!(
         send_json::<StartRunResponse>(&daemon, Method::POST, &uri_a, Some(req_body.clone())),
@@ -3815,17 +4274,37 @@ async fn subfolder_workspaces_work_at_subfolder_inside_worktree_and_run_concurre
     let ((st_a, run_a), (st_b, run_b)) = (res_a?, res_b?);
     assert_eq!((st_a, st_b), (StatusCode::ACCEPTED, StatusCode::ACCEPTED));
 
-    let (ws_a, ws_b) = (format!("/api/runs/{}/ws", run_a.run_id), format!("/api/runs/{}/ws", run_b.run_id));
+    let (ws_a, ws_b) = (
+        format!("/api/runs/{}/ws", run_a.run_id),
+        format!("/api/runs/{}/ws", run_b.run_id),
+    );
     let (ev_a, ev_b) = tokio::join!(
         collect_ws_run_events(&daemon, &ws_a, Duration::from_secs(15)),
         collect_ws_run_events(&daemon, &ws_b, Duration::from_secs(15)),
     );
-    for (events, run, (proj, sub)) in [(ev_a?, &run_a, &projects[0]), (ev_b?, &run_b, &projects[1])] {
-        assert!(matches!(events.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Succeeded, .. })));
+    for (events, run, (proj, sub)) in [(ev_a?, &run_a, &projects[0]), (ev_b?, &run_b, &projects[1])]
+    {
+        assert!(matches!(
+            events.last(),
+            Some(RunEvent::RunStateChanged {
+                status: RunStatus::Succeeded,
+                ..
+            })
+        ));
         assert!(!proj.root_path.join("sub-out.txt").exists());
-        let shown = run_git(&monorepo, &["show", &format!("refs/flows/{}/worker/iter_1:{sub}/sub-out.txt", run.run_id)]).await?;
+        let shown = run_git(
+            &monorepo,
+            &[
+                "show",
+                &format!("refs/flows/{}/worker/iter_1:{sub}/sub-out.txt", run.run_id),
+            ],
+        )
+        .await?;
         let cwd_str = shown.trim().strip_prefix("cwd=").ok_or("missing cwd=")?;
-        assert!(Path::new(cwd_str).ends_with(sub), "expected workdir ending with '{sub}', got '{cwd_str}'");
+        assert!(
+            Path::new(cwd_str).ends_with(sub),
+            "expected workdir ending with '{sub}', got '{cwd_str}'"
+        );
     }
 
     daemon.shutdown().await;
@@ -3842,7 +4321,12 @@ async fn non_git_workspace_runs_agents_in_folder_one_after_another() -> TestResu
     let canonical_ws = tokio::fs::canonicalize(&plain_ws).await?;
     let daemon = start_test_daemon(&data_dir, None).await?;
 
-    let ws_snap = GitSnapshot { repo_root: plain_ws.clone(), commit_sha: String::new(), hidden_ref: String::new(), diff_asset: None };
+    let ws_snap = GitSnapshot {
+        repo_root: plain_ws.clone(),
+        commit_sha: String::new(),
+        hidden_ref: String::new(),
+        diff_asset: None,
+    };
     let plain_store = daemon.state().workspaces.open(&canonical_ws).await?;
     let asset_handle = plain_store
         .asset_store()
@@ -3859,42 +4343,123 @@ async fn non_git_workspace_runs_agents_in_folder_one_after_another() -> TestResu
         name: "Non-Git Sequential".to_owned(),
         description: String::new(),
         nodes: vec![
-            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap) }),
-            make_node("asset_in", NodeKind::Input { value: FlowValue::Asset(asset_handle) }),
-            make_agent_node("branch_a", Some("#fake edit=a.txt content=\"cwd={{workdir}}\" sleep_ms=120\na"), &[]),
-            make_agent_node("branch_b", Some("#fake edit=b.txt content=\"cwd={{workdir}}\" sleep_ms=120\nb"), &[]),
+            make_node(
+                "ws_in",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(ws_snap),
+                },
+            ),
+            make_node(
+                "asset_in",
+                NodeKind::Input {
+                    value: FlowValue::Asset(asset_handle),
+                },
+            ),
+            make_agent_node(
+                "branch_a",
+                Some("#fake edit=a.txt content=\"cwd={{workdir}}\" sleep_ms=120\na"),
+                &[],
+            ),
+            make_agent_node(
+                "branch_b",
+                Some("#fake edit=b.txt content=\"cwd={{workdir}}\" sleep_ms=120\nb"),
+                &[],
+            ),
         ],
         edges: vec![
-            make_edge("ea", "ws_in", ports::INPUT_OUT, "branch_a", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-            make_edge("ea_asset", "asset_in", ports::INPUT_OUT, "branch_a", ports::HARNESS_IN_ASSET, EdgeKind::Forward),
-            make_edge("eb", "ws_in", ports::INPUT_OUT, "branch_b", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge(
+                "ea",
+                "ws_in",
+                ports::INPUT_OUT,
+                "branch_a",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "ea_asset",
+                "asset_in",
+                ports::INPUT_OUT,
+                "branch_a",
+                ports::HARNESS_IN_ASSET,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "eb",
+                "ws_in",
+                ports::INPUT_OUT,
+                "branch_b",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
         ],
         ui_meta: None,
     };
-    assert_eq!(send_json::<FlowGraph>(&daemon, Method::PUT, "/api/flows/flw_non_git_seq", Some(serde_json::to_value(&flow)?)).await?.0, StatusCode::OK);
-    let (run_st, started): (StatusCode, StartRunResponse) = send_json(&daemon, Method::POST, "/api/flows/flw_non_git_seq/runs", None).await?;
+    assert_eq!(
+        send_json::<FlowGraph>(
+            &daemon,
+            Method::PUT,
+            "/api/flows/flw_non_git_seq",
+            Some(serde_json::to_value(&flow)?)
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let (run_st, started): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw_non_git_seq/runs",
+        None,
+    )
+    .await?;
     assert_eq!(run_st, StatusCode::ACCEPTED);
 
-    let events = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", started.run_id), Duration::from_secs(15)).await?;
-    assert!(matches!(events.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Succeeded, .. })));
+    let events = collect_ws_run_events(
+        &daemon,
+        &format!("/api/runs/{}/ws", started.run_id),
+        Duration::from_secs(15),
+    )
+    .await?;
+    assert!(matches!(
+        events.last(),
+        Some(RunEvent::RunStateChanged {
+            status: RunStatus::Succeeded,
+            ..
+        })
+    ));
     let ws_paths = WorkspacePaths::of(&canonical_ws);
     assert!(!ws_paths.worktrees.exists());
-    assert!(!canonical_ws.join(".flow-inputs").exists(), "non-Git workspace must not get .flow-inputs in user folder");
+    assert!(
+        !canonical_ws.join(".flow-inputs").exists(),
+        "non-Git workspace must not get .flow-inputs in user folder"
+    );
     let scratch_input = ws_paths
         .run_scratch_dir(&started.run_id, &NodeId::from("branch_a"))
         .ok_or("scratch_a")?
         .join(".flow-inputs")
         .join(ports::HARNESS_IN_ASSET)
         .join("ref.txt");
-    assert_eq!(tokio::fs::read_to_string(&scratch_input).await?, "non-git-input-bytes");
+    assert_eq!(
+        tokio::fs::read_to_string(&scratch_input).await?,
+        "non-git-input-bytes"
+    );
     for file in ["a.txt", "b.txt"] {
-        assert_eq!(tokio::fs::read_to_string(canonical_ws.join(file)).await?.trim(), format!("cwd={}", canonical_ws.display()));
+        assert_eq!(
+            tokio::fs::read_to_string(canonical_ws.join(file))
+                .await?
+                .trim(),
+            format!("cwd={}", canonical_ws.display())
+        );
     }
 
     let mut running_indices = Vec::new();
     let mut sealed_indices = Vec::new();
     for (idx, ev) in events.iter().enumerate() {
-        if let RunEvent::NodeStateChanged { node_id, status: NodeRunStatus::Running, .. } = ev
+        if let RunEvent::NodeStateChanged {
+            node_id,
+            status: NodeRunStatus::Running,
+            ..
+        } = ev
             && matches!(node_id.as_str(), "branch_a" | "branch_b")
         {
             running_indices.push(idx);
@@ -3905,7 +4470,10 @@ async fn non_git_workspace_runs_agents_in_folder_one_after_another() -> TestResu
         }
     }
     assert_eq!((running_indices.len(), sealed_indices.len()), (2, 2));
-    assert!(sealed_indices[0] < running_indices[1], "running={running_indices:?} sealed={sealed_indices:?}");
+    assert!(
+        sealed_indices[0] < running_indices[1],
+        "running={running_indices:?} sealed={sealed_indices:?}"
+    );
 
     daemon.shutdown().await;
     Ok(())
@@ -3922,7 +4490,11 @@ async fn work_flows_along_workspace_edges_merges_fan_in_detects_conflicts_and_pu
     let initial_head = ws_snap.commit_sha.clone();
     let daemon = start_test_daemon(&data_dir, None).await?;
     let ws_paths = WorkspacePaths::of(&tokio::fs::canonicalize(&repo_dir).await?);
-    let repo_store = daemon.state().workspaces.open(&ws_paths.workspace_root).await?;
+    let repo_store = daemon
+        .state()
+        .workspaces
+        .open(&ws_paths.workspace_root)
+        .await?;
     let chain_asset = repo_store
         .asset_store()
         .put_bytes(
@@ -3941,8 +4513,18 @@ async fn work_flows_along_workspace_edges_merges_fan_in_detects_conflicts_and_pu
         name: "Two Step Chain".to_owned(),
         description: String::new(),
         nodes: vec![
-            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap.clone()) }),
-            make_node("asset_in", NodeKind::Input { value: FlowValue::Asset(chain_asset) }),
+            make_node(
+                "ws_in",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(ws_snap.clone()),
+                },
+            ),
+            make_node(
+                "asset_in",
+                NodeKind::Input {
+                    value: FlowValue::Asset(chain_asset),
+                },
+            ),
             make_agent_node(
                 "step_1",
                 Some("#fake edit=step1.txt content=\"root={{project.root_path}}\"\ns1"),
@@ -3955,29 +4537,100 @@ async fn work_flows_along_workspace_edges_merges_fan_in_detects_conflicts_and_pu
             ),
         ],
         edges: vec![
-            make_edge("e1", "ws_in", ports::INPUT_OUT, "step_1", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-            make_edge("e1_asset", "asset_in", ports::INPUT_OUT, "step_1", ports::HARNESS_IN_ASSET, EdgeKind::Forward),
-            make_edge("e2", "step_1", ports::HARNESS_OUT_WORKSPACE, "step_2", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge(
+                "e1",
+                "ws_in",
+                ports::INPUT_OUT,
+                "step_1",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "e1_asset",
+                "asset_in",
+                ports::INPUT_OUT,
+                "step_1",
+                ports::HARNESS_IN_ASSET,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "e2",
+                "step_1",
+                ports::HARNESS_OUT_WORKSPACE,
+                "step_2",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
         ],
         ui_meta: None,
     };
-    assert_eq!(send_json::<FlowGraph>(&daemon, Method::PUT, "/api/flows/flw_d057_chain", Some(serde_json::to_value(&chain)?)).await?.0, StatusCode::OK);
-    let (_, run1): (StatusCode, StartRunResponse) = send_json(&daemon, Method::POST, "/api/flows/flw_d057_chain/runs", None).await?;
-    let ev1 = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", run1.run_id), Duration::from_secs(15)).await?;
-    assert!(matches!(ev1.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Succeeded, .. })));
+    assert_eq!(
+        send_json::<FlowGraph>(
+            &daemon,
+            Method::PUT,
+            "/api/flows/flw_d057_chain",
+            Some(serde_json::to_value(&chain)?)
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let (_, run1): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw_d057_chain/runs",
+        None,
+    )
+    .await?;
+    let ev1 = collect_ws_run_events(
+        &daemon,
+        &format!("/api/runs/{}/ws", run1.run_id),
+        Duration::from_secs(15),
+    )
+    .await?;
+    assert!(matches!(
+        ev1.last(),
+        Some(RunEvent::RunStateChanged {
+            status: RunStatus::Succeeded,
+            ..
+        })
+    ));
 
-    let (_, details1): (StatusCode, RunDetailsResponse) = send_json(&daemon, Method::GET, &format!("/api/runs/{}", run1.run_id), None).await?;
+    let (_, details1): (StatusCode, RunDetailsResponse) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/runs/{}", run1.run_id),
+        None,
+    )
+    .await?;
     // step_2's output_globs = ["step1.txt"] only captures an asset if step1.txt existed inside step_2's worktree!
-    assert!(find_node(&details1, "step_2")?.outputs.contains_key(&PortId::from(ports::HARNESS_OUT_ASSET)), "step_2 must see step1.txt in its worktree");
+    assert!(
+        find_node(&details1, "step_2")?
+            .outputs
+            .contains_key(&PortId::from(ports::HARNESS_OUT_ASSET)),
+        "step_2 must see step1.txt in its worktree"
+    );
     let short1: String = run1.run_id.as_str().chars().take(8).collect();
     let expected_branch1 = format!("prometheon/run-{short1}");
-    let rbs1 = details1.result_branches.as_ref().ok_or("missing result_branches")?;
+    let rbs1 = details1
+        .result_branches
+        .as_ref()
+        .ok_or("missing result_branches")?;
     assert_eq!(rbs1.len(), 1);
-    assert_eq!((rbs1[0].node_id.as_str(), rbs1[0].branch.as_str()), ("step_2", expected_branch1.as_str()));
+    assert_eq!(
+        (rbs1[0].node_id.as_str(), rbs1[0].branch.as_str()),
+        ("step_2", expected_branch1.as_str())
+    );
 
-    let tree1 = run_git(&repo_dir, &["ls-tree", "-r", "--name-only", &expected_branch1]).await?;
+    let tree1 = run_git(
+        &repo_dir,
+        &["ls-tree", "-r", "--name-only", &expected_branch1],
+    )
+    .await?;
     assert!(
-        !tree1.lines().any(|l| l == ".flow-inputs" || l.starts_with(".flow-inputs/")),
+        !tree1
+            .lines()
+            .any(|l| l == ".flow-inputs" || l.starts_with(".flow-inputs/")),
         "published branch must not contain .flow-inputs: {tree1}"
     );
     let scratch_input = ws_paths
@@ -3986,16 +4639,40 @@ async fn work_flows_along_workspace_edges_merges_fan_in_detects_conflicts_and_pu
         .join(".flow-inputs")
         .join(ports::HARNESS_IN_ASSET)
         .join("ref.txt");
-    assert_eq!(tokio::fs::read_to_string(&scratch_input).await?, "git-run-input-bytes");
+    assert_eq!(
+        tokio::fs::read_to_string(&scratch_input).await?,
+        "git-run-input-bytes"
+    );
 
-    let wt1_expected = ws_paths.run_worktree(&run1.run_id, &NodeId::from("step_1")).ok_or("wt1")?;
-    let step1_body = run_git(&repo_dir, &["show", &format!("{expected_branch1}:step1.txt")]).await?;
-    assert_eq!(step1_body.trim(), format!("root={}", wt1_expected.display()));
-    let step2_body = run_git(&repo_dir, &["show", &format!("{expected_branch1}:step2.txt")]).await?;
+    let wt1_expected = ws_paths
+        .run_worktree(&run1.run_id, &NodeId::from("step_1"))
+        .ok_or("wt1")?;
+    let step1_body = run_git(
+        &repo_dir,
+        &["show", &format!("{expected_branch1}:step1.txt")],
+    )
+    .await?;
+    assert_eq!(
+        step1_body.trim(),
+        format!("root={}", wt1_expected.display())
+    );
+    let step2_body = run_git(
+        &repo_dir,
+        &["show", &format!("{expected_branch1}:step2.txt")],
+    )
+    .await?;
     assert_eq!(step2_body.trim(), "saw_step1");
     assert!(!repo_dir.join("step1.txt").exists() && !repo_dir.join("step2.txt").exists());
-    assert_eq!(run_git(&repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?.trim(), "main");
-    assert_eq!(run_git(&repo_dir, &["rev-parse", "HEAD"]).await?.trim(), initial_head);
+    assert_eq!(
+        run_git(&repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .await?
+            .trim(),
+        "main"
+    );
+    assert_eq!(
+        run_git(&repo_dir, &["rev-parse", "HEAD"]).await?.trim(),
+        initial_head
+    );
 
     // 2. Fan-in of two parallel steps: joining step merges both snapshots and sees both files.
     let fanin_ok = FlowGraph {
@@ -4003,28 +4680,113 @@ async fn work_flows_along_workspace_edges_merges_fan_in_detects_conflicts_and_pu
         name: "Fan-In Clean".to_owned(),
         description: String::new(),
         nodes: vec![
-            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap.clone()) }),
-            make_agent_node("dev_a", Some("#fake edit=dev_a.txt content=\"from_a\"\na"), &[]),
-            make_agent_node("dev_b", Some("#fake edit=dev_b.txt content=\"from_b\"\nb"), &[]),
-            make_agent_node("qa_join", Some("#fake edit=joined.txt content=\"merged\"\nq"), &["dev_a.txt"]),
+            make_node(
+                "ws_in",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(ws_snap.clone()),
+                },
+            ),
+            make_agent_node(
+                "dev_a",
+                Some("#fake edit=dev_a.txt content=\"from_a\"\na"),
+                &[],
+            ),
+            make_agent_node(
+                "dev_b",
+                Some("#fake edit=dev_b.txt content=\"from_b\"\nb"),
+                &[],
+            ),
+            make_agent_node(
+                "qa_join",
+                Some("#fake edit=joined.txt content=\"merged\"\nq"),
+                &["dev_a.txt"],
+            ),
         ],
         edges: vec![
-            make_edge("ea", "ws_in", ports::INPUT_OUT, "dev_a", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-            make_edge("eb", "ws_in", ports::INPUT_OUT, "dev_b", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-            make_edge("eja", "dev_a", ports::HARNESS_OUT_WORKSPACE, "qa_join", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-            make_edge("ejb", "dev_b", ports::HARNESS_OUT_WORKSPACE, "qa_join", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge(
+                "ea",
+                "ws_in",
+                ports::INPUT_OUT,
+                "dev_a",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "eb",
+                "ws_in",
+                ports::INPUT_OUT,
+                "dev_b",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "eja",
+                "dev_a",
+                ports::HARNESS_OUT_WORKSPACE,
+                "qa_join",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "ejb",
+                "dev_b",
+                ports::HARNESS_OUT_WORKSPACE,
+                "qa_join",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
         ],
         ui_meta: None,
     };
-    assert_eq!(send_json::<FlowGraph>(&daemon, Method::PUT, "/api/flows/flw_d057_fanin_ok", Some(serde_json::to_value(&fanin_ok)?)).await?.0, StatusCode::OK);
-    let (_, run2): (StatusCode, StartRunResponse) = send_json(&daemon, Method::POST, "/api/flows/flw_d057_fanin_ok/runs", None).await?;
-    let ev2 = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", run2.run_id), Duration::from_secs(15)).await?;
-    assert!(matches!(ev2.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Succeeded, .. })));
-    let (_, details2): (StatusCode, RunDetailsResponse) = send_json(&daemon, Method::GET, &format!("/api/runs/{}", run2.run_id), None).await?;
-    let branch2 = &details2.result_branches.as_ref().ok_or("missing fan-in result_branches")?[0].branch;
+    assert_eq!(
+        send_json::<FlowGraph>(
+            &daemon,
+            Method::PUT,
+            "/api/flows/flw_d057_fanin_ok",
+            Some(serde_json::to_value(&fanin_ok)?)
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let (_, run2): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw_d057_fanin_ok/runs",
+        None,
+    )
+    .await?;
+    let ev2 = collect_ws_run_events(
+        &daemon,
+        &format!("/api/runs/{}/ws", run2.run_id),
+        Duration::from_secs(15),
+    )
+    .await?;
+    assert!(matches!(
+        ev2.last(),
+        Some(RunEvent::RunStateChanged {
+            status: RunStatus::Succeeded,
+            ..
+        })
+    ));
+    let (_, details2): (StatusCode, RunDetailsResponse) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/runs/{}", run2.run_id),
+        None,
+    )
+    .await?;
+    let branch2 = &details2
+        .result_branches
+        .as_ref()
+        .ok_or("missing fan-in result_branches")?[0]
+        .branch;
     let tree2 = run_git(&repo_dir, &["ls-tree", "-r", "--name-only", branch2]).await?;
     for expected_file in ["dev_a.txt", "dev_b.txt", "joined.txt"] {
-        assert!(tree2.lines().any(|l| l == expected_file), "missing {expected_file} in {tree2}");
+        assert!(
+            tree2.lines().any(|l| l == expected_file),
+            "missing {expected_file} in {tree2}"
+        );
     }
 
     // 3. Conflicting fan-in editing the same line fails the join node with conflict message and publishes no branch.
@@ -4033,30 +4795,118 @@ async fn work_flows_along_workspace_edges_merges_fan_in_detects_conflicts_and_pu
         name: "Fan-In Conflict".to_owned(),
         description: String::new(),
         nodes: vec![
-            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap.clone()) }),
-            make_agent_node("conf_a", Some("#fake edit=src/lib.rs content=\"pub fn v() -> i32 { 1 }\"\na"), &[]),
-            make_agent_node("conf_b", Some("#fake edit=src/lib.rs content=\"pub fn v() -> i32 { 2 }\"\nb"), &[]),
-            make_agent_node("conf_join", Some("#fake edit=never.txt content=\"x\"\nj"), &[]),
+            make_node(
+                "ws_in",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(ws_snap.clone()),
+                },
+            ),
+            make_agent_node(
+                "conf_a",
+                Some("#fake edit=src/lib.rs content=\"pub fn v() -> i32 { 1 }\"\na"),
+                &[],
+            ),
+            make_agent_node(
+                "conf_b",
+                Some("#fake edit=src/lib.rs content=\"pub fn v() -> i32 { 2 }\"\nb"),
+                &[],
+            ),
+            make_agent_node(
+                "conf_join",
+                Some("#fake edit=never.txt content=\"x\"\nj"),
+                &[],
+            ),
         ],
         edges: vec![
-            make_edge("ca", "ws_in", ports::INPUT_OUT, "conf_a", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-            make_edge("cb", "ws_in", ports::INPUT_OUT, "conf_b", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-            make_edge("cja", "conf_a", ports::HARNESS_OUT_WORKSPACE, "conf_join", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-            make_edge("cjb", "conf_b", ports::HARNESS_OUT_WORKSPACE, "conf_join", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge(
+                "ca",
+                "ws_in",
+                ports::INPUT_OUT,
+                "conf_a",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "cb",
+                "ws_in",
+                ports::INPUT_OUT,
+                "conf_b",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "cja",
+                "conf_a",
+                ports::HARNESS_OUT_WORKSPACE,
+                "conf_join",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "cjb",
+                "conf_b",
+                ports::HARNESS_OUT_WORKSPACE,
+                "conf_join",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
         ],
         ui_meta: None,
     };
-    assert_eq!(send_json::<FlowGraph>(&daemon, Method::PUT, "/api/flows/flw_d057_conflict", Some(serde_json::to_value(&fanin_conflict)?)).await?.0, StatusCode::OK);
-    let (_, run3): (StatusCode, StartRunResponse) = send_json(&daemon, Method::POST, "/api/flows/flw_d057_conflict/runs", None).await?;
-    let ev3 = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", run3.run_id), Duration::from_secs(15)).await?;
-    assert!(matches!(ev3.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Failed, .. })));
-    let (_, details3): (StatusCode, RunDetailsResponse) = send_json(&daemon, Method::GET, &format!("/api/runs/{}", run3.run_id), None).await?;
+    assert_eq!(
+        send_json::<FlowGraph>(
+            &daemon,
+            Method::PUT,
+            "/api/flows/flw_d057_conflict",
+            Some(serde_json::to_value(&fanin_conflict)?)
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let (_, run3): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw_d057_conflict/runs",
+        None,
+    )
+    .await?;
+    let ev3 = collect_ws_run_events(
+        &daemon,
+        &format!("/api/runs/{}/ws", run3.run_id),
+        Duration::from_secs(15),
+    )
+    .await?;
+    assert!(matches!(
+        ev3.last(),
+        Some(RunEvent::RunStateChanged {
+            status: RunStatus::Failed,
+            ..
+        })
+    ));
+    let (_, details3): (StatusCode, RunDetailsResponse) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/runs/{}", run3.run_id),
+        None,
+    )
+    .await?;
     assert!(details3.result_branches.is_none());
-    let join_err = find_node(&details3, "conf_join")?.error.as_deref().unwrap_or_default();
-    assert!(join_err.contains("the work of conf_a and conf_b conflicts"), "unexpected error: {join_err}");
+    let join_err = find_node(&details3, "conf_join")?
+        .error
+        .as_deref()
+        .unwrap_or_default();
+    assert!(
+        join_err.contains("the work of conf_a and conf_b conflicts"),
+        "unexpected error: {join_err}"
+    );
     let short3: String = run3.run_id.as_str().chars().take(8).collect();
-    let branches_after_conflict = run_git(&repo_dir, &["branch", "--format=%(refname:short)"]).await?;
-    assert!(!branches_after_conflict.contains(&short3), "failed conflict run must not publish a branch: {branches_after_conflict}");
+    let branches_after_conflict =
+        run_git(&repo_dir, &["branch", "--format=%(refname:short)"]).await?;
+    assert!(
+        !branches_after_conflict.contains(&short3),
+        "failed conflict run must not publish a branch: {branches_after_conflict}"
+    );
 
     // 4. Non-zero exit failed run publishes no branch even after step_ok succeeded.
     let failed_flow = FlowGraph {
@@ -4064,25 +4914,75 @@ async fn work_flows_along_workspace_edges_merges_fan_in_detects_conflicts_and_pu
         name: "Failed Run".to_owned(),
         description: String::new(),
         nodes: vec![
-            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap) }),
+            make_node(
+                "ws_in",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(ws_snap),
+                },
+            ),
             make_agent_node("step_ok", Some("#fake edit=ok.txt content=\"ok\"\nok"), &[]),
             make_agent_node("step_fail", Some("#fake exit=2\nfail"), &[]),
         ],
         edges: vec![
-            make_edge("f1", "ws_in", ports::INPUT_OUT, "step_ok", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-            make_edge("f2", "step_ok", ports::HARNESS_OUT_WORKSPACE, "step_fail", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge(
+                "f1",
+                "ws_in",
+                ports::INPUT_OUT,
+                "step_ok",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "f2",
+                "step_ok",
+                ports::HARNESS_OUT_WORKSPACE,
+                "step_fail",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
         ],
         ui_meta: None,
     };
-    assert_eq!(send_json::<FlowGraph>(&daemon, Method::PUT, "/api/flows/flw_d057_fail", Some(serde_json::to_value(&failed_flow)?)).await?.0, StatusCode::OK);
-    let (_, run4): (StatusCode, StartRunResponse) = send_json(&daemon, Method::POST, "/api/flows/flw_d057_fail/runs", None).await?;
-    let ev4 = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", run4.run_id), Duration::from_secs(15)).await?;
-    assert!(matches!(ev4.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Failed, .. })));
-    let (_, details4): (StatusCode, RunDetailsResponse) = send_json(&daemon, Method::GET, &format!("/api/runs/{}", run4.run_id), None).await?;
+    assert_eq!(
+        send_json::<FlowGraph>(
+            &daemon,
+            Method::PUT,
+            "/api/flows/flw_d057_fail",
+            Some(serde_json::to_value(&failed_flow)?)
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let (_, run4): (StatusCode, StartRunResponse) =
+        send_json(&daemon, Method::POST, "/api/flows/flw_d057_fail/runs", None).await?;
+    let ev4 = collect_ws_run_events(
+        &daemon,
+        &format!("/api/runs/{}/ws", run4.run_id),
+        Duration::from_secs(15),
+    )
+    .await?;
+    assert!(matches!(
+        ev4.last(),
+        Some(RunEvent::RunStateChanged {
+            status: RunStatus::Failed,
+            ..
+        })
+    ));
+    let (_, details4): (StatusCode, RunDetailsResponse) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/runs/{}", run4.run_id),
+        None,
+    )
+    .await?;
     assert!(details4.result_branches.is_none());
     let short4: String = run4.run_id.as_str().chars().take(8).collect();
     let branches_after_fail = run_git(&repo_dir, &["branch", "--format=%(refname:short)"]).await?;
-    assert!(!branches_after_fail.contains(&short4), "failed run must not publish a branch: {branches_after_fail}");
+    assert!(
+        !branches_after_fail.contains(&short4),
+        "failed run must not publish a branch: {branches_after_fail}"
+    );
 
     daemon.shutdown().await;
     Ok(())
@@ -4100,29 +5000,69 @@ async fn cancelled_run_publishes_no_branch() -> TestResult {
         name: "Cancel No Branch".to_owned(),
         description: String::new(),
         nodes: vec![
-            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap) }),
-            make_agent_node("step_done", Some("#fake edit=done.txt content=\"ok\"\nok"), &[]),
+            make_node(
+                "ws_in",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(ws_snap),
+                },
+            ),
+            make_agent_node(
+                "step_done",
+                Some("#fake edit=done.txt content=\"ok\"\nok"),
+                &[],
+            ),
             make_agent_node("step_slow", Some("#fake sleep_ms=10000\nslow"), &[]),
         ],
         edges: vec![
-            make_edge("c1", "ws_in", ports::INPUT_OUT, "step_done", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-            make_edge("c2", "step_done", ports::HARNESS_OUT_WORKSPACE, "step_slow", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge(
+                "c1",
+                "ws_in",
+                ports::INPUT_OUT,
+                "step_done",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "c2",
+                "step_done",
+                ports::HARNESS_OUT_WORKSPACE,
+                "step_slow",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
         ],
         ui_meta: None,
     };
     assert_eq!(
-        send_json::<FlowGraph>(&daemon, Method::PUT, "/api/flows/flw_cancel_no_branch", Some(serde_json::to_value(&flow)?)).await?.0,
+        send_json::<FlowGraph>(
+            &daemon,
+            Method::PUT,
+            "/api/flows/flw_cancel_no_branch",
+            Some(serde_json::to_value(&flow)?)
+        )
+        .await?
+        .0,
         StatusCode::OK
     );
 
-    let (st, started): (StatusCode, StartRunResponse) =
-        send_json(&daemon, Method::POST, "/api/flows/flw_cancel_no_branch/runs", None).await?;
+    let (st, started): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw_cancel_no_branch/runs",
+        None,
+    )
+    .await?;
     assert_eq!(st, StatusCode::ACCEPTED);
 
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let (_, details): (StatusCode, RunDetailsResponse) =
-            send_json(&daemon, Method::GET, &format!("/api/runs/{}", started.run_id), None).await?;
+        let (_, details): (StatusCode, RunDetailsResponse) = send_json(
+            &daemon,
+            Method::GET,
+            &format!("/api/runs/{}", started.run_id),
+            None,
+        )
+        .await?;
         if find_node(&details, "step_slow")?.status == NodeRunStatus::Running {
             break;
         }
@@ -4141,15 +5081,35 @@ async fn cancelled_run_publishes_no_branch() -> TestResult {
     .await?;
     assert_eq!(cancel_st, StatusCode::OK);
 
-    let events = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", started.run_id), Duration::from_secs(15)).await?;
-    assert!(matches!(events.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Cancelled, .. })));
+    let events = collect_ws_run_events(
+        &daemon,
+        &format!("/api/runs/{}/ws", started.run_id),
+        Duration::from_secs(15),
+    )
+    .await?;
+    assert!(matches!(
+        events.last(),
+        Some(RunEvent::RunStateChanged {
+            status: RunStatus::Cancelled,
+            ..
+        })
+    ));
 
-    let (_, details): (StatusCode, RunDetailsResponse) =
-        send_json(&daemon, Method::GET, &format!("/api/runs/{}", started.run_id), None).await?;
+    let (_, details): (StatusCode, RunDetailsResponse) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/runs/{}", started.run_id),
+        None,
+    )
+    .await?;
     assert_eq!(details.summary.status, RunStatus::Cancelled);
     assert!(details.result_branches.is_none());
     let branches = run_git(&repo_dir, &["branch", "--format=%(refname:short)"]).await?;
-    assert_eq!(branches.trim(), "main", "cancelled run must publish no branch: {branches}");
+    assert_eq!(
+        branches.trim(),
+        "main",
+        "cancelled run must publish no branch: {branches}"
+    );
 
     daemon.shutdown().await;
     Ok(())
@@ -4161,11 +5121,18 @@ async fn agent_prompt_includes_scratch_input_file_paths_only_when_asset_inputs_e
     use flow_contracts::WorkspacePaths;
 
     let tmp = TempDir::new()?;
-    let (data_dir, repo_dir) = (tmp.path().join("data"), tmp.path().join("asset-prompt-repo"));
+    let (data_dir, repo_dir) = (
+        tmp.path().join("data"),
+        tmp.path().join("asset-prompt-repo"),
+    );
     let ws_snap = init_temp_git_repo(&repo_dir).await?;
     let daemon = start_test_daemon(&data_dir, None).await?;
     let ws_paths = WorkspacePaths::of(&tokio::fs::canonicalize(&repo_dir).await?);
-    let repo_store = daemon.state().workspaces.open(&ws_paths.workspace_root).await?;
+    let repo_store = daemon
+        .state()
+        .workspaces
+        .open(&ws_paths.workspace_root)
+        .await?;
     let asset_a = repo_store
         .asset_store()
         .put_bytes(
@@ -4192,20 +5159,77 @@ async fn agent_prompt_includes_scratch_input_file_paths_only_when_asset_inputs_e
         name: "Asset Input Prompt Paths".to_owned(),
         description: String::new(),
         nodes: vec![
-            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap) }),
-            make_node("in_asset_a", NodeKind::Input { value: FlowValue::Asset(asset_a) }),
-            make_node("in_asset_b", NodeKind::Input { value: FlowValue::Asset(asset_b) }),
+            make_node(
+                "ws_in",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(ws_snap),
+                },
+            ),
+            make_node(
+                "in_asset_a",
+                NodeKind::Input {
+                    value: FlowValue::Asset(asset_a),
+                },
+            ),
+            make_node(
+                "in_asset_b",
+                NodeKind::Input {
+                    value: FlowValue::Asset(asset_b),
+                },
+            ),
             make_agent_node("with_assets", Some("review inputs"), &[]),
             make_agent_node("with_template_var", Some("read from {{inputs_dir}}"), &[]),
             make_agent_node("without_asset", Some("plain task {{inputs_dir}}"), &[]),
         ],
         edges: vec![
-            make_edge("e1", "ws_in", ports::INPUT_OUT, "with_assets", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-            make_edge("e1a", "in_asset_a", ports::INPUT_OUT, "with_assets", ports::HARNESS_IN_ASSET, EdgeKind::Forward),
-            make_edge("e1b", "in_asset_b", ports::INPUT_OUT, "with_assets", ports::HARNESS_IN_FEEDBACK, EdgeKind::Forward),
-            make_edge("e2", "ws_in", ports::INPUT_OUT, "with_template_var", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-            make_edge("e2a", "in_asset_a", ports::INPUT_OUT, "with_template_var", ports::HARNESS_IN_ASSET, EdgeKind::Forward),
-            make_edge("e3", "ws_in", ports::INPUT_OUT, "without_asset", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge(
+                "e1",
+                "ws_in",
+                ports::INPUT_OUT,
+                "with_assets",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "e1a",
+                "in_asset_a",
+                ports::INPUT_OUT,
+                "with_assets",
+                ports::HARNESS_IN_ASSET,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "e1b",
+                "in_asset_b",
+                ports::INPUT_OUT,
+                "with_assets",
+                ports::HARNESS_IN_FEEDBACK,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "e2",
+                "ws_in",
+                ports::INPUT_OUT,
+                "with_template_var",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "e2a",
+                "in_asset_a",
+                ports::INPUT_OUT,
+                "with_template_var",
+                ports::HARNESS_IN_ASSET,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "e3",
+                "ws_in",
+                ports::INPUT_OUT,
+                "without_asset",
+                ports::HARNESS_IN_WORKSPACE,
+                EdgeKind::Forward,
+            ),
         ],
         ui_meta: None,
     };
@@ -4221,8 +5245,13 @@ async fn agent_prompt_includes_scratch_input_file_paths_only_when_asset_inputs_e
         StatusCode::OK
     );
 
-    let (st, started): (StatusCode, StartRunResponse) =
-        send_json(&daemon, Method::POST, "/api/flows/flw_asset_prompt_paths/runs", None).await?;
+    let (st, started): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw_asset_prompt_paths/runs",
+        None,
+    )
+    .await?;
     assert_eq!(st, StatusCode::ACCEPTED);
     let events = collect_ws_run_events(
         &daemon,
@@ -4232,13 +5261,24 @@ async fn agent_prompt_includes_scratch_input_file_paths_only_when_asset_inputs_e
     .await?;
     assert!(matches!(
         events.last(),
-        Some(RunEvent::RunStateChanged { status: RunStatus::Succeeded, .. })
+        Some(RunEvent::RunStateChanged {
+            status: RunStatus::Succeeded,
+            ..
+        })
     ));
 
-    let (_, details): (StatusCode, RunDetailsResponse) =
-        send_json(&daemon, Method::GET, &format!("/api/runs/{}", started.run_id), None).await?;
+    let (_, details): (StatusCode, RunDetailsResponse) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/runs/{}", started.run_id),
+        None,
+    )
+    .await?;
     let node_stdout = |id: &str| -> TestResult<String> {
-        match find_node(&details, id)?.outputs.get(&PortId::from(ports::HARNESS_OUT_TEXT)) {
+        match find_node(&details, id)?
+            .outputs
+            .get(&PortId::from(ports::HARNESS_OUT_TEXT))
+        {
             Some(FlowValue::Text(text)) => Ok(text.clone()),
             other => Err(format!("expected Text output for {id}, got {other:?}").into()),
         }
@@ -4258,7 +5298,11 @@ async fn agent_prompt_includes_scratch_input_file_paths_only_when_asset_inputs_e
     assert!(expected_a.is_absolute() && expected_a.is_file());
     assert!(expected_b.is_absolute() && expected_b.is_file());
     let with_assets_out = node_stdout("with_assets")?;
-    let expected_line = format!("Input files: {}, {}", expected_a.display(), expected_b.display());
+    let expected_line = format!(
+        "Input files: {}, {}",
+        expected_a.display(),
+        expected_b.display()
+    );
     assert!(
         with_assets_out.contains(&expected_line),
         "expected '{expected_line}' in with_assets stdout: {with_assets_out}"
@@ -4305,10 +5349,22 @@ async fn orphaned_run_marked_failed_with_terminal_event_on_first_write_open() ->
         name: id.to_owned(),
         description: String::new(),
         nodes: vec![
-            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap.clone()) }),
+            make_node(
+                "ws_in",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(ws_snap.clone()),
+                },
+            ),
             make_agent_node("worker", Some(task), &[]),
         ],
-        edges: vec![make_edge("e1", "ws_in", ports::INPUT_OUT, "worker", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward)],
+        edges: vec![make_edge(
+            "e1",
+            "ws_in",
+            ports::INPUT_OUT,
+            "worker",
+            ports::HARNESS_IN_WORKSPACE,
+            EdgeKind::Forward,
+        )],
         ui_meta: None,
     };
     let slow_flow = one_node_flow("flw_orphan_sleep", "#fake sleep_ms=30000\nsleep");
@@ -4316,66 +5372,139 @@ async fn orphaned_run_marked_failed_with_terminal_event_on_first_write_open() ->
 
     // Start daemon 1 on an isolated runtime, launch a sleeping run, and stop the runtime abruptly.
     let (data_dir_1, ws_root_1) = (data_dir.clone(), ws_root.clone());
-    let (running_orphan_id, queued_orphan_id) = std::thread::spawn(move || -> Result<(RunId, RunId), String> {
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())?;
-        let ids = rt.block_on(async move {
-            let daemon1 = start_test_daemon(&data_dir_1, None).await.map_err(|e| e.to_string())?;
-            for flow in [&slow_flow, &fast_flow] {
-                let (st, _): (StatusCode, FlowGraph) = send_json(
-                    &daemon1, Method::PUT, &format!("/api/flows/{}", flow.id),
-                    Some(serde_json::to_value(flow).map_err(|e| e.to_string())?),
-                ).await.map_err(|e| e.to_string())?;
-                if st != StatusCode::OK { return Err(format!("PUT failed: {st}")); }
-            }
-            let (_, started): (StatusCode, StartRunResponse) =
-                send_json(&daemon1, Method::POST, "/api/flows/flw_orphan_sleep/runs", None).await.map_err(|e| e.to_string())?;
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                let (_, details): (_, RunDetailsResponse) =
-                    send_json(&daemon1, Method::GET, &format!("/api/runs/{}", started.run_id), None).await.map_err(|e| e.to_string())?;
-                if details.summary.status == RunStatus::Running { break; }
-                if Instant::now() >= deadline { return Err("timed out waiting for Running".to_owned()); }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            let queued_id = RunId::from("run-orphaned-queued");
-            let store = daemon1.state().workspaces.open(&ws_root_1).await.map_err(|e| e.to_string())?;
-            store.db().insert_run(&queued_id, &fast_flow, RunStatus::Queued, 1_000).await.map_err(|e| e.to_string())?;
-            Ok::<_, String>((started.run_id, queued_id))
-        })?;
-        rt.shutdown_timeout(Duration::from_secs(2));
-        Ok(ids)
-    }).join().map_err(|_| "daemon1 thread panicked")??;
+    let (running_orphan_id, queued_orphan_id) =
+        std::thread::spawn(move || -> Result<(RunId, RunId), String> {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
+            let ids = rt.block_on(async move {
+                let daemon1 = start_test_daemon(&data_dir_1, None)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                for flow in [&slow_flow, &fast_flow] {
+                    let (st, _): (StatusCode, FlowGraph) = send_json(
+                        &daemon1,
+                        Method::PUT,
+                        &format!("/api/flows/{}", flow.id),
+                        Some(serde_json::to_value(flow).map_err(|e| e.to_string())?),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    if st != StatusCode::OK {
+                        return Err(format!("PUT failed: {st}"));
+                    }
+                }
+                let (_, started): (StatusCode, StartRunResponse) = send_json(
+                    &daemon1,
+                    Method::POST,
+                    "/api/flows/flw_orphan_sleep/runs",
+                    None,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    let (_, details): (_, RunDetailsResponse) = send_json(
+                        &daemon1,
+                        Method::GET,
+                        &format!("/api/runs/{}", started.run_id),
+                        None,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    if details.summary.status == RunStatus::Running {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        return Err("timed out waiting for Running".to_owned());
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                let queued_id = RunId::from("run-orphaned-queued");
+                let store = daemon1
+                    .state()
+                    .workspaces
+                    .open(&ws_root_1)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                store
+                    .db()
+                    .insert_run(&queued_id, &fast_flow, RunStatus::Queued, 1_000)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok::<_, String>((started.run_id, queued_id))
+            })?;
+            rt.shutdown_timeout(Duration::from_secs(2));
+            Ok(ids)
+        })
+        .join()
+        .map_err(|_| "daemon1 thread panicked")??;
 
     let daemon2 = start_test_daemon(&data_dir, None).await?;
     let ws_paths = WorkspacePaths::of(&ws_root);
 
     // GET never reconciles orphaned runs or takes the exclusive workspace lock.
-    let (get_st, before_write): (_, RunDetailsResponse) =
-        send_json(&daemon2, Method::GET, &format!("/api/runs/{running_orphan_id}"), None).await?;
-    assert_eq!((get_st, before_write.summary.status), (StatusCode::OK, RunStatus::Running));
+    let (get_st, before_write): (_, RunDetailsResponse) = send_json(
+        &daemon2,
+        Method::GET,
+        &format!("/api/runs/{running_orphan_id}"),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        (get_st, before_write.summary.status),
+        (StatusCode::OK, RunStatus::Running)
+    );
     assert!(!ws_paths.root.join(LOCK_OWNER_FILE_NAME).exists());
 
     // Opening the store for writing (starting another run) reconciles both orphaned runs once.
-    let (st2, started2): (_, StartRunResponse) =
-        send_json(&daemon2, Method::POST, "/api/flows/flw_orphan_fast/runs", None).await?;
+    let (st2, started2): (_, StartRunResponse) = send_json(
+        &daemon2,
+        Method::POST,
+        "/api/flows/flw_orphan_fast/runs",
+        None,
+    )
+    .await?;
     assert_eq!(st2, StatusCode::ACCEPTED);
-    let _ = collect_ws_run_events(&daemon2, &format!("/api/runs/{}/ws", started2.run_id), Duration::from_secs(15)).await?;
+    let _ = collect_ws_run_events(
+        &daemon2,
+        &format!("/api/runs/{}/ws", started2.run_id),
+        Duration::from_secs(15),
+    )
+    .await?;
 
     let expected = flow_daemon::workspace_stores::ORPHANED_RUN_REASON;
     let store2 = daemon2.state().workspaces.open(&ws_root).await?;
     for orphan_id in [&running_orphan_id, &queued_orphan_id] {
-        let (_, details): (_, RunDetailsResponse) =
-            send_json(&daemon2, Method::GET, &format!("/api/runs/{orphan_id}"), None).await?;
+        let (_, details): (_, RunDetailsResponse) = send_json(
+            &daemon2,
+            Method::GET,
+            &format!("/api/runs/{orphan_id}"),
+            None,
+        )
+        .await?;
         assert_eq!(details.summary.status, RunStatus::Failed);
         assert!(details.summary.finished_at_ms.is_some());
         let db_error: Option<String> = sqlx::query_scalar("SELECT error FROM runs WHERE id = ?1")
-            .bind(orphan_id.as_str()).fetch_one(store2.db().pool()).await?;
+            .bind(orphan_id.as_str())
+            .fetch_one(store2.db().pool())
+            .await?;
         assert_eq!(db_error.as_deref(), Some(expected));
-        let events = collect_ws_run_events(&daemon2, &format!("/api/runs/{orphan_id}/ws"), Duration::from_secs(10)).await?;
-        assert!(matches!(
-            events.last(),
-            Some(RunEvent::RunStateChanged { status: RunStatus::Failed, error: Some(msg), .. }) if msg == expected
-        ), "missing terminal Failed event for {orphan_id}: {events:?}");
+        let events = collect_ws_run_events(
+            &daemon2,
+            &format!("/api/runs/{orphan_id}/ws"),
+            Duration::from_secs(10),
+        )
+        .await?;
+        assert!(
+            matches!(
+                events.last(),
+                Some(RunEvent::RunStateChanged { status: RunStatus::Failed, error: Some(msg), .. }) if msg == expected
+            ),
+            "missing terminal Failed event for {orphan_id}: {events:?}"
+        );
     }
     daemon2.shutdown().await;
     Ok(())
@@ -4399,14 +5528,25 @@ async fn secrets_and_unsafe_cli_ids_refused_at_every_write_and_load_point() -> T
     tokio::fs::create_dir_all(&ws_dir).await?;
     let daemon = start_test_daemon(&data_dir, None).await?;
     let (_, proj): (_, Project) = send_json(
-        &daemon, Method::POST, "/api/projects",
+        &daemon,
+        Method::POST,
+        "/api/projects",
         Some(serde_json::to_value(CreateProjectRequest {
-            name: "SecProj".to_owned(), description: String::new(), root_path: ws_dir, asset_output_subdir: None,
+            name: "SecProj".to_owned(),
+            description: String::new(),
+            root_path: ws_dir,
+            asset_output_subdir: None,
         })?),
-    ).await?;
+    )
+    .await?;
 
     let secret = "sk-ant-api03-neverstorethiskey";
-    let agent_req = |project_id: Option<&flow_contracts::ProjectId>, name: &str, model: &str, effort: Option<&str>, sys: &str, main: &str| {
+    let agent_req = |project_id: Option<&flow_contracts::ProjectId>,
+                     name: &str,
+                     model: &str,
+                     effort: Option<&str>,
+                     sys: &str,
+                     main: &str| {
         json!({
             "project_id": project_id, "name": name, "role": "Engineer",
             "runtime": {
@@ -4419,43 +5559,185 @@ async fn secrets_and_unsafe_cli_ids_refused_at_every_write_and_load_point() -> T
     };
     let flow_with_override = |flow_id: &str, ov: AgentOverride| {
         let mut node = make_agent_node("a1", None, &[]);
-        if let NodeKind::Agent { ref mut overrides, .. } = node.kind { *overrides = Some(ov); }
-        FlowGraph { id: FlowId::from(flow_id), name: "F".to_owned(), description: String::new(), nodes: vec![node], edges: Vec::new(), ui_meta: None }
+        if let NodeKind::Agent {
+            ref mut overrides, ..
+        } = node.kind
+        {
+            *overrides = Some(ov);
+        }
+        FlowGraph {
+            id: FlowId::from(flow_id),
+            name: "F".to_owned(),
+            description: String::new(),
+            nodes: vec![node],
+            edges: Vec::new(),
+            ui_meta: None,
+        }
     };
 
     // 1. POST /api/agents (global + project) refuses secrets & unsafe model/effort IDs naming the field.
     for (proj_id, name, model, effort, sys, main, field, code) in [
-        (None, "BadSecGlobal", "hermes-default", None, "", &format!("key {secret}")[..], "runtime.main_prompt", "forbidden_secret"),
-        (Some(&proj.id), "BadSecProj", "hermes-default", None, &format!("key {secret}")[..], "ok", "runtime.system_prompt", "forbidden_secret"),
-        (None, "BadFlagModel", "-evil", None, "", "ok", "runtime.model", "invalid_cli_id"),
-        (None, "BadSpaceModel", "bad model", None, "", "ok", "runtime.model", "invalid_cli_id"),
-        (None, "BadFlagEffort", "custom-model", Some("-high"), "", "ok", "runtime.effort", "invalid_cli_id"),
-        (None, "BadSpaceEffort", "custom-model", Some("high extra"), "", "ok", "runtime.effort", "invalid_cli_id"),
+        (
+            None,
+            "BadSecGlobal",
+            "hermes-default",
+            None,
+            "",
+            &format!("key {secret}")[..],
+            "runtime.main_prompt",
+            "forbidden_secret",
+        ),
+        (
+            Some(&proj.id),
+            "BadSecProj",
+            "hermes-default",
+            None,
+            &format!("key {secret}")[..],
+            "ok",
+            "runtime.system_prompt",
+            "forbidden_secret",
+        ),
+        (
+            None,
+            "BadFlagModel",
+            "-evil",
+            None,
+            "",
+            "ok",
+            "runtime.model",
+            "invalid_cli_id",
+        ),
+        (
+            None,
+            "BadSpaceModel",
+            "bad model",
+            None,
+            "",
+            "ok",
+            "runtime.model",
+            "invalid_cli_id",
+        ),
+        (
+            None,
+            "BadFlagEffort",
+            "custom-model",
+            Some("-high"),
+            "",
+            "ok",
+            "runtime.effort",
+            "invalid_cli_id",
+        ),
+        (
+            None,
+            "BadSpaceEffort",
+            "custom-model",
+            Some("high extra"),
+            "",
+            "ok",
+            "runtime.effort",
+            "invalid_cli_id",
+        ),
     ] {
         let (st, err): (_, ApiErrorEnvelope) = send_json(
-            &daemon, Method::POST, "/api/agents", Some(agent_req(proj_id, name, model, effort, sys, main)),
-        ).await?;
+            &daemon,
+            Method::POST,
+            "/api/agents",
+            Some(agent_req(proj_id, name, model, effort, sys, main)),
+        )
+        .await?;
         assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{name}: {err:?}");
-        assert!(err.fields.iter().any(|f| f.field == field && f.code == code), "{name}: {err:?}");
+        assert!(
+            err.fields
+                .iter()
+                .any(|f| f.field == field && f.code == code),
+            "{name}: {err:?}"
+        );
     }
-    let (_, listed): (_, Vec<AgentProfile>) =
-        send_json(&daemon, Method::GET, &format!("/api/agents?project_id={}", proj.id), None).await?;
+    let (_, listed): (_, Vec<AgentProfile>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/agents?project_id={}", proj.id),
+        None,
+    )
+    .await?;
     assert!(!listed.iter().any(|a| a.name.starts_with("Bad")));
 
     // 2. PUT /api/agents/{id} (global + project) refuses secrets & unsafe CLI IDs without mutating DB/disk.
-    let (_, global_ok): (_, AgentProfile) = send_json(&daemon, Method::POST, "/api/agents", Some(agent_req(None, "CleanG", "custom-model", None, "ok", "ok"))).await?;
-    let (_, proj_ok): (_, AgentProfile) = send_json(&daemon, Method::POST, "/api/agents", Some(agent_req(Some(&proj.id), "CleanP", "custom-model", None, "ok", "ok"))).await?;
+    let (_, global_ok): (_, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(agent_req(None, "CleanG", "custom-model", None, "ok", "ok")),
+    )
+    .await?;
+    let (_, proj_ok): (_, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(agent_req(
+            Some(&proj.id),
+            "CleanP",
+            "custom-model",
+            None,
+            "ok",
+            "ok",
+        )),
+    )
+    .await?;
     for (agent, body, field, code) in [
-        (&global_ok, agent_req(None, "CleanG", "custom-model", None, "ok", &format!("leak {secret}")), "runtime.main_prompt", "forbidden_secret"),
-        (&proj_ok, agent_req(Some(&proj.id), "CleanP", "custom-model", None, "ok", &format!("leak {secret}")), "runtime.main_prompt", "forbidden_secret"),
-        (&global_ok, agent_req(None, "CleanG", "custom-model", Some("-bad"), "ok", "ok"), "runtime.effort", "invalid_cli_id"),
+        (
+            &global_ok,
+            agent_req(
+                None,
+                "CleanG",
+                "custom-model",
+                None,
+                "ok",
+                &format!("leak {secret}"),
+            ),
+            "runtime.main_prompt",
+            "forbidden_secret",
+        ),
+        (
+            &proj_ok,
+            agent_req(
+                Some(&proj.id),
+                "CleanP",
+                "custom-model",
+                None,
+                "ok",
+                &format!("leak {secret}"),
+            ),
+            "runtime.main_prompt",
+            "forbidden_secret",
+        ),
+        (
+            &global_ok,
+            agent_req(None, "CleanG", "custom-model", Some("-bad"), "ok", "ok"),
+            "runtime.effort",
+            "invalid_cli_id",
+        ),
     ] {
-        let (st, err): (_, ApiErrorEnvelope) =
-            send_json(&daemon, Method::PUT, &format!("/api/agents/{}", agent.id), Some(body)).await?;
+        let (st, err): (_, ApiErrorEnvelope) = send_json(
+            &daemon,
+            Method::PUT,
+            &format!("/api/agents/{}", agent.id),
+            Some(body),
+        )
+        .await?;
         assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(err.fields.iter().any(|f| f.field == field && f.code == code), "{err:?}");
+        assert!(
+            err.fields
+                .iter()
+                .any(|f| f.field == field && f.code == code),
+            "{err:?}"
+        );
     }
-    assert!(!tokio::fs::read_to_string(agent_config_path(&data_dir, &global_ok.id)).await?.contains(secret));
+    assert!(
+        !tokio::fs::read_to_string(agent_config_path(&data_dir, &global_ok.id))
+            .await?
+            .contains(secret)
+    );
 
     // 3. PUT /api/flows/{id} allows bare env var names and refuses assigned secrets / unsafe CLI IDs with structured fields.
     let ok_env_flow = flow_with_override(
@@ -4467,23 +5749,67 @@ async fn secrets_and_unsafe_cli_ids_refused_at_every_write_and_load_point() -> T
         },
     );
     let (ok_st, _): (_, FlowGraph) = send_json(
-        &daemon, Method::PUT, "/api/flows/flw_env_name_ok", Some(serde_json::to_value(&ok_env_flow)?),
-    ).await?;
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw_env_name_ok",
+        Some(serde_json::to_value(&ok_env_flow)?),
+    )
+    .await?;
     assert_eq!(ok_st, StatusCode::OK);
 
     for (flow_id, ov, expected_field, expected_code) in [
-        ("flw_sec_p", AgentOverride { main_prompt: Some(format!("use {secret}")), ..AgentOverride::default() }, "nodes[0].kind.Agent.overrides.main_prompt", "forbidden_secret"),
-        ("flw_sec_e", AgentOverride { env_names: Some(vec!["OPENAI_API_KEY=a1a1a1a1a1a1a1a1".to_owned()]), ..AgentOverride::default() }, "nodes[0].kind.Agent.overrides.env_names[0]", "forbidden_secret"),
-        ("flw_bad_m", AgentOverride { model: Some("-flag".to_owned()), ..AgentOverride::default() }, "nodes[0].overrides.model", "invalid_cli_id"),
-        ("flw_bad_e", AgentOverride { effort: Some(EffortId::new("high extra")), ..AgentOverride::default() }, "nodes[0].overrides.effort", "invalid_cli_id"),
+        (
+            "flw_sec_p",
+            AgentOverride {
+                main_prompt: Some(format!("use {secret}")),
+                ..AgentOverride::default()
+            },
+            "nodes[0].kind.Agent.overrides.main_prompt",
+            "forbidden_secret",
+        ),
+        (
+            "flw_sec_e",
+            AgentOverride {
+                env_names: Some(vec!["OPENAI_API_KEY=a1a1a1a1a1a1a1a1".to_owned()]),
+                ..AgentOverride::default()
+            },
+            "nodes[0].kind.Agent.overrides.env_names[0]",
+            "forbidden_secret",
+        ),
+        (
+            "flw_bad_m",
+            AgentOverride {
+                model: Some("-flag".to_owned()),
+                ..AgentOverride::default()
+            },
+            "nodes[0].overrides.model",
+            "invalid_cli_id",
+        ),
+        (
+            "flw_bad_e",
+            AgentOverride {
+                effort: Some(EffortId::new("high extra")),
+                ..AgentOverride::default()
+            },
+            "nodes[0].overrides.effort",
+            "invalid_cli_id",
+        ),
     ] {
         let flow = flow_with_override(flow_id, ov);
         let (st, err): (_, ApiErrorResponse) = send_json(
-            &daemon, Method::PUT, &format!("/api/flows/{flow_id}"), Some(serde_json::to_value(&flow)?),
-        ).await?;
+            &daemon,
+            Method::PUT,
+            &format!("/api/flows/{flow_id}"),
+            Some(serde_json::to_value(&flow)?),
+        )
+        .await?;
         assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(
-            err.fields.as_deref().unwrap_or(&[]).iter().any(|f| f.field == expected_field && f.code == expected_code),
+            err.fields
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .any(|f| f.field == expected_field && f.code == expected_code),
             "{flow_id}: {err:?}"
         );
         assert!(daemon.state().db.get_flow(&flow.id).await?.is_none());
@@ -4493,14 +5819,32 @@ async fn secrets_and_unsafe_cli_ids_refused_at_every_write_and_load_point() -> T
     // 4. Direct disk sync helpers refuse secrets and write no files.
     let mut bad_prof = global_ok;
     bad_prof.id = AgentId::new("agt_direct_secret");
-    if let AgentRuntimeConfig::CliHarness { ref mut main_prompt, .. } = bad_prof.runtime {
+    if let AgentRuntimeConfig::CliHarness {
+        ref mut main_prompt,
+        ..
+    } = bad_prof.runtime
+    {
         *main_prompt = format!("direct {secret}");
     }
-    assert!(persist_global_agent_profile_file_first(&daemon.state().db, &data_dir, &bad_prof, daemon.state().harness_registry.as_ref(), false).await.is_err());
+    assert!(
+        persist_global_agent_profile_file_first(
+            &daemon.state().db,
+            &data_dir,
+            &bad_prof,
+            daemon.state().harness_registry.as_ref(),
+            false
+        )
+        .await
+        .is_err()
+    );
     assert!(!agent_config_path(&data_dir, &bad_prof.id).exists());
     let mut bad_flow = flow_with_override("flw_direct_sec", AgentOverride::default());
     bad_flow.description = format!("desc {secret}");
-    assert!(persist_flow_file_first(&daemon.state().db, &data_dir, &bad_flow).await.is_err());
+    assert!(
+        persist_flow_file_first(&daemon.state().db, &data_dir, &bad_flow)
+            .await
+            .is_err()
+    );
     assert!(!flow_config_path(&data_dir, &bad_flow.id).exists());
 
     // 5. Disk agent & harness definition files with unsafe model/effort IDs are skipped on load.
@@ -4512,27 +5856,56 @@ async fn secrets_and_unsafe_cli_ids_refused_at_every_write_and_load_point() -> T
         "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] },
         "fallback_models": [], "fallback_when_judging": false, "capabilities": [], "budgets": { "timeout_secs": 30 }
     });
-    let cfg_err = agent_profile_from_config_file(&serde_json::from_value(bad_agent_json.clone())?, daemon.state().harness_registry.as_ref(), 0)
-        .err().ok_or("expected model rejection")?;
+    let cfg_err = agent_profile_from_config_file(
+        &serde_json::from_value(bad_agent_json.clone())?,
+        daemon.state().harness_registry.as_ref(),
+        0,
+    )
+    .err()
+    .ok_or("expected model rejection")?;
     assert!(cfg_err.contains("model"), "{cfg_err}");
     tokio::fs::create_dir_all(data_dir.join("agents")).await?;
-    tokio::fs::write(data_dir.join("agents/agt_bad_flag_file.json"), serde_json::to_string(&bad_agent_json)?).await?;
-    seed_preconfigured_agents(&daemon.state().db, &data_dir, daemon.state().harness_registry.as_ref()).await?;
-    assert!(daemon.state().db.get_agent(&AgentId::new("agt_bad_flag_file")).await?.is_none());
+    tokio::fs::write(
+        data_dir.join("agents/agt_bad_flag_file.json"),
+        serde_json::to_string(&bad_agent_json)?,
+    )
+    .await?;
+    seed_preconfigured_agents(
+        &daemon.state().db,
+        &data_dir,
+        daemon.state().harness_registry.as_ref(),
+    )
+    .await?;
+    assert!(
+        daemon
+            .state()
+            .db
+            .get_agent(&AgentId::new("agt_bad_flag_file"))
+            .await?
+            .is_none()
+    );
 
     tokio::fs::create_dir_all(data_dir.join("harnesses")).await?;
     for (fname, id, model_id, effort) in [
         ("BadM.json", "BadM", "-bad-model", "high"),
         ("BadE.json", "BadE", "ok-model", "bad effort"),
     ] {
-        tokio::fs::write(data_dir.join("harnesses").join(fname), serde_json::to_string(&json!({
-            "schema_version": 1, "harness_id": id, "harness_class": "HermesHarness",
-            "display_name": id, "binary_name": "hermes",
-            "models": [{ "id": model_id, "label": "M", "efforts": [effort] }], "commands": []
-        }))?).await?;
+        tokio::fs::write(
+            data_dir.join("harnesses").join(fname),
+            serde_json::to_string(&json!({
+                "schema_version": 1, "harness_id": id, "harness_class": "HermesHarness",
+                "display_name": id, "binary_name": "hermes",
+                "models": [{ "id": model_id, "label": "M", "efforts": [effort] }], "commands": []
+            }))?,
+        )
+        .await?;
     }
     let loaded = load_harness_definitions(Some(&data_dir));
-    assert!(!loaded.iter().any(|h| matches!(h.definition.harness_id.as_str(), "BadM" | "BadE")));
+    assert!(
+        !loaded
+            .iter()
+            .any(|h| matches!(h.definition.harness_id.as_str(), "BadM" | "BadE"))
+    );
 
     daemon.shutdown().await;
     Ok(())

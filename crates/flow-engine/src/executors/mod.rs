@@ -186,17 +186,12 @@ impl DefaultNodeExecutorRegistry {
         registry.register(
             NodeKindKey::Agent,
             Arc::new(
-                AgentExecutor::new(
-                    worktree_driver,
-                    asset_store,
-                    harness_adapter,
-                    event_sink,
-                )
-                .with_workspace_config(
-                    workspace_is_git,
-                    workspace_git_head,
-                    node_output_subdirs,
-                ),
+                AgentExecutor::new(worktree_driver, asset_store, harness_adapter, event_sink)
+                    .with_workspace_config(
+                        workspace_is_git,
+                        workspace_git_head,
+                        node_output_subdirs,
+                    ),
             ),
         );
         registry.register(
@@ -207,11 +202,7 @@ impl DefaultNodeExecutorRegistry {
     }
 
     /// Registers or replaces the [`NodeExecutor`] responsible for `key`.
-    pub fn register(
-        &mut self,
-        key: NodeKindKey,
-        executor: Arc<dyn NodeExecutor>,
-    ) -> &mut Self {
+    pub fn register(&mut self, key: NodeKindKey, executor: Arc<dyn NodeExecutor>) -> &mut Self {
         self.executors.insert(key, executor);
         self
     }

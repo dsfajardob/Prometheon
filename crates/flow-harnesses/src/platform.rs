@@ -217,13 +217,14 @@ mod imp {
 
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let info_len = u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
-                .map_err(|_| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "JOBOBJECT_EXTENDED_LIMIT_INFORMATION size exceeds u32",
-                    )
-                })?;
+            let info_len =
+                u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+                    .map_err(|_| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "JOBOBJECT_EXTENDED_LIMIT_INFORMATION size exceeds u32",
+                        )
+                    })?;
 
             // SAFETY: `job` is a valid Job Object handle and `info` is valid for `info_len` bytes.
             let configured = unsafe {

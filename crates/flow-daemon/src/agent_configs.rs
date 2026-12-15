@@ -184,7 +184,16 @@ pub fn agent_profile_from_config_file(
         return Err("agent config 'role' must not be empty".to_owned());
     }
 
-    if let Some(err) = agent_cli_id_errors("", "", Some(&cfg.model), cfg.effort.as_ref().map(EffortId::as_str), &cfg.fallback_models).into_iter().next() {
+    if let Some(err) = agent_cli_id_errors(
+        "",
+        "",
+        Some(&cfg.model),
+        cfg.effort.as_ref().map(EffortId::as_str),
+        &cfg.fallback_models,
+    )
+    .into_iter()
+    .next()
+    {
         return Err(err.message);
     }
     let trimmed_model = cfg.model.trim();
@@ -343,15 +352,38 @@ pub async fn persist_global_agent_profile_file_first(
 ) -> Result<AgentProfile, Spec002ApiError> {
     let _ = validate_safe_agent_id(&profile.id).map_err(|err| {
         let msg = err.to_string();
-        Spec002ApiError::unprocessable(msg.clone(), vec![FieldValidationError { field: "id".to_owned(), code: "invalid_agent_id".to_owned(), message: msg }])
+        Spec002ApiError::unprocessable(
+            msg.clone(),
+            vec![FieldValidationError {
+                field: "id".to_owned(),
+                code: "invalid_agent_id".to_owned(),
+                message: msg,
+            }],
+        )
     })?;
     ensure_no_secret(profile)?;
-    if let Some(err) = agent_runtime_cli_id_errors(&profile.runtime, profile.ui_meta.as_ref()).into_iter().next() {
-        return Err(Spec002ApiError::unprocessable(err.message.clone(), vec![err]));
+    if let Some(err) = agent_runtime_cli_id_errors(&profile.runtime, profile.ui_meta.as_ref())
+        .into_iter()
+        .next()
+    {
+        return Err(Spec002ApiError::unprocessable(
+            err.message.clone(),
+            vec![err],
+        ));
     }
     let Some(config) = export_agent_config_file(profile, registry) else {
-        let msg = format!("Global agent '{}' uses an unsupported agent kind with no config file representation", profile.id);
-        return Err(Spec002ApiError::unprocessable(msg.clone(), vec![FieldValidationError { field: "runtime.runtime_kind".to_owned(), code: "unsupported_agent_kind".to_owned(), message: msg }]));
+        let msg = format!(
+            "Global agent '{}' uses an unsupported agent kind with no config file representation",
+            profile.id
+        );
+        return Err(Spec002ApiError::unprocessable(
+            msg.clone(),
+            vec![FieldValidationError {
+                field: "runtime.runtime_kind".to_owned(),
+                code: "unsupported_agent_kind".to_owned(),
+                message: msg,
+            }],
+        ));
     };
     persist_global_agent_config_file_first(db, data_dir, profile, &config, is_update).await
 }
@@ -527,8 +559,13 @@ pub fn preconfigured_agent_profiles() -> Vec<AgentProfile> {
 /// Pure merge preserving app-owned state (`avatar_cas_hash`, `archived`, `brain_write`, and
 /// `quota_windows`) from `existing` when rebuilding a row from an updated definition file.
 #[must_use]
-pub fn preserve_agent_app_state(existing: &AgentProfile, mut rebuilt: AgentProfile) -> AgentProfile {
-    rebuilt.avatar_cas_hash.clone_from(&existing.avatar_cas_hash);
+pub fn preserve_agent_app_state(
+    existing: &AgentProfile,
+    mut rebuilt: AgentProfile,
+) -> AgentProfile {
+    rebuilt
+        .avatar_cas_hash
+        .clone_from(&existing.avatar_cas_hash);
     rebuilt.created_at_utc_ms = existing.created_at_utc_ms;
     if let (Some(prev_meta), Some(next_meta)) = (&existing.ui_meta, &mut rebuilt.ui_meta) {
         next_meta.archived = prev_meta.archived;
@@ -538,17 +575,28 @@ pub fn preserve_agent_app_state(existing: &AgentProfile, mut rebuilt: AgentProfi
     rebuilt
 }
 
-fn is_untouched_seeded_copy(user_path: &Path, row: &AgentProfile, registry: &dyn HarnessRegistry) -> bool {
+fn is_untouched_seeded_copy(
+    user_path: &Path,
+    row: &AgentProfile,
+    registry: &dyn HarnessRegistry,
+) -> bool {
     let raw = match std::fs::read_to_string(user_path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
         Err(_) => return false,
     };
-    let (Ok(mut disk_cfg), Some(mut row_cfg)) = (serde_json::from_str::<AgentConfigFile>(&raw), export_agent_config_file(row, registry)) else {
+    let (Ok(mut disk_cfg), Some(mut row_cfg)) = (
+        serde_json::from_str::<AgentConfigFile>(&raw),
+        export_agent_config_file(row, registry),
+    ) else {
         return false;
     };
-    let _ = disk_cfg.backing_kind.get_or_insert(AgentBackingKind::ConfigFile);
-    let _ = row_cfg.backing_kind.get_or_insert(AgentBackingKind::ConfigFile);
+    let _ = disk_cfg
+        .backing_kind
+        .get_or_insert(AgentBackingKind::ConfigFile);
+    let _ = row_cfg
+        .backing_kind
+        .get_or_insert(AgentBackingKind::ConfigFile);
     disk_cfg == row_cfg
 }
 
@@ -573,14 +621,19 @@ pub async fn seed_preconfigured_agents_from_dir(
     let shipped = load_agent_definition_entries_from(custom_definitions_root);
     let shipped_by_stem: HashMap<String, (String, String)> = shipped
         .iter()
-        .filter_map(|(name, body)| json_stem(name).map(|s| (s.to_owned(), (name.clone(), body.clone()))))
+        .filter_map(|(name, body)| {
+            json_stem(name).map(|s| (s.to_owned(), (name.clone(), body.clone())))
+        })
         .collect();
-    let (mut sources, can_prune) = collect_definition_sources(shipped, Some(&data_dir.join(AGENTS_SUBDIR)));
+    let (mut sources, can_prune) =
+        collect_definition_sources(shipped, Some(&data_dir.join(AGENTS_SUBDIR)));
 
     if can_prune {
         for (id, hash_opt) in &existing {
             if hash_opt.is_some() && !sources.contains_key(id) {
-                db.delete_agent(&AgentId::new(id.clone())).await.map_err(db_err)?;
+                db.delete_agent(&AgentId::new(id.clone()))
+                    .await
+                    .map_err(db_err)?;
             }
         }
     }
@@ -594,7 +647,11 @@ pub async fn seed_preconfigured_agents_from_dir(
             skip_rebuild.insert(id.clone());
             continue;
         }
-        let Some(row) = db.get_agent(&AgentId::new(id.clone())).await.map_err(db_err)? else {
+        let Some(row) = db
+            .get_agent(&AgentId::new(id.clone()))
+            .await
+            .map_err(db_err)?
+        else {
             continue;
         };
         // Exception for untouched shipped presets: archiving a shipped preset counts as a change
@@ -609,7 +666,9 @@ pub async fn seed_preconfigured_agents_from_dir(
                     sources.insert(id.clone(), Some(shipped_source.clone()));
                     continue;
                 }
-                Err(err) => tracing::warn!(agent_id = %row.id, error = %err, "failed to remove legacy seeded agent copy"),
+                Err(err) => {
+                    tracing::warn!(agent_id = %row.id, error = %err, "failed to remove legacy seeded agent copy")
+                }
             }
         }
         skip_rebuild.insert(id.clone());
@@ -618,12 +677,19 @@ pub async fn seed_preconfigured_agents_from_dir(
             continue;
         };
         let export_res = match render_agent_config_json(&cfg) {
-            Ok(body) => write_legacy_export_file(&agent_config_path(data_dir, &row.id), &body).await,
+            Ok(body) => {
+                write_legacy_export_file(&agent_config_path(data_dir, &row.id), &body).await
+            }
             Err(err) => Err(err),
         };
         match export_res {
-            Ok(hash) => db.set_agent_content_hash(&row.id, &hash).await.map_err(db_err)?,
-            Err(err) => tracing::warn!(agent_id = %row.id, error = %err, "leaving legacy agent row unexported"),
+            Ok(hash) => db
+                .set_agent_content_hash(&row.id, &hash)
+                .await
+                .map_err(db_err)?,
+            Err(err) => {
+                tracing::warn!(agent_id = %row.id, error = %err, "leaving legacy agent row unexported")
+            }
         }
     }
 
@@ -632,7 +698,9 @@ pub async fn seed_preconfigured_agents_from_dir(
         if skip_rebuild.contains(&stem) || (!can_prune && existing.contains_key(&stem)) {
             continue;
         }
-        let Some((label, raw_json)) = source_opt else { continue };
+        let Some((label, raw_json)) = source_opt else {
+            continue;
+        };
         let hash = content_hash(&raw_json);
         if existing.get(&stem).and_then(Option::as_deref) == Some(hash.as_str()) {
             continue;
@@ -688,8 +756,11 @@ pub fn preconfigured_flow_template_configs_from(
             }
             let mut config: FlowConfigFile =
                 serde_json::from_value(raw_value).map_err(|err| err.to_string())?;
-            ensure_flow_config_cli_ids(&config)
-                .map_err(|errs| errs.into_iter().next().map_or_else(String::new, |e| e.message))?;
+            ensure_flow_config_cli_ids(&config).map_err(|errs| {
+                errs.into_iter()
+                    .next()
+                    .map_or_else(String::new, |e| e.message)
+            })?;
             config.is_template = true;
             engine
                 .compile_config_to_graph(&config)
@@ -1015,8 +1086,8 @@ mod tests {
         config_file: usize,
     }
 
-    fn count_agent_definitions_on_disk()
-    -> Result<AgentDefinitionCounts, Box<dyn std::error::Error>> {
+    fn count_agent_definitions_on_disk() -> Result<AgentDefinitionCounts, Box<dyn std::error::Error>>
+    {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions/agents");
         let mut total = 0usize;
         let mut raw_cli = 0usize;
@@ -1178,9 +1249,15 @@ mod tests {
             .iter()
             .find(|p| p.id.as_str() == "agt_cli_antigravity")
             .ok_or("missing agt_cli_antigravity")?;
-        let _ = persist_global_agent_profile_file_first(&db, tmp.path(), raw_agent, registry.as_ref(), false)
-            .await
-            .map_err(|e| e.0.detail)?;
+        let _ = persist_global_agent_profile_file_first(
+            &db,
+            tmp.path(),
+            raw_agent,
+            registry.as_ref(),
+            false,
+        )
+        .await
+        .map_err(|e| e.0.detail)?;
         assert!(agent_config_path(tmp.path(), &raw_agent.id).exists());
 
         let raw_doc = load_agent_config_document(tmp.path(), raw_agent, registry.as_ref()).await?;
@@ -1193,9 +1270,15 @@ mod tests {
             .iter()
             .find(|p| p.id.as_str() == "agt_starter_artist")
             .ok_or("missing agt_starter_artist")?;
-        let _ = persist_global_agent_profile_file_first(&db, tmp.path(), artist_agent, registry.as_ref(), false)
-            .await
-            .map_err(|e| e.0.detail)?;
+        let _ = persist_global_agent_profile_file_first(
+            &db,
+            tmp.path(),
+            artist_agent,
+            registry.as_ref(),
+            false,
+        )
+        .await
+        .map_err(|e| e.0.detail)?;
         assert!(agent_config_path(tmp.path(), &artist_agent.id).exists());
 
         let file_doc =
@@ -1250,9 +1333,15 @@ mod tests {
         assert_eq!(parsed_cfg.effort, Some(EffortId::new("high")));
         let profile = agent_profile_from_config_file(&parsed_cfg, registry.as_ref(), 1_000)?;
         let db = DaemonDb::connect(tmp.path()).await?;
-        let _ = persist_global_agent_profile_file_first(&db, tmp.path(), &profile, registry.as_ref(), false)
-            .await
-            .map_err(|e| e.0.detail)?;
+        let _ = persist_global_agent_profile_file_first(
+            &db,
+            tmp.path(),
+            &profile,
+            registry.as_ref(),
+            false,
+        )
+        .await
+        .map_err(|e| e.0.detail)?;
         let disk_json =
             tokio::fs::read_to_string(agent_config_path(tmp.path(), &profile.id)).await?;
         assert!(disk_json.contains("\"provider\": \"ClaudeCode\""));
@@ -1331,7 +1420,11 @@ mod tests {
             .ok_or("missing agt_starter_frontend")?;
         legacy.id = AgentId::new("agt_legacy_unexportable");
         legacy.name = "Legacy Unexportable".to_owned();
-        if let AgentRuntimeConfig::CliHarness { ref mut system_prompt, .. } = legacy.runtime {
+        if let AgentRuntimeConfig::CliHarness {
+            ref mut system_prompt,
+            ..
+        } = legacy.runtime
+        {
             *system_prompt = "legacy sk-ant-a1a1a1a1a1a1a1a1a1a1".to_owned();
         }
         sqlx::query(

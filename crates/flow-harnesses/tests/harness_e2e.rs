@@ -696,7 +696,10 @@ async fn e2e_dash_prefixed_prompt_arrives_as_prompt_across_harnesses()
         )
         .await??;
 
-        assert_eq!(outcome.exit_code, 0, "dash prompt treated as flag for {label}");
+        assert_eq!(
+            outcome.exit_code, 0,
+            "dash prompt treated as flag for {label}"
+        );
         assert_eq!(outcome.quota_status, QuotaStatus::Healthy);
         let deliverable = tokio::fs::read_to_string(workdir.join("deliverable.md")).await?;
         assert!(
@@ -762,8 +765,15 @@ async fn e2e_leftover_stdout_holder_is_killed_after_child_exit_and_cancel_ends_r
         .map_err(std::io::Error::other)?;
     assert_eq!(outcome.exit_code, 0);
     assert!(outcome.stdout_text.contains("output before exit"));
-    assert!(tokio::fs::read_to_string(&log1).await?.contains("output before exit"));
-    assert!(!is_process_alive(bg_pid1), "leftover process {bg_pid1} still alive");
+    assert!(
+        tokio::fs::read_to_string(&log1)
+            .await?
+            .contains("output before exit")
+    );
+    assert!(
+        !is_process_alive(bg_pid1),
+        "leftover process {bg_pid1} still alive"
+    );
 
     // 2. Cancelling a run whose child spawned a stdout-holding background process ends the run.
     let (work2, pid2) = (tmp.path().join("work2"), tmp.path().join("bg-cancel.pid"));
@@ -796,6 +806,9 @@ async fn e2e_leftover_stdout_holder_is_killed_after_child_exit_and_cancel_ends_r
     cancel.cancel();
     let res = tokio::time::timeout(Duration::from_secs(5), exec_handle).await??;
     assert!(matches!(res, Err(ContractError::Cancelled)), "got {res:?}");
-    assert!(!is_process_alive(bg_pid2), "leftover process {bg_pid2} still alive after cancel");
+    assert!(
+        !is_process_alive(bg_pid2),
+        "leftover process {bg_pid2} still alive after cancel"
+    );
     Ok(())
 }

@@ -295,9 +295,8 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             )));
         }
 
-        let mut nodes = Vec::with_capacity(
-            2 + config.inputs.len() + config.agents.len() + config.loops.len(),
-        );
+        let mut nodes =
+            Vec::with_capacity(2 + config.inputs.len() + config.agents.len() + config.loops.len());
 
         nodes.push(build_start_node(
             config.start_node.node_id.clone(),
@@ -478,7 +477,11 @@ mod tests {
             Ok(dest.to_path_buf())
         }
 
-        async fn checkpoint(&self, _worktree: &Path, hidden_ref: &str) -> ContractResult<GitSnapshot> {
+        async fn checkpoint(
+            &self,
+            _worktree: &Path,
+            hidden_ref: &str,
+        ) -> ContractResult<GitSnapshot> {
             Ok(GitSnapshot {
                 repo_root: self.root.clone(),
                 commit_sha: "deadbeef".to_owned(),
@@ -612,8 +615,14 @@ mod tests {
 
         engine.ensure_start_and_end_nodes(&mut graph);
         assert_eq!(graph.nodes.len(), 3);
-        assert!(matches!(graph.nodes.first().map(|n| &n.kind), Some(NodeKind::Start {})));
-        assert!(matches!(graph.nodes.last().map(|n| &n.kind), Some(NodeKind::End {})));
+        assert!(matches!(
+            graph.nodes.first().map(|n| &n.kind),
+            Some(NodeKind::Start {})
+        ));
+        assert!(matches!(
+            graph.nodes.last().map(|n| &n.kind),
+            Some(NodeKind::End {})
+        ));
         assert_eq!(graph.nodes[0].id, NodeId::from("node-start"));
         assert_eq!(graph.nodes[2].id, NodeId::from("node-end"));
         assert!((graph.nodes[2].position.x - 660.0).abs() < f64::EPSILON);
@@ -624,8 +633,8 @@ mod tests {
     }
 
     #[test]
-    fn extract_and_compile_round_trip_preserves_structure_rounds_turns_and_validates()
-    -> TestResult {
+    fn extract_and_compile_round_trip_preserves_structure_rounds_turns_and_validates() -> TestResult
+    {
         let engine = TurnRoundFlowEngine;
 
         let start_kind = NodeKind::Start {};
@@ -772,7 +781,9 @@ mod tests {
                     output_name: Some("build_artifact".to_owned()),
                     output_kind: Some(OutputKind::Code),
                     conversation_turns: None,
-                    gate: None, requires: None, app_tools: None,
+                    gate: None,
+                    requires: None,
+                    app_tools: None,
                 }],
                 is_template: true,
                 template_badge: Some("Loop".to_owned()),
@@ -906,7 +917,9 @@ mod tests {
                 output_name: None,
                 output_kind: None,
                 conversation_turns: None,
-                gate: None, requires: None, app_tools: None,
+                gate: None,
+                requires: None,
+                app_tools: None,
             }],
             inputs: Vec::new(),
             agents: vec![FlowAgentBindingDef {
@@ -933,7 +946,8 @@ mod tests {
                 kind: EdgeKind::Forward,
                 interaction: EdgeInteraction::OutputHandoff,
             }],
-            settings: None, sort_index: None,
+            settings: None,
+            sort_index: None,
         };
 
         let mut graph = engine.compile_config_to_graph(&config)?;
@@ -976,11 +990,17 @@ mod tests {
 
         assert_eq!(report.status, RunStatus::Succeeded);
         assert_eq!(
-            report.nodes.get(&NodeId::from("node_start")).map(|s| s.status),
+            report
+                .nodes
+                .get(&NodeId::from("node_start"))
+                .map(|s| s.status),
             Some(NodeRunStatus::Succeeded)
         );
         assert_eq!(
-            report.nodes.get(&NodeId::from("node_agent")).map(|s| s.status),
+            report
+                .nodes
+                .get(&NodeId::from("node_agent"))
+                .map(|s| s.status),
             Some(NodeRunStatus::Succeeded)
         );
         assert!(!report.nodes.contains_key(&NodeId::from("node_end")));

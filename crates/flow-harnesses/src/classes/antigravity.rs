@@ -199,9 +199,7 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 }
 
 fn parse_rfc3339_utc_ms(raw: &str) -> Option<i64> {
-    let body = raw
-        .strip_suffix('Z')
-        .or_else(|| raw.strip_suffix('z'))?;
+    let body = raw.strip_suffix('Z').or_else(|| raw.strip_suffix('z'))?;
     let (date_part, time_part) = body.split_once('T').or_else(|| body.split_once('t'))?;
 
     let mut date_it = date_part.splitn(3, '-');

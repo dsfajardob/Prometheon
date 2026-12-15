@@ -690,9 +690,8 @@ async fn ws_run_events(
         return Err(DaemonError::NotFound(format!("run '{run_id}' not found")));
     };
 
-    Ok(ws.on_upgrade(move |socket| {
-        stream_run_events(socket, run_id, query.since_seq, subscription)
-    }))
+    Ok(ws
+        .on_upgrade(move |socket| stream_run_events(socket, run_id, query.since_seq, subscription)))
 }
 
 async fn stream_run_events(
@@ -723,7 +722,15 @@ async fn stream_run_events(
             }
         };
 
-        match drain_stored_events(&mut ws_tx, &subscription.event_store, &filter, &mut last_sent_seq, Some(watermark)).await {
+        match drain_stored_events(
+            &mut ws_tx,
+            &subscription.event_store,
+            &filter,
+            &mut last_sent_seq,
+            Some(watermark),
+        )
+        .await
+        {
             None => break 'stream None,
             Some(true) => break 'stream Some(false),
             Some(false) => last_sent_seq = last_sent_seq.max(watermark),
@@ -775,11 +782,15 @@ async fn stream_run_events(
     let should_close = match finish_mode {
         None => false,
         Some(false) => true,
-        Some(true) => {
-            drain_stored_events(&mut ws_tx, &subscription.event_store, &filter, &mut last_sent_seq, None)
-                .await
-                .is_some()
-        }
+        Some(true) => drain_stored_events(
+            &mut ws_tx,
+            &subscription.event_store,
+            &filter,
+            &mut last_sent_seq,
+            None,
+        )
+        .await
+        .is_some(),
     };
     if should_close {
         let _ = ws_tx
@@ -1179,7 +1190,8 @@ mod tests {
             Arc::new(PanickingDetector),
             CancellationToken::new(),
         );
-        let detections = tokio::time::timeout(Duration::from_secs(2), panicking_cache.get()).await?;
+        let detections =
+            tokio::time::timeout(Duration::from_secs(2), panicking_cache.get()).await?;
         assert!(detections.is_empty());
 
         let shutdown = CancellationToken::new();

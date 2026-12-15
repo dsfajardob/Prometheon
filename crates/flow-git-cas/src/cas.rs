@@ -312,9 +312,7 @@ impl AssetStore for FsAssetStore {
         let valid = validate_blake3_hash(hash)?;
         let path = sharded_blob_path(&self.blobs_dir(), hash)?;
         if !path.is_file() {
-            return Err(ContractError::Cas(format!(
-                "asset blob not found: {valid}"
-            )));
+            return Err(ContractError::Cas(format!("asset blob not found: {valid}")));
         }
         Ok(path)
     }

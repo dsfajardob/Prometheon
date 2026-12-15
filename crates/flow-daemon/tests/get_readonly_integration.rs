@@ -691,24 +691,40 @@ async fn legacy_schema_store_is_unavailable_and_byte_identical_on_get_until_writ
         inner: HostCliProviderDetector::new(),
         calls: Arc::new(AtomicUsize::new(0)),
     });
-    let cfg = DaemonConfig { data_dir: data_dir.clone(), port: 0, max_concurrency: 2, ..DaemonConfig::default() };
+    let cfg = DaemonConfig {
+        data_dir: data_dir.clone(),
+        port: 0,
+        max_concurrency: 2,
+        ..DaemonConfig::default()
+    };
 
     let daemon = start_daemon_with_detector(cfg.clone(), detector.clone()).await?;
     let (st, proj): (_, Project) = send_json(
-        &daemon, Method::POST, "/api/projects",
+        &daemon,
+        Method::POST,
+        "/api/projects",
         Some(json!({ "name": "Legacy", "description": "", "root_path": legacy_ws })),
-    ).await?;
+    )
+    .await?;
     assert_eq!(st, StatusCode::CREATED);
     daemon.shutdown().await;
 
     // Replace store.db with an older schema (missing `events`, `result_branches_json`, and old node_runs PK).
     let paths = WorkspacePaths::of(&proj.root_path);
-    for file in [&paths.store_db, &paths.root.join("store.db-wal"), &paths.root.join("store.db-shm"), &paths.root.join(LOCK_OWNER_FILE_NAME)] {
+    for file in [
+        &paths.store_db,
+        &paths.root.join("store.db-wal"),
+        &paths.root.join("store.db-shm"),
+        &paths.root.join(LOCK_OWNER_FILE_NAME),
+    ] {
         let _ = tokio::fs::remove_file(file).await;
     }
     let legacy_pool = SqlitePool::connect_with(
-        SqliteConnectOptions::new().filename(&paths.store_db).create_if_missing(true),
-    ).await?;
+        SqliteConnectOptions::new()
+            .filename(&paths.store_db)
+            .create_if_missing(true),
+    )
+    .await?;
     sqlx::raw_sql(
         "CREATE TABLE runs (id TEXT PRIMARY KEY, flow_id TEXT NOT NULL, flow_snapshot_json TEXT NOT NULL, \
          status TEXT NOT NULL, started_at_ms INTEGER NOT NULL, finished_at_ms INTEGER, \
@@ -722,26 +738,53 @@ async fn legacy_schema_store_is_unavailable_and_byte_identical_on_get_until_writ
     let before_bytes = std::fs::read(&paths.store_db)?;
 
     let restarted = start_daemon_with_detector(cfg, detector).await?;
-    let (p_st, fetched): (_, Project) =
-        send_json(&restarted, Method::GET, &format!("/api/projects/{}", proj.id), None).await?;
+    let (p_st, fetched): (_, Project) = send_json(
+        &restarted,
+        Method::GET,
+        &format!("/api/projects/{}", proj.id),
+        None,
+    )
+    .await?;
     assert_eq!((p_st, fetched.available), (StatusCode::OK, Some(false)));
-    let (sp_st, sp_err): (_, ApiErrorEnvelope) =
-        send_json(&restarted, Method::GET, &format!("/api/projects/{}/specs", proj.id), None).await?;
+    let (sp_st, sp_err): (_, ApiErrorEnvelope) = send_json(
+        &restarted,
+        Method::GET,
+        &format!("/api/projects/{}/specs", proj.id),
+        None,
+    )
+    .await?;
     assert_eq!(sp_st, StatusCode::CONFLICT);
-    assert!(sp_err.fields.iter().any(|f| f.code == "workspace_unavailable"));
-    assert_eq!(std::fs::read(&paths.store_db)?, before_bytes, "GET modified older-schema store.db");
+    assert!(
+        sp_err
+            .fields
+            .iter()
+            .any(|f| f.code == "workspace_unavailable")
+    );
+    assert_eq!(
+        std::fs::read(&paths.store_db)?,
+        before_bytes,
+        "GET modified older-schema store.db"
+    );
     assert!(!paths.root.join(LOCK_OWNER_FILE_NAME).exists());
     drop(acquire_dir_lock(&paths.root)?);
 
     // First write open acquires the lock and upgrades the schema in place.
     let (create_st, _): (_, ProjectSpecDetail) = send_json(
-        &restarted, Method::POST, &format!("/api/projects/{}/specs", proj.id),
+        &restarted,
+        Method::POST,
+        &format!("/api/projects/{}/specs", proj.id),
         Some(json!({ "title": "Upgraded", "markdown_body": "# OK" })),
-    ).await?;
+    )
+    .await?;
     assert_eq!(create_st, StatusCode::CREATED);
     assert!(paths.root.join(LOCK_OWNER_FILE_NAME).is_file());
-    let (_, after_upgrade): (_, Project) =
-        send_json(&restarted, Method::GET, &format!("/api/projects/{}", proj.id), None).await?;
+    let (_, after_upgrade): (_, Project) = send_json(
+        &restarted,
+        Method::GET,
+        &format!("/api/projects/{}", proj.id),
+        None,
+    )
+    .await?;
     assert_eq!(after_upgrade.available, Some(true));
 
     restarted.shutdown().await;
@@ -777,7 +820,12 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
     tokio::fs::create_dir_all(&ws_dir).await?;
     tokio::fs::create_dir_all(&extra_dir).await?;
     let detector: Arc<dyn CliProviderDetector> = Arc::new(InstalledHermesDetector);
-    let cfg = DaemonConfig { data_dir, port: 0, max_concurrency: 2, ..DaemonConfig::default() };
+    let cfg = DaemonConfig {
+        data_dir,
+        port: 0,
+        max_concurrency: 2,
+        ..DaemonConfig::default()
+    };
 
     let daemon = start_daemon_with_detector(cfg.clone(), detector.clone()).await?;
     let (_, proj): (_, Project) = send_json(
@@ -795,9 +843,12 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
         })),
     ).await?;
     let (_, spec): (_, ProjectSpecDetail) = send_json(
-        &daemon, Method::POST, &format!("/api/projects/{}/specs", proj.id),
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/specs", proj.id),
         Some(json!({ "title": "Spec 1", "markdown_body": "# Body" })),
-    ).await?;
+    )
+    .await?;
     let (_, ses): (_, Session) = send_json(
         &daemon, Method::POST, "/api/sessions",
         Some(json!({ "project_id": proj.id, "title": "Ses 1", "brief": "B", "yolo_enabled": false, "turns": [] })),
@@ -815,7 +866,9 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
     let store_db = WorkspacePaths::of(&proj.root_path).store_db;
     let reset_user_version = |path: PathBuf| async move {
         let pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(&path)).await?;
-        sqlx::query("PRAGMA user_version = 0").execute(&pool).await?;
+        sqlx::query("PRAGMA user_version = 0")
+            .execute(&pool)
+            .await?;
         pool.close().await;
         Ok::<(), sqlx::Error>(())
     };
@@ -824,14 +877,24 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
 
     // All tables exist, user_version == 0 -> GET reports unavailable and leaves store.db byte-identical.
     let daemon2 = start_daemon_with_detector(cfg, detector).await?;
-    let (_, fetched): (_, Project) = send_json(&daemon2, Method::GET, &format!("/api/projects/{}", proj.id), None).await?;
+    let (_, fetched): (_, Project) = send_json(
+        &daemon2,
+        Method::GET,
+        &format!("/api/projects/{}", proj.id),
+        None,
+    )
+    .await?;
     assert_eq!(fetched.available, Some(false));
     assert_eq!(std::fs::read(&store_db)?, before_bytes);
 
     // PATCH /api/projects/{id} opens for write first, upgrades, and preserves existing fields.
     let (patch_st, patched): (_, Project) = send_json(
-        &daemon2, Method::PATCH, &format!("/api/projects/{}", proj.id), Some(json!({ "name": "Renamed" })),
-    ).await?;
+        &daemon2,
+        Method::PATCH,
+        &format!("/api/projects/{}", proj.id),
+        Some(json!({ "name": "Renamed" })),
+    )
+    .await?;
     assert_eq!(patch_st, StatusCode::OK);
     assert_eq!(patched.name, "Renamed");
     assert_eq!(patched.description, "Keep this desc");
@@ -841,14 +904,34 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
 
     // Write searches (spec, session, agent update/delete) also upgrade an outdated store instead of 409.
     for (method, uri, body, expected_st) in [
-        (Method::PATCH, format!("/api/specs/{}", spec.spec.id), Some(json!({ "title": "Spec 2" })), StatusCode::OK),
-        (Method::PATCH, format!("/api/sessions/{}", ses.id), Some(json!({ "title": "Ses 2" })), StatusCode::OK),
-        (Method::PUT, format!("/api/agents/{}", agt.id), Some(json!({
-            "name": "Scoped 2", "role": "Dev",
-            "runtime": { "runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "system_prompt": "", "main_prompt": "ok", "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] } },
-            "output_contract": { "kind": "any" }, "budgets": { "timeout_secs": 30 }
-        })), StatusCode::OK),
-        (Method::DELETE, format!("/api/agents/{}", agt.id), None, StatusCode::NO_CONTENT),
+        (
+            Method::PATCH,
+            format!("/api/specs/{}", spec.spec.id),
+            Some(json!({ "title": "Spec 2" })),
+            StatusCode::OK,
+        ),
+        (
+            Method::PATCH,
+            format!("/api/sessions/{}", ses.id),
+            Some(json!({ "title": "Ses 2" })),
+            StatusCode::OK,
+        ),
+        (
+            Method::PUT,
+            format!("/api/agents/{}", agt.id),
+            Some(json!({
+                "name": "Scoped 2", "role": "Dev",
+                "runtime": { "runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "system_prompt": "", "main_prompt": "ok", "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] } },
+                "output_contract": { "kind": "any" }, "budgets": { "timeout_secs": 30 }
+            })),
+            StatusCode::OK,
+        ),
+        (
+            Method::DELETE,
+            format!("/api/agents/{}", agt.id),
+            None,
+            StatusCode::NO_CONTENT,
+        ),
     ] {
         daemon2.state().workspaces.close_all().await;
         reset_user_version(store_db.clone()).await?;

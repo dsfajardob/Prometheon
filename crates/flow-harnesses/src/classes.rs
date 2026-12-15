@@ -132,17 +132,27 @@ pub fn preview_invocation(
 }
 
 pub(crate) fn ev_conversation(id: Option<&str>) -> Vec<HarnessStreamEvent> {
-    id.map(|val| HarnessStreamEvent::Conversation { conversation_id: val.to_owned() })
-        .into_iter()
-        .collect()
+    id.map(|val| HarnessStreamEvent::Conversation {
+        conversation_id: val.to_owned(),
+    })
+    .into_iter()
+    .collect()
 }
 
 pub(crate) fn ev_text(text: Option<&str>) -> Vec<HarnessStreamEvent> {
-    text.map(|val| HarnessStreamEvent::Text { text: val.to_owned() }).into_iter().collect()
+    text.map(|val| HarnessStreamEvent::Text {
+        text: val.to_owned(),
+    })
+    .into_iter()
+    .collect()
 }
 
 pub(crate) fn ev_reasoning(text: Option<&str>) -> Vec<HarnessStreamEvent> {
-    text.map(|val| HarnessStreamEvent::Reasoning { text: val.to_owned() }).into_iter().collect()
+    text.map(|val| HarnessStreamEvent::Reasoning {
+        text: val.to_owned(),
+    })
+    .into_iter()
+    .collect()
 }
 
 pub(crate) fn parse_structured_or_text_line<F>(
@@ -635,8 +645,10 @@ mod tests {
                 if !case.system_prompt.is_empty() && !folds_system_prompt {
                     assert!(
                         before_marker.windows(2).any(|pair| {
-                            matches!(pair[0].as_str(), "--system-prompt" | "--append-system-prompt")
-                                && pair[1] == case.system_prompt
+                            matches!(
+                                pair[0].as_str(),
+                                "--system-prompt" | "--append-system-prompt"
+                            ) && pair[1] == case.system_prompt
                         }),
                         "{} ({}): system prompt must be paired with its flag in {:?}",
                         backend.class_name(),
@@ -740,7 +752,8 @@ mod tests {
         let fixtures_dir =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/streams");
 
-        for (backend, file, conv, text, (tok_in, tok_out), usage_meta, unknown_in_fixture) in cases {
+        for (backend, file, conv, text, (tok_in, tok_out), usage_meta, unknown_in_fixture) in cases
+        {
             let label = backend.class_name();
             let raw = std::fs::read_to_string(fixtures_dir.join(file))?;
             let mut summary = StreamSummary::default();
@@ -750,10 +763,15 @@ mod tests {
                 summary.fold_events(StreamSource::Stdout, events.clone());
                 all_events.extend(events);
             }
-            assert_eq!(summary.quota_status, QuotaStatus::Healthy, "unexpected stdout quota for {label}");
+            assert_eq!(
+                summary.quota_status,
+                QuotaStatus::Healthy,
+                "unexpected stdout quota for {label}"
+            );
 
             let expected_unknown = unknown_in_fixture.unwrap_or_else(|| {
-                let probe = backend.parse_stream_line(r#"{"type":"unmapped_probe"}"#, StreamSource::Stdout);
+                let probe =
+                    backend.parse_stream_line(r#"{"type":"unmapped_probe"}"#, StreamSource::Stdout);
                 summary.fold_events(StreamSource::Stdout, probe);
                 "unmapped_probe"
             });
@@ -770,7 +788,12 @@ mod tests {
                 }
             });
             let got_meta = all_events.iter().find_map(|ev| {
-                if let HarnessStreamEvent::Usage { cached_input_tokens, reasoning_tokens, .. } = ev {
+                if let HarnessStreamEvent::Usage {
+                    cached_input_tokens,
+                    reasoning_tokens,
+                    ..
+                } = ev
+                {
                     Some((*cached_input_tokens, *reasoning_tokens))
                 } else {
                     None
@@ -779,18 +802,33 @@ mod tests {
             assert_eq!(got_conv, conv, "Conversation mismatch for {label}");
             assert_eq!(got_meta, usage_meta, "usage meta mismatch for {label}");
             assert_eq!(summary.text, text, "text mismatch for {label}");
-            assert_eq!(summary.token_usage, TokenUsage { input_tokens: tok_in, output_tokens: tok_out });
+            assert_eq!(
+                summary.token_usage,
+                TokenUsage {
+                    input_tokens: tok_in,
+                    output_tokens: tok_out
+                }
+            );
             assert_eq!(summary.unknown_event_count, 1);
             assert_eq!(summary.unknown_event_kinds.get(expected_unknown), Some(&1));
-            assert!(matches!(summary.quota_status, QuotaStatus::Exhausted { .. }));
+            assert!(matches!(
+                summary.quota_status,
+                QuotaStatus::Exhausted { .. }
+            ));
         }
 
         let agy_failed = AntigravityHarness.parse_stream_line(
             r#"{"conversation_id":"conv-429","status":"FAILED","response":"Tool crashed"}"#,
             StreamSource::Stdout,
         );
-        assert!(agy_failed.iter().any(|ev| matches!(ev, HarnessStreamEvent::Error { message } if message == "Tool crashed")));
-        assert!(!agy_failed.iter().any(|ev| matches!(ev, HarnessStreamEvent::Quota { .. })));
+        assert!(agy_failed.iter().any(
+            |ev| matches!(ev, HarnessStreamEvent::Error { message } if message == "Tool crashed")
+        ));
+        assert!(
+            !agy_failed
+                .iter()
+                .any(|ev| matches!(ev, HarnessStreamEvent::Quota { .. }))
+        );
         Ok(())
     }
 
@@ -801,14 +839,22 @@ mod tests {
     ) {
         let base = preview_invocation(None, None, String::new(), "task".to_owned());
         let cmd = h.build_invocation(&base);
-        let sys =
-            h.build_invocation(&preview_invocation(None, None, "rules".to_owned(), "task".to_owned()));
+        let sys = h.build_invocation(&preview_invocation(
+            None,
+            None,
+            "rules".to_owned(),
+            "task".to_owned(),
+        ));
         let resume = h.build_invocation(&AgentInvocation {
-            conversation: ConversationMode::Resume { conversation_id: "c1".into() },
+            conversation: ConversationMode::Resume {
+                conversation_id: "c1".into(),
+            },
             ..base.clone()
         });
         let fork = h.build_invocation(&AgentInvocation {
-            conversation: ConversationMode::Fork { conversation_id: "c1".into() },
+            conversation: ConversationMode::Fork {
+                conversation_id: "c1".into(),
+            },
             ..base.clone()
         });
         let mcp = h.build_invocation(&AgentInvocation {
@@ -857,20 +903,27 @@ mod tests {
         let expected = HarnessCapabilities {
             structured_stream: cmd.args.iter().any(|a| a.contains("json"))
                 && evs.iter().any(|e| {
-                    !matches!(e, HarnessStreamEvent::Text { .. } | HarnessStreamEvent::Unknown { .. })
+                    !matches!(
+                        e,
+                        HarnessStreamEvent::Text { .. } | HarnessStreamEvent::Unknown { .. }
+                    )
                 }),
             system_prompt: sys.args.iter().any(|a| a == "rules")
                 && (sys.args.iter().any(|a| a == "task" || a.ends_with("=task"))
                     || sys.stdin.as_deref() == Some("task")),
             resume: resume != cmd,
             fork: fork != cmd,
-            reasoning_stream: evs.iter().any(|e| matches!(e, HarnessStreamEvent::Reasoning { .. })),
+            reasoning_stream: evs
+                .iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Reasoning { .. })),
             mcp: mcp != cmd,
             // Constant false: no sub-agent stream event exists yet, so this cannot catch drift.
             sub_agents: false,
             plan_windows: has_meters,
             list_models: h.output_parsers().iter().any(|p| p.contains("model")),
-            asset_generation: evs.iter().any(|e| matches!(e, HarnessStreamEvent::Asset { .. })),
+            asset_generation: evs
+                .iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Asset { .. })),
         };
         assert_eq!(h.harness_capabilities(), expected, "{}", h.class_name());
     }

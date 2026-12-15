@@ -208,7 +208,9 @@ pub fn bind_agent_nodes(
 ) -> Result<FlowGraph, Vec<ValidationError>> {
     let mut errors = Vec::new();
     let mut bound_nodes = Vec::with_capacity(graph.nodes.len());
-    let trimmed_project_sys = project_system_prompt.map(str::trim).filter(|s| !s.is_empty());
+    let trimmed_project_sys = project_system_prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let has_brief = static_vars
         .get("brief")
         .is_some_and(|b| !b.trim().is_empty());
@@ -235,7 +237,9 @@ pub fn bind_agent_nodes(
                 output_globs,
                 required_output: _,
             } => {
-                let Some(chosen_id) = agent_id.as_ref().filter(|id| !id.as_str().trim().is_empty())
+                let Some(chosen_id) = agent_id
+                    .as_ref()
+                    .filter(|id| !id.as_str().trim().is_empty())
                 else {
                     errors.push(ValidationError::AgentNotChosen {
                         node_id: node.id.clone(),
@@ -330,9 +334,9 @@ pub fn bind_agent_nodes(
                 let mut node_static_vars = static_vars.clone();
                 node_static_vars.insert("max_iterations".to_owned(), max_iterations_str);
 
-                let env = (!cmd.env.set.is_empty() || !cmd.env.remove.is_empty()).then_some(cmd.env);
-                let scratch_files =
-                    (!cmd.scratch_files.is_empty()).then_some(cmd.scratch_files);
+                let env =
+                    (!cmd.env.set.is_empty() || !cmd.env.remove.is_empty()).then_some(cmd.env);
+                let scratch_files = (!cmd.scratch_files.is_empty()).then_some(cmd.scratch_files);
 
                 let mut bound_node: FlowNode = node.clone();
                 bound_node.kind = NodeKind::Harness {
@@ -590,10 +594,7 @@ mod tests {
 
     impl HarnessRegistry for FakeRegistry {
         fn get(&self, id: &HarnessId) -> Option<Arc<dyn CliHarnessBackend>> {
-            self.0
-                .as_ref()
-                .filter(|h| h.harness_id() == *id)
-                .cloned()
+            self.0.as_ref().filter(|h| h.harness_id() == *id).cloned()
         }
 
         fn all(&self) -> Vec<Arc<dyn CliHarnessBackend>> {
@@ -741,9 +742,19 @@ mod tests {
                 false,
                 "Verify round {{iteration}} in {{workdir}}\n\n{{prompt}}",
             ),
-            ("Handle {{prompt}} cleanly", Some("prompt"), true, "Handle {{prompt}} cleanly"),
+            (
+                "Handle {{prompt}} cleanly",
+                Some("prompt"),
+                true,
+                "Handle {{prompt}} cleanly",
+            ),
             ("Implement {{ brief }}", None, true, "Implement {{ brief }}"),
-            ("Audit {{requirement}} now", Some("prompt"), false, "Audit {{requirement}} now"),
+            (
+                "Audit {{requirement}} now",
+                Some("prompt"),
+                false,
+                "Audit {{requirement}} now",
+            ),
             ("Summarize {{topic}}", None, true, "Summarize {{topic}}"),
             (
                 "Inspect {{workspace}}",
@@ -773,8 +784,10 @@ mod tests {
         let profile = base_profile("agt_pm", "FakeCli");
         let agents = BTreeMap::from([(profile.id.clone(), profile)]);
         let registry = FakeRegistry(Some(Arc::new(FakeHarness)));
-        let binaries =
-            BTreeMap::from([(HarnessId::new("FakeCli"), PathBuf::from("/opt/bin/fake-cli"))]);
+        let binaries = BTreeMap::from([(
+            HarnessId::new("FakeCli"),
+            PathBuf::from("/opt/bin/fake-cli"),
+        )]);
 
         let mk_node = |id: &str, kind: NodeKind| {
             let (inputs, outputs) = default_ports_for_kind(&kind);
@@ -909,8 +922,10 @@ mod tests {
         }
         let agents = BTreeMap::from([(profile.id.clone(), profile)]);
         let registry = FakeRegistry(Some(Arc::new(FakeHarness)));
-        let binaries =
-            BTreeMap::from([(HarnessId::new("FakeCli"), PathBuf::from("/opt/bin/fake-cli"))]);
+        let binaries = BTreeMap::from([(
+            HarnessId::new("FakeCli"),
+            PathBuf::from("/opt/bin/fake-cli"),
+        )]);
 
         let agent_kind = NodeKind::Agent {
             agent_id: Some(AgentId::new("agt_1")),
@@ -994,11 +1009,16 @@ mod tests {
                 assert_eq!(output_globs, &vec!["out/*.json".to_owned()]);
                 assert_eq!(harness_id.as_ref(), Some(&HarnessId::new("FakeCli")));
                 assert_eq!(
-                    env.as_ref().and_then(|e| e.set.get("FAKE_MODE")).map(String::as_str),
+                    env.as_ref()
+                        .and_then(|e| e.set.get("FAKE_MODE"))
+                        .map(String::as_str),
                     Some("headless")
                 );
                 assert_eq!(
-                    scratch_files.as_ref().and_then(|s| s.first()).map(|f| f.contents.as_str()),
+                    scratch_files
+                        .as_ref()
+                        .and_then(|s| s.first())
+                        .map(|f| f.contents.as_str()),
                     Some("task={{prompt}}")
                 );
                 assert_eq!(stdin.as_deref(), Some("stdin:{{prompt}}"));
@@ -1052,7 +1072,14 @@ mod tests {
             ui_meta: None,
         };
         assert_eq!(
-            bind_agent_nodes(&graph_with_raw, &agents, &registry, &binaries, None, &static_vars),
+            bind_agent_nodes(
+                &graph_with_raw,
+                &agents,
+                &registry,
+                &binaries,
+                None,
+                &static_vars
+            ),
             Err(vec![ValidationError::RawCommandNode {
                 node_id: NodeId::from("n_raw"),
             }])
@@ -1067,8 +1094,10 @@ mod tests {
         }
         let agents = BTreeMap::from([(profile.id.clone(), profile)]);
         let registry = FakeRegistry(Some(Arc::new(FakeHarness)));
-        let binaries =
-            BTreeMap::from([(HarnessId::new("FakeCli"), PathBuf::from("/opt/bin/fake-cli"))]);
+        let binaries = BTreeMap::from([(
+            HarnessId::new("FakeCli"),
+            PathBuf::from("/opt/bin/fake-cli"),
+        )]);
 
         let mk_loop = |id: &str, max_iter: u32, parent: Option<&str>, members: &[&str]| {
             let kind = NodeKind::LoopController {
@@ -1237,9 +1266,14 @@ mod tests {
             ui_meta: None,
         };
 
-        let Err(errors) =
-            bind_agent_nodes(&graph, &agents, &registry, &binaries, None, &BTreeMap::new())
-        else {
+        let Err(errors) = bind_agent_nodes(
+            &graph,
+            &agents,
+            &registry,
+            &binaries,
+            None,
+            &BTreeMap::new(),
+        ) else {
             panic!("expected collected validation errors");
         };
         assert_eq!(errors.len(), 5);

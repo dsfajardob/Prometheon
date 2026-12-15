@@ -22,8 +22,7 @@ use flow_contracts::{
     FlowConfigFileDocument, FlowEdge, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode, FlowNodeUiMeta,
     FlowRoundDef, FlowTurnDef, FlowValue, GitSnapshot, HarnessDetection, HarnessId,
     HarnessRegistry, LoginState, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract,
-    OutputKind, PortId,
-    RunDetailsResponse, RunStatus, StartRunResponse, StepId, ToolPermissions,
+    OutputKind, PortId, RunDetailsResponse, RunStatus, StartRunResponse, StepId, ToolPermissions,
     UpdateAgentProfileRequest, ValidationError, default_ports_for_kind, ports,
 };
 use flow_daemon::{
@@ -68,7 +67,8 @@ impl CliProviderDetector for FakeCliDetector {
 fn install_fake_cli_shims(bin_dir: &Path) -> TestResult {
     std::fs::create_dir_all(bin_dir)?;
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let fixture = std::fs::canonicalize(manifest_dir.join("../../tests/fixtures/fake-cli-provider.mjs"))?;
+    let fixture =
+        std::fs::canonicalize(manifest_dir.join("../../tests/fixtures/fake-cli-provider.mjs"))?;
     let fixture_str = fixture.to_string_lossy();
     for desc in DefaultHarnessRegistry::default().descriptors() {
         #[cfg(unix)]
@@ -769,8 +769,7 @@ async fn direct_flow_run_binds_agent_node_and_editing_agent_prompt_updates_next_
     assert_eq!(run1_status, StatusCode::ACCEPTED);
     let details1 = wait_for_run_completion(&daemon, &run1.run_id).await?;
     assert_eq!(details1.summary.status, RunStatus::Succeeded);
-    let output1 =
-        tokio::fs::read_to_string(workspace_dir.path().join("agent-output.md")).await?;
+    let output1 = tokio::fs::read_to_string(workspace_dir.path().join("agent-output.md")).await?;
     assert!(
         output1.contains("FIRST_RUN_PROMPT_V1"),
         "expected initial agent prompt in fake CLI output, got:\n{output1}"
@@ -819,8 +818,7 @@ async fn direct_flow_run_binds_agent_node_and_editing_agent_prompt_updates_next_
     assert_eq!(run2_status, StatusCode::ACCEPTED);
     let details2 = wait_for_run_completion(&daemon, &run2.run_id).await?;
     assert_eq!(details2.summary.status, RunStatus::Succeeded);
-    let output2 =
-        tokio::fs::read_to_string(workspace_dir.path().join("agent-output.md")).await?;
+    let output2 = tokio::fs::read_to_string(workspace_dir.path().join("agent-output.md")).await?;
     assert!(
         output2.contains("UPDATED_AGENT_PROMPT_V2"),
         "expected updated agent prompt in second run output, got:\n{output2}"

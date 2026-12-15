@@ -154,9 +154,16 @@ async fn find_session_store(
     session_id: &SessionId,
     for_write: bool,
 ) -> Result<WorkspaceSearch<(WorkspaceListEntry, Session)>, Spec002ApiError> {
-    state.workspaces.search(&state.db, for_write, |entry, store| async move {
-        Ok(store.db().get_session(session_id, Some((&entry.id, &entry.name))).await?.map(|s| (entry, s)))
-    }).await
+    state
+        .workspaces
+        .search(&state.db, for_write, |entry, store| async move {
+            Ok(store
+                .db()
+                .get_session(session_id, Some((&entry.id, &entry.name)))
+                .await?
+                .map(|s| (entry, s)))
+        })
+        .await
 }
 
 async fn find_session_store_for_write(
@@ -1396,26 +1403,24 @@ fn compute_session_template_has_cards_contract(
 
     if let Some(ref flow_id) = config.flow_id
         && let Some(flow) = flows_by_id.get(flow_id.as_str())
-        && (flow
-            .ui_meta
-            .as_ref()
-            .is_some_and(|ui| ui.turns.iter().any(|t| t.output_kind == Some(OutputKind::Cards)))
-            || flow.nodes.iter().any(|node| {
-                let node_agent_id = match &node.kind {
-                    NodeKind::Agent { agent_id, .. } | NodeKind::Harness { agent_id, .. } => {
-                        agent_id.as_ref()
-                    }
-                    NodeKind::Start {}
-                    | NodeKind::End {}
-                    | NodeKind::Input { .. }
-                    | NodeKind::LoopController { .. } => None,
-                };
-                node_agent_id
-                    .and_then(|id| agents_by_id.get(id.as_str()))
-                    .is_some_and(|agent| {
-                        matches!(agent.output_contract, OutputContract::Cards { .. })
-                    })
-            }))
+        && (flow.ui_meta.as_ref().is_some_and(|ui| {
+            ui.turns
+                .iter()
+                .any(|t| t.output_kind == Some(OutputKind::Cards))
+        }) || flow.nodes.iter().any(|node| {
+            let node_agent_id = match &node.kind {
+                NodeKind::Agent { agent_id, .. } | NodeKind::Harness { agent_id, .. } => {
+                    agent_id.as_ref()
+                }
+                NodeKind::Start {}
+                | NodeKind::End {}
+                | NodeKind::Input { .. }
+                | NodeKind::LoopController { .. } => None,
+            };
+            node_agent_id
+                .and_then(|id| agents_by_id.get(id.as_str()))
+                .is_some_and(|agent| matches!(agent.output_contract, OutputContract::Cards { .. }))
+        }))
     {
         return true;
     }

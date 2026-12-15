@@ -584,7 +584,8 @@ mod tests {
     #[tokio::test]
     async fn sessions_sqlite_crud_round_trips() -> Result<(), Box<dyn std::error::Error>> {
         let tmp = TempDir::new()?;
-        let db = WorkspaceDb::connect(&flow_contracts::WorkspacePaths::of(tmp.path()).store_db).await?;
+        let db =
+            WorkspaceDb::connect(&flow_contracts::WorkspacePaths::of(tmp.path()).store_db).await?;
 
         let sid = SessionId::generate();
         let mut turn = sample_turn(&sid, "Plan work", TurnStatus::WaitingForYou);

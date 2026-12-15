@@ -14,10 +14,11 @@ use crate::{
     Blake3Hash, CardId, CardWorktree, DeliverRequest, DeliveryOutcome, DeliveryRecord, DiffSummary,
     EffortId, EnvChanges, EventFilter, FlowConfigFile, FlowGraph, FlowNode, FlowValue, GitIdentity,
     GitSnapshot, HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec,
-    HarnessDescriptor, HarnessDetection, HarnessId, HarnessReportSection, HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
-    OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent,
-    RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource,
-    TakeBackOutcome, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring, WorkspacePaths,
+    HarnessDescriptor, HarnessDetection, HarnessId, HarnessReportSection, HarnessStreamEvent,
+    LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind, OutputCheckContext,
+    OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent, RunId, RunTicket,
+    SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource, TakeBackOutcome,
+    TokenUsage, ToolCaller, ToolEndpoint, ToolWiring, WorkspacePaths,
 };
 
 #[derive(Debug, Error)]
@@ -570,7 +571,11 @@ pub trait FlowEngineBackend: Send + Sync {
 
     fn ensure_start_and_end_nodes(&self, graph: &mut FlowGraph);
 
-    fn extract_config_file(&self, graph: &FlowGraph, is_template: bool) -> ContractResult<FlowConfigFile>;
+    fn extract_config_file(
+        &self,
+        graph: &FlowGraph,
+        is_template: bool,
+    ) -> ContractResult<FlowConfigFile>;
 
     fn compile_config_to_graph(&self, config: &FlowConfigFile) -> ContractResult<FlowGraph>;
 }

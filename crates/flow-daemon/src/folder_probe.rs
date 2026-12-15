@@ -311,7 +311,9 @@ pub async fn atomic_write_spec_to_project(
     markdown: &str,
 ) -> Result<(PathBuf, u64), std::io::Error> {
     let dest_path = WorkspacePaths::of(root_path).exported_spec_file();
-    let docs_dir = dest_path.parent().map_or_else(|| root_path.to_path_buf(), Path::to_path_buf);
+    let docs_dir = dest_path
+        .parent()
+        .map_or_else(|| root_path.to_path_buf(), Path::to_path_buf);
     tokio::fs::create_dir_all(&docs_dir).await?;
     let temp_path = docs_dir.join(format!(".product-spec.{}.tmp", uuid::Uuid::new_v4()));
 

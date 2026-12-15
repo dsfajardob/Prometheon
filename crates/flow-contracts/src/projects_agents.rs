@@ -320,8 +320,8 @@ pub struct InvocationBudgets {
 pub enum AgentRuntimeConfig {
     CliHarness {
         provider: HarnessId,
-        model: String,              // Catalog model ID or custom free-text string
-        effort: Option<EffortId>,   // Validated against catalog if catalog model
+        model: String,            // Catalog model ID or custom free-text string
+        effort: Option<EffortId>, // Validated against catalog if catalog model
         system_prompt: String,
         main_prompt: String, // Supports {{brief}}, {{requirement}}, etc.
         tools: ToolPermissions,

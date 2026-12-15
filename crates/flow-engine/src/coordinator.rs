@@ -568,9 +568,7 @@ impl FlowCoordinator {
                 NodeRunStatus::Failed
             };
             let err = match failure {
-                NodeExecutionFailure::Contract(contract_err) => {
-                    EngineError::Contract(contract_err)
-                }
+                NodeExecutionFailure::Contract(contract_err) => EngineError::Contract(contract_err),
                 NodeExecutionFailure::Execution(msg) => EngineError::Execution(msg),
             };
             self.record_node_failure(
@@ -1344,11 +1342,7 @@ impl SchedulerState {
         let feedback_inputs = self.collect_loopback_inputs(topology, node_id);
         self.mark_loopback_inputs_consumed(topology, node_id);
 
-        let loop_state = self
-            .loop_states
-            .get(node_id)
-            .cloned()
-            .unwrap_or_default();
+        let loop_state = self.loop_states.get(node_id).cloned().unwrap_or_default();
 
         let mut eval_outputs = loop_state.iteration_body_outputs;
         if let Some(loopback_edges) = topology.loopback_in_edges.get(node_id) {
@@ -1420,13 +1414,13 @@ impl SchedulerState {
     ) {
         let rolled_back = result.rolled_back_to_ref.is_some();
         let clean_snapshot = if result.checkpoint_ref.is_some() || rolled_back {
-            match result.outputs.get(&PortId::from(ports::HARNESS_OUT_WORKSPACE)) {
+            match result
+                .outputs
+                .get(&PortId::from(ports::HARNESS_OUT_WORKSPACE))
+            {
                 Some(FlowValue::Workspace(snap)) => Some(snap.clone()),
                 Some(
-                    FlowValue::Text(_)
-                    | FlowValue::Json(_)
-                    | FlowValue::Asset(_)
-                    | FlowValue::Skip,
+                    FlowValue::Text(_) | FlowValue::Json(_) | FlowValue::Asset(_) | FlowValue::Skip,
                 )
                 | None => None,
             }
@@ -1470,12 +1464,9 @@ impl SchedulerState {
                 && let Some(loop_state) = self.loop_states.get_mut(loop_id)
                 && loop_state.phase == LoopPhase::RunningBody
             {
-                loop_state.loop_tokens =
-                    loop_state.loop_tokens.saturating_add(&result.token_usage);
-                loop_state.iteration_worst_quota = merge_quota_status(
-                    &loop_state.iteration_worst_quota,
-                    &result.quota_status,
-                );
+                loop_state.loop_tokens = loop_state.loop_tokens.saturating_add(&result.token_usage);
+                loop_state.iteration_worst_quota =
+                    merge_quota_status(&loop_state.iteration_worst_quota, &result.quota_status);
                 loop_state.executed_in_current_iter.insert(node_id.clone());
                 for (port_id, val) in &result.outputs {
                     loop_state
@@ -1550,11 +1541,7 @@ impl SchedulerState {
         self.publish_loop_continue_step(topology, node_id, continue_value);
     }
 
-    fn loop_rollback_candidates(
-        &self,
-        topology: &GraphTopology,
-        node_id: &NodeId,
-    ) -> Vec<NodeId> {
+    fn loop_rollback_candidates(&self, topology: &GraphTopology, node_id: &NodeId) -> Vec<NodeId> {
         let Some(loop_state) = self.loop_states.get(node_id) else {
             return Vec::new();
         };
@@ -2004,8 +1991,9 @@ pub fn compute_result_branches(
         ) {
             continue;
         }
-        let Some(FlowValue::Workspace(ws_snap)) =
-            snap.outputs.get(&PortId::from(ports::HARNESS_OUT_WORKSPACE))
+        let Some(FlowValue::Workspace(ws_snap)) = snap
+            .outputs
+            .get(&PortId::from(ports::HARNESS_OUT_WORKSPACE))
         else {
             continue;
         };
@@ -2142,9 +2130,9 @@ mod tests {
         HarnessRequest, LogStream, LoopPolicy, NodeKind, NodePosition, RawLogChunk,
         default_ports_for_kind,
     };
-    use tokio::sync::{Mutex, mpsc};
     use serde_json::json;
     use tempfile::TempDir;
+    use tokio::sync::{Mutex, mpsc};
 
     use super::*;
 
@@ -3744,7 +3732,10 @@ mod tests {
 
         assert_eq!(report.status, RunStatus::Succeeded);
         assert_eq!(
-            report.nodes.get(&NodeId::from("node_start")).map(|s| s.status),
+            report
+                .nodes
+                .get(&NodeId::from("node_start"))
+                .map(|s| s.status),
             Some(NodeRunStatus::Succeeded)
         );
         assert_eq!(
@@ -4171,9 +4162,30 @@ mod tests {
                 make_harness("body"),
             ],
             edges: vec![
-                make_edge("e1", "input_ws", ports::INPUT_OUT, "loop_ctrl", ports::LOOP_IN, EdgeKind::Forward),
-                make_edge("e2", "loop_ctrl", ports::LOOP_CONTINUE, "body", ports::HARNESS_IN_FEEDBACK, EdgeKind::Forward),
-                make_edge("e3", "body", ports::HARNESS_OUT_WORKSPACE, "loop_ctrl", ports::LOOP_FEEDBACK, EdgeKind::LoopBack),
+                make_edge(
+                    "e1",
+                    "input_ws",
+                    ports::INPUT_OUT,
+                    "loop_ctrl",
+                    ports::LOOP_IN,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e2",
+                    "loop_ctrl",
+                    ports::LOOP_CONTINUE,
+                    "body",
+                    ports::HARNESS_IN_FEEDBACK,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e3",
+                    "body",
+                    ports::HARNESS_OUT_WORKSPACE,
+                    "loop_ctrl",
+                    ports::LOOP_FEEDBACK,
+                    EdgeKind::LoopBack,
+                ),
             ],
             ui_meta: None,
         };
@@ -4197,7 +4209,9 @@ mod tests {
         let mut last_body_status = None;
         let mut iter2_telemetry_tokens = None;
         for ev in events.iter() {
-            if let RunEvent::NodeStateChanged { node_id, status, .. } = ev
+            if let RunEvent::NodeStateChanged {
+                node_id, status, ..
+            } = ev
                 && node_id.as_str() == "body"
             {
                 last_body_status = Some(*status);
@@ -4233,24 +4247,22 @@ mod tests {
         let log: Arc<Mutex<Vec<(NodeId, u32)>>> = Arc::new(Mutex::new(Vec::new()));
         let log_clone = Arc::clone(&log);
 
-        let harness = Arc::new(ScriptedHarnessAdapter::new(
-            move |req, _log_tx, _cancel| {
-                let log = Arc::clone(&log_clone);
-                async move {
-                    log.lock().await.push((req.node_id.clone(), req.iteration));
-                    let json = (req.node_id.as_str() == "body")
-                        .then(|| json!({ "done": req.iteration >= 2 }));
-                    Ok(HarnessOutcome {
-                        exit_code: 0,
-                        token_usage: TokenUsage::default(),
-                        quota_status: QuotaStatus::Healthy,
-                        stdout_json: json,
-                        stdout_text: format!("{}-{}", req.node_id, req.iteration),
-                        captured_files: Vec::new(),
-                    })
-                }
-            },
-        ));
+        let harness = Arc::new(ScriptedHarnessAdapter::new(move |req, _log_tx, _cancel| {
+            let log = Arc::clone(&log_clone);
+            async move {
+                log.lock().await.push((req.node_id.clone(), req.iteration));
+                let json =
+                    (req.node_id.as_str() == "body").then(|| json!({ "done": req.iteration >= 2 }));
+                Ok(HarnessOutcome {
+                    exit_code: 0,
+                    token_usage: TokenUsage::default(),
+                    quota_status: QuotaStatus::Healthy,
+                    stdout_json: json,
+                    stdout_text: format!("{}-{}", req.node_id, req.iteration),
+                    captured_files: Vec::new(),
+                })
+            }
+        }));
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
@@ -4309,14 +4321,70 @@ mod tests {
                 make_harness("post"),
             ],
             edges: vec![
-                make_edge("e_in", "input_ws", ports::INPUT_OUT, "loop_ctrl", ports::LOOP_IN, EdgeKind::Forward),
-                make_edge("e_ws", "input_ws", ports::INPUT_OUT, "body", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-                make_edge("e_cont_body", "loop_ctrl", ports::LOOP_CONTINUE, "body", ports::HARNESS_IN_FEEDBACK, EdgeKind::Forward),
-                make_edge("e_cont_side", "loop_ctrl", ports::LOOP_CONTINUE, "side_member", ports::HARNESS_IN_FEEDBACK, EdgeKind::Forward),
-                make_edge("e_body_side", "body", ports::HARNESS_OUT_TEXT, "side_member", ports::HARNESS_IN_PROMPT, EdgeKind::Forward),
-                make_edge("e_back", "body", ports::HARNESS_OUT_RESULT, "loop_ctrl", ports::LOOP_FEEDBACK, EdgeKind::LoopBack),
-                make_edge("e_exit", "loop_ctrl", ports::LOOP_EXIT, "post", ports::HARNESS_IN_FEEDBACK, EdgeKind::Forward),
-                make_edge("e_post_ws", "body", ports::HARNESS_OUT_WORKSPACE, "post", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+                make_edge(
+                    "e_in",
+                    "input_ws",
+                    ports::INPUT_OUT,
+                    "loop_ctrl",
+                    ports::LOOP_IN,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_ws",
+                    "input_ws",
+                    ports::INPUT_OUT,
+                    "body",
+                    ports::HARNESS_IN_WORKSPACE,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_cont_body",
+                    "loop_ctrl",
+                    ports::LOOP_CONTINUE,
+                    "body",
+                    ports::HARNESS_IN_FEEDBACK,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_cont_side",
+                    "loop_ctrl",
+                    ports::LOOP_CONTINUE,
+                    "side_member",
+                    ports::HARNESS_IN_FEEDBACK,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_body_side",
+                    "body",
+                    ports::HARNESS_OUT_TEXT,
+                    "side_member",
+                    ports::HARNESS_IN_PROMPT,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_back",
+                    "body",
+                    ports::HARNESS_OUT_RESULT,
+                    "loop_ctrl",
+                    ports::LOOP_FEEDBACK,
+                    EdgeKind::LoopBack,
+                ),
+                make_edge(
+                    "e_exit",
+                    "loop_ctrl",
+                    ports::LOOP_EXIT,
+                    "post",
+                    ports::HARNESS_IN_FEEDBACK,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_post_ws",
+                    "body",
+                    ports::HARNESS_OUT_WORKSPACE,
+                    "post",
+                    ports::HARNESS_IN_WORKSPACE,
+                    EdgeKind::Forward,
+                ),
             ],
             ui_meta: None,
         };
@@ -4342,8 +4410,16 @@ mod tests {
             .filter(|(n, _)| n.as_str() == "post")
             .map(|(_, i)| *i)
             .collect();
-        assert_eq!(side_iters, vec![1, 2], "non-feedback member must rerun every round: {entries:?}");
-        assert_eq!(post_iters, vec![1], "post-loop node must run once after loop exit: {entries:?}");
+        assert_eq!(
+            side_iters,
+            vec![1, 2],
+            "non-feedback member must rerun every round: {entries:?}"
+        );
+        assert_eq!(
+            post_iters,
+            vec![1],
+            "post-loop node must run once after loop exit: {entries:?}"
+        );
         Ok(())
     }
 
@@ -4411,11 +4487,46 @@ mod tests {
                 make_harness("down"),
             ],
             edges: vec![
-                make_edge("e1", "input_ws", ports::INPUT_OUT, "loop_ctrl", ports::LOOP_IN, EdgeKind::Forward),
-                make_edge("e2", "input_ws", ports::INPUT_OUT, "up", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-                make_edge("e3", "loop_ctrl", ports::LOOP_CONTINUE, "up", ports::HARNESS_IN_FEEDBACK, EdgeKind::Forward),
-                make_edge("e4", "up", ports::HARNESS_OUT_WORKSPACE, "down", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-                make_edge("e5", "down", ports::HARNESS_OUT_RESULT, "loop_ctrl", ports::LOOP_FEEDBACK, EdgeKind::LoopBack),
+                make_edge(
+                    "e1",
+                    "input_ws",
+                    ports::INPUT_OUT,
+                    "loop_ctrl",
+                    ports::LOOP_IN,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e2",
+                    "input_ws",
+                    ports::INPUT_OUT,
+                    "up",
+                    ports::HARNESS_IN_WORKSPACE,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e3",
+                    "loop_ctrl",
+                    ports::LOOP_CONTINUE,
+                    "up",
+                    ports::HARNESS_IN_FEEDBACK,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e4",
+                    "up",
+                    ports::HARNESS_OUT_WORKSPACE,
+                    "down",
+                    ports::HARNESS_IN_WORKSPACE,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e5",
+                    "down",
+                    ports::HARNESS_OUT_RESULT,
+                    "loop_ctrl",
+                    ports::LOOP_FEEDBACK,
+                    EdgeKind::LoopBack,
+                ),
             ],
             ui_meta: None,
         };
@@ -4495,8 +4606,22 @@ mod tests {
                 make_harness("branch_b"),
             ],
             edges: vec![
-                make_edge("ea", "input_ws", ports::INPUT_OUT, "branch_a", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
-                make_edge("eb", "input_ws", ports::INPUT_OUT, "branch_b", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+                make_edge(
+                    "ea",
+                    "input_ws",
+                    ports::INPUT_OUT,
+                    "branch_a",
+                    ports::HARNESS_IN_WORKSPACE,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "eb",
+                    "input_ws",
+                    ports::INPUT_OUT,
+                    "branch_b",
+                    ports::HARNESS_IN_WORKSPACE,
+                    EdgeKind::Forward,
+                ),
             ],
             ui_meta: None,
         };
@@ -4529,7 +4654,10 @@ mod tests {
         let events = sink.events.lock().await;
         assert!(matches!(
             events.last(),
-            Some(RunEvent::RunStateChanged { status: RunStatus::Failed, .. })
+            Some(RunEvent::RunStateChanged {
+                status: RunStatus::Failed,
+                ..
+            })
         ));
         Ok(())
     }

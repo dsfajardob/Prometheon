@@ -283,8 +283,9 @@ impl WorkspaceUnavailable {
     pub fn outdated(root_path: &Path) -> Self {
         Self {
             root_path: root_path.to_path_buf(),
-            reason: "this project's records need an upgrade: any change to the project upgrades them"
-                .to_owned(),
+            reason:
+                "this project's records need an upgrade: any change to the project upgrades them"
+                    .to_owned(),
         }
     }
 
@@ -421,7 +422,11 @@ impl WorkspaceStores {
             .collect()
     }
 
-    fn register_active_run(&self, run_id: RunId, workspace_root: PathBuf) -> ActiveWorkspaceRunGuard {
+    fn register_active_run(
+        &self,
+        run_id: RunId,
+        workspace_root: PathBuf,
+    ) -> ActiveWorkspaceRunGuard {
         self.active_runs
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -497,8 +502,14 @@ impl WorkspaceStores {
         loop {
             let store = self.open_writable(workspace.clone()).await?;
             let cache = self.stores.read().await;
-            if cache.get(&workspace.workspace_root).is_some_and(|cached| Arc::ptr_eq(cached, &store)) {
-                return Ok((store, self.register_active_run(run_id, workspace.workspace_root)));
+            if cache
+                .get(&workspace.workspace_root)
+                .is_some_and(|cached| Arc::ptr_eq(cached, &store))
+            {
+                return Ok((
+                    store,
+                    self.register_active_run(run_id, workspace.workspace_root),
+                ));
             }
         }
     }
@@ -508,13 +519,18 @@ impl WorkspaceStores {
     pub async fn lookup(&self, raw_root: &Path) -> Result<WorkspaceLookup, DaemonError> {
         let workspace = match self.validate_or_evict(raw_root).await {
             Ok(workspace) => workspace,
-            Err(err) => return Ok(WorkspaceLookup::Unavailable(WorkspaceUnavailable::from_error(raw_root, &err))),
+            Err(err) => {
+                return Ok(WorkspaceLookup::Unavailable(
+                    WorkspaceUnavailable::from_error(raw_root, &err),
+                ));
+            }
         };
         if !store_db_is_regular_file(&workspace).await {
             if self.has_active_runs(&workspace.workspace_root) {
                 return Ok(WorkspaceLookup::Unavailable(WorkspaceUnavailable {
                     root_path: workspace.workspace_root,
-                    reason: "workspace store is temporarily unavailable while a run is active".to_owned(),
+                    reason: "workspace store is temporarily unavailable while a run is active"
+                        .to_owned(),
                 }));
             }
             self.evict_key(&workspace.workspace_root).await;
@@ -526,18 +542,25 @@ impl WorkspaceStores {
             Ok(None) => Ok(WorkspaceLookup::Outdated(workspace)),
             Err(err) => {
                 tracing::warn!(workspace = %root.display(), error = %err, "failed to open workspace store; marking workspace unavailable");
-                Ok(WorkspaceLookup::Unavailable(WorkspaceUnavailable::from_error(&root, &err)))
+                Ok(WorkspaceLookup::Unavailable(
+                    WorkspaceUnavailable::from_error(&root, &err),
+                ))
             }
         }
     }
 
     /// Like [`Self::lookup`], except when `upgrade_outdated` is `true` an [`WorkspaceLookup::Outdated`]
     /// store is opened for writing (upgrading its schema) so write-side searches can proceed.
-    pub async fn lookup_for_write_search(&self, raw_root: &Path) -> Result<WorkspaceLookup, DaemonError> {
+    pub async fn lookup_for_write_search(
+        &self,
+        raw_root: &Path,
+    ) -> Result<WorkspaceLookup, DaemonError> {
         match self.lookup(raw_root).await? {
             WorkspaceLookup::Outdated(paths) => match self.open(&paths.workspace_root).await {
                 Ok(store) => Ok(WorkspaceLookup::Open(store)),
-                Err(err) => Ok(WorkspaceLookup::Unavailable(WorkspaceUnavailable::from_error(&paths.workspace_root, &err))),
+                Err(err) => Ok(WorkspaceLookup::Unavailable(
+                    WorkspaceUnavailable::from_error(&paths.workspace_root, &err),
+                )),
             },
             other @ (WorkspaceLookup::Unavailable(_)
             | WorkspaceLookup::Uninitialized(_)
@@ -571,7 +594,9 @@ impl WorkspaceStores {
                     }
                 }
                 WorkspaceLookup::Unavailable(reason) => unavailable.push(reason),
-                WorkspaceLookup::Outdated(paths) => unavailable.push(WorkspaceUnavailable::outdated(&paths.workspace_root)),
+                WorkspaceLookup::Outdated(paths) => {
+                    unavailable.push(WorkspaceUnavailable::outdated(&paths.workspace_root))
+                }
                 WorkspaceLookup::Uninitialized(_) => {}
             }
         }
@@ -582,18 +607,41 @@ impl WorkspaceStores {
         })
     }
 
-    fn build_store(&self, workspace: WorkspacePaths, db: WorkspaceDb, dir_lock: Option<DirectoryLock>) -> Arc<WorkspaceStore> {
+    fn build_store(
+        &self,
+        workspace: WorkspacePaths,
+        db: WorkspaceDb,
+        dir_lock: Option<DirectoryLock>,
+    ) -> Arc<WorkspaceStore> {
         let asset_store = Arc::new(PersistingAssetStore::new(&workspace.assets, db.clone()));
-        let worktree_driver: Arc<dyn WorktreeDriver> = Arc::new(GitWorktreeDriver::with_repo_locks(
-            db.pool().clone(),
-            Arc::clone(&asset_store) as Arc<dyn AssetStore>,
-            Arc::clone(&self.repo_locks),
-        ));
-        Arc::new(WorkspaceStore { paths: workspace, db, asset_store, worktree_driver, dir_lock })
+        let worktree_driver: Arc<dyn WorktreeDriver> =
+            Arc::new(GitWorktreeDriver::with_repo_locks(
+                db.pool().clone(),
+                Arc::clone(&asset_store) as Arc<dyn AssetStore>,
+                Arc::clone(&self.repo_locks),
+            ));
+        Arc::new(WorkspaceStore {
+            paths: workspace,
+            db,
+            asset_store,
+            worktree_driver,
+            dir_lock,
+        })
     }
 
-    async fn try_reuse_cached(&self, workspace: &WorkspacePaths, for_write: bool, under_gate: bool) -> Result<Option<Arc<WorkspaceStore>>, DaemonError> {
-        let Some(existing) = self.stores.read().await.get(&workspace.workspace_root).cloned() else {
+    async fn try_reuse_cached(
+        &self,
+        workspace: &WorkspacePaths,
+        for_write: bool,
+        under_gate: bool,
+    ) -> Result<Option<Arc<WorkspaceStore>>, DaemonError> {
+        let Some(existing) = self
+            .stores
+            .read()
+            .await
+            .get(&workspace.workspace_root)
+            .cloned()
+        else {
             return Ok(None);
         };
         if !store_db_is_regular_file(workspace).await {
@@ -603,25 +651,39 @@ impl WorkspaceStores {
                     workspace.workspace_root.display()
                 )));
             }
-            if under_gate { self.evict_key(&workspace.workspace_root).await; }
+            if under_gate {
+                self.evict_key(&workspace.workspace_root).await;
+            }
             return Ok(None);
         }
         if existing.is_writable() || !for_write {
             return Ok(Some(existing));
         }
-        if under_gate { self.evict_key(&workspace.workspace_root).await; }
+        if under_gate {
+            self.evict_key(&workspace.workspace_root).await;
+        }
         Ok(None)
     }
 
-    async fn open_readonly(&self, workspace: WorkspacePaths) -> Result<Option<Arc<WorkspaceStore>>, DaemonError> {
-        if let Some(existing) = self.try_reuse_cached(&workspace, false, false).await? { return Ok(Some(existing)); }
+    async fn open_readonly(
+        &self,
+        workspace: WorkspacePaths,
+    ) -> Result<Option<Arc<WorkspaceStore>>, DaemonError> {
+        if let Some(existing) = self.try_reuse_cached(&workspace, false, false).await? {
+            return Ok(Some(existing));
+        }
         let _guard = self.open_gate.lock().await;
-        if let Some(existing) = self.try_reuse_cached(&workspace, false, true).await? { return Ok(Some(existing)); }
+        if let Some(existing) = self.try_reuse_cached(&workspace, false, true).await? {
+            return Ok(Some(existing));
+        }
         let db = match WorkspaceDb::connect_readonly(&workspace.store_db).await {
             Ok(Some(db)) => db,
             Ok(None) => return Ok(None),
             Err(err) => {
-                if tokio::fs::metadata(&workspace.root).await.is_ok_and(|m| m.permissions().readonly()) {
+                if tokio::fs::metadata(&workspace.root)
+                    .await
+                    .is_ok_and(|m| m.permissions().readonly())
+                {
                     return Err(DaemonError::Io(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
                         format!("'{}' is read-only", workspace.root.display()),
@@ -631,33 +693,55 @@ impl WorkspaceStores {
             }
         };
         let store = self.build_store(workspace.clone(), db, None);
-        self.stores.write().await.insert(workspace.workspace_root, Arc::clone(&store));
+        self.stores
+            .write()
+            .await
+            .insert(workspace.workspace_root, Arc::clone(&store));
         Ok(Some(store))
     }
 
-    async fn open_writable(&self, workspace: WorkspacePaths) -> Result<Arc<WorkspaceStore>, DaemonError> {
-        if let Some(existing) = self.try_reuse_cached(&workspace, true, false).await? { return Ok(existing); }
+    async fn open_writable(
+        &self,
+        workspace: WorkspacePaths,
+    ) -> Result<Arc<WorkspaceStore>, DaemonError> {
+        if let Some(existing) = self.try_reuse_cached(&workspace, true, false).await? {
+            return Ok(existing);
+        }
         let _guard = self.open_gate.lock().await;
-        if let Some(existing) = self.try_reuse_cached(&workspace, true, true).await? { return Ok(existing); }
+        if let Some(existing) = self.try_reuse_cached(&workspace, true, true).await? {
+            return Ok(existing);
+        }
         ensure_workspace_git_exclude(&workspace.workspace_root).await?;
         let lock_dir = workspace.root.clone();
         let dir_lock = tokio::task::spawn_blocking(move || acquire_dir_lock(&lock_dir))
             .await
-            .map_err(|err| DaemonError::Internal(format!("workspace directory lock task failed: {err}")))??;
+            .map_err(|err| {
+                DaemonError::Internal(format!("workspace directory lock task failed: {err}"))
+            })??;
         let db = match WorkspaceDb::connect(&workspace.store_db).await {
             Ok(db) => db,
-            Err(err) => { dir_lock.release(); return Err(err); }
+            Err(err) => {
+                dir_lock.release();
+                return Err(err);
+            }
         };
         let store = self.build_store(workspace.clone(), db, Some(dir_lock));
         if let Err(err) = store.worktree_driver.prune_expired_leases().await {
             store.close().await;
             return Err(DaemonError::Contract(err));
         }
-        if let Err(err) = store.db.fail_orphaned_runs(&self.active_run_ids(), ORPHANED_RUN_REASON).await {
+        if let Err(err) = store
+            .db
+            .fail_orphaned_runs(&self.active_run_ids(), ORPHANED_RUN_REASON)
+            .await
+        {
             store.close().await;
             return Err(err);
         }
-        self.stores.write().await.insert(workspace.workspace_root, Arc::clone(&store));
+        self.stores
+            .write()
+            .await
+            .insert(workspace.workspace_root, Arc::clone(&store));
         Ok(store)
     }
 
@@ -715,8 +799,7 @@ impl WorkspaceStores {
             if !checked.insert(workspace.workspace_root.clone()) {
                 continue;
             }
-            if let Some(blob_path) =
-                lookup_blob_in_workspace(&workspace.workspace_root, hash).await
+            if let Some(blob_path) = lookup_blob_in_workspace(&workspace.workspace_root, hash).await
             {
                 let metadata = match self.lookup(&workspace.workspace_root).await? {
                     WorkspaceLookup::Open(store) => store.db.get_asset_metadata(hash).await?,
@@ -752,18 +835,45 @@ mod tests {
     fn workspace_open_error_maps_only_availability_errors_to_409() {
         let root = Path::new("/tmp/ws");
         let cases = [
-            (DaemonError::Locked(DirLockError::AlreadyLocked { dir: root.join(".prometheon"), holder: None }), StatusCode::CONFLICT),
-            (DaemonError::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied")), StatusCode::CONFLICT),
-            (DaemonError::Unprocessable("workspace folder '/tmp/ws' is missing".to_owned()), StatusCode::CONFLICT),
-            (DaemonError::Database("migration failed".to_owned()), StatusCode::INTERNAL_SERVER_ERROR),
-            (DaemonError::Contract(ContractError::Git("git error".to_owned())), StatusCode::INTERNAL_SERVER_ERROR),
-            (DaemonError::Internal("bug".to_owned()), StatusCode::INTERNAL_SERVER_ERROR),
+            (
+                DaemonError::Locked(DirLockError::AlreadyLocked {
+                    dir: root.join(".prometheon"),
+                    holder: None,
+                }),
+                StatusCode::CONFLICT,
+            ),
+            (
+                DaemonError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "denied",
+                )),
+                StatusCode::CONFLICT,
+            ),
+            (
+                DaemonError::Unprocessable("workspace folder '/tmp/ws' is missing".to_owned()),
+                StatusCode::CONFLICT,
+            ),
+            (
+                DaemonError::Database("migration failed".to_owned()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                DaemonError::Contract(ContractError::Git("git error".to_owned())),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                DaemonError::Internal("bug".to_owned()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
         ];
         for (err, expected) in cases {
             let api = workspace_open_error(root, err);
             assert_eq!(api.0.status, expected.as_u16());
             assert_eq!(
-                api.0.fields.iter().any(|f| f.code == "workspace_unavailable"),
+                api.0
+                    .fields
+                    .iter()
+                    .any(|f| f.code == "workspace_unavailable"),
                 expected == StatusCode::CONFLICT
             );
         }

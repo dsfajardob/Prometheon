@@ -23,10 +23,10 @@ use flow_contracts::{
     CardSize, CliProviderDetector, CommitAuthorMode, CreateSessionRequest, CreateSessionTurnInput,
     DeliveryPolicy, EffortId, FlowConfigFile, FlowGraph, FlowId, FlowSummary, HarnessDetection,
     HarnessId, HarnessRegistry, InvocationBudgets, LoginState, NodeRunStatus, OutputContract,
-    OutputKind,
-    RunDetailsResponse, RunStatus, Session, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTemplateTurnDef, StartRunResponse, StructuredCardDraft, SyncTurnCardsRequest,
-    ToolPermissions, TurnOutputRequirement, TurnOutputSpec, UpdateSessionCardRequest,
+    OutputKind, RunDetailsResponse, RunStatus, Session, SessionTemplateConfigFile,
+    SessionTemplateDocument, SessionTemplateTurnDef, StartRunResponse, StructuredCardDraft,
+    SyncTurnCardsRequest, ToolPermissions, TurnOutputRequirement, TurnOutputSpec,
+    UpdateSessionCardRequest,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, agent_configs::agent_config_path, flow_configs::flow_config_path,
@@ -677,7 +677,10 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
     assert!(mismatch_err.detail.contains("harness_class"));
 
     // 6. Agent import with embedded sk-ant-... and sk-live-... secrets -> 422.
-    for secret in ["sk-ant-api03-forbidden-secret", "sk-live-a1a1a1a1a1a1a1a1a1a1"] {
+    for secret in [
+        "sk-ant-api03-forbidden-secret",
+        "sk-live-a1a1a1a1a1a1a1a1a1a1",
+    ] {
         let mut secret_agent = make_custom_agent_config("agt_bad_secret", "Secret Agent");
         secret_agent.system_prompt = format!("Use key {secret}");
         let (secret_status, secret_err): (_, ApiErrorEnvelope) = send_json(
@@ -930,12 +933,14 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
         &daemon,
         Method::POST,
         "/api/projects",
-        Some(serde_json::to_value(flow_contracts::CreateProjectRequest {
-            name: "Alpha Workspace".to_owned(),
-            description: String::new(),
-            root_path: ws_dir.path().to_path_buf(),
-            asset_output_subdir: None,
-        })?),
+        Some(serde_json::to_value(
+            flow_contracts::CreateProjectRequest {
+                name: "Alpha Workspace".to_owned(),
+                description: String::new(),
+                root_path: ws_dir.path().to_path_buf(),
+                asset_output_subdir: None,
+            },
+        )?),
     )
     .await?;
     assert_eq!(proj_status, StatusCode::CREATED);

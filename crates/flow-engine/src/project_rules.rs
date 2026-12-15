@@ -268,9 +268,9 @@ fn provider_not_installed_message(
         Some(name) => format!(
             "Agent '{name}' requires CLI provider '{display_name}' ({binary_name}) which is not installed"
         ),
-        None => format!(
-            "CLI provider '{display_name}' ({binary_name}) is not installed on this host"
-        ),
+        None => {
+            format!("CLI provider '{display_name}' ({binary_name}) is not installed on this host")
+        }
     }
 }
 
@@ -312,7 +312,9 @@ pub fn validate_agent_profile_fields(
             main_prompt: _,
             tools: _,
         } => {
-            let matched = harnesses.iter().find(|h| h.descriptor.harness_id == *provider);
+            let matched = harnesses
+                .iter()
+                .find(|h| h.descriptor.harness_id == *provider);
             match matched {
                 None => {
                     let known: Vec<&str> = harnesses
@@ -364,11 +366,8 @@ pub fn validate_agent_profile_fields(
                             ),
                         });
                     } else if !catalog_model.efforts.contains(requested_effort) {
-                        let accepted: Vec<&str> = catalog_model
-                            .efforts
-                            .iter()
-                            .map(EffortId::as_str)
-                            .collect();
+                        let accepted: Vec<&str> =
+                            catalog_model.efforts.iter().map(EffortId::as_str).collect();
                         errors.push(FieldValidationError {
                             field: "runtime.effort".to_owned(),
                             code: "unsupported_effort".to_owned(),
@@ -911,8 +910,7 @@ pub fn bind_flow_config(
     let agents_btree: BTreeMap<AgentId, AgentProfile> =
         agents.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
 
-    let detections: Vec<HarnessDetection> =
-        harnesses.iter().map(|h| h.detection.clone()).collect();
+    let detections: Vec<HarnessDetection> = harnesses.iter().map(|h| h.detection.clone()).collect();
     bind_flow_graph(
         authored,
         &project.root_path,
@@ -954,7 +952,11 @@ pub fn bind_flow_config(
                                 .map_or(agent_id.as_str(), |agent| agent.name.as_str());
                             (
                                 "provider_not_installed",
-                                provider_not_installed_message(Some(subject), &harness_id, harnesses),
+                                provider_not_installed_message(
+                                    Some(subject),
+                                    &harness_id,
+                                    harnesses,
+                                ),
                             )
                         }
                         AgentNotRunnableReason::CustomProgram => (
@@ -997,8 +999,8 @@ mod tests {
         InvocationBudgets, LinkedFolder, NodeKind, OutputKind, ProjectId, ToolPermissions,
     };
 
-    use crate::validate_flow;
     use super::*;
+    use crate::validate_flow;
 
     fn sample_project(core_instruction: &str) -> Project {
         Project {
@@ -1122,10 +1124,17 @@ mod tests {
     }
 
     fn all_installed_overviews() -> Vec<HarnessOverview> {
-        ["ClaudeCode", "Codex", "Antigravity", "Pi", "Hermes", "OpenCode"]
-            .into_iter()
-            .map(|p| harness_overview(p, true))
-            .collect()
+        [
+            "ClaudeCode",
+            "Codex",
+            "Antigravity",
+            "Pi",
+            "Hermes",
+            "OpenCode",
+        ]
+        .into_iter()
+        .map(|p| harness_overview(p, true))
+        .collect()
     }
 
     fn default_tools() -> ToolPermissions {
@@ -1469,13 +1478,11 @@ mod tests {
                 .iter()
                 .any(|e| e.field == "role" && e.code == "required")
         );
-        assert!(
-            uninstalled.iter().any(|e| {
-                e.field == "runtime.provider"
-                    && e.code == "provider_not_installed"
-                    && e.message == "CLI provider 'Codex' (codex) is not installed on this host"
-            })
-        );
+        assert!(uninstalled.iter().any(|e| {
+            e.field == "runtime.provider"
+                && e.code == "provider_not_installed"
+                && e.message == "CLI provider 'Codex' (codex) is not installed on this host"
+        }));
         assert!(
             uninstalled
                 .iter()
@@ -1683,9 +1690,11 @@ mod tests {
             &all_installed_overviews(),
             true,
         );
-        assert!(eval_missing.validation_errors.iter().any(|e| {
-            e.field == "slot_assignments.spec_writer" && e.code == "agent_not_found"
-        }));
+        assert!(
+            eval_missing.validation_errors.iter().any(|e| {
+                e.field == "slot_assignments.spec_writer" && e.code == "agent_not_found"
+            })
+        );
 
         // 2. Fully valid multi-slot binding has all slots valid and ready_to_run = true.
         let mut good_team = HashMap::new();
@@ -2030,7 +2039,9 @@ mod tests {
             "ClaudeCode",
             "claude-sonnet-4-6",
             None,
-            OutputContract::Code { check_command: None },
+            OutputContract::Code {
+                check_command: None,
+            },
         );
         let agents = HashMap::from([(code_agent.id.clone(), code_agent)]);
         let tpl = flow_template_from_config(&config, &agents);
@@ -2039,8 +2050,14 @@ mod tests {
             .iter()
             .map(|slot| (slot.slot_key.as_str(), slot.required_output))
             .collect();
-        assert_eq!(by_key.get("s_override").copied(), Some(Some(OutputKind::Verdict)));
-        assert_eq!(by_key.get("s_from_step").copied(), Some(Some(OutputKind::Code)));
+        assert_eq!(
+            by_key.get("s_override").copied(),
+            Some(Some(OutputKind::Verdict))
+        );
+        assert_eq!(
+            by_key.get("s_from_step").copied(),
+            Some(Some(OutputKind::Code))
+        );
         assert_eq!(by_key.get("s_any").copied(), Some(None));
         assert_eq!(by_key.get("s_none").copied(), Some(None));
     }

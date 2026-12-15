@@ -166,11 +166,13 @@ async fn hydrate_project_readonly(
 ) -> Result<Project, Spec002ApiError> {
     match state.workspaces.lookup(&entry.root_path).await? {
         WorkspaceLookup::Unavailable(_) | WorkspaceLookup::Outdated(_) => {
-            let record = default_workspace_record(&entry.root_path, entry.updated_at_utc_ms, &entry.id);
+            let record =
+                default_workspace_record(&entry.root_path, entry.updated_at_utc_ms, &entry.id);
             Ok(build_project_from_parts(entry, record, false))
         }
         WorkspaceLookup::Uninitialized(_) => {
-            let record = default_workspace_record(&entry.root_path, entry.updated_at_utc_ms, &entry.id);
+            let record =
+                default_workspace_record(&entry.root_path, entry.updated_at_utc_ms, &entry.id);
             let mut project = build_project_from_parts(entry, record, true);
             refresh_project_folders_readonly(&mut project).await;
             Ok(project)
@@ -273,9 +275,16 @@ async fn find_spec_across_workspaces(
     spec_id: &SpecId,
     for_write: bool,
 ) -> Result<WorkspaceSearch<(WorkspaceListEntry, ProjectSpecDetail)>, Spec002ApiError> {
-    state.workspaces.search(&state.db, for_write, |entry, store| async move {
-        Ok(store.db().get_project_spec_detail(spec_id, &entry.id).await?.map(|d| (entry, d)))
-    }).await
+    state
+        .workspaces
+        .search(&state.db, for_write, |entry, store| async move {
+            Ok(store
+                .db()
+                .get_project_spec_detail(spec_id, &entry.id)
+                .await?
+                .map(|d| (entry, d)))
+        })
+        .await
 }
 
 // ─── PROJECTS ───────────────────────────────────────────────────────────────
@@ -893,9 +902,7 @@ async fn list_project_flows(
         .map(|config| flow_template_from_config(config, &agents_map))
         .collect();
     let bindings = match state.workspaces.lookup(&entry.root_path).await? {
-        WorkspaceLookup::Open(store) => {
-            store.db().get_project_flow_bindings(&project_id).await?
-        }
+        WorkspaceLookup::Open(store) => store.db().get_project_flow_bindings(&project_id).await?,
         WorkspaceLookup::Unavailable(_)
         | WorkspaceLookup::Uninitialized(_)
         | WorkspaceLookup::Outdated(_) => Vec::new(),
@@ -1133,9 +1140,16 @@ async fn find_agent_location(
     if let Some(global) = state.db.get_agent(agent_id).await? {
         return Ok(WorkspaceSearch::Found((None, global)));
     }
-    state.workspaces.search(&state.db, for_write, |entry, store| async move {
-        Ok(store.db().get_agent(agent_id, &entry.id).await?.map(|a| (Some(entry), a)))
-    }).await
+    state
+        .workspaces
+        .search(&state.db, for_write, |entry, store| async move {
+            Ok(store
+                .db()
+                .get_agent(agent_id, &entry.id)
+                .await?
+                .map(|a| (Some(entry), a)))
+        })
+        .await
 }
 
 async fn list_agents(

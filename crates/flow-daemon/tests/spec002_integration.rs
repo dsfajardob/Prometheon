@@ -2123,7 +2123,10 @@ async fn project_agent_stays_only_in_its_project_after_restart() -> TestResult {
     daemon.shutdown().await;
 
     let restarted = start_spec002_daemon(&data_dir, &bin_dir).await?;
-    for uri in ["/api/agents".to_owned(), format!("/api/agents?project_id={}", proj_ids[1])] {
+    for uri in [
+        "/api/agents".to_owned(),
+        format!("/api/agents?project_id={}", proj_ids[1]),
+    ] {
         let (_, agents): (StatusCode, Vec<AgentProfile>) =
             send_json(&restarted, Method::GET, &uri, None).await?;
         assert!(agents.iter().all(|a| a.id != scoped.id), "{uri}");
@@ -2135,7 +2138,11 @@ async fn project_agent_stays_only_in_its_project_after_restart() -> TestResult {
         None,
     )
     .await?;
-    assert!(proj_a_agents.iter().any(|a| a.id == scoped.id && a.project_id == Some(proj_ids[0].clone())));
+    assert!(
+        proj_a_agents
+            .iter()
+            .any(|a| a.id == scoped.id && a.project_id == Some(proj_ids[0].clone()))
+    );
 
     restarted.shutdown().await;
     Ok(())
@@ -2278,7 +2285,10 @@ async fn project_run_of_tpl_code_qa_loop_delivers_brief_to_qa_step_without_unren
         !project.root_path.join("qa-deliverable.md").exists(),
         "Git project run must work in its node worktree, never writing into the user's checkout"
     );
-    let qa_ref = format!("refs/flows/{}/agent-qa/iter_1:qa-deliverable.md", started.run_id);
+    let qa_ref = format!(
+        "refs/flows/{}/agent-qa/iter_1:qa-deliverable.md",
+        started.run_id
+    );
     let qa_deliverable = run_git_stdout(&project.root_path, &["show", &qa_ref]).await?;
     assert!(
         qa_deliverable.contains(brief),
@@ -2368,7 +2378,9 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
         &daemon,
         Method::PUT,
         &format!("/api/projects/{}/flows/tpl_software_factory", project.id),
-        Some(serde_json::to_value(UpdateFlowBindingRequest { slot_assignments: slots })?),
+        Some(serde_json::to_value(UpdateFlowBindingRequest {
+            slot_assignments: slots,
+        })?),
     )
     .await?;
     assert_eq!(bind_status, StatusCode::OK);
@@ -2377,7 +2389,10 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
     let (run_status, started): (StatusCode, StartRunResponse) = send_json(
         &daemon,
         Method::POST,
-        &format!("/api/projects/{}/flows/tpl_software_factory/runs", project.id),
+        &format!(
+            "/api/projects/{}/flows/tpl_software_factory/runs",
+            project.id
+        ),
         Some(serde_json::to_value(RunProjectFlowRequest {
             brief: "Ship full-stack feature through QA and release docs".to_owned(),
             spec_id: None,
@@ -2408,18 +2423,23 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
         &["show", &format!("{}:agent-output.md", published[0].branch)],
     )
     .await?;
-    let expected_writer_wt = flow_contracts::WorkspacePaths::of(
-        &tokio::fs::canonicalize(&project.root_path).await?,
-    )
-    .run_worktree(&started.run_id, &flow_contracts::NodeId::from("agent-writer"))
-    .ok_or("writer wt")?;
+    let expected_writer_wt =
+        flow_contracts::WorkspacePaths::of(&tokio::fs::canonicalize(&project.root_path).await?)
+            .run_worktree(
+                &started.run_id,
+                &flow_contracts::NodeId::from("agent-writer"),
+            )
+            .ok_or("writer wt")?;
     assert!(
         writer_output.contains(&format!("Root path: `{}`", expected_writer_wt.display())),
         "system prompt Root path must name the node's worktree rather than checkout:\n{writer_output}"
     );
     let frontend_merged = run_git_stdout(
         &project.root_path,
-        &["show", &format!("{}:frontend-output.md", published[0].branch)],
+        &[
+            "show",
+            &format!("{}:frontend-output.md", published[0].branch),
+        ],
     )
     .await?;
     assert!(frontend_merged.contains("Fake CLI Deliverable (codex)"));
@@ -2490,7 +2510,9 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
                 effort: Some("medium"),
                 system_prompt: "SCOPED_AGENT_SYSTEM_PROMPT",
                 main_prompt: "proj={{project.name}} brief={{brief}}",
-                output_contract: OutputContract::Code { check_command: None },
+                output_contract: OutputContract::Code {
+                    check_command: None,
+                },
             }
             .into_request(),
         )?),
@@ -2526,7 +2548,12 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
                     }),
                 },
             ),
-            mk_node("in_brief", NodeKind::Input { value: FlowValue::Text("DIRECT_BRIEF_PAYLOAD".to_owned()) }),
+            mk_node(
+                "in_brief",
+                NodeKind::Input {
+                    value: FlowValue::Text("DIRECT_BRIEF_PAYLOAD".to_owned()),
+                },
+            ),
             mk_node(
                 "slot_worker",
                 NodeKind::Agent {
@@ -2565,10 +2592,7 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
         Method::PUT,
         &format!("/api/projects/{}/flows/flw_direct_proj", project.id),
         Some(serde_json::to_value(UpdateFlowBindingRequest {
-            slot_assignments: HashMap::from([(
-                "slot_worker".to_owned(),
-                scoped_agent.id.clone(),
-            )]),
+            slot_assignments: HashMap::from([("slot_worker".to_owned(), scoped_agent.id.clone())]),
         })?),
     )
     .await?;
@@ -2609,10 +2633,19 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
     );
 
     let deliverable = tokio::fs::read_to_string(project.root_path.join("agent-output.md")).await?;
-    assert!(deliverable.contains("SCOPED_AGENT_SYSTEM_PROMPT"), "{deliverable}");
-    assert!(deliverable.contains("DIRECT_RUN_PROJECT_RULE"), "{deliverable}");
+    assert!(
+        deliverable.contains("SCOPED_AGENT_SYSTEM_PROMPT"),
+        "{deliverable}"
+    );
+    assert!(
+        deliverable.contains("DIRECT_RUN_PROJECT_RULE"),
+        "{deliverable}"
+    );
     assert!(deliverable.contains("## Project Folders"), "{deliverable}");
-    assert!(deliverable.contains("proj=Direct Run Project brief=DIRECT_BRIEF_PAYLOAD"), "{deliverable}");
+    assert!(
+        deliverable.contains("proj=Direct Run Project brief=DIRECT_BRIEF_PAYLOAD"),
+        "{deliverable}"
+    );
 
     // Project run route restores `root_path` field errors (`folder_not_writable`, `invalid_directory`).
     let _: (StatusCode, ProjectFlowView) = send_json(
@@ -2620,10 +2653,7 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
         Method::PUT,
         &format!("/api/projects/{}/flows/flw_single_agent", project.id),
         Some(serde_json::to_value(UpdateFlowBindingRequest {
-            slot_assignments: HashMap::from([(
-                "worker".to_owned(),
-                scoped_agent.id,
-            )]),
+            slot_assignments: HashMap::from([("worker".to_owned(), scoped_agent.id)]),
         })?),
     )
     .await?;

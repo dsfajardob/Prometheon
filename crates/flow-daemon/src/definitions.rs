@@ -216,7 +216,10 @@ pub(crate) async fn write_legacy_export_file(path: &Path, body: &str) -> std::io
     match tokio::fs::read(path).await {
         Ok(disk) if !json_contents_equal(&disk, body) => {
             let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing definition file name")
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "missing definition file name",
+                )
             })?;
             let backup = path.with_file_name(format!(".{name}.pre-upgrade"));
             match tokio::fs::symlink_metadata(&backup).await {
@@ -258,7 +261,9 @@ pub(crate) fn json_stem(file_name: &str) -> Option<&str> {
     if path.extension().and_then(|e| e.to_str()) != Some("json") {
         return None;
     }
-    path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty())
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
 }
 
 /// Collects candidate `(label, raw_json)` definition sources keyed by `.json` filename stem,
@@ -355,7 +360,9 @@ pub fn validate_definition_source<T: DeserializeOwned, U>(
     validate_json_def_entry(label, raw_json, |_label, parsed: T| {
         let id = id_of(&parsed);
         if id != stem {
-            return Err(format!("file stem '{stem}' does not match definition id '{id}'"));
+            return Err(format!(
+                "file stem '{stem}' does not match definition id '{id}'"
+            ));
         }
         validate(parsed)
     })
@@ -698,7 +705,9 @@ pub use crate::secret_scan::{detect_secret_pattern, ensure_no_secret};
 /// Refuses model or effort identifiers starting with `-` or containing whitespace (D-058).
 pub fn validate_cli_flag_safe_id(field: &str, raw: &str) -> Result<(), String> {
     if raw.starts_with('-') || raw.chars().any(char::is_whitespace) {
-        return Err(format!("Field '{field}' must not start with '-' or contain whitespace"));
+        return Err(format!(
+            "Field '{field}' must not start with '-' or contain whitespace"
+        ));
     }
     Ok(())
 }
@@ -713,16 +722,33 @@ pub fn agent_cli_id_errors(
     fallbacks: &[String],
 ) -> Vec<FieldValidationError> {
     let mut errors = Vec::new();
-    let join = |p: &str, n: &str| if p.is_empty() { n.to_owned() } else { format!("{p}.{n}") };
-    let mut check = |field: String, raw: &str| {
-        if let Err(message) = validate_cli_flag_safe_id(&field, raw) {
-            errors.push(FieldValidationError { field, code: "invalid_cli_id".to_owned(), message });
+    let join = |p: &str, n: &str| {
+        if p.is_empty() {
+            n.to_owned()
+        } else {
+            format!("{p}.{n}")
         }
     };
-    if let Some(m) = model { check(join(prefix, "model"), m); }
-    if let Some(e) = effort { check(join(prefix, "effort"), e); }
+    let mut check = |field: String, raw: &str| {
+        if let Err(message) = validate_cli_flag_safe_id(&field, raw) {
+            errors.push(FieldValidationError {
+                field,
+                code: "invalid_cli_id".to_owned(),
+                message,
+            });
+        }
+    };
+    if let Some(m) = model {
+        check(join(prefix, "model"), m);
+    }
+    if let Some(e) = effort {
+        check(join(prefix, "effort"), e);
+    }
     for (idx, fb) in fallbacks.iter().enumerate() {
-        check(format!("{}[{idx}]", join(fallback_prefix, "fallback_models")), fb);
+        check(
+            format!("{}[{idx}]", join(fallback_prefix, "fallback_models")),
+            fb,
+        );
     }
     errors
 }
@@ -745,28 +771,68 @@ pub fn agent_runtime_cli_id_errors(
 }
 
 /// Validates every agent node override's model/effort/fallback IDs in a [`FlowConfigFile`] (D-058).
-pub fn ensure_flow_config_cli_ids(config: &FlowConfigFile) -> Result<(), Vec<FieldValidationError>> {
-    let errors: Vec<_> = config.agents.iter().enumerate().flat_map(|(idx, agent)| {
-        agent.overrides.iter().flat_map(move |ov| {
-            let p = format!("agents[{idx}].overrides");
-            agent_cli_id_errors(&p, &p, ov.model.as_deref(), ov.effort.as_ref().map(EffortId::as_str), ov.fallback_models.as_deref().unwrap_or(&[]))
+pub fn ensure_flow_config_cli_ids(
+    config: &FlowConfigFile,
+) -> Result<(), Vec<FieldValidationError>> {
+    let errors: Vec<_> = config
+        .agents
+        .iter()
+        .enumerate()
+        .flat_map(|(idx, agent)| {
+            agent.overrides.iter().flat_map(move |ov| {
+                let p = format!("agents[{idx}].overrides");
+                agent_cli_id_errors(
+                    &p,
+                    &p,
+                    ov.model.as_deref(),
+                    ov.effort.as_ref().map(EffortId::as_str),
+                    ov.fallback_models.as_deref().unwrap_or(&[]),
+                )
+            })
         })
-    }).collect();
-    if errors.is_empty() { Ok(()) } else { Err(errors) }
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
 }
 
 /// Validates every agent node override's model/effort/fallback IDs in a [`FlowGraph`] (D-058).
 pub fn ensure_flow_graph_cli_ids(graph: &FlowGraph) -> Result<(), Vec<FieldValidationError>> {
-    let errors: Vec<_> = graph.nodes.iter().enumerate().flat_map(|(idx, node)| match &node.kind {
-        NodeKind::Agent { overrides: Some(ov), .. } => {
-            let p = format!("nodes[{idx}].overrides");
-            agent_cli_id_errors(&p, &p, ov.model.as_deref(), ov.effort.as_ref().map(EffortId::as_str), ov.fallback_models.as_deref().unwrap_or(&[]))
-        }
-        NodeKind::Start {} | NodeKind::End {} | NodeKind::Input { .. }
-        | NodeKind::Agent { overrides: None, .. } | NodeKind::Harness { .. }
-        | NodeKind::LoopController { .. } => Vec::new(),
-    }).collect();
-    if errors.is_empty() { Ok(()) } else { Err(errors) }
+    let errors: Vec<_> = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .flat_map(|(idx, node)| match &node.kind {
+            NodeKind::Agent {
+                overrides: Some(ov),
+                ..
+            } => {
+                let p = format!("nodes[{idx}].overrides");
+                agent_cli_id_errors(
+                    &p,
+                    &p,
+                    ov.model.as_deref(),
+                    ov.effort.as_ref().map(EffortId::as_str),
+                    ov.fallback_models.as_deref().unwrap_or(&[]),
+                )
+            }
+            NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::Agent {
+                overrides: None, ..
+            }
+            | NodeKind::Harness { .. }
+            | NodeKind::LoopController { .. } => Vec::new(),
+        })
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
 }
 
 #[cfg(test)]

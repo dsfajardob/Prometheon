@@ -21,11 +21,8 @@ const QUOTA_EXHAUSTED_PHRASES: &[&str] = &[
     "subscription limit",
 ];
 
-const QUOTA_WARNING_PHRASES: &[&str] = &[
-    "quota warning",
-    "approaching usage limit",
-    "80% of quota",
-];
+const QUOTA_WARNING_PHRASES: &[&str] =
+    &["quota warning", "approaching usage limit", "80% of quota"];
 
 /// Pure shared stream-line parser for generic JSON usage/quota/result/error envelopes and plain text.
 #[must_use]
@@ -136,10 +133,16 @@ pub fn parse_generic_json_events(
             .collect(),
         Some("error") => error_events(map, raw_trimmed),
         Some("result") => {
-            let usage = map
-                .get("usage")
-                .and_then(Value::as_object)
-                .and_then(|u| map_usage_fields(u, UsageScope::Delta, ("input_tokens", "output_tokens"), None, None, None));
+            let usage = map.get("usage").and_then(Value::as_object).and_then(|u| {
+                map_usage_fields(
+                    u,
+                    UsageScope::Delta,
+                    ("input_tokens", "output_tokens"),
+                    None,
+                    None,
+                    None,
+                )
+            });
             result_events(map, raw_trimmed, source, usage)
         }
         Some(other_kind) => {
@@ -403,7 +406,10 @@ mod tests {
                 r#"{"type":"usage","usage":{"input_tokens":120,"output_tokens":45}}"#,
                 (120, 45),
             ),
-            (r#"{"usage":{"input_tokens":10,"output_tokens":20}}"#, (10, 20)),
+            (
+                r#"{"usage":{"input_tokens":10,"output_tokens":20}}"#,
+                (10, 20),
+            ),
             (
                 r#"{"usage":{"prompt_tokens":300,"completion_tokens":75}}"#,
                 (300, 75),
@@ -460,10 +466,19 @@ mod tests {
             reset_unix_ms: None,
         });
         let stderr_cases: &[(&str, Option<QuotaStatus>)] = &[
-            ("HTTP 429: subscription quota exhausted", cli_exhausted.clone()),
+            (
+                "HTTP 429: subscription quota exhausted",
+                cli_exhausted.clone(),
+            ),
             ("429 Too Many Requests", cli_exhausted.clone()),
-            ("ERROR: RATE_LIMIT_EXCEEDED for current tier", cli_exhausted.clone()),
-            ("Error: rate limit exceeded, retry later", cli_exhausted.clone()),
+            (
+                "ERROR: RATE_LIMIT_EXCEEDED for current tier",
+                cli_exhausted.clone(),
+            ),
+            (
+                "Error: rate limit exceeded, retry later",
+                cli_exhausted.clone(),
+            ),
             (
                 "Notice: you have consumed 80% of quota today",
                 Some(QuotaStatus::Warning {
@@ -495,39 +510,43 @@ mod tests {
             assert_eq!(&got, expected, "stderr quota mismatch for '{line}'");
         }
 
-        let cli_quota_cases: &[(&dyn CliHarnessBackend, StreamSource, &str, Option<QuotaStatus>)] =
-            &[
-                (
-                    &ClaudeCodeHarness,
-                    StreamSource::Stdout,
-                    r#"{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached|1700000000"}"#,
-                    cli_exhausted.clone(),
-                ),
-                (
-                    &ClaudeCodeHarness,
-                    StreamSource::Stdout,
-                    r#"{"type":"result","subtype":"success","is_error":true,"result":"5-hour limit reached"}"#,
-                    cli_exhausted.clone(),
-                ),
-                (
-                    &CodexHarness,
-                    StreamSource::Stdout,
-                    r#"{"type":"turn.failed","error":{"message":"You've hit your usage limit"}}"#,
-                    cli_exhausted.clone(),
-                ),
-                (
-                    &AntigravityHarness,
-                    StreamSource::Stdout,
-                    r#"{"conversation_id":"ses_01","status":"FAILED","error":"RESOURCE_EXHAUSTED"}"#,
-                    cli_exhausted.clone(),
-                ),
-                (
-                    &OpenCodeHarness,
-                    StreamSource::Stdout,
-                    r#"{"type":"error","sessionID":"ses_01","error":{"name":"APIError","data":{"statusCode":429,"message":"Too Many Requests"}}}"#,
-                    cli_exhausted.clone(),
-                ),
-            ];
+        let cli_quota_cases: &[(
+            &dyn CliHarnessBackend,
+            StreamSource,
+            &str,
+            Option<QuotaStatus>,
+        )] = &[
+            (
+                &ClaudeCodeHarness,
+                StreamSource::Stdout,
+                r#"{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached|1700000000"}"#,
+                cli_exhausted.clone(),
+            ),
+            (
+                &ClaudeCodeHarness,
+                StreamSource::Stdout,
+                r#"{"type":"result","subtype":"success","is_error":true,"result":"5-hour limit reached"}"#,
+                cli_exhausted.clone(),
+            ),
+            (
+                &CodexHarness,
+                StreamSource::Stdout,
+                r#"{"type":"turn.failed","error":{"message":"You've hit your usage limit"}}"#,
+                cli_exhausted.clone(),
+            ),
+            (
+                &AntigravityHarness,
+                StreamSource::Stdout,
+                r#"{"conversation_id":"ses_01","status":"FAILED","error":"RESOURCE_EXHAUSTED"}"#,
+                cli_exhausted.clone(),
+            ),
+            (
+                &OpenCodeHarness,
+                StreamSource::Stdout,
+                r#"{"type":"error","sessionID":"ses_01","error":{"name":"APIError","data":{"statusCode":429,"message":"Too Many Requests"}}}"#,
+                cli_exhausted.clone(),
+            ),
+        ];
         for (backend, source, line, expected) in cli_quota_cases {
             let got = backend
                 .parse_stream_line(line, *source)
@@ -548,7 +567,10 @@ mod tests {
         }
 
         // Plain stdout lines never trigger free-text quota checks (even with "429" or "HTTP 429").
-        for stdout_line in ["Answer took 429ms.", "HTTP 429 Too Many Requests means retry later."] {
+        for stdout_line in [
+            "Answer took 429ms.",
+            "HTTP 429 Too Many Requests means retry later.",
+        ] {
             assert_eq!(
                 parse_generic_stream_line(stdout_line, StreamSource::Stdout),
                 vec![HarnessStreamEvent::Text {
@@ -589,7 +611,10 @@ mod tests {
     #[test]
     fn extracts_result_json_and_combined_usage_result() {
         assert_eq!(
-            parse_generic_stream_line(r#"{"tests_passed":true,"iteration":2}"#, StreamSource::Stdout),
+            parse_generic_stream_line(
+                r#"{"tests_passed":true,"iteration":2}"#,
+                StreamSource::Stdout
+            ),
             vec![HarnessStreamEvent::Result {
                 text: String::new(),
                 json: Some(json!({ "tests_passed": true, "iteration": 2 })),
@@ -640,8 +665,14 @@ mod tests {
             reset_unix_ms: Some(1_799_999_999_000),
         };
 
-        assert_eq!(merge_quota_status(healthy.clone(), warning.clone()), warning);
-        assert_eq!(merge_quota_status(warning.clone(), healthy.clone()), warning);
+        assert_eq!(
+            merge_quota_status(healthy.clone(), warning.clone()),
+            warning
+        );
+        assert_eq!(
+            merge_quota_status(warning.clone(), healthy.clone()),
+            warning
+        );
         assert_eq!(
             merge_quota_status(warning.clone(), rich_exhausted.clone()),
             rich_exhausted

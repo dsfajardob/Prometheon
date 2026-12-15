@@ -196,7 +196,13 @@ impl DefaultHarnessRegistry {
                             install_hint: def.install_hint,
                             checked_versions: def.checked_versions,
                         };
-                        staged.push((def.sort_index, RegisteredHarness { backend, descriptor }));
+                        staged.push((
+                            def.sort_index,
+                            RegisteredHarness {
+                                backend,
+                                descriptor,
+                            },
+                        ));
                     }
                 }
                 None => staged.push((None, RegisteredHarness::from_backend(backend))),
@@ -424,13 +430,11 @@ mod tests {
         assert_eq!(claude.binary_name, "claude");
 
         assert_eq!(
-            find_harness_by_binary(&registry, "claude")
-                .map(|h| h.harness_id()),
+            find_harness_by_binary(&registry, "claude").map(|h| h.harness_id()),
             Some(HarnessId::new("ClaudeCode"))
         );
         assert_eq!(
-            find_harness_by_binary(&registry, "codex")
-                .map(|h| h.harness_id()),
+            find_harness_by_binary(&registry, "codex").map(|h| h.harness_id()),
             Some(HarnessId::new("Codex"))
         );
         Ok(())

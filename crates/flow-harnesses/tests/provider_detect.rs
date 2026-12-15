@@ -115,7 +115,10 @@ async fn detects_installed_and_missing_providers_on_controlled_path()
     );
 
     let detected = detector.detect().await;
-    assert_eq!(detected.len(), DefaultHarnessRegistry::default().all().len());
+    assert_eq!(
+        detected.len(),
+        DefaultHarnessRegistry::default().all().len()
+    );
 
     let claude = find_detection(&detected, "ClaudeCode")?;
     assert!(claude.installed);
@@ -207,8 +210,7 @@ async fn timeout_guard_aborts_hanging_probe_promptly_without_orphans()
 }
 
 #[tokio::test]
-async fn detect_probes_live_without_a_second_ttl_cache()
--> Result<(), Box<dyn std::error::Error>> {
+async fn detect_probes_live_without_a_second_ttl_cache() -> Result<(), Box<dyn std::error::Error>> {
     let tmp = TempDir::new()?;
     let bin_dir = tmp.path().join("bin");
     std::fs::create_dir_all(&bin_dir)?;
@@ -231,7 +233,10 @@ async fn detect_probes_live_without_a_second_ttl_cache()
     // Every detect() call probes live; caching is owned solely by the daemon.
     let refreshed = detector.detect().await;
     assert!(!find_detection(&refreshed, "ClaudeCode")?.installed);
-    assert_eq!(find_detection(&refreshed, "ClaudeCode")?.resolved_path, None);
+    assert_eq!(
+        find_detection(&refreshed, "ClaudeCode")?.resolved_path,
+        None
+    );
     let codex = find_detection(&refreshed, "Codex")?;
     assert!(codex.installed);
     assert_eq!(codex.resolved_path.as_ref(), Some(&codex_path));
@@ -254,7 +259,10 @@ async fn all_six_harnesses_report_detections_in_registry_order()
 
     let registry = DefaultHarnessRegistry::default();
     let expected_descriptors = registry.descriptors();
-    let ordered_ids: Vec<HarnessId> = detected.iter().map(|entry| entry.harness_id.clone()).collect();
+    let ordered_ids: Vec<HarnessId> = detected
+        .iter()
+        .map(|entry| entry.harness_id.clone())
+        .collect();
     let expected_ids: Vec<HarnessId> = expected_descriptors
         .iter()
         .map(|d| d.harness_id.clone())
@@ -362,8 +370,8 @@ async fn single_agent_invocation_against_fake_cli_writes_deliverable_and_reports
 #[test]
 fn antigravity_usage_parser_extracts_meters_and_flags_unparsed_output()
 -> Result<(), Box<dyn std::error::Error>> {
-    let fixture_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/command-output/agy-usage.txt");
+    let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/command-output/agy-usage.txt");
     let raw_fixture = std::fs::read_to_string(fixture_path)?;
     assert_eq!(AntigravityHarness.output_parsers(), &["usage"]);
 
@@ -463,9 +471,24 @@ fn antigravity_usage_parser_extracts_meters_and_flags_unparsed_output()
     );
 
     let unparsed_cases = [
-        (&usage_spec, Some(0), false, "unrecognized plain text line\n"),
-        (&usage_spec, Some(1), false, "Gemini Models\tWeekly Limit Remaining\t50%\t\n"),
-        (&usage_spec, None, true, "Gemini Models\tWeekly Limit Remaining\t50%\t\n"),
+        (
+            &usage_spec,
+            Some(0),
+            false,
+            "unrecognized plain text line\n",
+        ),
+        (
+            &usage_spec,
+            Some(1),
+            false,
+            "Gemini Models\tWeekly Limit Remaining\t50%\t\n",
+        ),
+        (
+            &usage_spec,
+            None,
+            true,
+            "Gemini Models\tWeekly Limit Remaining\t50%\t\n",
+        ),
     ];
     for (spec, exit_code, timed_out, stdout) in unparsed_cases {
         let out = AntigravityHarness.parse_command_output(
@@ -477,7 +500,10 @@ fn antigravity_usage_parser_extracts_meters_and_flags_unparsed_output()
                 stderr: String::new(),
             },
         );
-        assert!(out.is_empty(), "expected unparsed empty sections for {stdout:?}");
+        assert!(
+            out.is_empty(),
+            "expected unparsed empty sections for {stdout:?}"
+        );
     }
 
     Ok(())
@@ -496,12 +522,11 @@ async fn run_harness_command_handles_timeout_large_output_and_background_stdout_
     }
 
     let tmp = TempDir::new()?;
-    let agy_def: flow_contracts::HarnessDefinitionFile = serde_json::from_str(
-        &std::fs::read_to_string(
+    let agy_def: flow_contracts::HarnessDefinitionFile =
+        serde_json::from_str(&std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../definitions/harnesses/Antigravity.json"),
-        )?,
-    )?;
+        )?)?;
     let registry = DefaultHarnessRegistry::new(vec![agy_def]);
     let harness_id = HarnessId::new("Antigravity");
     let cases = [

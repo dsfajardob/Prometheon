@@ -64,11 +64,7 @@ pub enum DirLockError {
 }
 
 fn format_already_locked(dir: &Path, holder: Option<&LockOwner>) -> String {
-    if dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        == Some(flow_contracts::WORKSPACE_DIR_NAME)
-    {
+    if dir.file_name().and_then(|name| name.to_str()) == Some(flow_contracts::WORKSPACE_DIR_NAME) {
         let folder = dir.parent().unwrap_or(dir);
         return match holder {
             Some(owner) => format!(

@@ -50,9 +50,7 @@ fn validate_git_ref_syntax(full_ref: &str) -> ContractResult<usize> {
         || full_ref.ends_with('.')
         || full_ref.ends_with(".lock")
         || full_ref.bytes().any(|b| {
-            b <= 0x20
-                || b == 0x7f
-                || matches!(b, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
+            b <= 0x20 || b == 0x7f || matches!(b, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
         })
     {
         return Err(ContractError::InvalidInput(format!(
@@ -198,10 +196,7 @@ where
     }
 
     let output = cmd.output().await.map_err(|err| {
-        ContractError::Git(format!(
-            "failed to spawn git in '{}': {err}",
-            cwd.display()
-        ))
+        ContractError::Git(format!("failed to spawn git in '{}': {err}", cwd.display()))
     })?;
 
     if !output.status.success() {
@@ -260,7 +255,10 @@ fn parse_git_prefix(raw_prefix: &str) -> PathBuf {
     prefix
 }
 
-async fn parse_git_workspace_output(cwd: &Path, stdout: &[u8]) -> ContractResult<Option<GitWorkspaceInfo>> {
+async fn parse_git_workspace_output(
+    cwd: &Path,
+    stdout: &[u8],
+) -> ContractResult<Option<GitWorkspaceInfo>> {
     let text = String::from_utf8_lossy(stdout);
     let mut lines = text.lines();
     if lines.next().map(str::trim) != Some("true") {
@@ -370,7 +368,10 @@ async fn resolve_git_workspace(dir: &Path) -> ContractResult<GitWorkspaceInfo> {
         })
 }
 
-async fn is_valid_worktree_for_common_dir(worktree_path: &Path, expected_common_dir: &Path) -> bool {
+async fn is_valid_worktree_for_common_dir(
+    worktree_path: &Path,
+    expected_common_dir: &Path,
+) -> bool {
     if !tokio::fs::try_exists(worktree_path).await.unwrap_or(false) {
         return false;
     }
@@ -389,8 +390,7 @@ fn append_exclude_line_once(existing: &str) -> Option<String> {
     {
         return None;
     }
-    let mut updated =
-        String::with_capacity(existing.len() + WORKSPACE_GIT_EXCLUDE_LINE.len() + 2);
+    let mut updated = String::with_capacity(existing.len() + WORKSPACE_GIT_EXCLUDE_LINE.len() + 2);
     updated.push_str(existing);
     if !updated.is_empty() && !updated.ends_with('\n') {
         updated.push('\n');
@@ -597,12 +597,14 @@ impl GitWorktreeDriver {
             ));
         }
         let rev = resolve_base_ref(trimmed_sha)?.to_owned();
-        let workspace_path = tokio::fs::canonicalize(workspace_root).await.map_err(|err| {
-            ContractError::Git(format!(
-                "failed to canonicalize workspace_root '{}': {err}",
-                workspace_root.display()
-            ))
-        })?;
+        let workspace_path = tokio::fs::canonicalize(workspace_root)
+            .await
+            .map_err(|err| {
+                ContractError::Git(format!(
+                    "failed to canonicalize workspace_root '{}': {err}",
+                    workspace_root.display()
+                ))
+            })?;
         let git_info = resolve_git_workspace(&workspace_path).await?;
         Ok((full_ref, rev, git_info))
     }
@@ -745,24 +747,23 @@ impl WorktreeDriver for GitWorktreeDriver {
         let stat_out = run_git(toplevel, ["diff", "--cached", "--stat"]).await?;
         let patch_out = run_git(toplevel, ["diff", "--cached"]).await?;
 
-        let diff_asset = if let Some(combined) =
-            combine_diff_output(&stat_out.stdout, &patch_out.stdout)
-        {
-            let producer = parse_producer_node_from_ref(hidden_ref);
-            let handle = self
-                .asset_store
-                .put_bytes(
-                    &combined,
-                    "diff.patch",
-                    AssetKind::Text,
-                    "text/x-diff",
-                    &producer,
-                )
-                .await?;
-            Some(handle)
-        } else {
-            None
-        };
+        let diff_asset =
+            if let Some(combined) = combine_diff_output(&stat_out.stdout, &patch_out.stdout) {
+                let producer = parse_producer_node_from_ref(hidden_ref);
+                let handle = self
+                    .asset_store
+                    .put_bytes(
+                        &combined,
+                        "diff.patch",
+                        AssetKind::Text,
+                        "text/x-diff",
+                        &producer,
+                    )
+                    .await?;
+                Some(handle)
+            } else {
+                None
+            };
 
         let commit_msg = format!("flow checkpoint {hidden_ref}");
         run_git(
@@ -958,9 +959,7 @@ impl WorktreeDriver for GitWorktreeDriver {
         )
         .await
         .map_err(|err| {
-            ContractError::Git(format!(
-                "failed to publish branch '{branch_name}': {err}"
-            ))
+            ContractError::Git(format!("failed to publish branch '{branch_name}': {err}"))
         })?;
         Ok(())
     }
@@ -1106,15 +1105,22 @@ mod tests {
             dup_err.to_string().contains("prometheon/test-branch"),
             "error must name branch: {dup_err}"
         );
-        let tip = run_git_stdout_trimmed(&main_repo, ["rev-parse", "refs/heads/prometheon/test-branch"]).await?;
+        let tip = run_git_stdout_trimmed(
+            &main_repo,
+            ["rev-parse", "refs/heads/prometheon/test-branch"],
+        )
+        .await?;
         assert_eq!(tip, snap1.commit_sha);
         driver
             .delete_branch(&linked_wt, "prometheon/test-branch", &snap1.commit_sha)
             .await?;
         assert!(
-            run_git(&main_repo, ["rev-parse", "--verify", "refs/heads/prometheon/test-branch"])
-                .await
-                .is_err()
+            run_git(
+                &main_repo,
+                ["rev-parse", "--verify", "refs/heads/prometheon/test-branch"]
+            )
+            .await
+            .is_err()
         );
 
         driver.release(&run_id, &n1).await?;

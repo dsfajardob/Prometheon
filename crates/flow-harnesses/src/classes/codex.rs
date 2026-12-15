@@ -87,7 +87,9 @@ fn parse_codex_json(
     source: StreamSource,
 ) -> Vec<HarnessStreamEvent> {
     match map.get("type").and_then(Value::as_str) {
-        Some("thread.started") => ev_conversation(first_non_empty_str(map, &["thread_id", "session_id"])),
+        Some("thread.started") => {
+            ev_conversation(first_non_empty_str(map, &["thread_id", "session_id"]))
+        }
         Some("turn.started" | "item.updated") => Vec::new(),
         Some("item.started") => parse_codex_item(map, trimmed, false),
         Some("item.completed") => parse_codex_item(map, trimmed, true),
@@ -149,16 +151,29 @@ fn parse_codex_item(
                     item.get("status").and_then(Value::as_str) != Some("failed")
                         && item.get("error").is_none_or(Value::is_null)
                 };
-                vec![HarnessStreamEvent::ToolResult { name, ok, summary, call_id }]
+                vec![HarnessStreamEvent::ToolResult {
+                    name,
+                    ok,
+                    summary,
+                    call_id,
+                }]
             } else {
-                vec![HarnessStreamEvent::ToolCall { name, summary, call_id }]
+                vec![HarnessStreamEvent::ToolCall {
+                    name,
+                    summary,
+                    call_id,
+                }]
             }
         }
         Some("error") if completed => error_events(item, trimmed),
         Some(other) => vec![HarnessStreamEvent::Unknown {
             kind: format!(
                 "{}:{other}",
-                if completed { "item.completed" } else { "item.started" }
+                if completed {
+                    "item.completed"
+                } else {
+                    "item.started"
+                }
             ),
         }],
         None => Vec::new(),

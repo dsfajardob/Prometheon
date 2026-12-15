@@ -152,11 +152,8 @@ fn take_stream_capture(capture: &Mutex<StreamCapture>) -> StreamCapture {
     }
 }
 
-async fn read_bounded<R>(
-    reader: Option<R>,
-    capture: Arc<Mutex<StreamCapture>>,
-    max_bytes: usize,
-) where
+async fn read_bounded<R>(reader: Option<R>, capture: Arc<Mutex<StreamCapture>>, max_bytes: usize)
+where
     R: AsyncRead + Unpin,
 {
     let Some(mut reader) = reader else {
@@ -326,7 +323,11 @@ mod tests {
 
         // Keep `writer` open so EOF never arrives; drain_reader_task must cut off and abort.
         assert!(drain_reader_task(task).await);
-        assert_eq!(Arc::strong_count(&capture), 1, "reader task must be aborted");
+        assert_eq!(
+            Arc::strong_count(&capture),
+            1,
+            "reader task must be aborted"
+        );
         let captured = take_stream_capture(&capture);
         assert_eq!(captured.bytes, b"partial before cutoff\n");
         assert!(!captured.truncated);

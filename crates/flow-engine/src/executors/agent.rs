@@ -445,10 +445,8 @@ impl NodeExecutor for AgentExecutor {
                     FlowValue::Workspace(prev_snap),
                 );
             } else {
-                let hidden_ref = format!(
-                    "refs/flows/{}/{}/iter_{}",
-                    req.run_id, node_id, iteration
-                );
+                let hidden_ref =
+                    format!("refs/flows/{}/{}/iter_{}", req.run_id, node_id, iteration);
                 let mut snap = match self.worktree_driver.checkpoint(wt_path, &hidden_ref).await {
                     Ok(snap) => snap,
                     Err(err) => {
@@ -582,13 +580,11 @@ async fn seal_log_file_if_present(
 
 #[must_use]
 fn extract_workspace_input(inputs: &BTreeMap<PortId, FlowValue>) -> Option<GitSnapshot> {
-    if let Some(FlowValue::Workspace(snap)) =
-        inputs.get(&PortId::from(ports::HARNESS_IN_WORKSPACE))
+    if let Some(FlowValue::Workspace(snap)) = inputs.get(&PortId::from(ports::HARNESS_IN_WORKSPACE))
     {
         return Some(snap.clone());
     }
-    if let Some(FlowValue::Workspace(snap)) =
-        inputs.get(&PortId::from(ports::HARNESS_IN_FEEDBACK))
+    if let Some(FlowValue::Workspace(snap)) = inputs.get(&PortId::from(ports::HARNESS_IN_FEEDBACK))
     {
         return Some(snap.clone());
     }
@@ -668,8 +664,7 @@ fn build_node_command_line(
 
     if let Some(FlowValue::Text(prompt_text)) = inputs.get(&PortId::from(ports::HARNESS_IN_PROMPT))
     {
-        vars.entry("brief")
-            .or_insert_with(|| prompt_text.clone());
+        vars.entry("brief").or_insert_with(|| prompt_text.clone());
         vars.entry("requirement")
             .or_insert_with(|| prompt_text.clone());
     }
@@ -740,7 +735,10 @@ mod tests {
     #[test]
     fn builds_command_line_with_expanded_prompt_args_scratch_and_stdin_templates() {
         let inputs = BTreeMap::from([
-            (PortId::from("prompt"), FlowValue::Text("Fix auth".to_owned())),
+            (
+                PortId::from("prompt"),
+                FlowValue::Text("Fix auth".to_owned()),
+            ),
             (PortId::from("topic"), FlowValue::Text("JWT".to_owned())),
         ]);
         let args = [
@@ -774,7 +772,12 @@ mod tests {
         assert_eq!(cmd.program, "fake-harness");
         assert_eq!(
             cmd.args,
-            vec!["--prompt", "Task: Fix auth about JWT (iter 2)", "--edit", "notes-coder-2.txt"]
+            vec![
+                "--prompt",
+                "Task: Fix auth about JWT (iter 2)",
+                "--edit",
+                "notes-coder-2.txt"
+            ]
         );
         assert_eq!(cmd.env, env);
         assert_eq!(cmd.scratch_files[0].contents, "run=run-1 iter=2");
@@ -796,7 +799,10 @@ mod tests {
             ("iteration".to_owned(), "999".to_owned()),
             ("topic".to_owned(), "static-topic".to_owned()),
         ]);
-        let inputs = BTreeMap::from([(PortId::from("topic"), FlowValue::Text("runtime-topic".to_owned()))]);
+        let inputs = BTreeMap::from([(
+            PortId::from("topic"),
+            FlowValue::Text("runtime-topic".to_owned()),
+        )]);
         let args = [
             "--sys".to_owned(),
             "Rules for {{project.name}}".to_owned(),

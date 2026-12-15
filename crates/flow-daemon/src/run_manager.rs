@@ -287,10 +287,7 @@ impl RunProjection {
                 continue;
             }
             current_iteration.insert(node.id.clone(), 0);
-            nodes.insert(
-                (node.id.clone(), 0),
-                default_node_snapshot(&node.id, 0),
-            );
+            nodes.insert((node.id.clone(), 0), default_node_snapshot(&node.id, 0));
         }
         Self {
             total_tokens: TokenUsage::default(),
@@ -353,12 +350,7 @@ pub struct DaemonEventSink {
 }
 
 impl DaemonEventSink {
-    fn new(
-        run_id: RunId,
-        flow: &FlowGraph,
-        db: WorkspaceDb,
-        cancel: CancellationToken,
-    ) -> Self {
+    fn new(run_id: RunId, flow: &FlowGraph, db: WorkspaceDb, cancel: CancellationToken) -> Self {
         let event_store = Arc::clone(db.event_store());
         Self {
             db,
@@ -834,7 +826,13 @@ impl RunManager {
     async fn resolve_workspace_project(
         &self,
         workspace_root: &Path,
-    ) -> Result<(Vec<AgentProfile>, Option<(Project, Vec<ProjectFlowBinding>)>), StartRunError> {
+    ) -> Result<
+        (
+            Vec<AgentProfile>,
+            Option<(Project, Vec<ProjectFlowBinding>)>,
+        ),
+        StartRunError,
+    > {
         let mut agents = self.daemon_db.list_agents().await?;
         let mut matched_entry = None;
         for entry in self.daemon_db.list_workspaces().await? {
@@ -854,13 +852,14 @@ impl RunManager {
 
         let store_opt = match self.workspaces.lookup(workspace_root).await? {
             WorkspaceLookup::Open(store) => Some(store),
-            WorkspaceLookup::Outdated(_) => Some(
-                self.workspaces
-                    .open(workspace_root)
-                    .await
-                    .map_err(|err| StartRunError::WorkspaceOpen(workspace_root.to_path_buf(), err))?,
-            ),
-            WorkspaceLookup::Unavailable(u) => return Err(StartRunError::Spec002(u.into_api_error())),
+            WorkspaceLookup::Outdated(_) => {
+                Some(self.workspaces.open(workspace_root).await.map_err(|err| {
+                    StartRunError::WorkspaceOpen(workspace_root.to_path_buf(), err)
+                })?)
+            }
+            WorkspaceLookup::Unavailable(u) => {
+                return Err(StartRunError::Spec002(u.into_api_error()));
+            }
             WorkspaceLookup::Uninitialized(_) => None,
         };
         let (record, bindings) = match &store_opt {
@@ -976,12 +975,12 @@ impl RunManager {
                         slot_assignments: HashMap::new(),
                         updated_at_utc_ms: project.updated_at_utc_ms,
                     });
-                let agents_hash: HashMap<AgentId, AgentProfile> =
-                    agents_list.iter().map(|a| (a.id.clone(), a.clone())).collect();
-                let harnesses = build_harness_overviews(
-                    self.harness_registry.descriptors(),
-                    detections,
-                );
+                let agents_hash: HashMap<AgentId, AgentProfile> = agents_list
+                    .iter()
+                    .map(|a| (a.id.clone(), a.clone()))
+                    .collect();
+                let harnesses =
+                    build_harness_overviews(self.harness_registry.descriptors(), detections);
                 let mut bound = bind_flow_config(
                     &config,
                     &binding,
@@ -1174,9 +1173,9 @@ impl RunManager {
                         Some(reason) => (RunStatus::Failed, Some(reason)),
                         None => (report.status, None),
                     };
-                    let branches_opt =
-                        (status == RunStatus::Succeeded && !report.result_branches.is_empty())
-                            .then_some(report.result_branches.as_slice());
+                    let branches_opt = (status == RunStatus::Succeeded
+                        && !report.result_branches.is_empty())
+                    .then_some(report.result_branches.as_slice());
                     if let Err(err) = db
                         .update_run_terminal(
                             &run_id,
@@ -1467,7 +1466,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn event_append_failure_cancels_and_fails_run() -> Result<(), Box<dyn std::error::Error>> {
+    async fn event_append_failure_cancels_and_fails_run() -> Result<(), Box<dyn std::error::Error>>
+    {
         let tmp = tempfile::TempDir::new()?;
         let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
         let flow = FlowGraph {
@@ -1505,7 +1505,10 @@ mod tests {
         let reason = sink
             .event_write_failure()
             .ok_or("expected recorded event write failure")?;
-        assert!(reason.contains("record could not be written"), "reason: {reason}");
+        assert!(
+            reason.contains("record could not be written"),
+            "reason: {reason}"
+        );
 
         // Coordinator emits Cancelled upon observing cancellation; sink converts it to Failed.
         sink.emit(RunEvent::RunStateChanged {

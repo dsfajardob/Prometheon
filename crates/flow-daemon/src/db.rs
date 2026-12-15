@@ -1241,20 +1241,34 @@ mod tests {
             ui_meta: None,
         };
         let run_id = RunId::from("run-orphan-retry");
-        ws_db.insert_run(&run_id, &flow, RunStatus::Running, 100).await?;
+        ws_db
+            .insert_run(&run_id, &flow, RunStatus::Running, 100)
+            .await?;
 
         sqlx::query("CREATE TRIGGER block_events BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'disk full'); END")
             .execute(ws_db.pool())
             .await?;
-        assert!(ws_db.fail_orphaned_runs(&HashSet::new(), "daemon stopped").await.is_err());
+        assert!(
+            ws_db
+                .fail_orphaned_runs(&HashSet::new(), "daemon stopped")
+                .await
+                .is_err()
+        );
         let status: String = sqlx::query_scalar("SELECT status FROM runs WHERE id = ?1")
             .bind(run_id.as_str())
             .fetch_one(ws_db.pool())
             .await?;
-        assert_eq!(status, "Running", "run must remain non-terminal when event append fails");
+        assert_eq!(
+            status, "Running",
+            "run must remain non-terminal when event append fails"
+        );
 
-        sqlx::query("DROP TRIGGER block_events").execute(ws_db.pool()).await?;
-        let failed = ws_db.fail_orphaned_runs(&HashSet::new(), "daemon stopped").await?;
+        sqlx::query("DROP TRIGGER block_events")
+            .execute(ws_db.pool())
+            .await?;
+        let failed = ws_db
+            .fail_orphaned_runs(&HashSet::new(), "daemon stopped")
+            .await?;
         assert_eq!(failed, vec![run_id.clone()]);
         let status_after: String = sqlx::query_scalar("SELECT status FROM runs WHERE id = ?1")
             .bind(run_id.as_str())
@@ -1263,7 +1277,14 @@ mod tests {
         assert_eq!(status_after, "Failed");
         let events = ws_db
             .event_store()
-            .replay(&flow_contracts::EventFilter { session_id: None, run_id: Some(run_id) }, 0, 10)
+            .replay(
+                &flow_contracts::EventFilter {
+                    session_id: None,
+                    run_id: Some(run_id),
+                },
+                0,
+                10,
+            )
             .await?;
         assert_eq!(events.len(), 1);
         Ok(())

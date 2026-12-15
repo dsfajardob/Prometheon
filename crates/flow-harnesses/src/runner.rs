@@ -440,7 +440,12 @@ fn finalize_capture_state(
 ) -> StreamSummary {
     let mut captured = std::mem::take(&mut *lock_capture_state(state));
     if !captured.pending_line.is_empty() {
-        process_parsed_line(&mut captured.summary, harness, stream, &captured.pending_line);
+        process_parsed_line(
+            &mut captured.summary,
+            harness,
+            stream,
+            &captured.pending_line,
+        );
     }
     captured.summary
 }
@@ -770,11 +775,25 @@ mod tests {
             Some(PathBuf::from("run.txt"))
         );
         for invalid in [
-            "", "   ", " cfg/run.txt", "cfg/run.txt ", " cfg/run.txt ", "\tcfg/run.txt", ".",
-            "../escape.json", "nested/../../escape.json", "nested\\..\\escape.json", "a\0b",
-            "/etc/passwd", "\\Windows\\System32", "C:\\escape.txt",
+            "",
+            "   ",
+            " cfg/run.txt",
+            "cfg/run.txt ",
+            " cfg/run.txt ",
+            "\tcfg/run.txt",
+            ".",
+            "../escape.json",
+            "nested/../../escape.json",
+            "nested\\..\\escape.json",
+            "a\0b",
+            "/etc/passwd",
+            "\\Windows\\System32",
+            "C:\\escape.txt",
         ] {
-            assert!(validate_scratch_relative_path(invalid).is_err(), "accepted '{invalid}'");
+            assert!(
+                validate_scratch_relative_path(invalid).is_err(),
+                "accepted '{invalid}'"
+            );
         }
 
         let tmp = tempfile::TempDir::new()?;
@@ -837,15 +856,31 @@ mod tests {
         std::fs::create_dir_all(&workdir)?;
 
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let provider_script = manifest.join("../../tests/fixtures/fake-cli-provider.mjs").canonicalize()?;
-        let stream_fixture = manifest.join("../../tests/fixtures/streams/opencode.jsonl").canonicalize()?;
+        let provider_script = manifest
+            .join("../../tests/fixtures/fake-cli-provider.mjs")
+            .canonicalize()?;
+        let stream_fixture = manifest
+            .join("../../tests/fixtures/streams/opencode.jsonl")
+            .canonicalize()?;
         let shim_path = if cfg!(windows) {
             let path = bin_dir.join("opencode.cmd");
-            std::fs::write(&path, format!("@echo off\r\nnode \"{}\" --provider opencode --no-deliverable %*\r\n", provider_script.display()))?;
+            std::fs::write(
+                &path,
+                format!(
+                    "@echo off\r\nnode \"{}\" --provider opencode --no-deliverable %*\r\n",
+                    provider_script.display()
+                ),
+            )?;
             path
         } else {
             let path = bin_dir.join("opencode");
-            std::fs::write(&path, format!("#!/usr/bin/env sh\nexec node '{}' --provider opencode --no-deliverable \"$@\"\n", provider_script.display()))?;
+            std::fs::write(
+                &path,
+                format!(
+                    "#!/usr/bin/env sh\nexec node '{}' --provider opencode --no-deliverable \"$@\"\n",
+                    provider_script.display()
+                ),
+            )?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -883,7 +918,13 @@ mod tests {
             .await?;
 
         assert_eq!(outcome.exit_code, 0);
-        assert_eq!(outcome.token_usage, TokenUsage { input_tokens: 150, output_tokens: 45 });
+        assert_eq!(
+            outcome.token_usage,
+            TokenUsage {
+                input_tokens: 150,
+                output_tokens: 45
+            }
+        );
         assert_eq!(outcome.stdout_text, "OpenCode stream parsed.");
 
         let mut system_reports = String::new();
@@ -892,8 +933,12 @@ mod tests {
                 system_reports.push_str(&String::from_utf8_lossy(&chunk.bytes));
             }
         }
-        let expected_report = "[harness] 2 unknown stream event(s): telemetry_heartbeat=1, trace_alpha=1";
-        assert!(system_reports.contains(expected_report), "got '{system_reports}'");
+        let expected_report =
+            "[harness] 2 unknown stream event(s): telemetry_heartbeat=1, trace_alpha=1";
+        assert!(
+            system_reports.contains(expected_report),
+            "got '{system_reports}'"
+        );
         assert!(std::fs::read_to_string(&log_file)?.contains(expected_report));
         Ok(())
     }
@@ -921,13 +966,19 @@ mod tests {
             Arc::clone(&capture),
         ));
 
-        writer.write_all(b"line before cutoff\npartial tail").await?;
+        writer
+            .write_all(b"line before cutoff\npartial tail")
+            .await?;
         writer.flush().await?;
         tokio::time::sleep(Duration::from_millis(20)).await;
 
         // Keep `writer` alive so EOF never arrives; drain_reader_task must time out and abort.
         assert!(drain_reader_task(task).await);
-        assert_eq!(Arc::strong_count(&capture), 1, "reader task must be aborted");
+        assert_eq!(
+            Arc::strong_count(&capture),
+            1,
+            "reader task must be aborted"
+        );
         let summary = finalize_capture_state(&capture, None, LogStream::Stdout);
         assert_eq!(summary.text, "line before cutoff\npartial tail");
 
