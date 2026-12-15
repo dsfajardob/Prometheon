@@ -11,7 +11,7 @@ import type {
   AgentProfile,
   CreateAgentProfileRequest,
   DetectedProvider,
-  EffortLevel,
+  EffortId,
   ExecuteHarnessCommandRequest,
   ExecuteHarnessCommandResponse,
   HarnessClassDescriptor,
@@ -137,7 +137,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     const onSelect = vi.fn<(a: AgentProfile) => void>();
     const onQuickModelChange =
       vi.fn<
-        (a: AgentProfile, nextModel: string, nextEffort: EffortLevel | null) => void
+        (a: AgentProfile, nextModel: string, nextEffort: EffortId | null) => void
       >();
 
     const { rerender } = render(

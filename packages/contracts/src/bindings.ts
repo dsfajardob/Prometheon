@@ -22,9 +22,9 @@ export type AgentConfigFile = {
 	category: AgentCategory,
 	backing_kind?: AgentBackingKind | null,
 	harness_class: string,
-	provider: CliProviderId,
+	provider: HarnessId,
 	model: string,
-	effort?: EffortLevel | null,
+	effort?: EffortId | null,
 	system_prompt: string,
 	main_prompt: string,
 	output_contract: OutputContract,
@@ -65,7 +65,7 @@ export type AgentId = string;
 export type AgentInvocation = {
 	/**  Model id from the harness catalog. `None` means the CLI's own default. */
 	model?: string | null,
-	effort?: EffortLevel | null,
+	effort?: EffortId | null,
 	system_prompt: string,
 	prompt: string,
 	conversation: ConversationMode,
@@ -81,8 +81,6 @@ export type AgentInvocation = {
 	mcp_servers: McpServerSpec[],
 	/**  A folder that exists only for this run. Files the command line needs go here. */
 	scratch_dir: string,
-	/**  Extra CLI arguments from the agent definition, appended as they are. */
-	extra_args: string[],
 };
 
 /**
@@ -125,7 +123,7 @@ export type AgentProfile = {
 	updated_at_utc_ms: number,
 };
 
-export type AgentRuntimeConfig = { runtime_kind: "cli_harness"; provider: CliProviderId; model: string; effort?: EffortLevel | null; system_prompt: string; main_prompt: string; tools: ToolPermissions } | 
+export type AgentRuntimeConfig = { runtime_kind: "cli_harness"; provider: HarnessId; model: string; effort?: EffortId | null; system_prompt: string; main_prompt: string; tools: ToolPermissions } | 
 /**  Reserved for SPEC-003+ (`uv run` Python custom agents; hidden in SPEC-002 form) */
 { runtime_kind: "custom_program"; source_path: string; approved_hash?: string | null; recognized_framework?: string | null; enabled: boolean };
 
@@ -267,7 +265,7 @@ export type CardWorktree = {
 export type CatalogModel = {
 	id: string,
 	label: string,
-	supported_efforts: EffortLevel[],
+	supported_efforts: EffortId[],
 };
 
 /**  What a folder's check command did. Gathered by the daemon, judged by the pure check. */
@@ -289,8 +287,6 @@ export type CheckDirectoryResponse = {
 	is_writable_on_disk: boolean,
 	git_branch?: string | null,
 };
-
-export type CliProviderId = "ClaudeCode" | "Codex" | "Antigravity" | "Pi" | "Hermes" | "OpenCode";
 
 export type CommitAuthorMode = "KeepAgentName" | "UseGitConfig";
 
@@ -446,12 +442,9 @@ export type DeliveryRecord = {
 	delivered_at_utc_ms: number,
 };
 
-/**
- *  Superseded by `HarnessDetection` and `HarnessDescriptor` (`harness.rs`); removed with the
- *  closed provider enum in task FND-13.
- */
+/**  Superseded by `HarnessDetection` and `HarnessDescriptor` (`harness.rs`). */
 export type DetectedProvider = {
-	id: CliProviderId,
+	id: HarnessId,
 	display_name: string,
 	binary_name: string,
 	installed: boolean,
@@ -493,8 +486,6 @@ export type EdgeKind = "Forward" | "LoopBack";
  */
 export type EffortId = string;
 
-export type EffortLevel = "Low" | "Medium" | "High" | "Max";
-
 /**
  *  Changes to the environment a subprocess inherits from the user. The values are run facts
  *  (ids, paths, switches that silence colors or pagers), never the user's credentials: the CLI
@@ -525,7 +516,7 @@ export type ExecuteHarnessCommandRequest = {
 
 export type ExecuteHarnessCommandResponse = {
 	agent_id: AgentId,
-	provider: CliProviderId,
+	provider: HarnessId,
 	harness_class: string,
 	command: string,
 	invoked_cli: string,
@@ -862,12 +853,9 @@ export type HarnessCapabilities = {
 	asset_generation: boolean,
 };
 
-/**
- *  Superseded by `HarnessDescriptor` (`harness.rs`); removed with the closed provider enum in
- *  task FND-13.
- */
+/**  Superseded by `HarnessDescriptor` (`harness.rs`). */
 export type HarnessClassDescriptor = {
-	provider: CliProviderId,
+	provider: HarnessId,
 	class_name: string,
 	display_name: string,
 	binary_name: string,

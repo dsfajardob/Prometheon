@@ -19,10 +19,10 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, AgentRuntimeConfig, ApiErrorEnvelope, CliProviderId, CopySpecToProjectRequest,
+    AgentProfile, AgentRuntimeConfig, ApiErrorEnvelope, CopySpecToProjectRequest,
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider, EffortLevel,
-    FlowTemplate, FolderAccessMode, InvocationBudgets, LinkedFolderInput, NodeRunStatus,
+    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider, EffortId, FlowTemplate,
+    FolderAccessMode, HarnessId, InvocationBudgets, LinkedFolderInput, NodeRunStatus,
     OutputContract, Project, ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
     ProjectSpecSummary, RunDetailsResponse, RunSingleAgentFlowRequest, RunStatus, StartRunResponse,
     ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
@@ -238,9 +238,9 @@ struct AgentDraft<'a> {
     project_id: Option<ProjectId>,
     name: &'a str,
     role: &'a str,
-    provider: CliProviderId,
+    provider: &'a str,
     model: &'a str,
-    effort: Option<EffortLevel>,
+    effort: Option<&'a str>,
     system_prompt: &'a str,
     main_prompt: &'a str,
     output_contract: OutputContract,
@@ -254,9 +254,9 @@ impl AgentDraft<'_> {
             role: self.role.to_owned(),
             avatar_cas_hash: None,
             runtime: AgentRuntimeConfig::CliHarness {
-                provider: self.provider,
+                provider: HarnessId::new(self.provider),
                 model: self.model.to_owned(),
-                effort: self.effort,
+                effort: self.effort.map(EffortId::new),
                 system_prompt: self.system_prompt.to_owned(),
                 main_prompt: self.main_prompt.to_owned(),
                 tools: default_tools(),
@@ -325,12 +325,23 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
 
     assert_eq!(status, StatusCode::CREATED);
     assert!(git_project.id.as_str().starts_with("prj_"));
-    assert_eq!(git_project.root_path, tokio::fs::canonicalize(&git_dir).await?);
+    assert_eq!(
+        git_project.root_path,
+        tokio::fs::canonicalize(&git_dir).await?
+    );
     assert_eq!(git_project.asset_output_subdir, ".");
     assert_eq!(git_project.core_instruction, DEFAULT_CORE_INSTRUCTION);
     assert!(git_project.core_instruction.contains("## Global rules"));
-    assert!(git_project.core_instruction.contains("## Architecture guidelines"));
-    assert!(git_project.core_instruction.contains("## Working with the folders"));
+    assert!(
+        git_project
+            .core_instruction
+            .contains("## Architecture guidelines")
+    );
+    assert!(
+        git_project
+            .core_instruction
+            .contains("## Working with the folders")
+    );
     assert_eq!(git_project.linked_folders.len(), 1);
     let primary = git_project
         .linked_folders
@@ -821,7 +832,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
     assert_eq!(providers.len(), 6);
     let claude_prov = providers
         .iter()
-        .find(|p| p.id == CliProviderId::ClaudeCode)
+        .find(|p| p.id.as_str() == "ClaudeCode")
         .ok_or("missing ClaudeCode provider")?;
     assert!(claude_prov.installed);
     assert_eq!(claude_prov.version.as_deref(), Some("claude 2.1.0-fake"));
@@ -866,9 +877,9 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
                 project_id: None,
                 name: "Code Builder",
                 role: "Senior Engineer",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
-                effort: Some(EffortLevel::High),
+                effort: Some("high"),
                 system_prompt: "You are a disciplined Rust engineer.",
                 main_prompt: "Workspace {{project.name}} task: {{brief}}",
                 output_contract: OutputContract::Code {
@@ -909,8 +920,8 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
     .await?;
     assert_eq!(run_status, StatusCode::ACCEPTED);
 
-    let details = poll_run_until_terminal(&daemon, started.run_id.as_str(), Duration::from_secs(15))
-        .await?;
+    let details =
+        poll_run_until_terminal(&daemon, started.run_id.as_str(), Duration::from_secs(15)).await?;
     assert_eq!(details.summary.status, RunStatus::Succeeded);
     assert_eq!(details.summary.total_tokens.input_tokens, 210);
     assert_eq!(details.summary.total_tokens.output_tokens, 75);
@@ -969,9 +980,12 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
     )
     .await?;
     assert_eq!(spec_run_status, StatusCode::ACCEPTED);
-    let spec_run_details =
-        poll_run_until_terminal(&daemon, spec_started.run_id.as_str(), Duration::from_secs(15))
-            .await?;
+    let spec_run_details = poll_run_until_terminal(
+        &daemon,
+        spec_started.run_id.as_str(),
+        Duration::from_secs(15),
+    )
+    .await?;
     assert_eq!(spec_run_details.summary.status, RunStatus::Succeeded);
     let spec_deliverable = tokio::fs::read_to_string(project_dir.join("agent-output.md")).await?;
     assert!(spec_deliverable.contains("Requirement: zero orchestrator metadata in root_path."));
@@ -1000,7 +1014,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
                 project_id: None,
                 name: "Asset Maker",
                 role: "3D Artist",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
                 effort: None,
                 system_prompt: "Produce clean standalone assets.",
@@ -1042,9 +1056,12 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
     .await?;
     assert_eq!(asset_run_status, StatusCode::ACCEPTED);
 
-    let asset_details =
-        poll_run_until_terminal(&daemon, asset_started.run_id.as_str(), Duration::from_secs(15))
-            .await?;
+    let asset_details = poll_run_until_terminal(
+        &daemon,
+        asset_started.run_id.as_str(),
+        Duration::from_secs(15),
+    )
+    .await?;
     assert_eq!(asset_details.summary.status, RunStatus::Succeeded);
 
     assert_eq!(
@@ -1068,7 +1085,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
         send_json(&daemon, Method::GET, "/api/providers?refresh=true", None).await?;
     let codex_cached = still_cached
         .iter()
-        .find(|p| p.id == CliProviderId::Codex)
+        .find(|p| p.id.as_str() == "Codex")
         .ok_or("missing Codex provider in cache")?;
     assert!(!codex_cached.installed);
 
@@ -1076,7 +1093,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
         send_json(&daemon, Method::POST, "/api/providers/refresh", None).await?;
     let codex = refreshed
         .iter()
-        .find(|p| p.id == CliProviderId::Codex)
+        .find(|p| p.id.as_str() == "Codex")
         .ok_or("missing Codex provider")?;
     assert!(codex.installed);
     assert_eq!(codex.version.as_deref(), Some("codex 0.114.0-fake"));
@@ -1108,9 +1125,9 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
                 project_id: None,
                 name: "Codex Worker",
                 role: "Engineer",
-                provider: CliProviderId::Codex,
+                provider: "Codex",
                 model: "gpt-5.4",
-                effort: Some(EffortLevel::High),
+                effort: Some("high"),
                 system_prompt: "System",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Code {
@@ -1130,7 +1147,7 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
         "expected provider_not_installed, got {uninst_err:?}"
     );
 
-    // 2. Catalog model without Max (`claude-sonnet-4-6`) rejects EffortLevel::Max with 422 on runtime.effort
+    // 2. Catalog model without "max" (`claude-sonnet-4-6`) rejects effort "max" with 422 on runtime.effort
     let (effort_status, effort_err): (StatusCode, ApiErrorEnvelope) = send_json(
         &daemon,
         Method::POST,
@@ -1140,9 +1157,9 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
                 project_id: None,
                 name: "Overpowered Sonnet",
                 role: "Engineer",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
-                effort: Some(EffortLevel::Max),
+                effort: Some("max"),
                 system_prompt: "System",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Code {
@@ -1162,7 +1179,7 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
         "expected unsupported_effort, got {effort_err:?}"
     );
 
-    // 3. Custom free-text model allows EffortLevel::Max
+    // 3. Custom free-text model allows effort "max"
     let (custom_status, custom_agent): (StatusCode, AgentProfile) = send_json(
         &daemon,
         Method::POST,
@@ -1172,9 +1189,9 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
                 project_id: None,
                 name: "Custom Model Agent",
                 role: "Researcher",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-experimental-preview-2026",
-                effort: Some(EffortLevel::Max),
+                effort: Some("max"),
                 system_prompt: "System",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Text {
@@ -1198,9 +1215,9 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
                 project_id: None,
                 name: "Unsafe Writer",
                 role: "Writer",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
-                effort: Some(EffortLevel::Medium),
+                effort: Some("medium"),
                 system_prompt: "System",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Text {
@@ -1231,9 +1248,9 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
                 project_id: None,
                 name: " Architect ",
                 role: " Principal Architect ",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-opus-4-6",
-                effort: Some(EffortLevel::Max),
+                effort: Some("max"),
                 system_prompt: "Design cleanly.",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Text {
@@ -1257,9 +1274,9 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
                 project_id: None,
                 name: "architect",
                 role: "Duplicate Role",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-opus-4-6",
-                effort: Some(EffortLevel::High),
+                effort: Some("high"),
                 system_prompt: "Design cleanly.",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Text {
@@ -1327,9 +1344,9 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
                 project_id: Some(project.id.clone()),
                 name: "Local Helper",
                 role: "Helper",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
-                effort: Some(EffortLevel::Low),
+                effort: Some("low"),
                 system_prompt: "Help",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Data { json_schema: None },
@@ -1423,9 +1440,9 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
                 project_id: None,
                 name: "Spec Author",
                 role: "Technical Writer",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
-                effort: Some(EffortLevel::Medium),
+                effort: Some("medium"),
                 system_prompt: "Write specs.",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Text {
@@ -1446,9 +1463,9 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
                 project_id: None,
                 name: "Rust Developer",
                 role: "Systems Engineer",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-opus-4-6",
-                effort: Some(EffortLevel::High),
+                effort: Some("high"),
                 system_prompt: "Write Rust.",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Code {
@@ -1466,10 +1483,7 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
     let (bad_bind_status, bad_bind_err): (StatusCode, ApiErrorEnvelope) = send_json(
         &daemon,
         Method::PUT,
-        &format!(
-            "/api/projects/{}/flows/tpl_software_factory",
-            project.id
-        ),
+        &format!("/api/projects/{}/flows/tpl_software_factory", project.id),
         Some(serde_json::to_value(UpdateFlowBindingRequest {
             slot_assignments: invalid_slots,
         })?),
@@ -1490,10 +1504,7 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
     let (ok_bind_status, updated_view): (StatusCode, ProjectFlowView) = send_json(
         &daemon,
         Method::PUT,
-        &format!(
-            "/api/projects/{}/flows/tpl_software_factory",
-            project.id
-        ),
+        &format!("/api/projects/{}/flows/tpl_software_factory", project.id),
         Some(serde_json::to_value(UpdateFlowBindingRequest {
             slot_assignments: valid_slots,
         })?),
@@ -1538,10 +1549,7 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
     let (fanout_bind_status, fanout_view): (StatusCode, ProjectFlowView) = send_json(
         &daemon,
         Method::PUT,
-        &format!(
-            "/api/projects/{}/flows/tpl_parallel_fanout",
-            project.id
-        ),
+        &format!("/api/projects/{}/flows/tpl_parallel_fanout", project.id),
         Some(serde_json::to_value(UpdateFlowBindingRequest {
             slot_assignments: fanout_slots,
         })?),
@@ -1583,10 +1591,7 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
     let (unbind_fanout_status, _): (StatusCode, ProjectFlowView) = send_json(
         &daemon,
         Method::PUT,
-        &format!(
-            "/api/projects/{}/flows/tpl_parallel_fanout",
-            project.id
-        ),
+        &format!("/api/projects/{}/flows/tpl_parallel_fanout", project.id),
         Some(serde_json::to_value(UpdateFlowBindingRequest {
             slot_assignments: HashMap::new(),
         })?),
@@ -1629,10 +1634,7 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
     let (unbind_status, _): (StatusCode, ProjectFlowView) = send_json(
         &daemon,
         Method::PUT,
-        &format!(
-            "/api/projects/{}/flows/tpl_software_factory",
-            project.id
-        ),
+        &format!("/api/projects/{}/flows/tpl_software_factory", project.id),
         Some(serde_json::to_value(UpdateFlowBindingRequest {
             slot_assignments: HashMap::new(),
         })?),
@@ -1745,7 +1747,11 @@ async fn run_project_flow_executes_arbitrary_disk_flow_definition() -> TestResul
     tokio::fs::create_dir_all(&bin_dir).await?;
     tokio::fs::create_dir_all(&project_dir).await?;
 
-    install_fake_cli_shim(&bin_dir, "claude", &["--tokens-in", "40", "--tokens-out", "20"])?;
+    install_fake_cli_shim(
+        &bin_dir,
+        "claude",
+        &["--tokens-in", "40", "--tokens-out", "20"],
+    )?;
     let custom_def = serde_json::json!({
         "schema_version": 1,
         "flow_id": "flw_custom_two_step",
@@ -1825,9 +1831,9 @@ async fn run_project_flow_executes_arbitrary_disk_flow_definition() -> TestResul
                 project_id: None,
                 name: "Step Writer",
                 role: "Author",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
-                effort: Some(EffortLevel::Low),
+                effort: Some("low"),
                 system_prompt: "Write concise steps.",
                 main_prompt: "{{brief}}",
                 output_contract: OutputContract::Text {
@@ -1846,7 +1852,11 @@ async fn run_project_flow_executes_arbitrary_disk_flow_definition() -> TestResul
         None,
     )
     .await?;
-    assert!(listed.iter().any(|f| f.template.id.as_str() == "flw_custom_two_step"));
+    assert!(
+        listed
+            .iter()
+            .any(|f| f.template.id.as_str() == "flw_custom_two_step")
+    );
 
     let mut slots = HashMap::new();
     slots.insert("draft_slot".to_owned(), writer.id.clone());
@@ -1866,7 +1876,10 @@ async fn run_project_flow_executes_arbitrary_disk_flow_definition() -> TestResul
     let (run_status, started): (StatusCode, StartRunResponse) = send_json(
         &daemon,
         Method::POST,
-        &format!("/api/projects/{}/flows/flw_custom_two_step/runs", project.id),
+        &format!(
+            "/api/projects/{}/flows/flw_custom_two_step/runs",
+            project.id
+        ),
         Some(serde_json::to_value(RunSingleAgentFlowRequest {
             brief: "Run custom definition".to_owned(),
             spec_id: None,
@@ -1922,7 +1935,7 @@ async fn setup_binding_fixture_daemon(
                 project_id: None,
                 name: agent_name,
                 role: "Engineer",
-                provider: CliProviderId::ClaudeCode,
+                provider: "ClaudeCode",
                 model: "claude-sonnet-4-6",
                 effort: None,
                 system_prompt: "Work.",
@@ -1964,7 +1977,10 @@ async fn single_agent_definition_preserves_existing_flw_single_agent_bindings() 
         .find(|v| v.template.id.as_str() == "flw_single_agent")
         .ok_or("missing flw_single_agent view")?;
     assert!(single.ready_to_run);
-    assert_eq!(single.binding.slot_assignments.get("worker"), Some(&agent.id));
+    assert_eq!(
+        single.binding.slot_assignments.get("worker"),
+        Some(&agent.id)
+    );
     daemon.shutdown().await;
     Ok(())
 }

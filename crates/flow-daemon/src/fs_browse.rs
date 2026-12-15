@@ -133,10 +133,7 @@ async fn browse_directory_impl(
             vec![FieldValidationError {
                 field: "path".to_owned(),
                 code: "invalid_directory".to_owned(),
-                message: format!(
-                    "Cannot read directory '{}': {err}",
-                    current_path.display()
-                ),
+                message: format!("Cannot read directory '{}': {err}", current_path.display()),
             }],
         )
     })?;

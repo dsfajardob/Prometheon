@@ -11,13 +11,13 @@ use crate::{
     AssetHandle, AssetKind, AttentionItem, AttentionKind, Blake3Hash, BoardColumn,
     BreakReason, BrowseDirectoryResponse, CancelRunResponse, CardId, CardSize, CardWorktree,
     CatalogModel, CheckCommandEvidence, CheckDirectoryRequest, CheckDirectoryResponse,
-    CliProviderId, CommitAuthorMode, ComposedPromptPart,
+    CommitAuthorMode, ComposedPromptPart,
     ComposedSystemPrompt, ContextMode, ConversationMode, CopySpecToProjectRequest,
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
     CreateProjectRequest, CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
     CreateSessionTurnInput, CutRunReason, DataPredicate, DeliverRequest, DeliveryId,
     DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DetectedProvider, DiffFileStat,
-    DiffFileStatus, DiffSummary, DisabledNodeRef, EdgeInteraction, EdgeKind, EffortId, EffortLevel,
+    DiffFileStatus, DiffSummary, DisabledNodeRef, EdgeInteraction, EdgeKind, EffortId,
     EnvChanges, EventFilter, EventPayload, ExecuteHarnessCommandRequest,
     ExecuteHarnessCommandResponse, ExecutionContext, FieldValidationError, FindingSeverity,
     FlowAgentBindingDef, FlowConfigFile, FlowConfigFileDocument, FlowConnectionDef, FlowEdge,
@@ -107,8 +107,6 @@ pub fn collect_types() -> Types {
         .register::<FlowSlotLoopBack>()
         .register::<FlowTemplate>()
         .register::<ProjectFlowBinding>()
-        .register::<CliProviderId>()
-        .register::<EffortLevel>()
         .register::<CatalogModel>()
         .register::<DetectedProvider>()
         .register::<ToolPermissions>()

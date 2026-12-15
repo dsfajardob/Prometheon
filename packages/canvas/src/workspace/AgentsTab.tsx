@@ -1,18 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
-import { ALL_CLI_PROVIDER_IDS } from '@prometheon/contracts';
 import type {
   AgentCategory,
   AgentConfigFileDocument,
   AgentId,
   AgentProfile,
-  CliProviderId,
   CreateAgentProfileRequest,
   DetectedProvider,
-  EffortLevel,
+  EffortId,
   ExecuteHarnessCommandRequest,
   ExecuteHarnessCommandResponse,
   HarnessClassDescriptor,
+  HarnessId,
   OutputContract,
   ProjectId,
   UpdateAgentProfileRequest,
@@ -21,6 +20,7 @@ import {
   Spec002ApiError,
   buildAgentConfigFileDocument,
   defaultDefinitionRegistry,
+  formatUnknownHarnessLabel,
   getHarnessClass,
   listCliHarnessClasses,
   mapApiErrorsToFields,
@@ -34,7 +34,6 @@ import {
   InsideAgentEditor,
   createDefaultAgentUiMetadata,
   getAgentCategoryMeta,
-  getDefaultProviderDisplayName,
 } from '@prometheon/nodes';
 import {
   ActionMenu,
@@ -141,32 +140,48 @@ const CHAT_PROMPT_SUGGESTIONS: readonly string[] = [
 
 function buildProviderStripEntries(
   providers: readonly DetectedProvider[],
+  descriptors: readonly HarnessClassDescriptor[],
 ): readonly ProviderStripEntry[] {
-  return ALL_CLI_PROVIDER_IDS.map((id) => {
-    const matched = providers.find((provider) => provider.id === id);
-    if (matched !== undefined) {
-      return {
-        id,
+  const seen = new Set<string>();
+  const entries: ProviderStripEntry[] = [];
+
+  for (const matched of providers) {
+    seen.add(matched.id);
+    const desc = descriptors.find((item) => item.provider === matched.id);
+    entries.push({
+      id: matched.id,
+      displayName:
+        matched.display_name.trim().length > 0
+          ? matched.display_name
+          : desc !== undefined && desc.display_name.trim().length > 0
+            ? desc.display_name
+            : matched.id,
+      installed: matched.installed,
+      version:
+        matched.version !== undefined &&
+        matched.version !== null &&
+        matched.version.trim().length > 0
+          ? matched.version.trim()
+          : null,
+    });
+  }
+
+  for (const desc of descriptors) {
+    if (!seen.has(desc.provider)) {
+      seen.add(desc.provider);
+      entries.push({
+        id: desc.provider,
         displayName:
-          matched.display_name.trim().length > 0
-            ? matched.display_name
-            : getDefaultProviderDisplayName(id),
-        installed: matched.installed,
-        version:
-          matched.version !== undefined &&
-          matched.version !== null &&
-          matched.version.trim().length > 0
-            ? matched.version.trim()
-            : null,
-      };
+          desc.display_name.trim().length > 0
+            ? desc.display_name
+            : desc.provider,
+        installed: false,
+        version: null,
+      });
     }
-    return {
-      id,
-      displayName: getDefaultProviderDisplayName(id),
-      installed: false,
-      version: null,
-    };
-  });
+  }
+
+  return entries;
 }
 
 /** `claude 2.1.0` -> `2.1.0`: the pill already names the CLI. */
@@ -256,33 +271,43 @@ function filterAgentsByScope(
   }
 }
 
-function resolveProviderFromDescription(
-  lowerText: string,
-  providers: readonly DetectedProvider[],
-): CliProviderId {
-  const candidates: ReadonlyArray<{
-    readonly keywords: readonly string[];
-    readonly provider: CliProviderId;
-  }> = [
-    { keywords: ['claude'], provider: 'ClaudeCode' },
-    { keywords: ['codex', 'gpt', 'openai'], provider: 'Codex' },
-    { keywords: ['antigravity', 'gemini', 'agy'], provider: 'Antigravity' },
-    { keywords: ['opencode'], provider: 'OpenCode' },
-    { keywords: ['hermes'], provider: 'Hermes' },
-    { keywords: ['pi '], provider: 'Pi' },
-  ];
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function providerMatchesDescription(
+  description: string,
+  provider: DetectedProvider,
+): boolean {
+  const candidates = new Set<string>([
+    provider.id.trim(),
+    provider.binary_name.trim(),
+    provider.display_name.trim(),
+  ]);
 
   for (const candidate of candidates) {
-    if (candidate.keywords.some((kw) => lowerText.includes(kw))) {
-      const matched = providers.find((p) => p.id === candidate.provider);
-      if (matched !== undefined && matched.installed) {
-        return candidate.provider;
-      }
+    if (candidate.length === 0) {
+      continue;
+    }
+    if (new RegExp(`(?<!\\w)${escapeRegExp(candidate)}(?!\\w)`, 'i').test(description)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveProviderFromDescription(
+  description: string,
+  providers: readonly DetectedProvider[],
+): HarnessId {
+  for (const provider of providers) {
+    if (provider.installed && providerMatchesDescription(description, provider)) {
+      return provider.id;
     }
   }
 
   const firstInstalled = providers.find((p) => p.installed);
-  return firstInstalled !== undefined ? firstInstalled.id : 'ClaudeCode';
+  return firstInstalled?.id ?? providers[0]?.id ?? '';
 }
 
 function buildOutputContractForKind(
@@ -692,10 +717,10 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       return undefined;
     }
     const targetAgent = editorState.agent;
-    const provider: CliProviderId =
+    const provider: HarnessId =
       targetAgent.runtime.runtime_kind === 'cli_harness'
         ? targetAgent.runtime.provider
-        : 'ClaudeCode';
+        : '';
     return async (
       agentId: AgentId,
       req: ExecuteHarnessCommandRequest,
@@ -707,7 +732,22 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           // Fallback to deterministic offline harness execution when daemon is offline.
         }
       }
-      return getHarnessClass(provider).executeOfflineCommand(agentId, req);
+      const harness = getHarnessClass(provider);
+      if (harness === undefined) {
+        const unknownLabel = formatUnknownHarnessLabel(provider);
+        return {
+          agent_id: agentId,
+          provider,
+          harness_class: unknownLabel,
+          command: req.command,
+          invoked_cli: req.command,
+          live_host_output: false,
+          exit_code: 1,
+          stdout: `${unknownLabel}.`,
+          executed_at_utc_ms: Date.now(),
+        };
+      }
+      return harness.executeOfflineCommand(agentId, req);
     };
   }, [editorState, harnessClient]);
 
@@ -717,8 +757,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     : 'global';
 
   const providerStrip = useMemo<readonly ProviderStripEntry[]>(
-    () => buildProviderStripEntries(providers),
-    [providers],
+    () => buildProviderStripEntries(providers, resolvedHarnessDescriptors),
+    [providers, resolvedHarnessDescriptors],
   );
 
   const installedCount = useMemo<number>(
@@ -1091,7 +1131,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   async function handleQuickModelChange(
     agent: AgentProfile,
     nextModel: string,
-    nextEffort: EffortLevel | null,
+    nextEffort: EffortId | null,
   ): Promise<void> {
     if (agent.runtime.runtime_kind !== 'cli_harness') {
       return;

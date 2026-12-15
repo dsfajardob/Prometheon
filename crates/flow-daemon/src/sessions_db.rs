@@ -9,9 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, AttentionItem, AttentionKind, BoardColumn,
-    CreateSessionTurnInput, ProjectId, Session, SessionCard, SessionId, SessionStatus,
-    SessionTurn, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus,
-    generate_prefixed_ulid,
+    CreateSessionTurnInput, ProjectId, Session, SessionCard, SessionId, SessionStatus, SessionTurn,
+    TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid,
 };
 use sqlx::{Row, sqlite::SqliteRow};
 
@@ -54,12 +53,9 @@ pub fn compute_session_status(turns: &[SessionTurn], cards: &[SessionCard]) -> S
     let needs_you = turns
         .iter()
         .any(|turn| turn.status == TurnStatus::WaitingForYou)
-        || cards.iter().any(|card| {
-            matches!(
-                card.column,
-                BoardColumn::HumanReview | BoardColumn::Blocked
-            )
-        });
+        || cards
+            .iter()
+            .any(|card| matches!(card.column, BoardColumn::HumanReview | BoardColumn::Blocked));
     if needs_you {
         return SessionStatus::NeedsYou;
     }
@@ -172,7 +168,10 @@ pub fn apply_turn_status_transition(turn: &mut SessionTurn, new_status: TurnStat
                 turn.started_at_utc_ms = Some(now_ms);
             }
             for agent in &mut turn.agents {
-                if matches!(agent.status, TurnStatus::Pending | TurnStatus::WaitingForYou) {
+                if matches!(
+                    agent.status,
+                    TurnStatus::Pending | TurnStatus::WaitingForYou
+                ) {
                     agent.status = TurnStatus::Running;
                 }
             }
@@ -308,8 +307,10 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                             .unwrap_or(session.updated_at_utc_ms),
                     });
                 }
-                TurnStatus::Pending | TurnStatus::Running | TurnStatus::Done | TurnStatus::Skipped => {
-                }
+                TurnStatus::Pending
+                | TurnStatus::Running
+                | TurnStatus::Done
+                | TurnStatus::Skipped => {}
             }
         }
 

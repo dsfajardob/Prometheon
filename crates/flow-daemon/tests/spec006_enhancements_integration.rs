@@ -19,19 +19,19 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    ALL_CLI_PROVIDERS, AgentCategory, AgentConfigFile, AgentProfile, ApiErrorEnvelope,
-    ApiErrorResponse, BoardColumn, CardSize, CliProviderDetector, CliProviderId,
-    CommitAuthorMode, CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy,
-    DetectedProvider, EffortLevel, FlowConfigFile, FlowGraph, FlowId, FlowSummary,
-    InvocationBudgets, NodeRunStatus, OutputContract, OutputKind, RunDetailsResponse, RunStatus,
-    Session, SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
-    StartRunResponse, StructuredCardDraft, SyncTurnCardsRequest, ToolPermissions,
-    TurnOutputRequirement, TurnOutputSpec, UpdateSessionCardRequest,
+    AgentCategory, AgentConfigFile, AgentProfile, ApiErrorEnvelope, ApiErrorResponse, BoardColumn,
+    CardSize, CliProviderDetector, CommitAuthorMode, CreateSessionRequest, CreateSessionTurnInput,
+    DeliveryPolicy, DetectedProvider, EffortId, FlowConfigFile, FlowGraph, FlowId, FlowSummary,
+    HarnessId, HarnessRegistry, InvocationBudgets, NodeRunStatus, OutputContract, OutputKind,
+    RunDetailsResponse, RunStatus, Session, SessionTemplateConfigFile, SessionTemplateDocument,
+    SessionTemplateTurnDef, StartRunResponse, StructuredCardDraft, SyncTurnCardsRequest,
+    ToolPermissions, TurnOutputRequirement, TurnOutputSpec, UpdateSessionCardRequest,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, agent_configs::agent_config_path, flow_configs::flow_config_path,
     start_daemon, start_daemon_with_detector,
 };
+use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
 use tempfile::TempDir;
 use tokio::process::Command;
@@ -54,18 +54,18 @@ struct StubDetector;
 #[async_trait]
 impl CliProviderDetector for StubDetector {
     async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
-        ALL_CLI_PROVIDERS
-            .iter()
-            .copied()
-            .map(|provider| DetectedProvider {
-                id: provider,
-                display_name: provider.display_name().to_owned(),
-                binary_name: provider.binary_name().to_owned(),
+        DefaultHarnessRegistry::default()
+            .descriptors()
+            .into_iter()
+            .map(|desc| DetectedProvider {
+                id: desc.harness_id,
+                display_name: desc.display_name,
+                binary_name: desc.binary_name.clone(),
                 installed: true,
                 version: Some("1.0.0-fake".to_owned()),
                 resolved_path: Some(PathBuf::from(format!(
                     "/usr/local/bin/{}",
-                    provider.binary_name()
+                    desc.binary_name
                 ))),
                 catalog_models: Vec::new(),
             })
@@ -337,9 +337,9 @@ fn make_custom_agent_config(agent_id: &str, name: &str) -> AgentConfigFile {
         category: AgentCategory::Product,
         backing_kind: Some(flow_contracts::AgentBackingKind::ConfigFile),
         harness_class: "ClaudeCodeHarness".to_owned(),
-        provider: CliProviderId::ClaudeCode,
+        provider: HarnessId::new("ClaudeCode"),
         model: "claude-sonnet-4-6".to_owned(),
-        effort: Some(EffortLevel::High),
+        effort: Some(EffortId::new("high")),
         system_prompt: "Decompose briefs into dependency-ordered Kanban cards.".to_owned(),
         main_prompt: "Plan {{brief}}".to_owned(),
         output_contract: OutputContract::Cards {
@@ -362,7 +362,9 @@ fn make_custom_agent_config(agent_id: &str, name: &str) -> AgentConfigFile {
         },
         icon_glyph: Some("kanban".to_owned()),
         icon_color: Some("#8b5cf6".to_owned()),
-        context_mode: None, env_names: None, sort_index: None,
+        context_mode: None,
+        env_names: None,
+        sort_index: None,
     }
 }
 
@@ -451,8 +453,7 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
 
     // 3. Also verify POST /api/flows/import accepts a declarative FlowConfigFile and round-trips losslessly.
     let imported_flow_id = FlowId::from("flw_imported_factory");
-    let imported_flow_val =
-        make_custom_flow_json(imported_flow_id.as_str(), &repo_dir, &fake_bin);
+    let imported_flow_val = make_custom_flow_json(imported_flow_id.as_str(), &repo_dir, &fake_bin);
     let imported_flow_expected: FlowConfigFile = serde_json::from_value(imported_flow_val.clone())?;
     let (import_status, imported_graph): (_, FlowGraph) = send_json(
         &daemon,
@@ -511,7 +512,12 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
     assert_eq!(final_details.summary.total_tokens.input_tokens, 50);
     assert_eq!(final_details.summary.total_tokens.output_tokens, 25);
 
-    for expected_node in ["node-start", "input-workspace", "node-planner", "node-builder"] {
+    for expected_node in [
+        "node-start",
+        "input-workspace",
+        "node-planner",
+        "node-builder",
+    ] {
         let snap = final_details
             .nodes
             .iter()
@@ -532,7 +538,8 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
 }
 
 #[tokio::test]
-async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with_422() -> TestResult {
+async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with_422() -> TestResult
+{
     let tmp = TempDir::new()?;
     let data_dir = tmp.path().join("flow-data");
     let repo_dir = tmp.path().join("repo");
@@ -577,10 +584,10 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
     let end_body = String::from_utf8_lossy(&end_bytes);
     assert!(
         end_body.contains("InvalidEndConnection")
-            || end_err
-                .validation_errors
-                .iter()
-                .any(|e| matches!(e, flow_contracts::ValidationError::InvalidEndConnection { .. })),
+            || end_err.validation_errors.iter().any(|e| matches!(
+                e,
+                flow_contracts::ValidationError::InvalidEndConnection { .. }
+            )),
         "expected InvalidEndConnection in 422 response, got: {end_body}"
     );
 
@@ -668,7 +675,12 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
         )
         .await?;
         assert_eq!(secret_status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(secret_err.fields.iter().any(|f| f.code == "forbidden_secret"));
+        assert!(
+            secret_err
+                .fields
+                .iter()
+                .any(|f| f.code == "forbidden_secret")
+        );
     }
 
     // 7. Session template import with empty turns, duplicate turn id, round 0, or secret -> 422.
@@ -750,12 +762,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
             .iter()
             .any(|f| f.code == "duplicate_turn_id")
     );
-    assert!(
-        dup_tpl_err
-            .fields
-            .iter()
-            .any(|f| f.code == "invalid_round")
-    );
+    assert!(dup_tpl_err.fields.iter().any(|f| f.code == "invalid_round"));
 
     let secret_tpl = SessionTemplateConfigFile {
         schema_version: 1,
@@ -949,7 +956,10 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
     )
     .await?;
     assert_eq!(status_a, StatusCode::CREATED);
-    assert_eq!(session_a.flow_id, Some(FlowId::from("tpl_software_factory")));
+    assert_eq!(
+        session_a.flow_id,
+        Some(FlowId::from("tpl_software_factory"))
+    );
     assert!(session_a.cards.is_empty());
 
     let create_b_req = CreateSessionRequest {
@@ -1061,7 +1071,10 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
     )
     .await?;
     assert_eq!(reload_status, StatusCode::OK);
-    assert_eq!(reloaded_a.flow_id, Some(FlowId::from("tpl_software_factory")));
+    assert_eq!(
+        reloaded_a.flow_id,
+        Some(FlowId::from("tpl_software_factory"))
+    );
     assert_eq!(
         reloaded_a.cards[1].acceptance_criteria.as_deref(),
         Some("Board shows wave dependency badge")

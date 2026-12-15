@@ -1,14 +1,14 @@
-import { ALL_CLI_PROVIDER_IDS } from '@prometheon/contracts';
 import type {
   AgentCategory,
   AgentProfile,
   AgentUiMetadata,
   CatalogModel,
-  CliProviderId,
   DetectedProvider,
-  EffortLevel,
+  EffortId,
   ExecuteHarnessCommandResponse,
+  HarnessClassDescriptor,
   HarnessCommandSpec,
+  HarnessId,
   OutputKind,
 } from '@prometheon/contracts';
 
@@ -19,60 +19,50 @@ export interface OutputKindBadgeStyle {
   readonly className: string;
 }
 
-export function getDefaultProviderDisplayName(id: CliProviderId): string {
-  switch (id) {
-    case 'ClaudeCode':
-      return 'Claude Code';
-    case 'Codex':
-      return 'Codex';
-    case 'Antigravity':
-      return 'Antigravity';
-    case 'Pi':
-      return 'Pi';
-    case 'Hermes':
-      return 'Hermes';
-    case 'OpenCode':
-      return 'OpenCode';
-    default:
-      return id satisfies never;
+export function getDefaultProviderDisplayName(
+  id: HarnessId,
+  descriptors?: readonly HarnessClassDescriptor[],
+): string {
+  const matched = descriptors?.find((desc) => desc.provider === id);
+  if (matched !== undefined && matched.display_name.trim().length > 0) {
+    return matched.display_name;
   }
+  return id;
 }
 
-export function getDefaultProviderBinaryName(id: CliProviderId): string {
-  switch (id) {
-    case 'ClaudeCode':
-      return 'claude';
-    case 'Codex':
-      return 'codex';
-    case 'Antigravity':
-      return 'agy';
-    case 'Pi':
-      return 'pi';
-    case 'Hermes':
-      return 'hermes';
-    case 'OpenCode':
-      return 'opencode';
-    default:
-      return id satisfies never;
+export function getDefaultProviderBinaryName(
+  id: HarnessId,
+  providers?: readonly DetectedProvider[],
+  descriptors?: readonly HarnessClassDescriptor[],
+): string {
+  const detected = providers?.find((provider) => provider.id === id);
+  if (detected !== undefined && detected.binary_name.trim().length > 0) {
+    return detected.binary_name;
   }
+  const matched = descriptors?.find((desc) => desc.provider === id);
+  if (matched !== undefined && matched.binary_name.trim().length > 0) {
+    return matched.binary_name;
+  }
+  return id;
 }
 
 export function findDetectedProvider(
   providers: readonly DetectedProvider[],
-  id: CliProviderId,
+  id: HarnessId,
 ): DetectedProvider | undefined {
   return providers.find((provider) => provider.id === id);
 }
 
 export function resolveProviderDisplayName(
   providers: readonly DetectedProvider[],
-  id: CliProviderId,
+  id: HarnessId,
+  descriptors?: readonly HarnessClassDescriptor[],
 ): string {
   const matched = findDetectedProvider(providers, id);
   if (matched !== undefined && matched.display_name.trim().length > 0) {
     return matched.display_name;
   }
-  return getDefaultProviderDisplayName(id);
+  return getDefaultProviderDisplayName(id, descriptors);
 }
 
 export function isAgentCliMissing(
@@ -97,27 +87,35 @@ export function isAgentCliMissing(
 
 export function getAllProviderEntries(
   providers: readonly DetectedProvider[],
+  descriptors?: readonly HarnessClassDescriptor[],
 ): readonly DetectedProvider[] {
-  return ALL_CLI_PROVIDER_IDS.map((id) => {
-    const existing = findDetectedProvider(providers, id);
-    if (existing !== undefined) {
-      return existing;
+  if (descriptors === undefined || descriptors.length === 0) {
+    return providers;
+  }
+  const seen = new Set<string>(providers.map((item) => item.id));
+  const merged: DetectedProvider[] = [...providers];
+  for (const desc of descriptors) {
+    if (!seen.has(desc.provider)) {
+      seen.add(desc.provider);
+      merged.push({
+        id: desc.provider,
+        display_name:
+          desc.display_name.trim().length > 0 ? desc.display_name : desc.provider,
+        binary_name:
+          desc.binary_name.trim().length > 0 ? desc.binary_name : desc.provider,
+        installed: false,
+        version: null,
+        resolved_path: null,
+        catalog_models: [],
+      });
     }
-    return {
-      id,
-      display_name: getDefaultProviderDisplayName(id),
-      binary_name: getDefaultProviderBinaryName(id),
-      installed: false,
-      version: null,
-      resolved_path: null,
-      catalog_models: [],
-    };
-  });
+  }
+  return merged;
 }
 
 export function getCatalogModelsForProvider(
   providers: readonly DetectedProvider[],
-  providerId: CliProviderId,
+  providerId: HarnessId,
 ): readonly CatalogModel[] {
   const matched = findDetectedProvider(providers, providerId);
   return matched !== undefined ? matched.catalog_models : [];
@@ -125,9 +123,9 @@ export function getCatalogModelsForProvider(
 
 export function getSupportedEffortsForModel(
   providers: readonly DetectedProvider[],
-  providerId: CliProviderId,
+  providerId: HarnessId,
   modelId: string,
-): readonly EffortLevel[] | null {
+): readonly EffortId[] | null {
   const trimmed = modelId.trim();
   if (trimmed.length === 0) {
     return null;
@@ -138,6 +136,47 @@ export function getSupportedEffortsForModel(
     return null;
   }
   return catalogModel.supported_efforts;
+}
+
+export function formatEffortLabel(effort: EffortId): string {
+  return effort.length > 0
+    ? `${effort.charAt(0).toUpperCase()}${effort.slice(1)}`
+    : effort;
+}
+
+export function getAvailableEffortsForProvider(
+  providers: readonly DetectedProvider[],
+  providerId: HarnessId,
+  currentEffort?: EffortId | null,
+): readonly EffortId[] {
+  const seen = new Set<EffortId>();
+  const collected: EffortId[] = [];
+  const pushUnique = (effort: EffortId): void => {
+    if (effort.trim().length > 0 && !seen.has(effort)) {
+      seen.add(effort);
+      collected.push(effort);
+    }
+  };
+
+  for (const model of getCatalogModelsForProvider(providers, providerId)) {
+    for (const effort of model.supported_efforts) {
+      pushUnique(effort);
+    }
+  }
+  if (currentEffort !== undefined && currentEffort !== null) {
+    pushUnique(currentEffort);
+  }
+  return collected;
+}
+
+export function matchSupportedEffort(
+  supported: readonly EffortId[],
+  effort: EffortId | null | undefined,
+): EffortId | null {
+  if (effort === undefined || effort === null || effort.trim().length === 0) {
+    return null;
+  }
+  return supported.find((item) => item === effort) ?? null;
 }
 
 export function getOutputKindBadgeStyle(
@@ -444,30 +483,13 @@ export function createDefaultAgentUiMetadata(): AgentUiMetadata {
   };
 }
 
-export function parseCliProviderId(raw: string): CliProviderId | '' {
-  switch (raw) {
-    case 'ClaudeCode':
-    case 'Codex':
-    case 'Antigravity':
-    case 'Pi':
-    case 'Hermes':
-    case 'OpenCode':
-      return raw;
-    default:
-      return '';
-  }
+export function parseHarnessId(raw: string): HarnessId {
+  return raw.trim();
 }
 
-export function parseEffortLevel(raw: string): EffortLevel | null {
-  switch (raw) {
-    case 'Low':
-    case 'Medium':
-    case 'High':
-    case 'Max':
-      return raw;
-    default:
-      return null;
-  }
+export function parseEffortId(raw: string): EffortId | null {
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 export interface AgentBuilderPreset {
@@ -595,26 +617,22 @@ export const AGENT_BUILDER_PRESETS: readonly AgentBuilderPreset[] = [
   },
 ];
 
-export function getHarnessClassNameForProvider(provider: CliProviderId): string {
-  switch (provider) {
-    case 'Antigravity':
-      return 'AntigravityHarness';
-    case 'ClaudeCode':
-      return 'ClaudeCodeHarness';
-    case 'Codex':
-      return 'CodexHarness';
-    case 'Pi':
-      return 'PiHarness';
-    case 'OpenCode':
-      return 'OpenCodeHarness';
-    case 'Hermes':
-      return 'HermesHarness';
-    default:
-      return provider satisfies never;
+export function getHarnessClassNameForProvider(
+  provider: HarnessId,
+  descriptors?: readonly HarnessClassDescriptor[],
+): string {
+  const matched = descriptors?.find((desc) => desc.provider === provider);
+  if (matched !== undefined && matched.class_name.trim().length > 0) {
+    return matched.class_name;
   }
+  return provider;
 }
 
-export function buildPreviewAgentConfigJson(agent: AgentProfile): string {
+export function buildPreviewAgentConfigJson(
+  agent: AgentProfile,
+  providers?: readonly DetectedProvider[],
+  descriptors?: readonly HarnessClassDescriptor[],
+): string {
   const uiMeta = agent.ui_meta ?? null;
   const backingKind = uiMeta?.backing_kind ?? 'ConfigFile';
   const runtime = agent.runtime;
@@ -622,8 +640,12 @@ export function buildPreviewAgentConfigJson(agent: AgentProfile): string {
   if (runtime.runtime_kind === 'cli_harness') {
     const harnessClass =
       uiMeta?.harness_class?.trim() ||
-      getHarnessClassNameForProvider(runtime.provider);
-    const binaryName = getDefaultProviderBinaryName(runtime.provider);
+      getHarnessClassNameForProvider(runtime.provider, descriptors);
+    const binaryName = getDefaultProviderBinaryName(
+      runtime.provider,
+      providers,
+      descriptors,
+    );
     const capabilities = uiMeta?.capabilities ?? [];
 
     if (backingKind === 'CliHarnessClass') {
@@ -695,15 +717,21 @@ export function runFallbackHarnessCommand(
   agent: AgentProfile,
   command: string,
   commands: readonly HarnessCommandSpec[] = [],
+  providers?: readonly DetectedProvider[],
+  descriptors?: readonly HarnessClassDescriptor[],
 ): ExecuteHarnessCommandResponse {
-  const provider: CliProviderId =
+  const provider: HarnessId =
     agent.runtime.runtime_kind === 'cli_harness'
       ? agent.runtime.provider
-      : 'ClaudeCode';
+      : (descriptors?.[0]?.provider ?? providers?.[0]?.id ?? 'custom');
   const harnessClass =
     agent.ui_meta?.harness_class?.trim() ||
-    getHarnessClassNameForProvider(provider);
-  const binaryName = getDefaultProviderBinaryName(provider);
+    getHarnessClassNameForProvider(provider, descriptors);
+  const binaryName = getDefaultProviderBinaryName(
+    provider,
+    providers,
+    descriptors,
+  );
   const matched = commands.find((item) => item.command === command);
   const invokedCli =
     matched !== undefined

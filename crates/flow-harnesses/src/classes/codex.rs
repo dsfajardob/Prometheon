@@ -1,11 +1,11 @@
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, CliProviderId, HarnessCommandLine, HarnessCommandSpec,
-    HarnessStreamEvent, StreamSource, UsageScope,
+    AgentInvocation, CliHarnessBackend, HarnessCommandLine, HarnessId, HarnessStreamEvent,
+    StreamSource, UsageScope,
 };
 use serde_json::{Map, Value};
 
 use super::{
-    effort_cli_value, ev_conversation, ev_reasoning, ev_text, impl_cli_harness_backend,
+    ev_conversation, ev_reasoning, ev_text, impl_cli_harness_backend,
     parse_structured_or_text_line, trimmed_model,
 };
 use crate::parser::{
@@ -18,8 +18,8 @@ pub struct CodexHarness;
 
 impl_cli_harness_backend! {
     impl CliHarnessBackend for CodexHarness {
-        fn provider_id(&self) -> CliProviderId {
-            CliProviderId::Codex
+        fn harness_id(&self) -> HarnessId {
+            HarnessId::new("Codex")
         }
 
         fn class_name(&self) -> &'static str {
@@ -43,22 +43,18 @@ impl_cli_harness_backend! {
             ]
         }
 
-        fn supported_commands(&self) -> Vec<HarnessCommandSpec> {
-            Vec::new()
-        }
-
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["exec".to_owned(), "--json".to_owned()];
             if let Some(model) = trimmed_model(invocation) {
                 args.push("--model".to_owned());
                 args.push(model.to_owned());
             }
-            if let Some(level) = invocation.effort {
-                args.push("-c".to_owned());
-                args.push(format!(
-                    "model_reasoning_effort=\"{}\"",
-                    effort_cli_value(level)
-                ));
+            if let Some(ref level) = invocation.effort {
+                let trimmed = level.as_str().trim();
+                if !trimmed.is_empty() {
+                    args.push("-c".to_owned());
+                    args.push(format!("model_reasoning_effort=\"{trimmed}\""));
+                }
             }
             let combined_prompt = if invocation.system_prompt.trim().is_empty() {
                 invocation.prompt.clone()

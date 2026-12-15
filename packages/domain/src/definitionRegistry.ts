@@ -28,7 +28,7 @@ import {
   BUNDLED_SESSION_DEFINITION_FILES,
 } from './generatedDefinitions';
 import { parseAgentConfigFile, parseFlowConfigFile } from './harnessApiClient';
-import { getHarnessClass } from './harnessClasses';
+import { formatUnknownHarnessLabel, getHarnessClass } from './harnessClasses';
 import { isFlowCardProducing } from './kanbanRules';
 import { formatValidationError, validateFlowGraph } from './validation';
 import {
@@ -77,6 +77,7 @@ export interface ExportFlowOptions {
 
 export interface DefinitionRegistry {
   getHarness(harnessId: HarnessId): HarnessDefinitionFile | undefined;
+  listHarnesses(): readonly HarnessDefinitionFile[];
   listHarnessCommands(harnessId: HarnessId): readonly HarnessCommandSpec[];
   listAgents(nowUtcMs?: number): readonly AgentProfile[];
   listFlowTemplates(repoPath?: string): readonly FlowGraph[];
@@ -313,10 +314,18 @@ export function parseAndValidateAgentConfigJson(
     errors.push('Agent model must not be empty.');
   }
 
-  const expectedHarnessClass = getHarnessClass(config.provider).className;
-  if (config.harness_class !== expectedHarnessClass) {
+  const harnessDef = defaultDefinitionRegistry.getHarness(config.provider);
+  if (harnessDef === undefined) {
+    const known = defaultDefinitionRegistry
+      .listHarnesses()
+      .map((item) => item.harness_id)
+      .join(', ');
     errors.push(
-      `harness_class "${config.harness_class}" does not match provider "${config.provider}" (expected "${expectedHarnessClass}").`,
+      `Unknown harness "${config.provider}" (known harnesses: ${known}).`,
+    );
+  } else if (config.harness_class !== harnessDef.harness_class) {
+    errors.push(
+      `harness_class "${config.harness_class}" does not match provider "${config.provider}" (expected "${harnessDef.harness_class}").`,
     );
   }
 
@@ -1057,11 +1066,13 @@ function buildExportableAgentConfigFile(
   }
 
   const harness = getHarnessClass(agent.runtime.provider);
-  const capabilities =
-    agent.ui_meta?.capabilities !== undefined &&
-    agent.ui_meta.capabilities !== null
-      ? [...agent.ui_meta.capabilities]
-      : [...harness.capabilities];
+  const harnessClass =
+    agent.ui_meta?.harness_class ??
+    harness?.className ??
+    formatUnknownHarnessLabel(agent.runtime.provider);
+  const capabilities = [
+    ...(agent.ui_meta?.capabilities ?? harness?.capabilities ?? []),
+  ];
 
   return {
     schema_version: 1,
@@ -1070,7 +1081,7 @@ function buildExportableAgentConfigFile(
     role: agent.role,
     category: agent.ui_meta?.category ?? 'None',
     backing_kind: 'ConfigFile',
-    harness_class: harness.className,
+    harness_class: harnessClass,
     provider: agent.runtime.provider,
     model: agent.runtime.model,
     effort: agent.runtime.effort ?? null,
@@ -1234,6 +1245,11 @@ export function createDefinitionRegistry(): DefinitionRegistry {
     getHarness(harnessId: HarnessId): HarnessDefinitionFile | undefined {
       ensureHarnessesLoaded();
       return harnessesById.get(harnessId);
+    },
+
+    listHarnesses(): readonly HarnessDefinitionFile[] {
+      ensureHarnessesLoaded();
+      return [...harnessesById.values()];
     },
 
     listHarnessCommands(harnessId: HarnessId): readonly HarnessCommandSpec[] {

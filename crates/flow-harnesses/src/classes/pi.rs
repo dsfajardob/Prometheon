@@ -1,6 +1,6 @@
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, CliProviderId, HarnessCommandLine, HarnessCommandSpec,
-    HarnessStreamEvent, StreamSource,
+    AgentInvocation, CliHarnessBackend, HarnessCommandLine, HarnessId, HarnessStreamEvent,
+    StreamSource,
 };
 
 use super::{impl_cli_harness_backend, push_optional_flags};
@@ -12,8 +12,8 @@ pub struct PiHarness;
 
 impl_cli_harness_backend! {
     impl CliHarnessBackend for PiHarness {
-        fn provider_id(&self) -> CliProviderId {
-            CliProviderId::Pi
+        fn harness_id(&self) -> HarnessId {
+            HarnessId::new("Pi")
         }
 
         fn class_name(&self) -> &'static str {
@@ -34,10 +34,6 @@ impl_cli_harness_backend! {
                 "slash-commands".to_owned(),
                 "minimal-agent".to_owned(),
             ]
-        }
-
-        fn supported_commands(&self) -> Vec<HarnessCommandSpec> {
-            Vec::new()
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {

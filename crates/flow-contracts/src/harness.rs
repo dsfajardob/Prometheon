@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AssetKind, CliProviderId, EffortLevel, HarnessCommandSpec, HarnessModelDef, QuotaStatus,
-    TokenUsage, ToolPermissions,
+    AssetKind, EffortId, HarnessCommandSpec, HarnessModelDef, QuotaStatus, TokenUsage,
+    ToolPermissions,
 };
 
 /// Open identifier of a CLI harness, validated against the `HarnessRegistry` rather than a
@@ -60,21 +60,6 @@ impl From<&str> for HarnessId {
 impl From<String> for HarnessId {
     fn from(value: String) -> Self {
         Self(value)
-    }
-}
-
-/// Bridge from the closed provider enum. It is the only place that maps the enum to an id and
-/// it goes away with the enum (task FND-13).
-impl From<CliProviderId> for HarnessId {
-    fn from(provider: CliProviderId) -> Self {
-        Self::new(match provider {
-            CliProviderId::ClaudeCode => "ClaudeCode",
-            CliProviderId::Codex => "Codex",
-            CliProviderId::Antigravity => "Antigravity",
-            CliProviderId::Pi => "Pi",
-            CliProviderId::Hermes => "Hermes",
-            CliProviderId::OpenCode => "OpenCode",
-        })
     }
 }
 
@@ -147,7 +132,7 @@ pub struct AgentInvocation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<EffortLevel>,
+    pub effort: Option<EffortId>,
     pub system_prompt: String,
     pub prompt: String,
     pub conversation: ConversationMode,
@@ -161,8 +146,6 @@ pub struct AgentInvocation {
     pub mcp_servers: Vec<McpServerSpec>,
     /// A folder that exists only for this run. Files the command line needs go here.
     pub scratch_dir: PathBuf,
-    /// Extra CLI arguments from the agent definition, appended as they are.
-    pub extra_args: Vec<String>,
 }
 
 /// Changes to the environment a subprocess inherits from the user. The values are run facts

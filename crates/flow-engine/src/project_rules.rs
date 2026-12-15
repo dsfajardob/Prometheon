@@ -5,12 +5,12 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentId, AgentInvocation, AgentProfile, AgentRuntimeConfig, CatalogModel, CliProviderId,
-    ComposedPromptPart, ComposedSystemPrompt, ConversationMode, DetectedProvider, EdgeInteraction,
-    EdgeKind, FieldValidationError, FlowConfigFile, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack,
-    FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode, HarnessCommandLine, NodeId,
-    OutputContract, OutputKind, Project, ProjectFlowBinding, PromptPartOrigin, SlotReadiness,
-    ports,
+    AgentId, AgentInvocation, AgentProfile, AgentRuntimeConfig, CatalogModel, ComposedPromptPart,
+    ComposedSystemPrompt, ConversationMode, DetectedProvider, EdgeInteraction, EdgeKind, EffortId,
+    FieldValidationError, FlowConfigFile, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack,
+    FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode, HarnessCommandLine, HarnessId,
+    NodeId, OutputContract, OutputKind, Project, ProjectFlowBinding, PromptPartOrigin,
+    SlotReadiness, ports,
 };
 
 /// Character count threshold above which the Project Core System Instruction
@@ -326,16 +326,33 @@ pub fn validate_agent_profile_fields(
             tools: _,
         } => {
             let detected = detected_providers.iter().find(|p| p.id == *provider);
-            if detected.is_none_or(|p| !p.installed) {
-                errors.push(FieldValidationError {
-                    field: "runtime.provider".to_owned(),
-                    code: "provider_not_installed".to_owned(),
-                    message: format!(
-                        "CLI provider '{}' ({}) is not installed on this host",
-                        provider.display_name(),
-                        provider.binary_name()
-                    ),
-                });
+            match detected {
+                None => {
+                    let known: Vec<&str> = detected_providers
+                        .iter()
+                        .map(|p| p.id.as_str())
+                        .collect();
+                    errors.push(FieldValidationError {
+                        field: "runtime.provider".to_owned(),
+                        code: "unknown_harness".to_owned(),
+                        message: format!(
+                            "Unknown CLI harness '{}' (known harnesses: {})",
+                            provider,
+                            known.join(", ")
+                        ),
+                    });
+                }
+                Some(p) if !p.installed => {
+                    errors.push(FieldValidationError {
+                        field: "runtime.provider".to_owned(),
+                        code: "provider_not_installed".to_owned(),
+                        message: format!(
+                            "CLI provider '{}' ({}) is not installed on this host",
+                            p.display_name, p.binary_name
+                        ),
+                    });
+                }
+                Some(_) => {}
             }
 
             let trimmed_model = model.trim();
@@ -363,12 +380,18 @@ pub fn validate_agent_profile_fields(
                             ),
                         });
                     } else if !catalog_model.supported_efforts.contains(requested_effort) {
+                        let accepted: Vec<&str> = catalog_model
+                            .supported_efforts
+                            .iter()
+                            .map(EffortId::as_str)
+                            .collect();
                         errors.push(FieldValidationError {
                             field: "runtime.effort".to_owned(),
                             code: "unsupported_effort".to_owned(),
                             message: format!(
-                                "Effort level '{requested_effort:?}' is not supported by model '{}'",
-                                catalog_model.id
+                                "Effort level '{requested_effort}' is not supported by model '{}' (accepted efforts: {})",
+                                catalog_model.id,
+                                accepted.join(", ")
                             ),
                         });
                     }
@@ -522,18 +545,18 @@ pub fn evaluate_flow_binding(
 
         match &agent.runtime {
             AgentRuntimeConfig::CliHarness { provider, .. } => {
-                let is_installed = detected_providers
-                    .iter()
-                    .any(|p| p.id == *provider && p.installed);
-                if !is_installed {
+                let matched = detected_providers.iter().find(|p| p.id == *provider);
+                if matched.is_none_or(|p| !p.installed) {
+                    let (display_name, binary_name) = matched
+                        .map_or((provider.as_str(), provider.as_str()), |p| {
+                            (p.display_name.as_str(), p.binary_name.as_str())
+                        });
                     let err = FieldValidationError {
                         field,
                         code: "provider_not_installed".to_owned(),
                         message: format!(
-                            "Agent '{}' requires CLI provider '{}' ({}) which is not installed",
+                            "Agent '{}' requires CLI provider '{display_name}' ({binary_name}) which is not installed",
                             agent.name,
-                            provider.display_name(),
-                            provider.binary_name()
                         ),
                     };
                     if strict_provider_installed {
@@ -762,7 +785,7 @@ pub fn bind_flow_config(
     providers: &[DetectedProvider],
     project: &Project,
     brief: &str,
-    build_invocation: impl Fn(CliProviderId, &AgentInvocation) -> HarnessCommandLine,
+    build_invocation: impl Fn(&HarnessId, &AgentInvocation) -> Option<HarnessCommandLine>,
 ) -> Result<FlowConfigFile, Vec<FieldValidationError>> {
     let template = flow_template_from_config(config);
     let evaluation = evaluate_flow_binding(
@@ -826,19 +849,21 @@ pub fn bind_flow_config(
                 message: "CustomProgram execution arrives in SPEC-003".to_owned(),
             }]);
         };
-        let Some(resolved_cli_path) = providers
-            .iter()
-            .find(|p| p.id == *provider && p.installed)
+        let matched_provider = providers.iter().find(|p| p.id == *provider);
+        let Some(resolved_cli_path) = matched_provider
+            .filter(|p| p.installed)
             .and_then(|p| p.resolved_path.as_ref())
         else {
+            let (display_name, binary_name) = matched_provider
+                .map_or((provider.as_str(), provider.as_str()), |p| {
+                    (p.display_name.as_str(), p.binary_name.as_str())
+                });
             return Err(vec![FieldValidationError {
                 field,
                 code: "provider_not_installed".to_owned(),
                 message: format!(
-                    "Agent '{}' requires CLI provider '{}' ({}) which is not installed",
+                    "Agent '{}' requires CLI provider '{display_name}' ({binary_name}) which is not installed",
                     agent_profile.name,
-                    provider.display_name(),
-                    provider.binary_name()
                 ),
             }]);
         };
@@ -869,7 +894,7 @@ pub fn bind_flow_config(
 
         let invocation = AgentInvocation {
             model: (!model.is_empty()).then(|| model.clone()),
-            effort: *effort,
+            effort: effort.clone(),
             system_prompt: composed_system.rendered.clone(),
             prompt: task_prompt.to_owned(),
             conversation: ConversationMode::Fresh,
@@ -878,9 +903,20 @@ pub fn bind_flow_config(
             extra_dirs: Vec::new(),
             mcp_servers: Vec::new(),
             scratch_dir: PathBuf::new(),
-            extra_args: Vec::new(),
         };
-        let command_line = build_invocation(*provider, &invocation);
+        let Some(command_line) = build_invocation(provider, &invocation) else {
+            let known: Vec<&str> = providers.iter().map(|p| p.id.as_str()).collect();
+            return Err(vec![FieldValidationError {
+                field,
+                code: "unknown_harness".to_owned(),
+                message: format!(
+                    "Agent '{}' names unknown CLI harness '{}' (known harnesses: {})",
+                    agent_profile.name,
+                    provider,
+                    known.join(", ")
+                ),
+            }]);
+        };
 
         agent_def.agent_id = Some(agent_profile.id.clone());
         agent_def.agent_name = agent_profile.name.clone();
@@ -951,9 +987,9 @@ mod tests {
     use std::{num::NonZeroU32, path::PathBuf};
 
     use flow_contracts::{
-        ALL_CLI_PROVIDERS, CliProviderId, DEFAULT_CORE_INSTRUCTION, EffortLevel, FlowEngineBackend,
-        FlowRoleSlot, FlowTemplateId, GitSnapshot, InvocationBudgets, LinkedFolder, OutputKind,
-        ProjectId, ToolPermissions,
+        DEFAULT_CORE_INSTRUCTION, EffortId, FlowEngineBackend, FlowRoleSlot, FlowTemplateId,
+        GitSnapshot, HarnessId, InvocationBudgets, LinkedFolder, OutputKind, ProjectId,
+        ToolPermissions,
     };
 
     use crate::TurnRoundFlowEngine;
@@ -994,65 +1030,73 @@ mod tests {
         }
     }
 
-    fn detected_provider(provider: CliProviderId, installed: bool) -> DetectedProvider {
-        let catalog_models = match provider {
-            CliProviderId::ClaudeCode => vec![
-                CatalogModel {
-                    id: "claude-opus-4-6".to_owned(),
-                    label: "Claude Opus 4.6".to_owned(),
-                    supported_efforts: vec![
-                        EffortLevel::Low,
-                        EffortLevel::Medium,
-                        EffortLevel::High,
-                        EffortLevel::Max,
-                    ],
-                },
-                CatalogModel {
-                    id: "claude-sonnet-4-6".to_owned(),
-                    label: "Claude Sonnet 4.6".to_owned(),
-                    supported_efforts: vec![
-                        EffortLevel::Low,
-                        EffortLevel::Medium,
-                        EffortLevel::High,
-                    ],
-                },
-                CatalogModel {
-                    id: "claude-haiku-4-5".to_owned(),
-                    label: "Claude Haiku 4.5".to_owned(),
-                    supported_efforts: Vec::new(),
-                },
-            ],
-            CliProviderId::Codex => vec![CatalogModel {
-                id: "gpt-5.4".to_owned(),
-                label: "GPT-5.4".to_owned(),
-                supported_efforts: vec![
-                    EffortLevel::Low,
-                    EffortLevel::Medium,
-                    EffortLevel::High,
-                    EffortLevel::Max,
+    fn detected_provider(provider: &str, installed: bool) -> DetectedProvider {
+        let (display_name, binary_name, catalog_models) = match provider {
+            "ClaudeCode" => (
+                "Claude Code",
+                "claude",
+                vec![
+                    CatalogModel {
+                        id: "claude-opus-4-6".to_owned(),
+                        label: "Claude Opus 4.6".to_owned(),
+                        supported_efforts: vec![
+                            EffortId::new("low"),
+                            EffortId::new("medium"),
+                            EffortId::new("high"),
+                            EffortId::new("max"),
+                        ],
+                    },
+                    CatalogModel {
+                        id: "claude-sonnet-4-6".to_owned(),
+                        label: "Claude Sonnet 4.6".to_owned(),
+                        supported_efforts: vec![
+                            EffortId::new("low"),
+                            EffortId::new("medium"),
+                            EffortId::new("high"),
+                        ],
+                    },
+                    CatalogModel {
+                        id: "claude-haiku-4-5".to_owned(),
+                        label: "Claude Haiku 4.5".to_owned(),
+                        supported_efforts: Vec::new(),
+                    },
                 ],
-            }],
-            CliProviderId::Antigravity
-            | CliProviderId::Pi
-            | CliProviderId::Hermes
-            | CliProviderId::OpenCode => Vec::new(),
+            ),
+            "Codex" => (
+                "Codex",
+                "codex",
+                vec![CatalogModel {
+                    id: "gpt-5.4".to_owned(),
+                    label: "GPT-5.4".to_owned(),
+                    supported_efforts: vec![
+                        EffortId::new("low"),
+                        EffortId::new("medium"),
+                        EffortId::new("high"),
+                        EffortId::new("max"),
+                    ],
+                }],
+            ),
+            "Antigravity" => ("Antigravity", "agy", Vec::new()),
+            "Pi" => ("Pi", "pi", Vec::new()),
+            "Hermes" => ("Hermes", "hermes", Vec::new()),
+            "OpenCode" => ("OpenCode", "opencode", Vec::new()),
+            other => (other, other, Vec::new()),
         };
         DetectedProvider {
-            id: provider,
-            display_name: provider.display_name().to_owned(),
-            binary_name: provider.binary_name().to_owned(),
+            id: HarnessId::new(provider),
+            display_name: display_name.to_owned(),
+            binary_name: binary_name.to_owned(),
             installed,
             version: installed.then(|| "1.0.0".to_owned()),
             resolved_path: installed
-                .then(|| PathBuf::from(format!("/usr/local/bin/{}", provider.binary_name()))),
+                .then(|| PathBuf::from(format!("/usr/local/bin/{binary_name}"))),
             catalog_models,
         }
     }
 
     fn all_installed_providers() -> Vec<DetectedProvider> {
-        ALL_CLI_PROVIDERS
-            .iter()
-            .copied()
+        ["ClaudeCode", "Codex", "Antigravity", "Pi", "Hermes", "OpenCode"]
+            .into_iter()
             .map(|p| detected_provider(p, true))
             .collect()
     }
@@ -1070,9 +1114,9 @@ mod tests {
     fn sample_agent(
         id: &str,
         name: &str,
-        provider: CliProviderId,
+        provider: &str,
         model: &str,
-        effort: Option<EffortLevel>,
+        effort: Option<&str>,
         output_contract: OutputContract,
     ) -> AgentProfile {
         AgentProfile {
@@ -1082,9 +1126,9 @@ mod tests {
             role: "Engineer".to_owned(),
             avatar_cas_hash: None,
             runtime: AgentRuntimeConfig::CliHarness {
-                provider,
+                provider: HarnessId::new(provider),
                 model: model.to_owned(),
-                effort,
+                effort: effort.map(EffortId::new),
                 system_prompt: "You are a disciplined engineer.".to_owned(),
                 main_prompt:
                     "Project {{project.name}} ({{project.root_path}}): complete {{brief}}."
@@ -1274,8 +1318,8 @@ mod tests {
     #[test]
     fn validate_agent_profile_enforces_installed_provider_catalog_effort_and_custom_models() {
         let providers = vec![
-            detected_provider(CliProviderId::ClaudeCode, true),
-            detected_provider(CliProviderId::Codex, false),
+            detected_provider("ClaudeCode", true),
+            detected_provider("Codex", false),
         ];
 
         // 1. Valid catalog model + supported effort.
@@ -1283,9 +1327,9 @@ mod tests {
             "Architect",
             "System Architect",
             &AgentRuntimeConfig::CliHarness {
-                provider: CliProviderId::ClaudeCode,
+                provider: HarnessId::new("ClaudeCode"),
                 model: "claude-sonnet-4-6".to_owned(),
-                effort: Some(EffortLevel::High),
+                effort: Some(EffortId::new("High")),
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
@@ -1297,14 +1341,14 @@ mod tests {
         );
         assert!(ok_errors.is_empty(), "unexpected errors: {ok_errors:?}");
 
-        // 2. Catalog model that does NOT support EffortLevel::Max rejects Max.
+        // 2. Catalog model that does NOT support max rejects max with accepted list.
         let bad_effort = validate_agent_profile_fields(
             "Architect",
             "System Architect",
             &AgentRuntimeConfig::CliHarness {
-                provider: CliProviderId::ClaudeCode,
+                provider: HarnessId::new("ClaudeCode"),
                 model: "claude-sonnet-4-6".to_owned(),
-                effort: Some(EffortLevel::Max),
+                effort: Some(EffortId::new("max")),
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
@@ -1317,15 +1361,16 @@ mod tests {
         assert_eq!(bad_effort.len(), 1);
         assert_eq!(bad_effort[0].field, "runtime.effort");
         assert_eq!(bad_effort[0].code, "unsupported_effort");
+        assert!(bad_effort[0].message.contains("low, medium, high"));
 
         // 3. Catalog model with empty supported_efforts rejects any Some(effort), accepts None.
         let haiku_with_effort = validate_agent_profile_fields(
             "Fast Worker",
             "Helper",
             &AgentRuntimeConfig::CliHarness {
-                provider: CliProviderId::ClaudeCode,
+                provider: HarnessId::new("ClaudeCode"),
                 model: "claude-haiku-4-5".to_owned(),
-                effort: Some(EffortLevel::Low),
+                effort: Some(EffortId::new("low")),
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
@@ -1341,7 +1386,7 @@ mod tests {
             "Fast Worker",
             "Helper",
             &AgentRuntimeConfig::CliHarness {
-                provider: CliProviderId::ClaudeCode,
+                provider: HarnessId::new("ClaudeCode"),
                 model: "claude-haiku-4-5".to_owned(),
                 effort: None,
                 system_prompt: String::new(),
@@ -1353,14 +1398,14 @@ mod tests {
         );
         assert!(haiku_none_effort.is_empty());
 
-        // 4. Custom free-text model allows any Option<EffortLevel>, including Max.
+        // 4. Custom free-text model allows any Option<EffortId>, including xhigh.
         let custom_model_ok = validate_agent_profile_fields(
             "Custom",
             "Researcher",
             &AgentRuntimeConfig::CliHarness {
-                provider: CliProviderId::ClaudeCode,
+                provider: HarnessId::new("ClaudeCode"),
                 model: "my-custom-finetune-v2".to_owned(),
-                effort: Some(EffortLevel::Max),
+                effort: Some(EffortId::new("xhigh")),
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
@@ -1375,7 +1420,7 @@ mod tests {
             "  ",
             "",
             &AgentRuntimeConfig::CliHarness {
-                provider: CliProviderId::Codex,
+                provider: HarnessId::new("Codex"),
                 model: "  ".to_owned(),
                 effort: None,
                 system_prompt: String::new(),
@@ -1442,14 +1487,14 @@ mod tests {
         );
 
         // 6. Uninstalled provider still checks effort against its supplied catalog_models (no static fallback when omitted).
-        let uninstalled_with_catalog = vec![detected_provider(CliProviderId::ClaudeCode, false)];
+        let uninstalled_with_catalog = vec![detected_provider("ClaudeCode", false)];
         let fallback_err = validate_agent_profile_fields(
             "Fallback",
             "Engineer",
             &AgentRuntimeConfig::CliHarness {
-                provider: CliProviderId::ClaudeCode,
+                provider: HarnessId::new("ClaudeCode"),
                 model: "claude-sonnet-4-6".to_owned(),
-                effort: Some(EffortLevel::Max),
+                effort: Some(EffortId::new("max")),
                 system_prompt: String::new(),
                 main_prompt: String::new(),
                 tools: default_tools(),
@@ -1469,6 +1514,27 @@ mod tests {
                 .iter()
                 .any(|e| { e.field == "runtime.effort" && e.code == "unsupported_effort" })
         );
+
+        // 7. Unknown harness is rejected with the list of known ones.
+        let unknown_err = validate_agent_profile_fields(
+            "Mystery",
+            "Engineer",
+            &AgentRuntimeConfig::CliHarness {
+                provider: HarnessId::new("UnknownCli"),
+                model: "m1".to_owned(),
+                effort: None,
+                system_prompt: String::new(),
+                main_prompt: String::new(),
+                tools: default_tools(),
+            },
+            &OutputContract::Any,
+            &providers,
+        );
+        assert!(unknown_err.iter().any(|e| {
+            e.field == "runtime.provider"
+                && e.code == "unknown_harness"
+                && e.message.contains("ClaudeCode, Codex")
+        }));
     }
 
     #[test]
@@ -1520,9 +1586,9 @@ mod tests {
         let text_agent = sample_agent(
             "agt_text",
             "Spec Writer",
-            CliProviderId::ClaudeCode,
+            "ClaudeCode",
             "claude-sonnet-4-6",
-            Some(EffortLevel::Medium),
+            Some("medium"),
             OutputContract::Text {
                 expected_files: vec!["docs/spec.md".to_owned()],
             },
@@ -1530,9 +1596,9 @@ mod tests {
         let code_agent = sample_agent(
             "agt_code",
             "Developer",
-            CliProviderId::Codex,
+            "Codex",
             "gpt-5.4",
-            Some(EffortLevel::High),
+            Some("high"),
             OutputContract::Code {
                 check_command: Some("cargo test".to_owned()),
             },
@@ -1623,8 +1689,8 @@ mod tests {
 
         // 4. Missing CLI provider: strict=true rejects save (validation_errors), strict=false only marks readiness invalid.
         let codex_missing = vec![
-            detected_provider(CliProviderId::ClaudeCode, true),
-            detected_provider(CliProviderId::Codex, false),
+            detected_provider("ClaudeCode", true),
+            detected_provider("Codex", false),
         ];
         let eval_strict =
             evaluate_flow_binding(single_tpl, &single_assign, &agents, &codex_missing, true);
@@ -1742,9 +1808,9 @@ mod tests {
         let builder_agent = sample_agent(
             "agt_builder",
             "Rust Builder",
-            CliProviderId::Codex,
+            "Codex",
             "gpt-5.4",
-            Some(EffortLevel::High),
+            Some("high"),
             OutputContract::Code {
                 check_command: None,
             },
@@ -1752,9 +1818,9 @@ mod tests {
         let verifier_agent = sample_agent(
             "agt_verifier",
             "QA Verifier",
-            CliProviderId::ClaudeCode,
+            "ClaudeCode",
             "claude-sonnet-4-6",
-            Some(EffortLevel::Medium),
+            Some("medium"),
             OutputContract::Verdict,
         );
         let agents = HashMap::from([
@@ -1771,10 +1837,12 @@ mod tests {
             ]),
             updated_at_utc_ms: 1_700_000_000_000,
         };
-        let build_inv = |provider: CliProviderId, inv: &AgentInvocation| HarnessCommandLine {
-            program: provider.binary_name().to_owned(),
-            args: vec!["--prompt".to_owned(), inv.prompt.clone()],
-            ..HarnessCommandLine::default()
+        let build_inv = |provider: &HarnessId, inv: &AgentInvocation| {
+            Some(HarnessCommandLine {
+                program: provider.as_str().to_ascii_lowercase(),
+                args: vec!["--prompt".to_owned(), inv.prompt.clone()],
+                ..HarnessCommandLine::default()
+            })
         };
 
         // 1. Git project: Workspace input gets project.root_path and all edges remain untouched.

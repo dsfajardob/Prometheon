@@ -18,20 +18,21 @@ use axum::{
 };
 use flow_contracts::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
-    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ContractError, ExecuteHarnessCommandRequest,
-    ExecuteHarnessCommandResponse, FieldValidationError, FlowConfigFile, FlowEngineBackend,
-    FlowGraph, HarnessClassDescriptor, HarnessCommandSpec, HarnessId, OutputContract, now_utc_ms,
+    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ContractError,
+    ExecuteHarnessCommandRequest, ExecuteHarnessCommandResponse, FieldValidationError,
+    FlowConfigFile, FlowEngineBackend, FlowGraph, HarnessClassDescriptor, HarnessRegistry,
+    OutputContract, now_utc_ms,
 };
 use flow_engine::TurnRoundFlowEngine;
-use flow_harnesses::{all_harness_backends, execute_harness_command, harness_backend_for};
+use flow_harnesses::{execute_harness_command, known_harness_ids};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
     db::DaemonDb,
     definitions::{
-        definition_sort_key, detect_secret_pattern, harness_commands_to_specs,
-        load_agent_definition_entries_from, load_flow_definition_entries_from,
-        load_harness_definitions, parse_json_defs, scan_json_defs,
+        build_harness_registry, definition_sort_key, detect_secret_pattern,
+        load_agent_definition_entries_from, load_flow_definition_entries_from, parse_json_defs,
+        scan_json_defs,
     },
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
@@ -83,7 +84,9 @@ pub fn agent_config_path(data_dir: &Path, agent_id: &AgentId) -> PathBuf {
             }
         }
     };
-    data_dir.join(AGENTS_SUBDIR).join(format!("{safe_stem}.json"))
+    data_dir
+        .join(AGENTS_SUBDIR)
+        .join(format!("{safe_stem}.json"))
 }
 
 fn backing_kind_for_profile(profile: &AgentProfile) -> AgentBackingKind {
@@ -97,7 +100,10 @@ fn backing_kind_for_profile(profile: &AgentProfile) -> AgentBackingKind {
 /// Builds a declarative [`AgentConfigFile`] (`schema_version: 1`) for any `CliHarness` agent,
 /// preserving its `AgentBackingKind` (`CliHarnessClass` or `ConfigFile`).
 #[must_use]
-pub fn export_agent_config_file(profile: &AgentProfile) -> Option<AgentConfigFile> {
+pub fn export_agent_config_file(
+    profile: &AgentProfile,
+    registry: &dyn HarnessRegistry,
+) -> Option<AgentConfigFile> {
     let AgentRuntimeConfig::CliHarness {
         provider,
         model,
@@ -110,7 +116,7 @@ pub fn export_agent_config_file(profile: &AgentProfile) -> Option<AgentConfigFil
         return None;
     };
 
-    let backend = harness_backend_for(*provider);
+    let backend = registry.get(provider)?;
     let ui_meta = profile.ui_meta.as_ref();
     let backing_kind = backing_kind_for_profile(profile);
 
@@ -125,10 +131,10 @@ pub fn export_agent_config_file(profile: &AgentProfile) -> Option<AgentConfigFil
         role: profile.role.clone(),
         category: ui_meta.map_or(AgentCategory::None, |meta| meta.category),
         backing_kind: Some(backing_kind),
-        harness_class: provider.harness_class_name().to_owned(),
-        provider: *provider,
+        harness_class: backend.class_name().to_owned(),
+        provider: provider.clone(),
         model: model.clone(),
-        effort: *effort,
+        effort: effort.clone(),
         system_prompt: system_prompt.clone(),
         main_prompt: main_prompt.clone(),
         output_contract: profile.output_contract.clone(),
@@ -141,7 +147,9 @@ pub fn export_agent_config_file(profile: &AgentProfile) -> Option<AgentConfigFil
         budgets: profile.budgets.clone(),
         icon_glyph: ui_meta.and_then(|meta| meta.icon_glyph.clone()),
         icon_color: ui_meta.and_then(|meta| meta.icon_color.clone()),
-        context_mode: None, env_names: None, sort_index: None,
+        context_mode: None,
+        env_names: None,
+        sort_index: None,
     })
 }
 
@@ -149,11 +157,14 @@ pub fn export_agent_config_file(profile: &AgentProfile) -> Option<AgentConfigFil
 /// whenever `profile` is a `CliHarness` agent whose `ui_meta.backing_kind` is NOT
 /// `Some(AgentBackingKind::CliHarnessClass)`.
 #[must_use]
-pub fn build_agent_config_file(profile: &AgentProfile) -> Option<AgentConfigFile> {
+pub fn build_agent_config_file(
+    profile: &AgentProfile,
+    registry: &dyn HarnessRegistry,
+) -> Option<AgentConfigFile> {
     if backing_kind_for_profile(profile) == AgentBackingKind::CliHarnessClass {
         return None;
     }
-    export_agent_config_file(profile)
+    export_agent_config_file(profile, registry)
 }
 
 fn check_agent_config_secrets(cfg: &AgentConfigFile) -> Result<(), String> {
@@ -218,7 +229,11 @@ fn check_agent_config_secrets(cfg: &AgentConfigFile) -> Result<(), String> {
         }
     }
 
-    for list in [&cfg.fallback_models, &cfg.capabilities, &cfg.tools.library_item_ids] {
+    for list in [
+        &cfg.fallback_models,
+        &cfg.capabilities,
+        &cfg.tools.library_item_ids,
+    ] {
         for item in list {
             if let Some(pattern) = detect_secret_pattern(item) {
                 return Err(format!(
@@ -235,6 +250,7 @@ fn check_agent_config_secrets(cfg: &AgentConfigFile) -> Result<(), String> {
 /// Validates a declarative [`AgentConfigFile`] and materializes a strictly typed [`AgentProfile`].
 pub fn agent_profile_from_config_file(
     cfg: &AgentConfigFile,
+    registry: &dyn HarnessRegistry,
     ts_ms: i64,
 ) -> Result<AgentProfile, String> {
     if cfg.schema_version != 1 {
@@ -261,10 +277,19 @@ pub fn agent_profile_from_config_file(
         return Err("agent config 'model' must not be empty".to_owned());
     }
 
-    let expected_harness_class = cfg.provider.harness_class_name();
+    let Some(backend) = registry.get(&cfg.provider) else {
+        let known = known_harness_ids(registry);
+        return Err(format!(
+            "unknown harness '{}' (known harnesses: {})",
+            cfg.provider,
+            known.join(", ")
+        ));
+    };
+
+    let expected_harness_class = backend.class_name();
     if cfg.harness_class != expected_harness_class {
         return Err(format!(
-            "unknown or mismatched harness_class '{}' for provider {:?} (expected '{expected_harness_class}')",
+            "unknown or mismatched harness_class '{}' for provider '{}' (expected '{expected_harness_class}')",
             cfg.harness_class, cfg.provider
         ));
     }
@@ -278,7 +303,7 @@ pub fn agent_profile_from_config_file(
     };
 
     let resolved_capabilities = if cfg.capabilities.is_empty() {
-        harness_backend_for(cfg.provider).capabilities()
+        backend.capabilities()
     } else {
         cfg.capabilities.clone()
     };
@@ -290,9 +315,9 @@ pub fn agent_profile_from_config_file(
         role: trimmed_role.to_owned(),
         avatar_cas_hash: None,
         runtime: AgentRuntimeConfig::CliHarness {
-            provider: cfg.provider,
+            provider: cfg.provider.clone(),
             model: trimmed_model.to_owned(),
-            effort: cfg.effort,
+            effort: cfg.effort.clone(),
             system_prompt: cfg.system_prompt.clone(),
             main_prompt: cfg.main_prompt.clone(),
             tools: cfg.tools.clone(),
@@ -355,11 +380,12 @@ async fn atomic_write_json(path: &Path, contents: &str) -> std::io::Result<()> {
 pub async fn sync_agent_config_file_on_disk(
     data_dir: &Path,
     profile: &AgentProfile,
+    registry: &dyn HarnessRegistry,
 ) -> std::io::Result<Option<PathBuf>> {
     let _ = validate_safe_agent_id(&profile.id)?;
     let path = agent_config_path(data_dir, &profile.id);
 
-    let Some(config) = build_agent_config_file(profile) else {
+    let Some(config) = build_agent_config_file(profile, registry) else {
         match tokio::fs::remove_file(&path).await {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -393,6 +419,7 @@ pub async fn delete_agent_config_file_on_disk(
 pub async fn load_agent_config_document(
     data_dir: &Path,
     profile: &AgentProfile,
+    registry: &dyn HarnessRegistry,
 ) -> Result<AgentConfigFileDocument, std::io::Error> {
     let safe_id = validate_safe_agent_id(&profile.id)?;
 
@@ -403,10 +430,26 @@ pub async fn load_agent_config_document(
             effort,
             ..
         } => {
-            let harness_class = provider.harness_class_name().to_owned();
+            let backend = registry.get(provider).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "Unknown harness '{}' (known harnesses: {})",
+                        provider,
+                        known_harness_ids(registry).join(", ")
+                    ),
+                )
+            })?;
+            let desc = registry.descriptor(provider);
+            let harness_class = backend.class_name().to_owned();
             if backing_kind_for_profile(profile) == AgentBackingKind::CliHarnessClass {
-                let backend = harness_backend_for(*provider);
-                let commands = harness_commands_for_provider(data_dir, *provider);
+                let commands = desc
+                    .as_ref()
+                    .map(|d| d.commands.clone())
+                    .unwrap_or_default();
+                let binary_name = desc
+                    .as_ref()
+                    .map_or(backend.binary_name(), |d| d.binary_name.as_str());
                 let capabilities = profile
                     .ui_meta
                     .as_ref()
@@ -419,7 +462,7 @@ pub async fn load_agent_config_document(
                     "role": profile.role,
                     "provider": provider,
                     "harness_class": harness_class,
-                    "binary_name": provider.binary_name(),
+                    "binary_name": binary_name,
                     "model": model,
                     "effort": effort,
                     "capabilities": capabilities,
@@ -442,7 +485,7 @@ pub async fn load_agent_config_document(
             let (raw_json, file_path) = match tokio::fs::read_to_string(&disk_path).await {
                 Ok(text) => (text, Some(format!("{AGENTS_SUBDIR}/{safe_id}.json"))),
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    let config = build_agent_config_file(profile).ok_or_else(|| {
+                    let config = build_agent_config_file(profile, registry).ok_or_else(|| {
                         std::io::Error::new(
                             std::io::ErrorKind::NotFound,
                             "Agent does not have a declarative config file",
@@ -504,13 +547,25 @@ pub async fn load_agent_config_document(
 /// (or resolved definitions root / embedded fallback), ordered by optional `sort_index`
 /// then ascending `agent_id`.
 #[must_use]
-pub fn preconfigured_agent_profiles_from(custom_definitions_root: Option<&Path>) -> Vec<AgentProfile> {
+pub fn preconfigured_agent_profiles_from(
+    custom_definitions_root: Option<&Path>,
+) -> Vec<AgentProfile> {
+    let registry = build_harness_registry(None);
+    preconfigured_agent_profiles_with_registry(custom_definitions_root, registry.as_ref())
+}
+
+#[must_use]
+pub fn preconfigured_agent_profiles_with_registry(
+    custom_definitions_root: Option<&Path>,
+    registry: &dyn HarnessRegistry,
+) -> Vec<AgentProfile> {
     let ts_ms = now_utc_ms();
     let mut loaded: Vec<(Option<u32>, AgentProfile)> = parse_json_defs(
         load_agent_definition_entries_from(custom_definitions_root),
         |_file_name, cfg: AgentConfigFile| {
             let sort_index = cfg.sort_index;
-            agent_profile_from_config_file(&cfg, ts_ms).map(|profile| (sort_index, profile))
+            agent_profile_from_config_file(&cfg, registry, ts_ms)
+                .map(|profile| (sort_index, profile))
         },
     )
     .into_iter()
@@ -533,7 +588,11 @@ pub fn preconfigured_agent_profiles() -> Vec<AgentProfile> {
 
 /// Scans `{data_dir}/agents/*.json` for user-dropped declarative agent configs and registers any
 /// valid profiles not yet present in SQLite.
-pub async fn sync_disk_agents_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(), DaemonError> {
+pub async fn sync_disk_agents_into_db(
+    db: &DaemonDb,
+    data_dir: &Path,
+    registry: &dyn HarnessRegistry,
+) -> Result<(), DaemonError> {
     let agents_dir = data_dir.join(AGENTS_SUBDIR);
     if !agents_dir.is_dir() {
         return Ok(());
@@ -554,7 +613,7 @@ pub async fn sync_disk_agents_into_db(db: &DaemonDb, data_dir: &Path) -> Result<
     let parsed_profiles = scan_json_defs(
         &agents_dir,
         |cfg: &AgentConfigFile| cfg.agent_id.as_str(),
-        |cfg| agent_profile_from_config_file(&cfg, ts_ms),
+        |cfg| agent_profile_from_config_file(&cfg, registry, ts_ms),
     );
 
     for (_path, profile, _raw) in parsed_profiles {
@@ -583,6 +642,7 @@ pub async fn seed_preconfigured_agents_from_dir(
     db: &DaemonDb,
     data_dir: &Path,
     custom_definitions_root: Option<&Path>,
+    registry: &dyn HarnessRegistry,
 ) -> Result<(), DaemonError> {
     let existing = db
         .list_agents(None)
@@ -596,7 +656,7 @@ pub async fn seed_preconfigured_agents_from_dir(
         existing_names_lower.insert(agent.name.to_lowercase());
     }
 
-    for preset in preconfigured_agent_profiles_from(custom_definitions_root) {
+    for preset in preconfigured_agent_profiles_with_registry(custom_definitions_root, registry) {
         let id_str = preset.id.as_str().to_owned();
         let name_lower = preset.name.to_lowercase();
 
@@ -608,24 +668,28 @@ pub async fn seed_preconfigured_agents_from_dir(
             if inserted {
                 existing_ids.insert(id_str);
                 existing_names_lower.insert(name_lower);
-                let _ = sync_agent_config_file_on_disk(data_dir, &preset).await?;
+                let _ = sync_agent_config_file_on_disk(data_dir, &preset, registry).await?;
             }
         } else if let Some(existing_profile) = existing.iter().find(|agent| agent.id == preset.id)
             && backing_kind_for_profile(existing_profile) == AgentBackingKind::ConfigFile
             && !agent_config_path(data_dir, &existing_profile.id).exists()
         {
-            let _ = sync_agent_config_file_on_disk(data_dir, existing_profile).await?;
+            let _ = sync_agent_config_file_on_disk(data_dir, existing_profile, registry).await?;
         }
     }
 
-    sync_disk_agents_into_db(db, data_dir).await
+    sync_disk_agents_into_db(db, data_dir, registry).await
 }
 
 /// Idempotently seeds all pre-configured global agents into SQLite (bypassing host CLI
 /// installation checks), writes `{data_dir}/agents/{id}.json` for `ConfigFile` presets, and
 /// registers any valid declarative agent `.json` files placed directly in `{data_dir}/agents/`.
-pub async fn seed_preconfigured_agents(db: &DaemonDb, data_dir: &Path) -> Result<(), DaemonError> {
-    seed_preconfigured_agents_from_dir(db, data_dir, None).await
+pub async fn seed_preconfigured_agents(
+    db: &DaemonDb,
+    data_dir: &Path,
+    registry: &dyn HarnessRegistry,
+) -> Result<(), DaemonError> {
+    seed_preconfigured_agents_from_dir(db, data_dir, None, registry).await
 }
 
 /// Loads and compiles all pre-configured flow templates from an explicit `custom_definitions_root`
@@ -695,32 +759,28 @@ pub fn harness_templates_router() -> Router<AppState> {
         .route("/agents/{id}/commands", post(execute_agent_command))
 }
 
-fn harness_commands_for_provider(
-    data_dir: &Path,
-    provider: flow_contracts::CliProviderId,
-) -> Vec<HarnessCommandSpec> {
-    let target_id = HarnessId::from(provider);
-    load_harness_definitions(Some(data_dir))
-        .into_iter()
-        .find(|entry| entry.definition.harness_id == target_id)
-        .map(|entry| harness_commands_to_specs(&entry.definition))
-        .unwrap_or_default()
-}
-
 async fn list_harnesses(State(state): State<AppState>) -> Json<Vec<HarnessClassDescriptor>> {
-    let defs = load_harness_definitions(Some(&state.data_dir));
-    let descriptors = all_harness_backends()
+    let descriptors = state
+        .harness_registry
+        .all()
         .into_iter()
         .map(|backend| {
-            let mut desc = backend.descriptor();
-            let harness_id = backend.harness_id();
-            if let Some(loaded) = defs
-                .iter()
-                .find(|entry| entry.definition.harness_id == harness_id)
-            {
-                desc.commands = harness_commands_to_specs(&loaded.definition);
+            let id = backend.harness_id();
+            let merged = state.harness_registry.descriptor(&id);
+            HarnessClassDescriptor {
+                provider: id,
+                class_name: backend.class_name().to_owned(),
+                display_name: merged.as_ref().map_or_else(
+                    || backend.display_name().to_owned(),
+                    |d| d.display_name.clone(),
+                ),
+                binary_name: merged.as_ref().map_or_else(
+                    || backend.binary_name().to_owned(),
+                    |d| d.binary_name.clone(),
+                ),
+                capabilities: backend.capabilities(),
+                commands: merged.map(|d| d.commands).unwrap_or_default(),
             }
-            desc
         })
         .collect();
     Json(descriptors)
@@ -729,7 +789,7 @@ async fn list_harnesses(State(state): State<AppState>) -> Json<Vec<HarnessClassD
 async fn seed_default_agents(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<AgentProfile>>, Spec002ApiError> {
-    seed_preconfigured_agents(&state.db, &state.data_dir).await?;
+    seed_preconfigured_agents(&state.db, &state.data_dir, state.harness_registry.as_ref()).await?;
     let agents = state.db.list_agents(None).await?;
     Ok(Json(agents))
 }
@@ -741,9 +801,8 @@ async fn import_agent_config(
     let raw_text = serde_json::to_string(&raw_value)
         .map_err(|err| Spec002ApiError::unprocessable(err.to_string(), Vec::new()))?;
     if let Some(pattern) = detect_secret_pattern(&raw_text) {
-        let message = format!(
-            "Agent import rejected: forbidden secret/API-key pattern ({pattern}) detected"
-        );
+        let message =
+            format!("Agent import rejected: forbidden secret/API-key pattern ({pattern}) detected");
         return Err(Spec002ApiError::unprocessable(
             message.clone(),
             vec![FieldValidationError {
@@ -766,28 +825,28 @@ async fn import_agent_config(
         )
     })?;
 
-    let profile = agent_profile_from_config_file(&cfg, now_utc_ms()).map_err(|message| {
-        Spec002ApiError::unprocessable(
-            message.clone(),
-            vec![FieldValidationError {
-                field: "config".to_owned(),
-                code: "invalid_agent_config".to_owned(),
-                message,
-            }],
-        )
-    })?;
+    let profile =
+        agent_profile_from_config_file(&cfg, state.harness_registry.as_ref(), now_utc_ms())
+            .map_err(|message| {
+                Spec002ApiError::unprocessable(
+                    message.clone(),
+                    vec![FieldValidationError {
+                        field: "config".to_owned(),
+                        code: "invalid_agent_config".to_owned(),
+                        message,
+                    }],
+                )
+            })?;
 
     let saved = if state.db.get_agent(&profile.id).await?.is_some() {
-        state
-            .db
-            .update_agent(&profile)
-            .await?
-            .ok_or_else(|| Spec002ApiError::not_found(format!("Agent '{}' not found", profile.id)))?
+        state.db.update_agent(&profile).await?.ok_or_else(|| {
+            Spec002ApiError::not_found(format!("Agent '{}' not found", profile.id))
+        })?
     } else {
         state.db.create_agent(&profile).await?
     };
 
-    sync_agent_config_file_on_disk(&state.data_dir, &saved)
+    sync_agent_config_file_on_disk(&state.data_dir, &saved, state.harness_registry.as_ref())
         .await
         .map_err(|err| {
             Spec002ApiError::internal(format!("Failed to write agent config file: {err}"))
@@ -807,13 +866,14 @@ async fn export_agent_config(
         )));
     };
 
-    let Some(cfg) = export_agent_config_file(&agent) else {
+    let Some(cfg) = export_agent_config_file(&agent, state.harness_registry.as_ref()) else {
         return Err(Spec002ApiError::unprocessable(
-            "CustomProgram agents cannot be exported as AgentConfigFile",
+            "Agent cannot be exported as AgentConfigFile",
             vec![FieldValidationError {
                 field: "runtime".to_owned(),
                 code: "unsupported_runtime_kind".to_owned(),
-                message: "Only CliHarness agents can be exported as AgentConfigFile".to_owned(),
+                message: "Only registered CliHarness agents can be exported as AgentConfigFile"
+                    .to_owned(),
             }],
         ));
     };
@@ -832,7 +892,7 @@ async fn get_agent_config_file(
         )));
     };
 
-    let doc = load_agent_config_document(&state.data_dir, &agent)
+    let doc = load_agent_config_document(&state.data_dir, &agent, state.harness_registry.as_ref())
         .await
         .map_err(|err| {
             if err.kind() == std::io::ErrorKind::InvalidInput {
@@ -875,8 +935,26 @@ async fn execute_agent_command(
         ));
     };
 
-    let backend = harness_backend_for(provider);
-    let commands = harness_commands_for_provider(&state.data_dir, provider);
+    let Some(backend) = state.harness_registry.get(&provider) else {
+        let message = format!(
+            "Unknown harness '{}' (known harnesses: {})",
+            provider,
+            known_harness_ids(state.harness_registry.as_ref()).join(", ")
+        );
+        return Err(Spec002ApiError::unprocessable(
+            message.clone(),
+            vec![FieldValidationError {
+                field: "runtime.provider".to_owned(),
+                code: "unknown_harness".to_owned(),
+                message,
+            }],
+        ));
+    };
+    let commands = state
+        .harness_registry
+        .descriptor(&provider)
+        .map(|d| d.commands)
+        .unwrap_or_default();
     let detected = state.provider_detector.detect_providers(false).await;
     let resolved_path = detected
         .into_iter()
@@ -892,34 +970,34 @@ async fn execute_agent_command(
         resolved_path.as_deref(),
     )
     .await
-        .map_err(|err| match err {
-            ContractError::InvalidInput(message) => Spec002ApiError::unprocessable(
-                message.clone(),
-                vec![FieldValidationError {
-                    field: "command".to_owned(),
-                    code: "unsupported_command".to_owned(),
-                    message,
-                }],
-            ),
-            ContractError::Io(io_err) => {
-                Spec002ApiError::internal(format!("Harness command I/O failure: {io_err}"))
-            }
-            ContractError::Git(msg)
-            | ContractError::Cas(msg)
-            | ContractError::Harness(msg)
-            | ContractError::Database(msg)
-            | ContractError::Other(msg) => Spec002ApiError::internal(msg),
-            ContractError::Cancelled => {
-                Spec002ApiError::internal("Harness command execution was cancelled")
-            }
-        })?;
+    .map_err(|err| match err {
+        ContractError::InvalidInput(message) => Spec002ApiError::unprocessable(
+            message.clone(),
+            vec![FieldValidationError {
+                field: "command".to_owned(),
+                code: "unsupported_command".to_owned(),
+                message,
+            }],
+        ),
+        ContractError::Io(io_err) => {
+            Spec002ApiError::internal(format!("Harness command I/O failure: {io_err}"))
+        }
+        ContractError::Git(msg)
+        | ContractError::Cas(msg)
+        | ContractError::Harness(msg)
+        | ContractError::Database(msg)
+        | ContractError::Other(msg) => Spec002ApiError::internal(msg),
+        ContractError::Cancelled => {
+            Spec002ApiError::internal("Harness command execution was cancelled")
+        }
+    })?;
 
     Ok(Json(response))
 }
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::{FlowGateRole, FlowNode, NodeKind};
+    use flow_contracts::{EffortId, FlowGateRole, FlowNode, NodeKind};
     use flow_engine::validate_flow;
     use tempfile::TempDir;
 
@@ -940,6 +1018,7 @@ mod tests {
 
     #[test]
     fn preconfigured_agents_contain_5_raw_and_9_config_file_presets() {
+        let registry = build_harness_registry(None);
         let presets = preconfigured_agent_profiles();
         assert_eq!(presets.len(), 14);
 
@@ -957,11 +1036,11 @@ mod tests {
 
         for preset in &presets {
             if backing_kind_for_profile(preset) == AgentBackingKind::CliHarnessClass {
-                assert!(build_agent_config_file(preset).is_none());
-                assert!(export_agent_config_file(preset).is_some());
+                assert!(build_agent_config_file(preset, registry.as_ref()).is_none());
+                assert!(export_agent_config_file(preset, registry.as_ref()).is_some());
                 assert_eq!(preset.output_contract, OutputContract::Any);
             } else {
-                let cfg = build_agent_config_file(preset);
+                let cfg = build_agent_config_file(preset, registry.as_ref());
                 assert!(cfg.is_some());
             }
         }
@@ -1024,9 +1103,7 @@ mod tests {
                     for turn in &ui_meta.turns {
                         assert!(
                             template.nodes.iter().any(|n| {
-                                n.ui_meta
-                                    .as_ref()
-                                    .and_then(|m| m.turn_id.as_deref())
+                                n.ui_meta.as_ref().and_then(|m| m.turn_id.as_deref())
                                     == Some(turn.id.as_str())
                             }),
                             "tpl_software_factory turn '{}' must have at least one node",
@@ -1067,16 +1144,20 @@ mod tests {
     async fn sync_and_load_agent_config_document_handles_both_backing_kinds()
     -> Result<(), Box<dyn std::error::Error>> {
         let tmp = TempDir::new()?;
+        let registry = build_harness_registry(None);
         let presets = preconfigured_agent_profiles();
 
         let raw_agent = presets
             .iter()
             .find(|p| p.id.as_str() == "agt_cli_antigravity")
             .ok_or("missing agt_cli_antigravity")?;
-        assert_eq!(sync_agent_config_file_on_disk(tmp.path(), raw_agent).await?, None);
+        assert_eq!(
+            sync_agent_config_file_on_disk(tmp.path(), raw_agent, registry.as_ref()).await?,
+            None
+        );
         assert!(!agent_config_path(tmp.path(), &raw_agent.id).exists());
 
-        let raw_doc = load_agent_config_document(tmp.path(), raw_agent).await?;
+        let raw_doc = load_agent_config_document(tmp.path(), raw_agent, registry.as_ref()).await?;
         assert_eq!(raw_doc.backing_kind, AgentBackingKind::CliHarnessClass);
         assert_eq!(raw_doc.file_path, None);
         assert_eq!(raw_doc.config, None);
@@ -1086,11 +1167,13 @@ mod tests {
             .iter()
             .find(|p| p.id.as_str() == "agt_starter_artist")
             .ok_or("missing agt_starter_artist")?;
-        let written_path = sync_agent_config_file_on_disk(tmp.path(), artist_agent).await?;
+        let written_path =
+            sync_agent_config_file_on_disk(tmp.path(), artist_agent, registry.as_ref()).await?;
         assert!(written_path.is_some());
         assert!(agent_config_path(tmp.path(), &artist_agent.id).exists());
 
-        let file_doc = load_agent_config_document(tmp.path(), artist_agent).await?;
+        let file_doc =
+            load_agent_config_document(tmp.path(), artist_agent, registry.as_ref()).await?;
         assert_eq!(file_doc.backing_kind, AgentBackingKind::ConfigFile);
         assert_eq!(
             file_doc.file_path.as_deref(),
@@ -1103,9 +1186,107 @@ mod tests {
         delete_agent_config_file_on_disk(tmp.path(), &artist_agent.id).await?;
         assert!(!agent_config_path(tmp.path(), &artist_agent.id).exists());
 
-        let memory_doc = load_agent_config_document(tmp.path(), artist_agent).await?;
+        let memory_doc =
+            load_agent_config_document(tmp.path(), artist_agent, registry.as_ref()).await?;
         assert_eq!(memory_doc.file_path, None);
         assert!(!agent_config_path(tmp.path(), &artist_agent.id).exists());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn legacy_capitalized_effort_and_stored_row_load_and_write_lowercase()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let registry = build_harness_registry(None);
+
+        let raw_legacy_file = r#"{
+          "schema_version": 1,
+          "agent_id": "agt_legacy_effort",
+          "name": "Legacy Effort Agent",
+          "role": "Architect",
+          "category": "Dev",
+          "harness_class": "ClaudeCodeHarness",
+          "provider": "ClaudeCode",
+          "model": "claude-opus-4-6",
+          "effort": "High",
+          "system_prompt": "Keep types strict.",
+          "main_prompt": "{{brief}}",
+          "output_contract": { "kind": "text", "expected_files": [] },
+          "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] },
+          "fallback_models": [],
+          "fallback_when_judging": false,
+          "capabilities": [],
+          "budgets": { "timeout_secs": 120 }
+        }"#;
+
+        let parsed_cfg: AgentConfigFile = serde_json::from_str(raw_legacy_file)?;
+        assert_eq!(parsed_cfg.effort, Some(EffortId::new("high")));
+        let profile = agent_profile_from_config_file(&parsed_cfg, registry.as_ref(), 1_000)?;
+        let written = sync_agent_config_file_on_disk(tmp.path(), &profile, registry.as_ref())
+            .await?
+            .ok_or("expected written config file")?;
+        let disk_json = tokio::fs::read_to_string(written).await?;
+        assert!(disk_json.contains("\"provider\": \"ClaudeCode\""));
+        assert!(disk_json.contains("\"effort\": \"high\""));
+        assert!(!disk_json.contains("\"High\""));
+
+        // Pre-FND-13 SQLite row with `"effort":"High"` in `runtime_json` loads normalized.
+        let db = DaemonDb::connect(tmp.path()).await?;
+        sqlx::query(
+            "INSERT INTO agent_profiles (id, project_id, name, role, avatar_cas_hash, runtime_json, output_contract_json, budgets_json, created_at_utc_ms, updated_at_utc_ms)
+             VALUES (?, NULL, ?, ?, NULL, ?, ?, ?, 1000, 1000)",
+        )
+        .bind("agt_stored_legacy")
+        .bind("Stored Legacy")
+        .bind("Engineer")
+        .bind(r#"{"runtime_kind":"cli_harness","provider":"Codex","model":"gpt-5.4","effort":"High","system_prompt":"","main_prompt":"{{brief}}","tools":{"read":true,"edit":true,"shell":false,"web":false,"library_item_ids":[]}}"#)
+        .bind(r#"{"kind":"any"}"#)
+        .bind(r#"{"timeout_secs":300,"max_turns":null,"max_consults":null}"#)
+        .execute(db.pool())
+        .await?;
+
+        let loaded_row = db
+            .get_agent(&AgentId::new("agt_stored_legacy"))
+            .await?
+            .ok_or("stored legacy row should load")?;
+        assert!(matches!(
+            &loaded_row.runtime,
+            AgentRuntimeConfig::CliHarness { provider, effort, .. }
+                if provider.as_str() == "Codex" && *effort == Some(EffortId::new("high"))
+        ));
+        db.pool().close().await;
+        Ok(())
+    }
+
+    #[test]
+    fn agent_config_rejects_unknown_harness_with_known_list_and_loads_unlisted_effort()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let registry = build_harness_registry(None);
+        let base_profile = preconfigured_agent_profiles()
+            .into_iter()
+            .find(|p| p.id.as_str() == "agt_starter_frontend")
+            .ok_or("missing agt_starter_frontend")?;
+        let base_cfg = export_agent_config_file(&base_profile, registry.as_ref())
+            .ok_or("expected exportable config")?;
+
+        let mut unknown_harness = base_cfg.clone();
+        unknown_harness.provider = flow_contracts::HarnessId::new("MysteryCli");
+        let err_harness = agent_profile_from_config_file(&unknown_harness, registry.as_ref(), 0)
+            .err()
+            .ok_or("expected unknown harness error")?;
+        assert!(err_harness.contains("MysteryCli"));
+        for known in known_harness_ids(registry.as_ref()) {
+            assert!(
+                err_harness.contains(&known),
+                "expected '{known}' in error: {err_harness}"
+            );
+        }
+
+        let mut unlisted_effort = base_cfg;
+        unlisted_effort.model = "claude-sonnet-4-6".to_owned();
+        unlisted_effort.effort = Some(EffortId::new("xhigh"));
+        assert!(agent_profile_from_config_file(&unlisted_effort, registry.as_ref(), 0).is_ok());
 
         Ok(())
     }

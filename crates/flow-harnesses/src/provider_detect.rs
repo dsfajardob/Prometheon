@@ -7,13 +7,15 @@
 
 use std::{
     collections::BTreeMap,
+    fmt,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 
 use async_trait::async_trait;
-use flow_contracts::{ALL_CLI_PROVIDERS, CliProviderDetector, CliProviderId, DetectedProvider};
+use flow_contracts::{CliProviderDetector, DetectedProvider, HarnessDescriptor, HarnessRegistry};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
@@ -23,8 +25,8 @@ use tokio::{
 };
 
 use crate::{
-    classes::harness_backend_for,
     platform::{ProcessTreeGuard, configure_process_group},
+    registry::DefaultHarnessRegistry,
 };
 
 /// Default per-CLI `--version` probe timeout (1500 ms per SPEC-002).
@@ -49,12 +51,22 @@ struct CachedDetection {
 /// Strictly adheres to the zero-credential policy: inspects only local executable
 /// binaries on `PATH` (or an injected search path list) and runs `<binary> --version`
 /// without reading, storing, or forwarding any API keys or tokens.
-#[derive(Debug)]
 pub struct HostCliProviderDetector {
+    registry: Arc<dyn HarnessRegistry>,
     search_paths: Option<Vec<PathBuf>>,
     cache_ttl: Duration,
     probe_timeout: Duration,
     cache: RwLock<Option<CachedDetection>>,
+}
+
+impl fmt::Debug for HostCliProviderDetector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostCliProviderDetector")
+            .field("search_paths", &self.search_paths)
+            .field("cache_ttl", &self.cache_ttl)
+            .field("probe_timeout", &self.probe_timeout)
+            .finish()
+    }
 }
 
 impl Default for HostCliProviderDetector {
@@ -71,6 +83,12 @@ impl HostCliProviderDetector {
         Self::with_options(None, DEFAULT_CACHE_TTL, DEFAULT_PROBE_TIMEOUT)
     }
 
+    /// Creates a detector targeting the host process `PATH` backed by `registry`.
+    #[must_use]
+    pub fn from_registry(registry: Arc<dyn HarnessRegistry>) -> Self {
+        Self::with_registry(registry, None, DEFAULT_CACHE_TTL, DEFAULT_PROBE_TIMEOUT)
+    }
+
     /// Creates a detector with configurable search paths, cache TTL, and probe timeout.
     ///
     /// Pass `Some(paths)` in tests to probe a deterministic temporary directory without
@@ -81,7 +99,24 @@ impl HostCliProviderDetector {
         cache_ttl: Duration,
         probe_timeout: Duration,
     ) -> Self {
+        Self::with_registry(
+            Arc::new(DefaultHarnessRegistry::default()),
+            search_paths,
+            cache_ttl,
+            probe_timeout,
+        )
+    }
+
+    /// Creates a detector backed by an explicit [`HarnessRegistry`].
+    #[must_use]
+    pub fn with_registry(
+        registry: Arc<dyn HarnessRegistry>,
+        search_paths: Option<Vec<PathBuf>>,
+        cache_ttl: Duration,
+        probe_timeout: Duration,
+    ) -> Self {
         Self {
+            registry,
             search_paths,
             cache_ttl,
             probe_timeout,
@@ -101,18 +136,19 @@ impl HostCliProviderDetector {
     async fn probe_all(&self) -> Vec<DetectedProvider> {
         let dirs = self.effective_search_paths();
         let probe_timeout = self.probe_timeout;
+        let descriptors = self.registry.descriptors();
+        let total = descriptors.len();
 
         let mut join_set = JoinSet::new();
-        for (index, provider) in ALL_CLI_PROVIDERS.into_iter().enumerate() {
+        for (index, desc) in descriptors.iter().cloned().enumerate() {
             let dirs_for_task = dirs.clone();
             join_set.spawn(async move {
-                let detected = probe_single_provider(provider, &dirs_for_task, probe_timeout).await;
+                let detected = probe_single_provider(&desc, &dirs_for_task, probe_timeout).await;
                 (index, detected)
             });
         }
 
-        let mut indexed: Vec<(usize, DetectedProvider)> =
-            Vec::with_capacity(ALL_CLI_PROVIDERS.len());
+        let mut indexed: Vec<(usize, DetectedProvider)> = Vec::with_capacity(total);
         while let Some(joined) = join_set.join_next().await {
             match joined {
                 Ok(entry) => indexed.push(entry),
@@ -124,18 +160,18 @@ impl HostCliProviderDetector {
 
         indexed.sort_by_key(|(index, _)| *index);
 
-        if indexed.len() == ALL_CLI_PROVIDERS.len() {
+        if indexed.len() == total {
             return indexed.into_iter().map(|(_, detected)| detected).collect();
         }
 
         let mut by_index: BTreeMap<usize, DetectedProvider> = indexed.into_iter().collect();
-        ALL_CLI_PROVIDERS
-            .into_iter()
+        descriptors
+            .iter()
             .enumerate()
-            .map(|(index, provider)| {
+            .map(|(index, desc)| {
                 by_index
                     .remove(&index)
-                    .unwrap_or_else(|| missing_provider(provider))
+                    .unwrap_or_else(|| missing_provider(desc))
             })
             .collect()
     }
@@ -167,12 +203,11 @@ impl CliProviderDetector for HostCliProviderDetector {
     }
 }
 
-fn missing_provider(provider: CliProviderId) -> DetectedProvider {
-    let backend = harness_backend_for(provider);
+fn missing_provider(desc: &HarnessDescriptor) -> DetectedProvider {
     DetectedProvider {
-        id: provider,
-        display_name: backend.display_name().to_owned(),
-        binary_name: backend.binary_name().to_owned(),
+        id: desc.harness_id.clone(),
+        display_name: desc.display_name.clone(),
+        binary_name: desc.binary_name.clone(),
         installed: false,
         version: None,
         resolved_path: None,
@@ -181,26 +216,25 @@ fn missing_provider(provider: CliProviderId) -> DetectedProvider {
 }
 
 async fn probe_single_provider(
-    provider: CliProviderId,
+    desc: &HarnessDescriptor,
     dirs: &[PathBuf],
     probe_timeout: Duration,
 ) -> DetectedProvider {
-    let backend = harness_backend_for(provider);
-    let Some(resolved_path) = resolve_binary_in_paths(backend.binary_name(), dirs).await else {
-        return missing_provider(provider);
+    let Some(resolved_path) = resolve_binary_in_paths(&desc.binary_name, dirs).await else {
+        return missing_provider(desc);
     };
 
     match probe_binary_version(&resolved_path, probe_timeout).await {
         Some(version) => DetectedProvider {
-            id: provider,
-            display_name: backend.display_name().to_owned(),
-            binary_name: backend.binary_name().to_owned(),
+            id: desc.harness_id.clone(),
+            display_name: desc.display_name.clone(),
+            binary_name: desc.binary_name.clone(),
             installed: true,
             version,
             resolved_path: Some(resolved_path),
             catalog_models: Vec::new(),
         },
-        None => missing_provider(provider),
+        None => missing_provider(desc),
     }
 }
 

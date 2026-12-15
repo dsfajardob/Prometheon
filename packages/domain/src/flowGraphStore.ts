@@ -283,14 +283,15 @@ function buildAgentProfileNode(
 
   if (agent.runtime.runtime_kind === 'cli_harness') {
     const harness = getHarnessClass(agent.runtime.provider);
-    cliBin = harness.binaryName;
-    argsTemplate = harness.buildInvocationArgs({
-      model: agent.runtime.model,
-      effort: agent.runtime.effort ?? null,
-      systemPrompt: agent.runtime.system_prompt,
-      mainPrompt: agent.runtime.main_prompt,
-      capabilities: agent.ui_meta?.capabilities ?? undefined,
-    });
+    cliBin = harness?.binaryName ?? '';
+    argsTemplate =
+      harness?.buildInvocationArgs({
+        model: agent.runtime.model,
+        effort: agent.runtime.effort ?? null,
+        systemPrompt: agent.runtime.system_prompt,
+        mainPrompt: agent.runtime.main_prompt,
+        capabilities: agent.ui_meta?.capabilities ?? undefined,
+      }) ?? [];
     promptTemplate =
       agent.runtime.main_prompt.trim().length > 0
         ? agent.runtime.main_prompt

@@ -6,7 +6,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::ContextMode;
+use crate::{ContextMode, EffortId, HarnessId};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -14,15 +14,6 @@ use specta::Type;
 
 pub const DEFAULT_CORE_INSTRUCTION: &str =
     "## Global rules\n\n## Architecture guidelines\n\n## Working with the folders\n";
-
-pub const ALL_CLI_PROVIDERS: [CliProviderId; 6] = [
-    CliProviderId::ClaudeCode,
-    CliProviderId::Codex,
-    CliProviderId::Antigravity,
-    CliProviderId::Pi,
-    CliProviderId::Hermes,
-    CliProviderId::OpenCode,
-];
 
 const CROCKFORD_BASE32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -257,74 +248,17 @@ pub struct ProjectFlowBinding {
 
 // ─── 3. AGENT PROFILES, PROVIDERS & VALIDATION ERRORS ───────────────────────
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
-pub enum CliProviderId {
-    ClaudeCode,  // `claude`
-    Codex,       // `codex`
-    Antigravity, // `agy`
-    Pi,          // `pi`
-    Hermes,      // `hermes`
-    OpenCode,    // `opencode`
-}
-
-impl CliProviderId {
-    #[must_use]
-    pub const fn display_name(self) -> &'static str {
-        match self {
-            Self::ClaudeCode => "Claude Code",
-            Self::Codex => "Codex",
-            Self::Antigravity => "Antigravity",
-            Self::Pi => "Pi",
-            Self::Hermes => "Hermes",
-            Self::OpenCode => "OpenCode",
-        }
-    }
-
-    #[must_use]
-    pub const fn binary_name(self) -> &'static str {
-        match self {
-            Self::ClaudeCode => "claude",
-            Self::Codex => "codex",
-            Self::Antigravity => "agy",
-            Self::Pi => "pi",
-            Self::Hermes => "hermes",
-            Self::OpenCode => "opencode",
-        }
-    }
-
-    #[must_use]
-    pub const fn harness_class_name(self) -> &'static str {
-        match self {
-            Self::ClaudeCode => "ClaudeCodeHarness",
-            Self::Codex => "CodexHarness",
-            Self::Antigravity => "AntigravityHarness",
-            Self::Pi => "PiHarness",
-            Self::Hermes => "HermesHarness",
-            Self::OpenCode => "OpenCodeHarness",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub enum EffortLevel {
-    Low,
-    Medium,
-    High,
-    Max,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct CatalogModel {
     pub id: String,
     pub label: String,
-    pub supported_efforts: Vec<EffortLevel>, // Empty = effort dropdown disabled
+    pub supported_efforts: Vec<EffortId>, // Empty = effort dropdown disabled
 }
 
-/// Superseded by `HarnessDetection` and `HarnessDescriptor` (`harness.rs`); removed with the
-/// closed provider enum in task FND-13.
+/// Superseded by `HarnessDetection` and `HarnessDescriptor` (`harness.rs`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DetectedProvider {
-    pub id: CliProviderId,
+    pub id: HarnessId,
     pub display_name: String,
     pub binary_name: String,
     pub installed: bool,
@@ -402,9 +336,9 @@ pub struct InvocationBudgets {
 #[serde(tag = "runtime_kind", rename_all = "snake_case")]
 pub enum AgentRuntimeConfig {
     CliHarness {
-        provider: CliProviderId,
-        model: String,               // Catalog model ID or custom free-text string
-        effort: Option<EffortLevel>, // Validated against catalog if catalog model
+        provider: HarnessId,
+        model: String,              // Catalog model ID or custom free-text string
+        effort: Option<EffortId>,   // Validated against catalog if catalog model
         system_prompt: String,
         main_prompt: String, // Supports {{brief}}, {{requirement}}, etc.
         tools: ToolPermissions,
@@ -466,11 +400,10 @@ pub struct HarnessCommandSpec {
     pub output_parser: Option<String>,
 }
 
-/// Superseded by `HarnessDescriptor` (`harness.rs`); removed with the closed provider enum in
-/// task FND-13.
+/// Superseded by `HarnessDescriptor` (`harness.rs`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct HarnessClassDescriptor {
-    pub provider: CliProviderId,
+    pub provider: HarnessId,
     pub class_name: String,
     pub display_name: String,
     pub binary_name: String,
@@ -488,7 +421,7 @@ pub struct ExecuteHarnessCommandRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ExecuteHarnessCommandResponse {
     pub agent_id: AgentId,
-    pub provider: CliProviderId,
+    pub provider: HarnessId,
     pub harness_class: String,
     pub command: String,
     pub invoked_cli: String,
@@ -509,10 +442,10 @@ pub struct AgentConfigFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backing_kind: Option<AgentBackingKind>,
     pub harness_class: String,
-    pub provider: CliProviderId,
+    pub provider: HarnessId,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<EffortLevel>,
+    pub effort: Option<EffortId>,
     pub system_prompt: String,
     pub main_prompt: String,
     pub output_contract: OutputContract,

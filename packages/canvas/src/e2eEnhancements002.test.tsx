@@ -737,7 +737,11 @@ function createE2EClientsBundle(): E2EClientsBundle {
         target !== undefined && target.runtime.runtime_kind === 'cli_harness'
           ? target.runtime.provider
           : 'ClaudeCode';
-      return getHarnessClass(provider).executeOfflineCommand(agentId, req);
+      const harness = getHarnessClass(provider);
+      if (harness === undefined) {
+        throw new Error(`Unknown harness (${provider})`);
+      }
+      return harness.executeOfflineCommand(agentId, req);
     },
     listFlowGraphTemplates: async (): Promise<FlowGraph[]> => [
       ...flowTemplates,

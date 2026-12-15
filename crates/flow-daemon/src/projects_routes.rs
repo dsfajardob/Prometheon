@@ -20,23 +20,21 @@ use flow_contracts::{
     AgentId, AgentProfile, AgentRuntimeConfig, CopySpecToProjectRequest, CopySpecToProjectResponse,
     CreateAgentProfileRequest, CreateProjectRequest, CreateProjectSpecRequest,
     DEFAULT_CORE_INSTRUCTION, DetectedProvider, FieldValidationError, FlowConfigFile,
-    FlowEngineBackend, FlowId, FlowTemplate, FlowTemplateId, FolderAccessMode, HarnessId,
-    LinkedFolder, OutputKind, Project, ProjectFlowBinding, ProjectFlowView, ProjectId,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion,
-    RunSingleAgentFlowRequest, SpecId, StartRunResponse, UpdateAgentProfileRequest,
-    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
-    generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
+    FlowEngineBackend, FlowId, FlowTemplate, FlowTemplateId, FolderAccessMode, LinkedFolder,
+    OutputKind, Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSpecDetail,
+    ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, RunSingleAgentFlowRequest, SpecId,
+    StartRunResponse, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
+    UpdateProjectSpecRequest, generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
 };
 use flow_engine::{
     TurnRoundFlowEngine, bind_flow_config, evaluate_flow_binding, flow_template_from_config,
     validate_agent_profile_fields, validate_asset_output_subdir,
 };
-use flow_harnesses::harness_backend_for;
 use serde::Deserialize;
 
 use crate::{
     agent_configs::{delete_agent_config_file_on_disk, sync_agent_config_file_on_disk},
-    definitions::{harness_model_to_catalog_model, load_harness_definitions},
+    definitions::harness_model_to_catalog_model,
     error::Spec002ApiError,
     flow_configs::{ensure_flow_templates_seeded, list_valid_flow_configs},
     folder_probe::{
@@ -65,7 +63,9 @@ pub fn spec002_router() -> Router<AppState> {
         .route("/projects", get(list_projects).post(create_project))
         .route(
             "/projects/{id}",
-            get(get_project).patch(update_project).delete(delete_project),
+            get(get_project)
+                .patch(update_project)
+                .delete(delete_project),
         )
         .route(
             "/projects/{id}/specs",
@@ -79,7 +79,10 @@ pub fn spec002_router() -> Router<AppState> {
             "/projects/{id}/flows/{flow_id}",
             put(update_project_flow_binding),
         )
-        .route("/projects/{id}/flows/{flow_id}/runs", post(run_project_flow))
+        .route(
+            "/projects/{id}/flows/{flow_id}/runs",
+            post(run_project_flow),
+        )
         .route("/agents", get(list_agents).post(create_agent))
         .route(
             "/agents/{id}",
@@ -157,15 +160,9 @@ fn apply_harness_catalog(
     state: &AppState,
     mut detected: Vec<DetectedProvider>,
 ) -> Vec<DetectedProvider> {
-    let harnesses = load_harness_definitions(Some(&state.data_dir));
     for provider in &mut detected {
-        let target_id = HarnessId::from(provider.id);
-        if let Some(loaded) = harnesses
-            .iter()
-            .find(|entry| entry.definition.harness_id == target_id)
-        {
-            provider.catalog_models = loaded
-                .definition
+        if let Some(desc) = state.harness_registry.descriptor(&provider.id) {
+            provider.catalog_models = desc
                 .models
                 .iter()
                 .map(harness_model_to_catalog_model)
@@ -176,7 +173,10 @@ fn apply_harness_catalog(
 }
 
 async fn get_providers(State(state): State<AppState>) -> Json<Vec<DetectedProvider>> {
-    Json(apply_harness_catalog(&state, state.provider_cache.get().await))
+    Json(apply_harness_catalog(
+        &state,
+        state.provider_cache.get().await,
+    ))
 }
 
 async fn refresh_providers(State(state): State<AppState>) -> Json<Vec<DetectedProvider>> {
@@ -745,7 +745,9 @@ async fn update_project_flow_binding(
 
     ensure_flow_templates_seeded(&state.data_dir)
         .await
-        .map_err(|err| Spec002ApiError::internal(format!("Failed to seed flow templates: {err}")))?;
+        .map_err(|err| {
+            Spec002ApiError::internal(format!("Failed to seed flow templates: {err}"))
+        })?;
     let Some(config) = load_flow_definition_configs(&state)
         .await?
         .into_iter()
@@ -814,7 +816,9 @@ async fn run_project_flow(
 
     ensure_flow_templates_seeded(&state.data_dir)
         .await
-        .map_err(|err| Spec002ApiError::internal(format!("Failed to seed flow templates: {err}")))?;
+        .map_err(|err| {
+            Spec002ApiError::internal(format!("Failed to seed flow templates: {err}"))
+        })?;
     let Some(config) = load_flow_definition_configs(&state)
         .await?
         .into_iter()
@@ -859,10 +863,18 @@ async fn run_project_flow(
         &detected_providers,
         &project,
         &effective_brief,
-        |provider, invocation| harness_backend_for(provider).build_invocation(invocation),
+        |provider, invocation| {
+            state
+                .harness_registry
+                .get(provider)
+                .map(|backend| backend.build_invocation(invocation))
+        },
     )
     .map_err(|fields| {
-        Spec002ApiError::unprocessable(format!("Flow '{}' is not ready to run", config.name), fields)
+        Spec002ApiError::unprocessable(
+            format!("Flow '{}' is not ready to run", config.name),
+            fields,
+        )
     })?;
 
     let mut flow_graph = TurnRoundFlowEngine
@@ -1067,9 +1079,7 @@ async fn resolve_target_workdir(
         | OutputKind::Text
         | OutputKind::Data
         | OutputKind::Verdict
-        | OutputKind::Cards => {
-            Ok(project.root_path.clone())
-        }
+        | OutputKind::Cards => Ok(project.root_path.clone()),
     }
 }
 
@@ -1135,7 +1145,7 @@ async fn create_agent(
     };
 
     let created = state.db.create_agent(&profile).await?;
-    sync_agent_config_file_on_disk(&state.data_dir, &created)
+    sync_agent_config_file_on_disk(&state.data_dir, &created, state.harness_registry.as_ref())
         .await
         .map_err(|err| {
             Spec002ApiError::internal(format!("Failed to write agent config file: {err}"))
@@ -1205,7 +1215,7 @@ async fn update_agent(
         )));
     };
 
-    sync_agent_config_file_on_disk(&state.data_dir, &saved)
+    sync_agent_config_file_on_disk(&state.data_dir, &saved, state.harness_registry.as_ref())
         .await
         .map_err(|err| {
             Spec002ApiError::internal(format!("Failed to write agent config file: {err}"))

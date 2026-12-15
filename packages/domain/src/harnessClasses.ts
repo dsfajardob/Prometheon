@@ -4,25 +4,25 @@ import type {
   AgentConfigFileDocument,
   AgentId,
   AgentProfile,
-  CliProviderId,
-  EffortLevel,
+  EffortId,
   ExecuteHarnessCommandRequest,
   ExecuteHarnessCommandResponse,
   HarnessClassDescriptor,
   HarnessCommandSpec,
+  HarnessId,
 } from '@prometheon/contracts';
 import { defaultDefinitionRegistry } from './definitionRegistry';
 
 export interface CliHarnessInvocationOptions {
   readonly model: string;
-  readonly effort: EffortLevel | null;
+  readonly effort: EffortId | null;
   readonly systemPrompt: string;
   readonly mainPrompt: string;
   readonly capabilities?: readonly string[] | undefined;
 }
 
 export interface CliHarnessBackendInterface {
-  readonly provider: CliProviderId;
+  readonly provider: HarnessId;
   readonly className: string;
   readonly displayName: string;
   readonly binaryName: string;
@@ -37,28 +37,16 @@ export interface CliHarnessBackendInterface {
   ): ExecuteHarnessCommandResponse;
 }
 
-function formatEffortFlag(effort: EffortLevel | null): string | null {
+function formatEffortFlag(effort: EffortId | null): string | null {
   if (effort === null) {
     return null;
   }
-  switch (effort) {
-    case 'Low':
-      return 'low';
-    case 'Medium':
-      return 'medium';
-    case 'High':
-      return 'high';
-    case 'Max':
-      return 'max';
-    default: {
-      const unreachable: never = effort;
-      return unreachable;
-    }
-  }
+  const trimmed = effort.trim();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 export abstract class BaseCliHarness implements CliHarnessBackendInterface {
-  abstract readonly provider: CliProviderId;
+  abstract readonly provider: HarnessId;
   abstract readonly className: string;
   abstract readonly displayName: string;
   abstract readonly binaryName: string;
@@ -142,7 +130,7 @@ export abstract class BaseCliHarness implements CliHarnessBackendInterface {
 }
 
 export class AntigravityHarnessClass extends BaseCliHarness {
-  readonly provider: CliProviderId = 'Antigravity';
+  readonly provider: HarnessId = 'Antigravity';
   readonly className: string = 'AntigravityHarness';
   readonly displayName: string = 'Antigravity';
   readonly binaryName: string = 'agy';
@@ -176,7 +164,7 @@ export class AntigravityHarnessClass extends BaseCliHarness {
 }
 
 export class ClaudeCodeHarnessClass extends BaseCliHarness {
-  readonly provider: CliProviderId = 'ClaudeCode';
+  readonly provider: HarnessId = 'ClaudeCode';
   readonly className: string = 'ClaudeCodeHarness';
   readonly displayName: string = 'Claude Code';
   readonly binaryName: string = 'claude';
@@ -206,7 +194,7 @@ export class ClaudeCodeHarnessClass extends BaseCliHarness {
 }
 
 export class CodexHarnessClass extends BaseCliHarness {
-  readonly provider: CliProviderId = 'Codex';
+  readonly provider: HarnessId = 'Codex';
   readonly className: string = 'CodexHarness';
   readonly displayName: string = 'Codex';
   readonly binaryName: string = 'codex';
@@ -239,7 +227,7 @@ export class CodexHarnessClass extends BaseCliHarness {
 }
 
 export class PiHarnessClass extends BaseCliHarness {
-  readonly provider: CliProviderId = 'Pi';
+  readonly provider: HarnessId = 'Pi';
   readonly className: string = 'PiHarness';
   readonly displayName: string = 'Pi';
   readonly binaryName: string = 'pi';
@@ -264,7 +252,7 @@ export class PiHarnessClass extends BaseCliHarness {
 }
 
 export class OpenCodeHarnessClass extends BaseCliHarness {
-  readonly provider: CliProviderId = 'OpenCode';
+  readonly provider: HarnessId = 'OpenCode';
   readonly className: string = 'OpenCodeHarness';
   readonly displayName: string = 'OpenCode';
   readonly binaryName: string = 'opencode';
@@ -290,7 +278,7 @@ export class OpenCodeHarnessClass extends BaseCliHarness {
 }
 
 export class HermesHarnessClass extends BaseCliHarness {
-  readonly provider: CliProviderId = 'Hermes';
+  readonly provider: HarnessId = 'Hermes';
   readonly className: string = 'HermesHarness';
   readonly displayName: string = 'Hermes';
   readonly binaryName: string = 'hermes';
@@ -326,27 +314,17 @@ const ALL_CLI_HARNESS_CLASSES: readonly CliHarnessBackendInterface[] = [
   hermesHarness,
 ];
 
+export function formatUnknownHarnessLabel(provider: HarnessId): string {
+  const trimmed = provider.trim();
+  return trimmed.length > 0 ? `Unknown harness (${trimmed})` : 'Unknown harness';
+}
+
 export function getHarnessClass(
-  provider: CliProviderId,
-): CliHarnessBackendInterface {
-  switch (provider) {
-    case 'Antigravity':
-      return antigravityHarness;
-    case 'ClaudeCode':
-      return claudeCodeHarness;
-    case 'Codex':
-      return codexHarness;
-    case 'Pi':
-      return piHarness;
-    case 'OpenCode':
-      return openCodeHarness;
-    case 'Hermes':
-      return hermesHarness;
-    default: {
-      const unreachable: never = provider;
-      throw new Error(`Unsupported CLI provider: ${String(unreachable)}`);
-    }
-  }
+  provider: HarnessId,
+): CliHarnessBackendInterface | undefined {
+  return ALL_CLI_HARNESS_CLASSES.find(
+    (harness) => harness.provider === provider,
+  );
 }
 
 export function listCliHarnessClasses(): readonly CliHarnessBackendInterface[] {
@@ -364,10 +342,11 @@ export function buildAgentConfigFile(
   }
 
   const harness = getHarnessClass(agent.runtime.provider);
-  const harnessClass = agent.ui_meta?.harness_class ?? harness.className;
-  const capabilities = agent.ui_meta?.capabilities
-    ? [...agent.ui_meta.capabilities]
-    : [...harness.capabilities];
+  const harnessClass =
+    agent.ui_meta?.harness_class ??
+    harness?.className ??
+    formatUnknownHarnessLabel(agent.runtime.provider);
+  const capabilities = [...(agent.ui_meta?.capabilities ?? harness?.capabilities ?? [])];
 
   return {
     schema_version: 1,
@@ -431,7 +410,10 @@ export function buildAgentConfigFileDocument(
   const harness = getHarnessClass(agent.runtime.provider);
   const backingKind: AgentBackingKind =
     agent.ui_meta?.backing_kind ?? 'ConfigFile';
-  const harnessClass = agent.ui_meta?.harness_class ?? harness.className;
+  const harnessClass =
+    agent.ui_meta?.harness_class ??
+    harness?.className ??
+    formatUnknownHarnessLabel(agent.runtime.provider);
   const config = buildAgentConfigFile(agent);
 
   if (backingKind === 'CliHarnessClass' || config === null) {
@@ -440,9 +422,9 @@ export function buildAgentConfigFileDocument(
       backing_kind: 'CliHarnessClass',
       harness_class: harnessClass,
       provider: agent.runtime.provider,
-      binary_name: harness.binaryName,
+      binary_name: harness?.binaryName ?? agent.runtime.provider,
       model: agent.runtime.model,
-      capabilities: agent.ui_meta?.capabilities ?? [...harness.capabilities],
+      capabilities: [...(agent.ui_meta?.capabilities ?? harness?.capabilities ?? [])],
     };
     return {
       agent_id: agent.id,

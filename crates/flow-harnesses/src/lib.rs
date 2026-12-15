@@ -15,11 +15,16 @@ pub mod parser;
 pub mod platform;
 pub mod provider_detect;
 #[forbid(unsafe_code)]
+pub mod registry;
+#[forbid(unsafe_code)]
 pub mod runner;
 
 pub use classes::{
     AntigravityHarness, ClaudeCodeHarness, CodexHarness, HermesHarness, OpenCodeHarness, PiHarness,
-    all_harness_backends, all_harness_descriptors, execute_harness_command, harness_backend_for,
+    execute_harness_command,
+};
+pub use registry::{
+    DefaultHarnessRegistry, find_harness_by_binary, harness_commands_to_specs, known_harness_ids,
 };
 
 pub use coalescer::{CoalescedLogFrame, LOG_COALESCE_INTERVAL_MS, spawn_log_coalescer};

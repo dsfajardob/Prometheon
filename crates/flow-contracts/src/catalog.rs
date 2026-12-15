@@ -11,26 +11,32 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use specta::Type;
 
-use crate::{EffortLevel, HarnessId};
+use crate::HarnessId;
 
 /// An effort level as a CLI names it (`low`, `high`, `xhigh`, `minimal`). Open, because each
 /// CLI has its own set and adds to it: the levels a model accepts are listed in its harness
 /// definition file, and the harness class passes the id to its CLI.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Type)]
 #[serde(transparent)]
-pub struct EffortId(pub String);
+pub struct EffortId(String);
 
 impl EffortId {
     #[must_use]
     pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
+        Self(value.into().to_ascii_lowercase())
     }
 
     #[must_use]
     pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for EffortId {
+    fn as_ref(&self) -> &str {
         &self.0
     }
 }
@@ -43,20 +49,22 @@ impl fmt::Display for EffortId {
 
 impl From<&str> for EffortId {
     fn from(value: &str) -> Self {
-        Self(value.to_owned())
+        Self::new(value)
     }
 }
 
-/// Bridge from the closed effort enum that older agent files use. It goes away with the enum
-/// (task FND-13).
-impl From<EffortLevel> for EffortId {
-    fn from(level: EffortLevel) -> Self {
-        Self::new(match level {
-            EffortLevel::Low => "low",
-            EffortLevel::Medium => "medium",
-            EffortLevel::High => "high",
-            EffortLevel::Max => "max",
-        })
+impl From<String> for EffortId {
+    fn from(value: String) -> Self {
+        Self::new(value)
+    }
+}
+
+impl<'de> Deserialize<'de> for EffortId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        String::deserialize(deserializer).map(Self::new)
     }
 }
 

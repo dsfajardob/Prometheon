@@ -1,8 +1,6 @@
 import type {
   AgentCategory,
   BoardColumn,
-  CliProviderId,
-  EffortLevel,
   OutputContract,
   OutputKind,
   TurnOutputRequirement,
@@ -10,22 +8,6 @@ import type {
 
 export const DEFAULT_CORE_INSTRUCTION: string =
   '## Global rules\n\n## Architecture guidelines\n\n## Working with the folders\n';
-
-export const ALL_CLI_PROVIDER_IDS: readonly CliProviderId[] = [
-  'ClaudeCode',
-  'Codex',
-  'Antigravity',
-  'Pi',
-  'Hermes',
-  'OpenCode',
-] as const;
-
-export const ALL_EFFORT_LEVELS: readonly EffortLevel[] = [
-  'Low',
-  'Medium',
-  'High',
-  'Max',
-] as const;
 
 export const ALL_OUTPUT_KINDS: readonly OutputKind[] = [
   'Any',

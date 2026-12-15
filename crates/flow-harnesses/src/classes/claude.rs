@@ -1,6 +1,6 @@
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, CliProviderId, HarnessCommandLine, HarnessCommandSpec,
-    HarnessStreamEvent, StreamSource, UsageScope,
+    AgentInvocation, CliHarnessBackend, HarnessCommandLine, HarnessId, HarnessStreamEvent,
+    StreamSource, UsageScope,
 };
 use serde_json::{Map, Value};
 
@@ -13,8 +13,8 @@ pub struct ClaudeCodeHarness;
 
 impl_cli_harness_backend! {
     impl CliHarnessBackend for ClaudeCodeHarness {
-        fn provider_id(&self) -> CliProviderId {
-            CliProviderId::ClaudeCode
+        fn harness_id(&self) -> HarnessId {
+            HarnessId::new("ClaudeCode")
         }
 
         fn class_name(&self) -> &'static str {
@@ -36,10 +36,6 @@ impl_cli_harness_backend! {
                 "mcp".to_owned(),
                 "worktree-aware".to_owned(),
             ]
-        }
-
-        fn supported_commands(&self) -> Vec<HarnessCommandSpec> {
-            Vec::new()
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
