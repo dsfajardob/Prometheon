@@ -1,0 +1,58 @@
+import type { Dispatch, ReactElement, SetStateAction } from 'react';
+import type { ContextMode } from '@prometheon/contracts';
+import { FieldErrorText } from '@prometheon/ui';
+import { joinClassNames } from '../classNames';
+import { EnvNamesField } from './EnvNamesField';
+import type { AgentFormValues } from './shared';
+
+export interface RunSectionProps {
+  readonly values: AgentFormValues;
+  readonly submitting: boolean;
+  readonly getFieldError: (field: string) => string | undefined;
+  readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
+  readonly clearLocalErrors: (fields: readonly string[]) => void;
+}
+
+export function RunSection(props: RunSectionProps): ReactElement {
+  const { values, submitting, getFieldError, setValues, clearLocalErrors } = props;
+  const effectiveContextMode: ContextMode = values.contextMode ?? 'fresh';
+  const contextModeError = getFieldError('context_mode') ?? getFieldError('ui_meta.context_mode');
+
+  return (
+    <section data-testid="agent-run-section" className="space-y-4">
+      <h2 className="text-sm font-semibold tracking-tight text-foreground">Run</h2>
+
+      <div className="flex flex-col gap-1.5">
+        <span className="text-xs font-medium text-foreground">Context mode</span>
+        <div role="radiogroup" aria-label="Context mode" data-testid="agent-context-mode" className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
+          {(['fresh', 'resume'] as const).map((mode) => {
+            const active = effectiveContextMode === mode;
+            return (
+              <button
+                key={mode} type="button" role="radio" aria-checked={active} disabled={submitting}
+                data-testid={`agent-context-mode-${mode}`}
+                onClick={(): void => {
+                  setValues((prev) => ({ ...prev, contextMode: mode }));
+                  clearLocalErrors(['context_mode', 'ui_meta.context_mode']);
+                }}
+                className={joinClassNames(
+                  'h-7 cursor-pointer rounded-sm px-3 text-xs font-medium transition-colors',
+                  active ? 'bg-card text-foreground shadow-card' : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {mode === 'fresh' ? 'Fresh' : 'Resume'}
+              </button>
+            );
+          })}
+        </div>
+        <FieldErrorText id="agent-context-mode-error" message={contextModeError} />
+      </div>
+
+      <EnvNamesField
+        envNames={values.envNames} submitting={submitting} getFieldError={getFieldError}
+        onChange={(nextNames): void => { setValues((prev) => ({ ...prev, envNames: nextNames })); }}
+        clearLocalErrors={clearLocalErrors}
+      />
+    </section>
+  );
+}

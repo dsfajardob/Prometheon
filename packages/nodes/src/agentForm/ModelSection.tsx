@@ -1,0 +1,495 @@
+import type { ChangeEvent, Dispatch, ReactElement, SetStateAction } from 'react';
+import type {
+  AgentConfigFileDocument,
+  AgentProfile,
+  EffortId,
+  HarnessCommandReport,
+  HarnessId,
+  HarnessOverview,
+  PlanQuotaWindow,
+  ProjectId,
+} from '@prometheon/contracts';
+import { FieldErrorText, NativeSelect } from '@prometheon/ui';
+import type { NativeSelectOption } from '@prometheon/ui';
+import { ShieldCheck, TriangleAlert } from 'lucide-react';
+import {
+  findHarnessOverview,
+  formatEffortLabel,
+  getCatalogModelsForProvider,
+  getSupportedEffortsForModel,
+  matchSupportedEffort,
+  parseEffortId,
+  parseHarnessId,
+  pickDefaultHarnessModel,
+  resolveProviderDisplayName,
+} from '../agentHelpers';
+import { joinClassNames } from '../classNames';
+import { CUSTOM_MODEL_SENTINEL } from './helpers';
+import type { CommandPreviewState } from './helpers';
+import { INPUT_BASE_CLASS } from './shared';
+import type { AgentFormValues } from './shared';
+import { FallbackModelsPanel } from './FallbackModelsPanel';
+import { HarnessCommandsPanel } from './HarnessCommandsPanel';
+
+export interface ModelSectionProps {
+  readonly harnesses: readonly HarnessOverview[];
+  readonly values: AgentFormValues;
+  readonly submitting: boolean;
+  readonly initialAgent?: AgentProfile | null | undefined;
+  readonly effectiveProjectId: ProjectId | null;
+  readonly activeProvider: HarnessId | null;
+  readonly catalogSupportedEfforts: readonly EffortId[] | null;
+  readonly effortNotSupportedByCatalog: boolean;
+  readonly customModelEfforts: readonly EffortId[];
+  readonly resolvedEffortValue: EffortId | null;
+  readonly providerError: string | undefined;
+  readonly modelError: string | undefined;
+  readonly effortError: string | undefined;
+  readonly availableFallbackModels?: readonly string[] | undefined;
+  readonly configDocument?: AgentConfigFileDocument | null | undefined;
+  readonly isAddingFallback: boolean;
+  readonly customFallbackInput: string;
+  readonly isCommandPreviewOpen: boolean;
+  readonly isConfigJsonOpen: boolean;
+  readonly commandPreviewState: CommandPreviewState;
+  readonly hasPreviewCallback: boolean;
+  readonly hasExecuteCommandCallback: boolean;
+  readonly runningHarnessCmd: string | null;
+  readonly harnessCommandOutput: HarnessCommandReport | null;
+  readonly harnessCommandError: string | null;
+  readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
+  readonly setIsAddingFallback: Dispatch<SetStateAction<boolean>>;
+  readonly setCustomFallbackInput: Dispatch<SetStateAction<string>>;
+  readonly setIsCommandPreviewOpen: Dispatch<SetStateAction<boolean>>;
+  readonly setIsConfigJsonOpen: Dispatch<SetStateAction<boolean>>;
+  readonly setCommandPreviewState: Dispatch<
+    SetStateAction<CommandPreviewState>
+  >;
+  readonly setHarnessCommandOutput: Dispatch<
+    SetStateAction<HarnessCommandReport | null>
+  >;
+  readonly setHarnessCommandError: Dispatch<SetStateAction<string | null>>;
+  readonly clearLocalErrors: (fields: readonly string[]) => void;
+  readonly onRunPersonalizedCommand: (command: string) => Promise<void>;
+}
+
+export function ModelSection(props: ModelSectionProps): ReactElement {
+  const {
+    harnesses,
+    values,
+    submitting,
+    initialAgent,
+    effectiveProjectId,
+    activeProvider,
+    catalogSupportedEfforts,
+    effortNotSupportedByCatalog,
+    customModelEfforts,
+    resolvedEffortValue,
+    providerError,
+    modelError,
+    effortError,
+    availableFallbackModels,
+    configDocument,
+    isAddingFallback,
+    customFallbackInput,
+    isCommandPreviewOpen,
+    isConfigJsonOpen,
+    commandPreviewState,
+    hasPreviewCallback,
+    hasExecuteCommandCallback,
+    runningHarnessCmd,
+    harnessCommandOutput,
+    harnessCommandError,
+    setValues,
+    setIsAddingFallback,
+    setCustomFallbackInput,
+    setIsCommandPreviewOpen,
+    setIsConfigJsonOpen,
+    setCommandPreviewState,
+    setHarnessCommandOutput,
+    setHarnessCommandError,
+    clearLocalErrors,
+    onRunPersonalizedCommand,
+  } = props;
+
+  const providerOptions: readonly NativeSelectOption[] = harnesses.map(
+    (entry) => {
+      const name =
+        entry.descriptor.display_name.trim().length > 0
+          ? entry.descriptor.display_name
+          : entry.descriptor.harness_id;
+      const version = entry.detection.version?.trim() ?? '';
+      return {
+        value: entry.descriptor.harness_id,
+        label: entry.detection.installed
+          ? version.length > 0
+            ? `${name} (${version})`
+            : name
+          : `${name} (Not installed)`,
+        disabled: !entry.detection.installed,
+      };
+    },
+  );
+
+  const catalogModels =
+    values.provider !== ''
+      ? getCatalogModelsForProvider(harnesses, values.provider)
+      : [];
+
+  const modelOptions: readonly NativeSelectOption[] = [
+    ...catalogModels.map((model) => ({
+      value: model.id,
+      label:
+        model.label.trim() === model.id
+          ? model.id
+          : `${model.label} (${model.id})`,
+    })),
+    {
+      value: CUSTOM_MODEL_SENTINEL,
+      label: 'Custom model...',
+    },
+  ];
+
+  const modelSelectValue = values.isCustomModel
+    ? CUSTOM_MODEL_SENTINEL
+    : values.catalogModelId;
+
+  const effortOptions: readonly NativeSelectOption[] =
+    effortNotSupportedByCatalog
+      ? [{ value: '', label: 'None' }]
+      : catalogSupportedEfforts !== null
+        ? [
+            { value: '', label: 'Default' },
+            ...catalogSupportedEfforts.map((level) => ({
+              value: level,
+              label: formatEffortLabel(level),
+            })),
+          ]
+        : [
+            { value: '', label: 'Default' },
+            ...customModelEfforts.map((level) => ({
+              value: level,
+              label: formatEffortLabel(level),
+            })),
+          ];
+
+  const effortHint = effortNotSupportedByCatalog
+    ? 'Not supported by this model'
+    : catalogSupportedEfforts !== null
+      ? `Supported levels: ${catalogSupportedEfforts.join(', ')}.`
+      : customModelEfforts.length > 0
+        ? `Custom model — available levels: ${customModelEfforts.join(', ')}.`
+        : 'Custom model — uses CLI default effort.';
+
+  const providerDisplayName =
+    values.provider !== ''
+      ? resolveProviderDisplayName(harnesses, values.provider)
+      : 'Selected Provider';
+
+  const quotaWindowsToRender: readonly PlanQuotaWindow[] = values.quotaWindows;
+
+  function handleProviderChange(raw: string): void {
+    const nextProvider = parseHarnessId(raw);
+    const nextHarness =
+      nextProvider !== ''
+        ? findHarnessOverview(harnesses, nextProvider)
+        : undefined;
+    const firstModel =
+      nextHarness !== undefined
+        ? pickDefaultHarnessModel(nextHarness.descriptor)
+        : undefined;
+
+    setValues((prev) => {
+      let nextEffort = prev.effort;
+      if (firstModel !== undefined) {
+        nextEffort =
+          firstModel.efforts.length === 0
+            ? null
+            : matchSupportedEffort(firstModel.efforts, nextEffort);
+      }
+
+      return {
+        ...prev,
+        provider: nextProvider,
+        isCustomModel: firstModel === undefined,
+        catalogModelId: firstModel !== undefined ? firstModel.id : '',
+        customModel: firstModel !== undefined ? '' : prev.customModel,
+        effort: nextEffort,
+      };
+    });
+    setHarnessCommandOutput(null);
+    setHarnessCommandError(null);
+    setCommandPreviewState((prev) =>
+      prev.error !== null ? { preview: prev.preview, error: null } : prev,
+    );
+    clearLocalErrors(['runtime.provider', 'runtime.model', 'runtime.effort']);
+  }
+
+  function handleModelSelectChange(raw: string): void {
+    if (raw === CUSTOM_MODEL_SENTINEL) {
+      setValues((prev) => ({
+        ...prev,
+        isCustomModel: true,
+      }));
+      clearLocalErrors(['runtime.model', 'runtime.effort']);
+      return;
+    }
+
+    setValues((prev) => {
+      const supported =
+        prev.provider !== ''
+          ? getSupportedEffortsForModel(harnesses, prev.provider, raw)
+          : null;
+      let nextEffort = prev.effort;
+      if (supported !== null) {
+        nextEffort =
+          supported.length === 0
+            ? null
+            : matchSupportedEffort(supported, nextEffort);
+      }
+      return {
+        ...prev,
+        isCustomModel: false,
+        catalogModelId: raw,
+        effort: nextEffort,
+      };
+    });
+    clearLocalErrors(['runtime.model', 'runtime.effort']);
+  }
+
+  function handleCustomModelChange(event: ChangeEvent<HTMLInputElement>): void {
+    const nextCustom = event.currentTarget.value;
+    setValues((prev) => {
+      const supported =
+        prev.provider !== ''
+          ? getSupportedEffortsForModel(
+              harnesses,
+              prev.provider,
+              nextCustom,
+            )
+          : null;
+      let nextEffort = prev.effort;
+      if (supported !== null) {
+        nextEffort =
+          supported.length === 0
+            ? null
+            : matchSupportedEffort(supported, nextEffort);
+      }
+      return {
+        ...prev,
+        customModel: nextCustom,
+        effort: nextEffort,
+      };
+    });
+    clearLocalErrors(['runtime.model', 'runtime.effort']);
+  }
+
+  function handleEffortChange(raw: string): void {
+    setValues((prev) => ({
+      ...prev,
+      effort: parseEffortId(raw),
+    }));
+    clearLocalErrors(['runtime.effort']);
+  }
+
+  return (
+    <section className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold tracking-tight text-foreground">Model</h2>
+        <span className="inline-flex items-center gap-1 text-[11px] text-status-success">
+          <ShieldCheck
+            className="h-3.5 w-3.5 shrink-0"
+            aria-hidden="true"
+          />
+          <span>Zero credentials stored</span>
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <NativeSelect
+          id="agent-provider"
+          name="runtime.provider"
+          label="Provider"
+          required
+          disabled={submitting}
+          value={values.provider}
+          placeholder="Select an installed CLI provider"
+          options={providerOptions}
+          hint="Inherits active host CLI login — no API keys stored."
+          error={providerError}
+          onChange={handleProviderChange}
+        />
+
+        <div className="flex flex-col gap-2">
+          <NativeSelect
+            id="agent-model"
+            name="runtime.model"
+            label="Model"
+            required
+            disabled={submitting || values.provider === ''}
+            value={modelSelectValue}
+            options={modelOptions}
+            error={values.isCustomModel ? undefined : modelError}
+            onChange={handleModelSelectChange}
+          />
+
+          {values.isCustomModel ? (
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="agent-custom-model"
+                className="text-xs font-medium text-foreground"
+              >
+                Custom Model Name
+              </label>
+              <input
+                id="agent-custom-model"
+                name="runtime.custom_model"
+                type="text"
+                required
+                disabled={submitting}
+                value={values.customModel}
+                placeholder="Enter custom model id"
+                aria-invalid={modelError !== undefined}
+                {...(modelError !== undefined
+                  ? { 'aria-describedby': 'agent-custom-model-error' }
+                  : {})}
+                onChange={handleCustomModelChange}
+                className={joinClassNames(
+                  INPUT_BASE_CLASS,
+                  'font-mono text-xs',
+                  modelError !== undefined
+                    ? 'border-status-error/70 focus:border-status-error focus:ring-status-error/25'
+                    : 'border-input hover:border-border-strong',
+                )}
+              />
+              <FieldErrorText
+                id="agent-custom-model-error"
+                message={modelError}
+              />
+            </div>
+          ) : null}
+        </div>
+
+        <NativeSelect
+          id="agent-effort"
+          name="runtime.effort"
+          label="Effort"
+          disabled={submitting || effortNotSupportedByCatalog}
+          value={resolvedEffortValue ?? ''}
+          options={effortOptions}
+          hint={effortHint}
+          error={effortError}
+          onChange={handleEffortChange}
+        />
+      </div>
+
+      {/* Plan Quota Window Card */}
+      <div
+        data-testid="agent-plan-quota-card"
+        className={
+          quotaWindowsToRender.length > 0
+            ? 'space-y-3 rounded-md bg-muted/50 p-3.5'
+            : 'space-y-1.5'
+        }
+      >
+        <p className="text-xs font-medium text-foreground">
+          {`Plan of ${providerDisplayName}`}
+        </p>
+        {quotaWindowsToRender.length === 0 ? (
+          <p
+            data-testid="agent-plan-quota-empty"
+            className="text-xs text-muted-foreground"
+          >
+            No plan usage reported yet.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {quotaWindowsToRender.map((win, idx) => {
+              const clamped = Math.max(0, Math.min(100, win.used_percent));
+              const rounded = Math.round(clamped);
+              const isCritical = clamped >= 95;
+              return (
+                <div
+                  key={`${win.label}-${String(idx)}`}
+                  className="space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-muted-foreground">
+                      {win.label}
+                    </span>
+                    <span
+                      className={joinClassNames(
+                        'inline-flex items-center gap-1 tabular-nums',
+                        isCritical
+                          ? 'font-medium text-status-error'
+                          : 'text-muted-foreground',
+                      )}
+                    >
+                      <span>{`${String(rounded)}%`}</span>
+                      {isCritical ? (
+                        <TriangleAlert
+                          className="h-3.5 w-3.5 shrink-0 text-status-error"
+                          aria-hidden="true"
+                        />
+                      ) : null}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                    <div
+                      style={{ width: `${String(clamped)}%` }}
+                      className={joinClassNames(
+                        'h-full rounded-full transition-[width] duration-200',
+                        isCritical ? 'bg-status-error' : 'bg-primary/70',
+                      )}
+                    />
+                  </div>
+                  {win.reset_note.trim().length > 0 ? (
+                    <p className="text-[11px] text-muted-foreground">
+                      {win.reset_note}
+                    </p>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* If it runs out fallback selector */}
+      <FallbackModelsPanel
+        values={values}
+        submitting={submitting}
+        catalogModels={catalogModels}
+        availableFallbackModels={availableFallbackModels}
+        isAddingFallback={isAddingFallback}
+        customFallbackInput={customFallbackInput}
+        setValues={setValues}
+        setIsAddingFallback={setIsAddingFallback}
+        setCustomFallbackInput={setCustomFallbackInput}
+      />
+
+      {/* CLI Harness Class & Personalized Commands Panel */}
+      <HarnessCommandsPanel
+        activeProvider={activeProvider}
+        harnesses={harnesses}
+        values={values}
+        initialAgent={initialAgent}
+        effectiveProjectId={effectiveProjectId}
+        resolvedEffortValue={resolvedEffortValue}
+        configDocument={configDocument}
+        isCommandPreviewOpen={isCommandPreviewOpen}
+        isConfigJsonOpen={isConfigJsonOpen}
+        commandPreviewState={commandPreviewState}
+        hasPreviewCallback={hasPreviewCallback}
+        hasExecuteCommandCallback={hasExecuteCommandCallback}
+        runningHarnessCmd={runningHarnessCmd}
+        harnessCommandOutput={harnessCommandOutput}
+        harnessCommandError={harnessCommandError}
+        setIsCommandPreviewOpen={setIsCommandPreviewOpen}
+        setIsConfigJsonOpen={setIsConfigJsonOpen}
+        setCommandPreviewState={setCommandPreviewState}
+        onRunPersonalizedCommand={onRunPersonalizedCommand}
+      />
+    </section>
+  );
+}

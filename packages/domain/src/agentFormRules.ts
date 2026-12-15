@@ -1,12 +1,16 @@
 import {
   buildAgentOutputContract,
   validateAgentFields,
+  validateDataFields,
+  validateEnvNames,
 } from '@prometheon/contracts';
 import type {
   AgentId,
   AgentProfile,
   ApiErrorEnvelope,
+  ContextMode,
   CreateAgentProfileRequest,
+  DataFieldDef,
   EffortId,
   FieldValidationError,
   HarnessId,
@@ -18,6 +22,8 @@ import type {
   UpdateAgentProfileRequest,
   Value,
 } from '@prometheon/contracts';
+
+export { ALL_DATA_FIELD_TYPES, RESERVED_DATA_FIELD_NAMES, validateDataFields, validateEnvNames } from '@prometheon/contracts';
 
 export const PROMPT_TEMPLATE_VARIABLES: readonly string[] = [
   '{{brief}}',
@@ -57,6 +63,9 @@ export interface AgentDraft {
   maxConsults: number | null;
   avatarCasHash?: string | null | undefined;
   jsonSchema?: Value | null | undefined;
+  contextMode?: ContextMode | null | undefined;
+  envNames?: readonly string[] | undefined;
+  dataFields?: readonly DataFieldDef[] | undefined;
 }
 
 export function isEffectivelyEmptyInstruction(md: string): boolean {
@@ -181,6 +190,7 @@ export function agentProfileToDraft(profile: AgentProfile): AgentDraft {
   let checkCommand = '';
   let acceptedMimesText = '';
   let jsonSchema: Value | null | undefined;
+  let dataFields: DataFieldDef[] | undefined;
 
   const contract = profile.output_contract;
   switch (contract.kind) {
@@ -198,6 +208,9 @@ export function agentProfileToDraft(profile: AgentProfile): AgentDraft {
     case 'data':
       outputKind = 'Data';
       jsonSchema = contract.json_schema ?? null;
+      if (contract.fields !== undefined && contract.fields !== null) {
+        dataFields = contract.fields.map((item) => ({ ...item }));
+      }
       break;
     case 'verdict':
       outputKind = 'Verdict';
@@ -243,6 +256,9 @@ export function agentProfileToDraft(profile: AgentProfile): AgentDraft {
   if (jsonSchema !== undefined && jsonSchema !== null) {
     draft.jsonSchema = jsonSchema;
   }
+  if (dataFields !== undefined) draft.dataFields = dataFields;
+  if (profile.ui_meta?.context_mode != null) draft.contextMode = profile.ui_meta.context_mode;
+  if (profile.ui_meta?.env_names != null) draft.envNames = [...profile.ui_meta.env_names];
 
   return draft;
 }
@@ -273,7 +289,10 @@ function buildSharedAgentPayload(draft: AgentDraft): UpdateAgentProfileRequest {
         library_item_ids: [...draft.tools.library_item_ids],
       },
     },
-    output_contract: buildAgentOutputContract(draft),
+    output_contract:
+      draft.outputKind === 'Data' && draft.dataFields !== undefined
+        ? { kind: 'data', json_schema: draft.jsonSchema ?? null, fields: draft.dataFields.map((item) => ({ ...item })) }
+        : buildAgentOutputContract(draft),
     budgets: {
       timeout_secs: Math.trunc(draft.timeoutSecs),
       max_turns: draft.maxTurns !== null ? Math.trunc(draft.maxTurns) : null,
@@ -309,27 +328,31 @@ export function validateAgentDraft(
       ? harnesses.find((item) => item.descriptor.harness_id === draft.provider)
       : undefined;
   const trimmedModel = draft.model.trim();
-  return validateAgentFields({
-    projectId: draft.projectId,
-    name: draft.name,
-    role: draft.role,
-    agentKind: 'cli_harness',
-    provider: draft.provider,
-    providerInstalled: matched !== undefined && matched.detection.installed,
-    model: trimmedModel,
-    effort: draft.effort,
-    supportedEfforts:
-      draft.provider !== '' && trimmedModel.length > 0
-        ? getSupportedEfforts(harnesses, draft.provider, trimmedModel)
-        : null,
-    outputKind: draft.outputKind,
-    expectedFilesText: draft.expectedFilesText,
-    timeoutSecs: draft.timeoutSecs,
-    maxTurns: draft.maxTurns,
-    maxConsults: draft.maxConsults,
-    existingAgents,
-    editingAgentId,
-  });
+  return {
+    ...validateAgentFields({
+      projectId: draft.projectId,
+      name: draft.name,
+      role: draft.role,
+      agentKind: 'cli_harness',
+      provider: draft.provider,
+      providerInstalled: matched !== undefined && matched.detection.installed,
+      model: trimmedModel,
+      effort: draft.effort,
+      supportedEfforts:
+        draft.provider !== '' && trimmedModel.length > 0
+          ? getSupportedEfforts(harnesses, draft.provider, trimmedModel)
+          : null,
+      outputKind: draft.outputKind,
+      expectedFilesText: draft.expectedFilesText,
+      timeoutSecs: draft.timeoutSecs,
+      maxTurns: draft.maxTurns,
+      maxConsults: draft.maxConsults,
+      existingAgents,
+      editingAgentId,
+    }),
+    ...(draft.envNames !== undefined ? validateEnvNames(draft.envNames) : {}),
+    ...(draft.outputKind === 'Data' && draft.dataFields !== undefined ? validateDataFields(draft.dataFields) : {}),
+  };
 }
 
 export function mapApiErrorsToFields(

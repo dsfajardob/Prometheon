@@ -481,6 +481,10 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
         harness_class: None,
         config_file_path: None,
         capabilities: None,
+        context_mode: None,
+        env_names: None,
+        sort_index: None,
+        avatar_file: None,
     };
 
     let create_req = CreateAgentProfileRequest {

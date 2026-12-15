@@ -15,7 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 use specta::Type;
 
-use crate::{CardId, NodeId, RunId, SessionId};
+use crate::{AgentId, CardId, NodeId, RunId, SessionId};
 
 /// Name of the folder Prometheon owns inside a workspace.
 pub const WORKSPACE_DIR_NAME: &str = ".prometheon";
@@ -162,6 +162,17 @@ impl WorkspacePaths {
         )
     }
 
+    /// `agents/<agent_id>.avatar.<ext>`: the picture of one project agent.
+    /// `None` when the id or extension is not a plain path segment.
+    #[must_use]
+    pub fn agent_avatar_file(&self, agent_id: &AgentId, ext: &str) -> Option<PathBuf> {
+        let id = segment(agent_id.as_str())?;
+        let ext = segment(ext)?;
+        let file_name = format!("{id}.avatar.{ext}");
+        let file_name = segment(&file_name)?;
+        Some(self.root.join("agents").join(file_name))
+    }
+
     /// `worktrees/sessions/<session_id>/<folder_id>/<card_id>`: the checkout of one card in one
     /// linked folder of the project.
     #[must_use]
@@ -192,8 +203,24 @@ mod tests {
             paths.run_dir(&RunId::new("run_1")),
             Some(PathBuf::from("/work/shop/.prometheon/runs/run_1"))
         );
+        assert_eq!(
+            paths.agent_avatar_file(&AgentId::new("agt_1"), "png"),
+            Some(PathBuf::from(
+                "/work/shop/.prometheon/agents/agt_1.avatar.png"
+            ))
+        );
         for bad in ["", "..", "../x", "a/b", "/abs", "."] {
             assert_eq!(paths.run_dir(&RunId::new(bad)), None, "{bad:?}");
+            assert_eq!(
+                paths.agent_avatar_file(&AgentId::new(bad), "png"),
+                None,
+                "{bad:?}"
+            );
+            assert_eq!(
+                paths.agent_avatar_file(&AgentId::new("agt_1"), bad),
+                None,
+                "{bad:?}"
+            );
             assert_eq!(
                 paths.card_worktree(&SessionId::new("ses_1"), bad, &CardId::new("crd_1")),
                 None,

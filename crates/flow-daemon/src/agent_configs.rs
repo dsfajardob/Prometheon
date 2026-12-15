@@ -153,9 +153,10 @@ pub fn export_agent_config_file(
         budgets: profile.budgets.clone(),
         icon_glyph: ui_meta.and_then(|meta| meta.icon_glyph.clone()),
         icon_color: ui_meta.and_then(|meta| meta.icon_color.clone()),
-        context_mode: None,
-        env_names: None,
-        sort_index: None,
+        context_mode: ui_meta.and_then(|meta| meta.context_mode),
+        env_names: ui_meta.and_then(|meta| meta.env_names.clone()),
+        sort_index: ui_meta.and_then(|meta| meta.sort_index),
+        brain_write: ui_meta.and_then(|meta| meta.brain_write.then_some(true)),
     })
 }
 
@@ -253,7 +254,7 @@ pub fn agent_profile_from_config_file(
             archived: false,
             icon_glyph: cfg.icon_glyph.clone(),
             icon_color: cfg.icon_color.clone(),
-            brain_write: false,
+            brain_write: cfg.brain_write.unwrap_or(false),
             stop_on_repeat: backing_kind == AgentBackingKind::ConfigFile,
             fallback_models: cfg.fallback_models.clone(),
             fallback_when_judging: cfg.fallback_when_judging,
@@ -262,6 +263,10 @@ pub fn agent_profile_from_config_file(
             harness_class: Some(expected_harness_class.to_owned()),
             config_file_path,
             capabilities: Some(resolved_capabilities),
+            context_mode: cfg.context_mode,
+            env_names: cfg.env_names.clone(),
+            sort_index: cfg.sort_index,
+            avatar_file: None,
         }),
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,
@@ -556,12 +561,14 @@ pub fn preconfigured_agent_profiles() -> Vec<AgentProfile> {
     loaded.into_iter().map(|(_, profile)| profile).collect()
 }
 
-/// Pure merge preserving app-owned state (`avatar_cas_hash`, `archived`, `brain_write`, and
-/// `quota_windows`) from `existing` when rebuilding a row from an updated definition file.
+/// Pure merge preserving app-owned state (`avatar_cas_hash`, `avatar_file`, `archived`,
+/// `quota_windows`, and `brain_write` when the definition file does not state it) from `existing`
+/// when rebuilding a row from an updated definition file.
 #[must_use]
 pub fn preserve_agent_app_state(
     existing: &AgentProfile,
     mut rebuilt: AgentProfile,
+    file_brain_write: Option<bool>,
 ) -> AgentProfile {
     rebuilt
         .avatar_cas_hash
@@ -569,8 +576,9 @@ pub fn preserve_agent_app_state(
     rebuilt.created_at_utc_ms = existing.created_at_utc_ms;
     if let (Some(prev_meta), Some(next_meta)) = (&existing.ui_meta, &mut rebuilt.ui_meta) {
         next_meta.archived = prev_meta.archived;
-        next_meta.brain_write = prev_meta.brain_write;
+        next_meta.brain_write = file_brain_write.unwrap_or(prev_meta.brain_write);
         next_meta.quota_windows.clone_from(&prev_meta.quota_windows);
+        next_meta.avatar_file.clone_from(&prev_meta.avatar_file);
     }
     rebuilt
 }
@@ -705,17 +713,21 @@ pub async fn seed_preconfigured_agents_from_dir(
         if existing.get(&stem).and_then(Option::as_deref) == Some(hash.as_str()) {
             continue;
         }
-        let Some(mut profile) = validate_definition_source(
+        let Some((mut profile, file_brain_write)) = validate_definition_source(
             &stem,
             &label,
             &raw_json,
             |cfg: &AgentConfigFile| cfg.agent_id.as_str(),
-            |cfg| agent_profile_from_config_file(&cfg, registry, ts_ms),
+            |cfg| {
+                let file_brain_write = cfg.brain_write;
+                agent_profile_from_config_file(&cfg, registry, ts_ms)
+                    .map(|profile| (profile, file_brain_write))
+            },
         ) else {
             continue;
         };
         if let Some(prev) = db.get_agent(&profile.id).await.map_err(db_err)? {
-            profile = preserve_agent_app_state(&prev, profile);
+            profile = preserve_agent_app_state(&prev, profile, file_brain_write);
         }
         match db.upsert_indexed_agent(&profile, &hash).await {
             Ok(()) => {}
@@ -1445,6 +1457,94 @@ mod tests {
         assert!(db.get_agent(&legacy.id).await?.is_some());
         assert!(db.list_agents().await?.len() > 1);
         db.pool().close().await;
+        Ok(())
+    }
+
+    #[test]
+    fn v2_agent_config_fields_round_trip_and_preserve_avatar_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let registry = build_harness_registry(None);
+        let mut profile = preconfigured_agent_profiles()
+            .into_iter()
+            .find(|p| p.id.as_str() == "agt_starter_frontend")
+            .ok_or("missing agt_starter_frontend")?;
+        let mut meta = profile.ui_meta.clone().unwrap_or_default();
+        meta.context_mode = Some(flow_contracts::ContextMode::Resume);
+        meta.env_names = Some(vec!["RUST_LOG".to_owned(), "CI".to_owned()]);
+        meta.sort_index = Some(7);
+        meta.brain_write = true;
+        meta.avatar_file = Some("agt_starter_frontend.avatar.png".to_owned());
+        profile.ui_meta = Some(meta);
+
+        let exported = export_agent_config_file(&profile, registry.as_ref())
+            .ok_or("export_agent_config_file returned None")?;
+        assert_eq!(
+            exported.context_mode,
+            Some(flow_contracts::ContextMode::Resume)
+        );
+        assert_eq!(
+            exported.env_names,
+            Some(vec!["RUST_LOG".to_owned(), "CI".to_owned()])
+        );
+        assert_eq!(exported.sort_index, Some(7));
+        assert_eq!(exported.brain_write, Some(true));
+
+        let parsed: AgentConfigFile = serde_json::from_str(&serde_json::to_string(&exported)?)?;
+        let rebuilt = agent_profile_from_config_file(&parsed, registry.as_ref(), 42)
+            .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg))?;
+        let rebuilt_meta = rebuilt.ui_meta.as_ref().ok_or("missing ui_meta")?;
+        assert_eq!(
+            rebuilt_meta.context_mode,
+            Some(flow_contracts::ContextMode::Resume)
+        );
+        assert_eq!(
+            rebuilt_meta.env_names,
+            Some(vec!["RUST_LOG".to_owned(), "CI".to_owned()])
+        );
+        assert_eq!(rebuilt_meta.sort_index, Some(7));
+        assert!(rebuilt_meta.brain_write);
+        assert_eq!(rebuilt_meta.avatar_file, None);
+
+        let merged = preserve_agent_app_state(&profile, rebuilt.clone(), parsed.brain_write);
+        assert_eq!(
+            merged
+                .ui_meta
+                .as_ref()
+                .and_then(|m| m.avatar_file.as_deref()),
+            Some("agt_starter_frontend.avatar.png")
+        );
+
+        // Table: explicit file brain_write wins over row; None keeps row's brain_write.
+        for (row_bw, file_bw, expected) in [
+            (false, Some(true), true),
+            (true, Some(false), false),
+            (true, None, true),
+            (false, None, false),
+        ] {
+            let mut row = profile.clone();
+            if let Some(m) = row.ui_meta.as_mut() {
+                m.brain_write = row_bw;
+            }
+            let mut cfg_case = parsed.clone();
+            cfg_case.brain_write = file_bw;
+            let rebuilt_case = agent_profile_from_config_file(&cfg_case, registry.as_ref(), 42)
+                .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg))?;
+            let out = preserve_agent_app_state(&row, rebuilt_case, cfg_case.brain_write);
+            assert_eq!(
+                out.ui_meta.as_ref().is_some_and(|m| m.brain_write),
+                expected,
+                "row={row_bw} file={file_bw:?}"
+            );
+        }
+
+        let mut off_cfg = parsed;
+        off_cfg.brain_write = Some(false);
+        let off_profile = agent_profile_from_config_file(&off_cfg, registry.as_ref(), 42)
+            .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg))?;
+        assert!(!off_profile.ui_meta.as_ref().is_some_and(|m| m.brain_write));
+        let off_exported = export_agent_config_file(&off_profile, registry.as_ref())
+            .ok_or("export_agent_config_file returned None")?;
+        assert_eq!(off_exported.brain_write, None);
         Ok(())
     }
 }

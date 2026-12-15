@@ -49,6 +49,9 @@ use crate::{
     ValidationError, WorkspacePaths,
 };
 
+use crate::AppSettings;
+use crate::projects_agents::{DataFieldDef, DataFieldType};
+
 #[must_use]
 pub fn collect_types() -> Types {
     Types::default()
@@ -109,6 +112,8 @@ pub fn collect_types() -> Types {
         .register::<ProjectFlowBinding>()
         .register::<ToolPermissions>()
         .register::<OutputKind>()
+        .register::<DataFieldType>()
+        .register::<DataFieldDef>()
         .register::<OutputContract>()
         .register::<InvocationBudgets>()
         .register::<AgentRuntimeConfig>()
@@ -276,6 +281,7 @@ pub fn collect_types() -> Types {
         .register::<SessionTemplateDocument>()
         .register::<StructuredCardDraft>()
         .register::<SyncTurnCardsRequest>()
+        .register::<AppSettings>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

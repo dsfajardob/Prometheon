@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
 import { getOutputContractKind } from '@prometheon/contracts';
 import type {
@@ -56,6 +57,7 @@ export interface AgentCardProps {
     | undefined;
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
+  readonly avatarUrl?: string | null | undefined;
 }
 
 /** Quiet field recipe shared by the inline model & effort selects. */
@@ -172,7 +174,10 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     onQuickModelChange,
     className,
     testId,
+    avatarUrl,
   } = props;
+
+  const [failedAvatarSrc, setFailedAvatarSrc] = useState<string | null>(null);
 
   const isListLayout = !compact && viewMode === 'list';
   const outputKind = getOutputContractKind(agent.output_contract);
@@ -289,8 +294,27 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     onQuickModelChange(agent, cliRuntime.model, nextEffort);
   }
 
+  const avatarFile = uiMeta?.avatar_file?.trim() ?? '';
+  const resolvedAvatarUrl =
+    avatarFile.length > 0 && avatarUrl != null && avatarUrl.trim().length > 0
+      ? avatarUrl
+      : null;
+
   const avatarElement: ReactElement =
-    iconGlyph.length > 0 ? (
+    resolvedAvatarUrl !== null && failedAvatarSrc !== resolvedAvatarUrl ? (
+      <img
+        src={resolvedAvatarUrl}
+        alt={agent.name}
+        data-testid={`agent-avatar-${agent.id}`}
+        onError={(): void => {
+          setFailedAvatarSrc(resolvedAvatarUrl);
+        }}
+        className={joinClassNames(
+          'shrink-0 rounded-lg object-cover select-none',
+          compact ? 'h-8 w-8' : 'h-10 w-10',
+        )}
+      />
+    ) : iconGlyph.length > 0 ? (
       <div
         data-seed={agent.id}
         data-testid={`agent-avatar-${agent.id}`}

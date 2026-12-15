@@ -1132,7 +1132,7 @@ async fn resolve_effective_brief(
 
 // ─── AGENT PROFILES ─────────────────────────────────────────────────────────
 
-async fn find_agent_location(
+pub(crate) async fn find_agent_location(
     state: &AppState,
     agent_id: &AgentId,
     for_write: bool,
@@ -1177,6 +1177,11 @@ fn append_agent_security_errors<T: serde::Serialize>(
         errors.push(err);
     }
     errors.extend(agent_runtime_cli_id_errors(runtime, ui_meta));
+    if let Some(env_names) = ui_meta.and_then(|meta| meta.env_names.as_deref()) {
+        errors.extend(flow_engine::agent_profile_rules::validate_env_names(
+            env_names,
+        ));
+    }
 }
 
 fn agent_validation_error(errors: Vec<FieldValidationError>) -> Spec002ApiError {
@@ -1312,6 +1317,18 @@ async fn update_agent(
         None => None,
     };
 
+    let existing_avatar_file = existing
+        .ui_meta
+        .as_ref()
+        .and_then(|meta| meta.avatar_file.clone());
+    let ui_meta = match req.ui_meta {
+        Some(mut next) => {
+            next.avatar_file = existing_avatar_file;
+            Some(next)
+        }
+        None => existing.ui_meta,
+    };
+
     let updated_profile = AgentProfile {
         id: existing.id,
         project_id: existing.project_id,
@@ -1321,7 +1338,7 @@ async fn update_agent(
         runtime: normalize_runtime_config(req.runtime),
         output_contract: req.output_contract,
         budgets: req.budgets,
-        ui_meta: req.ui_meta.or(existing.ui_meta),
+        ui_meta,
         created_at_utc_ms: existing.created_at_utc_ms,
         updated_at_utc_ms: now_utc_ms().max(existing.created_at_utc_ms.saturating_add(1)),
     };
@@ -1358,7 +1375,7 @@ async fn delete_agent(
     let (entry_opt, existing) = find_agent_location(&state, &agent_id, true)
         .await?
         .into_write_result(format!("Agent '{agent_id}' not found"))?;
-    let store_opt = match entry_opt {
+    let store_opt = match entry_opt.as_ref() {
         Some(entry) => Some(open_project_store_for_write(&state, &entry.root_path).await?),
         None => None,
     };
@@ -1432,6 +1449,20 @@ async fn delete_agent(
         return Err(Spec002ApiError::not_found(format!(
             "Agent '{agent_id}' not found"
         )));
+    }
+
+    if let Err(err) = crate::avatar::remove_agent_avatar_files(
+        &state.data_dir,
+        entry_opt.as_ref().map(|entry| entry.root_path.as_path()),
+        &agent_id,
+    )
+    .await
+    {
+        tracing::warn!(
+            agent_id = %agent_id,
+            error = %err,
+            "agent deleted, but failed to remove avatar file"
+        );
     }
 
     Ok(StatusCode::NO_CONTENT)

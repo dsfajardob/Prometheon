@@ -18,13 +18,19 @@ import type {
 } from '@prometheon/contracts';
 import {
   Spec002ApiError,
+  createWorkerApiClient,
   exportAgentProfileJson,
   mapApiErrorsToFields,
   parseAndValidateAgentConfigJson,
   useAgentRosterStore,
   useNavigationStore,
+  versionedAgentAvatarUrl,
 } from '@prometheon/domain';
-import type { HarnessConfigApiClient } from '@prometheon/domain';
+import type {
+  HarnessConfigApiClient,
+  WorkerApiClient,
+} from '@prometheon/domain';
+import { resolveApiBaseUrl } from '../origin';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
   AgentCard,
@@ -88,6 +94,7 @@ export interface AgentsTabProps {
   readonly onLoadStarterAgents?: (() => void | Promise<void>) | undefined;
   readonly onOpenHarness?: ((harnessId: HarnessId) => void) | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly workerClient?: WorkerApiClient | undefined;
 }
 
 type EditorState =
@@ -451,7 +458,15 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onLoadStarterAgents,
     onOpenHarness,
     harnessClient,
+    workerClient,
   } = props;
+
+  const resolvedWorkerClient = useMemo<WorkerApiClient>(
+    () => workerClient ?? createWorkerApiClient(resolveApiBaseUrl()),
+    [workerClient],
+  );
+  const resolveAvatarUrl = (id: AgentId, updatedAtUtcMs: number): string =>
+    versionedAgentAvatarUrl(resolvedWorkerClient, id, updatedAtUtcMs);
 
   const [scopeFilter, setScopeFilter] = useState<AgentScopeFilter>('all');
   const [categoryFilter, setCategoryFilter] =
@@ -1306,6 +1321,9 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             serverErrors={editorServerErrors}
             submitting={submittingForm}
             configDocument={resolvedConfigDocument}
+            resolveAvatarUrl={resolveAvatarUrl}
+            onUploadAvatar={(id, file) => useAgentRosterStore.getState().uploadAgentAvatar(resolvedWorkerClient, id, file)}
+            onDeleteAvatar={(id) => useAgentRosterStore.getState().deleteAgentAvatar(resolvedWorkerClient, id)}
             onExecuteHarnessCommand={handleExecuteHarnessCommand}
             onPreviewHarnessInvocation={handlePreviewHarnessInvocation}
             onSubmit={handleFormSubmit}
@@ -1699,6 +1717,11 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                               key={agent.id}
                               agent={agent}
                               harnesses={resolvedHarnesses}
+                              avatarUrl={
+                                agent.ui_meta?.avatar_file
+                                  ? resolveAvatarUrl(agent.id, agent.updated_at_utc_ms)
+                                  : undefined
+                              }
                               viewMode={viewMode}
                               showCategory={false}
                               scopeLabel={

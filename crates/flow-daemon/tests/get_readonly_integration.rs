@@ -510,6 +510,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/agents/{id}/avatar",
+            format!("/api/agents/{}/avatar", agent.id),
+            StatusCode::NOT_FOUND,
+        ),
+        (
             "/api/agents/{id}/export",
             format!("/api/agents/{}/export", agent.id),
             StatusCode::OK,
@@ -519,6 +524,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             format!("/api/agents/{}/config-file", agent.id),
             StatusCode::OK,
         ),
+        ("/api/settings", "/api/settings".to_owned(), StatusCode::OK),
         (
             "/api/fs/browse",
             format!("/api/fs/browse?path={browse_q}"),

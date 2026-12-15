@@ -15,6 +15,7 @@ import { mapApiErrorsToFields } from './agentFormRules';
 import type { HarnessConfigApiClient } from './harnessApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
 import type { Spec002ApiClient } from './spec002ApiClient';
+import type { WorkerApiClient } from './workerApiClient';
 
 interface AgentRosterStoreData {
   readonly harnesses: readonly HarnessOverview[];
@@ -52,6 +53,8 @@ export interface AgentRosterStoreState extends AgentRosterStoreData {
     client: Spec002ApiClient,
     id: AgentId,
   ) => Promise<boolean>;
+  readonly uploadAgentAvatar: (client: WorkerApiClient, id: AgentId, file: Blob) => Promise<AgentProfile | null>;
+  readonly deleteAgentAvatar: (client: WorkerApiClient, id: AgentId) => Promise<boolean>;
   readonly clearErrors: () => void;
   readonly reset: () => void;
 }
@@ -142,6 +145,9 @@ function cloneOutputContract(contract: OutputContract): OutputContract {
       return {
         kind: 'data',
         json_schema: contract.json_schema ?? null,
+        ...(contract.fields !== undefined
+          ? { fields: contract.fields !== null ? contract.fields.map((item) => ({ ...item })) : null }
+          : {}),
       };
     case 'verdict':
       return { kind: 'verdict' };
@@ -336,6 +342,34 @@ export const useAgentRosterStore: UseBoundStore<
       await client.deleteAgent(id);
       set((state) => ({
         agents: state.agents.filter((item) => item.id !== id),
+      }));
+      return true;
+    } catch (err: unknown) {
+      set(extractError(err));
+      return false;
+    }
+  },
+
+  async uploadAgentAvatar(client: WorkerApiClient, id: AgentId, file: Blob): Promise<AgentProfile | null> {
+    set({ errorMessage: null, fieldErrors: {} });
+    try {
+      const updated = await client.uploadAgentAvatar(id, file);
+      set((state) => ({ agents: state.agents.map((item) => (item.id === updated.id ? updated : item)) }));
+      return updated;
+    } catch (err: unknown) {
+      set(extractError(err));
+      return null;
+    }
+  },
+
+  async deleteAgentAvatar(client: WorkerApiClient, id: AgentId): Promise<boolean> {
+    set({ errorMessage: null, fieldErrors: {} });
+    try {
+      await client.deleteAgentAvatar(id);
+      set((state) => ({
+        agents: state.agents.map((item) =>
+          item.id === id && item.ui_meta != null ? { ...item, ui_meta: { ...item.ui_meta, avatar_file: null } } : item,
+        ),
       }));
       return true;
     } catch (err: unknown) {

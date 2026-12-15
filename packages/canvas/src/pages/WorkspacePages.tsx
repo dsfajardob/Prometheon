@@ -53,6 +53,7 @@ import type {
   ProjectWorkspaceTab,
   Spec002ApiClient,
   Spec003ApiClient,
+  WorkerApiClient,
 } from '@prometheon/domain';
 import {
   Badge,
@@ -77,6 +78,7 @@ import {
 } from 'lucide-react';
 import { HarnessesPage } from '../harness/HarnessesPage';
 import { HomeOverviewPage } from '../home';
+import { SettingsPage } from '../settings/SettingsPage';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
 
 export interface WorkspacePagesProps {
@@ -87,6 +89,7 @@ export interface WorkspacePagesProps {
   readonly spec002Client: Spec002ApiClient;
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly workerClient?: WorkerApiClient | undefined;
   readonly registry: PluginRegistry;
   readonly onOpenFlows: () => void;
   readonly onOpenWatch: () => void;
@@ -879,9 +882,10 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
 function AgentsPage(props: {
   readonly spec002Client: Spec002ApiClient;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly workerClient?: WorkerApiClient | undefined;
   readonly registry: PluginRegistry;
 }): ReactElement {
-  const { spec002Client, harnessClient, registry } = props;
+  const { spec002Client, harnessClient, workerClient, registry } = props;
 
   const activeHarnessId = useNavigationStore((state) => state.activeHarnessId);
   const agents = useAgentRosterStore((state) => state.agents);
@@ -991,6 +995,7 @@ function AgentsPage(props: {
           useNavigationStore.getState().openHarness(harnessId);
         }}
         harnessClient={harnessClient}
+        workerClient={workerClient}
       />
     </div>
   );
@@ -1181,6 +1186,7 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
     spec002Client,
     spec003Client,
     harnessClient,
+    workerClient,
     registry,
     onOpenFlows,
     onOpenWatch,
@@ -1220,6 +1226,7 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
         <AgentsPage
           spec002Client={spec002Client}
           harnessClient={harnessClient}
+          workerClient={workerClient}
           registry={registry}
         />
       );
@@ -1229,6 +1236,15 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
           harnessClient={harnessClient}
           onOpenFlows={onOpenFlows}
           onOpenNewSession={onOpenNewSessionModal}
+        />
+      );
+    case 'settings':
+      return (
+        <SettingsPage
+          workerClient={workerClient}
+          onBrowseDirectory={onBrowseDirectory}
+          onCheckDirectory={onCheckDirectory}
+          onCreateDirectory={onCreateDirectory}
         />
       );
     default:

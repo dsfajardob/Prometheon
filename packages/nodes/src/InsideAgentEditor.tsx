@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import type {
   AgentConfigFileDocument,
+  AgentId,
   AgentProfile,
   CreateAgentProfileRequest,
   HarnessCommandReport,
@@ -32,6 +33,9 @@ export interface InsideAgentEditorProps {
   ) => void | Promise<void>;
   readonly onCancel: () => void;
   readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
+  readonly resolveAvatarUrl?: ((agentId: AgentId, updatedAtUtcMs: number) => string) | undefined;
+  readonly onUploadAvatar?: ((agentId: AgentId, file: File) => Promise<AgentProfile | null>) | undefined;
+  readonly onDeleteAvatar?: ((agentId: AgentId) => Promise<boolean>) | undefined;
   readonly onExecuteHarnessCommand?:
     | ((
         harnessId: HarnessId,
@@ -67,6 +71,9 @@ export function InsideAgentEditor(
     onSubmit,
     onCancel,
     onDelete,
+    resolveAvatarUrl,
+    onUploadAvatar,
+    onDeleteAvatar,
     onExecuteHarnessCommand,
     onPreviewHarnessInvocation,
     configDocument,
@@ -99,6 +106,9 @@ export function InsideAgentEditor(
           onSubmit={onSubmit}
           onCancel={onCancel}
           onDelete={onDelete}
+          resolveAvatarUrl={resolveAvatarUrl}
+          onUploadAvatar={onUploadAvatar}
+          onDeleteAvatar={onDeleteAvatar}
           onExecuteHarnessCommand={onExecuteHarnessCommand}
           onPreviewHarnessInvocation={onPreviewHarnessInvocation}
           configDocument={configDocument}

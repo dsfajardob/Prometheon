@@ -1,0 +1,199 @@
+import type { Dispatch, ReactElement, SetStateAction } from 'react';
+import type {
+  AgentCategory,
+  ContextMode,
+  DataFieldDef,
+  EffortId,
+  HarnessId,
+  OutputKind,
+  PlanQuotaWindow,
+  ProjectId,
+  ToolPermissions,
+  Value,
+} from '@prometheon/contracts';
+import { Badge, Button } from '@prometheon/ui';
+import { joinClassNames } from '../classNames';
+
+export type AgentScopeChoice = 'global' | 'project';
+
+export interface AgentVersionSnapshot {
+  readonly version: number;
+  readonly updated_at_utc_ms: number;
+  readonly note?: string | undefined;
+}
+
+export interface AgentNamedItem {
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface AgentFormValues {
+  readonly scope: AgentScopeChoice;
+  readonly name: string;
+  readonly role: string;
+  readonly agentKind: 'cli_harness' | 'custom_program';
+  readonly customSourcePath: string;
+  readonly customRecognizedFramework: string;
+  readonly customEnabled: boolean;
+  readonly customApprovedHash: string | null;
+  readonly category: AgentCategory;
+  readonly archived: boolean;
+  readonly iconGlyph: string;
+  readonly iconColor: string;
+  readonly brainWrite: boolean;
+  readonly stopOnRepeat: boolean;
+  readonly fallbackModels: readonly string[];
+  readonly fallbackWhenJudging: boolean;
+  readonly quotaWindows: readonly PlanQuotaWindow[];
+  readonly provider: HarnessId;
+  readonly isCustomModel: boolean;
+  readonly catalogModelId: string;
+  readonly customModel: string;
+  readonly effort: EffortId | null;
+  readonly systemPrompt: string;
+  readonly mainPrompt: string;
+  readonly tools: ToolPermissions;
+  readonly outputKind: OutputKind;
+  readonly expectedFilesText: string;
+  readonly checkCommand: string;
+  readonly acceptedMimesText: string;
+  readonly timeoutSecsText: string;
+  readonly maxTurnsText: string;
+  readonly maxConsultsText: string;
+  readonly avatarCasHash: string | null;
+  readonly avatarFile: string | null;
+  readonly avatarUpdatedAt: number;
+  readonly contextMode: ContextMode | null;
+  readonly envNames: readonly string[];
+  readonly dataFields: readonly DataFieldDef[];
+  readonly jsonSchema: Value | null;
+}
+
+export const INPUT_BASE_CLASS: string =
+  'h-8 w-full rounded-md border bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50';
+
+export interface ScopeSectionProps {
+  readonly isEditing: boolean;
+  readonly hasProjectContext: boolean;
+  readonly effectiveProjectId: ProjectId | null;
+  readonly scope: AgentScopeChoice;
+  readonly submitting: boolean;
+  readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
+  readonly clearLocalErrors: (fields: readonly string[]) => void;
+}
+
+export function ScopeSection(props: ScopeSectionProps): ReactElement {
+  const {
+    isEditing,
+    hasProjectContext,
+    effectiveProjectId,
+    scope,
+    submitting,
+    setValues,
+    clearLocalErrors,
+  } = props;
+
+  return !isEditing && hasProjectContext ? (
+    <fieldset className="flex flex-col gap-1.5">
+      <legend className="text-xs font-medium text-foreground">
+        Agent scope
+      </legend>
+      <div
+        role="radiogroup"
+        aria-label="Agent scope"
+        className="grid grid-cols-2 gap-2"
+      >
+        <label
+          className={joinClassNames(
+            'flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors',
+            scope === 'global'
+              ? 'bg-primary/14 text-foreground'
+              : 'bg-secondary text-muted-foreground hover:bg-accent hover:text-foreground',
+          )}
+        >
+          <input
+            type="radio"
+            name="agent-scope"
+            value="global"
+            checked={scope === 'global'}
+            disabled={submitting}
+            onChange={(): void => {
+              setValues((prev) => ({ ...prev, scope: 'global' }));
+              clearLocalErrors(['name']);
+            }}
+            className="accent-primary"
+          />
+          <span>Global Library</span>
+        </label>
+
+        <label
+          className={joinClassNames(
+            'flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors',
+            scope === 'project'
+              ? 'bg-primary/14 text-foreground'
+              : 'bg-secondary text-muted-foreground hover:bg-accent hover:text-foreground',
+          )}
+        >
+          <input
+            type="radio"
+            name="agent-scope"
+            value="project"
+            checked={scope === 'project'}
+            disabled={submitting}
+            onChange={(): void => {
+              setValues((prev) => ({ ...prev, scope: 'project' }));
+              clearLocalErrors(['name']);
+            }}
+            className="accent-primary"
+          />
+          <span>This Project</span>
+        </label>
+      </div>
+    </fieldset>
+  ) : (
+    <div className="flex items-center gap-2">
+      <span className="text-xs text-muted-foreground">Scope</span>
+      <Badge tone={effectiveProjectId !== null ? 'info' : 'neutral'}>
+        {effectiveProjectId !== null ? 'This Project' : 'Global Library'}
+      </Badge>
+    </div>
+  );
+}
+
+export interface DrawerFooterActionsProps {
+  readonly isEditing: boolean;
+  readonly submitting: boolean;
+  readonly onCancel: () => void;
+}
+
+export function DrawerFooterActions(
+  props: DrawerFooterActionsProps,
+): ReactElement {
+  const { isEditing, submitting, onCancel } = props;
+
+  return (
+    <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
+      <Button
+        type="button"
+        variant="secondary"
+        disabled={submitting}
+        onClick={onCancel}
+        testId="agent-form-cancel"
+      >
+        Cancel
+      </Button>
+      <Button
+        type="submit"
+        variant="primary"
+        disabled={submitting}
+        testId="agent-form-submit"
+      >
+        {submitting
+          ? 'Saving...'
+          : isEditing
+            ? 'Save Changes'
+            : 'Create Agent'}
+      </Button>
+    </div>
+  );
+}
