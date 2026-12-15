@@ -10,7 +10,7 @@ use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, ContractError, ContractResult, FlowValue, GitSnapshot,
     HarnessAdapter, HarnessRequest, NodeExecutionRequest, NodeExecutionResult, NodeExecutor,
     NodeId, NodeKind, PortId, QuotaStatus, RawLogChunk, RunEvent, RunEventSink, RunId,
-    TokenUsage, WorktreeDriver, ports,
+    TokenUsage, WorktreeDriver, ports, traits::NodeExecutionFailure,
 };
 use tokio::sync::mpsc;
 
@@ -43,6 +43,7 @@ impl AgentExecutor {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn failed_result(
         &self,
         req: &NodeExecutionRequest,
@@ -50,9 +51,11 @@ impl AgentExecutor {
         log_asset: Option<AssetHandle>,
         token_usage: TokenUsage,
         quota_status: QuotaStatus,
-        failure: String,
+        rolled_back_to_ref: Option<String>,
+        rollback: bool,
+        failure: NodeExecutionFailure,
     ) -> NodeExecutionResult {
-        let rolled_back_to_ref =
+        let rolled_back_to_ref = if rollback {
             match (worktree_path.as_deref(), req.prev_clean_snapshot.as_ref()) {
                 (Some(wt_path), Some(prev_snap)) => match self
                     .worktree_driver
@@ -72,7 +75,10 @@ impl AgentExecutor {
                     }
                 },
                 (None, _) | (_, None) => None,
-            };
+            }
+        } else {
+            rolled_back_to_ref
+        };
 
         NodeExecutionResult {
             token_usage,
@@ -219,7 +225,9 @@ impl NodeExecutor for AgentExecutor {
                         log_asset,
                         TokenUsage::default(),
                         QuotaStatus::Healthy,
-                        err.to_string(),
+                        None,
+                        true,
+                        NodeExecutionFailure::Contract(err),
                     )
                     .await);
             }
@@ -235,10 +243,12 @@ impl NodeExecutor for AgentExecutor {
                     log_asset,
                     outcome.token_usage,
                     outcome.quota_status,
-                    format!(
+                    None,
+                    true,
+                    NodeExecutionFailure::Execution(format!(
                         "harness node {} exited with status {}",
                         node_id, outcome.exit_code
-                    ),
+                    )),
                 )
                 .await);
         }
@@ -249,9 +259,24 @@ impl NodeExecutor for AgentExecutor {
 
         if let Some(wt_path) = worktree_path.as_deref() {
             if quota_exhausted && let Some(prev_snap) = req.prev_clean_snapshot.clone() {
-                self.worktree_driver
+                if let Err(err) = self
+                    .worktree_driver
                     .rollback(wt_path, &prev_snap.hidden_ref)
-                    .await?;
+                    .await
+                {
+                    return Ok(self
+                        .failed_result(
+                            &req,
+                            worktree_path,
+                            log_asset,
+                            outcome.token_usage,
+                            outcome.quota_status,
+                            None,
+                            false,
+                            NodeExecutionFailure::Contract(err),
+                        )
+                        .await);
+                }
                 rolled_back_to_ref = Some(prev_snap.hidden_ref.clone());
                 outputs.insert(
                     PortId::from(ports::HARNESS_OUT_WORKSPACE),
@@ -262,10 +287,23 @@ impl NodeExecutor for AgentExecutor {
                     "refs/flows/{}/{}/iter_{}",
                     req.run_id, node_id, iteration
                 );
-                let snap = self
-                    .worktree_driver
-                    .checkpoint(wt_path, &hidden_ref)
-                    .await?;
+                let snap = match self.worktree_driver.checkpoint(wt_path, &hidden_ref).await {
+                    Ok(snap) => snap,
+                    Err(err) => {
+                        return Ok(self
+                            .failed_result(
+                                &req,
+                                worktree_path,
+                                log_asset,
+                                outcome.token_usage,
+                                outcome.quota_status,
+                                None,
+                                false,
+                                NodeExecutionFailure::Contract(err),
+                            )
+                            .await);
+                    }
+                };
                 checkpoint_ref = Some(hidden_ref);
                 outputs.insert(
                     PortId::from(ports::HARNESS_OUT_WORKSPACE),
@@ -277,10 +315,27 @@ impl NodeExecutor for AgentExecutor {
         let mut first_captured_asset = None;
         for captured_path in &outcome.captured_files {
             let (kind, mime) = classify_captured_file(captured_path);
-            let handle = self
+            let handle = match self
                 .asset_store
                 .put_file(captured_path, kind, mime, &node_id)
-                .await?;
+                .await
+            {
+                Ok(handle) => handle,
+                Err(err) => {
+                    return Ok(self
+                        .failed_result(
+                            &req,
+                            worktree_path,
+                            log_asset,
+                            outcome.token_usage,
+                            outcome.quota_status,
+                            rolled_back_to_ref,
+                            false,
+                            NodeExecutionFailure::Contract(err),
+                        )
+                        .await);
+                }
+            };
             if first_captured_asset.is_none() {
                 first_captured_asset = Some(handle);
             }

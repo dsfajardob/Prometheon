@@ -11,7 +11,7 @@ use flow_contracts::{
     FlowNode, FlowValue, GitSnapshot, HarnessAdapter, LoopPolicy, NodeExecutionRequest,
     NodeExecutionResult, NodeExecutionSnapshot, NodeExecutor, NodeExecutorRegistry, NodeId,
     NodeRunStatus, PortId, QuotaStatus, RunEvent, RunEventSink, RunId, RunStatus, TokenUsage,
-    ValidationError, WorktreeDriver, default_ports_for_kind, ports,
+    ValidationError, WorktreeDriver, default_ports_for_kind, ports, traits::NodeExecutionFailure,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -20,8 +20,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     executors::{
-        DefaultNodeExecutorRegistry, LeaseTrackingWorktreeDriver, UnregisteredNodeKindError,
-        format_unregistered_executor_errors, is_visual_only_kind, loop_policy, node_kind_label,
+        DefaultNodeExecutorRegistry, LeaseTrackingWorktreeDriver,
+        format_unregistered_executor_errors, is_visual_only_kind, loop_policy,
         validate_registered_executors,
     },
     loop_eval::evaluate_loop_break,
@@ -102,26 +102,17 @@ impl FlowCoordinator {
         let lease_tracker = Arc::new(LeaseTrackingWorktreeDriver::new(Arc::clone(
             &services.worktree_driver,
         )));
-        let registry = Arc::new(DefaultNodeExecutorRegistry::with_defaults(
+        let executor_registry = Arc::new(DefaultNodeExecutorRegistry::with_defaults(
             config.data_dir.clone(),
             Arc::clone(&lease_tracker),
             Arc::clone(&services.asset_store),
             Arc::clone(&services.harness_adapter),
             Arc::clone(&services.event_sink),
         ));
-        Self::with_leased_executor_registry(config, lease_tracker, services.event_sink, registry)
-    }
-
-    fn with_leased_executor_registry(
-        config: CoordinatorConfig,
-        lease_tracker: Arc<LeaseTrackingWorktreeDriver>,
-        event_sink: Arc<dyn RunEventSink>,
-        executor_registry: Arc<dyn NodeExecutorRegistry>,
-    ) -> Self {
         Self {
             config,
             lease_tracker,
-            event_sink,
+            event_sink: services.event_sink,
             executor_registry,
         }
     }
@@ -359,18 +350,12 @@ impl FlowCoordinator {
                             continue;
                         };
 
-                        let executor = self
-                            .executor_registry
-                            .executor_for(&node.kind)
-                            .ok_or_else(|| {
-                                EngineError::Contract(ContractError::InvalidInput(
-                                    UnregisteredNodeKindError {
-                                        node_id: node.id.clone(),
-                                        kind_name: node_kind_label(&node.kind).to_owned(),
-                                    }
-                                    .to_string(),
-                                ))
-                            })?;
+                        let Some(executor) = self.executor_registry.executor_for(&node.kind) else {
+                            debug_assert!(false, "validated node missing registered executor");
+                            return Err(EngineError::Execution(
+                                "missing executor after validation".to_owned(),
+                            ));
+                        };
 
                         let req = NodeExecutionRequest {
                             run_id: run_id.clone(),
@@ -520,7 +505,12 @@ impl FlowCoordinator {
             } else {
                 NodeRunStatus::Failed
             };
-            let err = EngineError::Execution(failure);
+            let err = match failure {
+                NodeExecutionFailure::Contract(contract_err) => {
+                    EngineError::Contract(contract_err)
+                }
+                NodeExecutionFailure::Execution(msg) => EngineError::Execution(msg),
+            };
             self.record_node_failure(
                 run_id,
                 scheduler,
@@ -3554,12 +3544,12 @@ mod tests {
             ),
         );
 
-        let coordinator = FlowCoordinator::with_leased_executor_registry(
+        let coordinator = FlowCoordinator {
             config,
             lease_tracker,
-            Arc::clone(&sink) as Arc<dyn RunEventSink>,
-            Arc::new(registry),
-        );
+            event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
+            executor_registry: Arc::new(registry),
+        };
 
         let policy = LoopPolicy {
             max_iterations: nz(4),
@@ -3661,15 +3651,15 @@ mod tests {
         let mut registry = DefaultNodeExecutorRegistry::empty();
         registry.register(NodeKindKey::Start, Arc::new(StartExecutor));
 
-        let coordinator = FlowCoordinator::with_leased_executor_registry(
-            CoordinatorConfig {
+        let coordinator = FlowCoordinator {
+            config: CoordinatorConfig {
                 data_dir: tmp.path().join("data"),
                 max_concurrency: 2,
             },
-            Arc::new(LeaseTrackingWorktreeDriver::new(worktrees)),
-            Arc::clone(&sink) as Arc<dyn RunEventSink>,
-            Arc::new(registry),
-        );
+            lease_tracker: Arc::new(LeaseTrackingWorktreeDriver::new(worktrees)),
+            event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
+            executor_registry: Arc::new(registry),
+        };
 
         let graph = FlowGraph {
             id: FlowId::from("missing-executor"),
@@ -3876,14 +3866,32 @@ mod tests {
 
         let events = sink.events.lock().await;
         let mut last_body_status = None;
+        let mut iter2_telemetry_tokens = None;
         for ev in events.iter() {
             if let RunEvent::NodeStateChanged { node_id, status, .. } = ev
                 && node_id.as_str() == "body"
             {
                 last_body_status = Some(*status);
             }
+            if let RunEvent::NodeTelemetry {
+                node_id,
+                iteration: 2,
+                token_usage,
+                ..
+            } = ev
+                && node_id.as_str() == "body"
+            {
+                iter2_telemetry_tokens = Some(*token_usage);
+            }
         }
         assert_eq!(last_body_status, Some(NodeRunStatus::Failed));
+        assert_eq!(
+            iter2_telemetry_tokens,
+            Some(TokenUsage {
+                input_tokens: 10,
+                output_tokens: 5,
+            })
+        );
         Ok(())
     }
 }

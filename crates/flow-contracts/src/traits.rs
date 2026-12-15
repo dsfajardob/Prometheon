@@ -139,6 +139,32 @@ pub struct NodeExecutionRequest {
     pub prev_clean_snapshot: Option<GitSnapshot>,
 }
 
+#[derive(Debug)]
+pub enum NodeExecutionFailure {
+    Contract(ContractError),
+    Execution(String),
+}
+
+impl Clone for NodeExecutionFailure {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Contract(err) => Self::Contract(match err {
+                ContractError::Io(io_err) => {
+                    ContractError::Io(std::io::Error::new(io_err.kind(), io_err.to_string()))
+                }
+                ContractError::Git(msg) => ContractError::Git(msg.clone()),
+                ContractError::Cas(msg) => ContractError::Cas(msg.clone()),
+                ContractError::Harness(msg) => ContractError::Harness(msg.clone()),
+                ContractError::Database(msg) => ContractError::Database(msg.clone()),
+                ContractError::InvalidInput(msg) => ContractError::InvalidInput(msg.clone()),
+                ContractError::Cancelled => ContractError::Cancelled,
+                ContractError::Other(msg) => ContractError::Other(msg.clone()),
+            }),
+            Self::Execution(msg) => Self::Execution(msg.clone()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct NodeExecutionResult {
     pub outputs: BTreeMap<PortId, FlowValue>,
@@ -148,7 +174,7 @@ pub struct NodeExecutionResult {
     pub worktree_path: Option<PathBuf>,
     pub checkpoint_ref: Option<String>,
     pub rolled_back_to_ref: Option<String>,
-    pub failure: Option<String>,
+    pub failure: Option<NodeExecutionFailure>,
 }
 
 #[async_trait]

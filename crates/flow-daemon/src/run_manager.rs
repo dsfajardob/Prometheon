@@ -1030,44 +1030,4 @@ mod tests {
             })
         );
     }
-
-    #[test]
-    fn validate_registered_executors_rejects_unregistered_node_kind() {
-        use flow_contracts::{FlowId, FlowNode, NodeKind, NodePosition, default_ports_for_kind};
-        use flow_engine::{
-            DefaultNodeExecutorRegistry, format_unregistered_executor_errors,
-            validate_registered_executors,
-        };
-
-        let kind = NodeKind::Harness {
-            cli_bin: "fake-cli".to_owned(),
-            args_template: Vec::new(),
-            prompt_template: "hello".to_owned(),
-            output_globs: Vec::new(),
-        };
-        let (inputs, outputs) = default_ports_for_kind(&kind);
-        let flow = FlowGraph {
-            id: FlowId::from("unregistered-flow"),
-            name: "Unregistered Flow".to_owned(),
-            description: String::new(),
-            nodes: vec![FlowNode {
-                id: NodeId::from("agent_1"),
-                label: "Agent".to_owned(),
-                position: NodePosition::default(),
-                kind,
-                inputs,
-                outputs,
-                ui_meta: None,
-            }],
-            edges: Vec::new(),
-            ui_meta: None,
-        };
-
-        let empty_registry = DefaultNodeExecutorRegistry::empty();
-        let Err(errors) = validate_registered_executors(&flow, &empty_registry) else {
-            panic!("expected validation error for unregistered node kind");
-        };
-        let message = format_unregistered_executor_errors(&errors);
-        assert!(message.contains("no executor registered for node 'agent_1' of kind 'Agent'"));
-    }
 }

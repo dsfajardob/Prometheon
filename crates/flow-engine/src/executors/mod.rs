@@ -45,22 +45,6 @@ impl NodeKindKey {
             NodeKind::LoopController { .. } => Some(Self::LoopController),
         }
     }
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Start => "Start",
-            Self::Input => "Input",
-            Self::Agent => "Agent",
-            Self::LoopController => "LoopController",
-        }
-    }
-}
-
-impl fmt::Display for NodeKindKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
 }
 
 /// Pure predicate returning `true` when `kind` is a non-executable visual-only anchor (`End`).
@@ -83,10 +67,13 @@ pub const fn loop_policy(kind: &NodeKind) -> Option<&LoopPolicy> {
 
 /// Human-readable label for any [`NodeKind`] used in validation diagnostics.
 #[must_use]
-pub const fn node_kind_label(kind: &NodeKind) -> &'static str {
-    match NodeKindKey::from_node_kind(kind) {
-        Some(key) => key.as_str(),
-        None => "End",
+const fn node_kind_label(kind: &NodeKind) -> &'static str {
+    match kind {
+        NodeKind::Start {} => "Start",
+        NodeKind::End {} => "End",
+        NodeKind::Input { .. } => "Input",
+        NodeKind::Harness { .. } => "Agent",
+        NodeKind::LoopController { .. } => "LoopController",
     }
 }
 
