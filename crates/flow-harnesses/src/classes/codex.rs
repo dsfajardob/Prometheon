@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 use super::{
     combine_system_and_task, ev_conversation, ev_reasoning, ev_text, impl_cli_harness_backend,
-    parse_structured_or_text_line, trimmed_model,
+    parse_structured_or_text_line, trimmed_effort, trimmed_model,
 };
 use crate::parser::{
     error_events, first_non_empty_str, map_usage_fields, parse_generic_json_events, value_summary,
@@ -59,12 +59,9 @@ impl_cli_harness_backend! {
                 args.push("--model".to_owned());
                 args.push(model.to_owned());
             }
-            if let Some(ref level) = invocation.effort {
-                let trimmed = level.as_str().trim();
-                if !trimmed.is_empty() {
-                    args.push("-c".to_owned());
-                    args.push(format!("model_reasoning_effort=\"{trimmed}\""));
-                }
+            if let Some(level) = trimmed_effort(invocation) {
+                args.push("-c".to_owned());
+                args.push(format!("model_reasoning_effort=\"{level}\""));
             }
             let combined_prompt =
                 combine_system_and_task(&invocation.system_prompt, &invocation.prompt);

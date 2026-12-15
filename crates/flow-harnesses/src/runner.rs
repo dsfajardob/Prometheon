@@ -39,37 +39,43 @@ pub(crate) const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 
 const READ_BUFFER_BYTES: usize = 4096;
 
-pub(crate) async fn drain_reader_task(mut task: JoinHandle<()>) {
+/// Drains a stream reader task for at most [`PIPE_DRAIN_TIMEOUT`], aborting it if the pipe
+/// stays open past the bound. Returns `true` when the drain was cut off.
+pub(crate) async fn drain_reader_task(mut task: JoinHandle<()>) -> bool {
     if tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut task)
         .await
         .is_err()
     {
         task.abort();
         let _ = task.await;
+        true
+    } else {
+        false
     }
 }
 
-async fn drain_optional_reader(task: Option<JoinHandle<()>>) {
-    if let Some(task) = task {
-        drain_reader_task(task).await;
+async fn drain_optional_reader(task: Option<JoinHandle<()>>) -> bool {
+    match task {
+        Some(task) => drain_reader_task(task).await,
+        None => false,
     }
 }
 
 /// Kills the child's remaining process group (waiting up to `grace_ms` before escalating to a
 /// forced kill) and drains the stdout/stderr reader tasks for at most [`PIPE_DRAIN_TIMEOUT`],
-/// aborting any reader whose pipe is still held open.
+/// aborting any reader whose pipe is still held open. Returns `(stdout_cut_off, stderr_cut_off)`.
 pub(crate) async fn cleanup_process_group_and_drain(
     child: &mut Child,
     guard: &mut ProcessTreeGuard,
     grace_ms: u64,
     stdout_task: Option<JoinHandle<()>>,
     stderr_task: Option<JoinHandle<()>>,
-) {
+) -> (bool, bool) {
     terminate_process_tree(child, guard, grace_ms).await;
     tokio::join!(
         drain_optional_reader(stdout_task),
         drain_optional_reader(stderr_task),
-    );
+    )
 }
 
 /// Typed errors internal to headless harness execution, mapped cleanly to [`ContractError`].
@@ -93,8 +99,6 @@ pub enum HarnessError {
     InvalidTicketVar,
     #[error("invalid tool_access path_prepend: {0}")]
     InvalidPathPrepend(String),
-    #[error("log reader task failed: {0}")]
-    StreamJoin(String),
 }
 
 impl From<HarnessError> for ContractError {
@@ -105,9 +109,9 @@ impl From<HarnessError> for ContractError {
             | HarnessError::InvalidEnvVarName { .. }
             | HarnessError::InvalidTicketVar
             | HarnessError::InvalidPathPrepend(_) => Self::InvalidInput(value.to_string()),
-            HarnessError::Spawn { .. }
-            | HarnessError::ProcessGuard(_)
-            | HarnessError::StreamJoin(_) => Self::Harness(value.to_string()),
+            HarnessError::Spawn { .. } | HarnessError::ProcessGuard(_) => {
+                Self::Harness(value.to_string())
+            }
         }
     }
 }
@@ -652,19 +656,47 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             let _ = task.await;
         }
 
-        let grace_ms = if wait_outcome.is_ok() {
-            0
-        } else {
-            self.grace_period_ms
-        };
-        cleanup_process_group_and_drain(
+        let (stdout_cut_off, stderr_cut_off) = cleanup_process_group_and_drain(
             &mut child,
             &mut guard,
-            grace_ms,
+            self.grace_period_ms,
             stdout_task,
             stderr_task,
         )
         .await;
+
+        let cut_streams = match (stdout_cut_off, stderr_cut_off) {
+            (true, true) => Some("stdout and stderr"),
+            (true, false) => Some("stdout"),
+            (false, true) => Some("stderr"),
+            (false, false) => None,
+        };
+        if let Some(streams) = cut_streams {
+            let notice = format!(
+                "[harness] output drain cut off after {}ms ({streams}); trailing output or usage may be incomplete",
+                PIPE_DRAIN_TIMEOUT.as_millis()
+            );
+            tracing::warn!(
+                run_id = %req.run_id,
+                node_id = %req.node_id,
+                cli_bin = %program,
+                stdout_cut_off,
+                stderr_cut_off,
+                "{notice}"
+            );
+            let notice_line = format!("{notice}\n");
+            {
+                let mut file = shared_log_file.lock().await;
+                let _ = file.write_all(notice_line.as_bytes()).await;
+                let _ = file.flush().await;
+            }
+            let _ = log_tx.try_send(RawLogChunk {
+                node_id: req.node_id.clone(),
+                stream: LogStream::System,
+                bytes: notice_line.into_bytes(),
+                timestamp_unix_ms: now_unix_ms(),
+            });
+        }
 
         let exit_status = wait_outcome?;
 
@@ -890,10 +922,65 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
 
         // Keep `writer` alive so EOF never arrives; drain_reader_task must time out and abort.
-        drain_reader_task(task).await;
+        assert!(drain_reader_task(task).await);
         assert_eq!(Arc::strong_count(&capture), 1, "reader task must be aborted");
         let summary = finalize_capture_state(&capture, None, LogStream::Stdout);
         assert_eq!(summary.text, "line before cutoff\npartial tail");
+
+        // Clean EOF finishes inside the drain window and reports not cut off.
+        let clean_task = tokio::spawn(async {});
+        assert!(!drain_reader_task(clean_task).await);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn runner_records_drain_cutoff_in_log_without_changing_outcome()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let (workdir, scratch_dir, log_file) = (
+            tmp.path().join("workdir"),
+            tmp.path().join("scratch"),
+            tmp.path().join("logs/slow-consumer.log"),
+        );
+        std::fs::create_dir_all(&workdir)?;
+
+        let req = HarnessRequest {
+            run_id: RunId::from("run-drain-cut"),
+            node_id: NodeId::from("slow-consumer-node"),
+            iteration: 1,
+            harness_id: None,
+            command_line: HarnessCommandLine {
+                program: "node".to_owned(),
+                // > 2 * READ_BUFFER_BYTES (4096) guarantees multiple reads so a channel(1) blocks.
+                args: vec![
+                    "-e".to_owned(),
+                    "process.stdout.write('x'.repeat(10000) + '\\n');".to_owned(),
+                ],
+                ..HarnessCommandLine::default()
+            },
+            output_globs: Vec::new(),
+            workdir,
+            scratch_dir,
+            log_file: log_file.clone(),
+            inputs: BTreeMap::new(),
+            tool_access: None,
+        };
+
+        // Keep `log_rx` alive without draining during `execute` so `drain_stream` blocks on cap 1.
+        let (log_tx, log_rx) = mpsc::channel::<RawLogChunk>(1);
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            HeadlessHarnessAdapter::default().execute(req, log_tx, CancellationToken::new()),
+        )
+        .await??;
+        drop(log_rx);
+
+        assert_eq!(outcome.exit_code, 0);
+        let log_contents = std::fs::read_to_string(&log_file)?;
+        assert!(
+            log_contents.contains("[harness] output drain cut off"),
+            "expected drain cutoff notice in log, got:\n{log_contents}"
+        );
         Ok(())
     }
 }

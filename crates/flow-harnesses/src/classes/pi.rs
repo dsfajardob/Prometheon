@@ -51,12 +51,13 @@ impl_cli_harness_backend! {
                 Some("--thinking"),
                 Some("--system-prompt"),
             );
-            args.push("--".to_owned());
-            args.push(invocation.prompt.clone());
 
+            // Pi parses `@...` positional arguments as file references even after `--`;
+            // in `--print` mode it reads piped stdin verbatim as the prompt message.
             HarnessCommandLine {
                 program: self.binary_name().to_owned(),
                 args,
+                stdin: Some(invocation.prompt.clone()),
                 ..HarnessCommandLine::default()
             }
         }

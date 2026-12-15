@@ -265,19 +265,16 @@ pub async fn run_harness_command(
         MAX_COMMAND_STREAM_BYTES,
     ));
 
-    let (grace_ms, wait_outcome) = match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(Ok(status)) => (0, Ok((status.code(), false))),
-        Ok(Err(err)) => (
-            DEFAULT_GRACE_PERIOD_MS,
-            Err(RunHarnessCommandError::Execution(err.to_string())),
-        ),
-        Err(_) => (DEFAULT_GRACE_PERIOD_MS, Ok((None, true))),
+    let wait_outcome = match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => Ok((status.code(), false)),
+        Ok(Err(err)) => Err(RunHarnessCommandError::Execution(err.to_string())),
+        Err(_) => Ok((None, true)),
     };
 
-    cleanup_process_group_and_drain(
+    let _ = cleanup_process_group_and_drain(
         &mut child,
         &mut guard,
-        grace_ms,
+        DEFAULT_GRACE_PERIOD_MS,
         Some(stdout_task),
         Some(stderr_task),
     )
@@ -328,7 +325,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
 
         // Keep `writer` open so EOF never arrives; drain_reader_task must cut off and abort.
-        drain_reader_task(task).await;
+        assert!(drain_reader_task(task).await);
         assert_eq!(Arc::strong_count(&capture), 1, "reader task must be aborted");
         let captured = take_stream_capture(&capture);
         assert_eq!(captured.bytes, b"partial before cutoff\n");
