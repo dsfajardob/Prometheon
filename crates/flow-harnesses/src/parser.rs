@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use flow_contracts::{HarnessStreamEvent, QuotaStatus, StreamSource, TokenUsage, UsageScope};
 use serde_json::{Map, Value};
 
@@ -391,64 +389,6 @@ pub fn merge_quota_status(current: QuotaStatus, next: QuotaStatus) -> QuotaStatu
     }
 }
 
-/// Pure single-pass `{{key}}` template renderer.
-///
-/// Unknown placeholders are preserved verbatim and substituted values are never re-scanned.
-#[must_use]
-pub fn render_template(template: &str, vars: &BTreeMap<String, String>) -> String {
-    let mut output = String::with_capacity(template.len());
-    let mut pos = 0;
-
-    while let Some(tail) = template.get(pos..) {
-        let Some(open_rel) = tail.find("{{") else {
-            output.push_str(tail);
-            break;
-        };
-
-        let open = pos + open_rel;
-        if let Some(prefix) = template.get(pos..open) {
-            output.push_str(prefix);
-        }
-
-        if template.get(open..).is_some_and(|rest| rest.starts_with("{{{")) {
-            output.push('{');
-            pos = open + 1;
-            continue;
-        }
-
-        let after_open = open + 2;
-        let Some(close_rel) = template.get(after_open..).and_then(|rest| rest.find("}}")) else {
-            if let Some(rest) = template.get(open..) {
-                output.push_str(rest);
-            }
-            break;
-        };
-
-        let close = after_open + close_rel;
-        if let Some(inner) = template.get(after_open..close) {
-            if let Some(nested_open_rel) = inner.find("{{") {
-                let nested_open = after_open + nested_open_rel;
-                if let Some(literal) = template.get(open..nested_open) {
-                    output.push_str(literal);
-                }
-                pos = nested_open;
-                continue;
-            }
-
-            let key = inner.trim();
-            if let Some(value) = vars.get(key) {
-                output.push_str(value);
-            } else if let Some(raw_placeholder) = template.get(open..close + 2) {
-                output.push_str(raw_placeholder);
-            }
-        }
-
-        pos = close + 2;
-    }
-
-    output
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -718,23 +658,6 @@ mod tests {
         assert_eq!(
             merge_quota_status(generic_exhausted, rich_exhausted.clone()),
             rich_exhausted
-        );
-    }
-
-    #[test]
-    fn renders_templates_in_single_pass() {
-        let mut vars = BTreeMap::new();
-        vars.insert("prompt".to_owned(), "Keep {{iteration}} literal".to_owned());
-        vars.insert("iteration".to_owned(), "3".to_owned());
-        vars.insert("node_id".to_owned(), "coder".to_owned());
-
-        assert_eq!(
-            render_template("run {{node_id}} iter={{iteration}}: {{prompt}}", &vars),
-            "run coder iter=3: Keep {{iteration}} literal"
-        );
-        assert_eq!(
-            render_template("keep {{unknown}} and {{{node_id}}}", &vars),
-            "keep {{unknown}} and {coder}"
         );
     }
 }

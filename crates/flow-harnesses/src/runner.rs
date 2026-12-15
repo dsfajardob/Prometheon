@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fmt,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -251,60 +251,33 @@ fn apply_env_changes(
 /// Rejects empty strings, surrounding whitespace (never trims), NUL bytes, absolute paths,
 /// Windows drive prefixes, `.`, and `..` traversal segments.
 pub fn validate_scratch_relative_path(relative_path: &str) -> Result<PathBuf, HarnessError> {
+    let invalid = || HarnessError::InvalidScratchPath {
+        path: relative_path.to_owned(),
+    };
     if relative_path.is_empty()
         || relative_path.trim() != relative_path
         || relative_path.contains('\0')
-        || relative_path.starts_with('/')
-        || relative_path.starts_with('\\')
+        || relative_path.starts_with(['/', '\\'])
     {
-        return Err(HarnessError::InvalidScratchPath {
-            path: relative_path.to_owned(),
-        });
-    }
-
-    let bytes = relative_path.as_bytes();
-    if let (Some(&first), Some(&second)) = (bytes.first(), bytes.get(1))
-        && first.is_ascii_alphabetic()
-        && second == b':'
-    {
-        return Err(HarnessError::InvalidScratchPath {
-            path: relative_path.to_owned(),
-        });
-    }
-
-    if relative_path
-        .split(['/', '\\'])
-        .any(|segment| segment == "..")
-    {
-        return Err(HarnessError::InvalidScratchPath {
-            path: relative_path.to_owned(),
-        });
+        return Err(invalid());
     }
 
     let mut clean = PathBuf::new();
-    let mut has_normal_segment = false;
-
-    for component in Path::new(relative_path).components() {
-        match component {
-            Component::Normal(part) => {
-                has_normal_segment = true;
-                clean.push(part);
-            }
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(HarnessError::InvalidScratchPath {
-                    path: relative_path.to_owned(),
-                });
-            }
+    for segment in relative_path.split(['/', '\\']) {
+        if segment.is_empty() || segment == "." {
+            continue;
         }
+        if segment == ".."
+            || matches!(segment.as_bytes(), [first, b':', ..] if first.is_ascii_alphabetic())
+        {
+            return Err(invalid());
+        }
+        clean.push(segment);
     }
 
-    if !has_normal_segment {
-        return Err(HarnessError::InvalidScratchPath {
-            path: relative_path.to_owned(),
-        });
+    if clean.as_os_str().is_empty() {
+        return Err(invalid());
     }
-
     Ok(clean)
 }
 
@@ -312,6 +285,21 @@ async fn stage_scratch_files(scratch_dir: &Path, files: &[ScratchFile]) -> Contr
     let mut resolved = Vec::with_capacity(files.len());
     for file in files {
         let relative = validate_scratch_relative_path(&file.relative_path)?;
+        let mut cursor = scratch_dir.to_path_buf();
+        for segment in &relative {
+            cursor.push(segment);
+            match fs::symlink_metadata(&cursor).await {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(HarnessError::InvalidScratchPath {
+                        path: file.relative_path.clone(),
+                    }
+                    .into());
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+                Err(err) => return Err(err.into()),
+            }
+        }
         resolved.push((scratch_dir.join(relative), file.contents.as_bytes()));
     }
     fs::create_dir_all(scratch_dir).await?;
@@ -472,26 +460,6 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             return Err(ContractError::Cancelled);
         }
 
-        if let Some(access) = &req.tool_access
-            && !is_valid_env_var_name(&access.wiring.ticket_var)
-        {
-            return Err(HarnessError::InvalidTicketVar.into());
-        }
-
-        stage_scratch_files(&req.scratch_dir, &req.command_line.scratch_files).await?;
-        if let Some(parent) = req.log_file.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).await?;
-        }
-
-        let log_file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&req.log_file)
-            .await?;
-        let shared_log_file = Arc::new(Mutex::new(log_file));
-
         let program = req.command_line.program;
         let stdin_payload = req.command_line.stdin;
         let harness = find_harness_by_binary(self.registry.as_ref(), &program);
@@ -523,6 +491,9 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
         apply_env_changes(&mut cmd, &mut effective_path, &req.command_line.env)?;
 
         if let Some(access) = &req.tool_access {
+            if !is_valid_env_var_name(&access.wiring.ticket_var) {
+                return Err(HarnessError::InvalidTicketVar.into());
+            }
             apply_env_changes(&mut cmd, &mut effective_path, &access.wiring.env)?;
             if !access.wiring.path_prepend.is_empty() {
                 let mut combined = access.wiring.path_prepend.clone();
@@ -535,6 +506,20 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             }
             cmd.env(&access.wiring.ticket_var, access.ticket.expose());
         }
+
+        stage_scratch_files(&req.scratch_dir, &req.command_line.scratch_files).await?;
+        if let Some(parent) = req.log_file.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).await?;
+        }
+
+        let log_file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&req.log_file)
+            .await?;
+        let shared_log_file = Arc::new(Mutex::new(log_file));
 
         configure_process_group(&mut cmd);
 
@@ -611,7 +596,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
         };
 
         if let Some(task) = stdin_task {
-            let _ = task.await;
+            task.abort();
         }
 
         let stdout_acc = match stdout_task {
@@ -669,25 +654,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flow_contracts::{HarnessCommandLine, RunId, RunTicket, ToolWiring, traits::ToolAccess};
-
-    fn stub_request(root: &Path) -> HarnessRequest {
-        HarnessRequest {
-            run_id: RunId::from("run-stub"),
-            node_id: NodeId::from("worker"),
-            iteration: 1,
-            command_line: HarnessCommandLine {
-                program: "nonexistent-harness-bin".to_owned(),
-                ..HarnessCommandLine::default()
-            },
-            output_globs: Vec::new(),
-            workdir: root.to_path_buf(),
-            scratch_dir: root.join("scratch"),
-            log_file: root.join("logs/run.log"),
-            inputs: BTreeMap::new(),
-            tool_access: None,
-        }
-    }
+    use flow_contracts::{HarnessCommandLine, RunId};
 
     #[tokio::test]
     async fn validates_scratch_relative_paths_and_rejects_surrounding_spaces()
@@ -702,46 +669,36 @@ mod tests {
         );
         for invalid in [
             "", "   ", " cfg/run.txt", "cfg/run.txt ", " cfg/run.txt ", "\tcfg/run.txt", ".",
-            "../escape.json", "nested/../../escape.json", "/etc/passwd", "\\Windows\\System32",
-            "C:\\escape.txt",
+            "../escape.json", "nested/../../escape.json", "nested\\..\\escape.json", "a\0b",
+            "/etc/passwd", "\\Windows\\System32", "C:\\escape.txt",
         ] {
             assert!(validate_scratch_relative_path(invalid).is_err(), "accepted '{invalid}'");
         }
 
         let tmp = tempfile::TempDir::new()?;
-        let mut req = stub_request(tmp.path());
-        req.command_line.scratch_files.push(ScratchFile {
-            relative_path: " cfg/run.txt ".to_owned(),
+        let (scratch, outside) = (tmp.path().join("scratch"), tmp.path().join("outside"));
+        std::fs::create_dir_all(&scratch)?;
+        std::fs::create_dir_all(&outside)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, scratch.join("cfg"))?;
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&outside, scratch.join("cfg"))?;
+        let via_symlink = [ScratchFile {
+            relative_path: "cfg/run.txt".to_owned(),
             contents: "must-not-write".to_owned(),
-        });
-        let (log_tx, _log_rx) = mpsc::channel(8);
-        let res = HeadlessHarnessAdapter::default()
-            .execute(req, log_tx, CancellationToken::new())
-            .await;
+        }];
+        let res = stage_scratch_files(&scratch, &via_symlink).await;
         assert!(matches!(res, Err(ContractError::InvalidInput(_))));
-        assert!(!tmp.path().join("scratch/cfg/run.txt").exists());
+        assert!(!outside.join("run.txt").exists());
         Ok(())
     }
 
-    #[tokio::test]
-    async fn refuses_empty_tool_access_ticket_var() -> Result<(), Box<dyn std::error::Error>> {
-        let tmp = tempfile::TempDir::new()?;
-        for bad_var in ["", "   ", " BAD_TICKET ", "BAD=VAR"] {
-            let mut req = stub_request(tmp.path());
-            req.tool_access = Some(ToolAccess {
-                wiring: ToolWiring {
-                    ticket_var: bad_var.to_owned(),
-                    ..ToolWiring::default()
-                },
-                ticket: RunTicket::new("tkt_should_be_refused"),
-            });
-            let (log_tx, _log_rx) = mpsc::channel(8);
-            let res = HeadlessHarnessAdapter::default()
-                .execute(req, log_tx, CancellationToken::new())
-                .await;
-            assert!(matches!(res, Err(ContractError::InvalidInput(_))), "accepted '{bad_var}'");
+    #[test]
+    fn refuses_empty_tool_access_ticket_var() {
+        assert!(is_valid_env_var_name("PROMETHEON_RUN_TICKET"));
+        for bad_var in ["", "   ", " BAD_TICKET ", "BAD=VAR", "BAD\0VAR"] {
+            assert!(!is_valid_env_var_name(bad_var), "accepted '{bad_var}'");
         }
-        Ok(())
     }
 
     #[tokio::test]

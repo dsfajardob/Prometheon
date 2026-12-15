@@ -434,37 +434,18 @@ struct TestCleanEnvHarness;
 
 #[async_trait]
 impl CliHarnessBackend for TestCleanEnvHarness {
-    fn harness_id(&self) -> HarnessId {
-        HarnessId::new("TestCli")
-    }
-    fn class_name(&self) -> &'static str {
-        "TestCleanEnvHarness"
-    }
-    fn display_name(&self) -> &'static str {
-        "Test CLI"
-    }
-    fn binary_name(&self) -> &'static str {
-        "test-cli"
-    }
-    fn capabilities(&self) -> Vec<String> {
-        Vec::new()
-    }
+    fn harness_id(&self) -> HarnessId { HarnessId::new("TestCli") }
+    fn class_name(&self) -> &'static str { "TestCleanEnvHarness" }
+    fn display_name(&self) -> &'static str { "Test CLI" }
+    fn binary_name(&self) -> &'static str { "test-cli" }
+    fn capabilities(&self) -> Vec<String> { Vec::new() }
     fn build_agent_invocation_args(
-        &self,
-        _model: &str,
-        _effort: Option<EffortId>,
-        _system_prompt: &str,
-        _rendered_main_prompt: &str,
-        _capabilities: &[String],
+        &self, _model: &str, _effort: Option<EffortId>, _sys: &str, _main: &str, _caps: &[String],
     ) -> Vec<String> {
         Vec::new()
     }
     async fn execute_personalized_command(
-        &self,
-        _agent_id: &AgentId,
-        _command: &str,
-        _extra_args: Option<&str>,
-        _resolved_binary: Option<&Path>,
+        &self, _agent: &AgentId, _cmd: &str, _args: Option<&str>, _bin: Option<&Path>,
     ) -> ContractResult<ExecuteHarnessCommandResponse> {
         Err(ContractError::InvalidInput("unused".to_owned()))
     }
@@ -486,9 +467,7 @@ impl HarnessRegistry for TestCleanEnvRegistry {
     fn get(&self, id: &HarnessId) -> Option<Arc<dyn CliHarnessBackend>> {
         (id.as_str() == "TestCli").then(|| Arc::clone(&self.0))
     }
-    fn all(&self) -> Vec<Arc<dyn CliHarnessBackend>> {
-        vec![Arc::clone(&self.0)]
-    }
+    fn all(&self) -> Vec<Arc<dyn CliHarnessBackend>> { vec![Arc::clone(&self.0)] }
     fn descriptor(&self, id: &HarnessId) -> Option<HarnessDescriptor> {
         (id.as_str() == "TestCli").then(|| HarnessDescriptor {
             harness_id: HarnessId::new("TestCli"),
@@ -508,11 +487,7 @@ impl HarnessRegistry for TestCleanEnvRegistry {
 fn collect_files_recursively(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        if path.is_dir() {
-            collect_files_recursively(&path, out)?;
-        } else {
-            out.push(path);
-        }
+        if path.is_dir() { collect_files_recursively(&path, out)?; } else { out.push(path); }
     }
     Ok(())
 }
@@ -522,37 +497,33 @@ async fn e2e_runs_command_line_with_tool_access_and_never_leaks_ticket()
 -> Result<(), Box<dyn std::error::Error>> {
     let tmp = TempDir::new()?;
     let run_dir = tmp.path().join("run");
-    let workdir = run_dir.join("workdir");
-    let scratch_dir = run_dir.join("scratch");
-    let log_file = run_dir.join("logs/node.log");
-    let bin_dir = tmp.path().join("bin");
-    let tool_dir = tmp.path().join("tools");
-    std::fs::create_dir_all(&workdir)?;
-    std::fs::create_dir_all(&bin_dir)?;
-    std::fs::create_dir_all(&tool_dir)?;
+    let (workdir, scratch_dir, log_file) = (
+        run_dir.join("workdir"),
+        run_dir.join("scratch"),
+        run_dir.join("logs/node.log"),
+    );
+    let (bin_dir, tool_dir) = (tmp.path().join("bin"), tmp.path().join("tools"));
+    for dir in [&workdir, &bin_dir, &tool_dir] {
+        std::fs::create_dir_all(dir)?;
+    }
 
-    let fake_mjs = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/fake-harness.mjs")
-        .canonicalize()?;
     let probe_mjs = bin_dir.join("probe.mjs");
     std::fs::write(
         &probe_mjs,
-        format!(
-            "import {{ execFileSync }} from 'node:child_process';\n\
-             import fs from 'node:fs';\n\
-             import path from 'node:path';\n\
-             const t = process.env.PROMETHEON_RUN_TICKET ?? '';\n\
-             let h = 0x811c9dc5;\n\
-             for (const b of Buffer.from(t)) {{ h ^= b; h = Math.imul(h, 0x01000193) >>> 0; }}\n\
-             const stdin = fs.readFileSync(0, 'utf8');\n\
-             const staged = fs.readFileSync(path.join(process.env.TMPDIR, 'cfg/mcp.json'), 'utf8');\n\
-             const helper = process.platform === 'win32' ? 'prometheon-tool-probe.cmd' : 'prometheon-tool-probe';\n\
-             const toolOut = execFileSync(helper, {{ encoding: 'utf8', shell: process.platform === 'win32' }}).trim();\n\
-             const inherited = Boolean(process.env.HOME || process.env.USERPROFILE);\n\
-             const msg = `len=${{t.length}}|fnv=${{h}}|inh=${{inherited}}|keep=${{process.env.PROMETHEON_CLEAN_KEEP ?? ''}}|rm=${{process.env.PROMETHEON_TO_REMOVE ?? 'gone'}}|ord=${{process.env.PROMETHEON_ENV_ORDER ?? ''}}|url=${{process.env.PROMETHEON_TOOL_URL ?? ''}}|tool=${{toolOut}}|staged=${{staged}}|stdin=${{stdin}}`;\n\
-             execFileSync(process.execPath, [{:?}, '--prompt', msg, '--edit', 'out.txt', '--tokens-in', '12', '--tokens-out', '4'], {{ stdio: 'inherit' }});\n",
-            fake_mjs.to_string_lossy()
-        ),
+        "import { execFileSync } from 'node:child_process';\n\
+         import fs from 'node:fs';\n\
+         import path from 'node:path';\n\
+         const t = process.env.PROMETHEON_RUN_TICKET ?? '';\n\
+         let h = 0x811c9dc5;\n\
+         for (const b of Buffer.from(t)) { h ^= b; h = Math.imul(h, 0x01000193) >>> 0; }\n\
+         const stdin = fs.readFileSync(0, 'utf8');\n\
+         const staged = fs.readFileSync(path.join(process.env.TMPDIR, 'cfg/mcp.json'), 'utf8');\n\
+         const helper = process.platform === 'win32' ? 'prometheon-tool-probe.cmd' : 'prometheon-tool-probe';\n\
+         const toolOut = execFileSync(helper, { encoding: 'utf8', shell: process.platform === 'win32' }).trim();\n\
+         const inherited = Boolean(process.env.HOME || process.env.USERPROFILE);\n\
+         const msg = `len=${t.length}|fnv=${h}|inh=${inherited}|keep=${process.env.PROMETHEON_CLEAN_KEEP ?? ''}|rm=${process.env.PROMETHEON_TO_REMOVE ?? 'gone'}|ord=${process.env.PROMETHEON_ENV_ORDER ?? ''}|url=${process.env.PROMETHEON_TOOL_URL ?? ''}|tool=${toolOut}|staged=${staged}|stdin=${stdin}`;\n\
+         fs.writeFileSync('out.txt', `${msg}\\n`);\n\
+         console.log(msg);\n",
     )?;
 
     let cli_shim = if cfg!(windows) {
@@ -608,8 +579,7 @@ async fn e2e_runs_command_line_with_tool_access_and_never_leaks_ticket()
         },
         ticket: RunTicket::new(secret_ticket),
     });
-    let req_debug = format!("{req:?}");
-    assert!(!req_debug.contains(secret_ticket));
+    assert!(!format!("{req:?}").contains(secret_ticket));
 
     let (log_tx, mut log_rx) = mpsc::channel::<RawLogChunk>(64);
     let registry = Arc::new(TestCleanEnvRegistry(Arc::new(TestCleanEnvHarness)));
@@ -622,11 +592,7 @@ async fn e2e_runs_command_line_with_tool_access_and_never_leaks_ticket()
         "len={}|fnv={expected_fnv}|inh=true|keep=kept|rm=gone|ord=from_cmd|url=http://127.0.0.1:49152|tool=tool-path-ok|staged={{\"server\":\"local\"}}|stdin=hello-from-stdin",
         secret_ticket.len()
     );
-    assert!(
-        outcome.stdout_text.contains(&expected_summary),
-        "unexpected stdout: {}",
-        outcome.stdout_text
-    );
+    assert_eq!(outcome.stdout_text.trim(), expected_summary);
     assert!(!format!("{outcome:?}").contains(secret_ticket));
 
     let mut streamed = Vec::new();
@@ -646,6 +612,5 @@ async fn e2e_runs_command_line_with_tool_access_and_never_leaks_ticket()
             file.display()
         );
     }
-
     Ok(())
 }

@@ -28,7 +28,7 @@ pub use registry::{
 };
 
 pub use coalescer::{CoalescedLogFrame, LOG_COALESCE_INTERVAL_MS, spawn_log_coalescer};
-pub use parser::{merge_quota_status, render_template};
+pub use parser::merge_quota_status;
 pub use platform::{
     ProcessTreeGuard, configure_process_group, is_process_alive, terminate_process_tree,
 };
