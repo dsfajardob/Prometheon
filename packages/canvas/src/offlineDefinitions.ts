@@ -16,6 +16,12 @@ export function getOfflineBundledAgents(
   return hasDaemonClient ? [] : defaultDefinitionRegistry.listAgents();
 }
 
+export function getOfflineBundledFlowTemplates(
+  hasDaemonClient: boolean,
+): readonly FlowGraph[] {
+  return hasDaemonClient ? [] : defaultDefinitionRegistry.listFlowTemplates();
+}
+
 export function getOfflineBundledFlows(
   hasDaemonClient: boolean,
 ): readonly FlowGraph[] {

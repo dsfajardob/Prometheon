@@ -30,10 +30,8 @@ import {
   createHarnessConfigApiClient,
   createSpec002ApiClient,
   createSpec003ApiClient,
-  createStarterAgents,
   formatValidationError,
   instantiateFlowFromTemplate,
-  listBuiltInFlowGraphTemplates,
   selectActiveProject,
   turnRoundFlowEngine,
   useAgentRosterStore,
@@ -53,6 +51,10 @@ import type {
 } from '@prometheon/domain';
 import { ThemeProvider, Toaster, TooltipProvider } from '@prometheon/ui';
 import { AppSidebar } from './AppSidebar';
+import {
+  getOfflineBundledAgents,
+  getOfflineBundledFlowTemplates,
+} from './offlineDefinitions';
 import { DedicatedFlowGraphView, FlowsOverviewPage } from './flows';
 import { resolveApiBaseUrl } from './origin';
 import { WorkspacePages } from './pages/WorkspacePages';
@@ -115,7 +117,7 @@ function normalizeLoadedTemplates(
   remoteTemplates: readonly FlowGraph[],
 ): readonly FlowGraph[] {
   const builtInsById = new Map<string, FlowGraph>(
-    listBuiltInFlowGraphTemplates().map((tpl) => [tpl.id, tpl]),
+    getOfflineBundledFlowTemplates(false).map((tpl) => [tpl.id, tpl]),
   );
   return remoteTemplates.map((remote) => {
     const builtIn = builtInsById.get(remote.id);
@@ -225,7 +227,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     () => new Set<FlowId>(),
   );
   const [flowTemplates, setFlowTemplates] = useState<readonly FlowGraph[]>(() =>
-    listBuiltInFlowGraphTemplates(),
+    getOfflineBundledFlowTemplates(harnessClient !== undefined),
   );
   const [sessionTemplates, setSessionTemplates] = useState<
     readonly SessionTemplateDocument[]
@@ -438,30 +440,30 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         ) {
           try {
             const seeded = await resolvedHarnessClient.seedDefaultAgents();
-            if (seeded.length > 0) {
-              useAgentRosterStore.setState({
-                agents: seeded,
-                errorMessage: null,
-                fieldErrors: {},
-              });
-              return;
-            }
-          } catch {
-            // Offline daemon fallback: seed 14 pre-configured agents locally.
-          }
-          if (useAgentRosterStore.getState().agents.length === 0) {
             useAgentRosterStore.setState({
-              agents: [...createStarterAgents()],
+              agents: seeded,
               errorMessage: null,
               fieldErrors: {},
             });
+          } catch (err: unknown) {
+            if (
+              harnessClient === undefined &&
+              !(err instanceof Spec002ApiError) &&
+              useAgentRosterStore.getState().agents.length === 0
+            ) {
+              useAgentRosterStore.setState({
+                agents: [...getOfflineBundledAgents(false)],
+                errorMessage: null,
+                fieldErrors: {},
+              });
+            }
           }
         }
       })
       .catch((): void => {
         // Silent on initial boot if daemon is offline.
       });
-  }, [resolvedSpec002Client, resolvedHarnessClient, spec002Client]);
+  }, [harnessClient, resolvedSpec002Client, resolvedHarnessClient, spec002Client]);
 
   useEffect(() => {
     if (activeBackendProjectId === null) {

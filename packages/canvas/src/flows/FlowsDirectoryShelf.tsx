@@ -9,12 +9,10 @@ import type {
   FlowTurnDef,
   OutputKind,
 } from '@prometheon/contracts';
-import {
-  listBuiltInFlowGraphTemplates,
-  useAgentRosterStore,
-} from '@prometheon/domain';
+import { useAgentRosterStore, useSessionStore } from '@prometheon/domain';
 import { getOutputKindBadgeStyle } from '@prometheon/nodes';
 import { Badge, Button } from '@prometheon/ui';
+import { getOfflineBundledFlowTemplates } from '../offlineDefinitions';
 import {
   ChevronDown,
   ChevronUp,
@@ -108,14 +106,12 @@ export function FlowsDirectoryShelf(
   } = props;
 
   const storeAgents = useAgentRosterStore((state) => state.agents);
+  const hasDaemonClient = useSessionStore((state) => state.client !== null);
   const rosterAgents = rosterAgentsProp ?? storeAgents;
 
   const resolvedTemplates = useMemo<readonly FlowGraph[]>(
-    () =>
-      templates !== undefined && templates.length > 0
-        ? templates
-        : listBuiltInFlowGraphTemplates(),
-    [templates],
+    () => templates ?? getOfflineBundledFlowTemplates(hasDaemonClient),
+    [hasDaemonClient, templates],
   );
 
   const createdItems = useMemo<readonly CreatedFlowCardItem[]>(() => {

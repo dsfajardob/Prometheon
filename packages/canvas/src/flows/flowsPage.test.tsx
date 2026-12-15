@@ -2610,10 +2610,22 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(startRunMock).toHaveBeenCalledTimes(1);
   });
 
-  it('calls harnessClient.seedDefaultAgents when clicking Load starter agents on the Agents page', async () => {
-    const customSeeded = [createStarterAgents(1_765_000_000_000)[0]!];
+  it('shows daemon-served flow templates and agents rather than the bundle, and calls seedDefaultAgents on Load starter agents', async () => {
+    const roleStarter = createStarterAgents(1_765_000_000_000).find(
+      (agent) => agent.ui_meta?.category !== 'Cli',
+    )!;
+    const customSeeded = [roleStarter];
+    const daemonTemplate: FlowGraph = {
+      ...listBuiltInFlowGraphTemplates()[0]!,
+      id: 'tpl_daemon_exclusive',
+      name: 'Daemon Exclusive Flow',
+    };
     const mockFlow = createMockFlowClient();
     const mockHarness = createMockHarnessClient(customSeeded);
+    const harnessClient: HarnessConfigApiClient = {
+      ...mockHarness.client,
+      listFlowGraphTemplates: vi.fn<() => Promise<FlowGraph[]>>().mockResolvedValue([daemonTemplate]),
+    };
     const spec002Client = {
       ...createSpec002ApiClient('http://127.0.0.1:4310'),
       getProviders: vi.fn().mockResolvedValue([]),
@@ -2626,9 +2638,18 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
         apiBaseUrl="http://127.0.0.1:4310"
         apiClient={mockFlow}
         spec002Client={spec002Client}
-        harnessClient={mockHarness.client}
+        harnessClient={harnessClient}
       />,
     );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(screen.getByTestId('flows-templates-count').textContent).toBe('1');
+    });
+    expect(screen.getByTestId('flow-template-card-tpl_daemon_exclusive').textContent).toContain(
+      'Daemon Exclusive Flow',
+    );
+    expect(screen.queryByTestId('flow-template-card-tpl_software_factory')).toBeNull();
 
     fireEvent.click(screen.getByTestId('nav-item-agents'));
     const loadBtn = await screen.findByTestId('load-starter-agents-button');
@@ -2639,5 +2660,12 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       expect(useAgentRosterStore.getState().agents).toHaveLength(1);
     });
     expect(screen.getByTestId('agents-count-badge').textContent).toBe('1 agent');
+
+    act(() => {
+      useNavigationStore.getState().setActivePage('library');
+    });
+    expect(screen.getByTestId('library-pack-starter-agents').textContent).toContain(
+      '0 CLI harness and 1 role agent definitions',
+    );
   });
 });

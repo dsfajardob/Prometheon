@@ -68,6 +68,7 @@ import {
 
 export interface SessionGraphViewProps {
   readonly session: Session;
+  readonly agents?: readonly AgentProfile[] | undefined;
   readonly selectedTurnId: TurnId | null;
   readonly onSelectTurn: (turnId: TurnId) => void;
   readonly onOpenTurnTab: (turnId: TurnId) => void;
@@ -1645,6 +1646,7 @@ function SessionGraphCanvasInner(props: {
 export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   const {
     session,
+    agents: agentsProp,
     selectedTurnId,
     onSelectTurn,
     onOpenTurnTab,
@@ -1767,7 +1769,9 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     return resolveAgentTurnCount(agentParticipation, resolvedSelectedAgent);
   }, [agentParticipation, resolvedSelectedAgent]);
 
-  const rosterAgents = useAgentRosterStore((state) => state.agents);
+  const storeAgents = useAgentRosterStore((state) => state.agents);
+  const hasDaemonClient = useSessionStore((state) => state.client !== null);
+  const rosterAgents = agentsProp ?? storeAgents;
 
   const topology = useMemo(
     () =>
@@ -1791,6 +1795,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       heatMode,
       showTalkLines,
       rosterAgents,
+      hasDaemonClient,
       handleInspectTurn,
       handleInspectAgent,
       handleJumpToConsultTarget,
@@ -2255,11 +2260,18 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
 }
 
 function SessionGraphPluginView(props: SessionViewProps): ReactElement {
-  const { session, selectedTurnId, onSelectTurn, onOpenView, onAddTurn } =
-    props;
+  const {
+    session,
+    agents,
+    selectedTurnId,
+    onSelectTurn,
+    onOpenView,
+    onAddTurn,
+  } = props;
   return (
     <SessionGraphView
       session={session}
+      agents={agents}
       selectedTurnId={selectedTurnId}
       onSelectTurn={onSelectTurn}
       onOpenTurnTab={(turnId) => {

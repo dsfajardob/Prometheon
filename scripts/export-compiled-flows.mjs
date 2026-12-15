@@ -62,6 +62,11 @@ registerHooks({
   },
 });
 
+const { parseFlowConfigFile } = await import(
+  pathToFileURL(
+    join(root, 'packages', 'domain', 'src', 'harnessApiClient.ts'),
+  ).href
+);
 const { reduceCompiledFlowSnapshot, turnRoundFlowEngine } = await import(
   pathToFileURL(
     join(root, 'packages', 'domain', 'src', 'flowEngineClass.ts'),
@@ -79,7 +84,7 @@ const flowFiles = readdirSync(flowsDir)
 const expectedNames = new Set();
 for (const filename of flowFiles) {
   const raw = readFileSync(join(flowsDir, filename), 'utf8');
-  const config = JSON.parse(raw);
+  const config = parseFlowConfigFile(JSON.parse(raw), filename);
   const compiled = turnRoundFlowEngine.compileConfigToGraph(config);
   const snapshot = reduceCompiledFlowSnapshot(compiled);
   const outName = `${snapshot.flow_id}.json`;
