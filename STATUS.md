@@ -1,11 +1,11 @@
 # STATUS
 
-Updated 2026-12-15 18:25. The only live status file (keep under 5 KB). Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges).
+Updated 2026-12-15 18:45. The only live status file (keep under 5 KB). Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges).
 
 ## Resume here
-Checkout: `epic/EPC-001-workers`. Feature WORKER is one step from its merge.
-1. WORKER-01, 02, 03, 04 are merged into `feature/EPC-001-WORKER` (checked out in `.worktrees/WORKER-03`, tip `d541dc3`). `gate.sh --rust` exit 0 there (287 UI tests). 7 screenshots in `.worktrees/_orchestration/captures/EPC-001-WORKER/`. **The feature-level Opus pass is running** (with the screenshots and `DESIGN.md`).
-2. When it reports: add ONE cleanup row `WORKER-05` (kind daemon, `neon-xhigh`) with the cleanup list below plus the review's items; dispatch; fast gate; look at the diff; merge into the feature; `gate.sh --rust` again; `git merge --no-ff feature/EPC-001-WORKER` into the epic; remove `.worktrees/WORKER-03`; mark the feature done here.
+Checkout: `epic/EPC-001-workers`. Feature WORKER: reviewed as a whole, **Ship after must-fixes** (as merged it loses what a user saved).
+1. WORKER-01, 02, 03, 04 are on `feature/EPC-001-WORKER` (checked out in `.worktrees/WORKER-03`). The review's findings became three rows: **WORKER-05** (daemon: a profile PUT wiped `avatar_file`; cleanup) and **WORKER-06** (UI data path: the shared parser dropped the new fields; pictures bypassed the client; rules existed four times), both dispatched 18:40 in parallel; **WORKER-07** (design: one Settings page per ruling G3 instead of a drawer; one picture control; a Run group), notes ready in `briefs/WORKER-07.notes.txt`, to dispatch after WORKER-06 merges.
+2. For each: fast gate, a look at the diff, merge into the feature in `.worktrees/WORKER-03` (`git merge --no-ff task/<id>`), remove its worktree. After WORKER-07: update the capture script if test ids changed, `gate.sh .worktrees/WORKER-03 --rust`, capture, a look at the screenshots myself (no second Opus pass unless a must-fix was reworked), `git merge --no-ff feature/EPC-001-WORKER` into the epic, remove `.worktrees/WORKER-03`.
 3. Next features by dependency: VERSIONS-01, TRIAL-01, LIBRARY-01 (contracts). Their rows still name data-folder storage: rewrite each row from the §5.1 rulings before its dispatch, with the exact signatures in the brief.
 
 ## Tracker
@@ -31,9 +31,6 @@ Checkout: `epic/EPC-001-workers`. Feature WORKER is one step from its merge.
 ## Overrides used
 - `[size-ok]` for WORKER-04: a move-only split of 2,700 lines (written here before the dispatch).
 - `[size-ok]` for WORKER-03, allowed after the fact: four screens in one row. The sub-agent had marked its own commit; `gate.sh` now accepts the mark only when the task row carries it.
-
-## Cleanup list for feature WORKER (goes into WORKER-05)
-One byte writer instead of `atomic_write_bytes` beside `atomic_write_file` (remove the `.tmp` on failure); a test that pins `settings.rs`'s key list to `AppSettings`; a test for a secret in an existing unknown settings key; `preserve_agent_app_state` takes `brain_write` from the file; deleting an agent does not answer 500 when only its picture could not be removed; the shared parser in `packages/domain/src/spec002ApiClient.ts` drops `fields`, `context_mode`, `env_names`, `sort_index`, `avatar_file` (parse them there, delete `parseAgentProfileWithV2`); `InsideAgentEditor.tsx` forwards the picture callbacks.
 
 ## For the user (nothing here blocks the next step)
 - My decisions you can overturn: the flash-tier stand-in; the EPC-001 storage rulings (library content per workspace, picture beside the definition, trials in a chosen workspace, definition history as files).
