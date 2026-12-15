@@ -2522,7 +2522,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                       {harnessCommandOutput.invoked}
                     </span>
                     <div className="flex flex-wrap items-center gap-2 tabular-nums text-muted-foreground">
-                      <span>Live host CLI</span>
                       {harnessCommandOutput.exit_code !== undefined &&
                       harnessCommandOutput.exit_code !== null ? (
                         <span
@@ -2533,6 +2532,10 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                           }
                         >
                           {`exit ${String(harnessCommandOutput.exit_code)}`}
+                        </span>
+                      ) : !harnessCommandOutput.timed_out ? (
+                        <span className="text-status-error">
+                          ended by signal
                         </span>
                       ) : null}
                       {harnessCommandOutput.timed_out ? (

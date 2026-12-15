@@ -1,4 +1,9 @@
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    path::Path,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use flow_contracts::{
     CliHarnessBackend, EnvChanges, HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport,
@@ -8,6 +13,7 @@ use thiserror::Error;
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
+    task::JoinHandle,
 };
 
 use crate::{
@@ -23,6 +29,7 @@ pub const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 pub const MAX_COMMAND_STREAM_BYTES: usize = 256 * 1024;
 
 const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
+const TRUNCATION_NOTICE: &str = "[output truncated at 256 KiB]";
 
 /// Typed outcomes when resolving or spawning a personalized harness command.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -49,8 +56,6 @@ pub enum RunHarnessCommandError {
         display_name: String,
         binary_name: String,
     },
-    #[error("Invalid command arguments: {0}")]
-    InvalidArgs(String),
     #[error("Failed to execute harness command: {0}")]
     Execution(String),
 }
@@ -77,16 +82,30 @@ fn format_invoked(program: &str, args: &[String]) -> String {
     parts.join(" ")
 }
 
-fn combine_raw_output(stdout: &str, stderr: &str) -> String {
-    match (stdout.is_empty(), stderr.is_empty()) {
+/// Combines `stdout` followed by `stderr` into the report's `raw` text, appending one
+/// `[output truncated at 256 KiB]` line when the 256 KiB per-stream cap was reached.
+fn combine_raw_output(stdout: &str, stderr: &str, truncated: bool) -> String {
+    let mut combined = match (stdout.is_empty(), stderr.is_empty()) {
         (_, true) => stdout.to_owned(),
         (true, false) => stderr.to_owned(),
         (false, false) if stdout.ends_with('\n') => format!("{stdout}{stderr}"),
         (false, false) => format!("{stdout}\n{stderr}"),
+    };
+    if truncated {
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(TRUNCATION_NOTICE);
+        combined.push('\n');
     }
+    combined
 }
 
 /// Pure builder converting a finished [`HarnessCommandOutput`] into a [`HarnessCommandReport`].
+///
+/// In the returned report, `raw` contains `stdout` followed by `stderr`, with a trailing
+/// `[output truncated at 256 KiB]` line when `truncated` is true (or either stream exceeds
+/// [`MAX_COMMAND_STREAM_BYTES`]).
 #[must_use]
 pub fn build_command_report(
     backend: &dyn CliHarnessBackend,
@@ -94,8 +113,12 @@ pub fn build_command_report(
     spec: &HarnessCommandSpec,
     cmd_line: &HarnessCommandLine,
     output: &HarnessCommandOutput,
+    truncated: bool,
     executed_at_utc_ms: i64,
 ) -> HarnessCommandReport {
+    let was_truncated = truncated
+        || output.stdout.len() > MAX_COMMAND_STREAM_BYTES
+        || output.stderr.len() > MAX_COMMAND_STREAM_BYTES;
     HarnessCommandReport {
         harness_id: descriptor.harness_id.clone(),
         command: spec.command.clone(),
@@ -104,7 +127,7 @@ pub fn build_command_report(
         timed_out: output.timed_out,
         executed_at_utc_ms,
         sections: backend.parse_command_output(spec, output),
-        raw: combine_raw_output(&output.stdout, &output.stderr),
+        raw: combine_raw_output(&output.stdout, &output.stderr, was_truncated),
     }
 }
 
@@ -121,38 +144,72 @@ fn apply_env(cmd: &mut Command, changes: &EnvChanges) {
     }
 }
 
-async fn read_bounded<R>(reader: Option<R>, max_bytes: usize) -> Vec<u8>
-where
+#[derive(Default)]
+struct StreamCapture {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+fn take_stream_capture(capture: &Mutex<StreamCapture>) -> StreamCapture {
+    match capture.lock() {
+        Ok(mut guard) => std::mem::take(&mut *guard),
+        Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+    }
+}
+
+async fn read_bounded<R>(
+    reader: Option<R>,
+    capture: Arc<Mutex<StreamCapture>>,
+    max_bytes: usize,
+) where
     R: AsyncRead + Unpin,
 {
     let Some(mut reader) = reader else {
-        return Vec::new();
+        return;
     };
-    let mut collected = Vec::new();
     let mut chunk = [0_u8; 4096];
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
             Ok(bytes_read) => {
-                let remaining = max_bytes.saturating_sub(collected.len());
-                if remaining > 0
-                    && let Some(slice) = chunk.get(..bytes_read.min(remaining))
+                let mut guard = match capture.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                let remaining = max_bytes.saturating_sub(guard.bytes.len());
+                let keep = bytes_read.min(remaining);
+                if keep > 0
+                    && let Some(slice) = chunk.get(..keep)
                 {
-                    collected.extend_from_slice(slice);
+                    guard.bytes.extend_from_slice(slice);
+                }
+                if bytes_read > keep {
+                    guard.truncated = true;
                 }
             }
         }
     }
-    collected
+}
+
+async fn drain_reader_task(mut task: JoinHandle<()>) {
+    if tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut task)
+        .await
+        .is_err()
+    {
+        task.abort();
+        let _ = task.await;
+    }
 }
 
 /// Resolves `harness_id` and `command` in `registry` and runs the real CLI subcommand at
 /// `resolved_binary` with stdin closed, in the OS temporary directory, bounded by `timeout`.
+///
+/// In the returned [`HarnessCommandReport`], `raw` contains stdout followed by stderr, with
+/// `[output truncated at 256 KiB]` appended on its own line when the 256 KiB cap is reached.
 pub async fn run_harness_command(
     registry: &dyn HarnessRegistry,
     harness_id: &HarnessId,
     command: &str,
-    extra_args: &[String],
     resolved_binary: Option<&Path>,
     timeout: Duration,
 ) -> Result<HarnessCommandReport, RunHarnessCommandError> {
@@ -177,13 +234,7 @@ pub async fn run_harness_command(
         });
     };
 
-    if extra_args.iter().any(|arg| arg.contains('\0')) {
-        return Err(RunHarnessCommandError::InvalidArgs(
-            "extra_args must not contain NUL bytes".to_owned(),
-        ));
-    }
-
-    let Some(cmd_line) = backend.command_invocation(spec, extra_args) else {
+    let Some(cmd_line) = backend.command_invocation(spec, &[]) else {
         return Err(RunHarnessCommandError::InteractiveOnly {
             harness_id: descriptor.harness_id,
             display_name: descriptor.display_name,
@@ -216,40 +267,52 @@ pub async fn run_harness_command(
     let mut guard = ProcessTreeGuard::attach(&child)
         .map_err(|err| RunHarnessCommandError::Execution(err.to_string()))?;
 
-    let stdout_task = tokio::spawn(read_bounded(child.stdout.take(), MAX_COMMAND_STREAM_BYTES));
-    let stderr_task = tokio::spawn(read_bounded(child.stderr.take(), MAX_COMMAND_STREAM_BYTES));
+    let stdout_capture = Arc::new(Mutex::new(StreamCapture::default()));
+    let stderr_capture = Arc::new(Mutex::new(StreamCapture::default()));
+    let stdout_task = tokio::spawn(read_bounded(
+        child.stdout.take(),
+        Arc::clone(&stdout_capture),
+        MAX_COMMAND_STREAM_BYTES,
+    ));
+    let stderr_task = tokio::spawn(read_bounded(
+        child.stderr.take(),
+        Arc::clone(&stderr_capture),
+        MAX_COMMAND_STREAM_BYTES,
+    ));
 
     let (exit_code, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
         Ok(Ok(status)) => {
-            guard.disarm();
+            drop(guard);
             (status.code(), false)
         }
         Ok(Err(err)) => {
             terminate_process_tree(&mut child, &mut guard, DEFAULT_GRACE_PERIOD_MS).await;
+            drop(guard);
             stdout_task.abort();
             stderr_task.abort();
+            let _ = stdout_task.await;
+            let _ = stderr_task.await;
             return Err(RunHarnessCommandError::Execution(err.to_string()));
         }
         Err(_) => {
             terminate_process_tree(&mut child, &mut guard, DEFAULT_GRACE_PERIOD_MS).await;
+            drop(guard);
             (None, true)
         }
     };
 
-    let stdout_bytes = match tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stdout_task).await {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(_)) | Err(_) => Vec::new(),
-    };
-    let stderr_bytes = match tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stderr_task).await {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(_)) | Err(_) => Vec::new(),
-    };
+    tokio::join!(
+        drain_reader_task(stdout_task),
+        drain_reader_task(stderr_task)
+    );
+    let stdout_captured = take_stream_capture(&stdout_capture);
+    let stderr_captured = take_stream_capture(&stderr_capture);
 
     let output = HarnessCommandOutput {
         exit_code,
         timed_out,
-        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+        stdout: String::from_utf8_lossy(&stdout_captured.bytes).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr_captured.bytes).into_owned(),
     };
 
     Ok(build_command_report(
@@ -258,6 +321,38 @@ pub async fn run_harness_command(
         spec,
         &cmd_line,
         &output,
+        stdout_captured.truncated || stderr_captured.truncated,
         now_utc_ms(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::AsyncWriteExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn drain_cutoff_preserves_already_read_bytes_and_aborts_reader()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (reader, mut writer) = tokio::io::duplex(256);
+        let capture = Arc::new(Mutex::new(StreamCapture::default()));
+        let task = tokio::spawn(read_bounded(
+            Some(reader),
+            Arc::clone(&capture),
+            MAX_COMMAND_STREAM_BYTES,
+        ));
+
+        writer.write_all(b"partial before cutoff\n").await?;
+        writer.flush().await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // Keep `writer` open so EOF never arrives; drain_reader_task must cut off and abort.
+        drain_reader_task(task).await;
+        assert_eq!(Arc::strong_count(&capture), 1, "reader task must be aborted");
+        let captured = take_stream_capture(&capture);
+        assert_eq!(captured.bytes, b"partial before cutoff\n");
+        assert!(!captured.truncated);
+        Ok(())
+    }
 }

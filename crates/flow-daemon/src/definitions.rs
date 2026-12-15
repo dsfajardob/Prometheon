@@ -741,14 +741,8 @@ mod tests {
                     "{id}/{} unexpected output_parser",
                     cmd.command
                 );
-                let expected_args: Option<&[&str]> = match (id, cmd.command.as_str()) {
-                    ("Antigravity", "/usage") => Some(&["usage"]),
-                    ("ClaudeCode", "/doctor") => Some(&["doctor"]),
-                    ("ClaudeCode", "/mcp") => Some(&["mcp", "list"]),
-                    ("OpenCode", "/models") => Some(&["models"]),
-                    ("OpenCode", "/sessions") => Some(&["session", "list"]),
-                    _ => None,
-                };
+                let expected_args: Option<&[&str]> =
+                    (id == "Antigravity" && cmd.command == "/usage").then_some(&["usage"]);
                 assert_eq!(
                     cmd.args,
                     expected_args.map(|items| items.iter().map(|s| (*s).to_owned()).collect()),

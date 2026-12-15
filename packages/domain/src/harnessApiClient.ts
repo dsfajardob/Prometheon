@@ -523,26 +523,6 @@ export function parseFlowConfigFileDocument(
   };
 }
 
-export function runHarnessCommand(
-  baseUrl: string,
-  harnessId: HarnessId,
-  req: RunHarnessCommandRequest,
-): Promise<HarnessCommandReport> {
-  const normalizedBase = normalizeBaseUrl(baseUrl);
-  return fetchJson(
-    `${normalizedBase}/api/harnesses/${encodeURIComponent(harnessId)}/commands`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        command: req.command,
-        extra_args: req.extra_args ?? [],
-      }),
-    },
-    (raw) => parseHarnessCommandReport(raw, 'HarnessCommandReport'),
-  );
-}
-
 export function createHarnessConfigApiClient(
   baseUrl: string,
 ): FullHarnessConfigApiClient {
@@ -587,7 +567,15 @@ export function createHarnessConfigApiClient(
       harnessId: HarnessId,
       req: RunHarnessCommandRequest,
     ): Promise<HarnessCommandReport> {
-      return runHarnessCommand(normalizedBase, harnessId, req);
+      return fetchJson(
+        `${normalizedBase}/api/harnesses/${encodeURIComponent(harnessId)}/commands`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ command: req.command }),
+        },
+        (raw) => parseHarnessCommandReport(raw, 'HarnessCommandReport'),
+      );
     },
 
     listFlowGraphTemplates(): Promise<FlowGraph[]> {

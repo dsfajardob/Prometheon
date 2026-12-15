@@ -21,14 +21,12 @@
     {
       "command": "/models",
       "label": "Available Models",
-      "description": "List OpenCode local and host-configured models",
-      "args": ["models"]
+      "description": "List OpenCode local and host-configured models"
     },
     {
       "command": "/sessions",
       "label": "List Sessions",
-      "description": "Inspect stored OpenCode sessions",
-      "args": ["session", "list"]
+      "description": "Inspect stored OpenCode sessions"
     },
     {
       "command": "/share",

@@ -922,14 +922,6 @@ async fn run_harness_command_handler(
     Json(req): Json<RunHarnessCommandRequest>,
 ) -> Result<Json<HarnessCommandReport>, Spec002ApiError> {
     let harness_id = HarnessId::new(raw_harness_id);
-    if state.harness_registry.get(&harness_id).is_none() {
-        return Err(Spec002ApiError::not_found(format!(
-            "Unknown harness '{}' (known harnesses: {})",
-            harness_id,
-            known_harness_ids(state.harness_registry.as_ref()).join(", ")
-        )));
-    }
-
     let detected = state.provider_detector.detect_providers(false).await;
     let resolved_path = detected
         .into_iter()
@@ -940,7 +932,6 @@ async fn run_harness_command_handler(
         state.harness_registry.as_ref(),
         &harness_id,
         &req.command,
-        &req.extra_args,
         resolved_path.as_deref(),
         DEFAULT_COMMAND_TIMEOUT,
     )
@@ -970,14 +961,6 @@ async fn run_harness_command_handler(
                 vec![FieldValidationError {
                     field: "harness_id".to_owned(),
                     code: "harness_not_installed".to_owned(),
-                    message,
-                }],
-            ),
-            RunHarnessCommandError::InvalidArgs(_) => Spec002ApiError::unprocessable(
-                message.clone(),
-                vec![FieldValidationError {
-                    field: "extra_args".to_owned(),
-                    code: "invalid_args".to_owned(),
                     message,
                 }],
             ),

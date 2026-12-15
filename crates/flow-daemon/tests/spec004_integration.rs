@@ -486,7 +486,8 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
 
 #[tokio::test]
 #[cfg(unix)]
-async fn harness_commands_route_runs_fake_cli_refuses_invalid_and_times_out_hang() -> TestResult {
+async fn harness_commands_route_runs_fake_cli_and_refuses_unlisted_or_interactive_commands()
+-> TestResult {
     use std::os::unix::fs::PermissionsExt;
 
     let data_dir = TempDir::new()?;
@@ -498,28 +499,25 @@ async fn harness_commands_route_runs_fake_cli_refuses_invalid_and_times_out_hang
             .join("../../tests/fixtures/command-output/agy-usage.txt"),
     )?;
 
-    for binary in ["agy", "claude"] {
-        let shim = bin_dir.path().join(binary);
-        std::fs::write(
-            &shim,
-            format!(
-                "#!/usr/bin/env sh\nexec node '{}' --provider '{binary}' \"$@\"\n",
-                fake_script.display()
-            ),
-        )?;
-        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))?;
-    }
+    let shim = bin_dir.path().join("agy");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/usr/bin/env sh\nexec node '{}' --provider 'agy' \"$@\"\n",
+            fake_script.display()
+        ),
+    )?;
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))?;
 
     let daemon = start_spec004_daemon(data_dir.path(), Some(bin_dir.path().to_path_buf())).await?;
 
-    // 1. Listed command with args + parser -> structured meters + raw fixture output.
+    // 1. Listed runnable command -> structured meters + raw fixture output.
     let (usage_status, usage_report): (_, HarnessCommandReport) = send_json(
         &daemon,
         Method::POST,
         "/api/harnesses/Antigravity/commands",
         Some(serde_json::to_value(RunHarnessCommandRequest {
             command: "/usage".to_owned(),
-            extra_args: Vec::new(),
         })?),
     )
     .await?;
@@ -535,23 +533,7 @@ async fn harness_commands_route_runs_fake_cli_refuses_invalid_and_times_out_hang
         [HarnessReportSection::Meters { meters, .. }] if meters.len() == 4
     ));
 
-    // 2. Listed command with args and no parser -> empty sections (flagged unparsed) + raw output.
-    let (mcp_status, mcp_report): (_, HarnessCommandReport) = send_json(
-        &daemon,
-        Method::POST,
-        "/api/harnesses/ClaudeCode/commands",
-        Some(serde_json::to_value(RunHarnessCommandRequest {
-            command: "/mcp".to_owned(),
-            extra_args: Vec::new(),
-        })?),
-    )
-    .await?;
-    assert_eq!(mcp_status, StatusCode::OK);
-    assert_eq!(mcp_report.invoked, "claude mcp list");
-    assert!(mcp_report.sections.is_empty());
-    assert!(mcp_report.raw.contains("No MCP servers configured."));
-
-    // 3. Refused cases: unlisted command, interactive-only command without args, uninstalled CLI, unknown harness.
+    // 2. Refused cases: unlisted command, commands without args (interactive only), unknown harness.
     let refused_cases = [
         (
             "/api/harnesses/Antigravity/commands",
@@ -566,10 +548,10 @@ async fn harness_commands_route_runs_fake_cli_refuses_invalid_and_times_out_hang
             Some("interactive_only"),
         ),
         (
-            "/api/harnesses/OpenCode/commands",
-            "/models",
+            "/api/harnesses/ClaudeCode/commands",
+            "/mcp",
             StatusCode::UNPROCESSABLE_ENTITY,
-            Some("harness_not_installed"),
+            Some("interactive_only"),
         ),
         (
             "/api/harnesses/MysteryCli/commands",
@@ -585,7 +567,6 @@ async fn harness_commands_route_runs_fake_cli_refuses_invalid_and_times_out_hang
             uri,
             Some(serde_json::to_value(RunHarnessCommandRequest {
                 command: command.to_owned(),
-                extra_args: Vec::new(),
             })?),
         )
         .await?;
@@ -598,22 +579,6 @@ async fn harness_commands_route_runs_fake_cli_refuses_invalid_and_times_out_hang
             );
         }
     }
-
-    // 4. Hanging fake command is ended by bounded timeout with timed_out: true.
-    let (hang_status, hang_report): (_, HarnessCommandReport) = send_json(
-        &daemon,
-        Method::POST,
-        "/api/harnesses/Antigravity/commands",
-        Some(serde_json::to_value(RunHarnessCommandRequest {
-            command: "/usage".to_owned(),
-            extra_args: vec!["--sleep-ms".to_owned(), "60000".to_owned()],
-        })?),
-    )
-    .await?;
-    assert_eq!(hang_status, StatusCode::OK);
-    assert!(hang_report.timed_out);
-    assert_eq!(hang_report.exit_code, None);
-    assert!(hang_report.sections.is_empty());
 
     daemon.shutdown().await;
     Ok(())

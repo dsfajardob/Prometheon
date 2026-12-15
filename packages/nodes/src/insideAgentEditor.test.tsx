@@ -422,21 +422,38 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
       ),
     };
 
+    let doctorSignaled = false;
     const onExecuteHarnessCommand = vi.fn<
       (
         harnessId: HarnessId,
         req: RunHarnessCommandRequest,
       ) => Promise<HarnessCommandReport>
-    >(async (harnessId, req) => ({
-      harness_id: harnessId,
-      command: req.command,
-      invoked: 'agy usage',
-      exit_code: 0,
-      timed_out: req.command === '/doctor',
-      executed_at_utc_ms: 1735689600000,
-      sections: [],
-      raw: `Live output for ${req.command}`,
-    }));
+    >(async (harnessId, req) => {
+      if (req.command === '/doctor') {
+        const signaled = doctorSignaled;
+        doctorSignaled = true;
+        return {
+          harness_id: harnessId,
+          command: req.command,
+          invoked: 'agy doctor',
+          exit_code: null,
+          timed_out: !signaled,
+          executed_at_utc_ms: 1735689600000,
+          sections: [],
+          raw: `Live output for ${req.command}`,
+        };
+      }
+      return {
+        harness_id: harnessId,
+        command: req.command,
+        invoked: 'agy usage',
+        exit_code: 0,
+        timed_out: false,
+        executed_at_utc_ms: 1735689600000,
+        sections: [],
+        raw: `Live output for ${req.command}`,
+      };
+    });
 
     const harnessDescriptors: readonly HarnessClassDescriptor[] = [
       {
@@ -505,7 +522,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     expect(jsonPreview.textContent).toContain('"AntigravityHarness"');
     expect(jsonPreview.textContent).toContain('"nano-banana"');
 
-    // Commands without args show as descriptions with no Run button; Live label only appears after a real run
+    // Commands without args show as descriptions with no Run button
     expect(panel.textContent).not.toContain('Live host CLI');
     expect(screen.queryByTestId('harness-cmd-/status')).toBeNull();
     expect(screen.queryByTestId('harness-cmd-/nano-banana')).toBeNull();
@@ -521,7 +538,8 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     await waitFor(() => {
       const outputText =
         screen.getByTestId('harness-command-output').textContent ?? '';
-      expect(outputText).toContain('Live host CLI');
+      expect(outputText).not.toContain('Live host CLI');
+      expect(outputText).toContain('agy usage');
       expect(outputText).toContain('exit 0');
       expect(outputText).toContain('Live output for /usage');
     });
@@ -531,9 +549,18 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
 
     fireEvent.click(screen.getByTestId('harness-cmd-/doctor'));
     await waitFor(() => {
-      expect(screen.getByTestId('harness-command-output').textContent).toContain(
-        'timed out',
-      );
+      const outputText =
+        screen.getByTestId('harness-command-output').textContent ?? '';
+      expect(outputText).toContain('timed out');
+      expect(outputText).not.toContain('ended by signal');
+    });
+
+    fireEvent.click(screen.getByTestId('harness-cmd-/doctor'));
+    await waitFor(() => {
+      const outputText =
+        screen.getByTestId('harness-command-output').textContent ?? '';
+      expect(outputText).toContain('ended by signal');
+      expect(outputText).not.toContain('timed out');
     });
 
     // Switch Output type to Cards -> displays structured Kanban Cards notice

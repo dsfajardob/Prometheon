@@ -914,7 +914,10 @@ export type HarnessCommandReport = {
 	 *  shows `raw`.
 	 */
 	sections: HarnessReportSection[],
-	/**  The output as printed, always present so nothing is hidden by parsing. */
+	/**
+	 *  The output as printed (stdout followed by stderr), always present so nothing is hidden by
+	 *  parsing.
+	 */
 	raw: string,
 };
 
@@ -1421,7 +1424,6 @@ export type RunEvent = ({ RunStateChanged: {
 /**  Request body to run one personalized command of a harness for real. */
 export type RunHarnessCommandRequest = {
 	command: string,
-	extra_args?: string[],
 };
 
 export type RunId = string;

@@ -19,7 +19,8 @@ use flow_contracts::{
 };
 use flow_harnesses::{
     AntigravityHarness, ClaudeCodeHarness, DEFAULT_CACHE_TTL, DefaultHarnessRegistry,
-    HeadlessHarnessAdapter, HostCliProviderDetector, is_process_alive,
+    HeadlessHarnessAdapter, HostCliProviderDetector, MAX_COMMAND_STREAM_BYTES, is_process_alive,
+    run_harness_command,
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -465,6 +466,105 @@ fn antigravity_usage_parser_extracts_meters_and_flags_unparsed_output()
             },
         );
         assert!(out.is_empty(), "expected unparsed empty sections for {stdout:?}");
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn run_harness_command_handles_timeout_large_output_and_background_stdout_holder()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    enum CaseKind {
+        Hang,
+        Over256KiB,
+        BackgroundStdoutHolder,
+    }
+
+    let tmp = TempDir::new()?;
+    let agy_def: flow_contracts::HarnessDefinitionFile = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../definitions/harnesses/Antigravity.json"),
+        )?,
+    )?;
+    let registry = DefaultHarnessRegistry::new(vec![agy_def]);
+    let harness_id = HarnessId::new("Antigravity");
+    let cases = [
+        ("hang", CaseKind::Hang),
+        ("over_256_kib", CaseKind::Over256KiB),
+        ("background_holder", CaseKind::BackgroundStdoutHolder),
+    ];
+
+    for (name, kind) in cases {
+        let bin_path = tmp.path().join(format!("agy-{name}"));
+        let pid_file = tmp.path().join(format!("{name}.pid"));
+        let script = match kind {
+            CaseKind::Hang => format!(
+                "#!/usr/bin/env sh\necho $$ > '{}'\nexec node -e 'setTimeout(() => {{}}, 10000)'\n",
+                pid_file.display()
+            ),
+            CaseKind::Over256KiB => {
+                "#!/usr/bin/env sh\nexec node -e 'process.stdout.write(\"A\".repeat(300 * 1024)); process.stderr.write(\"STDERR_TAIL\\n\");'\n"
+                    .to_owned()
+            }
+            CaseKind::BackgroundStdoutHolder => format!(
+                "#!/usr/bin/env sh\nprintf 'captured before background holder\\n'\nnode -e 'setTimeout(() => {{}}, 60000)' &\necho $! > '{}'\nexit 0\n",
+                pid_file.display()
+            ),
+        };
+        std::fs::write(&bin_path, script)?;
+        std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755))?;
+
+        let started = Instant::now();
+        let report = run_harness_command(
+            &registry,
+            &harness_id,
+            "/usage",
+            Some(&bin_path),
+            Duration::from_secs(1),
+        )
+        .await?;
+        let elapsed = started.elapsed();
+
+        match kind {
+            CaseKind::Hang => {
+                assert!(report.timed_out);
+                assert_eq!(report.exit_code, None);
+                assert!(report.sections.is_empty());
+                assert!(
+                    elapsed >= Duration::from_millis(900) && elapsed < Duration::from_secs(4),
+                    "1s timeout case took {elapsed:?}"
+                );
+                let pid: u32 = std::fs::read_to_string(&pid_file)?.trim().parse()?;
+                assert!(!is_process_alive(pid), "timed-out pid {pid} still alive");
+            }
+            CaseKind::Over256KiB => {
+                assert!(!report.timed_out);
+                assert_eq!(report.exit_code, Some(0));
+                let expected_prefix = "A".repeat(MAX_COMMAND_STREAM_BYTES);
+                assert!(report.raw.starts_with(&expected_prefix));
+                assert!(!report.raw.starts_with(&format!("{expected_prefix}A")));
+                assert!(report.raw.contains("\nSTDERR_TAIL\n"));
+                assert!(report.raw.ends_with("[output truncated at 256 KiB]\n"));
+            }
+            CaseKind::BackgroundStdoutHolder => {
+                assert!(!report.timed_out);
+                assert_eq!(report.exit_code, Some(0));
+                assert_eq!(report.raw, "captured before background holder\n");
+                let bg_pid: u32 = std::fs::read_to_string(&pid_file)?.trim().parse()?;
+                let reap_deadline = Instant::now() + Duration::from_millis(500);
+                while is_process_alive(bg_pid) && Instant::now() < reap_deadline {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert!(
+                    !is_process_alive(bg_pid),
+                    "background stdout-holder pid {bg_pid} must be killed with process group"
+                );
+            }
+        }
     }
 
     Ok(())
