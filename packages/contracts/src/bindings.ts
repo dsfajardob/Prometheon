@@ -221,7 +221,7 @@ export type AppSettings = {
 	 *  the app writes nothing there by itself.
 	 */
 	workspace_root?: string | null,
-	/**  How many cards run at once when a flow does not say. At least 1. */
+	/**  How many cards run at once when a flow does not say. */
 	default_max_parallel_cards?: number | null,
 	/**  A folder of skills the user keeps on this computer, read in place. */
 	skill_library_path?: string | null,
