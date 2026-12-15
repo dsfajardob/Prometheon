@@ -17,11 +17,11 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentBackingKind, AgentCategory, AgentConfigFileDocument, AgentProfile, AgentRuntimeConfig,
-    AgentUiMetadata, ApiErrorEnvelope, CliProviderDetector, CreateAgentProfileRequest,
-    DetectedProvider, EffortId, ExecuteHarnessCommandRequest, ExecuteHarnessCommandResponse,
-    FlowGraph, HarnessClassDescriptor, HarnessId, HarnessRegistry, InvocationBudgets,
-    OutputContract, OutputKind, ToolPermissions, UpdateAgentProfileRequest,
+    AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentProfile,
+    AgentRuntimeConfig, AgentUiMetadata, ApiErrorEnvelope, CliProviderDetector,
+    CreateAgentProfileRequest, DetectedProvider, EffortId, ExecuteHarnessCommandRequest,
+    ExecuteHarnessCommandResponse, FlowGraph, HarnessClassDescriptor, HarnessId, HarnessRegistry,
+    InvocationBudgets, OutputContract, OutputKind, ToolPermissions, UpdateAgentProfileRequest,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, agent_configs::agent_config_path, start_daemon,
@@ -176,24 +176,58 @@ async fn get_harnesses_lists_all_six_concrete_classes_and_personalized_commands(
     Ok(())
 }
 
+struct AgentDefinitionCounts {
+    total: usize,
+    raw_cli: usize,
+    config_file: usize,
+}
+
+fn count_agent_definitions_on_disk() -> TestResult<AgentDefinitionCounts> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions/agents");
+    let mut total = 0usize;
+    let mut raw_cli = 0usize;
+    for entry_res in std::fs::read_dir(&dir)? {
+        let entry = entry_res?;
+        let path = entry.path();
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
+            total += 1;
+            let raw = std::fs::read_to_string(&path)?;
+            let cfg: AgentConfigFile = serde_json::from_str(&raw)?;
+            if cfg.backing_kind == Some(AgentBackingKind::CliHarnessClass) {
+                raw_cli += 1;
+            }
+        }
+    }
+    Ok(AgentDefinitionCounts {
+        total,
+        raw_cli,
+        config_file: total.saturating_sub(raw_cli),
+    })
+}
+
 #[tokio::test]
-async fn seed_defaults_creates_14_agents_is_idempotent_and_writes_config_files_only_for_config_agents()
+async fn seed_defaults_creates_all_defined_agents_is_idempotent_and_writes_config_files_only_for_config_agents()
 -> TestResult {
+    let expected = count_agent_definitions_on_disk()?;
+    assert!(expected.total > 0);
     let data_dir = TempDir::new()?;
     let daemon = start_spec004_daemon(data_dir.path(), None).await?;
 
     let (seed_status, seeded): (_, Vec<AgentProfile>) =
         send_json(&daemon, Method::POST, "/api/agents/seed-defaults", None).await?;
     assert_eq!(seed_status, StatusCode::OK);
-    assert_eq!(seeded.len(), 14);
+    assert_eq!(seeded.len(), expected.total);
 
     // Repeat call is idempotent.
     let (repeat_status, seeded_again): (_, Vec<AgentProfile>) =
         send_json(&daemon, Method::POST, "/api/agents/seed-defaults", None).await?;
     assert_eq!(repeat_status, StatusCode::OK);
-    assert_eq!(seeded_again.len(), 14);
+    assert_eq!(seeded_again.len(), expected.total);
 
-    // Verify 5 raw CliHarnessClass agents (OutputKind::Any, no config file on disk).
+    // Verify raw CliHarnessClass agents (OutputKind::Any, no config file on disk).
     let raw_agents: Vec<&AgentProfile> = seeded
         .iter()
         .filter(|a| {
@@ -201,7 +235,7 @@ async fn seed_defaults_creates_14_agents_is_idempotent_and_writes_config_files_o
                 == Some(AgentBackingKind::CliHarnessClass)
         })
         .collect();
-    assert_eq!(raw_agents.len(), 5);
+    assert_eq!(raw_agents.len(), expected.raw_cli);
     for raw in &raw_agents {
         assert_eq!(raw.output_contract.kind(), OutputKind::Any);
         assert!(
@@ -223,14 +257,14 @@ async fn seed_defaults_creates_14_agents_is_idempotent_and_writes_config_files_o
         assert_eq!(doc.config, None);
     }
 
-    // Verify 9 ConfigFile role presets and their disk JSON files.
+    // Verify ConfigFile role presets and their disk JSON files.
     let config_agents: Vec<&AgentProfile> = seeded
         .iter()
         .filter(|a| {
             a.ui_meta.as_ref().and_then(|m| m.backing_kind) == Some(AgentBackingKind::ConfigFile)
         })
         .collect();
-    assert_eq!(config_agents.len(), 9);
+    assert_eq!(config_agents.len(), expected.config_file);
 
     let dev_code_count = config_agents
         .iter()
@@ -271,7 +305,7 @@ async fn seed_defaults_creates_14_agents_is_idempotent_and_writes_config_files_o
         assert!(config_agents.iter().any(|a| a.id.as_str() == bonus_id));
     }
 
-    // Exactly 9 .json files exist in {data_dir}/agents/
+    // Exactly expected.config_file .json files exist in {data_dir}/agents/
     let agents_dir = data_dir.path().join("agents");
     let mut disk_json_count = 0usize;
     let mut entries = tokio::fs::read_dir(&agents_dir).await?;
@@ -280,14 +314,16 @@ async fn seed_defaults_creates_14_agents_is_idempotent_and_writes_config_files_o
             disk_json_count += 1;
         }
     }
-    assert_eq!(disk_json_count, 9);
+    assert_eq!(disk_json_count, expected.config_file);
 
     daemon.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
-async fn start_daemon_seeds_all_14_agents_automatically() -> TestResult {
+async fn start_daemon_seeds_all_defined_agents_automatically() -> TestResult {
+    let expected = count_agent_definitions_on_disk()?;
+    assert!(expected.total > 0);
     let data_dir = TempDir::new()?;
     let daemon = start_daemon(DaemonConfig {
         data_dir: data_dir.path().to_path_buf(),
@@ -302,7 +338,7 @@ async fn start_daemon_seeds_all_14_agents_automatically() -> TestResult {
     let (status, agents): (_, Vec<AgentProfile>) =
         send_json(&daemon, Method::GET, "/api/agents", None).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(agents.len(), 14);
+    assert_eq!(agents.len(), expected.total);
 
     daemon.shutdown().await;
     Ok(())

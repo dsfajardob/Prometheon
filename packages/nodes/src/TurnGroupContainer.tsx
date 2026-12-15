@@ -23,6 +23,7 @@ export interface TurnGroupContainerProps {
   readonly highlighted?: boolean | undefined;
   readonly onSelectTurn?: ((turnId: string) => void) | undefined;
   readonly onAddAgentToTurn?: ((turnId: string) => void) | undefined;
+  readonly addAgentDisabled?: boolean | undefined;
   readonly onRenameTurn?: ((turnId: string, nextTitle: string) => void) | undefined;
 }
 
@@ -150,6 +151,7 @@ export function TurnGroupContainer(
     highlighted,
     onSelectTurn,
     onAddAgentToTurn,
+    addAgentDisabled = false,
     onRenameTurn,
   } = props;
 
@@ -355,8 +357,17 @@ export function TurnGroupContainer(
           <button
             type="button"
             data-testid={`turn-group-add-agent-${turn.id}`}
-            aria-label={`Add agent to ${turn.title}`}
-            title={`Add agent to ${turn.title}`}
+            disabled={addAgentDisabled}
+            aria-label={
+              addAgentDisabled
+                ? 'Define an agent first'
+                : `Add agent to ${turn.title}`
+            }
+            title={
+              addAgentDisabled
+                ? 'Define an agent first'
+                : `Add agent to ${turn.title}`
+            }
             onMouseDown={(event) => {
               event.stopPropagation();
             }}
@@ -364,7 +375,7 @@ export function TurnGroupContainer(
               event.stopPropagation();
               onAddAgentToTurn(turn.id);
             }}
-            className="nodrag nopan inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-card hover:text-foreground"
+            className="nodrag nopan inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-card hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
           </button>

@@ -12,7 +12,7 @@ import type {
   NodeId,
   PluginRegistry,
 } from '@prometheon/contracts';
-import { createStarterAgents, useFlowGraphStore } from '@prometheon/domain';
+import { useFlowGraphStore } from '@prometheon/domain';
 import { ErrorBanner, isEditableElementFocused } from '@prometheon/ui';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { FlowCanvas } from '../FlowCanvas';
@@ -294,9 +294,7 @@ export function DedicatedFlowGraphView(
   const handleAddAgentToStep = useCallback(
     (stepId: string, preferredAgent?: AgentProfile): void => {
       const storeState = useFlowGraphStore.getState();
-      const fallbackAgents =
-        rosterAgents.length > 0 ? rosterAgents : createStarterAgents();
-      const agent = preferredAgent ?? fallbackAgents[0];
+      const agent = preferredAgent ?? rosterAgents[0];
       if (agent === undefined) {
         return;
       }
@@ -487,9 +485,7 @@ export function DedicatedFlowGraphView(
               orderedSteps={orderedSteps}
               nodes={nodes}
               edges={edges}
-              rosterAgents={
-                rosterAgents.length > 0 ? rosterAgents : createStarterAgents()
-              }
+              rosterAgents={rosterAgents}
               onClose={(): void => {
                 setSelectedStepSelection(null);
               }}

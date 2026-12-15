@@ -674,6 +674,11 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
     expect(fromInputSecond).not.toBeNull();
     expect(fromInputSecond?.position.x).toBe(fromInput?.position.x);
     expect(fromInputSecond?.position.y).toBe((fromInput?.position.y ?? 0) + 260);
+    if (fromInputSecond !== null && 'Harness' in fromInputSecond.kind) {
+      expect(fromInputSecond.kind.Harness.cli_bin).toBe('');
+      expect(fromInputSecond.kind.Harness.args_template).toEqual([]);
+      expect(fromInputSecond.kind.Harness.prompt_template).toBe('');
+    }
 
     const fromStart = useFlowGraphStore
       .getState()

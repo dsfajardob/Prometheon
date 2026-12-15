@@ -321,8 +321,13 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     );
 
     expect(screen.getByTestId('harness-profile-harness_1').textContent).toBe(
-      'claude',
+      'unset binary',
     );
+    if ('Harness' in node.kind) {
+      expect(node.kind.Harness.cli_bin).toBe('');
+      expect(node.kind.Harness.args_template).toEqual([]);
+      expect(node.kind.Harness.prompt_template).toBe('');
+    }
     expect(screen.getByTestId('harness-globs-harness_1').textContent).toBe(
       '0 output globs',
     );
@@ -358,7 +363,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     }
   });
 
-  it('updates HarnessNode cli_bin on profile preset click with zero credential inputs', () => {
+  it('updates HarnessNode cli_bin via binary input with zero credential inputs', () => {
     const node = harnessNodePlugin.createDefaultNode('harness_edit', {
       x: 0,
       y: 0,
@@ -379,8 +384,12 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       'Inherits local host CLI session — zero credentials stored.',
     );
     expect(container.querySelector('input[type="password"]')).toBeNull();
+    expect(container.querySelector('[data-testid^="harness-preset-"]')).toBeNull();
+    expect(container.querySelector('[data-testid^="agent-node-preset-"]')).toBeNull();
 
-    fireEvent.click(screen.getByTestId('harness-preset-codex'));
+    fireEvent.change(screen.getByLabelText('CLI Binary'), {
+      target: { value: 'codex' },
+    });
 
     expect(onChange).toHaveBeenCalledTimes(1);
     const updated = onChange.mock.calls[0]?.[0];
@@ -737,7 +746,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     }
   });
 
-  it('Agent ConfigEditor updates OutputKind, Turn ID, and Agent Preset / Role', () => {
+  it('Agent ConfigEditor updates OutputKind and Turn ID', () => {
     const node = harnessNodePlugin.createDefaultNode('agent_cfg', { x: 0, y: 0 });
     const onChange = vi.fn<(updated: FlowNode) => void>();
     const ConfigEditor = harnessNodePlugin.ConfigEditorComponent;
@@ -749,24 +758,16 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
 
     render(<ConfigEditor node={node} onChange={onChange} />);
 
-    fireEvent.click(screen.getByTestId('agent-node-preset-nano-banana-artist'));
-    const presetUpdated = onChange.mock.calls[0]?.[0];
-    expect(presetUpdated?.label).toBe('Nano Banana Artist');
-    expect(presetUpdated?.ui_meta?.agent_output_kind).toBe('Asset');
-    if (presetUpdated !== undefined && 'Harness' in presetUpdated.kind) {
-      expect(presetUpdated.kind.Harness.cli_bin).toBe('agy');
-    }
-
     fireEvent.change(screen.getByTestId('agent-node-output-select'), {
       target: { value: 'Cards' },
     });
-    const outputUpdated = onChange.mock.calls[1]?.[0];
+    const outputUpdated = onChange.mock.calls[0]?.[0];
     expect(outputUpdated?.ui_meta?.agent_output_kind).toBe('Cards');
 
     fireEvent.change(screen.getByTestId('agent-node-turn-input'), {
       target: { value: 'turn-42' },
     });
-    const turnUpdated = onChange.mock.calls[2]?.[0];
+    const turnUpdated = onChange.mock.calls[1]?.[0];
     expect(turnUpdated?.ui_meta?.turn_id).toBe('turn-42');
   });
 
