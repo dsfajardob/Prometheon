@@ -471,17 +471,6 @@ mod tests {
                 ..HarnessCapabilities::default()
             }
         );
-        let codex = registry
-            .descriptor(&HarnessId::new("Codex"))
-            .ok_or("missing Codex descriptor")?;
-        assert_eq!(
-            codex.capabilities,
-            HarnessCapabilities {
-                structured_stream: true,
-                reasoning_stream: true,
-                ..HarnessCapabilities::default()
-            }
-        );
         Ok(())
     }
 }

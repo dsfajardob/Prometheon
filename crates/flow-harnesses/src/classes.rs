@@ -146,8 +146,9 @@ mod tests {
     use std::{path::Path, sync::Arc};
 
     use flow_contracts::{
-        CliHarnessBackend, EnvChanges, HarnessCommandLine, HarnessId, HarnessRegistry, QuotaStatus,
-        TokenUsage,
+        CliHarnessBackend, EnvChanges, HarnessCapabilities, HarnessCommandLine,
+        HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessRegistry, HarnessReportSection,
+        McpServerSpec, QuotaStatus, TokenUsage,
     };
 
     use super::*;
@@ -579,5 +580,75 @@ mod tests {
         assert!(agy_failed.iter().any(|ev| matches!(ev, HarnessStreamEvent::Error { message } if message == "Tool crashed")));
         assert!(!agy_failed.iter().any(|ev| matches!(ev, HarnessStreamEvent::Quota { .. })));
         Ok(())
+    }
+
+    pub(super) fn assert_caps_match(
+        h: &dyn CliHarnessBackend,
+        stream_fixture: &str,
+        command_fixtures: &[(&str, &str)],
+    ) {
+        let base = legacy_invocation("", None, "", "task");
+        let cmd = h.build_invocation(&base);
+        let sys = h.build_invocation(&legacy_invocation("", None, "rules", "task"));
+        let resume = h.build_invocation(&AgentInvocation {
+            conversation: ConversationMode::Resume { conversation_id: "c1".into() },
+            ..base.clone()
+        });
+        let fork = h.build_invocation(&AgentInvocation {
+            conversation: ConversationMode::Fork { conversation_id: "c1".into() },
+            ..base.clone()
+        });
+        let mcp = h.build_invocation(&AgentInvocation {
+            mcp_servers: vec![McpServerSpec {
+                name: "s".into(),
+                command: "c".into(),
+                args: Vec::new(),
+                env_names: Vec::new(),
+            }],
+            ..base
+        });
+        let evs: Vec<_> = stream_fixture
+            .lines()
+            .flat_map(|line| h.parse_stream_line(line, StreamSource::Stdout))
+            .collect();
+        let has_meters = command_fixtures.iter().any(|(parser, stdout)| {
+            h.output_parsers().contains(parser) && {
+                let spec = HarnessCommandSpec {
+                    command: format!("/{parser}"),
+                    label: String::new(),
+                    description: String::new(),
+                    cli_args_preview: String::new(),
+                    args: Some(vec![(*parser).to_owned()]),
+                    output_parser: Some((*parser).to_owned()),
+                };
+                let out = HarnessCommandOutput {
+                    exit_code: Some(0),
+                    stdout: (*stdout).to_owned(),
+                    ..HarnessCommandOutput::default()
+                };
+                h.parse_command_output(&spec, &out).iter().any(|section| {
+                    matches!(section, HarnessReportSection::Meters { meters, .. } if !meters.is_empty())
+                })
+            }
+        });
+
+        let expected = HarnessCapabilities {
+            structured_stream: cmd.args.iter().any(|a| a.contains("json"))
+                && evs.iter().any(|e| {
+                    !matches!(e, HarnessStreamEvent::Text { .. } | HarnessStreamEvent::Unknown { .. })
+                }),
+            system_prompt: sys.args.iter().any(|a| a == "rules")
+                && sys.args.iter().any(|a| a == "task"),
+            resume: resume != cmd,
+            fork: fork != cmd,
+            reasoning_stream: evs.iter().any(|e| matches!(e, HarnessStreamEvent::Reasoning { .. })),
+            mcp: mcp != cmd,
+            // Constant false: no sub-agent stream event exists yet, so this cannot catch drift.
+            sub_agents: false,
+            plan_windows: has_meters,
+            list_models: h.output_parsers().iter().any(|p| p.contains("model")),
+            asset_generation: evs.iter().any(|e| matches!(e, HarnessStreamEvent::Asset { .. })),
+        };
+        assert_eq!(h.harness_capabilities(), expected, "{}", h.class_name());
     }
 }

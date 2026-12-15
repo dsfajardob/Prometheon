@@ -288,79 +288,18 @@ fn parse_antigravity_json(
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::{ConversationMode, McpServerSpec};
-
-    use super::*;
-    use crate::classes::legacy_invocation;
+    use super::AntigravityHarness;
+    use crate::classes::tests::assert_caps_match;
 
     #[test]
     fn antigravity_capabilities_match_behavior() {
-        let h = AntigravityHarness;
-        let caps = h.harness_capabilities();
-        let base = legacy_invocation("", None, "", "task");
-        let cmd = h.build_invocation(&base);
-        let sys = h.build_invocation(&legacy_invocation("", None, "rules", "task"));
-        let evs: Vec<_> = include_str!("../../../../tests/fixtures/streams/agy.jsonl")
-            .lines()
-            .flat_map(|l| h.parse_stream_line(l, StreamSource::Stdout))
-            .collect();
-        let resume = h.build_invocation(&AgentInvocation {
-            conversation: ConversationMode::Resume { conversation_id: "c1".into() },
-            ..base.clone()
-        });
-        let fork = h.build_invocation(&AgentInvocation {
-            conversation: ConversationMode::Fork { conversation_id: "c1".into() },
-            ..base.clone()
-        });
-        let mcp = h.build_invocation(&AgentInvocation {
-            mcp_servers: vec![McpServerSpec {
-                name: "s".into(),
-                command: "c".into(),
-                args: Vec::new(),
-                env_names: Vec::new(),
-            }],
-            ..base
-        });
-        let usage_spec = HarnessCommandSpec {
-            command: "/usage".into(),
-            label: String::new(),
-            description: String::new(),
-            cli_args_preview: String::new(),
-            args: Some(vec!["usage".into()]),
-            output_parser: Some("usage".into()),
-        };
-        let usage_out = HarnessCommandOutput {
-            exit_code: Some(0),
-            timed_out: false,
-            stdout: include_str!("../../../../tests/fixtures/command-output/agy-usage.txt").into(),
-            stderr: String::new(),
-        };
-
-        let has_json = cmd.args.windows(2).any(|w| w == ["--output-format", "json"])
-            && evs.iter().any(|e| matches!(e, HarnessStreamEvent::Result { .. }));
-        let has_sys = sys.args.windows(2).any(|w| w == ["--system-prompt", "rules"])
-            && sys.args.iter().any(|a| a == "task");
-        let has_reason = evs.iter().any(|e| matches!(e, HarnessStreamEvent::Reasoning { .. }));
-        let has_asset = evs.iter().any(|e| matches!(e, HarnessStreamEvent::Asset { .. }));
-        let has_meters = h.output_parsers().contains(&"usage")
-            && h.parse_command_output(&usage_spec, &usage_out).iter().any(|s| {
-                matches!(s, HarnessReportSection::Meters { meters, .. } if !meters.is_empty())
-            });
-
-        let checks = [
-            ("structured_stream", caps.structured_stream, has_json),
-            ("system_prompt", caps.system_prompt, has_sys),
-            ("resume", caps.resume, resume != cmd),
-            ("fork", caps.fork, fork != cmd),
-            ("reasoning_stream", caps.reasoning_stream, has_reason),
-            ("mcp", caps.mcp, mcp != cmd),
-            ("sub_agents", caps.sub_agents, false),
-            ("plan_windows", caps.plan_windows, has_meters),
-            ("list_models", caps.list_models, h.output_parsers().iter().any(|p| p.contains("model"))),
-            ("asset_generation", caps.asset_generation, has_asset),
-        ];
-        for (flag, declared, justified) in checks {
-            assert_eq!(declared, justified, "AntigravityHarness.{flag}");
-        }
+        assert_caps_match(
+            &AntigravityHarness,
+            include_str!("../../../../tests/fixtures/streams/agy.jsonl"),
+            &[(
+                "usage",
+                include_str!("../../../../tests/fixtures/command-output/agy-usage.txt"),
+            )],
+        );
     }
 }
