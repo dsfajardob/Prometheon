@@ -507,6 +507,19 @@ pub struct AgentConfigFile {
     pub icon_glyph: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_color: Option<String>,
+    /// Whether the agent picks up its earlier conversation or starts clean. Fresh when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_mode: Option<ContextMode>,
+    /// Names of environment variables the agent's process may see. Names only: the values
+    /// come from the user's own environment when the run starts and are never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_names: Option<Vec<String>>,
+    /// Extra arguments for the agent's CLI, appended as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_args: Option<Vec<String>>,
+    /// Position in lists. Files without it follow, ordered by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_index: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

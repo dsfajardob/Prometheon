@@ -199,6 +199,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                             Some(output_globs.clone())
                         },
                         position: node.position,
+                        task: None, overrides: None,
                     });
                 }
                 NodeKind::LoopController { policy } => {
@@ -281,6 +282,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             agents,
             loops,
             connections,
+            settings: None, sort_index: None,
         }
     }
 
@@ -772,6 +774,7 @@ mod tests {
                     output_name: Some("build_artifact".to_owned()),
                     output_kind: Some(OutputKind::Code),
                     conversation_turns: None,
+                    gate: None, requires: None, tools: None,
                 }],
                 is_template: true,
                 template_badge: Some("Loop".to_owned()),
@@ -877,6 +880,7 @@ mod tests {
                 output_name: None,
                 output_kind: None,
                 conversation_turns: None,
+                gate: None, requires: None, tools: None,
             }],
             inputs: Vec::new(),
             agents: vec![FlowAgentBindingDef {
@@ -896,6 +900,7 @@ mod tests {
                 consult_agent_names: None,
                 output_globs: None,
                 position: NodePosition { x: 340.0, y: 200.0 },
+                task: None, overrides: None,
             }],
             loops: Vec::new(),
             connections: vec![FlowConnectionDef {
@@ -907,6 +912,7 @@ mod tests {
                 kind: EdgeKind::Forward,
                 interaction: EdgeInteraction::OutputHandoff,
             }],
+            settings: None, sort_index: None,
         };
 
         let graph = engine.compile_config_to_graph(&config)?;

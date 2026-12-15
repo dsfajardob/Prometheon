@@ -5,6 +5,7 @@ use specta_typescript::Typescript;
 use specta_util::Remapper;
 
 use crate::{
+    AgentOverride, AgentSetting, ContextMode, DisabledNodeRef, FlowSettings, HarnessDefinitionFile, HarnessModelDef, ModelPrice, OverrideLayer, ProjectAgentOverride, ProjectSettingsFile, ResolvedAgent, SettingOrigin, StepGateDef,
     Actor, AgentToolCall, AgentToolName, AgentToolResult, CardWorktree, CheckCommandEvidence, CutRunReason, DeliverRequest, DeliveryId, DeliveryOutcome, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary, EventFilter, EventPayload, FindingSeverity, GateDecision, GateId, GateKind, GitIdentity, LimitKind, MergeCardRequest, MergeOutcome, NewEvent, OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, QuestionId, QuestionTarget, SessionBranch, SessionCommand, SessionEvent, StepId, StoredEvent, ToolCaller, ToolEndpoint,
     AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessId,
@@ -185,6 +186,20 @@ pub fn collect_types() -> Types {
         .register::<ReportMeter>()
         .register::<HarnessReportSection>()
         .register::<HarnessCommandReport>()
+        .register::<ModelPrice>()
+        .register::<HarnessModelDef>()
+        .register::<HarnessDefinitionFile>()
+        .register::<StepGateDef>()
+        .register::<FlowSettings>()
+        .register::<OverrideLayer>()
+        .register::<ContextMode>()
+        .register::<AgentSetting>()
+        .register::<AgentOverride>()
+        .register::<SettingOrigin>()
+        .register::<ResolvedAgent>()
+        .register::<ProjectAgentOverride>()
+        .register::<DisabledNodeRef>()
+        .register::<ProjectSettingsFile>()
         .register::<StepId>()
         .register::<GateId>()
         .register::<QuestionId>()

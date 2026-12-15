@@ -5,9 +5,12 @@
     clippy::wildcard_enum_match_arm
 )]
 
+pub mod catalog;
 pub mod delivery;
 pub mod export;
+pub mod flow_schema;
 pub mod harness;
+pub mod overrides;
 pub mod projects_agents;
 pub mod session_runtime;
 pub mod sessions_turns;
@@ -23,15 +26,21 @@ use std::{
     path::PathBuf,
 };
 
+pub use catalog::{HarnessDefinitionFile, HarnessModelDef, ModelPrice};
 pub use delivery::{
     CardWorktree, DeliverRequest, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
     GitIdentity, MergeCardRequest, MergeOutcome, SessionBranch,
 };
+pub use flow_schema::{FlowSettings, StepGateDef};
 pub use harness::{
     AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessId,
     HarnessReportSection, HarnessStreamEvent, LoginState, ReportFact, ReportMeter, ReportTone,
     StreamSource, UsageScope,
+};
+pub use overrides::{
+    AgentOverride, AgentSetting, ContextMode, DisabledNodeRef, OverrideLayer,
+    ProjectAgentOverride, ProjectSettingsFile, ResolvedAgent, SettingOrigin,
 };
 pub use projects_agents::{
     ALL_CLI_PROVIDERS, AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument,
@@ -445,6 +454,15 @@ pub struct FlowTurnDef {
     pub output_kind: Option<OutputKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_turns: Option<u32>,
+    /// The decision this step waits for once its output is in. `None` means it goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<StepGateDef>,
+    /// Steps whose outputs must exist before this one starts, beyond what the graph implies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires: Option<Vec<StepId>>,
+    /// The app tools this step's agents may call. `None` means the engine's default set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<AgentToolName>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -516,6 +534,12 @@ pub struct FlowAgentBindingDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_globs: Option<Vec<String>>,
     pub position: NodePosition,
+    /// What this node asks of its agent in this step, replacing the agent's own task prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// This node's changes to its agent (the flow-node layer of the scoped overrides).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrides: Option<AgentOverride>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -561,6 +585,11 @@ pub struct FlowConfigFile {
     pub agents: Vec<FlowAgentBindingDef>,
     pub loops: Vec<FlowLoopBindingDef>,
     pub connections: Vec<FlowConnectionDef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<FlowSettings>,
+    /// Position in lists. Files without it follow, ordered by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_index: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
