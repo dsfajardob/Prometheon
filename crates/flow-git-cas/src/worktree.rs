@@ -28,8 +28,6 @@ use crate::leases::{
 /// Default worktree lease time-to-live (1 hour in milliseconds).
 pub const DEFAULT_LEASE_TTL_MS: u64 = 3_600_000;
 
-const MAX_CLEAN_SEGMENT_LEN: usize = 64;
-const MAX_FALLBACK_PREFIX_LEN: usize = 32;
 const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 static EXCLUDE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -43,50 +41,6 @@ const ISOLATED_GIT_ENV_KEYS: [&str; 6] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_COMMON_DIR",
 ];
-
-/// Pure helper sanitizing an arbitrary identifier into a single safe filesystem path segment.
-///
-/// Clean ASCII identifiers (`[A-Za-z0-9._-]`, not starting/ending with `.` and without `..`) are
-/// preserved verbatim for readability. Any unsafe or oversized identifier is deterministically
-/// rewritten with a 12-hex-character BLAKE3 suffix to guarantee collision resistance and prevent
-/// path traversal.
-#[must_use]
-pub fn sanitize_path_segment(raw: &str) -> String {
-    let is_clean = !raw.is_empty()
-        && raw.len() <= MAX_CLEAN_SEGMENT_LEN
-        && !raw.starts_with('.')
-        && !raw.ends_with('.')
-        && !raw.contains("..")
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
-
-    if is_clean {
-        return raw.to_owned();
-    }
-
-    let digest = blake3::hash(raw.as_bytes()).to_hex();
-    let suffix = digest.as_str().get(0..12).unwrap_or("000000000000");
-
-    let mut prefix = String::with_capacity(MAX_FALLBACK_PREFIX_LEN);
-    for ch in raw.chars() {
-        if prefix.len() >= MAX_FALLBACK_PREFIX_LEN {
-            break;
-        }
-        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
-            prefix.push(ch);
-        } else {
-            prefix.push('_');
-        }
-    }
-
-    let trimmed = prefix.trim_matches('_');
-    if trimmed.is_empty() {
-        format!("id_{suffix}")
-    } else {
-        format!("{trimmed}_{suffix}")
-    }
-}
 
 /// Pure validator for hidden Git references (e.g., `refs/flows/{run_id}/{node_id}/iter_{n}`).
 ///
@@ -424,11 +378,7 @@ impl fmt::Debug for GitWorktreeDriver {
 impl GitWorktreeDriver {
     /// Creates a new `GitWorktreeDriver` writing checkouts only to caller-supplied destinations.
     #[must_use]
-    pub fn new(
-        _data_dir: PathBuf,
-        pool: SqlitePool,
-        asset_store: Arc<dyn AssetStore>,
-    ) -> Self {
+    pub fn new(pool: SqlitePool, asset_store: Arc<dyn AssetStore>) -> Self {
         Self {
             pool,
             asset_store,
@@ -608,7 +558,9 @@ impl WorktreeDriver for GitWorktreeDriver {
             );
         }
 
-        let add_args: [OsString; 5] = [
+        let add_args: [OsString; 7] = [
+            OsString::from("-c"),
+            OsString::from("core.longpaths=true"),
             OsString::from("worktree"),
             OsString::from("add"),
             OsString::from("--detach"),

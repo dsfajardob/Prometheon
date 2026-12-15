@@ -133,33 +133,6 @@ async fn start_test_daemon(data_dir: &Path, static_dir: Option<PathBuf>) -> Test
     Ok(daemon)
 }
 
-async fn wait_for_lock_release(dir: &Path) -> TestResult {
-    let owner_path = dir.join(LOCK_OWNER_FILE_NAME);
-    let lock_path = dir.join(LOCK_FILE_NAME);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        let owner_gone = !owner_path.exists();
-        let unlocked = owner_gone
-            && std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&lock_path)
-                .is_ok_and(|file| file.try_lock().is_ok());
-        if unlocked {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "timed out waiting for lock release in '{}' (owner_exists={})",
-                dir.display(),
-                !owner_gone
-            )
-            .into());
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
 async fn send_request(
     daemon: &RunningDaemon,
     req: Request<Body>,
@@ -1070,8 +1043,12 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
     assert!(!repo_dir.join("branch_a.txt").exists());
     assert!(!repo_dir.join("branch_b.txt").exists());
 
-    // Verify zero lingering worktree leases
+    // Verify zero lingering worktree leases and no run/worktree folders under data_dir
     assert!(list_leases_for_run(daemon.state().db.pool(), &run_id).await?.is_empty());
+    assert!(
+        !data_dir.join("runs").exists() && !data_dir.join("worktrees").exists(),
+        "run scratch, logs, and worktrees must live in the workspace, never under data_dir"
+    );
 
     // Fetch diff patch & sealed log asset over GET /api/assets/{hash}
     let Some(FlowValue::Workspace(ws_out_a)) = snap_a
@@ -1167,7 +1144,6 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
     );
 
     daemon.shutdown().await;
-    wait_for_lock_release(&data_dir).await?;
 
     // Verify persistence across daemon restart + historical WS replay from SQLite
     let restarted = start_test_daemon(&data_dir, None).await?;
@@ -1726,33 +1702,13 @@ async fn start_daemon_prunes_expired_worktree_leases_on_boot() -> TestResult {
 #[tokio::test]
 async fn run_places_worktrees_scratch_and_logs_in_workspace_and_writes_nothing_to_data_dir()
 -> TestResult {
-    use std::sync::Arc;
-    use flow_contracts::{HarnessAdapter, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, WorktreeDriver};
-    use flow_daemon::{PersistingAssetStore, RunManager};
-    use flow_git_cas::GitWorktreeDriver;
-    use flow_harnesses::HeadlessHarnessAdapter;
+    use flow_contracts::{WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths};
 
     let tmp = TempDir::new()?;
-    let data_dir = tmp.path().join("empty-data");
-    tokio::fs::create_dir_all(&data_dir).await?;
+    let data_dir = tmp.path().join("data");
     let snap = init_temp_git_repo(&tmp.path().join("workspace-repo")).await?;
     let ws_paths = WorkspacePaths::of(&snap.repo_root);
-
-    let db = DaemonDb::connect(&ws_paths.root).await?;
-    let asset_store = Arc::new(PersistingAssetStore::new(&ws_paths.root, db.clone()));
-    let worktree_driver = Arc::new(GitWorktreeDriver::new(
-        data_dir.clone(),
-        db.pool().clone(),
-        Arc::clone(&asset_store) as Arc<dyn AssetStore>,
-    ));
-    let run_manager = RunManager::new(
-        data_dir.clone(),
-        2,
-        db.clone(),
-        worktree_driver as Arc<dyn WorktreeDriver>,
-        asset_store as Arc<dyn AssetStore>,
-        Arc::new(HeadlessHarnessAdapter::default()) as Arc<dyn HarnessAdapter>,
-    );
+    let daemon = start_test_daemon(&data_dir, None).await?;
 
     let args = ["--prompt", "check-ws", "--edit", "touched.txt", "--content", "workspace-ok\n"]
         .into_iter()
@@ -1775,21 +1731,41 @@ async fn run_places_worktrees_scratch_and_logs_in_workspace_and_writes_nothing_t
         ui_meta: None,
     };
 
-    let started = run_manager.start_run(flow).await?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let details = loop {
-        if let Some(d) = db.get_run_details(&started.run_id).await?
-            && matches!(d.summary.status, RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled)
-        {
-            break d;
-        }
-        if Instant::now() >= deadline {
-            return Err("timed out waiting for workspace run".into());
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    };
-    assert_eq!(details.summary.status, RunStatus::Succeeded);
-    assert!(std::fs::read_dir(&data_dir)?.next().is_none(), "nothing may be written under data_dir");
+    let (put_st, _): (StatusCode, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/workspace-isolated-run",
+        Some(serde_json::to_value(&flow)?),
+    )
+    .await?;
+    assert_eq!(put_st, StatusCode::OK);
+
+    let (start_st, started): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/workspace-isolated-run/runs",
+        None,
+    )
+    .await?;
+    assert_eq!(start_st, StatusCode::ACCEPTED);
+
+    let ws_events = collect_ws_run_events(
+        &daemon,
+        &format!("/api/runs/{}/ws", started.run_id),
+        Duration::from_secs(10),
+    )
+    .await?;
+    assert!(matches!(
+        ws_events.last(),
+        Some(RunEvent::RunStateChanged {
+            status: RunStatus::Succeeded,
+            ..
+        })
+    ));
+    assert!(
+        !data_dir.join("runs").exists() && !data_dir.join("worktrees").exists(),
+        "no run scratch, logs, or worktrees may be written under data_dir"
+    );
 
     let worker_id = NodeId::from("worker");
     let scratch_dir = ws_paths.run_scratch_dir(&started.run_id, &worker_id).ok_or("missing scratch")?;
@@ -1803,7 +1779,64 @@ async fn run_places_worktrees_scratch_and_logs_in_workspace_and_writes_nothing_t
     let exclude = tokio::fs::read_to_string(snap.repo_root.join(".git/info/exclude")).await?;
     assert_eq!(exclude.lines().filter(|l| *l == WORKSPACE_GIT_EXCLUDE_LINE).count(), 1);
     assert!(run_git(&snap.repo_root, &["status", "--porcelain"]).await?.trim().is_empty());
-    db.pool().close().await;
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn run_with_symlinked_prometheon_dir_is_refused() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let outside_dir = tmp.path().join("outside-target");
+    tokio::fs::create_dir_all(&outside_dir).await?;
+    let snap = init_temp_git_repo(&tmp.path().join("repo")).await?;
+    let store_link = flow_contracts::WorkspacePaths::of(&snap.repo_root).root;
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside_dir, &store_link)?;
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(&outside_dir, &store_link)?;
+
+    let daemon = start_test_daemon(&data_dir, None).await?;
+    let flow = FlowGraph {
+        id: FlowId::from("symlink-prometheon"),
+        name: "Symlink Prometheon".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(snap) }),
+            make_node("worker", NodeKind::Harness {
+                cli_bin: fake_harness_bin()?,
+                args_template: Vec::new(),
+                prompt_template: "noop".to_owned(),
+                output_globs: Vec::new(),
+            }),
+        ],
+        edges: vec![make_edge("e_ws", "ws_in", ports::INPUT_OUT, "worker", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward)],
+        ui_meta: None,
+    };
+    let (put_st, _): (StatusCode, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/symlink-prometheon",
+        Some(serde_json::to_value(&flow)?),
+    )
+    .await?;
+    assert_eq!(put_st, StatusCode::OK);
+
+    let (run_st, err_resp): (StatusCode, ApiErrorResponse) =
+        send_json(&daemon, Method::POST, "/api/flows/symlink-prometheon/runs", None).await?;
+    assert_eq!(run_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        err_resp.message.to_lowercase().contains("symlink"),
+        "expected symlink refusal message, got: {}",
+        err_resp.message
+    );
+    assert!(
+        std::fs::read_dir(&outside_dir)?.next().is_none(),
+        "symlink target outside workspace must stay untouched"
+    );
+
+    daemon.shutdown().await;
     Ok(())
 }
 
@@ -2085,19 +2118,21 @@ async fn data_dir_lock_releases_on_clean_stop() -> TestResult {
     let owner_path = data_dir.join(LOCK_OWNER_FILE_NAME);
 
     let first = start_test_daemon(&data_dir, None).await?;
+    let lingering = std::sync::Arc::clone(&first.state().dir_lock);
     assert!(
         owner_path.is_file(),
         "lock owner file must exist while daemon is running"
     );
 
     first.shutdown().await;
-    wait_for_lock_release(&data_dir).await?;
     assert!(
         !owner_path.exists(),
         "lock owner file must be removed after clean shutdown"
     );
 
     let second = start_test_daemon(&data_dir, None).await?;
+    lingering.release();
+    drop(lingering);
     assert!(owner_path.is_file());
     second.shutdown().await;
     Ok(())

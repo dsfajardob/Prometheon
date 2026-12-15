@@ -137,7 +137,6 @@ impl FlowCoordinator {
         graph: FlowGraph,
         cancel: CancellationToken,
     ) -> Result<RunExecutionReport, EngineError> {
-        validate_workspace_for_run(&workspace, &run_id)?;
         self.validate_graph(&graph)?;
 
         let topology = GraphTopology::from_graph(&graph);
@@ -715,23 +714,6 @@ impl FlowCoordinator {
                 .await;
         }
     }
-}
-
-/// Pure validation ensuring a run has an explicit absolute workspace root and a safe single-segment
-/// `run_id`, preventing implicit fallback to the daemon's current directory or path traversal.
-fn validate_workspace_for_run(workspace: &WorkspacePaths, run_id: &RunId) -> Result<(), EngineError> {
-    if workspace.workspace_root.as_os_str().is_empty() || !workspace.workspace_root.is_absolute() {
-        return Err(EngineError::Contract(ContractError::InvalidInput(format!(
-            "run requires an explicit absolute workspace folder, got '{}'",
-            workspace.workspace_root.display()
-        ))));
-    }
-    if workspace.run_dir(run_id).is_none() {
-        return Err(EngineError::Contract(ContractError::InvalidInput(format!(
-            "invalid run_id '{run_id}' for workspace path"
-        ))));
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

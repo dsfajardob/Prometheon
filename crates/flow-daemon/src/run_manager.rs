@@ -639,31 +639,7 @@ fn is_blank_or_relative_path(path: &Path) -> bool {
         || !path.is_absolute()
 }
 
-fn extract_flow_workspace_candidates(flow: &FlowGraph) -> Result<Vec<PathBuf>, DaemonError> {
-    let mut candidates = Vec::new();
-    for node in &flow.nodes {
-        if let NodeKind::Input {
-            value: FlowValue::Workspace(snap),
-        } = &node.kind
-        {
-            if is_blank_or_relative_path(&snap.repo_root) {
-                return Err(DaemonError::Unprocessable(format!(
-                    "workspace folder '{}' must be an explicit absolute directory path",
-                    snap.repo_root.display()
-                )));
-            }
-            candidates.push(snap.repo_root.clone());
-        }
-    }
-    if candidates.is_empty() {
-        return Err(DaemonError::Unprocessable(
-            "run requires an explicit workspace folder; none was provided".to_owned(),
-        ));
-    }
-    Ok(candidates)
-}
-
-async fn validate_workspace_dir(raw: &Path) -> Result<PathBuf, DaemonError> {
+async fn validate_workspace_dir(raw: &Path) -> Result<WorkspacePaths, DaemonError> {
     if is_blank_or_relative_path(raw) {
         return Err(DaemonError::Unprocessable(format!(
             "workspace folder '{}' must be an explicit absolute directory path",
@@ -688,7 +664,30 @@ async fn validate_workspace_dir(raw: &Path) -> Result<PathBuf, DaemonError> {
             canonical.display()
         )));
     }
-    Ok(canonical)
+    let workspace = WorkspacePaths::of(&canonical);
+    match tokio::fs::symlink_metadata(&workspace.root).await {
+        Ok(store_meta) if store_meta.file_type().is_symlink() => {
+            return Err(DaemonError::Unprocessable(format!(
+                "workspace store '{}' must not be a symlink",
+                workspace.root.display()
+            )));
+        }
+        Ok(store_meta) if !store_meta.is_dir() => {
+            return Err(DaemonError::Unprocessable(format!(
+                "workspace store '{}' exists and is not a directory",
+                workspace.root.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(DaemonError::Unprocessable(format!(
+                "cannot inspect workspace store '{}': {err}",
+                workspace.root.display()
+            )));
+        }
+    }
+    Ok(workspace)
 }
 
 /// Manages active flow runs, event replay buffers, 30 Hz coalescing sinks, and cancellation.
@@ -705,7 +704,6 @@ impl RunManager {
     /// Creates a new [`RunManager`] backed by the provided persistence and host-native adapters.
     #[must_use]
     pub fn new(
-        _data_dir: PathBuf,
         max_concurrency: usize,
         db: DaemonDb,
         worktree_driver: Arc<dyn WorktreeDriver>,
@@ -725,56 +723,66 @@ impl RunManager {
     /// Validates `flow` and its explicit workspace folder, persists a `Queued` snapshot, spawns
     /// [`FlowCoordinator`], and immediately returns [`StartRunResponse`].
     pub async fn start_run(&self, flow: FlowGraph) -> Result<StartRunResponse, DaemonError> {
-        let candidates = extract_flow_workspace_candidates(&flow)?;
-        let mut canonical_roots = BTreeSet::new();
-        for candidate in &candidates {
-            canonical_roots.insert(validate_workspace_dir(candidate).await?);
+        let mut raw_candidates = BTreeSet::new();
+        for node in &flow.nodes {
+            if let NodeKind::Input {
+                value: FlowValue::Workspace(snap),
+            } = &node.kind
+            {
+                raw_candidates.insert(snap.repo_root.as_path());
+            }
         }
-        if canonical_roots.len() > 1 {
+        if raw_candidates.is_empty() {
             return Err(DaemonError::Unprocessable(
-                "flow declares multiple distinct workspace folders; launch through a project to select the workspace root".to_owned(),
+                "run requires an explicit workspace folder; none was provided".to_owned(),
             ));
         }
-        let Some(workspace_root) = canonical_roots.into_iter().next() else {
+        let mut resolved: Option<WorkspacePaths> = None;
+        for candidate in raw_candidates {
+            let ws = validate_workspace_dir(candidate).await?;
+            if let Some(prev) = &resolved
+                && prev.workspace_root != ws.workspace_root
+            {
+                return Err(DaemonError::Unprocessable(
+                    "flow declares multiple distinct workspace folders; launch through a project to select the workspace root".to_owned(),
+                ));
+            }
+            resolved = Some(ws);
+        }
+        let Some(workspace) = resolved else {
             return Err(DaemonError::Unprocessable(
                 "run requires an explicit workspace folder; none was provided".to_owned(),
             ));
         };
-        self.start_run_with_options(flow, workspace_root, Arc::clone(&self.harness_adapter))
+        self.start_run_with_options(flow, workspace, Arc::clone(&self.harness_adapter))
             .await
     }
 
-    /// Starts a validated [`FlowGraph`] in `workspace_root` (storing run scratch, logs, and
-    /// worktrees under `<workspace_root>/.prometheon/`) while redirecting harness `workdir` into
-    /// `target_workdir` (e.g., `root_path` or `asset_output_subdir`).
+    /// Starts a [`FlowGraph`] in `workspace_root` (validating the workspace once and storing run
+    /// scratch, logs, and worktrees under `<workspace_root>/.prometheon/`) while redirecting
+    /// harness `workdir` into `target_workdir` (e.g., `root_path` or `asset_output_subdir`).
     pub async fn start_run_with_workdir(
         &self,
         flow: FlowGraph,
         workspace_root: PathBuf,
         target_workdir: PathBuf,
     ) -> Result<StartRunResponse, DaemonError> {
+        let workspace = validate_workspace_dir(&workspace_root).await?;
         let adapter: Arc<dyn HarnessAdapter> = Arc::new(ProjectWorkdirHarnessAdapter {
             inner: Arc::clone(&self.harness_adapter),
             target_workdir,
         });
-        self.start_run_with_options(flow, workspace_root, adapter)
+        self.start_run_with_options(flow, workspace, adapter)
             .await
     }
 
     async fn start_run_with_options(
         &self,
         flow: FlowGraph,
-        raw_workspace_root: PathBuf,
+        workspace: WorkspacePaths,
         harness_adapter: Arc<dyn HarnessAdapter>,
     ) -> Result<StartRunResponse, DaemonError> {
-        let workspace_root = validate_workspace_dir(&raw_workspace_root).await?;
         let run_id = RunId::new(uuid::Uuid::new_v4().to_string());
-        let workspace = WorkspacePaths::of(&workspace_root);
-        if workspace.run_dir(&run_id).is_none() {
-            return Err(DaemonError::Unprocessable(format!(
-                "invalid run_id '{run_id}' for workspace path"
-            )));
-        }
         let started_at_ms = now_unix_ms();
 
         let cancel = CancellationToken::new();
@@ -811,7 +819,7 @@ impl RunManager {
             }
         }
 
-        ensure_workspace_git_exclude(&workspace_root).await?;
+        ensure_workspace_git_exclude(&workspace.workspace_root).await?;
 
         self.db
             .insert_run(&run_id, &flow, RunStatus::Queued, started_at_ms)

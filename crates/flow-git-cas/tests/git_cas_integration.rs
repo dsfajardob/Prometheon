@@ -18,7 +18,7 @@ use flow_contracts::{
 use flow_git_cas::{
     FsAssetStore, GitWorktreeDriver, WorktreeLease, get_lease, init_worktree_leases_schema,
     list_expired_leases, list_leases_for_run, now_unix_ms, parse_producer_node_from_ref,
-    sanitize_path_segment, upsert_lease, validate_blake3_hash, validate_hidden_ref,
+    upsert_lease, validate_blake3_hash, validate_hidden_ref,
 };
 use sqlx::{
     SqlitePool,
@@ -274,7 +274,6 @@ async fn parallel_worktree_isolation_and_hidden_ref_checkpoints() -> TestResult 
     let pool = create_wal_sqlite_pool(&data_dir.path().join("flow.db")).await?;
     let store = Arc::new(FsAssetStore::new(data_dir.path()));
     let driver = Arc::new(GitWorktreeDriver::new(
-        data_dir.path().to_path_buf(),
         pool.clone(),
         Arc::clone(&store) as Arc<dyn AssetStore>,
     ));
@@ -415,7 +414,7 @@ async fn checkpoint_and_rollback_restores_exact_iteration_state() -> TestResult 
 
     let pool = create_wal_sqlite_pool(&data_dir.path().join("flow.db")).await?;
     let store: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(data_dir.path()));
-    let driver = GitWorktreeDriver::new(data_dir.path().to_path_buf(), pool, store);
+    let driver = GitWorktreeDriver::new(pool, store);
 
     let run_id = RunId::from("run_rollback");
     let node_id = NodeId::from("coder");
@@ -483,8 +482,7 @@ async fn lease_persistence_release_and_prune_expired_leases() -> TestResult {
     init_worktree_leases_schema(&pool).await?;
 
     let store: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(data_dir.path()));
-    let driver = GitWorktreeDriver::new(data_dir.path().to_path_buf(), pool.clone(), store)
-        .with_lease_ttl_ms(60_000);
+    let driver = GitWorktreeDriver::new(pool.clone(), store).with_lease_ttl_ms(60_000);
 
     let run_id = RunId::from("run_leases");
     let node_a = NodeId::from("node_a");
@@ -583,23 +581,7 @@ async fn lease_persistence_release_and_prune_expired_leases() -> TestResult {
 }
 
 #[test]
-fn pure_helpers_sanitize_and_validate_inputs() {
-    assert_eq!(sanitize_path_segment("run-1"), "run-1");
-    assert_eq!(sanitize_path_segment("branch_a.v2"), "branch_a.v2");
-
-    let escaped = sanitize_path_segment("../escape/path");
-    assert!(!escaped.contains(".."));
-    assert!(!escaped.contains('/'));
-    assert!(!escaped.contains('\\'));
-
-    // Distinct unsafe IDs must not collide.
-    assert_ne!(
-        sanitize_path_segment("a/b"),
-        sanitize_path_segment("a:b")
-    );
-    assert!(!sanitize_path_segment("").is_empty());
-    assert!(!sanitize_path_segment("..").contains(".."));
-
+fn pure_helpers_validate_inputs() {
     assert!(validate_hidden_ref("refs/flows/run1/node_a/iter_1").is_ok());
     assert!(validate_hidden_ref("refs/heads/main").is_err());
     assert!(validate_hidden_ref("heads/main").is_err());
