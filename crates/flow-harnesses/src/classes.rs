@@ -44,6 +44,83 @@ pub(crate) const fn effort_cli_value(effort: EffortLevel) -> &'static str {
     }
 }
 
+pub(crate) fn trimmed_model(invocation: &AgentInvocation) -> Option<&str> {
+    invocation
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+pub(crate) fn push_optional_flags(
+    args: &mut Vec<String>,
+    invocation: &AgentInvocation,
+    effort_flag: &str,
+    system_prompt_flag: &str,
+) {
+    if let Some(model) = trimmed_model(invocation) {
+        args.push("--model".to_owned());
+        args.push(model.to_owned());
+    }
+    if let Some(level) = invocation.effort {
+        args.push(effort_flag.to_owned());
+        args.push(effort_cli_value(level).to_owned());
+    }
+    if !invocation.system_prompt.trim().is_empty() {
+        args.push(system_prompt_flag.to_owned());
+        args.push(invocation.system_prompt.clone());
+    }
+}
+
+macro_rules! impl_cli_harness_backend {
+    (
+        impl CliHarnessBackend for $ty:ty {
+            $($body:tt)*
+        }
+    ) => {
+        #[async_trait::async_trait]
+        impl CliHarnessBackend for $ty {
+            $($body)*
+
+            fn build_agent_invocation_args(
+                &self,
+                model: &str,
+                effort: Option<flow_contracts::EffortLevel>,
+                system_prompt: &str,
+                rendered_main_prompt: &str,
+                _capabilities: &[String],
+            ) -> Vec<String> {
+                self.build_invocation(&$crate::classes::legacy_invocation(
+                    model,
+                    effort,
+                    system_prompt,
+                    rendered_main_prompt,
+                ))
+                .args
+            }
+
+            async fn execute_personalized_command(
+                &self,
+                agent_id: &flow_contracts::AgentId,
+                command: &str,
+                extra_args: Option<&str>,
+                resolved_binary: Option<&std::path::Path>,
+            ) -> flow_contracts::ContractResult<flow_contracts::ExecuteHarnessCommandResponse> {
+                $crate::classes::execute_backend_command(
+                    self,
+                    agent_id,
+                    command,
+                    extra_args,
+                    resolved_binary,
+                )
+                .await
+            }
+        }
+    };
+}
+
+pub(crate) use impl_cli_harness_backend;
+
 pub(crate) fn legacy_invocation(
     model: &str,
     effort: Option<EffortLevel>,
@@ -366,7 +443,7 @@ pub fn all_harness_descriptors() -> Vec<HarnessClassDescriptor> {
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::ALL_CLI_PROVIDERS;
+    use flow_contracts::{ALL_CLI_PROVIDERS, EnvChanges, HarnessCommandLine};
 
     use super::*;
 
@@ -453,6 +530,212 @@ mod tests {
                 &[],
             );
             assert_eq!(legacy_args, cmd.args);
+        }
+    }
+
+    #[test]
+    fn golden_invocations_preserve_args_byte_for_byte_across_all_harnesses() {
+        struct GoldenCase {
+            backend: Arc<dyn CliHarnessBackend>,
+            expected_program: &'static str,
+            model: &'static str,
+            effort: EffortLevel,
+            system_prompt: &'static str,
+            blank_model: &'static str,
+            blank_system_prompt: &'static str,
+            prompt: &'static str,
+            expected_full_args: &'static [&'static str],
+            expected_minimal_args: &'static [&'static str],
+        }
+
+        let cases = [
+            GoldenCase {
+                backend: Arc::new(AntigravityHarness),
+                expected_program: "agy",
+                model: " model-a ",
+                effort: EffortLevel::Max,
+                system_prompt: "Follow DESIGN.md.\n",
+                blank_model: "  ",
+                blank_system_prompt: " \n\t ",
+                prompt: "Generate hero banner.",
+                expected_full_args: &[
+                    "--print",
+                    "--model",
+                    "model-a",
+                    "--effort",
+                    "max",
+                    "--system-prompt",
+                    "Follow DESIGN.md.\n",
+                    "Generate hero banner.",
+                ],
+                expected_minimal_args: &["--print", "Generate hero banner."],
+            },
+            GoldenCase {
+                backend: Arc::new(ClaudeCodeHarness),
+                expected_program: "claude",
+                model: " model-b ",
+                effort: EffortLevel::High,
+                system_prompt: "You are a disciplined Rust engineer.\n",
+                blank_model: "   ",
+                blank_system_prompt: "  \n ",
+                prompt: "Generate a concise summary deliverable.",
+                expected_full_args: &[
+                    "--print",
+                    "--output-format",
+                    "json",
+                    "--model",
+                    "model-b",
+                    "--effort",
+                    "high",
+                    "--append-system-prompt",
+                    "You are a disciplined Rust engineer.\n",
+                    "Generate a concise summary deliverable.",
+                ],
+                expected_minimal_args: &[
+                    "--print",
+                    "--output-format",
+                    "json",
+                    "Generate a concise summary deliverable.",
+                ],
+            },
+            GoldenCase {
+                backend: Arc::new(CodexHarness),
+                expected_program: "codex",
+                model: " model-c ",
+                effort: EffortLevel::Medium,
+                system_prompt: "Keep functions pure.",
+                blank_model: "",
+                blank_system_prompt: "  ",
+                prompt: "Refactor scheduler.",
+                expected_full_args: &[
+                    "exec",
+                    "--json",
+                    "--model",
+                    "model-c",
+                    "-c",
+                    "model_reasoning_effort=\"medium\"",
+                    "Keep functions pure.\n\nRefactor scheduler.",
+                ],
+                expected_minimal_args: &["exec", "--json", "Refactor scheduler."],
+            },
+            GoldenCase {
+                backend: Arc::new(PiHarness),
+                expected_program: "pi",
+                model: " model-d ",
+                effort: EffortLevel::Low,
+                system_prompt: "Be concise.",
+                blank_model: " ",
+                blank_system_prompt: "",
+                prompt: "Audit module.",
+                expected_full_args: &[
+                    "--print",
+                    "--model",
+                    "model-d",
+                    "--thinking",
+                    "low",
+                    "--system-prompt",
+                    "Be concise.",
+                    "Audit module.",
+                ],
+                expected_minimal_args: &["--print", "Audit module."],
+            },
+            GoldenCase {
+                backend: Arc::new(OpenCodeHarness),
+                expected_program: "opencode",
+                model: " model-e ",
+                effort: EffortLevel::High,
+                system_prompt: "Prefer small functions.",
+                blank_model: "",
+                blank_system_prompt: "  ",
+                prompt: "Implement parser.",
+                expected_full_args: &[
+                    "run",
+                    "--format",
+                    "json",
+                    "--model",
+                    "model-e",
+                    "--effort",
+                    "high",
+                    "--system-prompt",
+                    "Prefer small functions.",
+                    "Implement parser.",
+                ],
+                expected_minimal_args: &["run", "--format", "json", "Implement parser."],
+            },
+            GoldenCase {
+                backend: Arc::new(HermesHarness),
+                expected_program: "hermes",
+                model: " model-f ",
+                effort: EffortLevel::High,
+                system_prompt: "Stay deterministic.",
+                blank_model: "  ",
+                blank_system_prompt: "\t",
+                prompt: "Check invariants.",
+                expected_full_args: &[
+                    "chat",
+                    "--model",
+                    "model-f",
+                    "--effort",
+                    "high",
+                    "--system-prompt",
+                    "Stay deterministic.",
+                    "--query",
+                    "Check invariants.",
+                ],
+                expected_minimal_args: &["chat", "--query", "Check invariants."],
+            },
+        ];
+
+        assert_eq!(cases.len(), ALL_CLI_PROVIDERS.len());
+
+        for case in cases {
+            let full_cmd = case.backend.build_invocation(&legacy_invocation(
+                case.model,
+                Some(case.effort),
+                case.system_prompt,
+                case.prompt,
+            ));
+            let expected_full: Vec<String> = case
+                .expected_full_args
+                .iter()
+                .map(|arg| (*arg).to_owned())
+                .collect();
+            assert_eq!(
+                full_cmd,
+                HarnessCommandLine {
+                    program: case.expected_program.to_owned(),
+                    args: expected_full,
+                    env: EnvChanges::default(),
+                    scratch_files: Vec::new(),
+                    stdin: None,
+                },
+                "full golden invocation mismatch for {}",
+                case.backend.class_name()
+            );
+
+            let minimal_cmd = case.backend.build_invocation(&legacy_invocation(
+                case.blank_model,
+                None,
+                case.blank_system_prompt,
+                case.prompt,
+            ));
+            let expected_minimal: Vec<String> = case
+                .expected_minimal_args
+                .iter()
+                .map(|arg| (*arg).to_owned())
+                .collect();
+            assert_eq!(
+                minimal_cmd,
+                HarnessCommandLine {
+                    program: case.expected_program.to_owned(),
+                    args: expected_minimal,
+                    env: EnvChanges::default(),
+                    scratch_files: Vec::new(),
+                    stdin: None,
+                },
+                "minimal golden invocation mismatch for {}",
+                case.backend.class_name()
+            );
         }
     }
 

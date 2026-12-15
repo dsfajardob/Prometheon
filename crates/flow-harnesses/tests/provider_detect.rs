@@ -6,18 +6,19 @@
 )]
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use flow_contracts::{
-    ALL_CLI_PROVIDERS, AgentInvocation, CliProviderDetector, CliProviderId, ConversationMode,
-    DetectedProvider, EffortLevel, NodeId, QuotaStatus, RawLogChunk, RunId, TokenUsage,
-    ToolPermissions, static_catalog_models,
+    ALL_CLI_PROVIDERS, AgentInvocation, CliHarnessBackend, CliProviderDetector, CliProviderId,
+    ConversationMode, DetectedProvider, EffortLevel, HarnessAdapter, HarnessRequest, NodeId,
+    QuotaStatus, RawLogChunk, RunId, TokenUsage, ToolPermissions, static_catalog_models,
 };
 use flow_harnesses::{
-    ClaudeCodeHarness, DEFAULT_CACHE_TTL, HarnessInvocationRequest, HeadlessHarnessAdapter,
-    HostCliProviderDetector, is_process_alive,
+    ClaudeCodeHarness, DEFAULT_CACHE_TTL, HeadlessHarnessAdapter, HostCliProviderDetector,
+    is_process_alive,
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -389,27 +390,29 @@ async fn single_agent_invocation_against_fake_cli_writes_deliverable_and_reports
         working_dir: workdir.clone(),
         extra_dirs: Vec::new(),
         mcp_servers: Vec::new(),
-        scratch_dir,
+        scratch_dir: scratch_dir.clone(),
         extra_args: Vec::new(),
+    };
+
+    let req = HarnessRequest {
+        run_id: RunId::from("run-single-agent"),
+        node_id: NodeId::from("worker"),
+        iteration: 1,
+        cli_bin: claude_bin.to_string_lossy().into_owned(),
+        args_template: ClaudeCodeHarness.build_invocation(&invocation).args,
+        prompt_template: String::new(),
+        output_globs: vec!["outputs/**/*.md".to_owned()],
+        workdir: workdir.clone(),
+        scratch_dir,
+        log_file,
+        inputs: BTreeMap::new(),
+        env_overrides: BTreeMap::new(),
     };
 
     let (log_tx, _log_rx) = mpsc::channel::<RawLogChunk>(64);
     let adapter = HeadlessHarnessAdapter::default();
     let outcome = adapter
-        .execute_invocation(
-            &ClaudeCodeHarness,
-            HarnessInvocationRequest {
-                run_id: RunId::from("run-single-agent"),
-                node_id: NodeId::from("worker"),
-                iteration: 1,
-                resolved_binary: Some(claude_bin),
-                invocation,
-                output_globs: vec!["outputs/**/*.md".to_owned()],
-                log_file,
-            },
-            log_tx,
-            CancellationToken::new(),
-        )
+        .execute(req, log_tx, CancellationToken::new())
         .await?;
 
     assert_eq!(outcome.exit_code, 0);

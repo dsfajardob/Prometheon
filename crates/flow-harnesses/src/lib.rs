@@ -31,6 +31,4 @@ pub use provider_detect::{
     DEFAULT_CACHE_TTL, DEFAULT_CACHE_TTL_SECS, DEFAULT_PROBE_TIMEOUT, DEFAULT_PROBE_TIMEOUT_MS,
     HostCliProviderDetector, extract_version_line,
 };
-pub use runner::{
-    DEFAULT_GRACE_PERIOD_MS, HarnessError, HarnessInvocationRequest, HeadlessHarnessAdapter,
-};
+pub use runner::{DEFAULT_GRACE_PERIOD_MS, HarnessError, HeadlessHarnessAdapter};

@@ -912,13 +912,13 @@ async fn run_project_flow(
         effective_brief.trim()
     };
 
-    let trimmed_model = model.trim();
     let invocation = AgentInvocation {
-        model: (!trimmed_model.is_empty()).then(|| trimmed_model.to_owned()),
+        model: (!model.is_empty()).then(|| model.to_owned()),
         effort,
         system_prompt: composed_system.rendered,
         prompt: task_prompt.to_owned(),
         conversation: ConversationMode::Fresh,
+        // A later task fills `permissions`, `working_dir`, and `scratch_dir`.
         permissions: tools.clone(),
         working_dir: project.root_path.clone(),
         extra_dirs: Vec::new(),
