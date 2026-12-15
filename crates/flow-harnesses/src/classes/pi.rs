@@ -1,6 +1,6 @@
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, HarnessCommandLine, HarnessId, HarnessStreamEvent,
-    StreamSource,
+    AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine, HarnessId,
+    HarnessStreamEvent, StreamSource,
 };
 
 use super::{impl_cli_harness_backend, push_optional_flags};
@@ -36,6 +36,13 @@ impl_cli_harness_backend! {
             ]
         }
 
+        fn harness_capabilities(&self) -> HarnessCapabilities {
+            HarnessCapabilities {
+                system_prompt: true,
+                ..HarnessCapabilities::default()
+            }
+        }
+
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["--print".to_owned()];
             push_optional_flags(&mut args, invocation, "--thinking", "--system-prompt");
@@ -51,5 +58,20 @@ impl_cli_harness_backend! {
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
             parse_generic_stream_line(line, source)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PiHarness;
+    use crate::classes::tests::assert_caps_match;
+
+    #[test]
+    fn pi_capabilities_match_behavior() {
+        assert_caps_match(
+            &PiHarness,
+            include_str!("../../../../tests/fixtures/streams/pi.txt"),
+            &[],
+        );
     }
 }

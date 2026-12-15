@@ -8,7 +8,7 @@
   "harness_class": "ClaudeCodeHarness",
   "provider": "ClaudeCode",
   "model": "claude-sonnet-4-6",
-  "effort": "High",
+  "effort": "high",
   "system_prompt": "You are a senior React 19 + TypeScript 7 frontend engineer. Follow Prometheon UI rules: sober matte carbon surfaces (#0b0b0d / #121215 / border-zinc-800), plain user-first language over engine jargon, visible node output badges, progressive disclosure, strict specta contracts, and zero any/unsafe casts.",
   "main_prompt": "Implement the frontend requirement for {{project.name}} inside {{project.root_path}}:\n\n{{brief}}\n\nVerify typechecks and tests pass.",
   "output_contract": {

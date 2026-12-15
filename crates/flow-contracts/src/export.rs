@@ -26,10 +26,11 @@ use crate::{
     FlowTurnDef,
     FlowValue,
     FolderAccessMode, FsDirectoryEntry, FsShortcut, GateDecision, GateId, GateKind, GitIdentity,
-    GitSnapshot, HarnessCapabilities, HarnessClassDescriptor, HarnessCommandDef,
+    GitSnapshot, HarnessCapabilities, HarnessCommandDef,
     HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec,
     HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef,
-    HarnessReportSection, HarnessStreamEvent, InvocationBudgets, LimitKind, LinkedFolder,
+    HarnessOverview, HarnessReportSection, HarnessStreamEvent, InvocationBudgets, LimitKind,
+    LinkedFolder,
     LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec, MergeCardRequest,
     MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus,
     OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence, OutputFinding,
@@ -179,7 +180,6 @@ pub fn collect_types() -> Types {
         // SPEC-004: CLI Harness Classes, Config Files, Personalized Commands & Turn-Aware Flows
         .register::<AgentBackingKind>()
         .register::<HarnessCommandSpec>()
-        .register::<HarnessClassDescriptor>()
         .register::<HarnessId>()
         .register::<HarnessCapabilities>()
         .register::<HarnessDescriptor>()
@@ -193,6 +193,7 @@ pub fn collect_types() -> Types {
         .register::<HarnessCommandOutput>()
         .register::<LoginState>()
         .register::<HarnessDetection>()
+        .register::<HarnessOverview>()
         .register::<ReportTone>()
         .register::<ReportFact>()
         .register::<ReportMeter>()

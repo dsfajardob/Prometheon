@@ -6,7 +6,7 @@
 )]
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -18,9 +18,10 @@ use axum::{
 };
 use flow_contracts::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
-    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, FieldValidationError, FlowConfigFile,
-    FlowEngineBackend, FlowGraph, HarnessClassDescriptor, HarnessCommandReport, HarnessId,
-    HarnessRegistry, OutputContract, RunHarnessCommandRequest, now_utc_ms,
+    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, DetectedProvider, FieldValidationError,
+    FlowConfigFile, FlowEngineBackend, FlowGraph, HarnessCommandReport, HarnessDescriptor,
+    HarnessDetection, HarnessId, HarnessOverview, HarnessRegistry, LoginState, OutputContract,
+    RunHarnessCommandRequest, now_utc_ms,
 };
 use flow_engine::TurnRoundFlowEngine;
 use flow_harnesses::{
@@ -763,31 +764,42 @@ pub fn harness_templates_router() -> Router<AppState> {
         .route("/agents/{id}/config-file", get(get_agent_config_file))
 }
 
-async fn list_harnesses(State(state): State<AppState>) -> Json<Vec<HarnessClassDescriptor>> {
-    let descriptors = state
-        .harness_registry
-        .all()
+fn build_harness_overviews(
+    descriptors: Vec<HarnessDescriptor>,
+    cached: Vec<DetectedProvider>,
+) -> Vec<HarnessOverview> {
+    let cached_by_id: HashMap<HarnessId, DetectedProvider> = cached
         .into_iter()
-        .map(|backend| {
-            let id = backend.harness_id();
-            let merged = state.harness_registry.descriptor(&id);
-            HarnessClassDescriptor {
-                provider: id,
-                class_name: backend.class_name().to_owned(),
-                display_name: merged.as_ref().map_or_else(
-                    || backend.display_name().to_owned(),
-                    |d| d.display_name.clone(),
-                ),
-                binary_name: merged.as_ref().map_or_else(
-                    || backend.binary_name().to_owned(),
-                    |d| d.binary_name.clone(),
-                ),
-                capabilities: backend.capabilities(),
-                commands: merged.map(|d| d.commands).unwrap_or_default(),
+        .map(|provider| (provider.id.clone(), provider))
+        .collect();
+
+    descriptors
+        .into_iter()
+        .map(|descriptor| {
+            let (installed, version, resolved_path) = cached_by_id
+                .get(&descriptor.harness_id)
+                .map_or((false, None, None), |found| {
+                    (found.installed, found.version.clone(), found.resolved_path.clone())
+                });
+            let detection = HarnessDetection {
+                harness_id: descriptor.harness_id.clone(),
+                installed,
+                version,
+                resolved_path,
+                login: LoginState::Unknown,
+            };
+            HarnessOverview {
+                descriptor,
+                detection,
             }
         })
-        .collect();
-    Json(descriptors)
+        .collect()
+}
+
+async fn list_harnesses(State(state): State<AppState>) -> Json<Vec<HarnessOverview>> {
+    let descriptors = state.harness_registry.descriptors();
+    let cached = state.provider_cache.get().await;
+    Json(build_harness_overviews(descriptors, cached))
 }
 
 async fn seed_default_agents(

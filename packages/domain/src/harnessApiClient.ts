@@ -12,11 +12,15 @@ import type {
   FlowId,
   FlowInputBindingDef,
   FlowLoopBindingDef,
-  HarnessClassDescriptor,
+  HarnessCapabilities,
   HarnessCommandReport,
   HarnessCommandSpec,
+  HarnessDescriptor,
+  HarnessDetection,
   HarnessId,
+  HarnessOverview,
   HarnessReportSection,
+  LoginState,
   ReportFact,
   ReportMeter,
   ReportTone,
@@ -58,12 +62,13 @@ import {
   fetchJson,
   fetchVoid,
   normalizeBaseUrl,
+  parseHarnessModelDef,
   parseOutputKind,
   Spec002ApiError,
 } from './wireHelpers';
 
 export interface HarnessConfigApiClient {
-  listHarnesses(): Promise<HarnessClassDescriptor[]>;
+  listHarnesses(): Promise<HarnessOverview[]>;
   seedDefaultAgents(): Promise<AgentProfile[]>;
   getAgentConfigFile(agentId: AgentId): Promise<AgentConfigFileDocument>;
   runHarnessCommand(
@@ -133,17 +138,55 @@ function parseHarnessCommandSpec(
   };
 }
 
-function parseHarnessClassDescriptor(
+function parseHarnessCapabilities(
   value: unknown,
   field: string,
-): HarnessClassDescriptor {
+): HarnessCapabilities {
   const rec = expectRecord(value, field);
   return {
-    provider: parseHarnessId(rec['provider'], `${field}.provider`),
-    class_name: expectString(rec['class_name'], `${field}.class_name`),
+    structured_stream: expectBoolean(
+      rec['structured_stream'],
+      `${field}.structured_stream`,
+    ),
+    system_prompt: expectBoolean(
+      rec['system_prompt'],
+      `${field}.system_prompt`,
+    ),
+    resume: expectBoolean(rec['resume'], `${field}.resume`),
+    fork: expectBoolean(rec['fork'], `${field}.fork`),
+    reasoning_stream: expectBoolean(
+      rec['reasoning_stream'],
+      `${field}.reasoning_stream`,
+    ),
+    mcp: expectBoolean(rec['mcp'], `${field}.mcp`),
+    sub_agents: expectBoolean(rec['sub_agents'], `${field}.sub_agents`),
+    plan_windows: expectBoolean(rec['plan_windows'], `${field}.plan_windows`),
+    list_models: expectBoolean(rec['list_models'], `${field}.list_models`),
+    asset_generation: expectBoolean(
+      rec['asset_generation'],
+      `${field}.asset_generation`,
+    ),
+  };
+}
+
+function parseLoginState(value: unknown, field: string): LoginState {
+  if (value === 'signed_in' || value === 'signed_out' || value === 'unknown') {
+    return value;
+  }
+  throw new Error(`Invalid LoginState for ${field}`);
+}
+
+function parseHarnessDescriptor(
+  value: unknown,
+  field: string,
+): HarnessDescriptor {
+  const rec = expectRecord(value, field);
+  return {
+    harness_id: parseHarnessId(rec['harness_id'], `${field}.harness_id`),
+    harness_class: expectString(rec['harness_class'], `${field}.harness_class`),
     display_name: expectString(rec['display_name'], `${field}.display_name`),
     binary_name: expectString(rec['binary_name'], `${field}.binary_name`),
-    capabilities: expectStringArray(
+    capabilities: parseHarnessCapabilities(
       rec['capabilities'],
       `${field}.capabilities`,
     ),
@@ -151,6 +194,70 @@ function parseHarnessClassDescriptor(
       (item, idx) =>
         parseHarnessCommandSpec(item, `${field}.commands[${String(idx)}]`),
     ),
+    models: expectArray(rec['models'], `${field}.models`).map((item, idx) =>
+      parseHarnessModelDef(item, `${field}.models[${String(idx)}]`),
+    ),
+    ...(rec['default_model'] !== undefined
+      ? {
+          default_model: expectNullableString(
+            rec['default_model'],
+            `${field}.default_model`,
+          ),
+        }
+      : {}),
+    ...(rec['install_hint'] !== undefined
+      ? {
+          install_hint: expectNullableString(
+            rec['install_hint'],
+            `${field}.install_hint`,
+          ),
+        }
+      : {}),
+    ...(rec['checked_versions'] !== undefined
+      ? {
+          checked_versions: expectNullableString(
+            rec['checked_versions'],
+            `${field}.checked_versions`,
+          ),
+        }
+      : {}),
+  };
+}
+
+function parseHarnessDetection(
+  value: unknown,
+  field: string,
+): HarnessDetection {
+  const rec = expectRecord(value, field);
+  return {
+    harness_id: parseHarnessId(rec['harness_id'], `${field}.harness_id`),
+    installed: expectBoolean(rec['installed'], `${field}.installed`),
+    ...(rec['version'] !== undefined
+      ? { version: expectNullableString(rec['version'], `${field}.version`) }
+      : {}),
+    ...(rec['resolved_path'] !== undefined
+      ? {
+          resolved_path: expectNullableString(
+            rec['resolved_path'],
+            `${field}.resolved_path`,
+          ),
+        }
+      : {}),
+    login: parseLoginState(rec['login'], `${field}.login`),
+  };
+}
+
+export function parseHarnessOverview(
+  value: unknown,
+  field: string = 'HarnessOverview',
+): HarnessOverview {
+  const rec = expectRecord(value, field);
+  return {
+    descriptor: parseHarnessDescriptor(
+      rec['descriptor'],
+      `${field}.descriptor`,
+    ),
+    detection: parseHarnessDetection(rec['detection'], `${field}.detection`),
   };
 }
 
@@ -530,16 +637,13 @@ export function createHarnessConfigApiClient(
   const normalizedBase = normalizeBaseUrl(baseUrl);
 
   return {
-    listHarnesses(): Promise<HarnessClassDescriptor[]> {
+    listHarnesses(): Promise<HarnessOverview[]> {
       return fetchJson(
         `${normalizedBase}/api/harnesses`,
         { method: 'GET' },
         (raw) =>
-          expectArray(raw, 'HarnessClassDescriptor[]').map((item, idx) =>
-            parseHarnessClassDescriptor(
-              item,
-              `HarnessClassDescriptor[${String(idx)}]`,
-            ),
+          expectArray(raw, 'HarnessOverview[]').map((item, idx) =>
+            parseHarnessOverview(item, `HarnessOverview[${String(idx)}]`),
           ),
       );
     },

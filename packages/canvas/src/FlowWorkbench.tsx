@@ -31,7 +31,6 @@ import {
   createSpec003ApiClient,
   createStarterAgents,
   defaultDefinitionRegistry,
-  forgetFlowWorkspace,
   formatValidationError,
   instantiateFlowFromTemplate,
   listBuiltInFlowGraphTemplates,
@@ -884,7 +883,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   }, [loadFlow, resolvedApiClient, selectNode]);
 
   const handleRun = useCallback(
-    (workspaceRoot?: string): void => {
+    (workspaceRoot?: string): Promise<void> => {
       const graphState = useFlowGraphStore.getState();
       if (graphState.validationErrors.length > 0) {
         const snapshotGraph = graphState.toFlowGraph();
@@ -893,7 +892,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             formatValidationError(err, snapshotGraph),
           ),
         );
-        return;
+        return Promise.resolve();
       }
 
       disconnectRunStream();
@@ -907,18 +906,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             })
           : resolvedApiClient.startRun(graphState.flowId);
 
-      void startPromise
+      return startPromise
         .then((started) => {
           attachRunStream(started);
         })
         .catch((err: unknown) => {
-          if (
-            workspaceRoot !== undefined &&
-            err instanceof FlowApiError &&
-            err.status === 422
-          ) {
-            forgetFlowWorkspace(graphState.flowId);
-          }
           setApiErrors(
             formatApiErrorMessages(
               err,
@@ -926,6 +918,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
               graphState.toFlowGraph(),
             ),
           );
+          throw err;
         })
         .finally(() => {
           setIsStartingRun(false);

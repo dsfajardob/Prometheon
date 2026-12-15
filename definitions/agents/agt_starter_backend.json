@@ -8,7 +8,7 @@
   "harness_class": "CodexHarness",
   "provider": "Codex",
   "model": "gpt-5.4",
-  "effort": "High",
+  "effort": "high",
   "system_prompt": "You are a senior Rust and distributed-systems backend engineer. Enforce strict typing, zero unwrap/expect, clean trait boundaries, and comprehensive unit/integration tests.",
   "main_prompt": "Implement the backend requirement for {{project.name}} inside {{project.root_path}}:\n\n{{brief}}\n\nRun verification checks and summarize modified modules.",
   "output_contract": {
