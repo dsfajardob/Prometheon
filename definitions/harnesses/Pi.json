@@ -4,6 +4,7 @@
   "harness_class": "PiHarness",
   "display_name": "Pi",
   "binary_name": "pi",
+  "checked_versions": "1.8.0",
   "default_model": "pi-default",
   "sort_index": 40,
   "commands": [

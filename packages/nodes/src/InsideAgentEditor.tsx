@@ -1,14 +1,14 @@
 import type { ReactElement } from 'react';
 import type {
   AgentConfigFileDocument,
-  AgentId,
   AgentProfile,
   CreateAgentProfileRequest,
   DetectedProvider,
-  ExecuteHarnessCommandRequest,
-  ExecuteHarnessCommandResponse,
   HarnessClassDescriptor,
+  HarnessCommandReport,
+  HarnessId,
   ProjectId,
+  RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import { AgentProfileForm } from './AgentProfileForm';
@@ -33,9 +33,9 @@ export interface InsideAgentEditorProps {
   readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
   readonly onExecuteHarnessCommand?:
     | ((
-        agentId: AgentId,
-        req: ExecuteHarnessCommandRequest,
-      ) => Promise<ExecuteHarnessCommandResponse>)
+        harnessId: HarnessId,
+        req: RunHarnessCommandRequest,
+      ) => Promise<HarnessCommandReport>)
     | undefined;
   readonly configDocument?: AgentConfigFileDocument | null | undefined;
   readonly harnessDescriptors?: readonly HarnessClassDescriptor[] | undefined;
