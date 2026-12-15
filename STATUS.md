@@ -15,10 +15,10 @@ Checkout: `epic/EPC-001-workers`. E00 is closed. The pilot (Phase 1) has started
 - Done in EPC-001 by the orchestrator: `AppSettings` (`crates/flow-contracts/src/settings.rs`), empty `agent_profile_rules.rs` wired into `flow-engine` (`de1b991`).
 - Then (plan §7.2): EPC-002 003 005 004 009 007 008 012 011 013 006 018 016 015 010 014 017 019 020 021 022.
 
-## Phase 0 results (2026-12-15)
-- Tooling works after small fixes of mine: `agy-run.sh` argument bug (`02f9268`); the flash tier named a model the installed `agy` lacks and now runs on `gemini-4-neon:low` (`7434bc3`); `capture.sh` accepts relative paths.
-- Coverage (by script): all 22 epics and 151 features of `product-decomposition/` are in the plan; 120 kept with task rows, 31 discarded with reasons (§4). The progress files' 122 "implemented" claims point at another codebase and count for nothing.
-- Storage: E00's code keeps all agent work in the workspace (`.worktrees/_orchestration/phase0/HC8-CODE.md`). Every epic's §5.1 row ends with its HC8 ruling; FTR-TRIAL and FTR-LAB are reworked (`phase0/HC8-FEATURES.md`).
+## Phase 0 results (2026-12-15, details in Git history of this file)
+- Tooling works after small fixes of mine (`02f9268`, `7434bc3`); the flash tier runs on `gemini-4-neon:low` because the installed `agy` has no `gemini-3-flash`.
+- Coverage: all 22 epics and 151 features of `product-decomposition/` are in the plan (120 kept with task rows, 31 discarded with reasons); the progress files' claims point at another codebase and count for nothing.
+- Storage: E00 keeps all agent work in the workspace; every epic's §5.1 row ends with its HC8 ruling (`.worktrees/_orchestration/phase0/`).
 - About 30 source files exceed 800 lines (largest: `FlowCanvas.tsx` 6951, `coordinator.rs` 4536).
 
 ## Quota ledger (Antigravity, Gemini models)
