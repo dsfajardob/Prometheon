@@ -918,8 +918,11 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
     assert_eq!(details.summary.total_tokens.input_tokens, 210);
     assert_eq!(details.summary.total_tokens.output_tokens, 75);
 
-    // Deliverable materialized directly inside project.root_path, zero orchestrator clutter!
-    assert_eq!(dir_entry_names(&project_dir)?, vec!["agent-output.md"]);
+    // Deliverable materialized inside project.root_path alongside `.prometheon/` workspace store!
+    assert_eq!(
+        dir_entry_names(&project_dir)?,
+        vec![".prometheon", "agent-output.md"]
+    );
     let deliverable = tokio::fs::read_to_string(project_dir.join("agent-output.md")).await?;
     assert!(deliverable.contains("- Model: claude-sonnet-4-6"));
     assert!(deliverable.contains("- Effort: high"));
@@ -1053,7 +1056,10 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
             .await?;
     assert_eq!(asset_details.summary.status, RunStatus::Succeeded);
 
-    assert_eq!(dir_entry_names(&asset_project_dir)?, vec!["generated-assets"]);
+    assert_eq!(
+        dir_entry_names(&asset_project_dir)?,
+        vec![".prometheon", "generated-assets"]
+    );
     let asset_output_path = asset_project_dir
         .join("generated-assets")
         .join("agent-output.md");

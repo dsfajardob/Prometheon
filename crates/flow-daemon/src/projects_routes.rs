@@ -978,28 +978,66 @@ async fn run_project_flow(
         command_line.args,
     );
 
-    let target_workdir =
-        resolve_target_workdir(&project, worker_agent.output_contract.kind()).await?;
-    let inspected_workdir = inspect_folder(&target_workdir).await.map_err(|err| {
-        Spec002ApiError::unprocessable("Project output folder is unavailable", vec![err])
-    })?;
-    if !inspected_workdir.is_writable_on_disk {
+    if project.root_path.as_os_str().is_empty() || !project.root_path.is_absolute() {
         return Err(Spec002ApiError::unprocessable(
-            "Project output folder is not writable",
+            "Project workspace folder must be an explicit absolute path",
+            vec![FieldValidationError {
+                field: "root_path".to_owned(),
+                code: "invalid_directory".to_owned(),
+                message: format!(
+                    "Project workspace directory '{}' must be an explicit absolute path",
+                    project.root_path.display()
+                ),
+            }],
+        ));
+    }
+    let inspected_root = inspect_folder(&project.root_path).await.map_err(|err| {
+        Spec002ApiError::unprocessable("Project workspace folder is unavailable", vec![err])
+    })?;
+    if !inspected_root.is_writable_on_disk {
+        return Err(Spec002ApiError::unprocessable(
+            "Project workspace folder is not writable",
             vec![FieldValidationError {
                 field: "root_path".to_owned(),
                 code: "folder_not_writable".to_owned(),
                 message: format!(
-                    "Target workspace directory '{}' is not writable on disk",
-                    inspected_workdir.canonical_path.display()
+                    "Project workspace directory '{}' is not writable on disk",
+                    inspected_root.canonical_path.display()
                 ),
             }],
         ));
     }
 
+    let target_workdir = resolve_target_workdir(&project, worker_agent.output_contract.kind()).await?;
+    let inspected_workdir = if target_workdir == project.root_path {
+        inspected_root.clone()
+    } else {
+        let inspected = inspect_folder(&target_workdir).await.map_err(|err| {
+            Spec002ApiError::unprocessable("Project output folder is unavailable", vec![err])
+        })?;
+        if !inspected.is_writable_on_disk {
+            return Err(Spec002ApiError::unprocessable(
+                "Project output folder is not writable",
+                vec![FieldValidationError {
+                    field: "root_path".to_owned(),
+                    code: "folder_not_writable".to_owned(),
+                    message: format!(
+                        "Target workspace directory '{}' is not writable on disk",
+                        inspected.canonical_path.display()
+                    ),
+                }],
+            ));
+        }
+        inspected
+    };
+
     let response = state
         .run_manager
-        .start_run_with_workdir(flow_graph, inspected_workdir.canonical_path)
+        .start_run_with_workdir(
+            flow_graph,
+            inspected_root.canonical_path,
+            inspected_workdir.canonical_path,
+        )
         .await?;
 
     Ok((StatusCode::ACCEPTED, Json(response)))
