@@ -1,8 +1,8 @@
 use std::{fmt, sync::Arc};
 
 use flow_contracts::{
-    CliHarnessBackend, ContractError, ContractResult, HarnessCommandDef, HarnessCommandSpec,
-    HarnessDefinitionFile, HarnessDescriptor, HarnessId, HarnessRegistry,
+    CliHarnessBackend, HarnessCommandDef, HarnessCommandSpec, HarnessDefinitionFile,
+    HarnessDescriptor, HarnessId, HarnessRegistry,
 };
 
 use crate::classes::{
@@ -92,11 +92,7 @@ impl fmt::Debug for DefaultHarnessRegistry {
 
 impl Default for DefaultHarnessRegistry {
     fn default() -> Self {
-        let entries = built_in_backends()
-            .into_iter()
-            .map(RegisteredHarness::from_backend)
-            .collect();
-        Self { entries }
+        Self::new(Vec::new())
     }
 }
 
@@ -105,10 +101,18 @@ impl DefaultHarnessRegistry {
     /// classes with `definitions`. Like every other definition file, models or settings added to a
     /// user's harness definition file appear after a daemon restart (no live reloading).
     ///
-    /// Returns an error if two harnesses resolve to the same `binary_name`.
-    pub fn new(mut definitions: Vec<HarnessDefinitionFile>) -> ContractResult<Self> {
+    /// When a definition's `binary_name` collides with one already accepted (or another harness
+    /// class's default binary), a warning naming both harness IDs is logged and that harness is
+    /// registered from its class's own defaults (ignoring that file's data).
+    #[must_use]
+    pub fn new(mut definitions: Vec<HarnessDefinitionFile>) -> Self {
         let backends = built_in_backends();
-        let mut staged: Vec<(Option<u32>, RegisteredHarness)> = Vec::with_capacity(backends.len());
+        let mut claimed_bins: Vec<(String, HarnessId)> = backends
+            .iter()
+            .map(|b| (b.binary_name().trim().to_owned(), b.harness_id()))
+            .collect();
+        let mut paired: Vec<(Arc<dyn CliHarnessBackend>, Option<HarnessDefinitionFile>)> =
+            Vec::with_capacity(backends.len());
 
         for backend in backends {
             let id = backend.harness_id();
@@ -129,25 +133,7 @@ impl DefaultHarnessRegistry {
                     }
                     true
                 });
-
-            match matched_def {
-                Some(def) => {
-                    let descriptor = HarnessDescriptor {
-                        harness_id: id,
-                        harness_class: class_name.to_owned(),
-                        display_name: def.display_name,
-                        binary_name: def.binary_name.clone(),
-                        capabilities: backend.harness_capabilities(),
-                        commands: harness_commands_to_specs(&def.binary_name, &def.commands),
-                        models: def.models,
-                        default_model: def.default_model,
-                        install_hint: def.install_hint,
-                        checked_versions: def.checked_versions,
-                    };
-                    staged.push((def.sort_index, RegisteredHarness { backend, descriptor }));
-                }
-                None => staged.push((None, RegisteredHarness::from_backend(backend))),
-            }
+            paired.push((backend, matched_def));
         }
 
         for def in &definitions {
@@ -158,26 +144,55 @@ impl DefaultHarnessRegistry {
             );
         }
 
-        staged.sort_by_key(|(sort_index, _)| sort_index.unwrap_or(u32::MAX));
+        paired.sort_by_key(|(_, def)| def.as_ref().and_then(|d| d.sort_index).unwrap_or(u32::MAX));
 
-        let mut entries: Vec<RegisteredHarness> = Vec::with_capacity(staged.len());
-        for (_, item) in staged {
-            let candidate_bin = item.descriptor.binary_name.trim();
-            if let Some(prev) = entries
-                .iter()
-                .find(|existing| existing.descriptor.binary_name.trim().eq_ignore_ascii_case(candidate_bin))
-            {
-                return Err(ContractError::InvalidInput(format!(
-                    "duplicate harness binary_name '{}' shared by '{}' and '{}'",
-                    item.descriptor.binary_name,
-                    prev.descriptor.harness_id,
-                    item.descriptor.harness_id
-                )));
+        let mut staged: Vec<(Option<u32>, RegisteredHarness)> = Vec::with_capacity(paired.len());
+        for (backend, matched_def) in paired {
+            match matched_def {
+                Some(def) => {
+                    let id = backend.harness_id();
+                    let candidate_bin = def.binary_name.trim();
+                    if let Some((_, existing_id)) = claimed_bins.iter().find(|(bin, owner)| {
+                        *owner != id && bin.eq_ignore_ascii_case(candidate_bin)
+                    }) {
+                        tracing::warn!(
+                            binary_name = %def.binary_name,
+                            existing_harness_id = %existing_id,
+                            colliding_harness_id = %id,
+                            "ignoring harness definition for '{}' with duplicate binary_name '{}' already claimed by '{}'",
+                            id,
+                            def.binary_name,
+                            existing_id
+                        );
+                        staged.push((None, RegisteredHarness::from_backend(backend)));
+                    } else {
+                        if let Some((slot, _)) =
+                            claimed_bins.iter_mut().find(|(_, owner)| *owner == id)
+                        {
+                            *slot = candidate_bin.to_owned();
+                        }
+                        let descriptor = HarnessDescriptor {
+                            harness_id: id,
+                            harness_class: backend.class_name().to_owned(),
+                            display_name: def.display_name,
+                            binary_name: def.binary_name.clone(),
+                            capabilities: backend.harness_capabilities(),
+                            commands: harness_commands_to_specs(&def.binary_name, &def.commands),
+                            models: def.models,
+                            default_model: def.default_model,
+                            install_hint: def.install_hint,
+                            checked_versions: def.checked_versions,
+                        };
+                        staged.push((def.sort_index, RegisteredHarness { backend, descriptor }));
+                    }
+                }
+                None => staged.push((None, RegisteredHarness::from_backend(backend))),
             }
-            entries.push(item);
         }
 
-        Ok(Self { entries })
+        staged.sort_by_key(|(sort_index, _)| sort_index.unwrap_or(u32::MAX));
+        let entries = staged.into_iter().map(|(_, entry)| entry).collect();
+        Self { entries }
     }
 }
 
@@ -299,7 +314,7 @@ mod tests {
             },
         ];
 
-        let registry = DefaultHarnessRegistry::new(defs)?;
+        let registry = DefaultHarnessRegistry::new(defs);
         let ids = known_harness_ids(&registry);
         assert_eq!(&ids[..2], &["Codex", "ClaudeCode"]);
         assert!(registry.get(&HarnessId::new("UnknownHarness")).is_none());
@@ -334,30 +349,76 @@ mod tests {
     }
 
     #[test]
-    fn registry_rejects_duplicate_binary_names_naming_both_harnesses()
+    fn registry_ignores_colliding_binary_name_and_keeps_all_six_harnesses()
     -> Result<(), Box<dyn std::error::Error>> {
-        let defs = vec![HarnessDefinitionFile {
-            schema_version: 1,
-            harness_id: HarnessId::new("Codex"),
-            harness_class: "CodexHarness".to_owned(),
-            display_name: "Codex Colliding".to_owned(),
-            binary_name: "claude".to_owned(),
-            install_hint: None,
-            checked_versions: None,
-            commands: Vec::new(),
-            models: Vec::new(),
-            default_model: None,
-            sort_index: Some(1),
-        }];
+        let defs = vec![
+            HarnessDefinitionFile {
+                schema_version: 1,
+                harness_id: HarnessId::new("ClaudeCode"),
+                harness_class: "ClaudeCodeHarness".to_owned(),
+                display_name: "Claude Custom".to_owned(),
+                binary_name: "claude".to_owned(),
+                install_hint: None,
+                checked_versions: None,
+                commands: Vec::new(),
+                models: Vec::new(),
+                default_model: None,
+                sort_index: Some(10),
+            },
+            HarnessDefinitionFile {
+                schema_version: 1,
+                harness_id: HarnessId::new("Codex"),
+                harness_class: "CodexHarness".to_owned(),
+                display_name: "Codex Colliding".to_owned(),
+                binary_name: "claude".to_owned(),
+                install_hint: Some("ignored".to_owned()),
+                checked_versions: None,
+                commands: Vec::new(),
+                models: Vec::new(),
+                default_model: None,
+                sort_index: Some(1),
+            },
+        ];
 
-        let err = DefaultHarnessRegistry::new(defs)
-            .err()
-            .ok_or("expected duplicate binary_name error")?
-            .to_string();
-        assert!(err.contains("Codex"), "missing Codex in error: {err}");
-        assert!(
-            err.contains("ClaudeCode"),
-            "missing ClaudeCode in error: {err}"
+        let registry = DefaultHarnessRegistry::new(defs);
+        let ids = known_harness_ids(&registry);
+        assert_eq!(ids.len(), 6);
+        for expected in [
+            "ClaudeCode",
+            "Codex",
+            "Antigravity",
+            "Pi",
+            "Hermes",
+            "OpenCode",
+        ] {
+            assert!(
+                ids.iter().any(|id| id == expected),
+                "missing harness '{expected}' in {ids:?}"
+            );
+        }
+
+        let codex = registry
+            .descriptor(&HarnessId::new("Codex"))
+            .ok_or("missing Codex descriptor")?;
+        assert_eq!(codex.display_name, "Codex");
+        assert_eq!(codex.binary_name, "codex");
+        assert!(codex.install_hint.is_none());
+
+        let claude = registry
+            .descriptor(&HarnessId::new("ClaudeCode"))
+            .ok_or("missing ClaudeCode descriptor")?;
+        assert_eq!(claude.display_name, "Claude Custom");
+        assert_eq!(claude.binary_name, "claude");
+
+        assert_eq!(
+            find_harness_by_binary(&registry, "claude")
+                .map(|h| h.harness_id()),
+            Some(HarnessId::new("ClaudeCode"))
+        );
+        assert_eq!(
+            find_harness_by_binary(&registry, "codex")
+                .map(|h| h.harness_id()),
+            Some(HarnessId::new("Codex"))
         );
         Ok(())
     }

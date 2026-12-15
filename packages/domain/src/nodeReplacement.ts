@@ -136,7 +136,7 @@ function buildAgentReplacementNode(
 
   if (agent.runtime.runtime_kind === 'cli_harness') {
     const harness = getHarnessClass(agent.runtime.provider);
-    cliBin = harness?.binaryName ?? agent.runtime.provider;
+    cliBin = harness?.binaryName ?? '';
     argsTemplate =
       harness?.buildInvocationArgs({
         model: agent.runtime.model,

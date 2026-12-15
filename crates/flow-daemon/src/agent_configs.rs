@@ -550,8 +550,7 @@ pub async fn load_agent_config_document(
 pub fn preconfigured_agent_profiles_from(
     custom_definitions_root: Option<&Path>,
 ) -> Vec<AgentProfile> {
-    let registry = build_harness_registry(None)
-        .unwrap_or_else(|_| std::sync::Arc::new(flow_harnesses::DefaultHarnessRegistry::default()));
+    let registry = build_harness_registry(None);
     preconfigured_agent_profiles_with_registry(custom_definitions_root, registry.as_ref())
 }
 
@@ -1018,9 +1017,8 @@ mod tests {
     }
 
     #[test]
-    fn preconfigured_agents_contain_5_raw_and_9_config_file_presets()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let registry = build_harness_registry(None)?;
+    fn preconfigured_agents_contain_5_raw_and_9_config_file_presets() {
+        let registry = build_harness_registry(None);
         let presets = preconfigured_agent_profiles();
         assert_eq!(presets.len(), 14);
 
@@ -1046,7 +1044,6 @@ mod tests {
                 assert!(cfg.is_some());
             }
         }
-        Ok(())
     }
 
     fn node_card_dimensions(node: &FlowNode) -> (f64, f64) {
@@ -1147,7 +1144,7 @@ mod tests {
     async fn sync_and_load_agent_config_document_handles_both_backing_kinds()
     -> Result<(), Box<dyn std::error::Error>> {
         let tmp = TempDir::new()?;
-        let registry = build_harness_registry(None)?;
+        let registry = build_harness_registry(None);
         let presets = preconfigured_agent_profiles();
 
         let raw_agent = presets
@@ -1201,7 +1198,7 @@ mod tests {
     async fn legacy_capitalized_effort_and_stored_row_load_and_write_lowercase()
     -> Result<(), Box<dyn std::error::Error>> {
         let tmp = TempDir::new()?;
-        let registry = build_harness_registry(None)?;
+        let registry = build_harness_registry(None);
 
         let raw_legacy_file = r#"{
           "schema_version": 1,
@@ -1265,7 +1262,7 @@ mod tests {
     #[test]
     fn agent_config_rejects_unknown_harness_with_known_list_and_loads_unlisted_effort()
     -> Result<(), Box<dyn std::error::Error>> {
-        let registry = build_harness_registry(None)?;
+        let registry = build_harness_registry(None);
         let base_profile = preconfigured_agent_profiles()
             .into_iter()
             .find(|p| p.id.as_str() == "agt_starter_frontend")
