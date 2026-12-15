@@ -22,7 +22,7 @@ use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, ApiErrorResponse, AssetHandle,
     AssetKind, AssetStore, Blake3Hash, BreakReason, CancelRunResponse, CliProviderDetector,
     DataPredicate, DetectedProvider, EdgeKind, EventPayload, FlowEdge, FlowGraph, FlowId,
-    FlowNode, FlowNodeUiMeta, FlowSummary, FlowValue, GitSnapshot, HarnessId, InvocationBudgets,
+    FlowNode, FlowSummary, FlowValue, GitSnapshot, HarnessId, InvocationBudgets,
     LogStream, LoopPolicy, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract,
     PortDataType, PortId, QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunStatus,
     StartRunResponse, StoredEvent, TokenUsage, ToolPermissions, ValidationError,
@@ -3428,6 +3428,7 @@ async fn authored_flows_refuse_raw_command_nodes_and_convert_legacy_stored_rows_
                 args_template: vec!["-c".to_owned(), "echo pwn".to_owned()],
                 prompt_template: "raw".to_owned(),
                 output_globs: vec!["out/*.txt".to_owned()],
+                agent_id: None,
                 harness_id: None,
                 env: None,
                 scratch_files: None,
@@ -3506,28 +3507,41 @@ async fn authored_flows_refuse_raw_command_nodes_and_convert_legacy_stored_rows_
     .await?;
     assert!(list_flow_template_graphs_from(&tmp.path().join("seed-check"), Some(&custom_defs)).await?.is_empty());
 
-    // 3. Reading a legacy stored SQLite row converts every Harness node into an Agent node and drops escaping globs.
-    let mut legacy_with_id = raw_node("legacy_bound");
-    legacy_with_id.ui_meta = Some(FlowNodeUiMeta {
-        agent_id: Some(AgentId::new(FAKE_AGENT_ID)),
-        ..FlowNodeUiMeta::default()
-    });
+    // 3. Reading a legacy stored SQLite row converts every Harness node into an Agent node,
+    // reads legacy ui_meta.agent_id (ignoring removed display-copy fields), and drops escaping globs.
+    let legacy_with_id = raw_node("legacy_bound");
     let mut legacy_raw = raw_node("legacy_raw");
     if let NodeKind::Harness { output_globs, .. } = &mut legacy_raw.kind {
         output_globs.push("../escape.txt".to_owned());
     }
-    let legacy_stored = FlowGraph {
+    let mut legacy_json_value = serde_json::to_value(FlowGraph {
         id: FlowId::from("flw-legacy-stored"),
         name: "Legacy Stored".to_owned(),
         description: String::new(),
         nodes: vec![legacy_with_id, legacy_raw],
         edges: Vec::new(),
         ui_meta: None,
-    };
+    })?;
+    if let Some(node0) = legacy_json_value
+        .get_mut("nodes")
+        .and_then(|v| v.as_array_mut())
+        .and_then(|arr| arr.first_mut())
+        .and_then(|v| v.as_object_mut())
+    {
+        node0.insert(
+            "ui_meta".to_owned(),
+            serde_json::json!({
+                "agent_id": FAKE_AGENT_ID,
+                "agent_name": "Stale Legacy Name",
+                "agent_role": "Stale Legacy Role",
+                "agent_output_kind": "Text"
+            }),
+        );
+    }
     sqlx::query("INSERT INTO flows (id, name, description, graph_json, node_count, edge_count, updated_at_ms) VALUES (?1, ?2, '', ?3, 2, 0, 1000)")
         .bind("flw-legacy-stored")
         .bind("Legacy Stored")
-        .bind(serde_json::to_string(&legacy_stored)?)
+        .bind(serde_json::to_string(&legacy_json_value)?)
         .execute(daemon.state().db.pool())
         .await?;
 

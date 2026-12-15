@@ -61,7 +61,7 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
     ),
   },
   {
-    kind: 'Harness',
+    kind: 'Agent',
     label: 'Agent',
     subtitle: 'Any CLI harness',
     testId: 'palette-add-harness',

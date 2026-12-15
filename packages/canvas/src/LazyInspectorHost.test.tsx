@@ -123,7 +123,6 @@ describe('@prometheon/canvas LazyInspectorHost node replacement integration (144
       'Architect',
       'PM',
     ]);
-    expect(replacedNode.ui_meta?.agent_id).toBeNull();
     expect(
       'Agent' in replacedNode.kind && replacedNode.kind.Agent.agent_id,
     ).toBe('agt_starter_frontend');

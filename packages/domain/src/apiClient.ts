@@ -555,6 +555,10 @@ function parseNodeKind(value: unknown, field: string): NodeKind {
   }
   if (Object.hasOwn(rec, 'Harness')) {
     const payload = expectRecord(rec.Harness, `${field}.Harness`);
+    const agentId = expectNullableString(
+      payload.agent_id,
+      `${field}.Harness.agent_id`,
+    );
     return {
       Harness: {
         cli_bin: expectString(payload.cli_bin, `${field}.Harness.cli_bin`),
@@ -570,6 +574,7 @@ function parseNodeKind(value: unknown, field: string): NodeKind {
           payload.output_globs,
           `${field}.Harness.output_globs`,
         ),
+        ...(agentId !== null ? { agent_id: agentId } : {}),
       },
     };
   }
@@ -696,13 +701,6 @@ function parseFlowNodeUiMeta(value: unknown, field: string): FlowNodeUiMeta {
             rec.consult_agent_names,
             `${field}.consult_agent_names`,
           ),
-    agent_id: expectNullableString(rec.agent_id, `${field}.agent_id`),
-    agent_name: expectNullableString(rec.agent_name, `${field}.agent_name`),
-    agent_role: expectNullableString(rec.agent_role, `${field}.agent_role`),
-    agent_output_kind: parseNullableOutputKindForNode(
-      rec.agent_output_kind,
-      `${field}.agent_output_kind`,
-    ),
     input_media_kind: parseNullableFlowInputMediaKind(
       rec.input_media_kind,
       `${field}.input_media_kind`,

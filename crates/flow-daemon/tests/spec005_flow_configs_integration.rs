@@ -395,9 +395,6 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
                 ui_meta: Some(FlowNodeUiMeta {
                     turn_id: Some(StepId::from("turn_exec")),
                     round_id: Some("round_1".to_owned()),
-                    agent_name: Some("Worker".to_owned()),
-                    agent_role: Some("Executor".to_owned()),
-                    agent_output_kind: Some(OutputKind::Text),
                     ..Default::default()
                 }),
             },
@@ -658,9 +655,6 @@ fn build_single_agent_test_flow(
                 outputs: a_out,
                 ui_meta: Some(FlowNodeUiMeta {
                     turn_id: Some(StepId::from("turn_1")),
-                    agent_name: Some(worker_label.to_owned()),
-                    agent_role: Some("Worker".to_owned()),
-                    agent_output_kind: Some(OutputKind::Text),
                     ..Default::default()
                 }),
             },

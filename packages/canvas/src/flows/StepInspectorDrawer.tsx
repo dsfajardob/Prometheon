@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import { getFlowNodeAgentId } from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowEdge,
@@ -10,6 +9,7 @@ import type {
   OutputKind,
 } from '@prometheon/contracts';
 import {
+  describeNodeAgent,
   formatFlowStepOutputBadge,
   resolveFlowStepOutputSpec,
   useFlowGraphStore,
@@ -102,8 +102,8 @@ export function StepInspectorDrawer(
   );
 
   const resolvedOutput = useMemo(
-    () => resolveFlowStepOutputSpec(step, memberNodes),
-    [step, memberNodes],
+    () => resolveFlowStepOutputSpec(step, memberNodes, rosterAgents),
+    [step, memberNodes, rosterAgents],
   );
 
   const [trackedStepId, setTrackedStepId] = useState<string>(step.id);
@@ -180,6 +180,7 @@ export function StepInspectorDrawer(
           const spec = resolveFlowStepOutputSpec(
             upstreamStep,
             membersByStepId.get(upstreamStep.id) ?? [],
+            rosterAgents,
           );
           rows.push({
             key: dedupeKey,
@@ -202,7 +203,7 @@ export function StepInspectorDrawer(
       const mediaKind =
         'Input' in sourceNode.kind
           ? (sourceNode.ui_meta?.input_media_kind ?? 'Text')
-          : (sourceNode.ui_meta?.agent_output_kind ?? 'Any');
+          : describeNodeAgent(sourceNode, rosterAgents).outputKind;
       rows.push({
         key: dedupeKey,
         label: sourceNode.label,
@@ -215,7 +216,7 @@ export function StepInspectorDrawer(
     }
 
     return rows;
-  }, [edges, memberNodes, nodes, orderedSteps]);
+  }, [edges, memberNodes, nodes, orderedSteps, rosterAgents]);
 
   const conversationTurns = step.conversation_turns ?? null;
   const isConversationMode =
@@ -623,35 +624,28 @@ export function StepInspectorDrawer(
           ) : (
             <div className="space-y-0.5 rounded-md bg-muted/50 p-1">
               {workingMemberNodes.map((member) => {
-                const isAgentKind = 'Agent' in member.kind;
-                const agentId = getFlowNodeAgentId(member) ?? '';
-                const hasChosenAgent = agentId.length > 0;
-                const matchedRosterAgent = hasChosenAgent
-                  ? rosterAgents.find((entry) => entry.id === agentId)
-                  : undefined;
-                const resolvedAgentName = hasChosenAgent
-                  ? (matchedRosterAgent?.name ??
-                    member.ui_meta?.agent_name?.trim() ??
-                    agentId)
-                  : null;
-                const role =
-                  member.ui_meta?.agent_role?.trim() ||
-                  matchedRosterAgent?.role ||
-                  ('Input' in member.kind
-                    ? 'Input'
-                    : isAgentKind
-                      ? 'Agent'
-                      : 'CLI Harness');
-                const cli =
-                  'Harness' in member.kind ? member.kind.Harness.cli_bin : null;
-                const subtitleText = isAgentKind
-                  ? hasChosenAgent
-                    ? `${resolvedAgentName ?? agentId} · ${role}`
-                    : `${role} · No agent chosen`
-                  : cli !== null
-                    ? `${role} · ${cli}`
-                    : role;
-                const outKind = member.ui_meta?.agent_output_kind ?? 'Any';
+                const isInputMember = 'Input' in member.kind;
+                const agentInfo = isInputMember
+                  ? null
+                  : describeNodeAgent(member, rosterAgents);
+                const memberTitle = isInputMember
+                  ? member.label
+                  : agentInfo?.status === 'resolved'
+                    ? agentInfo.name
+                    : agentInfo?.status === 'unknown'
+                      ? agentInfo.name
+                      : member.label;
+                const subtitleText = isInputMember
+                  ? 'Input'
+                  : agentInfo?.status === 'resolved'
+                    ? agentInfo.role
+                    : agentInfo?.status === 'unknown'
+                      ? (agentInfo.agentId ?? '')
+                      : 'No agent chosen';
+                const isUnknownAgent = agentInfo?.status === 'unknown';
+                const outKind: OutputKind = isInputMember
+                  ? 'Any'
+                  : (agentInfo?.outputKind ?? 'Any');
                 return (
                   <button
                     key={member.id}
@@ -669,9 +663,14 @@ export function StepInspectorDrawer(
                       />
                       <span className="min-w-0">
                         <span className="block truncate font-medium text-foreground">
-                          {member.label}
+                          {memberTitle}
                         </span>
-                        <span className="block truncate text-[10.5px] text-muted-foreground">
+                        <span
+                          className={cn(
+                            'block truncate text-[10.5px] text-muted-foreground',
+                            isUnknownAgent ? 'font-mono' : '',
+                          )}
+                        >
                           {subtitleText}
                         </span>
                       </span>

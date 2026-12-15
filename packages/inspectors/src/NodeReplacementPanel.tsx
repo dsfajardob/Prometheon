@@ -1,7 +1,12 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import { getNodeKindTag } from '@prometheon/contracts';
+import {
+  getFlowNodeAgentId,
+  getNodeKindTag,
+  getOutputContractKind,
+} from '@prometheon/contracts';
 import type {
+  AgentProfile,
   FlowEdge,
   FlowNode,
   NodeId,
@@ -54,6 +59,7 @@ export interface NodeReplacementEvaluationView {
 export interface NodeReplacementPanelProps {
   readonly node: FlowNode;
   readonly evaluation: NodeReplacementEvaluationView;
+  readonly rosterAgents?: readonly AgentProfile[] | undefined;
   readonly currentTurnTitle?: string | null | undefined;
   readonly incidentUpstreamCount?: number | undefined;
   readonly incidentDownstreamCount?: number | undefined;
@@ -78,7 +84,7 @@ function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
       return 'End';
     case 'Input':
       return 'Input';
-    case 'Harness':
+    case 'Agent':
       return 'Agent';
     case 'LoopController':
       return 'Loop';
@@ -189,6 +195,7 @@ function NodeReplacementPanelBody(
   const {
     node,
     evaluation,
+    rosterAgents,
     currentTurnTitle,
     incidentUpstreamCount,
     incidentDownstreamCount,
@@ -205,7 +212,15 @@ function NodeReplacementPanelBody(
   const nodeKindTag = getNodeKindTag(node.kind);
   const nodeKindLabel = formatNodeKindDisplayLabel(nodeKindTag);
   const assignedTurnLabel = resolveAssignedTurnLabel(node, currentTurnTitle);
-  const currentOutputKind = node.ui_meta?.agent_output_kind ?? null;
+  const currentAgentId = getFlowNodeAgentId(node);
+  const matchedRosterAgent =
+    currentAgentId !== null
+      ? rosterAgents?.find((entry) => entry.id === currentAgentId)
+      : undefined;
+  const currentOutputKind: OutputKind | null =
+    matchedRosterAgent !== undefined
+      ? getOutputContractKind(matchedRosterAgent.output_contract)
+      : null;
   const incidentCounts = useMemo(
     () =>
       resolveIncidentCounts({

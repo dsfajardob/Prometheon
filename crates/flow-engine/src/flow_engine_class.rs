@@ -4,7 +4,7 @@ use flow_contracts::{
     AssetKind, ContractError, ContractResult, FlowAgentBindingDef, FlowConfigFile,
     FlowConnectionDef, FlowEndpointNodeDef, FlowEngineBackend, FlowGraph, FlowGraphUiMeta,
     FlowInputBindingDef, FlowInputMediaKind, FlowLoopBindingDef, FlowNode, FlowNodeUiMeta,
-    FlowValue, NodeId, NodeKind, NodePosition, OutputKind, default_ports_for_kind,
+    FlowValue, NodeId, NodeKind, NodePosition, default_ports_for_kind,
 };
 
 const ENGINE_CLASS_NAME: &str = "TurnRoundFlowEngine";
@@ -178,15 +178,6 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                         node_id: node.id.clone(),
                         label: node.label.clone(),
                         agent_id: agent_id.clone(),
-                        agent_name: ui_meta
-                            .and_then(|meta| meta.agent_name.clone())
-                            .unwrap_or_else(|| node.label.clone()),
-                        agent_role: ui_meta
-                            .and_then(|meta| meta.agent_role.clone())
-                            .unwrap_or_else(|| "Agent".to_owned()),
-                        output_kind: ui_meta
-                            .and_then(|meta| meta.agent_output_kind)
-                            .unwrap_or(OutputKind::Any),
                         turn_id: ui_meta.and_then(|meta| meta.turn_id.clone()),
                         round_id: ui_meta.and_then(|meta| meta.round_id.clone()),
                         parent_loop_id: ui_meta.and_then(|meta| meta.parent_loop_id.clone()),
@@ -373,10 +364,6 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                     parent_loop_id: agent.parent_loop_id.clone(),
                     gate_role: agent.gate_role,
                     consult_agent_names: agent.consult_agent_names.clone(),
-                    agent_id: None,
-                    agent_name: Some(agent.agent_name.clone()),
-                    agent_role: Some(agent.agent_role.clone()),
-                    agent_output_kind: Some(agent.output_kind),
                     ..Default::default()
                 }),
             });
@@ -457,8 +444,8 @@ mod tests {
     use flow_contracts::{
         AgentId, AgentOverride, AssetHandle, AssetKind, AssetStore, Blake3Hash, EdgeInteraction,
         EdgeKind, FlowEdge, FlowGateRole, FlowId, FlowRoundDef, FlowTurnDef, GitSnapshot,
-        HarnessAdapter, HarnessOutcome, HarnessRequest, LoopPolicy, NodeRunStatus, PortId,
-        QuotaStatus, RawLogChunk, RunId, RunStatus, StepId, TokenUsage, WorkspacePaths,
+        HarnessAdapter, HarnessOutcome, HarnessRequest, LoopPolicy, NodeRunStatus, OutputKind,
+        PortId, QuotaStatus, RawLogChunk, RunId, RunStatus, StepId, TokenUsage, WorkspacePaths,
         WorktreeDriver, ports,
     };
     use tempfile::TempDir;
@@ -720,10 +707,6 @@ mod tests {
                         parent_loop_id: Some(NodeId::from("node_loop")),
                         gate_role: Some(FlowGateRole::AutoDecision),
                         consult_agent_names: Some(vec!["QA".to_owned()]),
-                        agent_id: None,
-                        agent_name: Some("Backend Dev".to_owned()),
-                        agent_role: Some("Backend Engineer".to_owned()),
-                        agent_output_kind: Some(OutputKind::Code),
                         ..Default::default()
                     }),
                 },
@@ -829,6 +812,7 @@ mod tests {
             args_template: Vec::new(),
             prompt_template: "raw".to_owned(),
             output_globs: Vec::new(),
+            agent_id: None,
             harness_id: None,
             env: None,
             scratch_files: None,
@@ -923,9 +907,6 @@ mod tests {
                 node_id: NodeId::from("node_agent"),
                 label: "Worker".to_owned(),
                 agent_id: Some(AgentId::new("agt_worker")),
-                agent_name: "Worker".to_owned(),
-                agent_role: "Worker".to_owned(),
-                output_kind: OutputKind::Text,
                 turn_id: Some(StepId::from("turn_1")),
                 round_id: Some("round_1".to_owned()),
                 parent_loop_id: None,
@@ -954,6 +935,7 @@ mod tests {
             args_template: Vec::new(),
             prompt_template: "hello".to_owned(),
             output_globs: Vec::new(),
+            agent_id: Some(AgentId::new("agt_worker")),
             harness_id: None,
             env: None,
             scratch_files: None,
@@ -992,6 +974,70 @@ mod tests {
             Some(NodeRunStatus::Succeeded)
         );
         assert!(!report.nodes.contains_key(&NodeId::from("node_end")));
+
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_flow_config_file_with_removed_display_copies_loads_and_compiles() -> TestResult {
+        let legacy_json = serde_json::json!({
+            "schema_version": 1,
+            "flow_id": "flw_legacy_cfg",
+            "name": "Legacy Config",
+            "description": "Contains pre-FND-26 agent_name/agent_role/output_kind copies",
+            "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": { "node_id": "node-start", "label": "Start", "position": { "x": 20.0, "y": 100.0 } },
+            "end_node": { "node_id": "node-end", "label": "End", "position": { "x": 520.0, "y": 100.0 } },
+            "rounds": [],
+            "turns": [
+                { "id": "turn_1", "order_index": 1, "title": "1 Run", "description": "Run" }
+            ],
+            "inputs": [],
+            "agents": [
+                {
+                    "node_id": "agent-1",
+                    "label": "Stale Label",
+                    "agent_id": "agt_starter_backend",
+                    "agent_name": "Stale Name",
+                    "agent_role": "Stale Role",
+                    "output_kind": "Code",
+                    "turn_id": "turn_1",
+                    "position": { "x": 240.0, "y": 100.0 }
+                }
+            ],
+            "loops": [],
+            "connections": [
+                {
+                    "id": "e1",
+                    "from_node": "node-start",
+                    "from_port": "out",
+                    "to_node": "agent-1",
+                    "to_port": "prompt",
+                    "kind": "Forward",
+                    "interaction": "OutputHandoff"
+                }
+            ]
+        })
+        .to_string();
+
+        let config: FlowConfigFile = serde_json::from_str(&legacy_json)?;
+        assert_eq!(config.agents.len(), 1);
+        assert_eq!(
+            config.agents[0].agent_id.as_ref().map(|id| id.as_str()),
+            Some("agt_starter_backend")
+        );
+
+        let graph = default_flow_engine().compile_config_to_graph(&config)?;
+        let agent_node = graph
+            .nodes
+            .iter()
+            .find(|n| n.id.as_str() == "agent-1")
+            .ok_or("missing compiled agent node")?;
+        assert!(matches!(
+            &agent_node.kind,
+            NodeKind::Agent { agent_id: Some(id), .. } if id.as_str() == "agt_starter_backend"
+        ));
 
         Ok(())
     }

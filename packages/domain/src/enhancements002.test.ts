@@ -99,11 +99,10 @@ function createTestPluginRegistry(): PluginRegistry {
       makeTestNodePlugin('Input', 'Input', () => ({
         Input: { value: { Text: '' } },
       })),
-      makeTestNodePlugin('Harness', 'Agent', () => ({
-        Harness: {
-          cli_bin: 'claude',
-          args_template: ['--prompt', '{{prompt}}'],
-          prompt_template: '{{prompt}}',
+      makeTestNodePlugin('Agent', 'Agent', () => ({
+        Agent: {
+          agent_id: null,
+          overrides: null,
           output_globs: [],
         },
       })),
@@ -471,9 +470,6 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
           node_id: 'agt-architect',
           label: 'Backlog Architect',
           agent_id: 'agt_backlog_architect',
-          agent_name: 'Backlog Architect',
-          agent_role: 'Decomposition Planner',
-          output_kind: 'Cards',
           turn_id: 'turn_1_plan',
           round_id: 'round_1',
           parent_loop_id: 'loop-plan',
@@ -1351,7 +1347,6 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
           }).outputs,
           ui_meta: {
             gate_role: 'AutoDecision',
-            agent_output_kind: 'Verdict',
           },
         },
       ],
@@ -1407,6 +1402,7 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
               args_template: ['--prompt', '{{prompt}}'],
               prompt_template: 'Make art',
               output_globs: [],
+              agent_id: 'agt_starter_artist',
             },
           },
           inputs: createDefaultPortsForKind({
@@ -1415,10 +1411,7 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
           outputs: createDefaultPortsForKind({
             Harness: { cli_bin: 'agy', args_template: [], prompt_template: '', output_globs: [] },
           }).outputs,
-          ui_meta: {
-            agent_id: 'agt_starter_artist',
-            agent_output_kind: 'Asset',
-          },
+          ui_meta: {},
         },
         graph.nodes.find((n) => n.id === 'agent-frontend-dev')!,
       ],
@@ -1577,7 +1570,6 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
       .getState()
       .nodes.find((n) => n.id === 'agent-backend-dev');
     expect(replacedNode?.label).toBe('Systems Dev');
-    expect(replacedNode?.ui_meta?.agent_id).toBeNull();
     expect(
       replacedNode !== undefined &&
         'Agent' in replacedNode.kind &&

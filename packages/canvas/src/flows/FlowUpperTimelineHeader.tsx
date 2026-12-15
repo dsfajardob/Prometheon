@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import type {
+  AgentProfile,
   FlowNode,
   FlowRoundDef,
   FlowTurnDef,
   NodeRuntimeState,
 } from '@prometheon/contracts';
 import {
+  describeNodeAgent,
   formatFlowStepOutputBadge,
   getTurnContainerTone,
   resolveFlowStepOutputSpec,
+  useAgentRosterStore,
   useFlowGraphStore,
   useRunTelemetryStore,
 } from '@prometheon/domain';
@@ -34,6 +37,7 @@ export interface FlowUpperTimelineHeaderProps {
   readonly onSelectTurn: (turnId: string | null) => void;
   readonly activeRoundFilter?: string | null | undefined;
   readonly onSelectRound?: ((roundId: string | null) => void) | undefined;
+  readonly rosterAgents?: readonly AgentProfile[] | undefined;
   /** Clears the step filter (and round focus) so every step shows on the canvas. */
   readonly onShowAllSteps?: (() => void) | undefined;
   /** Called with the id of a step created through "Add step" (e.g. to open it for naming). */
@@ -228,12 +232,15 @@ export function FlowUpperTimelineHeader(
     onSelectTurn,
     activeRoundFilter,
     onSelectRound,
+    rosterAgents,
     onShowAllSteps,
     onStepAdded,
   } = props;
 
   const flowUiMeta = useFlowGraphStore((state) => state.flowUiMeta);
   const nodes = useFlowGraphStore((state) => state.nodes);
+  const storeAgents = useAgentRosterStore((state) => state.agents);
+  const effectiveRosterAgents = rosterAgents ?? storeAgents;
 
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -479,7 +486,7 @@ export function FlowUpperTimelineHeader(
     const stepNumber = parseTurnNumber(turn, fallbackIndex);
     const shortName = parseTurnShortName(turn);
     const stepOutputLabel = formatFlowStepOutputBadge(
-      resolveFlowStepOutputSpec(turn, members),
+      resolveFlowStepOutputSpec(turn, members, effectiveRosterAgents),
     );
     const tone = getTurnContainerTone(
       turnIndexById.get(turn.id) ?? fallbackIndex,
@@ -585,7 +592,14 @@ export function FlowUpperTimelineHeader(
     previewTurn !== null ? (membersByTurnId.get(previewTurn.id) ?? []) : [];
   const previewAgentNames = previewMembers
     .filter((member) => 'Agent' in member.kind || 'Harness' in member.kind)
-    .map((member) => member.label);
+    .map((member) => {
+      const described = describeNodeAgent(member, effectiveRosterAgents);
+      return described.status === 'resolved'
+        ? described.name
+        : described.status === 'unknown'
+          ? `${described.name} (${described.agentId ?? ''})`
+          : described.name;
+    });
 
   return (
     <>
@@ -887,7 +901,11 @@ export function FlowUpperTimelineHeader(
               <dt className="text-muted-foreground">Hands off</dt>
               <dd className="min-w-0 truncate font-mono text-[10.5px] text-foreground">
                 {formatFlowStepOutputBadge(
-                  resolveFlowStepOutputSpec(previewTurn, previewMembers),
+                  resolveFlowStepOutputSpec(
+                    previewTurn,
+                    previewMembers,
+                    effectiveRosterAgents,
+                  ),
                 )}
               </dd>
             </dl>

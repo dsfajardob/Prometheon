@@ -1,13 +1,19 @@
 import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  AgentProfile,
   FlowGraph,
   FlowId,
   FlowSummary,
   FlowTurnDef,
   OutputKind,
 } from '@prometheon/contracts';
-import { listBuiltInFlowGraphTemplates } from '@prometheon/domain';
+import {
+  defaultDefinitionRegistry,
+  describeNodeAgent,
+  listBuiltInFlowGraphTemplates,
+  useAgentRosterStore,
+} from '@prometheon/domain';
 import { getOutputKindBadgeStyle } from '@prometheon/nodes';
 import { Badge, Button } from '@prometheon/ui';
 import {
@@ -52,6 +58,7 @@ interface CreatedFlowCardItem {
 
 function extractTemplateOutputKinds(
   template: FlowGraph,
+  rosterAgents: readonly AgentProfile[],
 ): readonly OutputKind[] {
   const seen = new Set<OutputKind>();
   const ordered: OutputKind[] = [];
@@ -59,7 +66,7 @@ function extractTemplateOutputKinds(
     if (!('Agent' in node.kind) && !('Harness' in node.kind)) {
       continue;
     }
-    const kind: OutputKind = node.ui_meta?.agent_output_kind ?? 'Any';
+    const kind: OutputKind = describeNodeAgent(node, rosterAgents).outputKind;
     if (!seen.has(kind)) {
       seen.add(kind);
       ordered.push(kind);
@@ -98,6 +105,15 @@ export function FlowsDirectoryShelf(
     onOpenSavedFlow,
     onUseTemplate,
   } = props;
+
+  const storeAgents = useAgentRosterStore((state) => state.agents);
+  const rosterAgents = useMemo<readonly AgentProfile[]>(
+    () =>
+      storeAgents.length > 0
+        ? storeAgents
+        : defaultDefinitionRegistry.listAgents(),
+    [storeAgents],
+  );
 
   const resolvedTemplates = useMemo<readonly FlowGraph[]>(
     () =>
@@ -346,7 +362,7 @@ export function FlowsDirectoryShelf(
         <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-4">
           {resolvedTemplates.map((tpl) => {
             const orderedTurns = getOrderedTurns(tpl);
-            const outputKinds = extractTemplateOutputKinds(tpl);
+            const outputKinds = extractTemplateOutputKinds(tpl, rosterAgents);
             const templateBadge = tpl.ui_meta?.template_badge ?? null;
 
             return (

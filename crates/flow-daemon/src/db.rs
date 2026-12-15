@@ -214,8 +214,7 @@ impl DaemonDb {
         match row {
             Some(r) => {
                 let graph_json: String = r.try_get("graph_json")?;
-                let graph: FlowGraph = serde_json::from_str(&graph_json)?;
-                Ok(Some(flow_engine::authored_graph(graph)))
+                Ok(Some(flow_engine::authored_graph_from_json(&graph_json)?))
             }
             None => Ok(None),
         }

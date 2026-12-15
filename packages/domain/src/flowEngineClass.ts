@@ -1,9 +1,12 @@
 import {
   createDefaultPortsForKind,
   getFlowNodeAgentId,
+  getOutputContractKind,
 } from '@prometheon/contracts';
 import type {
+  AgentId,
   AgentOverride,
+  AgentProfile,
   EdgeInteraction,
   FlowAgentBindingDef,
   FlowConfigFile,
@@ -85,9 +88,44 @@ export function deriveDefaultStepOutputName(
   return `step_${String(Math.max(1, orderIndex))}_out`;
 }
 
+export interface NodeAgentDescription {
+  readonly status: 'resolved' | 'unassigned' | 'unknown';
+  readonly agentId: AgentId | null;
+  readonly agent: AgentProfile | null;
+  readonly name: string;
+  readonly role: string;
+  readonly outputKind: OutputKind;
+  readonly harnessDisplayName: string | null;
+}
+
+export function describeNodeAgent(
+  node: FlowNode,
+  roster: readonly AgentProfile[] | undefined,
+): NodeAgentDescription {
+  const agentId = getFlowNodeAgentId(node);
+  if (agentId === null) {
+    return { status: 'unassigned', agentId: null, agent: null, name: 'No agent chosen', role: 'Agent', outputKind: 'Any', harnessDisplayName: null };
+  }
+  const matched = roster?.find((entry) => entry.id === agentId);
+  if (matched === undefined) {
+    return { status: 'unknown', agentId, agent: null, name: 'Unknown agent', role: agentId, outputKind: 'Any', harnessDisplayName: null };
+  }
+  return {
+    status: 'resolved',
+    agentId: matched.id,
+    agent: matched,
+    name: matched.name,
+    role: matched.role,
+    outputKind: getOutputContractKind(matched.output_contract),
+    harnessDisplayName:
+      matched.runtime.runtime_kind === 'cli_harness' ? matched.runtime.provider : null,
+  };
+}
+
 export function resolveFlowStepOutputSpec(
   turn: FlowTurnDef,
   memberNodes: readonly FlowNode[],
+  roster?: readonly AgentProfile[],
 ): FlowStepOutputSpec {
   const explicitName = turn.output_name?.trim() ?? '';
   const explicitKind = turn.output_kind ?? null;
@@ -96,12 +134,13 @@ export function resolveFlowStepOutputSpec(
     const member = memberNodes[i];
     if (
       member !== undefined &&
-      ('Agent' in member.kind || 'Harness' in member.kind) &&
-      member.ui_meta?.agent_output_kind !== undefined &&
-      member.ui_meta.agent_output_kind !== null
+      ('Agent' in member.kind || 'Harness' in member.kind)
     ) {
-      inferredKind = member.ui_meta.agent_output_kind;
-      break;
+      const described = describeNodeAgent(member, roster);
+      if (described.status === 'resolved') {
+        inferredKind = described.outputKind;
+        break;
+      }
     }
   }
   return {
@@ -361,10 +400,6 @@ function makeEmptyNodeUiMeta(): FlowNodeUiMeta {
     parent_loop_id: null,
     gate_role: null,
     consult_agent_names: null,
-    agent_id: null,
-    agent_name: null,
-    agent_role: null,
-    agent_output_kind: null,
     input_media_kind: null,
     loop_member_ids: null,
   };
@@ -919,14 +954,6 @@ function resolveEffectiveNodeTurnId(
 }
 
 function resolveConsultPartnerLabel(node: FlowNode): string {
-  const agentName = node.ui_meta?.agent_name;
-  if (
-    agentName !== undefined &&
-    agentName !== null &&
-    agentName.trim().length > 0
-  ) {
-    return agentName.trim();
-  }
   return node.label.trim();
 }
 
@@ -1891,15 +1918,11 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
         continue;
       }
       if ('Agent' in node.kind) {
-        const outputKind: OutputKind = node.ui_meta?.agent_output_kind ?? 'Any';
         const clonedOverrides = cloneAgentOverride(node.kind.Agent.overrides);
         agents.push({
           node_id: node.id,
           label: node.label,
           agent_id: getFlowNodeAgentId(node),
-          agent_name: node.ui_meta?.agent_name ?? node.label,
-          agent_role: node.ui_meta?.agent_role ?? 'Agent',
-          output_kind: outputKind,
           turn_id: node.ui_meta?.turn_id ?? null,
           round_id: node.ui_meta?.round_id ?? null,
           parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
@@ -2088,10 +2111,6 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
             agentDef.consult_agent_names !== null
               ? [...agentDef.consult_agent_names]
               : null,
-          agent_id: null,
-          agent_name: agentDef.agent_name,
-          agent_role: agentDef.agent_role,
-          agent_output_kind: agentDef.output_kind,
         },
       });
     }

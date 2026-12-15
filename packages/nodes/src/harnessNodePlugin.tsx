@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import {
-  ALL_OUTPUT_KINDS,
   createDefaultPortsForKind,
   getFlowNodeAgentId,
+  getOutputContractKind,
 } from '@prometheon/contracts';
 import type {
+  AgentId,
   AgentOverride,
+  AgentProfile,
   FlowGateRole,
   FlowNode,
   FlowNodeUiMeta,
@@ -36,41 +38,33 @@ const EDITOR_INPUT_CLASS: string =
 const EDITOR_MONO_TEXTAREA_CLASS: string =
   'w-full rounded-md border border-input bg-muted px-2.5 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring';
 
-interface ProfilePresentation {
-  readonly label: string;
+interface ResolvedCardAgent {
+  readonly status: 'resolved' | 'unassigned' | 'unknown';
+  readonly agentId: AgentId | null;
+  readonly name: string;
+  readonly role: string;
+  readonly outputKind: OutputKind;
 }
 
-function extractBinaryBasename(cliBin: string): string {
-  const trimmed = cliBin.trim();
-  if (trimmed.length === 0) {
-    return '';
+function resolveCardAgent(
+  node: FlowNode,
+  rosterAgents: readonly AgentProfile[] | undefined,
+): ResolvedCardAgent {
+  const agentId = getFlowNodeAgentId(node);
+  if (agentId === null) {
+    return { status: 'unassigned', agentId: null, name: 'No agent chosen', role: 'Agent', outputKind: 'Any' };
   }
-  const segments = trimmed.split(/[\\/]/).filter((part) => part.length > 0);
-  const last = segments[segments.length - 1];
-  return last ?? trimmed;
-}
-
-function classifyCliProfile(cliBin: string): ProfilePresentation {
-  const basename = extractBinaryBasename(cliBin);
-  if (basename.length === 0) {
-    return { label: 'unset binary' };
+  const matched = rosterAgents?.find((entry) => entry.id === agentId);
+  if (matched === undefined) {
+    return { status: 'unknown', agentId, name: 'Unknown agent', role: agentId, outputKind: 'Any' };
   }
-  return { label: basename };
-}
-
-function parseOutputKind(raw: string): OutputKind | null {
-  switch (raw) {
-    case 'Any':
-    case 'Text':
-    case 'Code':
-    case 'Data':
-    case 'Verdict':
-    case 'Asset':
-    case 'Cards':
-      return raw;
-    default:
-      return null;
-  }
+  return {
+    status: 'resolved',
+    agentId: matched.id,
+    name: matched.name,
+    role: matched.role,
+    outputKind: getOutputContractKind(matched.output_contract),
+  };
 }
 
 function parseGateRole(raw: string): FlowGateRole | null {
@@ -87,19 +81,12 @@ function parseGateRole(raw: string): FlowGateRole | null {
 function truncatePrompt(prompt: string, maxLength: number): string {
   const normalized = prompt.replace(/\s+/g, ' ').trim();
   if (normalized.length === 0) {
-    return 'No prompt template configured.';
+    return '';
   }
   if (normalized.length <= maxLength) {
     return normalized;
   }
   return `${normalized.slice(0, Math.max(0, maxLength - 1))}…`;
-}
-
-function parseArgsLines(text: string): string[] {
-  return text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
 }
 
 function parseGlobList(text: string): string[] {
@@ -140,7 +127,7 @@ interface GateVariantCardProps {
   readonly runtime: NodeRuntimeState | undefined;
   readonly inputs: readonly PortSchema[];
   readonly outputs: readonly PortSchema[];
-  readonly outputKind: OutputKind;
+  readonly resolvedAgent: ResolvedCardAgent;
   readonly turnId: string;
 }
 
@@ -200,11 +187,11 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
     runtime,
     inputs,
     outputs,
-    outputKind,
+    resolvedAgent,
     turnId,
   } = props;
-  const outputStyle = getOutputKindBadgeStyle(outputKind);
-  const trimmedAgentId = getFlowNodeAgentId(node) ?? '';
+  const outputStyle = getOutputKindBadgeStyle(resolvedAgent.outputKind);
+  const trimmedAgentId = resolvedAgent.agentId ?? '';
 
   let wrapperClass: string;
   let handleTopClass: string;
@@ -294,10 +281,9 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
     case 'HumanReview': {
       const displayLabel =
         node.label.trim().length > 0 ? node.label : 'You · auto';
-      const roleSubline = node.ui_meta?.agent_role?.trim() ?? '';
       const sublineText =
-        roleSubline.length > 0
-          ? roleSubline
+        resolvedAgent.status === 'unknown'
+          ? `Unknown agent · ${resolvedAgent.agentId}`
           : displayLabel === 'You · auto'
             ? 'Human review gate'
             : 'You · auto';
@@ -382,7 +368,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
 }
 
 function HarnessNodeCard(props: NodeCardProps): ReactElement {
-  const { node, selected, runtime, footerSlot } = props;
+  const { node, selected, runtime, footerSlot, rosterAgents } = props;
   const ports = harnessNodePlugin.getPorts(node);
 
   if (!('Agent' in node.kind) && !('Harness' in node.kind)) {
@@ -409,41 +395,38 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
 
   const agentKind = 'Agent' in node.kind ? node.kind.Agent : null;
   const harnessKind = 'Harness' in node.kind ? node.kind.Harness : null;
-  const chosenAgentId = getFlowNodeAgentId(node);
+  const resolvedAgent = resolveCardAgent(node, rosterAgents);
   const outputGlobs =
     agentKind !== null
       ? agentKind.output_globs
       : harnessKind !== null
         ? harnessKind.output_globs
         : [];
+  const cardTitle =
+    resolvedAgent.status === 'resolved'
+      ? resolvedAgent.name
+      : resolvedAgent.status === 'unknown'
+        ? resolvedAgent.name
+        : node.label.trim().length > 0
+          ? node.label
+          : resolvedAgent.name;
   const badgeText: string | null =
-    agentKind !== null
-      ? chosenAgentId === null
-        ? 'No agent chosen'
-        : null
-      : classifyCliProfile(harnessKind?.cli_bin ?? '').label;
+    resolvedAgent.status === 'unassigned' ? resolvedAgent.name : null;
   const promptPreviewText: string | null =
-    agentKind !== null
-      ? (agentKind.overrides?.main_prompt?.trim() ?? '').length > 0
-        ? (agentKind.overrides?.main_prompt ?? '')
-        : null
-      : (harnessKind?.prompt_template ?? null);
+    agentKind !== null &&
+    (agentKind.overrides?.main_prompt?.trim() ?? '').length > 0
+      ? (agentKind.overrides?.main_prompt ?? '')
+      : null;
 
   const globCount = outputGlobs.length;
   const globLabel =
     globCount === 1 ? '1 output glob' : `${String(globCount)} output globs`;
 
   const turnId = node.ui_meta?.turn_id?.trim() ?? '';
-  const agentRole = node.ui_meta?.agent_role?.trim() ?? '';
-  const roleLabel =
-    agentRole.length > 0
-      ? agentRole
-      : agentKind !== null
-        ? 'Agent'
-        : 'CLI Harness';
+  const roleLabel = resolvedAgent.role;
   const subtitle =
     badgeText !== null ? `${badgeText} · ${roleLabel}` : roleLabel;
-  const outputKind: OutputKind = node.ui_meta?.agent_output_kind ?? 'Any';
+  const outputKind: OutputKind = resolvedAgent.outputKind;
   const outputStyle = getOutputKindBadgeStyle(outputKind);
   const gateRole = node.ui_meta?.gate_role ?? null;
 
@@ -456,7 +439,7 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
         runtime={runtime}
         inputs={ports.inputs}
         outputs={ports.outputs}
-        outputKind={outputKind}
+        resolvedAgent={resolvedAgent}
         turnId={turnId}
       />
     );
@@ -465,7 +448,7 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
   return (
     <NodeCardShell
       nodeId={node.id}
-      title={node.label}
+      title={cardTitle}
       kindLabel="Agent"
       kindBadgeTone="info"
       accentClass={outputStyle.className}
@@ -476,7 +459,7 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
       outputs={ports.outputs}
       widthClass="w-[212px]"
       minHeightClass="min-h-[82px]"
-      agentId={chosenAgentId}
+      agentId={resolvedAgent.agentId}
       headerRight={
         <span
           title={`Produces ${outputStyle.label}`}
@@ -492,7 +475,10 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
           <span
             data-testid={`agent-node-subtitle-${node.id}`}
             title={subtitle}
-            className="min-w-0 truncate"
+            className={joinClassNames(
+              'min-w-0 truncate',
+              resolvedAgent.status === 'unknown' ? 'font-mono' : '',
+            )}
           >
             {roleLabel}
           </span>
@@ -531,55 +517,43 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
 }
 
 function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
-  const { node, onChange } = props;
+  const { node, onChange, rosterAgents } = props;
   const agentPayload = 'Agent' in node.kind ? node.kind.Agent : null;
-  const harness = 'Harness' in node.kind ? node.kind.Harness : null;
+  const harnessPayload = 'Harness' in node.kind ? node.kind.Harness : null;
   const activeOutputGlobs =
     agentPayload !== null
       ? agentPayload.output_globs
-      : harness !== null
-        ? harness.output_globs
+      : harnessPayload !== null
+        ? harnessPayload.output_globs
         : null;
 
-  const incomingArgsKey = harness !== null ? harness.args_template.join('\0') : '';
   const incomingGlobsKey =
     activeOutputGlobs !== null ? activeOutputGlobs.join('\0') : '';
 
   const [trackedNodeId, setTrackedNodeId] = useState<NodeId>(node.id);
-  const [lastPropArgsKey, setLastPropArgsKey] = useState<string>(incomingArgsKey);
   const [lastPropGlobsKey, setLastPropGlobsKey] =
     useState<string>(incomingGlobsKey);
-  const [argsText, setArgsText] = useState<string>(() =>
-    harness !== null ? harness.args_template.join('\n') : '',
-  );
   const [globsText, setGlobsText] = useState<string>(() =>
     activeOutputGlobs !== null ? activeOutputGlobs.join('\n') : '',
   );
 
   if (trackedNodeId !== node.id) {
     setTrackedNodeId(node.id);
-    setLastPropArgsKey(incomingArgsKey);
     setLastPropGlobsKey(incomingGlobsKey);
-    setArgsText(harness !== null ? harness.args_template.join('\n') : '');
     setGlobsText(
       activeOutputGlobs !== null ? activeOutputGlobs.join('\n') : '',
     );
-  } else {
-    if (harness !== null && incomingArgsKey !== lastPropArgsKey) {
-      setLastPropArgsKey(incomingArgsKey);
-      if (!stringArraysEqual(parseArgsLines(argsText), harness.args_template)) {
-        setArgsText(harness.args_template.join('\n'));
-      }
-    }
-    if (activeOutputGlobs !== null && incomingGlobsKey !== lastPropGlobsKey) {
-      setLastPropGlobsKey(incomingGlobsKey);
-      if (!stringArraysEqual(parseGlobList(globsText), activeOutputGlobs)) {
-        setGlobsText(activeOutputGlobs.join('\n'));
-      }
+  } else if (
+    activeOutputGlobs !== null &&
+    incomingGlobsKey !== lastPropGlobsKey
+  ) {
+    setLastPropGlobsKey(incomingGlobsKey);
+    if (!stringArraysEqual(parseGlobList(globsText), activeOutputGlobs)) {
+      setGlobsText(activeOutputGlobs.join('\n'));
     }
   }
 
-  if (agentPayload === null && harness === null) {
+  if (agentPayload === null && harnessPayload === null) {
     return (
       <p className="text-xs text-status-error">
         Mismatched node kind for Agent config editor.
@@ -587,7 +561,61 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
     );
   }
 
-  const currentOutputKind: OutputKind = node.ui_meta?.agent_output_kind ?? 'Any';
+  const resolvedAgent = resolveCardAgent(node, rosterAgents);
+  const agentSummary = (
+    <div className="space-y-1">
+      <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+        Agent
+      </p>
+      <p
+        data-testid="agent-editor-agent-name"
+        className="text-xs font-medium text-foreground"
+      >
+        {resolvedAgent.name}
+        {resolvedAgent.status === 'unknown' && resolvedAgent.agentId !== null ? (
+          <span className="ml-1.5 font-mono font-normal text-muted-foreground">
+            {resolvedAgent.agentId}
+          </span>
+        ) : null}
+      </p>
+      {resolvedAgent.status === 'resolved' ? (
+        <p className="text-[11px] text-muted-foreground">
+          {resolvedAgent.role} ·{' '}
+          <span className="font-mono">{resolvedAgent.outputKind}</span>
+        </p>
+      ) : null}
+    </div>
+  );
+
+  if (harnessPayload !== null) {
+    return (
+      <div className="space-y-4">
+        {agentSummary}
+        <div className="space-y-1">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+            Output Globs
+          </p>
+          <p className="font-mono text-xs text-muted-foreground">
+            {harnessPayload.output_globs.length > 0
+              ? harnessPayload.output_globs.join(', ')
+              : '(none)'}
+          </p>
+        </div>
+        <p className="text-[11px] text-muted-foreground">
+          Bound run snapshot nodes are read-only.
+        </p>
+      </div>
+    );
+  }
+
+  if (agentPayload === null) {
+    return (
+      <p className="text-xs text-status-error">
+        Mismatched node kind for Agent config editor.
+      </p>
+    );
+  }
+
   const currentTurnId: string = node.ui_meta?.turn_id ?? '';
   const currentGateRole: FlowGateRole | '' = node.ui_meta?.gate_role ?? '';
 
@@ -623,53 +651,23 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
     });
   }
 
-  function emitHarnessUpdate(
-    patch: Partial<{
-      readonly label: string;
-      readonly cli_bin: string;
-      readonly args_template: string[];
-      readonly prompt_template: string;
-      readonly output_globs: string[];
-      readonly ui_meta: FlowNodeUiMeta;
-    }>,
-  ): void {
-    if (harness === null) {
-      return;
-    }
-    const nextKind: NodeKind = {
-      Harness: {
-        ...harness,
-        cli_bin: patch.cli_bin ?? harness.cli_bin,
-        args_template: patch.args_template ?? harness.args_template,
-        prompt_template: patch.prompt_template ?? harness.prompt_template,
-        output_globs: patch.output_globs ?? harness.output_globs,
-      },
-    };
-    const nextUiMeta = patch.ui_meta ?? node.ui_meta;
-    onChange({
-      ...node,
-      label: patch.label ?? node.label,
-      kind: nextKind,
-      ...(nextUiMeta !== undefined && nextUiMeta !== null
-        ? { ui_meta: nextUiMeta }
-        : {}),
-    });
-  }
-
   function updateUiMeta(patch: Partial<FlowNodeUiMeta>): void {
     const nextUiMeta: FlowNodeUiMeta = {
       ...(node.ui_meta ?? {}),
       ...patch,
     };
-    if (agentPayload !== null) {
-      emitAgentUpdate({ ui_meta: nextUiMeta });
-    } else {
-      emitHarnessUpdate({ ui_meta: nextUiMeta });
-    }
+    emitAgentUpdate({ ui_meta: nextUiMeta });
   }
 
   return (
     <div className="space-y-4">
+      <div className="space-y-1">
+        {agentSummary}
+        <p className="text-[11px] text-muted-foreground">
+          Change the agent from the Replace tab.
+        </p>
+      </div>
+
       <div className="space-y-1">
         <label
           htmlFor={`harness-label-${node.id}`}
@@ -691,57 +689,28 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         />
       </div>
 
-      {/* Output Type & Turn Assignment */}
-      <div className="grid grid-cols-2 gap-2.5">
-        <div className="space-y-1">
-          <label
-            htmlFor={`agent-node-output-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
-          >
-            Output Type
-          </label>
-          <select
-            id={`agent-node-output-${node.id}`}
-            data-testid="agent-node-output-select"
-            value={currentOutputKind}
-            onChange={(event) => {
-              const parsed = parseOutputKind(event.target.value);
-              if (parsed !== null) {
-                updateUiMeta({ agent_output_kind: parsed });
-              }
-            }}
-            className={EDITOR_INPUT_CLASS}
-          >
-            {ALL_OUTPUT_KINDS.map((kind) => (
-              <option key={kind} value={kind}>
-                {kind}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="space-y-1">
-          <label
-            htmlFor={`agent-node-turn-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
-          >
-            Turn ID
-          </label>
-          <input
-            id={`agent-node-turn-${node.id}`}
-            data-testid="agent-node-turn-input"
-            type="text"
-            value={currentTurnId}
-            onChange={(event) => {
-              const nextVal = event.target.value;
-              updateUiMeta({
-                turn_id: nextVal.trim().length > 0 ? nextVal : null,
-              });
-            }}
-            placeholder="e.g. turn-1"
-            className={joinClassNames(EDITOR_INPUT_CLASS, 'font-mono')}
-          />
-        </div>
+      {/* Turn Assignment */}
+      <div className="space-y-1">
+        <label
+          htmlFor={`agent-node-turn-${node.id}`}
+          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+        >
+          Turn ID
+        </label>
+        <input
+          id={`agent-node-turn-${node.id}`}
+          data-testid="agent-node-turn-input"
+          type="text"
+          value={currentTurnId}
+          onChange={(event) => {
+            const nextVal = event.target.value;
+            updateUiMeta({
+              turn_id: nextVal.trim().length > 0 ? nextVal : null,
+            });
+          }}
+          placeholder="e.g. turn-1"
+          className={joinClassNames(EDITOR_INPUT_CLASS, 'font-mono')}
+        />
       </div>
 
       {/* Gate Role Selector */}
@@ -799,101 +768,35 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         </p>
       </div>
 
-      {agentPayload !== null ? (
-        <div className="space-y-1">
-          <label
-            htmlFor={`agent-step-task-${node.id}`}
-            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
-          >
-            Task for this step
-          </label>
-          <textarea
-            id={`agent-step-task-${node.id}`}
-            data-testid="agent-step-task-textarea"
-            rows={4}
-            value={agentPayload.overrides?.main_prompt ?? ''}
-            onChange={(event) => {
-              emitAgentUpdate({
-                overrides: applyStepTaskOverride(
-                  agentPayload.overrides,
-                  event.target.value,
-                ),
-              });
-            }}
-            placeholder="Override what this agent does in this step..."
-            className={EDITOR_MONO_TEXTAREA_CLASS}
-          />
-          <p className="text-[11px] text-muted-foreground">
-            {
-              "Leave empty to use the agent's own prompt. The step's input is added after your text unless you place {{prompt}} yourself."
-            }
-          </p>
-        </div>
-      ) : harness !== null ? (
-        <>
-          <div className="space-y-1">
-            <label
-              htmlFor={`harness-cli-bin-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
-            >
-              CLI Binary
-            </label>
-            <input
-              id={`harness-cli-bin-${node.id}`}
-              type="text"
-              value={harness.cli_bin}
-              onChange={(event) => {
-                emitHarnessUpdate({ cli_bin: event.target.value });
-              }}
-              placeholder="Enter CLI binary"
-              className={joinClassNames(EDITOR_INPUT_CLASS, 'font-mono')}
-            />
-            <p className="text-[11px] text-muted-foreground">
-              Inherits local host CLI session — zero credentials stored.
-            </p>
-          </div>
-
-          <div className="space-y-1">
-            <label
-              htmlFor={`harness-args-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
-            >
-              Args Template (one per line)
-            </label>
-            <textarea
-              id={`harness-args-${node.id}`}
-              rows={3}
-              value={argsText}
-              onChange={(event) => {
-                const nextText = event.target.value;
-                setArgsText(nextText);
-                emitHarnessUpdate({ args_template: parseArgsLines(nextText) });
-              }}
-              placeholder="{{prompt}}"
-              className={EDITOR_MONO_TEXTAREA_CLASS}
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label
-              htmlFor={`harness-prompt-${node.id}`}
-              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
-            >
-              Prompt Template
-            </label>
-            <textarea
-              id={`harness-prompt-${node.id}`}
-              rows={4}
-              value={harness.prompt_template}
-              onChange={(event) => {
-                emitHarnessUpdate({ prompt_template: event.target.value });
-              }}
-              placeholder="Enter prompt template..."
-              className={EDITOR_MONO_TEXTAREA_CLASS}
-            />
-          </div>
-        </>
-      ) : null}
+      <div className="space-y-1">
+        <label
+          htmlFor={`agent-step-task-${node.id}`}
+          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+        >
+          Task for this step
+        </label>
+        <textarea
+          id={`agent-step-task-${node.id}`}
+          data-testid="agent-step-task-textarea"
+          rows={4}
+          value={agentPayload.overrides?.main_prompt ?? ''}
+          onChange={(event) => {
+            emitAgentUpdate({
+              overrides: applyStepTaskOverride(
+                agentPayload.overrides,
+                event.target.value,
+              ),
+            });
+          }}
+          placeholder="Override what this agent does in this step..."
+          className={EDITOR_MONO_TEXTAREA_CLASS}
+        />
+        <p className="text-[11px] text-muted-foreground">
+          {
+            "Leave empty to use the agent's own prompt. The step's input is added after your text unless you place {{prompt}} yourself."
+          }
+        </p>
+      </div>
 
       <div className="space-y-1">
         <label
@@ -909,12 +812,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           onChange={(event) => {
             const nextText = event.target.value;
             setGlobsText(nextText);
-            const parsedGlobs = parseGlobList(nextText);
-            if (agentPayload !== null) {
-              emitAgentUpdate({ output_globs: parsedGlobs });
-            } else {
-              emitHarnessUpdate({ output_globs: parsedGlobs });
-            }
+            emitAgentUpdate({ output_globs: parseGlobList(nextText) });
           }}
           placeholder="dist/*.png, artifacts/*.glb"
           className={EDITOR_MONO_TEXTAREA_CLASS}
@@ -925,7 +823,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
 }
 
 export const harnessNodePlugin: NodePlugin = {
-  kind: 'Harness',
+  kind: 'Agent',
   displayName: 'Agent',
   description:
     'Runs a configured agent or local CLI harness over an isolated git worktree.',

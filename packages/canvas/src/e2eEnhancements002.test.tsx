@@ -893,9 +893,6 @@ function buildCustomCardsFactoryFlowConfig(): FlowConfigFile {
         node_id: 'agent-backlog-architect',
         label: 'Backlog Architect',
         agent_id: 'agt_custom_backlog_architect',
-        agent_name: 'Backlog Architect',
-        agent_role: 'Decomposes briefs into dependency-ordered Kanban cards',
-        output_kind: 'Cards',
         overrides: { main_prompt: 'Produce backlog cards JSON for {{brief}}.' },
         turn_id: 'turn_1_plan',
         round_id: 'round_1',
@@ -909,9 +906,6 @@ function buildCustomCardsFactoryFlowConfig(): FlowConfigFile {
         node_id: 'agent-backend-dev',
         label: 'Backend Dev',
         agent_id: 'agt_starter_backend',
-        agent_name: 'Backend Dev',
-        agent_role: 'Backend Engineer',
-        output_kind: 'Code',
         overrides: {
           main_prompt:
             'Implement backend crates cleanly with zero unsafe code.',
@@ -928,9 +922,6 @@ function buildCustomCardsFactoryFlowConfig(): FlowConfigFile {
         node_id: 'agent-qa',
         label: 'QA',
         agent_id: 'agt_starter_qa',
-        agent_name: 'QA',
-        agent_role: 'Quality Assurance',
-        output_kind: 'Verdict',
         overrides: {
           main_prompt: 'Run test suites and emit /tests_passed verdict.',
         },
@@ -946,9 +937,6 @@ function buildCustomCardsFactoryFlowConfig(): FlowConfigFile {
         node_id: 'agent-writer',
         label: 'Technical Writer',
         agent_id: 'agt_starter_writer',
-        agent_name: 'Technical Writer',
-        agent_role: 'Integration & Docs',
-        output_kind: 'Text',
         overrides: { main_prompt: 'Summarize verified delivery changes.' },
         turn_id: 'turn_3_ship',
         round_id: 'round_1',
@@ -1327,7 +1315,6 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     expect(replacedNode?.position).toEqual(initialPosition);
     expect(replacedNode?.ui_meta?.turn_id).toBe('turn_2_build');
     expect(replacedNode?.ui_meta?.parent_loop_id).toBe('dev-loop');
-    expect(replacedNode?.ui_meta?.agent_id).toBeNull();
     expect(
       replacedNode !== undefined &&
         'Agent' in replacedNode.kind &&

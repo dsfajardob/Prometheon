@@ -27,6 +27,7 @@ function makeHarnessNode(
       args_template: ['exec', '--json'],
       prompt_template: 'Implement backend routes with strict error types.',
       output_globs: ['crates/flow-daemon/src/*.rs'],
+      agent_id: 'agt_starter_backend',
     },
   };
   const ports = createDefaultPortsForKind(kind);
@@ -39,10 +40,6 @@ function makeHarnessNode(
     outputs: ports.outputs,
     ui_meta: {
       turn_id: turnId,
-      agent_id: 'agt_starter_backend',
-      agent_name: label,
-      agent_role: 'Backend Developer',
-      agent_output_kind: 'Code',
     },
   };
 }

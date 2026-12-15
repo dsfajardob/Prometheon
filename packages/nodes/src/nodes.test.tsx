@@ -1,10 +1,12 @@
 import type { ReactElement } from 'react';
 import { CANONICAL_PORTS, createPluginRegistry } from '@prometheon/contracts';
 import type {
+  AgentProfile,
   FlowGateRole,
   FlowNode,
   FlowTurnDef,
   NodeRuntimeState,
+  OutputContract,
 } from '@prometheon/contracts';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ReactFlowProvider } from '@xyflow/react';
@@ -27,6 +29,25 @@ afterEach(() => {
   cleanup();
 });
 
+function makeRosterAgent(
+  id: string,
+  name: string,
+  role: string,
+  outputContract: OutputContract,
+): AgentProfile {
+  return {
+    id, project_id: null, name, role, avatar_cas_hash: null,
+    runtime: {
+      runtime_kind: 'cli_harness', provider: 'ClaudeCode', model: 'claude-sonnet-4-6', effort: null,
+      system_prompt: '', main_prompt: '{{prompt}}',
+      tools: { read: true, edit: true, shell: true, web: false, library_item_ids: [] },
+    },
+    output_contract: outputContract,
+    budgets: { timeout_secs: 300, max_turns: null, max_consults: null },
+    created_at_utc_ms: 0, updated_at_utc_ms: 0,
+  };
+}
+
 function renderInReactFlow(element: ReactElement): ReturnType<typeof render> {
   return render(<ReactFlowProvider>{element}</ReactFlowProvider>);
 }
@@ -39,8 +60,8 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     const registry = createPluginRegistry(STARTER_NODE_PLUGINS, []);
     expect(registry.nodes.Input.kind).toBe('Input');
     expect(registry.nodes.Input.displayName).toBe('Input');
-    expect(registry.nodes.Harness.kind).toBe('Harness');
-    expect(registry.nodes.Harness.displayName).toBe('Agent');
+    expect(registry.nodes.Agent.kind).toBe('Agent');
+    expect(registry.nodes.Agent.displayName).toBe('Agent');
     expect(registry.nodes.LoopController.kind).toBe('LoopController');
     expect(registry.nodes.LoopController.displayName).toBe('Loop');
   });
@@ -364,11 +385,26 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     }
   });
 
-  it('edits Agent node step task override without binary/args fields and preserves legacy Harness editor', () => {
-    const agentNode = harnessNodePlugin.createDefaultNode('agent_edit', {
-      x: 0,
-      y: 0,
-    });
+  it('edits Agent node step task override without binary/args/prompt fields and shows bound Harness snapshot read-only', () => {
+    const backendAgent = makeRosterAgent(
+      'agt_backend',
+      'Backend Dev',
+      'Backend Engineer',
+      { kind: 'code', check_command: null },
+    );
+    const agentNode: FlowNode = {
+      ...harnessNodePlugin.createDefaultNode('agent_edit', {
+        x: 0,
+        y: 0,
+      }),
+      kind: {
+        Agent: {
+          agent_id: backendAgent.id,
+          overrides: null,
+          output_globs: [],
+        },
+      },
+    };
     const onAgentChange = vi.fn<(updated: FlowNode) => void>();
     const ConfigEditor = harnessNodePlugin.ConfigEditorComponent;
 
@@ -378,11 +414,19 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     }
 
     const { container: agentContainer, unmount: unmountAgentEditor } = render(
-      <ConfigEditor node={agentNode} onChange={onAgentChange} />,
+      <ConfigEditor
+        node={agentNode}
+        onChange={onAgentChange}
+        rosterAgents={[backendAgent]}
+      />,
+    );
+    expect(screen.getByTestId('agent-editor-agent-name').textContent).toContain(
+      'Backend Dev',
     );
     expect(screen.queryByLabelText('CLI Binary')).toBeNull();
     expect(screen.queryByLabelText('Args Template (one per line)')).toBeNull();
     expect(screen.queryByLabelText('Prompt Template')).toBeNull();
+    expect(screen.queryByTestId('agent-node-output-select')).toBeNull();
     expect(agentContainer.textContent).toContain(
       "Leave empty to use the agent's own prompt. The step's input is added after your text unless you place {{prompt}} yourself.",
     );
@@ -398,45 +442,83 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     ).toBe('Verify module contracts');
     unmountAgentEditor();
 
-    const legacyHarnessNode: FlowNode = {
+    const boundSnapshotNode: FlowNode = {
       ...agentNode,
-      id: 'harness_edit',
+      id: 'harness_snapshot',
       kind: {
         Harness: {
-          cli_bin: '',
-          args_template: [],
-          prompt_template: '',
-          output_globs: [],
+          cli_bin: '/usr/bin/codex',
+          args_template: ['exec', '--json'],
+          prompt_template: 'Bound prompt',
+          output_globs: ['out/*.json'],
+          agent_id: backendAgent.id,
         },
       },
     };
-    const onChange = vi.fn<(updated: FlowNode) => void>();
+    const onSnapshotChange = vi.fn<(updated: FlowNode) => void>();
     const { container } = render(
-      <ConfigEditor node={legacyHarnessNode} onChange={onChange} />,
+      <ConfigEditor
+        node={boundSnapshotNode}
+        onChange={onSnapshotChange}
+        rosterAgents={[backendAgent]}
+      />,
     );
 
-    expect(container.textContent).toContain(
-      'Inherits local host CLI session — zero credentials stored.',
+    expect(screen.getByTestId('agent-editor-agent-name').textContent).toContain(
+      'Backend Dev',
     );
-    expect(container.querySelector('input[type="password"]')).toBeNull();
-    expect(container.querySelector('[data-testid^="harness-preset-"]')).toBeNull();
-    expect(container.querySelector('[data-testid^="agent-node-preset-"]')).toBeNull();
+    expect(screen.queryByLabelText('CLI Binary')).toBeNull();
+    expect(screen.queryByLabelText('Args Template (one per line)')).toBeNull();
+    expect(screen.queryByLabelText('Prompt Template')).toBeNull();
+    expect(container.textContent).not.toContain('/usr/bin/codex');
+    expect(container.textContent).toContain('read-only');
+  });
 
-    fireEvent.change(screen.getByLabelText('CLI Binary'), {
-      target: { value: 'codex' },
-    });
+  it('reads current name, role, and output kind from the roster across live updates, unknown, and bound snapshot cards', () => {
+    const AgentCardComp = harnessNodePlugin.CardComponent;
+    const baseAgent = harnessNodePlugin.createDefaultNode('agent_roster', { x: 0, y: 0 });
+    const initialAgent = makeRosterAgent('agt_live', 'Original Name', 'Original Role', { kind: 'code', check_command: null });
+    const updatedAgent = makeRosterAgent('agt_live', 'Renamed Architect', 'Principal Systems', { kind: 'verdict' });
+    const liveNode: FlowNode = {
+      ...baseAgent,
+      label: 'Original Name',
+      kind: { Agent: { agent_id: 'agt_live', overrides: null, output_globs: [] } },
+    };
 
-    expect(onChange).toHaveBeenCalledTimes(1);
-    const updated = onChange.mock.calls[0]?.[0];
-    expect(updated).toBeDefined();
-    if (updated === undefined) {
-      return;
+    const { rerender, unmount } = renderInReactFlow(
+      <AgentCardComp node={liveNode} selected={false} runtime={undefined} rosterAgents={[initialAgent]} />,
+    );
+    expect(screen.getByTestId('node-card-agent_roster').textContent).toContain('Original Name');
+    expect(screen.getByTestId('agent-node-subtitle-agent_roster').textContent).toBe('Original Role');
+    expect(screen.getByTestId('agent-node-output-kind').textContent).toBe('Output: Code');
+
+    rerender(
+      <ReactFlowProvider>
+        <AgentCardComp node={liveNode} selected={false} runtime={undefined} rosterAgents={[updatedAgent]} />
+      </ReactFlowProvider>,
+    );
+    expect(screen.getByTestId('node-card-agent_roster').textContent).toContain('Renamed Architect');
+    expect(screen.getByTestId('node-card-agent_roster').textContent).not.toContain('Original Name');
+    expect(screen.getByTestId('agent-node-subtitle-agent_roster').textContent).toBe('Principal Systems');
+    expect(screen.getByTestId('agent-node-output-kind').textContent).toBe('Output: Verdict');
+
+    const extraCases: readonly { id: string; kind: FlowNode['kind']; expectedTitle: string; expectedSubtitle: string; forbidden?: string }[] = [
+      { id: 'agent_unknown', kind: { Agent: { agent_id: 'agt_removed_99', overrides: null, output_globs: [] } }, expectedTitle: 'Unknown agent', expectedSubtitle: 'agt_removed_99' },
+      { id: 'agent_bound', kind: { Harness: { cli_bin: '/opt/bin/claude', args_template: ['--print'], prompt_template: 'Run', output_globs: [], agent_id: 'agt_live' } }, expectedTitle: 'Renamed Architect', expectedSubtitle: 'Principal Systems', forbidden: '/opt/bin/claude' },
+    ];
+    for (const c of extraCases) {
+      rerender(
+        <ReactFlowProvider>
+          <AgentCardComp node={{ ...baseAgent, id: c.id, label: 'Stale Label', kind: c.kind }} selected={false} runtime={undefined} rosterAgents={[updatedAgent]} />
+        </ReactFlowProvider>,
+      );
+      expect(screen.getByTestId(`node-card-${c.id}`).textContent).toContain(c.expectedTitle);
+      expect(screen.getByTestId(`agent-node-subtitle-${c.id}`).textContent).toBe(c.expectedSubtitle);
+      if (c.forbidden !== undefined) {
+        expect(screen.getByTestId(`node-card-${c.id}`).textContent).not.toContain(c.forbidden);
+      }
     }
-
-    expect('Harness' in updated.kind).toBe(true);
-    if ('Harness' in updated.kind) {
-      expect(updated.kind.Harness.cli_bin).toBe('codex');
-    }
+    unmount();
   });
 
   it('renders LoopControllerNode card with policy summary, iteration progress, and DataConditionMet break reason', () => {
@@ -737,34 +819,66 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     const AgentCardComp = harnessNodePlugin.CardComponent;
 
     const cases: Array<{
-      readonly outputKind: 'Code' | 'Asset' | 'Any' | 'Cards' | 'Verdict' | 'Text';
+      readonly contract: OutputContract;
       readonly expectedLabel: string;
       readonly turnId: string | null;
     }> = [
-      { outputKind: 'Code', expectedLabel: 'Output: Code', turnId: 'turn-1' },
-      { outputKind: 'Asset', expectedLabel: 'Output: Asset', turnId: 'turn-2' },
-      { outputKind: 'Any', expectedLabel: 'Output: Any', turnId: null },
       {
-        outputKind: 'Cards',
+        contract: { kind: 'code', check_command: null },
+        expectedLabel: 'Output: Code',
+        turnId: 'turn-1',
+      },
+      {
+        contract: { kind: 'asset', accepted_mimes: ['image/png'] },
+        expectedLabel: 'Output: Asset',
+        turnId: 'turn-2',
+      },
+      { contract: { kind: 'any' }, expectedLabel: 'Output: Any', turnId: null },
+      {
+        contract: { kind: 'cards', placeholder_note: null },
         expectedLabel: 'Output: Cards',
         turnId: 'turn-pm',
       },
-      { outputKind: 'Verdict', expectedLabel: 'Output: Verdict', turnId: 'turn-qa' },
-      { outputKind: 'Text', expectedLabel: 'Output: Text', turnId: 'turn-spec' },
+      {
+        contract: { kind: 'verdict' },
+        expectedLabel: 'Output: Verdict',
+        turnId: 'turn-qa',
+      },
+      {
+        contract: { kind: 'text', expected_files: [] },
+        expectedLabel: 'Output: Text',
+        turnId: 'turn-spec',
+      },
     ];
 
     for (const entry of cases) {
+      const rosterAgent = makeRosterAgent(
+        `agt_${entry.contract.kind}`,
+        `Agent ${entry.contract.kind}`,
+        'Configured Role',
+        entry.contract,
+      );
       const node: FlowNode = {
         ...baseAgent,
-        label: `Agent ${entry.outputKind}`,
+        label: `Agent ${entry.contract.kind}`,
+        kind: {
+          Agent: {
+            agent_id: rosterAgent.id,
+            overrides: null,
+            output_globs: [],
+          },
+        },
         ui_meta: {
-          agent_role: 'Configured Role',
-          agent_output_kind: entry.outputKind,
           turn_id: entry.turnId,
         },
       };
       const { unmount } = renderInReactFlow(
-        <AgentCardComp node={node} selected={false} runtime={undefined} />,
+        <AgentCardComp
+          node={node}
+          selected={false}
+          runtime={undefined}
+          rosterAgents={[rosterAgent]}
+        />,
       );
 
       expect(screen.getByTestId('agent-node-output-kind').textContent).toBe(
@@ -781,7 +895,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     }
   });
 
-  it('Agent ConfigEditor updates OutputKind and Turn ID', () => {
+  it('Agent ConfigEditor updates Step ID without a legacy OutputKind select', () => {
     const node = harnessNodePlugin.createDefaultNode('agent_cfg', { x: 0, y: 0 });
     const onChange = vi.fn<(updated: FlowNode) => void>();
     const ConfigEditor = harnessNodePlugin.ConfigEditorComponent;
@@ -793,16 +907,11 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
 
     render(<ConfigEditor node={node} onChange={onChange} />);
 
-    fireEvent.change(screen.getByTestId('agent-node-output-select'), {
-      target: { value: 'Cards' },
-    });
-    const outputUpdated = onChange.mock.calls[0]?.[0];
-    expect(outputUpdated?.ui_meta?.agent_output_kind).toBe('Cards');
-
+    expect(screen.queryByTestId('agent-node-output-select')).toBeNull();
     fireEvent.change(screen.getByTestId('agent-node-turn-input'), {
       target: { value: 'turn-42' },
     });
-    const turnUpdated = onChange.mock.calls[1]?.[0];
+    const turnUpdated = onChange.mock.calls[0]?.[0];
     expect(turnUpdated?.ui_meta?.turn_id).toBe('turn-42');
   });
 
@@ -1011,19 +1120,33 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       },
     ];
 
+    const qaAgent = makeRosterAgent('agt_gate_qa', 'QA', 'Quality Assurance', {
+      kind: 'verdict',
+    });
     for (const entry of gateCases) {
       const node: FlowNode = {
         ...baseNode,
         label: entry.label,
+        kind: {
+          Agent: {
+            agent_id: qaAgent.id,
+            overrides: null,
+            output_globs: [],
+          },
+        },
         ui_meta: {
           gate_role: entry.gateRole,
-          agent_output_kind: 'Verdict',
           turn_id: 'turn-3',
         },
       };
 
       const { container, unmount } = renderInReactFlow(
-        <AgentCardComp node={node} selected={false} runtime={undefined} />,
+        <AgentCardComp
+          node={node}
+          selected={false}
+          runtime={undefined}
+          rosterAgents={[qaAgent]}
+        />,
       );
 
       expect(
@@ -1198,13 +1321,22 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
         },
       },
       ui_meta: {
-        agent_role: 'Backend Engineer',
-        agent_output_kind: 'Code',
         turn_id: 'turn_impl',
       },
     };
+    const backendRosterAgent = makeRosterAgent(
+      'agt_shared_backend',
+      'Backend Dev',
+      'Backend Engineer',
+      { kind: 'code', check_command: null },
+    );
     const { unmount: unmountAgent } = renderInReactFlow(
-      <AgentCardComp node={agentWithId} selected={false} runtime={undefined} />,
+      <AgentCardComp
+        node={agentWithId}
+        selected={false}
+        runtime={undefined}
+        rosterAgents={[backendRosterAgent]}
+      />,
     );
     const agentCard = screen.getByTestId('node-card-agent_sober');
     expect(agentCard.className).toContain('w-[212px]');
@@ -1244,7 +1376,6 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       label: 'select cards · auto',
       ui_meta: {
         gate_role: 'AutoDecision',
-        agent_output_kind: 'Verdict',
       },
     };
     const { unmount: unmountGate } = renderInReactFlow(

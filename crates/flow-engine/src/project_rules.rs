@@ -559,14 +559,21 @@ pub fn evaluate_flow_binding(
 /// Projects a declarative [`FlowConfigFile`] into a [`FlowTemplate`] view whose role slots,
 /// forward handoff edges, and loop-backs derive strictly from the definition.
 #[must_use]
-pub fn flow_template_from_config(config: &FlowConfigFile) -> FlowTemplate {
-    let turn_meta: HashMap<&str, (&str, &str)> = config
+pub fn flow_template_from_config(
+    config: &FlowConfigFile,
+    agents: &HashMap<AgentId, AgentProfile>,
+) -> FlowTemplate {
+    let turn_meta: HashMap<&str, (&str, &str, Option<OutputKind>)> = config
         .turns
         .iter()
         .map(|turn| {
             (
                 turn.id.as_str(),
-                (turn.title.as_str(), turn.description.as_str()),
+                (
+                    turn.title.as_str(),
+                    turn.description.as_str(),
+                    turn.output_kind,
+                ),
             )
         })
         .collect();
@@ -585,25 +592,27 @@ pub fn flow_template_from_config(config: &FlowConfigFile) -> FlowTemplate {
         .agents
         .iter()
         .map(|agent| {
-            let label = if agent.label.trim().is_empty() {
-                agent.agent_role.clone()
-            } else {
+            let profile = agent.agent_id.as_ref().and_then(|id| agents.get(id));
+            let label = if !agent.label.trim().is_empty() {
                 agent.label.clone()
+            } else if let Some(found) = profile {
+                found.name.clone()
+            } else {
+                agent.node_id.as_str().to_owned()
             };
             let turn_entry = agent
                 .turn_id
                 .as_ref()
                 .and_then(|tid| turn_meta.get(tid.as_str()).copied());
-            let turn_title = turn_entry.map(|(title, _)| title.to_owned());
+            let turn_title = turn_entry.map(|(title, _, _)| title.to_owned());
             let description = turn_entry
-                .map(|(_, desc)| desc.trim())
+                .map(|(_, desc, _)| desc.trim())
                 .filter(|desc| !desc.is_empty())
                 .map_or_else(|| label.clone(), str::to_owned);
-            let required_output = if agent.output_kind == OutputKind::Any {
-                None
-            } else {
-                Some(agent.output_kind)
-            };
+            let required_output = profile
+                .map(|found| found.output_contract.kind())
+                .or_else(|| turn_entry.and_then(|(_, _, kind)| kind))
+                .filter(|kind| *kind != OutputKind::Any);
             let in_loop =
                 agent.parent_loop_id.is_some() || loop_members.contains(agent.node_id.as_str());
 
@@ -710,7 +719,7 @@ pub fn bind_flow_config(
     project: &Project,
     brief: &str,
 ) -> Result<FlowGraph, Vec<FieldValidationError>> {
-    let template = flow_template_from_config(config);
+    let template = flow_template_from_config(config, agents);
     let evaluation = evaluate_flow_binding(
         &template,
         &binding.slot_assignments,
@@ -736,10 +745,7 @@ pub fn bind_flow_config(
             agent_def.agent_id = Some(assigned_id.clone());
         }
         if let Some(profile) = agent_def.agent_id.as_ref().and_then(|id| agents.get(id)) {
-            agent_def.agent_name.clone_from(&profile.name);
-            agent_def.agent_role.clone_from(&profile.role);
             agent_def.label.clone_from(&profile.name);
-            agent_def.output_kind = profile.output_contract.kind();
             if agent_def.output_globs.as_ref().is_none_or(Vec::is_empty)
                 && let OutputContract::Text { expected_files } = &profile.output_contract
             {
@@ -1695,7 +1701,7 @@ mod tests {
             panic!("valid test config JSON");
         };
 
-        let tpl = flow_template_from_config(&config);
+        let tpl = flow_template_from_config(&config, &HashMap::new());
         assert_eq!(tpl.role_slots[0].description, "Implement code in worktree");
         assert_eq!(
             tpl.slot_edges,

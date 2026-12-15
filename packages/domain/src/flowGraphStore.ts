@@ -19,7 +19,6 @@ import type {
   NodeId,
   NodeKind,
   NodePosition,
-  OutputContract,
   OutputKind,
   PluginRegistry,
   PortId,
@@ -232,29 +231,6 @@ function isValidationErrorForStep(
   return error satisfies never;
 }
 
-function getOutputContractKind(contract: OutputContract): OutputKind {
-  switch (contract.kind) {
-    case 'any':
-      return 'Any';
-    case 'text':
-      return 'Text';
-    case 'code':
-      return 'Code';
-    case 'data':
-      return 'Data';
-    case 'verdict':
-      return 'Verdict';
-    case 'asset':
-      return 'Asset';
-    case 'cards':
-      return 'Cards';
-    default: {
-      const unreachable: never = contract;
-      throw new Error(`Unsupported output contract: ${String(unreachable)}`);
-    }
-  }
-}
-
 function generateUniqueNodeId(
   existingNodes: readonly FlowNode[],
   base: string,
@@ -303,7 +279,6 @@ function buildAgentProfileNode(
     },
   };
   const ports = createDefaultPortsForKind(kind);
-  const outputKind = getOutputContractKind(agent.output_contract);
 
   return {
     id: nodeId,
@@ -321,10 +296,6 @@ function buildAgentProfileNode(
       parent_loop_id: null,
       gate_role: null,
       consult_agent_names: null,
-      agent_id: null,
-      agent_name: agent.name,
-      agent_role: agent.role,
-      agent_output_kind: outputKind,
       input_media_kind: null,
       loop_member_ids: null,
     },
@@ -362,10 +333,6 @@ function buildDefaultQuickConnectAgentNode(
       parent_loop_id: null,
       gate_role: null,
       consult_agent_names: null,
-      agent_id: null,
-      agent_name: 'Agent',
-      agent_role: 'Agent',
-      agent_output_kind: 'Text',
       input_media_kind: null,
       loop_member_ids: null,
     },
@@ -785,10 +752,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
                 }
               : {
                   turn_id: turnId,
-                  agent_id: null,
-                  agent_name: null,
-                  agent_role: null,
-                  agent_output_kind: null,
                   input_media_kind: null,
                   loop_member_ids: null,
                 };
@@ -1534,13 +1497,8 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           if (other === undefined) {
             return false;
           }
-          const otherAgentName = other.ui_meta?.agent_name?.trim() ?? '';
           const otherLabel = other.label.trim();
-          return (
-            (otherAgentName.length > 0 &&
-              otherAgentName.toLowerCase() === trimmedLower) ||
-            otherLabel.toLowerCase() === trimmedLower
-          );
+          return otherLabel.toLowerCase() === trimmedLower;
         };
 
         const matchingConvEdgeIds = new Set<string>();
@@ -1592,13 +1550,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
                   gate_role: node.ui_meta?.gate_role ?? null,
                   consult_agent_names:
                     nextConsultNames.length > 0 ? nextConsultNames : null,
-                  agent_id:
-                    'Agent' in node.kind
-                      ? null
-                      : (node.ui_meta?.agent_id ?? null),
-                  agent_name: node.ui_meta?.agent_name ?? null,
-                  agent_role: node.ui_meta?.agent_role ?? null,
-                  agent_output_kind: node.ui_meta?.agent_output_kind ?? null,
                   input_media_kind: node.ui_meta?.input_media_kind ?? null,
                   loop_member_ids: node.ui_meta?.loop_member_ids ?? null,
                 },
@@ -1662,13 +1613,6 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
                   parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
                   gate_role: node.ui_meta?.gate_role ?? null,
                   consult_agent_names: null,
-                  agent_id:
-                    'Agent' in node.kind
-                      ? null
-                      : (node.ui_meta?.agent_id ?? null),
-                  agent_name: node.ui_meta?.agent_name ?? null,
-                  agent_role: node.ui_meta?.agent_role ?? null,
-                  agent_output_kind: node.ui_meta?.agent_output_kind ?? null,
                   input_media_kind: node.ui_meta?.input_media_kind ?? null,
                   loop_member_ids: node.ui_meta?.loop_member_ids ?? null,
                 },

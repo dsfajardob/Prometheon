@@ -1,6 +1,10 @@
 import { useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
-import { getFlowNodeAgentId, getNodeKindTag } from '@prometheon/contracts';
+import {
+  getFlowNodeAgentId,
+  getNodeKindTag,
+  getOutputContractKind,
+} from '@prometheon/contracts';
 import type {
   AgentProfile,
   BreakReason,
@@ -50,7 +54,7 @@ function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
       return 'End';
     case 'Input':
       return 'Input';
-    case 'Harness':
+    case 'Agent':
       return 'Agent';
     case 'LoopController':
       return 'Loop';
@@ -178,18 +182,21 @@ function renderNodeKindMetadata(
     );
   }
 
-  if ('Agent' in kind) {
-    const trimmedId = getFlowNodeAgentId(node) ?? '';
+  if ('Agent' in kind || 'Harness' in kind) {
+    const agentId = getFlowNodeAgentId(node);
     const matchedAgent =
-      trimmedId.length > 0
-        ? rosterAgents?.find((entry) => entry.id === trimmedId)
+      agentId !== null
+        ? rosterAgents?.find((entry) => entry.id === agentId)
         : undefined;
-    const resolvedName =
-      trimmedId.length > 0
-        ? (matchedAgent?.name ??
-          node.ui_meta?.agent_name?.trim() ??
-          trimmedId)
-        : 'No agent chosen';
+    const outputGlobs =
+      'Agent' in kind && kind.Agent !== undefined
+        ? kind.Agent.output_globs
+        : (kind.Harness?.output_globs ?? []);
+    const stepTask =
+      'Agent' in kind && kind.Agent !== undefined
+        ? (kind.Agent.overrides?.main_prompt?.trim() ?? '')
+        : '';
+
     return (
       <dl className="space-y-2 text-xs">
         <div>
@@ -198,38 +205,56 @@ function renderNodeKindMetadata(
             data-testid="inspector-agent-name"
             className="mt-0.5 font-medium text-card-foreground"
           >
-            {resolvedName}
+            {agentId === null ? (
+              'No agent chosen'
+            ) : matchedAgent !== undefined ? (
+              matchedAgent.name
+            ) : (
+              <>
+                <span>Unknown agent</span>
+                <span
+                  data-testid="inspector-agent-unknown-id"
+                  className="ml-1.5 font-mono font-normal text-muted-foreground"
+                >
+                  {agentId}
+                </span>
+              </>
+            )}
           </dd>
         </div>
-        {renderOutputGlobsRow(kind.Agent.output_globs)}
-      </dl>
-    );
-  }
-
-  if ('Harness' in kind) {
-    const { cli_bin, args_template, prompt_template, output_globs } =
-      kind.Harness;
-    return (
-      <dl className="space-y-2 text-xs">
-        <div>
-          <dt className="text-muted-foreground">CLI Harness Binary</dt>
-          <dd className="mt-0.5 font-mono text-status-running">{cli_bin}</dd>
-        </div>
-        <div>
-          <dt className="text-muted-foreground">Arguments Template</dt>
-          <dd className="mt-0.5 font-mono text-card-foreground">
-            {args_template.length > 0 ? args_template.join(' ') : '(none)'}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-muted-foreground">Prompt Template</dt>
-          <dd className="mt-0.5">
-            <pre className="max-h-36 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] leading-5 text-foreground whitespace-pre-wrap break-words">
-              {prompt_template.length > 0 ? prompt_template : '(empty)'}
-            </pre>
-          </dd>
-        </div>
-        {renderOutputGlobsRow(output_globs)}
+        {matchedAgent !== undefined ? (
+          <>
+            <div>
+              <dt className="text-muted-foreground">Role</dt>
+              <dd
+                data-testid="inspector-agent-role"
+                className="mt-0.5 text-card-foreground"
+              >
+                {matchedAgent.role}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Output</dt>
+              <dd
+                data-testid="inspector-agent-output-kind"
+                className="mt-0.5 font-mono text-muted-foreground"
+              >
+                {getOutputContractKind(matchedAgent.output_contract)}
+              </dd>
+            </div>
+          </>
+        ) : null}
+        {stepTask.length > 0 ? (
+          <div>
+            <dt className="text-muted-foreground">Task for this step</dt>
+            <dd className="mt-0.5">
+              <pre className="max-h-36 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] leading-5 text-foreground whitespace-pre-wrap break-words">
+                {stepTask}
+              </pre>
+            </dd>
+          </div>
+        ) : null}
+        {renderOutputGlobsRow(outputGlobs)}
       </dl>
     );
   }
@@ -310,6 +335,20 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
 
   const nodeKindTag = getNodeKindTag(node.kind);
   const nodeKindLabel = formatNodeKindDisplayLabel(nodeKindTag);
+  const resolvedAgentId = getFlowNodeAgentId(node);
+  const matchedDrawerAgent =
+    resolvedAgentId !== null
+      ? rosterAgents?.find((entry) => entry.id === resolvedAgentId)
+      : undefined;
+  const drawerTitle =
+    ('Agent' in node.kind || 'Harness' in node.kind) &&
+    (node.ui_meta?.gate_role ?? null) === null
+      ? matchedDrawerAgent !== undefined
+        ? matchedDrawerAgent.name
+        : resolvedAgentId !== null
+          ? 'Unknown agent'
+          : node.label
+      : node.label;
   const snapshots = extractWorkspaceSnapshots(runtime);
   const assets = extractAssetHandles(runtime);
   const artifactCount = snapshots.length + assets.length;
@@ -573,7 +612,7 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
 
   return (
     <DrawerShell
-      title={node.label}
+      title={drawerTitle}
       subtitle={`${nodeKindLabel} · ${node.id}`}
       onClose={onClose}
       headerActions={headerActions}

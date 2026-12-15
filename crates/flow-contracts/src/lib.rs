@@ -358,6 +358,8 @@ pub enum NodeKind {
         prompt_template: String,
         output_globs: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<AgentId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         harness_id: Option<HarnessId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         env: Option<EnvChanges>,
@@ -432,14 +434,6 @@ pub struct FlowNodeUiMeta {
     pub gate_role: Option<FlowGateRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consult_agent_names: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_id: Option<AgentId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_role: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_output_kind: Option<OutputKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_media_kind: Option<FlowInputMediaKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -519,9 +513,6 @@ pub struct FlowAgentBindingDef {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<AgentId>,
-    pub agent_name: String,
-    pub agent_role: String,
-    pub output_kind: OutputKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<StepId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -19,8 +19,8 @@ function getPaletteNodePrefix(kind: FlowPaletteNodeKind): string {
       return 'end';
     case 'Input':
       return 'input';
-    case 'Harness':
-      return 'harness';
+    case 'Agent':
+      return 'agent';
     case 'LoopController':
       return 'loop';
     case 'AutoGate':
@@ -35,11 +35,11 @@ function toBaseNodeKindTag(kind: FlowPaletteNodeKind): NodeKindTag {
     case 'Start':
     case 'End':
     case 'Input':
-    case 'Harness':
+    case 'Agent':
     case 'LoopController':
       return kind;
     case 'AutoGate':
-      return 'Harness';
+      return 'Agent';
     default:
       return kind satisfies never;
   }
@@ -93,9 +93,6 @@ export function createPaletteFlowNode(params: {
       turn_id: turnId,
       round_id: roundId ?? null,
       gate_role: 'AutoDecision',
-      agent_name: 'select · auto',
-      agent_role: 'Auto Decision Gate',
-      agent_output_kind: 'Verdict',
     };
     return {
       ...created,
@@ -128,7 +125,7 @@ function isFlowPaletteNodeKind(value: unknown): value is FlowPaletteNodeKind {
     value === 'Start' ||
     value === 'End' ||
     value === 'Input' ||
-    value === 'Harness' ||
+    value === 'Agent' ||
     value === 'LoopController' ||
     value === 'AutoGate'
   );

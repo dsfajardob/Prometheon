@@ -20,6 +20,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   defaultDefinitionRegistry,
+  describeNodeAgent,
   evaluateNodeReplacements,
   selectNodeLogs,
   selectNodeRuntime,
@@ -225,6 +226,16 @@ export function LazyInspectorHost(
         : 'inspect';
 
   const nodeKindTag = getNodeKindTag(node.kind);
+  const resolvedNodeTitle =
+    ('Agent' in node.kind || 'Harness' in node.kind) &&
+    (node.ui_meta?.gate_role ?? null) === null
+      ? (() => {
+          const desc = describeNodeAgent(node, resolvedRosterAgents);
+          return desc.status === 'resolved' || desc.status === 'unknown'
+            ? desc.name
+            : node.label;
+        })()
+      : node.label;
 
   return (
     <div
@@ -366,7 +377,7 @@ export function LazyInspectorHost(
       <div className="min-h-0 flex-1 overflow-hidden">
         {effectiveMode === 'replace' && isReplaceableNode ? (
           <DrawerShell
-            title={`Replace · ${node.label}`}
+            title={`Replace · ${resolvedNodeTitle}`}
             subtitle={`${nodeKindTag} · ${node.id}`}
             onClose={onClose}
             testId="node-replace-drawer"
@@ -374,6 +385,7 @@ export function LazyInspectorHost(
             <NodeReplacementPanel
               node={node}
               evaluation={evaluation}
+              rosterAgents={resolvedRosterAgents}
               currentTurnTitle={currentTurnTitle}
               incidentUpstreamCount={incidentCounts.upstream}
               incidentDownstreamCount={incidentCounts.downstream}
@@ -382,18 +394,22 @@ export function LazyInspectorHost(
           </DrawerShell>
         ) : effectiveMode === 'config' && ConfigEditor !== undefined ? (
           <DrawerShell
-            title={`Configure · ${node.label}`}
+            title={`Configure · ${resolvedNodeTitle}`}
             subtitle={`${nodeKindTag} · ${node.id}`}
             onClose={onClose}
             testId="node-config-drawer"
           >
-            <ConfigEditor node={node} onChange={onUpdateNode} />
+            <ConfigEditor
+              node={node}
+              onChange={onUpdateNode}
+              rosterAgents={resolvedRosterAgents}
+            />
           </DrawerShell>
         ) : activeInspector !== undefined ? (
           <Suspense
             fallback={
               <InspectorSuspenseFallback
-                label={node.label}
+                label={resolvedNodeTitle}
                 onClose={onClose}
               />
             }
@@ -413,7 +429,7 @@ export function LazyInspectorHost(
           </Suspense>
         ) : (
           <DrawerShell
-            title={node.label}
+            title={resolvedNodeTitle}
             subtitle={`${nodeKindTag} · ${node.id}`}
             onClose={onClose}
             testId="node-inspector-empty"

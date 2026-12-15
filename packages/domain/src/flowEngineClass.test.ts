@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CANONICAL_PORTS } from '@prometheon/contracts';
-import type { AgentProfile, FlowGraph } from '@prometheon/contracts';
+import type {
+  AgentProfile,
+  FlowGraph,
+  FlowNode,
+  OutputKind,
+} from '@prometheon/contracts';
 import { useFlowGraphStore } from './flowGraphStore';
 import {
   autoLayoutFlowGraph,
   deriveDefaultStepOutputName,
+  describeNodeAgent,
   formatFlowStepOutputBadge,
   getFlowEngineClass,
   getNodeCardDimensions,
@@ -507,9 +513,6 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
       .addAgentProfileNode(backendAgent, { x: 412, y: 207 }, 'turn_2_impl');
     expect(firstNode.id).toBe('agent-backend-dev');
     expect(firstNode.position).toEqual({ x: 420, y: 200 });
-    expect(firstNode.ui_meta?.agent_id).toBeNull();
-    expect(firstNode.ui_meta?.agent_name).toBe('Backend Dev');
-    expect(firstNode.ui_meta?.agent_output_kind).toBe('Code');
     expect(firstNode.ui_meta?.turn_id).toBe('turn_2_impl');
     expect(firstNode.ui_meta?.round_id).toBeNull();
     expect('Agent' in firstNode.kind).toBe(true);
@@ -517,6 +520,10 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
       expect(firstNode.kind.Agent.agent_id).toBe('agt_starter_backend');
       expect(firstNode.kind.Agent.overrides).toBeNull();
     }
+    const firstDesc = describeNodeAgent(firstNode, starterAgents);
+    expect(firstDesc.status).toBe('resolved');
+    expect(firstDesc.name).toBe('Backend Dev');
+    expect(firstDesc.outputKind).toBe('Code');
 
     const secondNode = useFlowGraphStore
       .getState()
@@ -540,7 +547,9 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
     const customNode = useFlowGraphStore
       .getState()
       .addAgentProfileNode(customAgent, { x: 600, y: 220 });
-    expect(customNode.ui_meta?.agent_output_kind).toBe('Text');
+    expect(
+      describeNodeAgent(customNode, [...starterAgents, customAgent]).outputKind,
+    ).toBe('Text');
     expect('Agent' in customNode.kind).toBe(true);
     if ('Agent' in customNode.kind) {
       expect(customNode.kind.Agent.agent_id).toBe('agt_custom_uv');
@@ -881,5 +890,43 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       'POST http://127.0.0.1:4321/api/flow-graph-templates/tpl_software_factory/duplicate',
       'DELETE http://127.0.0.1:4321/api/flow-graph-templates/tpl_software_factory',
     ]);
+  });
+
+  it('describeNodeAgent resolves roster states and legacy flow files load without display copies', async () => {
+    const backend = createStarterAgents(1_700_000_000_000).find((a) => a.id === 'agt_starter_backend');
+    expect(backend).toBeDefined();
+    if (backend === undefined) {
+      return;
+    }
+    const renamed: readonly AgentProfile[] = [
+      { ...backend, name: 'Lead Systems Engineer', role: 'Rust & Systems', output_contract: { kind: 'verdict' } },
+    ];
+    const baseNode = useFlowGraphStore.getState().addAgentProfileNode(backend, { x: 200, y: 120 }, 'turn_1');
+    const cases: readonly { kind: FlowNode['kind']; status: 'resolved' | 'unassigned' | 'unknown'; name: string; outputKind: OutputKind }[] = [
+      { kind: baseNode.kind, status: 'resolved', name: 'Lead Systems Engineer', outputKind: 'Verdict' },
+      { kind: { Agent: { agent_id: null, overrides: null, output_globs: [] } }, status: 'unassigned', name: 'No agent chosen', outputKind: 'Any' },
+      { kind: { Agent: { agent_id: 'agt_deleted_42', overrides: null, output_globs: [] } }, status: 'unknown', name: 'Unknown agent', outputKind: 'Any' },
+      { kind: { Harness: { cli_bin: '/usr/bin/codex', args_template: ['exec'], prompt_template: '{{prompt}}', output_globs: [], agent_id: backend.id } }, status: 'resolved', name: 'Lead Systems Engineer', outputKind: 'Verdict' },
+    ];
+    for (const c of cases) {
+      const desc = describeNodeAgent({ ...baseNode, kind: c.kind }, renamed);
+      expect(desc.status).toBe(c.status);
+      expect(desc.name).toBe(c.name);
+      expect(desc.outputKind).toBe(c.outputKind);
+    }
+
+    const legacyFlowDoc = {
+      flow_id: 'flw_legacy', is_template: false, engine_class: 'TurnRoundFlowEngine', file_path: 'flows/flw_legacy.json', raw_json: '{}',
+      config: {
+        schema_version: 1, flow_id: 'flw_legacy', name: 'Legacy', description: '', is_template: false, engine_class: 'TurnRoundFlowEngine',
+        start_node: { node_id: 'node-start', label: 'Start', position: { x: 0, y: 0 } },
+        end_node: { node_id: 'node-end', label: 'End', position: { x: 500, y: 0 } },
+        rounds: [], turns: [{ id: 't1', order_index: 1, title: 'Step 1', description: '' }], inputs: [], loops: [], connections: [],
+        agents: [{ node_id: 'n1', label: 'Stale', agent_id: backend.id, agent_name: 'Stale Name', agent_role: 'Stale Role', output_kind: 'Code', turn_id: 't1', position: { x: 200, y: 0 } }],
+      },
+    };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify(legacyFlowDoc), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const parsedDoc = await createHarnessConfigApiClient('http://127.0.0.1:4321').getFlowConfigFile('flw_legacy');
+    expect(parsedDoc.config.agents[0]?.agent_id).toBe(backend.id);
   });
 });
