@@ -2,12 +2,13 @@ import type {
   AgentCategory,
   AgentProfile,
   AgentUiMetadata,
-  CatalogModel,
   DetectedProvider,
   EffortId,
-  HarnessClassDescriptor,
   HarnessCommandSpec,
+  HarnessDescriptor,
   HarnessId,
+  HarnessModelDef,
+  HarnessOverview,
   OutputKind,
 } from '@prometheon/contracts';
 
@@ -18,64 +19,102 @@ export interface OutputKindBadgeStyle {
   readonly className: string;
 }
 
+export type HarnessSource = HarnessOverview | DetectedProvider;
+
+export interface HarnessModelOption {
+  readonly id: string;
+  readonly label: string;
+  readonly efforts: readonly EffortId[];
+}
+
+function isHarnessOverview(entry: HarnessSource): entry is HarnessOverview {
+  return 'descriptor' in entry;
+}
+
+function findHarnessEntry(
+  entries: readonly HarnessSource[],
+  id: HarnessId,
+): HarnessSource | undefined {
+  return entries.find((entry) =>
+    isHarnessOverview(entry)
+      ? entry.descriptor.harness_id === id
+      : entry.id === id,
+  );
+}
+
+export function findHarnessOverview(
+  harnesses: readonly HarnessOverview[],
+  id: HarnessId,
+): HarnessOverview | undefined {
+  return harnesses.find((entry) => entry.descriptor.harness_id === id);
+}
+
 export function getDefaultProviderDisplayName(
   id: HarnessId,
-  descriptors?: readonly HarnessClassDescriptor[],
+  harnesses?: readonly HarnessOverview[],
 ): string {
-  const matched = descriptors?.find((desc) => desc.provider === id);
-  if (matched !== undefined && matched.display_name.trim().length > 0) {
-    return matched.display_name;
-  }
-  return id;
+  const matched =
+    harnesses !== undefined ? findHarnessOverview(harnesses, id) : undefined;
+  return matched !== undefined && matched.descriptor.display_name.trim().length > 0
+    ? matched.descriptor.display_name
+    : id;
 }
 
 export function getDefaultProviderBinaryName(
   id: HarnessId,
-  providers?: readonly DetectedProvider[],
-  descriptors?: readonly HarnessClassDescriptor[],
+  harnesses?: readonly HarnessOverview[],
 ): string {
-  const detected = providers?.find((provider) => provider.id === id);
-  if (detected !== undefined && detected.binary_name.trim().length > 0) {
-    return detected.binary_name;
-  }
-  const matched = descriptors?.find((desc) => desc.provider === id);
-  if (matched !== undefined && matched.binary_name.trim().length > 0) {
-    return matched.binary_name;
-  }
-  return id;
+  const matched =
+    harnesses !== undefined ? findHarnessOverview(harnesses, id) : undefined;
+  return matched !== undefined && matched.descriptor.binary_name.trim().length > 0
+    ? matched.descriptor.binary_name
+    : id;
 }
 
-export function findDetectedProvider(
-  providers: readonly DetectedProvider[],
-  id: HarnessId,
-): DetectedProvider | undefined {
-  return providers.find((provider) => provider.id === id);
+export function pickDefaultHarnessModel(
+  descriptor: HarnessDescriptor,
+): HarnessModelDef | undefined {
+  const defaultId = descriptor.default_model?.trim();
+  if (defaultId !== undefined && defaultId.length > 0) {
+    const matched = descriptor.models.find((model) => model.id === defaultId);
+    if (matched !== undefined) {
+      return matched;
+    }
+  }
+  return descriptor.models[0];
 }
 
 export function resolveProviderDisplayName(
-  providers: readonly DetectedProvider[],
+  entries: readonly HarnessSource[],
   id: HarnessId,
-  descriptors?: readonly HarnessClassDescriptor[],
 ): string {
-  const matched = findDetectedProvider(providers, id);
-  if (matched !== undefined && matched.display_name.trim().length > 0) {
-    return matched.display_name;
+  const matched = findHarnessEntry(entries, id);
+  if (matched === undefined) {
+    return id;
   }
-  return getDefaultProviderDisplayName(id, descriptors);
+  const name = isHarnessOverview(matched)
+    ? matched.descriptor.display_name
+    : matched.display_name;
+  return name.trim().length > 0 ? name : id;
 }
 
 export function isAgentCliMissing(
   agent: AgentProfile,
-  providers: readonly DetectedProvider[],
+  entries: readonly HarnessSource[],
 ): boolean {
   const runtime = agent.runtime;
   switch (runtime.runtime_kind) {
     case 'cli_harness': {
-      if (providers.length === 0) {
+      if (entries.length === 0) {
         return false;
       }
-      const matched = findDetectedProvider(providers, runtime.provider);
-      return matched === undefined || !matched.installed;
+      const matched = findHarnessEntry(entries, runtime.provider);
+      if (matched === undefined) {
+        return true;
+      }
+      return isHarnessOverview(matched)
+        ? !matched.detection.installed
+        : !matched.installed;
     }
     case 'custom_program':
       return false;
@@ -84,44 +123,26 @@ export function isAgentCliMissing(
   }
 }
 
-export function getAllProviderEntries(
-  providers: readonly DetectedProvider[],
-  descriptors?: readonly HarnessClassDescriptor[],
-): readonly DetectedProvider[] {
-  if (descriptors === undefined || descriptors.length === 0) {
-    return providers;
-  }
-  const seen = new Set<string>(providers.map((item) => item.id));
-  const merged: DetectedProvider[] = [...providers];
-  for (const desc of descriptors) {
-    if (!seen.has(desc.provider)) {
-      seen.add(desc.provider);
-      merged.push({
-        id: desc.provider,
-        display_name:
-          desc.display_name.trim().length > 0 ? desc.display_name : desc.provider,
-        binary_name:
-          desc.binary_name.trim().length > 0 ? desc.binary_name : desc.provider,
-        installed: false,
-        version: null,
-        resolved_path: null,
-        catalog_models: [],
-      });
-    }
-  }
-  return merged;
-}
-
 export function getCatalogModelsForProvider(
-  providers: readonly DetectedProvider[],
+  entries: readonly HarnessSource[],
   providerId: HarnessId,
-): readonly CatalogModel[] {
-  const matched = findDetectedProvider(providers, providerId);
-  return matched !== undefined ? matched.catalog_models : [];
+): readonly HarnessModelOption[] {
+  const matched = findHarnessEntry(entries, providerId);
+  if (matched === undefined) {
+    return [];
+  }
+  if (isHarnessOverview(matched)) {
+    return matched.descriptor.models;
+  }
+  return matched.catalog_models.map((model) => ({
+    id: model.id,
+    label: model.label,
+    efforts: model.supported_efforts,
+  }));
 }
 
 export function getSupportedEffortsForModel(
-  providers: readonly DetectedProvider[],
+  entries: readonly HarnessSource[],
   providerId: HarnessId,
   modelId: string,
 ): readonly EffortId[] | null {
@@ -129,12 +150,10 @@ export function getSupportedEffortsForModel(
   if (trimmed.length === 0) {
     return null;
   }
-  const models = getCatalogModelsForProvider(providers, providerId);
-  const catalogModel = models.find((model) => model.id === trimmed);
-  if (catalogModel === undefined) {
-    return null;
-  }
-  return catalogModel.supported_efforts;
+  const catalogModel = getCatalogModelsForProvider(entries, providerId).find(
+    (model) => model.id === trimmed,
+  );
+  return catalogModel !== undefined ? catalogModel.efforts : null;
 }
 
 export function formatEffortLabel(effort: EffortId): string {
@@ -144,7 +163,7 @@ export function formatEffortLabel(effort: EffortId): string {
 }
 
 export function getAvailableEffortsForProvider(
-  providers: readonly DetectedProvider[],
+  entries: readonly HarnessSource[],
   providerId: HarnessId,
   currentEffort?: EffortId | null,
 ): readonly EffortId[] {
@@ -157,8 +176,8 @@ export function getAvailableEffortsForProvider(
     }
   };
 
-  for (const model of getCatalogModelsForProvider(providers, providerId)) {
-    for (const effort of model.supported_efforts) {
+  for (const model of getCatalogModelsForProvider(entries, providerId)) {
+    for (const effort of model.efforts) {
       pushUnique(effort);
     }
   }
@@ -493,19 +512,19 @@ export function parseEffortId(raw: string): EffortId | null {
 
 export function getHarnessClassNameForProvider(
   provider: HarnessId,
-  descriptors?: readonly HarnessClassDescriptor[],
+  harnesses?: readonly HarnessOverview[],
 ): string {
-  const matched = descriptors?.find((desc) => desc.provider === provider);
-  if (matched !== undefined && matched.class_name.trim().length > 0) {
-    return matched.class_name;
+  const matched =
+    harnesses !== undefined ? findHarnessOverview(harnesses, provider) : undefined;
+  if (matched !== undefined && matched.descriptor.harness_class.trim().length > 0) {
+    return matched.descriptor.harness_class;
   }
   return provider;
 }
 
 export function buildPreviewAgentConfigJson(
   agent: AgentProfile,
-  providers?: readonly DetectedProvider[],
-  descriptors?: readonly HarnessClassDescriptor[],
+  harnesses?: readonly HarnessOverview[],
 ): string {
   const uiMeta = agent.ui_meta ?? null;
   const backingKind = uiMeta?.backing_kind ?? 'ConfigFile';
@@ -514,12 +533,8 @@ export function buildPreviewAgentConfigJson(
   if (runtime.runtime_kind === 'cli_harness') {
     const harnessClass =
       uiMeta?.harness_class?.trim() ||
-      getHarnessClassNameForProvider(runtime.provider, descriptors);
-    const binaryName = getDefaultProviderBinaryName(
-      runtime.provider,
-      providers,
-      descriptors,
-    );
+      getHarnessClassNameForProvider(runtime.provider, harnesses);
+    const binaryName = getDefaultProviderBinaryName(runtime.provider, harnesses);
     const capabilities = uiMeta?.capabilities ?? [];
 
     if (backingKind === 'CliHarnessClass') {

@@ -14,11 +14,10 @@ import type {
   AgentId,
   AgentProfile,
   CreateAgentProfileRequest,
-  DetectedProvider,
   FlowGraph,
-  HarnessClassDescriptor,
   HarnessCommandReport,
   HarnessId,
+  HarnessOverview,
   RunHarnessCommandRequest,
 } from '@prometheon/contracts';
 import {
@@ -31,37 +30,68 @@ import {
 import type { HarnessConfigApiClient } from '@prometheon/domain';
 import { AgentsTab } from './AgentsTab';
 
-function makeProviders(): readonly DetectedProvider[] {
+const EMPTY_CAPABILITIES: HarnessOverview['descriptor']['capabilities'] = {
+  structured_stream: false,
+  system_prompt: false,
+  resume: false,
+  fork: false,
+  reasoning_stream: false,
+  mcp: false,
+  sub_agents: false,
+  plan_windows: false,
+  list_models: false,
+  asset_generation: false,
+};
+
+function makeHarnesses(): readonly HarnessOverview[] {
   return [
     {
-      id: 'ClaudeCode',
-      display_name: 'Claude Code',
-      binary_name: 'claude',
-      installed: true,
-      version: '2.1.0',
-      resolved_path: '/usr/local/bin/claude',
-      catalog_models: [
-        {
-          id: 'claude-sonnet-4-6',
-          label: 'Claude Sonnet 4.6',
-          supported_efforts: ['Low', 'Medium', 'High'],
-        },
-      ],
+      descriptor: {
+        harness_id: 'ClaudeCode',
+        harness_class: 'ClaudeCodeHarness',
+        display_name: 'Claude Code',
+        binary_name: 'claude',
+        capabilities: EMPTY_CAPABILITIES,
+        commands: [],
+        models: [
+          {
+            id: 'claude-sonnet-4-6',
+            label: 'Claude Sonnet 4.6',
+            efforts: ['low', 'medium', 'high'],
+          },
+        ],
+      },
+      detection: {
+        harness_id: 'ClaudeCode',
+        installed: true,
+        version: '2.1.0',
+        resolved_path: '/usr/local/bin/claude',
+        login: 'unknown',
+      },
     },
     {
-      id: 'Codex',
-      display_name: 'Codex',
-      binary_name: 'codex',
-      installed: true,
-      version: '0.9.1',
-      resolved_path: '/usr/local/bin/codex',
-      catalog_models: [
-        {
-          id: 'gpt-5.4',
-          label: 'GPT-5.4',
-          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
-        },
-      ],
+      descriptor: {
+        harness_id: 'Codex',
+        harness_class: 'CodexHarness',
+        display_name: 'Codex',
+        binary_name: 'codex',
+        capabilities: EMPTY_CAPABILITIES,
+        commands: [],
+        models: [
+          {
+            id: 'gpt-5.4',
+            label: 'GPT-5.4',
+            efforts: ['low', 'medium', 'high', 'max'],
+          },
+        ],
+      },
+      detection: {
+        harness_id: 'Codex',
+        installed: true,
+        version: '0.9.1',
+        resolved_path: '/usr/local/bin/codex',
+        login: 'unknown',
+      },
     },
   ];
 }
@@ -79,7 +109,7 @@ function makeSprintPlannerConfig(
     harness_class: 'ClaudeCodeHarness',
     provider: 'ClaudeCode',
     model: 'claude-sonnet-4-6',
-    effort: 'High',
+    effort: 'high',
     system_prompt:
       'You are an Agile sprint planner emitting typed structured Kanban cards JSON.',
     main_prompt: 'Plan deliverables for {{brief}} in {{project.name}}.',
@@ -109,7 +139,8 @@ function makeMockHarnessClient(
   importImpl: (config: AgentConfigFile) => Promise<AgentProfile>,
 ): HarnessConfigApiClient {
   return {
-    listHarnesses: (): Promise<HarnessClassDescriptor[]> => Promise.resolve([]),
+    listHarnesses: (): Promise<HarnessOverview[]> =>
+      Promise.resolve([...makeHarnesses()]),
     seedDefaultAgents: (): Promise<AgentProfile[]> => Promise.resolve([]),
     getAgentConfigFile: (agentId: AgentId): Promise<AgentConfigFileDocument> =>
       Promise.resolve({
@@ -167,7 +198,6 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       <AgentsTab
         projectId={null}
         agents={[]}
-        providers={makeProviders()}
         onRefreshProviders={vi.fn()}
         onCreateAgent={onCreateAgent}
         onUpdateAgent={vi.fn()}
@@ -308,7 +338,6 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       <AgentsTab
         projectId={null}
         agents={[]}
-        providers={makeProviders()}
         onRefreshProviders={vi.fn()}
         onCreateAgent={onCreateAgent}
         onUpdateAgent={vi.fn()}
@@ -365,7 +394,6 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       <AgentsTab
         projectId={null}
         agents={[]}
-        providers={makeProviders()}
         onRefreshProviders={vi.fn()}
         onCreateAgent={onCreateAgent}
         onUpdateAgent={vi.fn()}
@@ -465,7 +493,6 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
         <AgentsTab
           projectId={null}
           agents={agents}
-          providers={makeProviders()}
           onRefreshProviders={vi.fn()}
           onCreateAgent={vi.fn()}
           onUpdateAgent={vi.fn()}
@@ -508,21 +535,33 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
     expect(screen.getByTestId('agents-count-badge').textContent).toBe('1 agent');
   });
 
-  it('loads personalized commands from harnessClient.listHarnesses() so user harness overrides appear in the agent editor', async () => {
+  it('loads provider strip, models, efforts, and commands from one harnessClient.listHarnesses() call', async () => {
     const planner = agentConfigFileToProfile(
       makeSprintPlannerConfig(),
       1_765_000_000_000,
     );
-    const harnessClient: HarnessConfigApiClient = {
-      ...makeMockHarnessClient(() => Promise.resolve(planner)),
-      listHarnesses: (): Promise<HarnessClassDescriptor[]> =>
-        Promise.resolve([
-          {
-            provider: 'ClaudeCode',
-            class_name: 'ClaudeCodeHarness',
+    const listHarnessesSpy = vi
+      .fn<() => Promise<HarnessOverview[]>>()
+      .mockResolvedValue([
+        {
+          descriptor: {
+            harness_id: 'ClaudeCode',
+            harness_class: 'ClaudeCodeHarness',
             display_name: 'Claude Code',
             binary_name: 'claude',
-            capabilities: ['raw-cli', 'slash-commands'],
+            capabilities: EMPTY_CAPABILITIES,
+            models: [
+              {
+                id: 'claude-sonnet-4-6',
+                label: 'Claude Sonnet 4.6',
+                efforts: ['low', 'medium', 'high'],
+              },
+              {
+                id: 'claude-custom-override',
+                label: 'Claude Override Model',
+                efforts: ['low', 'xhigh'],
+              },
+            ],
             commands: [
               {
                 command: '/usage',
@@ -538,14 +577,43 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
               },
             ],
           },
-        ]),
+          detection: {
+            harness_id: 'ClaudeCode',
+            installed: true,
+            version: '2.1.332',
+            resolved_path: '/usr/local/bin/claude',
+            login: 'unknown',
+          },
+        },
+        {
+          descriptor: {
+            harness_id: 'Hermes',
+            harness_class: 'HermesHarness',
+            display_name: 'Hermes',
+            binary_name: 'hermes',
+            capabilities: EMPTY_CAPABILITIES,
+            models: [],
+            commands: [],
+            install_hint: 'brew install hermes',
+          },
+          detection: {
+            harness_id: 'Hermes',
+            installed: false,
+            version: null,
+            resolved_path: null,
+            login: 'unknown',
+          },
+        },
+      ]);
+    const harnessClient: HarnessConfigApiClient = {
+      ...makeMockHarnessClient(() => Promise.resolve(planner)),
+      listHarnesses: listHarnessesSpy,
     };
 
     render(
       <AgentsTab
         projectId={null}
         agents={[planner]}
-        providers={makeProviders()}
         onRefreshProviders={vi.fn()}
         onCreateAgent={vi.fn()}
         onUpdateAgent={vi.fn()}
@@ -555,6 +623,15 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       />,
     );
 
+    await waitFor(() => {
+      expect(screen.getByTestId('provider-pill-ClaudeCode').textContent).toContain(
+        '2.1.332',
+      );
+      const hermesPill = screen.getByTestId('provider-pill-Hermes');
+      expect(hermesPill.textContent).toContain('Uninstalled');
+    });
+    expect(listHarnessesSpy).toHaveBeenCalledTimes(1);
+
     fireEvent.click(screen.getByTestId('agent-edit-agt_custom_sprint_planner'));
     await waitFor(() => {
       expect(screen.getByTestId('harness-cmd-info-/team-check')).toBeTruthy();
@@ -563,5 +640,66 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
         screen.getByTestId('harness-cmd-info-/usage').textContent,
       ).toContain('Team Quota Override');
     });
+
+    // Editor reuses the same listHarnesses() response: no second request, models & efforts match.
+    expect(listHarnessesSpy).toHaveBeenCalledTimes(1);
+    const modelSelect = screen.getByLabelText(/^Model/i);
+    expect(
+      modelSelect.querySelector('option[value="claude-custom-override"]'),
+    ).not.toBeNull();
+    fireEvent.change(modelSelect, { target: { value: 'claude-custom-override' } });
+    const effortSelect = screen.getByLabelText(/Effort/i);
+    expect(
+      Array.from(effortSelect.querySelectorAll('option')).map((opt) => opt.value),
+    ).toEqual(['', 'low', 'xhigh']);
+    const providerSelect = screen.getByLabelText(/^Provider/i);
+    const hermesOpt = providerSelect.querySelector('option[value="Hermes"]');
+    expect(hermesOpt instanceof HTMLOptionElement && hermesOpt.disabled).toBe(
+      true,
+    );
+  });
+
+  it('shows no CLI Missing badge while harnessClient.listHarnesses() is pending and surfaces errors if it fails', async () => {
+    const planner = agentConfigFileToProfile(
+      makeSprintPlannerConfig(),
+      1_765_000_000_000,
+    );
+    let rejectListHarnesses: ((reason: Error) => void) | undefined;
+    const pendingHarnesses = new Promise<HarnessOverview[]>((_resolve, reject) => {
+      rejectListHarnesses = reject;
+    });
+    const harnessClient: HarnessConfigApiClient = {
+      ...makeMockHarnessClient(() => Promise.resolve(planner)),
+      listHarnesses: (): Promise<HarnessOverview[]> => pendingHarnesses,
+    };
+
+    render(
+      <AgentsTab
+        projectId={null}
+        agents={[planner]}
+        onRefreshProviders={vi.fn()}
+        onCreateAgent={vi.fn()}
+        onUpdateAgent={vi.fn()}
+        onDuplicateAgent={vi.fn()}
+        onDeleteAgent={vi.fn()}
+        harnessClient={harnessClient}
+      />,
+    );
+
+    expect(
+      screen.getByTestId('agent-card-agt_custom_sprint_planner'),
+    ).toBeTruthy();
+    expect(screen.queryByTestId('cli-missing-badge')).toBeNull();
+    expect(screen.getByTestId('refresh-clis-button').textContent).toContain(
+      'Refreshing...',
+    );
+
+    rejectListHarnesses?.(new Error('Daemon offline'));
+    await waitFor(() => {
+      expect(screen.getByTestId('agents-error-banner').textContent).toContain(
+        'Daemon offline',
+      );
+    });
+    expect(screen.queryByTestId('cli-missing-badge')).toBeNull();
   });
 });

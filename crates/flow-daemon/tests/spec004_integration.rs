@@ -19,9 +19,9 @@ use axum::{
 use flow_contracts::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentProfile,
     AgentRuntimeConfig, AgentUiMetadata, ApiErrorEnvelope, CliProviderDetector,
-    CreateAgentProfileRequest, DetectedProvider, EffortId, FlowGraph, HarnessClassDescriptor,
-    HarnessCommandReport, HarnessId, HarnessRegistry, HarnessReportSection, InvocationBudgets,
-    OutputContract, OutputKind, RunHarnessCommandRequest, ToolPermissions,
+    CreateAgentProfileRequest, DetectedProvider, EffortId, FlowGraph, HarnessCommandReport,
+    HarnessId, HarnessOverview, HarnessRegistry, HarnessReportSection, InvocationBudgets,
+    LoginState, OutputContract, OutputKind, RunHarnessCommandRequest, ToolPermissions,
     UpdateAgentProfileRequest,
 };
 use flow_daemon::{
@@ -140,39 +140,85 @@ async fn send_json<T: DeserializeOwned>(
 }
 
 #[tokio::test]
-async fn get_harnesses_lists_all_six_concrete_classes_and_personalized_commands() -> TestResult {
+async fn get_harnesses_returns_registry_order_overviews_with_detection_and_install_hint()
+-> TestResult {
     let data_dir = TempDir::new()?;
-    let daemon = start_spec004_daemon(data_dir.path(), None).await?;
+    let bin_dir = TempDir::new()?;
+    std::fs::write(bin_dir.path().join("claude"), "#!/bin/sh\n")?;
+    std::fs::write(bin_dir.path().join("agy"), "#!/bin/sh\n")?;
 
-    let (status, harnesses): (_, Vec<HarnessClassDescriptor>) =
+    let harnesses_override_dir = data_dir.path().join("harnesses");
+    std::fs::create_dir_all(&harnesses_override_dir)?;
+    std::fs::write(
+        harnesses_override_dir.join("Hermes.json"),
+        r#"{ "install_hint": "brew install hermes" }"#,
+    )?;
+
+    let daemon =
+        start_spec004_daemon(data_dir.path(), Some(bin_dir.path().to_path_buf())).await?;
+
+    let (status, harnesses): (_, Vec<HarnessOverview>) =
         send_json(&daemon, Method::GET, "/api/harnesses", None).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(harnesses.len(), 6);
+
+    let ordered_ids: Vec<&str> = harnesses
+        .iter()
+        .map(|h| h.descriptor.harness_id.as_str())
+        .collect();
+    assert_eq!(
+        ordered_ids,
+        vec![
+            "ClaudeCode",
+            "Codex",
+            "Antigravity",
+            "Pi",
+            "Hermes",
+            "OpenCode",
+        ]
+    );
 
     let agy = harnesses
         .iter()
-        .find(|h| h.class_name == "AntigravityHarness")
-        .ok_or("AntigravityHarness missing")?;
-    assert_eq!(agy.provider, HarnessId::new("Antigravity"));
-    assert_eq!(agy.binary_name, "agy");
-    assert!(agy.capabilities.iter().any(|c| c == "nano-banana"));
-    assert!(agy.commands.iter().any(|c| c.command == "/status"));
-    assert!(agy.commands.iter().any(|c| c.command == "/usage"));
-    assert!(agy.commands.iter().any(|c| c.command == "/nano-banana"));
+        .find(|h| h.descriptor.harness_id.as_str() == "Antigravity")
+        .ok_or("Antigravity missing")?;
+    assert_eq!(agy.descriptor.harness_class, "AntigravityHarness");
+    assert_eq!(agy.descriptor.binary_name, "agy");
+    assert_eq!(
+        agy.descriptor.default_model.as_deref(),
+        Some("gemini-4-carbon")
+    );
+    assert!(!agy.descriptor.models.is_empty());
+    assert!(agy.descriptor.commands.iter().any(|c| c.command == "/status"));
+    assert!(agy.descriptor.commands.iter().any(|c| c.command == "/usage"));
+    assert!(
+        agy.descriptor
+            .commands
+            .iter()
+            .any(|c| c.command == "/nano-banana")
+    );
+    assert_eq!(agy.detection.harness_id, HarnessId::new("Antigravity"));
+    assert!(agy.detection.installed);
+    assert_eq!(agy.detection.version.as_deref(), Some("1.0.0-stub"));
+    assert_eq!(
+        agy.detection.resolved_path.as_deref(),
+        Some(bin_dir.path().join("agy").as_path())
+    );
+    assert_eq!(agy.detection.login, LoginState::Unknown);
 
-    for expected_class in [
-        "AntigravityHarness",
-        "ClaudeCodeHarness",
-        "CodexHarness",
-        "PiHarness",
-        "OpenCodeHarness",
-        "HermesHarness",
-    ] {
-        assert!(
-            harnesses.iter().any(|h| h.class_name == expected_class),
-            "missing harness class {expected_class}"
-        );
-    }
+    let hermes = harnesses
+        .iter()
+        .find(|h| h.descriptor.harness_id.as_str() == "Hermes")
+        .ok_or("Hermes missing")?;
+    assert_eq!(hermes.descriptor.harness_class, "HermesHarness");
+    assert_eq!(
+        hermes.descriptor.install_hint.as_deref(),
+        Some("brew install hermes")
+    );
+    assert_eq!(hermes.detection.harness_id, HarnessId::new("Hermes"));
+    assert!(!hermes.detection.installed);
+    assert_eq!(hermes.detection.version, None);
+    assert_eq!(hermes.detection.resolved_path, None);
+    assert_eq!(hermes.detection.login, LoginState::Unknown);
 
     daemon.shutdown().await;
     Ok(())

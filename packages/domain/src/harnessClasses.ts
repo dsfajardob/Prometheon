@@ -4,8 +4,8 @@ import type {
   AgentConfigFileDocument,
   AgentProfile,
   EffortId,
-  HarnessClassDescriptor,
   HarnessCommandSpec,
+  HarnessDescriptor,
   HarnessId,
 } from '@prometheon/contracts';
 import { defaultDefinitionRegistry } from './definitionRegistry';
@@ -26,7 +26,7 @@ export interface CliHarnessBackendInterface {
   readonly defaultModel: string;
   readonly capabilities: readonly string[];
   getPersonalizedCommands(): readonly HarnessCommandSpec[];
-  toDescriptor(): HarnessClassDescriptor;
+  toDescriptor(): HarnessDescriptor;
   buildInvocationArgs(options: CliHarnessInvocationOptions): string[];
 }
 
@@ -56,14 +56,40 @@ export abstract class BaseCliHarness implements CliHarnessBackendInterface {
 
   abstract buildInvocationArgs(options: CliHarnessInvocationOptions): string[];
 
-  toDescriptor(): HarnessClassDescriptor {
+  toDescriptor(): HarnessDescriptor {
+    const def = defaultDefinitionRegistry.getHarness(this.provider);
     return {
-      provider: this.provider,
-      class_name: this.className,
-      display_name: this.displayName,
-      binary_name: this.binaryName,
-      capabilities: [...this.capabilities],
+      harness_id: this.provider,
+      harness_class: this.className,
+      display_name: def?.display_name ?? this.displayName,
+      binary_name: def?.binary_name ?? this.binaryName,
+      capabilities: {
+        structured_stream: false,
+        system_prompt: false,
+        resume: false,
+        fork: false,
+        reasoning_stream: false,
+        mcp: false,
+        sub_agents: false,
+        plan_windows: false,
+        list_models: false,
+        asset_generation: false,
+      },
       commands: this.getPersonalizedCommands().map((spec) => ({ ...spec })),
+      models:
+        def?.models.map((model) => ({
+          ...model,
+          efforts: [...model.efforts],
+        })) ?? [],
+      ...(def?.default_model !== undefined
+        ? { default_model: def.default_model }
+        : {}),
+      ...(def?.install_hint !== undefined
+        ? { install_hint: def.install_hint }
+        : {}),
+      ...(def?.checked_versions !== undefined
+        ? { checked_versions: def.checked_versions }
+        : {}),
     };
   }
 }

@@ -18,9 +18,9 @@ import type {
   FlowGraph,
   FlowId,
   FlowSummary,
-  HarnessClassDescriptor,
   HarnessCommandReport,
   HarnessId,
+  HarnessOverview,
   RunDetailsResponse,
   RunHarnessCommandRequest,
   StartRunResponse,
@@ -241,11 +241,18 @@ function createMockHarnessClient(
     });
 
   const client: HarnessConfigApiClient = {
-    listHarnesses: vi
-      .fn<() => Promise<HarnessClassDescriptor[]>>()
-      .mockResolvedValue(
-        listCliHarnessClasses().map((harness) => harness.toDescriptor()),
-      ),
+    listHarnesses: vi.fn<() => Promise<HarnessOverview[]>>().mockResolvedValue(
+      listCliHarnessClasses().map((harness) => ({
+        descriptor: harness.toDescriptor(),
+        detection: {
+          harness_id: harness.provider,
+          installed: true,
+          version: '1.0.0',
+          resolved_path: `/usr/local/bin/${harness.binaryName}`,
+          login: 'unknown',
+        },
+      })),
+    ),
     seedDefaultAgents: seedDefaultAgentsMock,
     getAgentConfigFile: vi
       .fn<(agentId: AgentId) => Promise<AgentConfigFileDocument>>()
@@ -844,10 +851,12 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     );
     expect(screen.getByTestId('inside-agent-editor')).toBeTruthy();
 
+    await waitFor(() => {
+      expect(screen.getByTestId('harness-cmd-info-/status').textContent).toContain(
+        'Inspect active Antigravity workspace',
+      );
+    });
     expect(screen.queryByTestId('harness-cmd-/status')).toBeNull();
-    expect(screen.getByTestId('harness-cmd-info-/status').textContent).toContain(
-      'Inspect active Antigravity workspace',
-    );
 
     fireEvent.click(screen.getByTestId('harness-cmd-/usage'));
     await waitFor(() => {

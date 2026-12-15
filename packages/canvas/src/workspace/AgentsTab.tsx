@@ -6,11 +6,10 @@ import type {
   AgentId,
   AgentProfile,
   CreateAgentProfileRequest,
-  DetectedProvider,
   EffortId,
-  HarnessClassDescriptor,
   HarnessCommandReport,
   HarnessId,
+  HarnessOverview,
   ProjectId,
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
@@ -63,14 +62,11 @@ export interface AgentsTabProps {
   readonly projectId: ProjectId | null;
   readonly projectName?: string | undefined;
   readonly agents: readonly AgentProfile[];
-  readonly providers: readonly DetectedProvider[];
   readonly loadingProviders?: boolean | undefined;
   readonly loadingAgents?: boolean | undefined;
   readonly errorMessage?: string | null | undefined;
   readonly fieldErrors?: Readonly<Record<string, string>> | undefined;
-  readonly onRefreshProviders: () =>
-    | Promise<readonly DetectedProvider[] | void>
-    | void;
+  readonly onRefreshProviders?: (() => Promise<unknown> | void) | undefined;
   readonly onCreateAgent: (
     req: CreateAgentProfileRequest,
   ) => Promise<AgentProfile | null | void> | void;
@@ -93,7 +89,7 @@ type EditorState =
   | { readonly mode: 'edit'; readonly agent: AgentProfile };
 
 interface ProviderStripEntry {
-  readonly id: DetectedProvider['id'];
+  readonly id: HarnessId;
   readonly displayName: string;
   readonly installed: boolean;
   readonly version: string | null;
@@ -127,50 +123,39 @@ const CORE_FILTER_CATEGORIES: readonly AgentCategory[] = [
   'Qa',
 ];
 
-function buildProviderStripEntries(
-  providers: readonly DetectedProvider[],
-  descriptors: readonly HarnessClassDescriptor[],
-): readonly ProviderStripEntry[] {
-  const seen = new Set<string>();
-  const entries: ProviderStripEntry[] = [];
-
-  for (const matched of providers) {
-    seen.add(matched.id);
-    const desc = descriptors.find((item) => item.provider === matched.id);
-    entries.push({
-      id: matched.id,
-      displayName:
-        matched.display_name.trim().length > 0
-          ? matched.display_name
-          : desc !== undefined && desc.display_name.trim().length > 0
-            ? desc.display_name
-            : matched.id,
-      installed: matched.installed,
-      version:
-        matched.version !== undefined &&
-        matched.version !== null &&
-        matched.version.trim().length > 0
-          ? matched.version.trim()
-          : null,
-    });
-  }
-
-  for (const desc of descriptors) {
-    if (!seen.has(desc.provider)) {
-      seen.add(desc.provider);
-      entries.push({
-        id: desc.provider,
-        displayName:
-          desc.display_name.trim().length > 0
-            ? desc.display_name
-            : desc.provider,
+function buildOfflineHarnessOverviews(): readonly HarnessOverview[] {
+  return listCliHarnessClasses().map((harness) => {
+    const descriptor = harness.toDescriptor();
+    return {
+      descriptor,
+      detection: {
+        harness_id: descriptor.harness_id,
         installed: false,
         version: null,
-      });
-    }
-  }
+        resolved_path: null,
+        login: 'unknown',
+      },
+    };
+  });
+}
 
-  return entries;
+function buildProviderStripEntries(
+  harnesses: readonly HarnessOverview[],
+): readonly ProviderStripEntry[] {
+  return harnesses.map((entry) => ({
+    id: entry.descriptor.harness_id,
+    displayName:
+      entry.descriptor.display_name.trim().length > 0
+        ? entry.descriptor.display_name
+        : entry.descriptor.harness_id,
+    installed: entry.detection.installed,
+    version:
+      entry.detection.version !== undefined &&
+      entry.detection.version !== null &&
+      entry.detection.version.trim().length > 0
+        ? entry.detection.version.trim()
+        : null,
+  }));
 }
 
 /** `cli 2.1.0` -> `2.1.0`: the pill already names the CLI. */
@@ -264,14 +249,14 @@ function escapeRegExp(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function providerMatchesDescription(
+function harnessMatchesDescription(
   description: string,
-  provider: DetectedProvider,
+  harness: HarnessOverview,
 ): boolean {
   const candidates = new Set<string>([
-    provider.id.trim(),
-    provider.binary_name.trim(),
-    provider.display_name.trim(),
+    harness.descriptor.harness_id.trim(),
+    harness.descriptor.binary_name.trim(),
+    harness.descriptor.display_name.trim(),
   ]);
 
   for (const candidate of candidates) {
@@ -287,16 +272,23 @@ function providerMatchesDescription(
 
 export function resolveProviderFromDescription(
   description: string,
-  providers: readonly DetectedProvider[],
+  harnesses: readonly HarnessOverview[],
 ): HarnessId {
-  for (const provider of providers) {
-    if (provider.installed && providerMatchesDescription(description, provider)) {
-      return provider.id;
+  for (const harness of harnesses) {
+    if (
+      harness.detection.installed &&
+      harnessMatchesDescription(description, harness)
+    ) {
+      return harness.descriptor.harness_id;
     }
   }
 
-  const firstInstalled = providers.find((p) => p.installed);
-  return firstInstalled?.id ?? providers[0]?.id ?? '';
+  const firstInstalled = harnesses.find((entry) => entry.detection.installed);
+  return (
+    firstInstalled?.descriptor.harness_id ??
+    harnesses[0]?.descriptor.harness_id ??
+    ''
+  );
 }
 
 function upsertAgentProfileInList(
@@ -379,7 +371,7 @@ function triggerJsonFileDownload(fileName: string, jsonContent: string): void {
 
 function buildDraftAgentFromDescription(
   description: string,
-  providers: readonly DetectedProvider[],
+  harnesses: readonly HarnessOverview[],
   projectId: ProjectId | null,
   templateAgent?: AgentProfile,
 ): AgentProfile {
@@ -390,10 +382,13 @@ function buildDraftAgentFromDescription(
       ? templateAgent.runtime
       : null;
 
-  const providerId = resolveProviderFromDescription(trimmed, providers);
-  const detectedProvider = providers.find((p) => p.id === providerId);
+  const providerId = resolveProviderFromDescription(trimmed, harnesses);
+  const matchedHarness = harnesses.find(
+    (entry) => entry.descriptor.harness_id === providerId,
+  );
   const defaultModel =
-    detectedProvider?.catalog_models[0]?.id ??
+    matchedHarness?.descriptor.default_model ??
+    matchedHarness?.descriptor.models[0]?.id ??
     defaultDefinitionRegistry.getHarness(providerId)?.default_model ??
     defaultDefinitionRegistry.getHarness(providerId)?.models[0]?.id ??
     '';
@@ -453,7 +448,6 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const {
     projectId,
     agents,
-    providers,
     loadingProviders = false,
     loadingAgents = false,
     errorMessage,
@@ -506,7 +500,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   } | null>(null);
   const [loadedHarnessesState, setLoadedHarnessesState] = useState<{
     readonly client: HarnessConfigApiClient;
-    readonly descriptors: readonly HarnessClassDescriptor[];
+    readonly harnesses: readonly HarnessOverview[];
   } | null>(null);
 
   if (lastAgentsProp !== agents) {
@@ -598,36 +592,42 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     [templateAgents],
   );
 
-  const isEditorOpen = editorState !== null;
-
   useEffect(() => {
-    if (!isEditorOpen || harnessClient === undefined) {
+    if (harnessClient === undefined) {
       return undefined;
     }
     let cancelled = false;
     void harnessClient
       .listHarnesses()
-      .then((descriptors) => {
-        if (!cancelled && descriptors.length > 0) {
-          setLoadedHarnessesState({ client: harnessClient, descriptors });
+      .then((overviews) => {
+        if (!cancelled) {
+          setLoadedHarnessesState({ client: harnessClient, harnesses: overviews });
         }
       })
-      .catch((): void => {
-        // Offline fallback uses shipped harness descriptors below.
+      .catch((err: unknown): void => {
+        if (!cancelled) {
+          setLoadedHarnessesState({ client: harnessClient, harnesses: [] });
+          setRosterErrors(collectRosterErrorMessages(err));
+        }
       });
     return (): void => {
       cancelled = true;
     };
-  }, [isEditorOpen, harnessClient]);
+  }, [harnessClient]);
 
-  const resolvedHarnessDescriptors = useMemo<readonly HarnessClassDescriptor[]>(
-    () =>
-      loadedHarnessesState !== null &&
-      loadedHarnessesState.client === harnessClient
-        ? loadedHarnessesState.descriptors
-        : listCliHarnessClasses().map((harness) => harness.toDescriptor()),
-    [loadedHarnessesState, harnessClient],
-  );
+  const loadedHarnesses =
+    harnessClient !== undefined &&
+    loadedHarnessesState !== null &&
+    loadedHarnessesState.client === harnessClient
+      ? loadedHarnessesState.harnesses
+      : null;
+
+  const resolvedHarnesses = useMemo<readonly HarnessOverview[]>(() => {
+    if (harnessClient === undefined) {
+      return buildOfflineHarnessOverviews();
+    }
+    return loadedHarnesses ?? [];
+  }, [harnessClient, loadedHarnesses]);
 
   const editingAgentId: AgentId | null =
     editorState !== null && editorState.mode === 'edit'
@@ -690,8 +690,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     : 'global';
 
   const providerStrip = useMemo<readonly ProviderStripEntry[]>(
-    () => buildProviderStripEntries(providers, resolvedHarnessDescriptors),
-    [providers, resolvedHarnessDescriptors],
+    () => buildProviderStripEntries(resolvedHarnesses),
+    [resolvedHarnesses],
   );
 
   const installedCount = useMemo<number>(
@@ -1026,7 +1026,16 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onClearErrors?.();
     setRefreshingProviders(true);
     try {
-      await onRefreshProviders();
+      if (onRefreshProviders !== undefined) {
+        await onRefreshProviders();
+      }
+      if (harnessClient !== undefined) {
+        const refreshed = await harnessClient.listHarnesses();
+        setLoadedHarnessesState({
+          client: harnessClient,
+          harnesses: refreshed,
+        });
+      }
     } catch (err: unknown) {
       setRosterErrors(collectRosterErrorMessages(err));
     } finally {
@@ -1169,7 +1178,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     }
     const draft = buildDraftAgentFromDescription(
       chatPrompt,
-      providers,
+      resolvedHarnesses,
       isProjectContext ? projectId : null,
       selectedChatTemplate ?? undefined,
     );
@@ -1200,7 +1209,10 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     useNavigationStore.getState().setActivePage('library');
   };
 
-  const isRefreshing = loadingProviders || refreshingProviders;
+  const isRefreshing =
+    loadingProviders ||
+    refreshingProviders ||
+    (harnessClient !== undefined && loadedHarnesses === null);
 
   if (editorState !== null) {
     return (
@@ -1265,13 +1277,12 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 : (editorState.draftAgent ?? null)
             }
             projectId={isProjectContext ? projectId : null}
-            providers={providers}
+            harnesses={resolvedHarnesses}
             existingAgents={effectiveAgents}
             templateAgents={templateAgents}
             serverErrors={editorServerErrors}
             submitting={submittingForm}
             configDocument={resolvedConfigDocument}
-            harnessDescriptors={resolvedHarnessDescriptors}
             onExecuteHarnessCommand={handleExecuteHarnessCommand}
             onSubmit={handleFormSubmit}
             onCancel={handleCloseEditor}
@@ -1666,7 +1677,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                             <AgentCard
                               key={agent.id}
                               agent={agent}
-                              providers={providers}
+                              harnesses={resolvedHarnesses}
                               viewMode={viewMode}
                               showCategory={false}
                               scopeLabel={

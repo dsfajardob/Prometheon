@@ -11,7 +11,6 @@ import type {
   HarnessDefinitionFile,
   HarnessId,
   HarnessModelDef,
-  ModelPrice,
   OutputContract,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
@@ -40,6 +39,7 @@ import {
   expectRecord,
   expectString,
   expectStringArray,
+  parseHarnessModelDef,
   parseNullableOutputKind,
 } from './wireHelpers';
 
@@ -961,16 +961,6 @@ export function listBuiltInSessionTemplates(
 function parseHarnessDefinitionObject(
   rec: Readonly<Record<string, unknown>>,
 ): HarnessDefinitionFile {
-  const parsePrice = (v: unknown, f: string): ModelPrice => {
-    const r = expectRecord(v, f);
-    return {
-      input: expectNumber(r['input'], `${f}.input`),
-      output: expectNumber(r['output'], `${f}.output`),
-      ...(r['cached_input'] !== undefined
-        ? { cached_input: expectNullableNumber(r['cached_input'], `${f}.cached_input`) }
-        : {}),
-    };
-  };
   const commands: HarnessCommandDef[] = expectArray(rec['commands'], 'commands').map(
     (item, idx) => {
       const r = expectRecord(item, `commands[${String(idx)}]`);
@@ -989,21 +979,7 @@ function parseHarnessDefinitionObject(
     },
   );
   const models: HarnessModelDef[] = expectArray(rec['models'], 'models').map(
-    (item, idx) => {
-      const r = expectRecord(item, `models[${String(idx)}]`);
-      const price = r['price_per_mtok'];
-      return {
-        id: expectString(r['id'], `models[${String(idx)}].id`),
-        label: expectString(r['label'], `models[${String(idx)}].label`),
-        efforts: expectStringArray(r['efforts'], `models[${String(idx)}].efforts`),
-        ...(r['default_effort'] !== undefined
-          ? { default_effort: expectNullableString(r['default_effort'], `models[${String(idx)}].default_effort`) }
-          : {}),
-        ...(price !== undefined
-          ? { price_per_mtok: price === null ? null : parsePrice(price, `models[${String(idx)}].price_per_mtok`) }
-          : {}),
-      };
-    },
+    (item, idx) => parseHarnessModelDef(item, `models[${String(idx)}]`),
   );
   return {
     schema_version: expectNumber(rec['schema_version'], 'schema_version'),

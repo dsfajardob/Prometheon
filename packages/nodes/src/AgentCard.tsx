@@ -5,6 +5,7 @@ import type {
   AgentRuntimeConfig,
   DetectedProvider,
   EffortId,
+  HarnessOverview,
   PlanQuotaWindow,
 } from '@prometheon/contracts';
 import {
@@ -29,11 +30,13 @@ import {
   parseEffortId,
   resolveProviderDisplayName,
 } from './agentHelpers';
+import type { HarnessSource } from './agentHelpers';
 import { joinClassNames } from './classNames';
 
 export interface AgentCardProps {
   readonly agent: AgentProfile;
-  readonly providers: readonly DetectedProvider[];
+  readonly providers?: readonly DetectedProvider[] | undefined;
+  readonly harnesses?: readonly HarnessOverview[] | undefined;
   readonly compact?: boolean | undefined;
   readonly viewMode?: 'cards' | 'list' | undefined;
   readonly scopeLabel?: string | undefined;
@@ -69,7 +72,7 @@ const MAX_CAPABILITY_PILLS = 3;
 
 function formatRuntimePill(
   runtime: AgentRuntimeConfig,
-  providers: readonly DetectedProvider[],
+  providers: readonly HarnessSource[],
 ): string {
   switch (runtime.runtime_kind) {
     case 'cli_harness': {
@@ -159,7 +162,8 @@ function MetaSeparator(): ReactElement {
 export function AgentCard(props: AgentCardProps): ReactElement {
   const {
     agent,
-    providers,
+    providers = [],
+    harnesses,
     compact = false,
     viewMode = 'cards',
     scopeLabel,
@@ -173,10 +177,11 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     testId,
   } = props;
 
+  const harnessEntries: readonly HarnessSource[] = harnesses ?? providers;
   const isListLayout = !compact && viewMode === 'list';
   const outputKind = getOutputContractKind(agent.output_contract);
   const outputBadge = getOutputKindBadgeStyle(outputKind);
-  const cliMissing = isAgentCliMissing(agent, providers);
+  const cliMissing = isAgentCliMissing(agent, harnessEntries);
   const trimmedScope = scopeLabel?.trim() ?? '';
   const uiMeta = agent.ui_meta ?? null;
   const category = uiMeta?.category ?? 'None';
@@ -215,7 +220,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       : null;
   const catalogModels =
     cliRuntime !== null
-      ? getCatalogModelsForProvider(providers, cliRuntime.provider)
+      ? getCatalogModelsForProvider(harnessEntries, cliRuntime.provider)
       : [];
   const currentModelInCatalog =
     cliRuntime !== null &&
@@ -223,7 +228,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
   const supportedEfforts =
     cliRuntime !== null
       ? getSupportedEffortsForModel(
-          providers,
+          harnessEntries,
           cliRuntime.provider,
           cliRuntime.model,
         )
@@ -235,7 +240,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       ? supportedEfforts
       : cliRuntime !== null
         ? getAvailableEffortsForProvider(
-            providers,
+            harnessEntries,
             cliRuntime.provider,
             cliRuntime.effort,
           )
@@ -249,8 +254,8 @@ export function AgentCard(props: AgentCardProps): ReactElement {
   // only names the harness when they are visible.
   const runtimeSummary =
     cliRuntime !== null
-      ? resolveProviderDisplayName(providers, cliRuntime.provider)
-      : formatRuntimePill(agent.runtime, providers);
+      ? resolveProviderDisplayName(harnessEntries, cliRuntime.provider)
+      : formatRuntimePill(agent.runtime, harnessEntries);
 
   function handleQuickModelSelect(
     event: ChangeEvent<HTMLSelectElement>,
@@ -260,7 +265,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     }
     const nextModel = event.currentTarget.value;
     const nextSupported = getSupportedEffortsForModel(
-      providers,
+      harnessEntries,
       cliRuntime.provider,
       nextModel,
     );
@@ -549,7 +554,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] leading-4 text-muted-foreground">
             <span
               data-testid={`agent-runtime-pill-${agent.id}`}
-              title={formatRuntimePill(agent.runtime, providers)}
+              title={formatRuntimePill(agent.runtime, harnessEntries)}
               className="inline-flex min-w-0 items-center gap-1"
             >
               <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" />
