@@ -1132,7 +1132,7 @@ async fn resolve_effective_brief(
 
 // ─── AGENT PROFILES ─────────────────────────────────────────────────────────
 
-async fn find_agent_location(
+pub(crate) async fn find_agent_location(
     state: &AppState,
     agent_id: &AgentId,
     for_write: bool,
@@ -1177,6 +1177,11 @@ fn append_agent_security_errors<T: serde::Serialize>(
         errors.push(err);
     }
     errors.extend(agent_runtime_cli_id_errors(runtime, ui_meta));
+    if let Some(env_names) = ui_meta.and_then(|meta| meta.env_names.as_deref()) {
+        errors.extend(flow_engine::agent_profile_rules::validate_env_names(
+            env_names,
+        ));
+    }
 }
 
 fn agent_validation_error(errors: Vec<FieldValidationError>) -> Spec002ApiError {
@@ -1358,7 +1363,7 @@ async fn delete_agent(
     let (entry_opt, existing) = find_agent_location(&state, &agent_id, true)
         .await?
         .into_write_result(format!("Agent '{agent_id}' not found"))?;
-    let store_opt = match entry_opt {
+    let store_opt = match entry_opt.as_ref() {
         Some(entry) => Some(open_project_store_for_write(&state, &entry.root_path).await?),
         None => None,
     };
@@ -1433,6 +1438,14 @@ async fn delete_agent(
             "Agent '{agent_id}' not found"
         )));
     }
+
+    crate::avatar::remove_agent_avatar_files(
+        &state.data_dir,
+        entry_opt.as_ref().map(|entry| entry.root_path.as_path()),
+        &agent_id,
+    )
+    .await
+    .map_err(|err| Spec002ApiError::internal(format!("Failed to delete agent avatar: {err}")))?;
 
     Ok(StatusCode::NO_CONTENT)
 }

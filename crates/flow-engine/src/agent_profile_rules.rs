@@ -17,7 +17,12 @@ pub const RESERVED_DATA_FIELD_NAMES: [&str; 7] = [
     "decisions",
 ];
 
+const MAX_ENV_NAME_LEN: usize = 128;
+
 fn is_valid_env_name(name: &str) -> bool {
+    if name.len() > MAX_ENV_NAME_LEN {
+        return false;
+    }
     let mut bytes = name.bytes();
     let Some(first) = bytes.next() else {
         return false;
@@ -42,7 +47,7 @@ fn is_valid_data_field_name(name: &str) -> bool {
 #[must_use]
 pub fn validate_env_names(names: &[String]) -> Vec<FieldValidationError> {
     let mut errors = Vec::new();
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
 
     for (index, name) in names.iter().enumerate() {
         if !is_valid_env_name(name) {
@@ -50,10 +55,10 @@ pub fn validate_env_names(names: &[String]) -> Vec<FieldValidationError> {
                 field: format!("env_names[{index}]"),
                 code: "invalid_env_name".to_owned(),
                 message: format!(
-                    "Environment variable name '{name}' must start with an ASCII letter or underscore and contain only ASCII letters, digits, and underscores."
+                    "Environment variable name '{name}' must be 1..={MAX_ENV_NAME_LEN} characters, start with an ASCII letter or underscore, and contain only ASCII letters, digits, and underscores."
                 ),
             });
-        } else if !seen.insert(name.as_str()) {
+        } else if !seen.insert(name.to_ascii_uppercase()) {
             errors.push(FieldValidationError {
                 field: format!("env_names[{index}]"),
                 code: "duplicate_env_name".to_owned(),
@@ -190,17 +195,24 @@ mod tests {
 
     #[test]
     fn validate_env_names_table() {
+        let too_long = "A".repeat(MAX_ENV_NAME_LEN + 1);
+        let max_len = "A".repeat(MAX_ENV_NAME_LEN);
         let cases: &[(&[&str], &[ExpectedError<'_>])] = &[
             (&[], &[]),
-            (&["FOO", "_BAR_1", "a0"], &[]),
+            (&["FOO", "_BAR_1", "a0", max_len.as_str()], &[]),
             (&[""], &[("env_names[0]", "invalid_env_name")]),
             (&["1ABC"], &[("env_names[0]", "invalid_env_name")]),
             (&["BAD-NAME"], &[("env_names[0]", "invalid_env_name")]),
             (&["FOO=bar"], &[("env_names[0]", "invalid_env_name")]),
             (
+                &[too_long.as_str()],
+                &[("env_names[0]", "invalid_env_name")],
+            ),
+            (
                 &["FOO", "BAR", "FOO"],
                 &[("env_names[2]", "duplicate_env_name")],
             ),
+            (&["FOO", "foo"], &[("env_names[1]", "duplicate_env_name")]),
         ];
         for (names, exp) in cases {
             let owned: Vec<String> = names.iter().map(|s| (*s).to_owned()).collect();

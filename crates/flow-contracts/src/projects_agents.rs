@@ -486,6 +486,8 @@ pub struct AgentUiMetadata {
     pub env_names: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_file: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -730,10 +732,9 @@ mod tests {
     }
 
     #[test]
-    fn v2_optional_fields_preserve_v1_json_compatibility() {
+    fn v2_optional_fields_preserve_v1_json_compatibility() -> Result<(), serde_json::Error> {
         let legacy_data: OutputContract =
-            serde_json::from_str(r#"{"kind":"data","json_schema":null}"#)
-                .unwrap_or(OutputContract::Any);
+            serde_json::from_str(r#"{"kind":"data","json_schema":null}"#)?;
         assert_eq!(
             legacy_data,
             OutputContract::Data {
@@ -742,20 +743,18 @@ mod tests {
             }
         );
 
-        let def: DataFieldDef = serde_json::from_str(r#"{"name":"ok","field_type":"yes_no"}"#)
-            .unwrap_or_else(|_| DataFieldDef {
-                name: String::new(),
-                field_type: DataFieldType::Text,
-                required: false,
-                description: None,
-            });
+        let def: DataFieldDef = serde_json::from_str(r#"{"name":"ok","field_type":"yes_no"}"#)?;
         assert_eq!(def.name, "ok");
         assert_eq!(def.field_type, DataFieldType::YesNo);
         assert!(def.required);
         assert_eq!(def.description, None);
 
-        let settings: crate::AppSettings =
-            serde_json::from_str(r#"{"unknown_future_key":true}"#).unwrap_or_default();
-        assert_eq!(settings, crate::AppSettings::default());
+        let with_unknown: crate::AppSettings =
+            serde_json::from_str(r#"{"unknown_future_key":true}"#)?;
+        assert_eq!(with_unknown, crate::AppSettings::default());
+
+        let empty: crate::AppSettings = serde_json::from_str(r#"{}"#)?;
+        assert_eq!(empty, crate::AppSettings::default());
+        Ok(())
     }
 }
