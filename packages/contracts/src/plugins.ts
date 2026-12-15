@@ -10,8 +10,8 @@ import type {
   HarnessCommandReport,
   HarnessCommandSpec,
   HarnessDescriptor,
+  HarnessDetection,
   LogStream,
-  LoginState,
   NodeId,
   NodeKind,
   NodePosition,
@@ -23,7 +23,10 @@ import type {
   QuotaStatus,
   Session,
   TokenUsage,
+  TurnId,
 } from './bindings';
+import { SESSION_VIEW_TABS } from './projectsAgents';
+import type { SessionViewTab } from './projectsAgents';
 
 export type NodeKindTag =
   | 'Start'
@@ -108,14 +111,6 @@ export interface InspectorPlugin {
 // Each CLI harness has its own screen behind one shared interface, with its own displays for
 // its own commands (`/usage` reads differently in one CLI than `/status` does in another).
 
-/** What the daemon found on this computer for one harness. */
-export interface HarnessDetection {
-  readonly installed: boolean;
-  readonly version: string | null;
-  readonly resolvedPath: string | null;
-  readonly login: LoginState;
-}
-
 export interface HarnessScreenProps {
   readonly descriptor: HarnessDescriptor;
   readonly detection: HarnessDetection;
@@ -132,7 +127,11 @@ export interface HarnessCommandDisplayProps {
   readonly report: HarnessCommandReport;
 }
 
-/** The lazily loaded part of a harness screen. */
+/**
+ * The lazily loaded part of a harness screen. The shared shell owns the list of commands,
+ * runs them and keeps their reports; a screen adds what is particular to its CLI and supplies
+ * the displays for its own commands.
+ */
 export interface HarnessScreenModule {
   readonly Screen: ComponentType<HarnessScreenProps>;
   /**
@@ -147,37 +146,44 @@ export interface HarnessScreenModule {
 export interface HarnessScreenPlugin {
   /** The `class_name` of the harness descriptor this screen is for. */
   readonly harnessClass: string;
+  /**
+   * Loads the screen and its command displays together, which is why it is not a plain
+   * `loadComponent`. Each call starts a new load: the caller keeps the promise per plugin
+   * and never calls this during render.
+   */
   readonly load: () => Promise<HarnessScreenModule>;
 }
 
 // ── Session views ───────────────────────────────────────────────────────────────────────
-// A session has exactly these nine views, in this order. A feature that needs more room adds
-// a section inside one of them; it never adds a view.
+// A session has exactly the nine views of `SESSION_VIEW_TABS`, in that order. A feature that
+// needs more room adds a section inside one of them; it never adds a view.
 
-export const SESSION_VIEW_ORDER = [
-  'summary',
-  'turn',
-  'board',
-  'plan',
-  'graph',
-  'usage',
-  'assets',
-  'timeline',
-  'replay',
-] as const;
+export type SessionViewId = SessionViewTab;
 
-export type SessionViewId = (typeof SESSION_VIEW_ORDER)[number];
-
-export interface SessionViewProps {
+/** What a view is decided on and drawn from. */
+export interface SessionViewContext {
   readonly session: Session;
-  readonly apiBaseUrl: string;
+  readonly agents: readonly AgentProfile[];
+  readonly flows: readonly FlowGraph[];
+}
+
+/**
+ * What every session view receives. Views read live data and write (cards, turns, answers)
+ * through the session store of the domain package; nothing that fetches is passed in here.
+ */
+export interface SessionViewProps extends SessionViewContext {
+  /** The turn the views share as their selection. */
+  readonly selectedTurnId: TurnId | null;
+  readonly onSelectTurn: (turnId: TurnId) => void;
+  /** Jumps to another view of the same session. */
+  readonly onOpenView: (viewId: SessionViewId) => void;
 }
 
 export interface SessionViewPlugin {
   readonly id: SessionViewId;
   readonly label: string;
-  /** Whether the view applies to this session (the board needs an output of kind cards). */
-  readonly isAvailable: (session: Session) => boolean;
+  /** Whether the view applies (the board needs an output of kind cards somewhere). */
+  readonly isAvailable: (context: SessionViewContext) => boolean;
   readonly loadComponent: () => Promise<{
     readonly default: ComponentType<SessionViewProps>;
   }>;
@@ -206,13 +212,14 @@ export interface OutputRendererPlugin {
 
 /** The extension points beyond nodes and inspectors. Every list may be left out. */
 export interface PluginRegistryExtensions {
-  readonly harnessScreens?: readonly HarnessScreenPlugin[];
+  readonly harnessScreens?: readonly HarnessScreenPlugin[] | undefined;
   /** Used for a harness that has no screen of its own. */
-  readonly defaultHarnessScreen?: HarnessScreenPlugin;
-  readonly sessionViews?: readonly SessionViewPlugin[];
-  readonly outputRenderers?: readonly OutputRendererPlugin[];
+  readonly defaultHarnessScreen?: HarnessScreenPlugin | undefined;
+  /** At most one plugin per view; a second one for the same view is an error. */
+  readonly sessionViews?: readonly SessionViewPlugin[] | undefined;
+  readonly outputRenderers?: readonly OutputRendererPlugin[] | undefined;
   /** Used for an output kind that has no renderer of its own. */
-  readonly defaultOutputRenderer?: OutputRendererPlugin;
+  readonly defaultOutputRenderer?: OutputRendererPlugin | undefined;
 }
 
 export interface PluginRegistry {
@@ -225,7 +232,7 @@ export interface PluginRegistry {
    * registered.
    */
   readonly getHarnessScreen: (harnessClass: string) => HarnessScreenPlugin | undefined;
-  /** The registered session views in the fixed order of `SESSION_VIEW_ORDER`. */
+  /** The registered session views in the fixed order of `SESSION_VIEW_TABS`. */
   readonly listSessionViews: () => readonly SessionViewPlugin[];
   /**
    * The renderer of an output kind, or the default renderer. `undefined` only when neither
@@ -501,9 +508,14 @@ export function createPluginRegistry(
 
   const harnessScreens = extensions.harnessScreens ?? [];
   const outputRenderers = extensions.outputRenderers ?? [];
-  const sessionViews = SESSION_VIEW_ORDER.flatMap((id) =>
-    (extensions.sessionViews ?? []).filter((view) => view.id === id).slice(0, 1),
-  );
+  const registeredViews = extensions.sessionViews ?? [];
+  const sessionViews = SESSION_VIEW_TABS.flatMap((id) => {
+    const matches = registeredViews.filter((view) => view.id === id);
+    if (matches.length > 1) {
+      throw new Error(`Session view "${id}" is registered more than once.`);
+    }
+    return matches;
+  });
 
   return {
     nodes,

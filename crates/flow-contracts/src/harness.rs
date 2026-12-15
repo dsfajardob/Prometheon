@@ -319,6 +319,18 @@ pub struct HarnessCommandOutput {
     pub stderr: String,
 }
 
+/// What the daemon found on this computer for one harness.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct HarnessDetection {
+    pub harness_id: HarnessId,
+    pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_path: Option<PathBuf>,
+    pub login: LoginState,
+}
+
 /// Result of a harness's sign-in probe.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]

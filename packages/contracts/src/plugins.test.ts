@@ -112,6 +112,14 @@ describe('plugin registry extension points', () => {
     ]);
   });
 
+  it('refuses two plugins for the same session view', () => {
+    expect(() =>
+      createPluginRegistry(NODE_PLUGINS, [], {
+        sessionViews: [sessionView('board'), sessionView('board')],
+      }),
+    ).toThrow('board');
+  });
+
   it('has no extension plugins when none are registered', () => {
     const registry = createPluginRegistry(NODE_PLUGINS, []);
 
