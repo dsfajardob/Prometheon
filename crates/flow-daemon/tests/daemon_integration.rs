@@ -716,6 +716,7 @@ async fn flow_crud_roundtrip_sqlite_wal_health_and_spa_fallback() -> TestResult 
         Request::builder()
             .method(Method::GET)
             .uri("/flows/flow-alpha/runs")
+            .header(header::HOST, daemon.addr().to_string())
             .body(Body::empty())?,
     )
     .await?;
@@ -772,6 +773,7 @@ async fn asset_endpoint_serves_immutable_cache_and_http_range_206() -> TestResul
         Request::builder()
             .method(Method::GET)
             .uri(format!("/api/assets/{}", handle.hash))
+            .header(header::HOST, daemon.addr().to_string())
             .body(Body::empty())?,
     )
     .await?;
@@ -1055,6 +1057,7 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
         Request::builder()
             .method(Method::GET)
             .uri(format!("/api/assets/{}", diff_asset.hash))
+            .header(header::HOST, daemon.addr().to_string())
             .body(Body::empty())?,
     )
     .await?;
@@ -1078,6 +1081,7 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
         Request::builder()
             .method(Method::GET)
             .uri(format!("/api/assets/{}", log_asset_a.hash))
+            .header(header::HOST, daemon.addr().to_string())
             .body(Body::empty())?,
     )
     .await?;
@@ -1098,6 +1102,7 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
         Request::builder()
             .method(Method::GET)
             .uri(format!("/api/assets/{}", captured_asset_a.hash))
+            .header(header::HOST, daemon.addr().to_string())
             .body(Body::empty())?,
     )
     .await?;
@@ -1678,6 +1683,113 @@ async fn start_daemon_prunes_expired_worktree_leases_on_boot() -> TestResult {
     let (st, _): (StatusCode, ApiErrorResponse) =
         send_json(&daemon, Method::GET, &format!("/api/assets/{bad}"), None).await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn origin_boundary_enforces_http_and_websocket_origins() -> TestResult {
+    let tmp = TempDir::new()?;
+    let dev_origin = "http://127.0.0.1:5173";
+    let daemon = start_daemon(DaemonConfig {
+        data_dir: tmp.path().join("data"),
+        host: "127.0.0.1".to_owned(),
+        port: 0,
+        max_concurrency: 2,
+        static_dir: None,
+        allowed_origins: vec![dev_origin.to_owned()],
+    })
+    .await?;
+
+    let host = daemon.addr().to_string();
+    let foreign_port = if daemon.addr().port() == 9999 { 9998 } else { 9999 };
+    let foreign_origin = format!("http://127.0.0.1:{foreign_port}");
+
+    let flow = FlowGraph {
+        id: FlowId::from("origin-check"),
+        name: "Origin Check".to_owned(),
+        description: String::new(),
+        nodes: vec![make_node(
+            "in_1",
+            NodeKind::Input {
+                value: FlowValue::Text("ok".to_owned()),
+            },
+        )],
+        edges: Vec::new(),
+        ui_meta: None,
+    };
+    let (put_status, _): (StatusCode, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/origin-check",
+        Some(serde_json::to_value(&flow)?),
+    )
+    .await?;
+    assert_eq!(put_status, StatusCode::OK);
+
+    // 1. Allowed POST (configured dev origin) -> 2xx with exact Access-Control-Allow-Origin
+    let (allowed_status, allowed_headers, allowed_body) = send_request(
+        &daemon,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/flows/origin-check/runs")
+            .header(header::HOST, &host)
+            .header(header::ORIGIN, dev_origin)
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert!(allowed_status.is_success());
+    assert_eq!(
+        allowed_headers
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some(dev_origin)
+    );
+    let started: StartRunResponse = serde_json::from_slice(&allowed_body)?;
+
+    // 2. Foreign-port POST -> 403 without Access-Control-Allow-Origin
+    let (foreign_status, foreign_headers, _) = send_request(
+        &daemon,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/flows/origin-check/runs")
+            .header(header::HOST, &host)
+            .header(header::ORIGIN, &foreign_origin)
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(foreign_status, StatusCode::FORBIDDEN);
+    assert!(foreign_headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+
+    // 3. POST without Origin -> 403 without Access-Control-Allow-Origin
+    let (missing_status, missing_headers, _) = send_request(
+        &daemon,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/flows/origin-check/runs")
+            .header(header::HOST, &host)
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(missing_status, StatusCode::FORBIDDEN);
+    assert!(missing_headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+
+    // 4. Cross-origin WebSocket -> 403 before 101 Switching Protocols
+    let (ws_code, ws_head, _) = send_raw_http_get(
+        &daemon,
+        &format!("/api/runs/{}/ws", started.run_id),
+        &[
+            ("Origin", foreign_origin.as_str()),
+            ("Upgrade", "websocket"),
+            ("Connection", "Upgrade"),
+            ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="),
+            ("Sec-WebSocket-Version", "13"),
+        ],
+    )
+    .await?;
+    assert_eq!(ws_code, 403, "expected 403 before 101; got:\n{ws_head}");
+    assert!(!ws_head.to_ascii_lowercase().contains("access-control-allow-origin"));
 
     daemon.shutdown().await;
     Ok(())

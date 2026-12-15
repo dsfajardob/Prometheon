@@ -43,9 +43,6 @@ pub const FLOW_DATA_DIR_ENV: &str = "FLOW_DATA_DIR";
 /// Environment variable providing comma-separated extra allowed browser origins.
 pub const FLOW_ALLOWED_ORIGINS_ENV: &str = "FLOW_ALLOWED_ORIGINS";
 
-/// Default local Vite dev-server origin matching `tauri.conf.json` `build.devUrl`.
-pub const TAURI_DEV_SERVER_ORIGIN: &str = "http://127.0.0.1:5173";
-
 /// Managed state holding the embedded daemon handle until application exit.
 struct ManagedDaemon(Mutex<Option<RunningDaemon>>);
 
@@ -168,57 +165,23 @@ pub fn resolve_static_dir(candidates: &[PathBuf]) -> Option<PathBuf> {
         .cloned()
 }
 
-/// Parses a comma-separated `FLOW_ALLOWED_ORIGINS` environment variable value into trimmed,
-/// non-blank origin strings.
-#[must_use]
-pub fn parse_allowed_origins_env(raw: Option<&str>) -> Vec<String> {
-    raw.map(|text| {
-        text.split(',')
-            .map(str::trim)
-            .filter(|entry| !entry.is_empty())
-            .map(str::to_owned)
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
-/// Computes the explicit allowed browser origins for the embedded Tauri daemon:
-/// - Always includes the Tauri WebView app origins (`tauri://localhost`,
-///   `http://tauri.localhost`, `https://tauri.localhost`).
-/// - Includes [`TAURI_DEV_SERVER_ORIGIN`] when `include_dev_server` is `true` and
-///   `has_static_dir` is `false` (matching `tauri.conf.json` `build.devUrl` in dev mode).
-/// - Appends any non-blank entries from `extra_origins` without duplicates.
-#[must_use]
-pub fn resolve_tauri_allowed_origins(
-    has_static_dir: bool,
-    include_dev_server: bool,
-    extra_origins: &[String],
-) -> Vec<String> {
-    let mut origins: Vec<String> = TAURI_APP_ORIGINS.iter().map(|s| (*s).to_owned()).collect();
-
-    if !has_static_dir
-        && include_dev_server
-        && !origins.iter().any(|existing| existing == TAURI_DEV_SERVER_ORIGIN)
-    {
-        origins.push(TAURI_DEV_SERVER_ORIGIN.to_owned());
-    }
-
-    for extra in extra_origins {
-        let trimmed = extra.trim();
-        if !trimmed.is_empty() && !origins.iter().any(|existing| existing == trimmed) {
-            origins.push(trimmed.to_owned());
-        }
-    }
-
-    origins
-}
-
 /// Constructs the embedded [`DaemonConfig`] bound to loopback `127.0.0.1:0` (ephemeral port)
-/// with the Tauri WebView origins (and dev-server origin in debug builds without static assets).
+/// with the platform's Tauri WebView origins plus `dev_url` when no static UI is served.
 #[must_use]
-pub fn build_daemon_config(data_dir: PathBuf, static_dir: Option<PathBuf>) -> DaemonConfig {
-    let allowed_origins =
-        resolve_tauri_allowed_origins(static_dir.is_some(), cfg!(debug_assertions), &[]);
+pub fn build_daemon_config(
+    data_dir: PathBuf,
+    static_dir: Option<PathBuf>,
+    dev_url: Option<&str>,
+) -> DaemonConfig {
+    let mut allowed_origins: Vec<String> = TAURI_APP_ORIGINS
+        .iter()
+        .map(|origin| (*origin).to_owned())
+        .collect();
+    if static_dir.is_none()
+        && let Some(url) = dev_url
+    {
+        allowed_origins.push(url.to_owned());
+    }
     DaemonConfig {
         data_dir,
         host: "127.0.0.1".to_owned(),
@@ -301,11 +264,15 @@ pub fn run() {
         let static_dir = resolve_static_dir(&candidates);
         let has_static_dir = static_dir.is_some();
 
-        let extra_origins =
-            parse_allowed_origins_env(std::env::var(FLOW_ALLOWED_ORIGINS_ENV).ok().as_deref());
-        let mut config = build_daemon_config(data_dir, static_dir);
-        config.allowed_origins =
-            resolve_tauri_allowed_origins(has_static_dir, cfg!(debug_assertions), &extra_origins);
+        let dev_url = cfg!(debug_assertions)
+            .then(|| app.config().build.dev_url.as_ref().map(Url::as_str))
+            .flatten();
+        let mut config = build_daemon_config(data_dir, static_dir, dev_url);
+        if let Ok(extra) = std::env::var(FLOW_ALLOWED_ORIGINS_ENV) {
+            config
+                .allowed_origins
+                .extend(extra.split(',').map(str::to_owned));
+        }
         let daemon = tauri::async_runtime::block_on(start_daemon(config))
             .map_err(|err| Box::new(err) as Box<dyn std::error::Error>)?;
         let origin = daemon.origin();
@@ -366,13 +333,13 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
+    use flow_daemon::TAURI_APP_ORIGINS;
     use tauri::WebviewUrl;
 
     use super::{
-        DAEMON_ORIGIN_GLOBAL, DEFAULT_MAX_CONCURRENCY, TAURI_DEV_SERVER_ORIGIN,
-        build_daemon_config, build_origin_init_script, parse_allowed_origins_env, resolve_data_dir,
-        resolve_initial_webview_url, resolve_static_dir, resolve_tauri_allowed_origins,
-        static_dir_candidates,
+        DAEMON_ORIGIN_GLOBAL, DEFAULT_MAX_CONCURRENCY, build_daemon_config,
+        build_origin_init_script, resolve_data_dir, resolve_initial_webview_url,
+        resolve_static_dir, static_dir_candidates,
     };
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -477,55 +444,21 @@ mod tests {
     fn build_daemon_config_binds_ephemeral_loopback_with_data_dir() {
         let data_dir = PathBuf::from("/isolated/prometheon-data");
         let static_dir = Some(PathBuf::from("/isolated/canvas-dist"));
-        let config = build_daemon_config(data_dir.clone(), static_dir.clone());
+        let expected_tauri: Vec<String> = TAURI_APP_ORIGINS.iter().map(|s| (*s).to_owned()).collect();
 
-        assert_eq!(config.host, "127.0.0.1");
-        assert_eq!(config.port, 0);
-        assert_eq!(config.max_concurrency, DEFAULT_MAX_CONCURRENCY);
-        assert_eq!(config.data_dir, data_dir);
-        assert_eq!(config.static_dir, static_dir);
-        assert_eq!(
-            config.allowed_origins,
-            vec![
-                "tauri://localhost".to_owned(),
-                "http://tauri.localhost".to_owned(),
-                "https://tauri.localhost".to_owned(),
-            ]
-        );
-    }
+        let with_static =
+            build_daemon_config(data_dir.clone(), static_dir.clone(), Some("http://127.0.0.1:5173/"));
+        assert_eq!(with_static.host, "127.0.0.1");
+        assert_eq!(with_static.port, 0);
+        assert_eq!(with_static.max_concurrency, DEFAULT_MAX_CONCURRENCY);
+        assert_eq!(with_static.data_dir, data_dir);
+        assert_eq!(with_static.static_dir, static_dir);
+        assert_eq!(with_static.allowed_origins, expected_tauri);
 
-    #[test]
-    fn resolve_tauri_allowed_origins_scopes_dev_server_and_deduplicates_extras() {
-        // Release build without static dir: Tauri app origins only (no dev port 5173)
-        let release_origins = resolve_tauri_allowed_origins(false, false, &[]);
-        assert_eq!(
-            release_origins,
-            vec![
-                "tauri://localhost".to_owned(),
-                "http://tauri.localhost".to_owned(),
-                "https://tauri.localhost".to_owned(),
-            ]
-        );
-
-        // Debug build without static dir: includes configured devUrl + deduplicated extras
-        let extras = parse_allowed_origins_env(Some(
-            " http://localhost:5173 , , http://127.0.0.1:5173 , tauri://localhost ",
-        ));
-        let dev_origins = resolve_tauri_allowed_origins(false, true, &extras);
-        assert_eq!(
-            dev_origins,
-            vec![
-                "tauri://localhost".to_owned(),
-                "http://tauri.localhost".to_owned(),
-                "https://tauri.localhost".to_owned(),
-                TAURI_DEV_SERVER_ORIGIN.to_owned(),
-                "http://localhost:5173".to_owned(),
-            ]
-        );
-
-        // Debug build WITH static dir: WebView loads from daemon origin, so devUrl is omitted
-        let static_origins = resolve_tauri_allowed_origins(true, true, &[]);
-        assert!(!static_origins.iter().any(|o| o == TAURI_DEV_SERVER_ORIGIN));
+        let dev_config = build_daemon_config(data_dir, None, Some("http://127.0.0.1:5173/"));
+        let mut expected_dev = expected_tauri;
+        expected_dev.push("http://127.0.0.1:5173/".to_owned());
+        assert_eq!(dev_config.allowed_origins, expected_dev);
     }
 
     #[test]
@@ -566,21 +499,11 @@ mod tests {
     async fn in_process_daemon_boots_on_ephemeral_port_for_tauri_shell()
     -> Result<(), Box<dyn std::error::Error>> {
         let sandbox = IsolatedTestDir::new("ephemeral-daemon")?;
-        let config = build_daemon_config(sandbox.path().to_path_buf(), None);
+        let config = build_daemon_config(sandbox.path().to_path_buf(), None, None);
         assert_eq!(config.host, "127.0.0.1");
         assert_eq!(config.port, 0);
-        assert!(
-            config
-                .allowed_origins
-                .iter()
-                .any(|origin| origin == "tauri://localhost")
-        );
-        assert!(
-            config
-                .allowed_origins
-                .iter()
-                .any(|origin| origin == "http://tauri.localhost")
-        );
+        let expected_tauri: Vec<String> = TAURI_APP_ORIGINS.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(config.allowed_origins, expected_tauri);
 
         let daemon = flow_daemon::start_daemon(config).await?;
         let addr = daemon.addr();

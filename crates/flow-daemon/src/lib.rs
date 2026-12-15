@@ -39,7 +39,7 @@ pub use folder_probe::{
 pub use projects_db::ProjectsDbError;
 pub use routes::{
     AppState, NormalizedOrigin, OriginDecision, OriginPolicy, TAURI_APP_ORIGINS, build_router,
-    build_router_with_origin_policy, evaluate_origin_request,
+    evaluate_origin_request,
 };
 pub use run_manager::{DaemonEventSink, LogCoalesceBuffer, RunManager, RunSubscription};
 
@@ -176,12 +176,15 @@ pub async fn start_daemon_with_detector(
 
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
     let addr = listener.local_addr()?;
-    let origin_policy = OriginPolicy::for_bound_addr(addr, &config.allowed_origins);
-    let router = build_router_with_origin_policy(
-        state.clone(),
-        config.static_dir.as_deref(),
-        origin_policy,
-    );
+    if !addr.ip().is_loopback() {
+        tracing::warn!(
+            host = %config.host,
+            addr = %addr,
+            "flow-daemon is listening on a non-loopback address; an Origin check is not authentication"
+        );
+    }
+    let origin_policy = OriginPolicy::new(addr, &config.allowed_origins);
+    let router = build_router(state.clone(), config.static_dir.as_deref(), origin_policy);
     let shutdown_token = CancellationToken::new();
     let server_shutdown = shutdown_token.clone();
     let serve_router = router.clone();

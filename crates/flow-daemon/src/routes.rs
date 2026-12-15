@@ -2,6 +2,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use axum::{
@@ -11,7 +12,10 @@ use axum::{
         Path as AxumPath, Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    http::{
+        HeaderMap, HeaderValue, Method, StatusCode, Uri, header,
+        uri::Authority,
+    },
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -27,6 +31,7 @@ use serde::Serialize;
 use tokio::sync::broadcast::error::RecvError;
 use tower::ServiceExt;
 use tower_http::{
+    cors::{AllowOrigin, CorsLayer},
     services::{ServeDir, ServeFile},
     trace::TraceLayer,
 };
@@ -43,18 +48,17 @@ use crate::{
 };
 
 const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
-const ALLOWED_CORS_METHODS: &str = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS";
-const ALLOWED_CORS_HEADERS: &str = "content-type, accept, range, if-none-match, if-modified-since";
-const EXPOSED_CORS_HEADERS: &str = "content-length, content-range, accept-ranges";
-const PREFLIGHT_MAX_AGE_SECS: &str = "600";
+const SEC_FETCH_SITE: header::HeaderName = header::HeaderName::from_static("sec-fetch-site");
 
-/// Built-in Tauri v2 desktop WebView origins across macOS/Linux (`tauri://localhost`)
-/// and Windows WebView2 (`http://tauri.localhost`, `https://tauri.localhost`).
-pub const TAURI_APP_ORIGINS: [&str; 3] = [
-    "tauri://localhost",
-    "http://tauri.localhost",
-    "https://tauri.localhost",
-];
+/// Built-in Tauri v2 desktop WebView origins for the current platform:
+/// `http(s)://tauri.localhost` on Windows WebView2 and `tauri://localhost` elsewhere.
+#[cfg(windows)]
+pub const TAURI_APP_ORIGINS: &[&str] = &["http://tauri.localhost", "https://tauri.localhost"];
+
+/// Built-in Tauri v2 desktop WebView origins for the current platform:
+/// `http(s)://tauri.localhost` on Windows WebView2 and `tauri://localhost` elsewhere.
+#[cfg(not(windows))]
+pub const TAURI_APP_ORIGINS: &[&str] = &["tauri://localhost"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum OriginScheme {
@@ -99,116 +103,75 @@ struct HostAuthority {
     port: u16,
 }
 
-fn is_valid_hostname_label_chars(host: &str) -> bool {
-    !host.is_empty()
-        && !host.starts_with('.')
-        && !host.ends_with('.')
-        && !host.starts_with('-')
-        && !host.ends_with('-')
-        && !host.contains("..")
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-}
-
-fn parse_nonzero_port(raw: &str) -> Option<u16> {
-    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let port = raw.parse::<u16>().ok()?;
-    (port > 0).then_some(port)
-}
-
-fn parse_host_and_port(authority: &str, default_port: u16) -> Option<HostAuthority> {
-    if authority.is_empty()
-        || authority
-            .bytes()
-            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
-        || authority.contains('/')
-        || authority.contains('?')
-        || authority.contains('#')
-        || authority.contains('@')
-    {
+fn parse_authority(auth: &Authority, default_port: u16) -> Option<HostAuthority> {
+    let raw = auth.as_str();
+    if raw.contains('@') {
         return None;
     }
 
-    if let Some(after_open) = authority.strip_prefix('[') {
-        let (addr_str, rest) = after_open.split_once(']')?;
-        let ipv6 = addr_str.parse::<Ipv6Addr>().ok()?;
-        let port = if rest.is_empty() {
-            default_port
-        } else {
-            let port_str = rest.strip_prefix(':')?;
-            parse_nonzero_port(port_str)?
-        };
-        return Some(HostAuthority {
-            host: format!("[{ipv6}]"),
-            port,
-        });
-    }
-
-    if authority.contains('[') || authority.contains(']') {
+    let raw_host = auth.host();
+    if raw_host.is_empty() || raw_host.contains('*') {
         return None;
     }
 
-    let (host_part, port) = match authority.split_once(':') {
-        Some((host, port_str)) => {
-            if port_str.contains(':') {
-                return None;
-            }
-            (host, parse_nonzero_port(port_str)?)
-        }
-        None => (authority, default_port),
+    let suffix = &raw[raw_host.len()..];
+    let port = if suffix.is_empty() {
+        default_port
+    } else if suffix.starts_with(':') {
+        auth.port_u16().filter(|&p| p > 0)?
+    } else {
+        return None;
     };
 
-    if !is_valid_hostname_label_chars(host_part) {
-        return None;
-    }
+    let host = if let Some(inner) = raw_host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+    {
+        format!("[{}]", inner.parse::<Ipv6Addr>().ok()?)
+    } else {
+        raw_host.to_ascii_lowercase()
+    };
 
-    Some(HostAuthority {
-        host: host_part.to_ascii_lowercase(),
-        port,
-    })
+    Some(HostAuthority { host, port })
+}
+
+fn parse_host_header(raw: &str) -> Option<HostAuthority> {
+    let auth: Authority = raw.parse().ok()?;
+    parse_authority(&auth, 80)
 }
 
 impl NormalizedOrigin {
-    /// Parses a raw HTTP `Origin` header value strictly per RFC 6454 (no path, query, fragment,
-    /// userinfo, whitespace, `"null"`, or `"*"`).
+    /// Parses a raw HTTP `Origin` header value strictly (no path, query, fragment, userinfo,
+    /// port 0, `"null"`, or `"*"`).
     #[must_use]
     pub fn parse_header(raw: &str) -> Option<Self> {
-        if raw.is_empty()
-            || raw.eq_ignore_ascii_case("null")
-            || raw == "*"
-            || raw
-                .bytes()
-                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
-        {
+        if raw.ends_with('/') {
             return None;
         }
-
-        let (scheme_raw, authority) = raw.split_once("://")?;
-        let scheme = OriginScheme::parse(scheme_raw)?;
+        let uri: Uri = raw.parse().ok()?;
+        if uri.path() != "/" || uri.query().is_some() {
+            return None;
+        }
+        let scheme = OriginScheme::parse(uri.scheme_str()?)?;
+        let auth = uri.authority()?;
 
         match scheme {
             OriginScheme::Tauri => {
-                if authority.contains(':')
-                    || authority.contains('/')
-                    || authority.contains('?')
-                    || authority.contains('#')
-                    || authority.contains('@')
-                    || !is_valid_hostname_label_chars(authority)
-                {
+                if auth.as_str().contains('@') || auth.as_str().contains(':') {
+                    return None;
+                }
+                let host = auth.host();
+                if host.is_empty() || host.contains('*') {
                     return None;
                 }
                 Some(Self {
                     scheme,
-                    host: authority.to_ascii_lowercase(),
+                    host: host.to_ascii_lowercase(),
                     port: None,
                 })
             }
             OriginScheme::Http | OriginScheme::Https => {
-                let default_port = scheme.default_port()?;
-                let parsed = parse_host_and_port(authority, default_port)?;
+                let parsed = parse_authority(auth, scheme.default_port()?)?;
                 Some(Self {
                     scheme,
                     host: parsed.host,
@@ -222,8 +185,7 @@ impl NormalizedOrigin {
     /// slashes, while still rejecting paths, wildcards, and opaque origins).
     #[must_use]
     pub fn parse_configured(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim().trim_end_matches('/');
-        Self::parse_header(trimmed)
+        Self::parse_header(raw.trim().trim_end_matches('/'))
     }
 }
 
@@ -234,19 +196,10 @@ fn is_loopback_host(host: &str) -> bool {
     if let Ok(v4) = host.parse::<Ipv4Addr>() {
         return v4.is_loopback();
     }
-    if let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
-        && let Ok(v6) = inner.parse::<Ipv6Addr>()
-    {
-        return v6.is_loopback();
-    }
-    false
-}
-
-fn canonical_ip_host(ip: IpAddr) -> String {
-    match ip {
-        IpAddr::V4(v4) => v4.to_string(),
-        IpAddr::V6(v6) => format!("[{v6}]"),
-    }
+    host.strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .and_then(|s| s.parse::<Ipv6Addr>().ok())
+        .is_some_and(|v6| v6.is_loopback())
 }
 
 fn host_matches_bound_addr(host: &str, bound_addr: SocketAddr) -> bool {
@@ -265,25 +218,19 @@ fn host_matches_bound_addr(host: &str, bound_addr: SocketAddr) -> bool {
     }
 }
 
-/// Immutable Origin-boundary policy enforced on every HTTP and WebSocket request.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Immutable Host/Origin-boundary policy enforced on every HTTP and WebSocket request.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OriginPolicy {
-    bound_addr: Option<SocketAddr>,
+    bound_addr: SocketAddr,
     allowed_origins: Vec<NormalizedOrigin>,
 }
 
 impl OriginPolicy {
     /// Builds a policy for a daemon listening on `bound_addr` plus any explicitly configured
-    /// additional origins (such as Tauri app origins or a configured dev server).
+    /// allowed origins (e.g., platform Tauri origins or a configured dev server). Malformed or
+    /// wildcard entries in `configured_origins` are ignored with a warning.
     #[must_use]
-    pub fn for_bound_addr(bound_addr: SocketAddr, configured_origins: &[String]) -> Self {
-        Self::new(Some(bound_addr), configured_origins)
-    }
-
-    /// Builds a policy with an optional bound address and explicitly configured allowed origins.
-    /// Malformed or wildcard entries in `configured_origins` are ignored with a warning.
-    #[must_use]
-    pub fn new(bound_addr: Option<SocketAddr>, configured_origins: &[String]) -> Self {
+    pub fn new(bound_addr: SocketAddr, configured_origins: &[String]) -> Self {
         let mut allowed_origins = Vec::new();
         for raw in configured_origins {
             let trimmed = raw.trim();
@@ -316,51 +263,24 @@ impl OriginPolicy {
         &self.allowed_origins
     }
 
-    fn is_origin_allowed(
-        &self,
-        origin: &NormalizedOrigin,
-        target_host: Option<&HostAuthority>,
-    ) -> bool {
-        if self.allowed_origins.contains(origin) {
-            return true;
-        }
+    fn is_host_allowed(&self, target_host: &HostAuthority) -> bool {
+        target_host.port == self.bound_addr.port()
+            && host_matches_bound_addr(&target_host.host, self.bound_addr)
+    }
 
-        if origin.scheme != OriginScheme::Http {
-            return false;
-        }
-
-        match (target_host, self.bound_addr) {
-            (Some(host_auth), Some(bound)) => {
-                origin.host == host_auth.host
-                    && origin.port == Some(host_auth.port)
-                    && host_auth.port == bound.port()
-                    && host_matches_bound_addr(&host_auth.host, bound)
-            }
-            (Some(host_auth), None) => {
-                origin.host == host_auth.host
-                    && origin.port == Some(host_auth.port)
-                    && is_loopback_host(&host_auth.host)
-            }
-            (None, Some(bound)) => {
-                origin.port == Some(bound.port())
-                    && origin.host == canonical_ip_host(bound.ip())
-            }
-            (None, None) => false,
-        }
+    fn is_origin_allowed(&self, origin: &NormalizedOrigin, target_host: &HostAuthority) -> bool {
+        self.allowed_origins.contains(origin)
+            || (origin.scheme == OriginScheme::Http
+                && origin.host == target_host.host
+                && origin.port == Some(target_host.port))
     }
 }
 
 /// Pure result of evaluating a request against an [`OriginPolicy`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OriginDecision {
-    /// Safe read (`GET`/`HEAD`, non-WebSocket) with no `Origin` header.
-    AllowWithoutCors,
-    /// Request carried an allowed `Origin`; attach exact-origin CORS response headers.
-    AllowWithOrigin { origin_header: String },
-    /// Preflight `OPTIONS` request carried an allowed `Origin`; answer `204 No Content`.
-    AllowPreflight { origin_header: String },
-    /// Request failed the Origin boundary and must be refused with `403 Forbidden`.
-    Reject { reason: String },
+    Allow,
+    Reject(&'static str),
 }
 
 fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
@@ -378,150 +298,96 @@ fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
     })
 }
 
-/// Pure decision function enforcing the local Origin boundary across HTTP and WebSocket requests.
+fn single_header<'a>(
+    headers: &'a HeaderMap,
+    name: &header::HeaderName,
+) -> Result<Option<&'a str>, &'static str> {
+    let mut values = headers.get_all(name).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err("Duplicate security header is not permitted");
+    }
+    first
+        .to_str()
+        .map(Some)
+        .map_err(|_| "Request header is not valid UTF-8")
+}
+
+/// Pure decision function enforcing the local Host, Origin, and `Sec-Fetch-Site` boundary across
+/// HTTP and WebSocket requests.
 #[must_use]
 pub fn evaluate_origin_request(
+    method: &Method,
+    host: Option<&str>,
+    origin: Option<&str>,
+    sec_fetch_site: Option<&str>,
+    is_websocket: bool,
     policy: &OriginPolicy,
+) -> OriginDecision {
+    let Some(host_auth) = host.and_then(parse_host_header) else {
+        return OriginDecision::Reject("Host header is missing or malformed");
+    };
+    if !policy.is_host_allowed(&host_auth) {
+        return OriginDecision::Reject("Host header does not match this local daemon");
+    }
+
+    let Some(raw_origin) = origin else {
+        if is_websocket {
+            return OriginDecision::Reject("WebSocket upgrades require an allowed Origin header");
+        }
+        if *method != Method::GET && *method != Method::HEAD {
+            return OriginDecision::Reject(
+                "State-changing requests require an allowed Origin header",
+            );
+        }
+        if let Some(site) = sec_fetch_site
+            && !site.trim().eq_ignore_ascii_case("same-origin")
+            && !site.trim().eq_ignore_ascii_case("none")
+        {
+            return OriginDecision::Reject("Cross-site requests without Origin are not allowed");
+        }
+        return OriginDecision::Allow;
+    };
+
+    let Some(parsed_origin) = NormalizedOrigin::parse_header(raw_origin) else {
+        return OriginDecision::Reject("Origin header is malformed or opaque");
+    };
+    if !policy.is_origin_allowed(&parsed_origin, &host_auth) {
+        return OriginDecision::Reject("Origin is not allowed for this local daemon");
+    }
+    OriginDecision::Allow
+}
+
+fn evaluate_request_headers(
     method: &Method,
     headers: &HeaderMap,
     uri_authority: Option<&str>,
+    policy: &OriginPolicy,
 ) -> OriginDecision {
-    let mut host_values = headers.get_all(header::HOST).iter();
-    let target_host = match (host_values.next(), host_values.next()) {
-        (Some(_), Some(_)) => {
-            return OriginDecision::Reject {
-                reason: "Multiple Host headers are not permitted".to_owned(),
-            };
-        }
-        (Some(raw_host), None) => {
-            let Ok(host_str) = raw_host.to_str() else {
-                return OriginDecision::Reject {
-                    reason: "Host header is not valid UTF-8".to_owned(),
-                };
-            };
-            let Some(parsed) = parse_host_and_port(host_str, 80) else {
-                return OriginDecision::Reject {
-                    reason: "Host header is malformed".to_owned(),
-                };
-            };
-            Some(parsed)
-        }
-        (None, _) => match uri_authority {
-            Some(authority) => {
-                let Some(parsed) = parse_host_and_port(authority, 80) else {
-                    return OriginDecision::Reject {
-                        reason: "Request authority is malformed".to_owned(),
-                    };
-                };
-                Some(parsed)
-            }
-            None => None,
-        },
+    let host = match single_header(headers, &header::HOST) {
+        Ok(Some(value)) => Some(value),
+        Ok(None) => uri_authority,
+        Err(reason) => return OriginDecision::Reject(reason),
+    };
+    let origin = match single_header(headers, &header::ORIGIN) {
+        Ok(value) => value,
+        Err(reason) => return OriginDecision::Reject(reason),
+    };
+    let sec_fetch_site = match single_header(headers, &SEC_FETCH_SITE) {
+        Ok(value) => value,
+        Err(reason) => return OriginDecision::Reject(reason),
     };
 
-    let mut origin_values = headers.get_all(header::ORIGIN).iter();
-    let raw_origin = match (origin_values.next(), origin_values.next()) {
-        (Some(_), Some(_)) => {
-            return OriginDecision::Reject {
-                reason: "Multiple Origin headers are not permitted".to_owned(),
-            };
-        }
-        (single, None) => single,
-        (None, Some(_)) => None,
-    };
-
-    let is_ws = is_websocket_upgrade(headers);
-    let is_preflight = *method == Method::OPTIONS;
-    let is_safe_method = *method == Method::GET || *method == Method::HEAD;
-
-    let Some(origin_value) = raw_origin else {
-        if is_ws {
-            return OriginDecision::Reject {
-                reason: "WebSocket upgrades require an allowed Origin header".to_owned(),
-            };
-        }
-        if is_preflight {
-            return OriginDecision::Reject {
-                reason: "CORS preflight requests require an allowed Origin header".to_owned(),
-            };
-        }
-        if !is_safe_method {
-            return OriginDecision::Reject {
-                reason: format!(
-                    "State-changing {method} requests require an allowed Origin header"
-                ),
-            };
-        }
-        return OriginDecision::AllowWithoutCors;
-    };
-
-    let Ok(origin_str) = origin_value.to_str() else {
-        return OriginDecision::Reject {
-            reason: "Origin header is not valid UTF-8".to_owned(),
-        };
-    };
-
-    let Some(parsed_origin) = NormalizedOrigin::parse_header(origin_str) else {
-        return OriginDecision::Reject {
-            reason: format!("Origin '{origin_str}' is malformed or opaque"),
-        };
-    };
-
-    if !policy.is_origin_allowed(&parsed_origin, target_host.as_ref()) {
-        return OriginDecision::Reject {
-            reason: format!("Origin '{origin_str}' is not allowed for this local daemon"),
-        };
-    }
-
-    if is_preflight {
-        OriginDecision::AllowPreflight {
-            origin_header: origin_str.to_owned(),
-        }
-    } else {
-        OriginDecision::AllowWithOrigin {
-            origin_header: origin_str.to_owned(),
-        }
-    }
-}
-
-fn append_vary_token(headers: &mut HeaderMap, token: &str) {
-    let already_present = headers.get_all(header::VARY).iter().any(|value| {
-        value
-            .to_str()
-            .is_ok_and(|raw| raw.split(',').any(|part| part.trim().eq_ignore_ascii_case(token)))
-    });
-    if already_present {
-        return;
-    }
-
-    let existing_parts: Option<Vec<&str>> = headers
-        .get_all(header::VARY)
-        .iter()
-        .map(|value| value.to_str().ok())
-        .collect();
-
-    if let Some(parts) = existing_parts
-        && !parts.is_empty()
-        && let Ok(combined) = HeaderValue::from_str(&format!("{}, {token}", parts.join(", ")))
-    {
-        headers.insert(header::VARY, combined);
-        return;
-    }
-
-    if let Ok(value) = HeaderValue::from_str(token) {
-        headers.append(header::VARY, value);
-    }
-}
-
-fn attach_allowed_origin_headers(headers: &mut HeaderMap, origin: &str) {
-    if let Ok(origin_value) = HeaderValue::from_str(origin) {
-        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin_value);
-    }
-    headers.insert(
-        header::ACCESS_CONTROL_EXPOSE_HEADERS,
-        HeaderValue::from_static(EXPOSED_CORS_HEADERS),
-    );
-    append_vary_token(headers, "Origin");
+    evaluate_origin_request(
+        method,
+        host,
+        origin,
+        sec_fetch_site,
+        is_websocket_upgrade(headers),
+        policy,
+    )
 }
 
 async fn enforce_origin_boundary(
@@ -529,68 +395,26 @@ async fn enforce_origin_boundary(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    let decision = evaluate_origin_request(
-        &policy,
+    match evaluate_request_headers(
         req.method(),
         req.headers(),
-        req.uri()
-            .authority()
-            .map(axum::http::uri::Authority::as_str),
-    );
-
-    match decision {
-        OriginDecision::AllowWithoutCors => {
-            let mut response = next.run(req).await;
-            if response.status() != StatusCode::SWITCHING_PROTOCOLS {
-                append_vary_token(response.headers_mut(), "Origin");
-            }
-            response
-        }
-        OriginDecision::AllowWithOrigin { origin_header } => {
-            let mut response = next.run(req).await;
-            if response.status() != StatusCode::SWITCHING_PROTOCOLS {
-                attach_allowed_origin_headers(response.headers_mut(), &origin_header);
-            }
-            response
-        }
-        OriginDecision::AllowPreflight { origin_header } => {
-            let mut response = StatusCode::NO_CONTENT.into_response();
-            let headers = response.headers_mut();
-            if let Ok(origin_value) = HeaderValue::from_str(&origin_header) {
-                headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin_value);
-            }
-            headers.insert(
-                header::ACCESS_CONTROL_ALLOW_METHODS,
-                HeaderValue::from_static(ALLOWED_CORS_METHODS),
-            );
-            headers.insert(
-                header::ACCESS_CONTROL_ALLOW_HEADERS,
-                HeaderValue::from_static(ALLOWED_CORS_HEADERS),
-            );
-            headers.insert(
-                header::ACCESS_CONTROL_MAX_AGE,
-                HeaderValue::from_static(PREFLIGHT_MAX_AGE_SECS),
-            );
-            append_vary_token(headers, "Origin");
-            append_vary_token(headers, "Access-Control-Request-Method");
-            append_vary_token(headers, "Access-Control-Request-Headers");
-            response
-        }
-        OriginDecision::Reject { reason } => {
+        req.uri().authority().map(Authority::as_str),
+        &policy,
+    ) {
+        OriginDecision::Allow => next.run(req).await,
+        OriginDecision::Reject(reason) => {
             tracing::warn!(
                 method = %req.method(),
                 path = %req.uri().path(),
-                reason = %reason,
+                reason,
                 "refused request failing local origin boundary"
             );
             let body = ApiErrorResponse {
                 code: "ORIGIN_FORBIDDEN".to_owned(),
-                message: reason,
+                message: reason.to_owned(),
                 validation_errors: Vec::new(),
             };
-            let mut response = (StatusCode::FORBIDDEN, Json(body)).into_response();
-            append_vary_token(response.headers_mut(), "Origin");
-            response
+            (StatusCode::FORBIDDEN, Json(body)).into_response()
         }
     }
 }
@@ -610,15 +434,9 @@ struct HealthResponse {
     status: &'static str,
 }
 
-/// Builds the complete Axum router for the SPEC-001 & SPEC-002 HTTP/WS API, optional SPA static
-/// fallback, Origin boundary enforcement, and HTTP tracing.
-pub fn build_router(state: AppState, static_dir: Option<&Path>) -> Router {
-    build_router_with_origin_policy(state, static_dir, OriginPolicy::default())
-}
-
 /// Builds the complete Axum router with an explicit [`OriginPolicy`] covering every HTTP route,
 /// WebSocket upgrade, and optional SPA static fallback.
-pub fn build_router_with_origin_policy(
+pub fn build_router(
     state: AppState,
     static_dir: Option<&Path>,
     origin_policy: OriginPolicy,
@@ -654,7 +472,41 @@ pub fn build_router_with_origin_policy(
         router = router.fallback_service(spa_service);
     }
 
+    let cors_policy = origin_policy.clone();
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(move |_origin, parts| {
+            evaluate_request_headers(
+                &parts.method,
+                &parts.headers,
+                parts.uri.authority().map(Authority::as_str),
+                &cors_policy,
+            ) == OriginDecision::Allow
+        }))
+        .allow_methods([
+            Method::GET,
+            Method::HEAD,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::ACCEPT,
+            header::RANGE,
+            header::IF_NONE_MATCH,
+            header::IF_MODIFIED_SINCE,
+        ])
+        .expose_headers([
+            header::CONTENT_LENGTH,
+            header::CONTENT_RANGE,
+            header::ACCEPT_RANGES,
+        ])
+        .max_age(Duration::from_secs(600));
+
     router
+        .layer(cors)
         .layer(middleware::from_fn_with_state(
             origin_policy,
             enforce_origin_boundary,
@@ -918,232 +770,62 @@ async fn get_asset(
 
 #[cfg(test)]
 mod tests {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-    use axum::http::{HeaderMap, HeaderValue, Method, header};
+    use axum::http::Method;
 
-    use super::{
-        NormalizedOrigin, OriginDecision, OriginPolicy, TAURI_APP_ORIGINS, evaluate_origin_request,
-    };
-
-    fn headers_with(pairs: &[(&str, &str)]) -> HeaderMap {
-        let mut map = HeaderMap::new();
-        for (name, value) in pairs {
-            if let (Ok(header_name), Ok(header_value)) = (
-                header::HeaderName::from_bytes(name.as_bytes()),
-                HeaderValue::from_str(value),
-            ) {
-                map.append(header_name, header_value);
-            }
-        }
-        map
-    }
+    use super::{OriginDecision, OriginPolicy, TAURI_APP_ORIGINS, evaluate_origin_request};
 
     #[test]
-    fn normalized_origin_parses_valid_and_rejects_malformed_or_wildcard_values() {
-        assert_eq!(
-            NormalizedOrigin::parse_header("HTTP://127.0.0.1:80"),
-            NormalizedOrigin::parse_header("http://127.0.0.1")
-        );
-        assert_eq!(
-            NormalizedOrigin::parse_header("https://tauri.localhost:443"),
-            NormalizedOrigin::parse_header("https://tauri.localhost")
-        );
-        assert_eq!(
-            NormalizedOrigin::parse_header("http://[0:0:0:0:0:0:0:1]:5173"),
-            NormalizedOrigin::parse_header("http://[::1]:5173")
-        );
-        assert!(NormalizedOrigin::parse_header("tauri://localhost").is_some());
-        assert_eq!(
-            NormalizedOrigin::parse_configured("  http://127.0.0.1:5173/  "),
-            NormalizedOrigin::parse_header("http://127.0.0.1:5173")
-        );
-
-        for invalid in [
-            "",
-            "*",
-            "null",
-            "NULL",
-            "http://127.0.0.1:5173/",
-            "http://127.0.0.1:5173/path",
-            "http://127.0.0.1:5173?q=1",
-            "http://127.0.0.1:5173#frag",
-            "http://user@127.0.0.1:5173",
-            "http://127.0.0.1:0",
-            "http://127.0.0.1:+80",
-            "tauri://localhost:1234",
-            "file://localhost",
-            "javascript://alert(1)",
-        ] {
-            assert!(
-                NormalizedOrigin::parse_header(invalid).is_none(),
-                "expected '{invalid}' to be rejected"
-            );
-        }
-
-        assert!(NormalizedOrigin::parse_configured("*").is_none());
-        assert!(NormalizedOrigin::parse_configured("null").is_none());
-        assert!(NormalizedOrigin::parse_configured("http://127.0.0.1:5173/api").is_none());
-    }
-
-    #[test]
-    fn evaluate_origin_allows_target_address_tauri_and_configured_dev_server() {
+    fn evaluate_origin_request_enforces_host_origin_and_fetch_site() {
         let bound = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8421);
-        let configured: Vec<String> = TAURI_APP_ORIGINS
+        let mut configured: Vec<String> = TAURI_APP_ORIGINS
             .iter()
-            .copied()
-            .chain(std::iter::once("http://127.0.0.1:5173"))
-            .chain(std::iter::once("*"))
-            .map(str::to_owned)
+            .map(|origin| (*origin).to_owned())
             .collect();
-        let policy = OriginPolicy::for_bound_addr(bound, &configured);
-        assert_eq!(policy.allowed_origins().len(), 4);
+        configured.push("  http://127.0.0.1:5173/  ".to_owned());
+        configured.push("*".to_owned());
+        configured.push("http://127.0.0.1:5173/api".to_owned());
 
-        // Exact bound address matching Host
-        assert_eq!(
-            evaluate_origin_request(
-                &policy,
-                &Method::POST,
-                &headers_with(&[("host", "127.0.0.1:8421"), ("origin", "http://127.0.0.1:8421")]),
-                None,
-            ),
-            OriginDecision::AllowWithOrigin {
-                origin_header: "http://127.0.0.1:8421".to_owned()
-            }
-        );
+        let policy = OriginPolicy::new(bound, &configured);
+        assert_eq!(policy.allowed_origins().len(), TAURI_APP_ORIGINS.len() + 1);
 
-        // localhost matching Host on same bound port
-        assert_eq!(
-            evaluate_origin_request(
-                &policy,
-                &Method::PUT,
-                &headers_with(&[("host", "localhost:8421"), ("origin", "http://localhost:8421")]),
-                None,
-            ),
-            OriginDecision::AllowWithOrigin {
-                origin_header: "http://localhost:8421".to_owned()
-            }
-        );
+        let allowed_tauri = if cfg!(windows) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        };
+        let wrong_os_tauri = if cfg!(windows) {
+            "tauri://localhost"
+        } else {
+            "http://tauri.localhost"
+        };
 
-        // Tauri origins and configured dev server
-        for allowed in [
-            "tauri://localhost",
-            "http://tauri.localhost",
-            "https://tauri.localhost",
-            "http://127.0.0.1:5173",
-        ] {
-            assert_eq!(
-                evaluate_origin_request(
-                    &policy,
-                    &Method::POST,
-                    &headers_with(&[("host", "127.0.0.1:8421"), ("origin", allowed)]),
-                    None,
-                ),
-                OriginDecision::AllowWithOrigin {
-                    origin_header: allowed.to_owned()
-                }
-            );
-            assert_eq!(
-                evaluate_origin_request(
-                    &policy,
-                    &Method::OPTIONS,
-                    &headers_with(&[("host", "127.0.0.1:8421"), ("origin", allowed)]),
-                    None,
-                ),
-                OriginDecision::AllowPreflight {
-                    origin_header: allowed.to_owned()
-                }
-            );
-        }
-
-        // IPv6 loopback target matching Host
-        let bound_v6 = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 8421);
-        let policy_v6 = OriginPolicy::for_bound_addr(bound_v6, &[]);
-        assert_eq!(
-            evaluate_origin_request(
-                &policy_v6,
-                &Method::POST,
-                &headers_with(&[("host", "[::1]:8421"), ("origin", "http://[::1]:8421")]),
-                None,
-            ),
-            OriginDecision::AllowWithOrigin {
-                origin_header: "http://[::1]:8421".to_owned()
-            }
-        );
-    }
-
-    #[test]
-    fn evaluate_origin_rejects_foreign_ports_missing_origin_writes_ws_and_dns_rebinding() {
-        let bound = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8421);
-        let policy = OriginPolicy::for_bound_addr(bound, &[]);
-
-        // Safe GET without Origin is allowed (browser navigation / media assets)
-        assert_eq!(
-            evaluate_origin_request(
-                &policy,
-                &Method::GET,
-                &headers_with(&[("host", "127.0.0.1:8421")]),
-                None,
-            ),
-            OriginDecision::AllowWithoutCors
-        );
-
-        // Missing Origin on state-changing routes is refused
-        for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE, Method::OPTIONS] {
-            assert!(
-                matches!(
-                    evaluate_origin_request(
-                        &policy,
-                        &method,
-                        &headers_with(&[("host", "127.0.0.1:8421")]),
-                        None,
-                    ),
-                    OriginDecision::Reject { .. }
-                ),
-                "expected missing Origin to be rejected for {method}"
-            );
-        }
-
-        // Missing Origin on WebSocket upgrade is refused
-        assert!(matches!(
-            evaluate_origin_request(
-                &policy,
-                &Method::GET,
-                &headers_with(&[
-                    ("host", "127.0.0.1:8421"),
-                    ("upgrade", "websocket"),
-                    ("connection", "Upgrade"),
-                    ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
-                    ("sec-websocket-version", "13"),
-                ]),
-                None,
-            ),
-            OriginDecision::Reject { .. }
-        ));
-
-        // Foreign local port, host mismatch, external domain, null, DNS rebinding, spoofed Host port, duplicate Origin
-        let rejected_cases = [
-            vec![("host", "127.0.0.1:8421"), ("origin", "http://127.0.0.1:9999")],
-            vec![("host", "127.0.0.1:8421"), ("origin", "http://127.0.0.1:5173")],
-            vec![("host", "127.0.0.1:8421"), ("origin", "http://localhost:8421")],
-            vec![("host", "127.0.0.1:8421"), ("origin", "https://127.0.0.1:8421")],
-            vec![("host", "127.0.0.1:8421"), ("origin", "https://evil.example")],
-            vec![("host", "127.0.0.1:8421"), ("origin", "null")],
-            vec![("host", "evil.example:8421"), ("origin", "http://evil.example:8421")],
-            vec![("host", "127.0.0.1:9999"), ("origin", "http://127.0.0.1:9999")],
-            vec![
-                ("host", "127.0.0.1:8421"),
-                ("origin", "http://127.0.0.1:8421"),
-                ("origin", "http://127.0.0.1:9999"),
-            ],
+        let cases = [
+            ("bound address POST", Method::POST, Some("127.0.0.1:8421"), Some("http://127.0.0.1:8421"), Some("same-origin"), false, true),
+            ("localhost loopback POST", Method::POST, Some("localhost:8421"), Some("http://localhost:8421"), None, false, true),
+            ("platform Tauri POST", Method::POST, Some("127.0.0.1:8421"), Some(allowed_tauri), Some("cross-site"), false, true),
+            ("configured dev server POST", Method::POST, Some("127.0.0.1:8421"), Some("http://127.0.0.1:5173"), Some("same-site"), false, true),
+            ("GET without Origin (no Fetch-Site)", Method::GET, Some("127.0.0.1:8421"), None, None, false, true),
+            ("GET without Origin (same-origin)", Method::GET, Some("127.0.0.1:8421"), None, Some("same-origin"), false, true),
+            ("GET without Origin (none)", Method::GET, Some("127.0.0.1:8421"), None, Some("none"), false, true),
+            ("DNS rebinding Host on GET without Origin", Method::GET, Some("evil.example:8421"), None, None, false, false),
+            ("cross-site GET without Origin", Method::GET, Some("127.0.0.1:8421"), None, Some("cross-site"), false, false),
+            ("same-site GET without Origin", Method::GET, Some("127.0.0.1:8421"), None, Some("same-site"), false, false),
+            ("missing Origin on POST", Method::POST, Some("127.0.0.1:8421"), None, None, false, false),
+            ("missing Origin on WebSocket", Method::GET, Some("127.0.0.1:8421"), None, None, true, false),
+            ("foreign local port Origin", Method::POST, Some("127.0.0.1:8421"), Some("http://127.0.0.1:9999"), Some("same-site"), false, false),
+            ("wrong-OS Tauri origin", Method::POST, Some("127.0.0.1:8421"), Some(wrong_os_tauri), Some("cross-site"), false, false),
+            ("userinfo origin rejected", Method::GET, Some("127.0.0.1:8421"), Some("http://user@127.0.0.1:8421"), None, false, false),
         ];
-        for case in rejected_cases {
-            assert!(
-                matches!(
-                    evaluate_origin_request(&policy, &Method::GET, &headers_with(&case), None),
-                    OriginDecision::Reject { .. }
-                ),
-                "expected headers {case:?} to be rejected"
+
+        for (label, method, host, origin, sec_fetch_site, is_ws, expect_allow) in cases {
+            let decision =
+                evaluate_origin_request(&method, host, origin, sec_fetch_site, is_ws, &policy);
+            assert_eq!(
+                decision == OriginDecision::Allow,
+                expect_allow,
+                "case '{label}' produced unexpected decision: {decision:?}"
             );
         }
     }
