@@ -72,7 +72,7 @@ pub use traits::{
     ContractError, ContractResult, DeliveryDriver, EventStore, FlowEngineBackend, HarnessAdapter,
     HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard, NodeExecutionRequest,
     NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck, PlatformServices,
-    RunEventSink, SessionCommandRunner, WorktreeDriver,
+    ProcessTree, RunEventSink, SessionCommandRunner, WorktreeDriver,
 };
 
 macro_rules! impl_branded_id {
