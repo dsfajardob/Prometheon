@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
-import { ALL_OUTPUT_KINDS } from '@prometheon/contracts';
 import type {
   AgentConfigFileDocument,
   AgentProfile,
@@ -11,20 +10,11 @@ import type {
   HarnessOverview,
   InvocationPreview,
   InvocationPreviewRequest,
-  OutputKind,
   ProjectId,
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
-import {
-  Badge,
-  ErrorBanner,
-  FieldErrorText,
-  NativeSelect,
-  PromptTextarea,
-} from '@prometheon/ui';
-import type { NativeSelectOption } from '@prometheon/ui';
-import { TriangleAlert } from 'lucide-react';
+import { ErrorBanner } from '@prometheon/ui';
 import {
   getAvailableEffortsForProvider,
   getCatalogModelsForProvider,
@@ -35,7 +25,6 @@ import {
 } from './agentHelpers';
 import { joinClassNames } from './classNames';
 import {
-  AGENT_PROMPT_VARIABLES,
   COMMAND_PREVIEW_DEBOUNCE_MS,
   INITIAL_COMMAND_PREVIEW_STATE,
   KNOWN_INLINE_ERROR_FIELDS,
@@ -46,11 +35,7 @@ import {
   validateFormValues,
 } from './agentForm/helpers';
 import type { CommandPreviewState } from './agentForm/helpers';
-import {
-  DrawerFooterActions,
-  INPUT_BASE_CLASS,
-  ScopeSection,
-} from './agentForm/shared';
+import { DrawerFooterActions, ScopeSection } from './agentForm/shared';
 import type {
   AgentFormValues,
   AgentNamedItem,
@@ -61,6 +46,10 @@ import { PageHeaderSection } from './agentForm/PageHeaderSection';
 import { IdentitySection } from './agentForm/IdentitySection';
 import { ModelSection } from './agentForm/ModelSection';
 import { CustomSourceSection } from './agentForm/CustomSourceSection';
+import { PromptsSection } from './agentForm/PromptsSection';
+import { SkillsAndToolsSection } from './agentForm/SkillsAndToolsSection';
+import { OutputSection } from './agentForm/OutputSection';
+import { LimitsSection } from './agentForm/LimitsSection';
 
 export { AGENT_PROMPT_VARIABLES } from './agentForm/helpers';
 export type {
@@ -102,42 +91,6 @@ export interface AgentProfileFormProps {
   readonly mcpServers?: readonly AgentNamedItem[] | undefined;
   readonly versions?: readonly AgentVersionSnapshot[] | undefined;
   readonly className?: string | undefined;
-}
-
-function parseOutputKind(raw: string): OutputKind {
-  switch (raw) {
-    case 'Any':
-    case 'Text':
-    case 'Code':
-    case 'Data':
-    case 'Verdict':
-    case 'Asset':
-    case 'Cards':
-      return raw;
-    default:
-      return 'Text';
-  }
-}
-
-function getOutputKindDescription(kind: OutputKind): string {
-  switch (kind) {
-    case 'Any':
-      return 'Unconstrained raw CLI harness output (text, code, files, or JSON).';
-    case 'Text':
-      return 'Produces markdown or text documents (e.g. specs, reports, summaries).';
-    case 'Code':
-      return "Commits on the card's branch";
-    case 'Data':
-      return 'Produces structured JSON data for downstream planning or routing steps.';
-    case 'Verdict':
-      return 'Emits an Approve / Reject review verdict for loop quality gates.';
-    case 'Asset':
-      return 'Produces binary or media deliverables (images, 3D models, videos, audio).';
-    case 'Cards':
-      return 'Emits structured Kanban board task cards.';
-    default:
-      return kind satisfies never;
-  }
 }
 
 export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
@@ -356,26 +309,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       : matchSupportedEffort(customModelEfforts, values.effort) ??
         values.effort;
 
-  const outputKindOptions: readonly NativeSelectOption[] = ALL_OUTPUT_KINDS.map(
-    (kind) => ({
-      value: kind,
-      label: kind,
-    }),
-  );
-
-  function handleToolToggle(
-    toolKey: 'read' | 'edit' | 'shell' | 'web',
-    checked: boolean,
-  ): void {
-    setValues((prev) => ({
-      ...prev,
-      tools: {
-        ...prev.tools,
-        [toolKey]: checked,
-      },
-    }));
-  }
-
   function handleRunDryTest(): void {
     const normalizedValues: AgentFormValues = {
       ...values,
@@ -466,11 +399,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const timeoutError = getFieldError('budgets.timeout_secs');
   const maxTurnsError = getFieldError('budgets.max_turns');
   const maxConsultsError = getFieldError('budgets.max_consults');
-
-  const inputBaseClass = INPUT_BASE_CLASS;
-
-  const promptsAreEmpty =
-    values.systemPrompt.trim() === '' && values.mainPrompt.trim() === '';
 
   const activeProvider: HarnessId | null =
     values.agentKind === 'cli_harness' && values.provider !== ''
@@ -664,563 +592,45 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       )}
 
       {/* Prompts Section */}
-      <section className="space-y-4">
-        <h2 className="text-sm font-semibold tracking-tight text-foreground">Prompts</h2>
-
-        {promptsAreEmpty ? (
-          <div
-            data-testid="agent-empty-prompts-notice"
-            className="text-[13px] text-muted-foreground"
-          >
-            Empty prompts keep this CLI&apos;s native built-in behavior without
-            overriding its system prompt.
-          </div>
-        ) : null}
-
-        <PromptTextarea
-          id="agent-system-prompt"
-          name="runtime.system_prompt"
-          label="System prompt"
-          rows={4}
-          showMetrics
-          disabled={submitting}
-          value={values.systemPrompt}
-          placeholder="System instructions for this agent..."
-          error={getFieldError('runtime.system_prompt')}
-          onChange={(nextValue): void => {
-            setValues((prev) => ({ ...prev, systemPrompt: nextValue }));
-            clearLocalErrors(['runtime.system_prompt']);
-          }}
-        />
-
-        <PromptTextarea
-          id="agent-main-prompt"
-          name="runtime.main_prompt"
-          label="Main prompt"
-          rows={5}
-          showMetrics
-          disabled={submitting}
-          value={values.mainPrompt}
-          variables={AGENT_PROMPT_VARIABLES}
-          placeholder="Task prompt template (supports {{brief}}, {{workspace_path}})..."
-          hint="The template of every run. Click a variable chip to insert it at the cursor."
-          error={getFieldError('runtime.main_prompt')}
-          onChange={(nextValue): void => {
-            setValues((prev) => ({ ...prev, mainPrompt: nextValue }));
-            clearLocalErrors(['runtime.main_prompt']);
-          }}
-        />
-      </section>
+      <PromptsSection
+        values={values}
+        submitting={submitting}
+        systemPromptError={getFieldError('runtime.system_prompt')}
+        mainPromptError={getFieldError('runtime.main_prompt')}
+        setValues={setValues}
+        clearLocalErrors={clearLocalErrors}
+      />
 
       {/* Skills and tools Section */}
-      <section className="space-y-4">
-        <h2 className="text-sm font-semibold tracking-tight text-foreground">Skills and tools</h2>
-
-        <div className="space-y-1.5">
-          <p className="text-xs font-medium text-foreground">Skills</p>
-          {librarySkills.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5">
-              {librarySkills.map((skill) => {
-                const selected = values.tools.library_item_ids.includes(
-                  skill.id,
-                );
-                return (
-                  <button
-                    key={skill.id}
-                    type="button"
-                    disabled={submitting}
-                    onClick={(): void => {
-                      setValues((prev) => ({
-                        ...prev,
-                        tools: {
-                          ...prev.tools,
-                          library_item_ids: selected
-                            ? prev.tools.library_item_ids.filter(
-                                (id) => id !== skill.id,
-                              )
-                            : [...prev.tools.library_item_ids, skill.id],
-                        },
-                      }));
-                    }}
-                    className={joinClassNames(
-                      'cursor-pointer rounded-sm px-2 py-1 text-xs transition-colors',
-                      selected
-                        ? 'bg-primary/14 text-foreground'
-                        : 'bg-secondary text-muted-foreground hover:bg-accent hover:text-foreground',
-                    )}
-                  >
-                    {skill.name}
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              No skills in the library yet.
-            </p>
-          )}
-        </div>
-
-        <fieldset className="space-y-2.5">
-          <legend className="text-xs font-medium text-foreground">
-            Permissions
-          </legend>
-          <div className="flex flex-col gap-2">
-            {(
-              [
-                {
-                  key: 'read',
-                  label: 'Read',
-                  description: 'Read and search files',
-                  id: 'agent-tool-read',
-                },
-                {
-                  key: 'edit',
-                  label: 'Edit',
-                  description: 'Create and change files',
-                  id: 'agent-tool-edit',
-                },
-                {
-                  key: 'shell',
-                  label: 'Shell',
-                  description: 'Run commands',
-                  id: 'agent-tool-shell',
-                },
-                {
-                  key: 'web',
-                  label: 'Web',
-                  description: 'Search and fetch from the web',
-                  id: 'agent-tool-web',
-                },
-              ] as const
-            ).map((item) => {
-              const checked = values.tools[item.key];
-              return (
-                <label
-                  key={item.key}
-                  htmlFor={item.id}
-                  className="flex cursor-pointer items-center gap-2.5 text-xs text-foreground"
-                >
-                  <input
-                    id={item.id}
-                    type="checkbox"
-                    disabled={submitting}
-                    checked={checked}
-                    onChange={(event): void => {
-                      handleToolToggle(item.key, event.currentTarget.checked);
-                    }}
-                    className="h-3.5 w-3.5 accent-primary"
-                  />
-                  <span className="font-medium text-foreground">
-                    {item.label}
-                  </span>
-                  <span className="text-muted-foreground">
-                    {item.description}
-                  </span>
-                </label>
-              );
-            })}
-          </div>
-
-          {values.tools.shell ? (
-            <div
-              role="note"
-              data-testid="agent-shell-warning"
-              className="mt-2 flex items-start gap-2.5 rounded-md bg-status-warning/10 px-3 py-2.5 text-xs leading-relaxed text-status-warning"
-            >
-              <TriangleAlert
-                className="mt-0.5 h-4 w-4 shrink-0 text-status-warning"
-                aria-hidden="true"
-              />
-              <span>
-                With Shell this agent can run any command you can, with your
-                permissions. It is not in a sandbox on any CLI: commands can
-                read, change or delete files anywhere on this machine, also in
-                folders linked as read only.
-              </span>
-            </div>
-          ) : null}
-        </fieldset>
-
-        {/* Project Brain */}
-        <div className="space-y-1.5">
-          <p className="text-xs font-medium text-foreground">Project Brain</p>
-          <label
-            htmlFor="agent-brain-write"
-            className="flex cursor-pointer items-center gap-2.5 text-xs"
-          >
-            <input
-              id="agent-brain-write"
-              type="checkbox"
-              disabled={submitting}
-              checked={values.brainWrite}
-              onChange={(event): void => {
-                const checked = event.currentTarget.checked;
-                setValues((prev) => ({ ...prev, brainWrite: checked }));
-              }}
-              className="h-3.5 w-3.5 accent-primary"
-            />
-            <span className="font-medium text-foreground underline decoration-dotted underline-offset-4">
-              May write to the Brain
-            </span>
-            <span className="text-muted-foreground">
-              A flow, a project or a session can say otherwise
-            </span>
-          </label>
-        </div>
-
-        {/* MCP servers */}
-        <div className="space-y-1.5">
-          <p className="text-xs font-medium text-foreground">MCP servers</p>
-          {mcpServers.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5">
-              {mcpServers.map((server) => (
-                <Badge key={server.id} tone="neutral">
-                  {server.name}
-                </Badge>
-              ))}
-            </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              No MCP servers registered yet.
-            </p>
-          )}
-        </div>
-      </section>
+      <SkillsAndToolsSection
+        values={values}
+        submitting={submitting}
+        librarySkills={librarySkills}
+        mcpServers={mcpServers}
+        setValues={setValues}
+      />
 
       {/* Output Section */}
-      <section className="space-y-3">
-        <h2 className="text-sm font-semibold tracking-tight text-foreground">Output</h2>
-
-        <NativeSelect
-          id="agent-output-kind"
-          name="output_contract.kind"
-          label="Output type"
-          disabled={submitting}
-          value={values.outputKind}
-          options={outputKindOptions}
-          hint={getOutputKindDescription(values.outputKind)}
-          onChange={(raw): void => {
-            setValues((prev) => ({
-              ...prev,
-              outputKind: parseOutputKind(raw),
-            }));
-            clearLocalErrors([
-              'output_contract.expected_files',
-              'output_contract.check_command',
-              'output_contract.accepted_mimes',
-            ]);
-          }}
-        />
-
-        {values.outputKind === 'Text' ? (
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor="agent-expected-files"
-              className="text-xs font-medium text-foreground"
-            >
-              Expected Files (optional)
-            </label>
-            <textarea
-              id="agent-expected-files"
-              name="output_contract.expected_files"
-              rows={2}
-              disabled={submitting}
-              value={values.expectedFilesText}
-              placeholder="docs/product-spec.md, notes/summary.md"
-              aria-invalid={expectedFilesError !== undefined}
-              {...(expectedFilesError !== undefined
-                ? { 'aria-describedby': 'agent-expected-files-error' }
-                : {})}
-              onChange={(event): void => {
-                const nextText = event.currentTarget.value;
-                setValues((prev) => ({
-                  ...prev,
-                  expectedFilesText: nextText,
-                }));
-                clearLocalErrors(['output_contract.expected_files']);
-              }}
-              className={joinClassNames(
-                'w-full resize-y rounded-md border bg-field px-2.5 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50',
-                expectedFilesError !== undefined
-                  ? 'border-status-error/70 focus:border-status-error focus:ring-status-error/25'
-                  : 'border-input hover:border-border-strong',
-              )}
-            />
-            <p className="text-[11px] leading-4 text-muted-foreground">
-              Comma or newline-separated safe relative paths (no{' '}
-              <code className="font-mono text-foreground">..</code> or absolute
-              paths).
-            </p>
-            <FieldErrorText
-              id="agent-expected-files-error"
-              message={expectedFilesError}
-            />
-          </div>
-        ) : null}
-
-        {values.outputKind === 'Code' ? (
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor="agent-check-command"
-              className="text-xs font-medium text-foreground"
-            >
-              Check Command (optional)
-            </label>
-            <input
-              id="agent-check-command"
-              name="output_contract.check_command"
-              type="text"
-              disabled={submitting}
-              value={values.checkCommand}
-              placeholder="e.g. pnpm test && cargo test"
-              aria-invalid={checkCommandError !== undefined}
-              {...(checkCommandError !== undefined
-                ? { 'aria-describedby': 'agent-check-command-error' }
-                : {})}
-              onChange={(event): void => {
-                const nextCommand = event.currentTarget.value;
-                setValues((prev) => ({
-                  ...prev,
-                  checkCommand: nextCommand,
-                }));
-                clearLocalErrors(['output_contract.check_command']);
-              }}
-              className={joinClassNames(
-                inputBaseClass,
-                'font-mono text-xs',
-                checkCommandError !== undefined
-                  ? 'border-status-error/70 focus:border-status-error focus:ring-status-error/25'
-                  : 'border-input hover:border-border-strong',
-              )}
-            />
-            <FieldErrorText
-              id="agent-check-command-error"
-              message={checkCommandError}
-            />
-          </div>
-        ) : null}
-
-        {values.outputKind === 'Asset' ? (
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor="agent-accepted-mimes"
-              className="text-xs font-medium text-foreground"
-            >
-              Accepted MIME Types (optional)
-            </label>
-            <input
-              id="agent-accepted-mimes"
-              name="output_contract.accepted_mimes"
-              type="text"
-              disabled={submitting}
-              value={values.acceptedMimesText}
-              placeholder="image/png, model/gltf-binary, video/mp4"
-              aria-invalid={acceptedMimesError !== undefined}
-              {...(acceptedMimesError !== undefined
-                ? { 'aria-describedby': 'agent-accepted-mimes-error' }
-                : {})}
-              onChange={(event): void => {
-                const nextMimes = event.currentTarget.value;
-                setValues((prev) => ({
-                  ...prev,
-                  acceptedMimesText: nextMimes,
-                }));
-                clearLocalErrors(['output_contract.accepted_mimes']);
-              }}
-              className={joinClassNames(
-                inputBaseClass,
-                'font-mono text-xs',
-                acceptedMimesError !== undefined
-                  ? 'border-status-error/70 focus:border-status-error focus:ring-status-error/25'
-                  : 'border-input hover:border-border-strong',
-              )}
-            />
-            <p className="text-[11px] leading-4 text-muted-foreground">
-              Comma-separated MIME types accepted from this agent.
-            </p>
-            <FieldErrorText
-              id="agent-accepted-mimes-error"
-              message={acceptedMimesError}
-            />
-          </div>
-        ) : null}
-
-        {values.outputKind === 'Cards' ? (
-          <div
-            role="note"
-            data-testid="cards-output-notice"
-            className="rounded-md bg-primary/10 px-3 py-2 text-xs text-foreground"
-          >
-            Structured Kanban Cards — this output contract materializes typed
-            board cards in the Session Board view.
-          </div>
-        ) : null}
-      </section>
+      <OutputSection
+        values={values}
+        submitting={submitting}
+        expectedFilesError={expectedFilesError}
+        checkCommandError={checkCommandError}
+        acceptedMimesError={acceptedMimesError}
+        setValues={setValues}
+        clearLocalErrors={clearLocalErrors}
+      />
 
       {/* Limits & Loop guard Section */}
-      <fieldset className="space-y-4">
-        <legend className="mb-4 text-sm font-semibold tracking-tight text-foreground">Limits</legend>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor="agent-timeout-secs"
-              className="text-xs font-medium text-foreground"
-            >
-              Timeout (seconds)
-            </label>
-            <input
-              id="agent-timeout-secs"
-              name="budgets.timeout_secs"
-              type="number"
-              min={1}
-              step={1}
-              required
-              disabled={submitting}
-              value={values.timeoutSecsText}
-              aria-invalid={timeoutError !== undefined}
-              {...(timeoutError !== undefined
-                ? { 'aria-describedby': 'agent-timeout-secs-error' }
-                : {})}
-              onChange={(event): void => {
-                const nextTimeout = event.currentTarget.value;
-                setValues((prev) => ({
-                  ...prev,
-                  timeoutSecsText: nextTimeout,
-                }));
-                clearLocalErrors(['budgets.timeout_secs']);
-              }}
-              className={joinClassNames(
-                inputBaseClass,
-                'tabular-nums',
-                timeoutError !== undefined
-                  ? 'border-status-error/70 focus:border-status-error focus:ring-status-error/25'
-                  : 'border-input hover:border-border-strong',
-              )}
-            />
-            <FieldErrorText
-              id="agent-timeout-secs-error"
-              message={timeoutError}
-            />
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor="agent-max-turns"
-              className="text-xs font-medium text-foreground"
-            >
-              Max agent turns
-            </label>
-            <input
-              id="agent-max-turns"
-              name="budgets.max_turns"
-              type="number"
-              min={1}
-              step={1}
-              disabled={submitting}
-              value={values.maxTurnsText}
-              placeholder="Unlimited"
-              aria-invalid={maxTurnsError !== undefined}
-              {...(maxTurnsError !== undefined
-                ? { 'aria-describedby': 'agent-max-turns-error' }
-                : {})}
-              onChange={(event): void => {
-                const nextMaxTurns = event.currentTarget.value;
-                setValues((prev) => ({
-                  ...prev,
-                  maxTurnsText: nextMaxTurns,
-                }));
-                clearLocalErrors(['budgets.max_turns']);
-              }}
-              className={joinClassNames(
-                inputBaseClass,
-                'tabular-nums',
-                maxTurnsError !== undefined
-                  ? 'border-status-error/70 focus:border-status-error focus:ring-status-error/25'
-                  : 'border-input hover:border-border-strong',
-              )}
-            />
-            <FieldErrorText
-              id="agent-max-turns-error"
-              message={maxTurnsError}
-            />
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor="agent-max-consults"
-              className="text-xs font-medium text-foreground"
-            >
-              Max consults per run
-            </label>
-            <input
-              id="agent-max-consults"
-              name="budgets.max_consults"
-              type="number"
-              min={0}
-              step={1}
-              disabled={submitting}
-              value={values.maxConsultsText}
-              placeholder="Unlimited"
-              aria-invalid={maxConsultsError !== undefined}
-              {...(maxConsultsError !== undefined
-                ? { 'aria-describedby': 'agent-max-consults-error' }
-                : {})}
-              onChange={(event): void => {
-                const nextMaxConsults = event.currentTarget.value;
-                setValues((prev) => ({
-                  ...prev,
-                  maxConsultsText: nextMaxConsults,
-                }));
-                clearLocalErrors(['budgets.max_consults']);
-              }}
-              className={joinClassNames(
-                inputBaseClass,
-                'tabular-nums',
-                maxConsultsError !== undefined
-                  ? 'border-status-error/70 focus:border-status-error focus:ring-status-error/25'
-                  : 'border-input hover:border-border-strong',
-              )}
-            />
-            <FieldErrorText
-              id="agent-max-consults-error"
-              message={maxConsultsError}
-            />
-          </div>
-        </div>
-
-        {/* Loop guard */}
-        <div className="space-y-1.5 pt-1">
-          <p className="text-xs font-medium text-foreground">Loop guard</p>
-          <label
-            htmlFor="agent-stop-on-repeat"
-            className="flex cursor-pointer items-start gap-2.5 text-xs"
-          >
-            <input
-              id="agent-stop-on-repeat"
-              data-testid="agent-stop-on-repeat"
-              type="checkbox"
-              disabled={submitting}
-              checked={values.stopOnRepeat}
-              onChange={(event): void => {
-                const checked = event.currentTarget.checked;
-                setValues((prev) => ({ ...prev, stopOnRepeat: checked }));
-              }}
-              className="mt-0.5 h-3.5 w-3.5 accent-primary"
-            />
-            <span className="leading-relaxed">
-              <span className="font-medium text-foreground underline decoration-dotted underline-offset-4">
-                Stop it when it repeats itself
-              </span>{' '}
-              <span className="text-muted-foreground">
-                The same calls with the same results, and nothing written,
-                answered or delivered between
-              </span>
-            </span>
-          </label>
-        </div>
-      </fieldset>
+      <LimitsSection
+        values={values}
+        submitting={submitting}
+        timeoutError={timeoutError}
+        maxTurnsError={maxTurnsError}
+        maxConsultsError={maxConsultsError}
+        setValues={setValues}
+        clearLocalErrors={clearLocalErrors}
+      />
 
       {/* Form Footer Actions (in drawer layout; page layout puts Save/Cancel in Top Action Bar) */}
       {!isPageLayout ? (
