@@ -3,8 +3,10 @@ import type { ReactElement } from 'react';
 import {
   ALL_OUTPUT_KINDS,
   createDefaultPortsForKind,
+  getFlowNodeAgentId,
 } from '@prometheon/contracts';
 import type {
+  AgentOverride,
   FlowGateRole,
   FlowNode,
   FlowNodeUiMeta,
@@ -117,6 +119,20 @@ function stringArraysEqual(
   return left.every((value, index) => value === right[index]);
 }
 
+function applyStepTaskOverride(
+  existing: AgentOverride | null | undefined,
+  nextMainPrompt: string,
+): AgentOverride | null {
+  const next: AgentOverride = {
+    ...(existing ?? {}),
+    main_prompt: nextMainPrompt.length > 0 ? nextMainPrompt : null,
+  };
+  const hasAny = Object.values(next).some(
+    (entry) => entry !== undefined && entry !== null,
+  );
+  return hasAny ? next : null;
+}
+
 interface GateVariantCardProps {
   readonly node: FlowNode;
   readonly gateRole: FlowGateRole;
@@ -188,7 +204,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
     turnId,
   } = props;
   const outputStyle = getOutputKindBadgeStyle(outputKind);
-  const trimmedAgentId = node.ui_meta?.agent_id?.trim() ?? '';
+  const trimmedAgentId = getFlowNodeAgentId(node) ?? '';
 
   let wrapperClass: string;
   let handleTopClass: string;
@@ -369,7 +385,7 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
   const { node, selected, runtime, footerSlot } = props;
   const ports = harnessNodePlugin.getPorts(node);
 
-  if (!('Harness' in node.kind)) {
+  if (!('Agent' in node.kind) && !('Harness' in node.kind)) {
     return (
       <NodeCardShell
         nodeId={node.id}
@@ -382,7 +398,7 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
         runtime={runtime}
         inputs={ports.inputs}
         outputs={ports.outputs}
-        agentId={node.ui_meta?.agent_id}
+        agentId={getFlowNodeAgentId(node)}
       >
         <p className="text-status-error">
           Mismatched node kind for Agent plugin.
@@ -391,16 +407,42 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
     );
   }
 
-  const harness = node.kind.Harness;
-  const profile = classifyCliProfile(harness.cli_bin);
-  const globCount = harness.output_globs.length;
+  const agentKind = 'Agent' in node.kind ? node.kind.Agent : null;
+  const harnessKind = 'Harness' in node.kind ? node.kind.Harness : null;
+  const chosenAgentId = getFlowNodeAgentId(node);
+  const outputGlobs =
+    agentKind !== null
+      ? agentKind.output_globs
+      : harnessKind !== null
+        ? harnessKind.output_globs
+        : [];
+  const badgeText: string | null =
+    agentKind !== null
+      ? chosenAgentId === null
+        ? 'No agent chosen'
+        : null
+      : classifyCliProfile(harnessKind?.cli_bin ?? '').label;
+  const promptPreviewText: string | null =
+    agentKind !== null
+      ? (agentKind.overrides?.main_prompt?.trim() ?? '').length > 0
+        ? (agentKind.overrides?.main_prompt ?? '')
+        : null
+      : (harnessKind?.prompt_template ?? null);
+
+  const globCount = outputGlobs.length;
   const globLabel =
     globCount === 1 ? '1 output glob' : `${String(globCount)} output globs`;
 
   const turnId = node.ui_meta?.turn_id?.trim() ?? '';
   const agentRole = node.ui_meta?.agent_role?.trim() ?? '';
-  const roleLabel = agentRole.length > 0 ? agentRole : 'CLI Harness';
-  const subtitle = `${profile.label} · ${roleLabel}`;
+  const roleLabel =
+    agentRole.length > 0
+      ? agentRole
+      : agentKind !== null
+        ? 'Agent'
+        : 'CLI Harness';
+  const subtitle =
+    badgeText !== null ? `${badgeText} · ${roleLabel}` : roleLabel;
   const outputKind: OutputKind = node.ui_meta?.agent_output_kind ?? 'Any';
   const outputStyle = getOutputKindBadgeStyle(outputKind);
   const gateRole = node.ui_meta?.gate_role ?? null;
@@ -434,7 +476,7 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
       outputs={ports.outputs}
       widthClass="w-[212px]"
       minHeightClass="min-h-[82px]"
-      agentId={node.ui_meta?.agent_id}
+      agentId={chosenAgentId}
       headerRight={
         <span
           title={`Produces ${outputStyle.label}`}
@@ -454,21 +496,23 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
           >
             {roleLabel}
           </span>
-          <span
-            data-testid={`harness-profile-${node.id}`}
-            className="shrink-0 font-mono text-[9.5px] text-muted-foreground/85"
-          >
-            {profile.label}
-          </span>
+          {badgeText !== null ? (
+            <span
+              data-testid={`harness-profile-${node.id}`}
+              className="shrink-0 font-mono text-[9.5px] text-muted-foreground/85"
+            >
+              {badgeText}
+            </span>
+          ) : null}
         </div>
 
-        {runtime === undefined ? (
+        {runtime === undefined && promptPreviewText !== null ? (
           <p
             data-testid={`harness-prompt-preview-${node.id}`}
-            title={harness.prompt_template}
+            title={promptPreviewText}
             className="line-clamp-1 text-[10px] leading-3.5 text-card-foreground/75"
           >
-            {truncatePrompt(harness.prompt_template, 72)}
+            {truncatePrompt(promptPreviewText, 72)}
           </p>
         ) : null}
 
@@ -488,10 +532,18 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
 
 function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
   const { node, onChange } = props;
+  const agentPayload = 'Agent' in node.kind ? node.kind.Agent : null;
   const harness = 'Harness' in node.kind ? node.kind.Harness : null;
+  const activeOutputGlobs =
+    agentPayload !== null
+      ? agentPayload.output_globs
+      : harness !== null
+        ? harness.output_globs
+        : null;
 
   const incomingArgsKey = harness !== null ? harness.args_template.join('\0') : '';
-  const incomingGlobsKey = harness !== null ? harness.output_globs.join('\0') : '';
+  const incomingGlobsKey =
+    activeOutputGlobs !== null ? activeOutputGlobs.join('\0') : '';
 
   const [trackedNodeId, setTrackedNodeId] = useState<NodeId>(node.id);
   const [lastPropArgsKey, setLastPropArgsKey] = useState<string>(incomingArgsKey);
@@ -501,7 +553,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
     harness !== null ? harness.args_template.join('\n') : '',
   );
   const [globsText, setGlobsText] = useState<string>(() =>
-    harness !== null ? harness.output_globs.join('\n') : '',
+    activeOutputGlobs !== null ? activeOutputGlobs.join('\n') : '',
   );
 
   if (trackedNodeId !== node.id) {
@@ -509,23 +561,25 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
     setLastPropArgsKey(incomingArgsKey);
     setLastPropGlobsKey(incomingGlobsKey);
     setArgsText(harness !== null ? harness.args_template.join('\n') : '');
-    setGlobsText(harness !== null ? harness.output_globs.join('\n') : '');
-  } else if (harness !== null) {
-    if (incomingArgsKey !== lastPropArgsKey) {
+    setGlobsText(
+      activeOutputGlobs !== null ? activeOutputGlobs.join('\n') : '',
+    );
+  } else {
+    if (harness !== null && incomingArgsKey !== lastPropArgsKey) {
       setLastPropArgsKey(incomingArgsKey);
       if (!stringArraysEqual(parseArgsLines(argsText), harness.args_template)) {
         setArgsText(harness.args_template.join('\n'));
       }
     }
-    if (incomingGlobsKey !== lastPropGlobsKey) {
+    if (activeOutputGlobs !== null && incomingGlobsKey !== lastPropGlobsKey) {
       setLastPropGlobsKey(incomingGlobsKey);
-      if (!stringArraysEqual(parseGlobList(globsText), harness.output_globs)) {
-        setGlobsText(harness.output_globs.join('\n'));
+      if (!stringArraysEqual(parseGlobList(globsText), activeOutputGlobs)) {
+        setGlobsText(activeOutputGlobs.join('\n'));
       }
     }
   }
 
-  if (harness === null) {
+  if (agentPayload === null && harness === null) {
     return (
       <p className="text-xs text-status-error">
         Mismatched node kind for Agent config editor.
@@ -533,10 +587,41 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
     );
   }
 
-  const currentHarness = harness;
   const currentOutputKind: OutputKind = node.ui_meta?.agent_output_kind ?? 'Any';
   const currentTurnId: string = node.ui_meta?.turn_id ?? '';
   const currentGateRole: FlowGateRole | '' = node.ui_meta?.gate_role ?? '';
+
+  function emitAgentUpdate(
+    patch: Partial<{
+      readonly label: string;
+      readonly overrides: AgentOverride | null;
+      readonly output_globs: string[];
+      readonly ui_meta: FlowNodeUiMeta;
+    }>,
+  ): void {
+    if (agentPayload === null) {
+      return;
+    }
+    const nextKind: NodeKind = {
+      Agent: {
+        agent_id: agentPayload.agent_id ?? null,
+        overrides:
+          patch.overrides !== undefined
+            ? patch.overrides
+            : (agentPayload.overrides ?? null),
+        output_globs: patch.output_globs ?? agentPayload.output_globs,
+      },
+    };
+    const nextUiMeta = patch.ui_meta ?? node.ui_meta;
+    onChange({
+      ...node,
+      label: patch.label ?? node.label,
+      kind: nextKind,
+      ...(nextUiMeta !== undefined && nextUiMeta !== null
+        ? { ui_meta: nextUiMeta }
+        : {}),
+    });
+  }
 
   function emitHarnessUpdate(
     patch: Partial<{
@@ -548,13 +633,16 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       readonly ui_meta: FlowNodeUiMeta;
     }>,
   ): void {
+    if (harness === null) {
+      return;
+    }
     const nextKind: NodeKind = {
       Harness: {
-        cli_bin: patch.cli_bin ?? currentHarness.cli_bin,
-        args_template: patch.args_template ?? currentHarness.args_template,
-        prompt_template:
-          patch.prompt_template ?? currentHarness.prompt_template,
-        output_globs: patch.output_globs ?? currentHarness.output_globs,
+        ...harness,
+        cli_bin: patch.cli_bin ?? harness.cli_bin,
+        args_template: patch.args_template ?? harness.args_template,
+        prompt_template: patch.prompt_template ?? harness.prompt_template,
+        output_globs: patch.output_globs ?? harness.output_globs,
       },
     };
     const nextUiMeta = patch.ui_meta ?? node.ui_meta;
@@ -573,7 +661,11 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       ...(node.ui_meta ?? {}),
       ...patch,
     };
-    emitHarnessUpdate({ ui_meta: nextUiMeta });
+    if (agentPayload !== null) {
+      emitAgentUpdate({ ui_meta: nextUiMeta });
+    } else {
+      emitHarnessUpdate({ ui_meta: nextUiMeta });
+    }
   }
 
   return (
@@ -707,67 +799,101 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         </p>
       </div>
 
-      <div className="space-y-1">
-        <label
-          htmlFor={`harness-cli-bin-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
-        >
-          CLI Binary
-        </label>
-        <input
-          id={`harness-cli-bin-${node.id}`}
-          type="text"
-          value={currentHarness.cli_bin}
-          onChange={(event) => {
-            emitHarnessUpdate({ cli_bin: event.target.value });
-          }}
-          placeholder="Enter CLI binary"
-          className={joinClassNames(EDITOR_INPUT_CLASS, 'font-mono')}
-        />
-        <p className="text-[11px] text-muted-foreground">
-          Inherits local host CLI session — zero credentials stored.
-        </p>
-      </div>
+      {agentPayload !== null ? (
+        <div className="space-y-1">
+          <label
+            htmlFor={`agent-step-task-${node.id}`}
+            className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+          >
+            Task for this step
+          </label>
+          <textarea
+            id={`agent-step-task-${node.id}`}
+            data-testid="agent-step-task-textarea"
+            rows={4}
+            value={agentPayload.overrides?.main_prompt ?? ''}
+            onChange={(event) => {
+              emitAgentUpdate({
+                overrides: applyStepTaskOverride(
+                  agentPayload.overrides,
+                  event.target.value,
+                ),
+              });
+            }}
+            placeholder="Override what this agent does in this step..."
+            className={EDITOR_MONO_TEXTAREA_CLASS}
+          />
+          <p className="text-[11px] text-muted-foreground">
+            {
+              "Leave empty to use the agent's own prompt. The step's input is added after your text unless you place {{prompt}} yourself."
+            }
+          </p>
+        </div>
+      ) : harness !== null ? (
+        <>
+          <div className="space-y-1">
+            <label
+              htmlFor={`harness-cli-bin-${node.id}`}
+              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+            >
+              CLI Binary
+            </label>
+            <input
+              id={`harness-cli-bin-${node.id}`}
+              type="text"
+              value={harness.cli_bin}
+              onChange={(event) => {
+                emitHarnessUpdate({ cli_bin: event.target.value });
+              }}
+              placeholder="Enter CLI binary"
+              className={joinClassNames(EDITOR_INPUT_CLASS, 'font-mono')}
+            />
+            <p className="text-[11px] text-muted-foreground">
+              Inherits local host CLI session — zero credentials stored.
+            </p>
+          </div>
 
-      <div className="space-y-1">
-        <label
-          htmlFor={`harness-args-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
-        >
-          Args Template (one per line)
-        </label>
-        <textarea
-          id={`harness-args-${node.id}`}
-          rows={3}
-          value={argsText}
-          onChange={(event) => {
-            const nextText = event.target.value;
-            setArgsText(nextText);
-            emitHarnessUpdate({ args_template: parseArgsLines(nextText) });
-          }}
-          placeholder="{{prompt}}"
-          className={EDITOR_MONO_TEXTAREA_CLASS}
-        />
-      </div>
+          <div className="space-y-1">
+            <label
+              htmlFor={`harness-args-${node.id}`}
+              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+            >
+              Args Template (one per line)
+            </label>
+            <textarea
+              id={`harness-args-${node.id}`}
+              rows={3}
+              value={argsText}
+              onChange={(event) => {
+                const nextText = event.target.value;
+                setArgsText(nextText);
+                emitHarnessUpdate({ args_template: parseArgsLines(nextText) });
+              }}
+              placeholder="{{prompt}}"
+              className={EDITOR_MONO_TEXTAREA_CLASS}
+            />
+          </div>
 
-      <div className="space-y-1">
-        <label
-          htmlFor={`harness-prompt-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
-        >
-          Prompt Template
-        </label>
-        <textarea
-          id={`harness-prompt-${node.id}`}
-          rows={4}
-          value={currentHarness.prompt_template}
-          onChange={(event) => {
-            emitHarnessUpdate({ prompt_template: event.target.value });
-          }}
-          placeholder="Enter prompt template..."
-          className={EDITOR_MONO_TEXTAREA_CLASS}
-        />
-      </div>
+          <div className="space-y-1">
+            <label
+              htmlFor={`harness-prompt-${node.id}`}
+              className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+            >
+              Prompt Template
+            </label>
+            <textarea
+              id={`harness-prompt-${node.id}`}
+              rows={4}
+              value={harness.prompt_template}
+              onChange={(event) => {
+                emitHarnessUpdate({ prompt_template: event.target.value });
+              }}
+              placeholder="Enter prompt template..."
+              className={EDITOR_MONO_TEXTAREA_CLASS}
+            />
+          </div>
+        </>
+      ) : null}
 
       <div className="space-y-1">
         <label
@@ -783,7 +909,12 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           onChange={(event) => {
             const nextText = event.target.value;
             setGlobsText(nextText);
-            emitHarnessUpdate({ output_globs: parseGlobList(nextText) });
+            const parsedGlobs = parseGlobList(nextText);
+            if (agentPayload !== null) {
+              emitAgentUpdate({ output_globs: parsedGlobs });
+            } else {
+              emitHarnessUpdate({ output_globs: parsedGlobs });
+            }
           }}
           placeholder="dist/*.png, artifacts/*.glb"
           className={EDITOR_MONO_TEXTAREA_CLASS}
@@ -801,10 +932,9 @@ export const harnessNodePlugin: NodePlugin = {
   accentClass: HARNESS_ACCENT_CLASS,
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = {
-      Harness: {
-        cli_bin: '',
-        args_template: [],
-        prompt_template: '',
+      Agent: {
+        agent_id: null,
+        overrides: null,
         output_globs: [],
       },
     };

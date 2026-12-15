@@ -10,14 +10,15 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AssetStore, CancelRunResponse, ContractResult, FlowGraph, FlowValue, HarnessAdapter,
-    HarnessOutcome, HarnessRequest, LogStream, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodeRunStatus, QuotaStatus, RawLogChunk, RunDetailsResponse, RunEvent, RunEventSink, RunId,
-    RunStatus, StartRunResponse, TokenUsage, WorkspacePaths, WorktreeDriver,
+    AgentId, AgentProfile, AssetStore, CancelRunResponse, ContractResult, FlowGraph, FlowValue,
+    HarnessAdapter, HarnessId, HarnessOutcome, HarnessRegistry, HarnessRequest, LogStream,
+    NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, QuotaStatus, RawLogChunk,
+    RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, StartRunResponse, TokenUsage,
+    WorkspacePaths, WorktreeDriver,
 };
 use flow_engine::{
-    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator,
-    executors::is_visual_only_kind, validate_flow,
+    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, authored_graph,
+    bind_agent_nodes, executors::is_visual_only_kind, validate_flow,
 };
 use flow_git_cas::list_leases_for_run;
 use flow_harnesses::LOG_COALESCE_INTERVAL_MS;
@@ -31,6 +32,7 @@ use crate::{
     db::{DaemonDb, WorkspaceDb, now_unix_ms},
     error::DaemonError,
     folder_probe::inspect_folder,
+    routes::ProviderCache,
     workspace_stores::{
         WorkspaceLookup, WorkspaceStore, WorkspaceStores, is_blank_or_relative_path,
         validate_workspace_dir,
@@ -648,6 +650,8 @@ pub struct RunManager {
     daemon_db: DaemonDb,
     workspaces: Arc<WorkspaceStores>,
     harness_adapter: Arc<dyn HarnessAdapter>,
+    harness_registry: Arc<dyn HarnessRegistry>,
+    provider_cache: ProviderCache,
     registry: Arc<RwLock<RunRegistry>>,
 }
 
@@ -677,12 +681,16 @@ impl RunManager {
         daemon_db: DaemonDb,
         workspaces: Arc<WorkspaceStores>,
         harness_adapter: Arc<dyn HarnessAdapter>,
+        harness_registry: Arc<dyn HarnessRegistry>,
+        provider_cache: ProviderCache,
     ) -> Self {
         Self {
             max_concurrency: max_concurrency.max(1),
             daemon_db,
             workspaces,
             harness_adapter,
+            harness_registry,
+            provider_cache,
             registry: Arc::new(RwLock::new(RunRegistry::default())),
         }
     }
@@ -753,6 +761,7 @@ impl RunManager {
         mut flow: FlowGraph,
         workspace_root: Option<PathBuf>,
     ) -> Result<StartRunResponse, DaemonError> {
+        flow = authored_graph(flow);
         validate_flow(&flow).map_err(DaemonError::Validation)?;
 
         let data_dir = self.workspaces.data_dir();
@@ -813,6 +822,64 @@ impl RunManager {
             };
             ws
         };
+
+        if flow
+            .nodes
+            .iter()
+            .any(|node| matches!(node.kind, NodeKind::Agent { .. }))
+        {
+            let agents: BTreeMap<AgentId, AgentProfile> = self
+                .daemon_db
+                .list_agents(None)
+                .await
+                .map_err(|err| DaemonError::Database(err.to_string()))?
+                .into_iter()
+                .map(|profile| (profile.id.clone(), profile))
+                .collect();
+            let binaries: BTreeMap<HarnessId, PathBuf> = self
+                .provider_cache
+                .get()
+                .await
+                .into_iter()
+                .filter(|p| p.installed)
+                .filter_map(|p| Some((p.id, p.resolved_path?)))
+                .collect();
+            let mut static_vars = BTreeMap::from([(
+                "project.root_path".to_owned(),
+                workspace.workspace_root.to_string_lossy().into_owned(),
+            )]);
+            if let Some(name) = workspace
+                .workspace_root
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|n| !n.is_empty())
+            {
+                static_vars.insert("project.name".to_owned(), name.to_owned());
+            }
+            let mut text_inputs = flow.nodes.iter().filter_map(|node| {
+                if let NodeKind::Input {
+                    value: FlowValue::Text(text),
+                } = &node.kind
+                {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            });
+            if let (Some(brief), None) = (text_inputs.next(), text_inputs.next()) {
+                static_vars.insert("brief".to_owned(), brief.to_owned());
+                static_vars.insert("requirement".to_owned(), brief.to_owned());
+            }
+            flow = bind_agent_nodes(
+                &flow,
+                &agents,
+                self.harness_registry.as_ref(),
+                &binaries,
+                None,
+                &static_vars,
+            )
+            .map_err(DaemonError::Validation)?;
+        }
 
         self.start_run_with_options(flow, workspace, Arc::clone(&self.harness_adapter))
             .await

@@ -84,13 +84,10 @@
       "agent_id": "agt_starter_backend",
       "agent_name": "Backend Dev",
       "agent_role": "Backend Engineer",
-      "cli_bin": "codex",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "Iterate on fixes until tests_passed is true in the JSON result output.",
       "output_kind": "Code",
+      "overrides": {
+        "main_prompt": "Iterate on fixes until tests_passed is true in the JSON result output."
+      },
       "turn_id": "turn_1_iterate",
       "round_id": null,
       "parent_loop_id": "loop-controller",
@@ -110,13 +107,10 @@
       "agent_id": "agt_starter_writer",
       "agent_name": "Technical Writer",
       "agent_role": "Technical Writer",
-      "cli_bin": "claude",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "Summarize final round exit status and deliverables.",
       "output_kind": "Text",
+      "overrides": {
+        "main_prompt": "Summarize final round exit status and deliverables."
+      },
       "turn_id": "turn_2_summary",
       "round_id": null,
       "parent_loop_id": null,

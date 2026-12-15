@@ -321,12 +321,13 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     );
 
     expect(screen.getByTestId('harness-profile-harness_1').textContent).toBe(
-      'unset binary',
+      'No agent chosen',
     );
-    if ('Harness' in node.kind) {
-      expect(node.kind.Harness.cli_bin).toBe('');
-      expect(node.kind.Harness.args_template).toEqual([]);
-      expect(node.kind.Harness.prompt_template).toBe('');
+    expect('Agent' in node.kind).toBe(true);
+    if ('Agent' in node.kind) {
+      expect(node.kind.Agent.agent_id).toBeNull();
+      expect(node.kind.Agent.overrides).toBeNull();
+      expect(node.kind.Agent.output_globs).toEqual([]);
     }
     expect(screen.getByTestId('harness-globs-harness_1').textContent).toBe(
       '0 output globs',
@@ -363,12 +364,12 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     }
   });
 
-  it('updates HarnessNode cli_bin via binary input with zero credential inputs', () => {
-    const node = harnessNodePlugin.createDefaultNode('harness_edit', {
+  it('edits Agent node step task override without binary/args fields and preserves legacy Harness editor', () => {
+    const agentNode = harnessNodePlugin.createDefaultNode('agent_edit', {
       x: 0,
       y: 0,
     });
-    const onChange = vi.fn<(updated: FlowNode) => void>();
+    const onAgentChange = vi.fn<(updated: FlowNode) => void>();
     const ConfigEditor = harnessNodePlugin.ConfigEditorComponent;
 
     expect(ConfigEditor).toBeDefined();
@@ -376,8 +377,42 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       return;
     }
 
+    const { container: agentContainer, unmount: unmountAgentEditor } = render(
+      <ConfigEditor node={agentNode} onChange={onAgentChange} />,
+    );
+    expect(screen.queryByLabelText('CLI Binary')).toBeNull();
+    expect(screen.queryByLabelText('Args Template (one per line)')).toBeNull();
+    expect(screen.queryByLabelText('Prompt Template')).toBeNull();
+    expect(agentContainer.textContent).toContain(
+      "Leave empty to use the agent's own prompt. The step's input is added after your text unless you place {{prompt}} yourself.",
+    );
+
+    fireEvent.change(screen.getByLabelText('Task for this step'), {
+      target: { value: 'Verify module contracts' },
+    });
+    const updatedAgent = onAgentChange.mock.calls[0]?.[0];
+    expect(
+      updatedAgent !== undefined &&
+        'Agent' in updatedAgent.kind &&
+        updatedAgent.kind.Agent.overrides?.main_prompt,
+    ).toBe('Verify module contracts');
+    unmountAgentEditor();
+
+    const legacyHarnessNode: FlowNode = {
+      ...agentNode,
+      id: 'harness_edit',
+      kind: {
+        Harness: {
+          cli_bin: '',
+          args_template: [],
+          prompt_template: '',
+          output_globs: [],
+        },
+      },
+    };
+    const onChange = vi.fn<(updated: FlowNode) => void>();
     const { container } = render(
-      <ConfigEditor node={node} onChange={onChange} />,
+      <ConfigEditor node={legacyHarnessNode} onChange={onChange} />,
     );
 
     expect(container.textContent).toContain(
@@ -1155,8 +1190,14 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     const agentWithId: FlowNode = {
       ...baseAgent,
       label: 'Backend Dev',
+      kind: {
+        Agent: {
+          agent_id: 'agt_shared_backend',
+          overrides: null,
+          output_globs: [],
+        },
+      },
       ui_meta: {
-        agent_id: 'agt_shared_backend',
         agent_role: 'Backend Engineer',
         agent_output_kind: 'Code',
         turn_id: 'turn_impl',

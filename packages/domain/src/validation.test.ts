@@ -336,4 +336,73 @@ describe('flow graph validation', () => {
       boundedLoop.edges.some((edge) => edge.kind === 'LoopBack'),
     ).toBe(true);
   });
+
+  it('formats AgentNotChosen, UnknownAgent, and AgentNotRunnable validation errors', () => {
+    const graph: FlowGraph = {
+      id: 'flw_err_fmt',
+      name: 'Error Format Flow',
+      description: '',
+      nodes: [
+        {
+          id: 'slot_arch',
+          label: 'Architecture Reviewer',
+          position: { x: 0, y: 0 },
+          kind: { Agent: { agent_id: null, overrides: null, output_globs: [] } },
+          inputs: [],
+          outputs: [],
+          ui_meta: { agent_name: 'Architect' },
+        },
+      ],
+      edges: [],
+    };
+
+    expect(
+      formatValidationError(
+        { AgentNotChosen: { node_id: 'slot_arch' } },
+        graph,
+      ),
+    ).toBe('Choose an agent for Architecture Reviewer');
+    expect(
+      formatValidationError(
+        { UnknownAgent: { node_id: 'slot_arch', agent_id: 'agt_deleted' } },
+        graph,
+      ),
+    ).toBe('Agent agt_deleted no longer exists');
+    expect(
+      formatValidationError(
+        {
+          AgentNotRunnable: {
+            node_id: 'slot_arch',
+            agent_id: 'agt_starter_architect',
+            reason: { HarnessNotInstalled: { harness_id: 'ClaudeCode' } },
+          },
+        },
+        graph,
+      ),
+    ).toBe('Architect cannot run: its CLI ClaudeCode is not installed');
+    expect(
+      formatValidationError(
+        {
+          AgentNotRunnable: {
+            node_id: 'slot_arch',
+            agent_id: 'agt_starter_architect',
+            reason: { UnknownHarness: { harness_id: 'GhostCli' } },
+          },
+        },
+        graph,
+      ),
+    ).toBe('Architect cannot run: unknown CLI harness GhostCli');
+    expect(
+      formatValidationError(
+        {
+          AgentNotRunnable: {
+            node_id: 'slot_arch',
+            agent_id: 'agt_starter_architect',
+            reason: 'CustomProgram',
+          },
+        },
+        graph,
+      ),
+    ).toBe('Architect cannot run: custom-program agents cannot run in a flow yet');
+  });
 });

@@ -473,20 +473,22 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       expect(screen.getByTestId('node-inspector-drawer')).toBeTruthy();
     });
 
-    // Switch to Configure tab and edit Harness CLI binary (zero credentials)
+    // Switch to Configure tab and edit Agent step task override
     fireEvent.click(screen.getByTestId('inspector-host-tab-config'));
     expect(screen.getByTestId('node-config-drawer')).toBeTruthy();
 
-    fireEvent.change(screen.getByLabelText('CLI Binary'), {
-      target: { value: 'codex' },
+    fireEvent.change(screen.getByLabelText('Task for this step'), {
+      target: { value: 'Execute branch A inside worktree.' },
     });
     const updatedNode = useFlowGraphStore
       .getState()
       .nodes.find((n) => n.id === 'harness-branch-a');
     expect(updatedNode).toBeDefined();
-    if (updatedNode !== undefined && 'Harness' in updatedNode.kind) {
-      expect(updatedNode.kind.Harness.cli_bin).toBe('codex');
-    }
+    expect(
+      updatedNode !== undefined &&
+        'Agent' in updatedNode.kind &&
+        updatedNode.kind.Agent.overrides?.main_prompt,
+    ).toBe('Execute branch A inside worktree.');
 
     // Switch back to Inspect tab and close the drawer
     fireEvent.click(screen.getByTestId('inspector-host-tab-inspect'));

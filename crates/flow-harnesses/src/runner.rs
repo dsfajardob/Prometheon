@@ -462,7 +462,10 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
 
         let program = req.command_line.program;
         let stdin_payload = req.command_line.stdin;
-        let harness = find_harness_by_binary(self.registry.as_ref(), &program);
+        let harness = match req.harness_id.as_ref() {
+            Some(id) => self.registry.get(id),
+            None => find_harness_by_binary(self.registry.as_ref(), &program),
+        };
         let stdin_cfg = if stdin_payload.is_some() {
             Stdio::piped()
         } else {
@@ -736,6 +739,7 @@ mod tests {
             run_id: RunId::from("run-fnd11"),
             node_id: NodeId::from("opencode-worker"),
             iteration: 1,
+            harness_id: None,
             command_line: HarnessCommandLine {
                 program: shim_path.to_string_lossy().into_owned(),
                 args: vec![

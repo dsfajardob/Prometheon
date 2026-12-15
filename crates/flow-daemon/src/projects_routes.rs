@@ -20,15 +20,15 @@ use axum::{
 use flow_contracts::{
     AgentId, AgentProfile, AgentRuntimeConfig, CopySpecToProjectRequest, CopySpecToProjectResponse,
     CreateAgentProfileRequest, CreateProjectRequest, CreateProjectSpecRequest,
-    DEFAULT_CORE_INSTRUCTION, DetectedProvider, FieldValidationError, FlowConfigFile,
-    FlowEngineBackend, FlowId, FlowTemplate, FlowTemplateId, FolderAccessMode, LinkedFolder,
-    OutputKind, Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSpecDetail,
-    ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, RunSingleAgentFlowRequest, SpecId,
-    StartRunResponse, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
+    DEFAULT_CORE_INSTRUCTION, DetectedProvider, FieldValidationError, FlowConfigFile, FlowId,
+    FlowTemplate, FlowTemplateId, FolderAccessMode, LinkedFolder, NodeKind, OutputKind, Project,
+    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
+    ProjectSpecSummary, ProjectSpecVersion, RunSingleAgentFlowRequest, SpecId, StartRunResponse,
+    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
     UpdateProjectSpecRequest, generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
 };
 use flow_engine::{
-    TurnRoundFlowEngine, bind_flow_config, evaluate_flow_binding, flow_template_from_config,
+    bind_flow_config, evaluate_flow_binding, flow_template_from_config,
     validate_agent_profile_fields, validate_asset_output_subdir, validate_flow,
 };
 use serde::Deserialize;
@@ -1105,19 +1105,14 @@ async fn run_project_flow(
 
     let detected_providers =
         apply_harness_catalog(&state, resolve_providers_for_mutation(&state).await);
-    let bound_config = bind_flow_config(
+    let mut flow_graph = bind_flow_config(
         &config,
         &binding,
         &agents_map,
         &detected_providers,
+        state.harness_registry.as_ref(),
         &project,
         &effective_brief,
-        |provider, invocation| {
-            state
-                .harness_registry
-                .get(provider)
-                .map(|backend| backend.build_invocation(invocation))
-        },
     )
     .map_err(|fields| {
         Spec002ApiError::unprocessable(
@@ -1125,18 +1120,21 @@ async fn run_project_flow(
             fields,
         )
     })?;
-
-    let mut flow_graph = TurnRoundFlowEngine
-        .compile_config_to_graph(&bound_config)
-        .map_err(|err| Spec002ApiError::internal(format!("Failed to compile bound flow: {err}")))?;
-    flow_graph.id = FlowId::from(format!("{}_{}", bound_config.flow_id, project.id));
+    flow_graph.id = FlowId::from(format!("{}_{}", config.flow_id, project.id));
     validate_flow(&flow_graph).map_err(DaemonError::Validation)?;
 
-    let effective_output_kind = if !bound_config.agents.is_empty()
-        && bound_config
-            .agents
-            .iter()
-            .all(|agent| agent.output_kind == OutputKind::Asset)
+    let harness_nodes: Vec<_> = flow_graph
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.kind, NodeKind::Harness { .. }))
+        .collect();
+    let effective_output_kind = if !harness_nodes.is_empty()
+        && harness_nodes.iter().all(|node| {
+            node.ui_meta
+                .as_ref()
+                .and_then(|meta| meta.agent_output_kind)
+                == Some(OutputKind::Asset)
+        })
     {
         OutputKind::Asset
     } else {

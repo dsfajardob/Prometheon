@@ -132,6 +132,7 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
                         NodeKind::Start {}
                         | NodeKind::End {}
                         | NodeKind::Input { .. }
+                        | NodeKind::Agent { .. }
                         | NodeKind::Harness { .. } => false,
                     };
                     let invalid_feedback_port =
@@ -209,6 +210,10 @@ mod tests {
                 args_template: Vec::new(),
                 prompt_template: "run".to_owned(),
                 output_globs: Vec::new(),
+                harness_id: None,
+                env: None,
+                scratch_files: None,
+                stdin: None,
             },
         )
     }

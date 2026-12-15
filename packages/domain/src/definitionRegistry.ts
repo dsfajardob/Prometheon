@@ -572,7 +572,7 @@ export function parseAndValidateFlowConfigJson(
   if (validationErrors.length > 0) {
     return {
       ok: false,
-      errors: validationErrors.map(formatValidationError),
+      errors: validationErrors.map((err) => formatValidationError(err)),
     };
   }
 

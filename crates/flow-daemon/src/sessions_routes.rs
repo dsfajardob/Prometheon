@@ -1051,29 +1051,30 @@ async fn turn_declares_cards_contract(
             .collect();
 
         for node in &flow.nodes {
-            if !matches!(node.kind, NodeKind::Harness { .. }) {
-                continue;
-            }
-            let Some(ref meta) = node.ui_meta else {
-                continue;
+            let node_agent_id = match &node.kind {
+                NodeKind::Agent { agent_id, .. } => agent_id.as_ref(),
+                NodeKind::Harness { .. } => {
+                    node.ui_meta.as_ref().and_then(|m| m.agent_id.as_ref())
+                }
+                NodeKind::Start {}
+                | NodeKind::End {}
+                | NodeKind::Input { .. }
+                | NodeKind::LoopController { .. } => continue,
             };
-            let node_has_cards = meta.agent_output_kind == Some(OutputKind::Cards)
-                || meta
-                    .agent_id
-                    .as_ref()
-                    .and_then(|id| agents_by_id.get(id.as_str()))
-                    .is_some_and(|p| matches!(p.output_contract, OutputContract::Cards { .. }));
+            let meta = node.ui_meta.as_ref();
+            let node_has_cards =
+                meta.and_then(|m| m.agent_output_kind) == Some(OutputKind::Cards)
+                    || node_agent_id
+                        .and_then(|id| agents_by_id.get(id.as_str()))
+                        .is_some_and(|p| matches!(p.output_contract, OutputContract::Cards { .. }));
             if !node_has_cards {
                 continue;
             }
 
-            let matches_turn_agent = meta
-                .agent_id
-                .as_ref()
+            let matches_turn_agent = node_agent_id
                 .is_some_and(|id| turn_agent_ids.contains(id.as_str()))
                 || meta
-                    .agent_name
-                    .as_ref()
+                    .and_then(|m| m.agent_name.as_ref())
                     .is_some_and(|n| turn_agent_names.contains(&n.trim().to_lowercase()));
 
             if matches_turn_agent {

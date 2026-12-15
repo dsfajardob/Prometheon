@@ -6,7 +6,8 @@ use specta_util::Remapper;
 
 use crate::{
     Actor, AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
-    AgentInvocation, AgentOverride, AgentProfile, AgentRuntimeConfig, AgentToolCall, AgentToolName,
+    AgentInvocation, AgentNotRunnableReason, AgentOverride, AgentProfile, AgentRuntimeConfig,
+    AgentToolCall, AgentToolName,
     AgentToolResult, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope, ApiErrorResponse,
     AssetHandle, AssetKind, AttentionItem, AttentionKind, Blake3Hash, BoardColumn,
     BreakReason, BrowseDirectoryResponse, CancelRunResponse, CardId, CardSize, CardWorktree,
@@ -82,6 +83,7 @@ pub fn collect_types() -> Types {
         .register::<FlowEdge>()
         .register::<FlowGraph>()
         .register::<FlowSummary>()
+        .register::<AgentNotRunnableReason>()
         .register::<ValidationError>()
         .register::<RunStatus>()
         .register::<NodeRunStatus>()
