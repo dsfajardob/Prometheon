@@ -7,14 +7,21 @@ import type {
   FlowGraph,
   FlowNode,
   FlowValue,
+  HarnessCommandReport,
+  HarnessCommandSpec,
+  HarnessDescriptor,
   LogStream,
+  LoginState,
   NodeId,
   NodeKind,
   NodePosition,
   NodeRunStatus,
+  OutputCheckResult,
+  OutputKind,
   PortDataType,
   PortSpec,
   QuotaStatus,
+  Session,
   TokenUsage,
 } from './bindings';
 
@@ -97,11 +104,134 @@ export interface InspectorPlugin {
   }>;
 }
 
+// ── Harness screens ─────────────────────────────────────────────────────────────────────
+// Each CLI harness has its own screen behind one shared interface, with its own displays for
+// its own commands (`/usage` reads differently in one CLI than `/status` does in another).
+
+/** What the daemon found on this computer for one harness. */
+export interface HarnessDetection {
+  readonly installed: boolean;
+  readonly version: string | null;
+  readonly resolvedPath: string | null;
+  readonly login: LoginState;
+}
+
+export interface HarnessScreenProps {
+  readonly descriptor: HarnessDescriptor;
+  readonly detection: HarnessDetection;
+  /** Runs one of the harness's personalized commands for real and returns what it reported. */
+  readonly runCommand: (
+    command: string,
+    extraArgs?: readonly string[],
+  ) => Promise<HarnessCommandReport>;
+}
+
+export interface HarnessCommandDisplayProps {
+  readonly descriptor: HarnessDescriptor;
+  readonly spec: HarnessCommandSpec;
+  readonly report: HarnessCommandReport;
+}
+
+/** The lazily loaded part of a harness screen. */
+export interface HarnessScreenModule {
+  readonly Screen: ComponentType<HarnessScreenProps>;
+  /**
+   * This harness's own displays, keyed by command name as its definition file spells it
+   * (`/usage`). A command without an entry is shown by the default display.
+   */
+  readonly commandDisplays: Readonly<
+    Record<string, ComponentType<HarnessCommandDisplayProps>>
+  >;
+}
+
+export interface HarnessScreenPlugin {
+  /** The `class_name` of the harness descriptor this screen is for. */
+  readonly harnessClass: string;
+  readonly load: () => Promise<HarnessScreenModule>;
+}
+
+// ── Session views ───────────────────────────────────────────────────────────────────────
+// A session has exactly these nine views, in this order. A feature that needs more room adds
+// a section inside one of them; it never adds a view.
+
+export const SESSION_VIEW_ORDER = [
+  'summary',
+  'turn',
+  'board',
+  'plan',
+  'graph',
+  'usage',
+  'assets',
+  'timeline',
+  'replay',
+] as const;
+
+export type SessionViewId = (typeof SESSION_VIEW_ORDER)[number];
+
+export interface SessionViewProps {
+  readonly session: Session;
+  readonly apiBaseUrl: string;
+}
+
+export interface SessionViewPlugin {
+  readonly id: SessionViewId;
+  readonly label: string;
+  /** Whether the view applies to this session (the board needs an output of kind cards). */
+  readonly isAvailable: (session: Session) => boolean;
+  readonly loadComponent: () => Promise<{
+    readonly default: ComponentType<SessionViewProps>;
+  }>;
+}
+
+// ── Output renderers ────────────────────────────────────────────────────────────────────
+// How an output of each kind is shown for review and inspection.
+
+export interface OutputRendererProps {
+  readonly kind: OutputKind;
+  /** The output's name as its step declares it. */
+  readonly name: string;
+  /** `null` when nothing was submitted. */
+  readonly value: FlowValue | null;
+  /** `null` when the output has not been checked. */
+  readonly check: OutputCheckResult | null;
+  readonly apiBaseUrl: string;
+}
+
+export interface OutputRendererPlugin {
+  readonly kind: OutputKind;
+  readonly loadComponent: () => Promise<{
+    readonly default: ComponentType<OutputRendererProps>;
+  }>;
+}
+
+/** The extension points beyond nodes and inspectors. Every list may be left out. */
+export interface PluginRegistryExtensions {
+  readonly harnessScreens?: readonly HarnessScreenPlugin[];
+  /** Used for a harness that has no screen of its own. */
+  readonly defaultHarnessScreen?: HarnessScreenPlugin;
+  readonly sessionViews?: readonly SessionViewPlugin[];
+  readonly outputRenderers?: readonly OutputRendererPlugin[];
+  /** Used for an output kind that has no renderer of its own. */
+  readonly defaultOutputRenderer?: OutputRendererPlugin;
+}
+
 export interface PluginRegistry {
   readonly nodes: Readonly<Record<NodeKindTag, NodePlugin>>;
   readonly inspectors: readonly InspectorPlugin[];
   readonly getNodePlugin: (kind: NodeKind) => NodePlugin;
   readonly getInspectorsForNode: (node: FlowNode) => readonly InspectorPlugin[];
+  /**
+   * The screen of a harness class, or the default screen. `undefined` only when neither was
+   * registered.
+   */
+  readonly getHarnessScreen: (harnessClass: string) => HarnessScreenPlugin | undefined;
+  /** The registered session views in the fixed order of `SESSION_VIEW_ORDER`. */
+  readonly listSessionViews: () => readonly SessionViewPlugin[];
+  /**
+   * The renderer of an output kind, or the default renderer. `undefined` only when neither
+   * was registered.
+   */
+  readonly getOutputRenderer: (kind: OutputKind) => OutputRendererPlugin | undefined;
 }
 
 export const CANONICAL_PORTS = {
@@ -323,6 +453,7 @@ export function createDefaultPortsForKind(kind: NodeKind): {
 export function createPluginRegistry(
   nodePlugins: readonly NodePlugin[],
   inspectorPlugins: readonly InspectorPlugin[],
+  extensions: PluginRegistryExtensions = {},
 ): PluginRegistry {
   let startPlugin: NodePlugin | undefined;
   let endPlugin: NodePlugin | undefined;
@@ -368,6 +499,12 @@ export function createPluginRegistry(
     LoopController: loopPlugin,
   };
 
+  const harnessScreens = extensions.harnessScreens ?? [];
+  const outputRenderers = extensions.outputRenderers ?? [];
+  const sessionViews = SESSION_VIEW_ORDER.flatMap((id) =>
+    (extensions.sessionViews ?? []).filter((view) => view.id === id).slice(0, 1),
+  );
+
   return {
     nodes,
     inspectors: inspectorPlugins,
@@ -376,6 +513,21 @@ export function createPluginRegistry(
     },
     getInspectorsForNode(node: FlowNode): readonly InspectorPlugin[] {
       return inspectorPlugins.filter((inspector) => inspector.supports(node));
+    },
+    getHarnessScreen(harnessClass: string): HarnessScreenPlugin | undefined {
+      return (
+        harnessScreens.find((screen) => screen.harnessClass === harnessClass) ??
+        extensions.defaultHarnessScreen
+      );
+    },
+    listSessionViews(): readonly SessionViewPlugin[] {
+      return sessionViews;
+    },
+    getOutputRenderer(kind: OutputKind): OutputRendererPlugin | undefined {
+      return (
+        outputRenderers.find((renderer) => renderer.kind === kind) ??
+        extensions.defaultOutputRenderer
+      );
     },
   };
 }

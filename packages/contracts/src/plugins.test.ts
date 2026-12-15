@@ -1,10 +1,65 @@
 import { describe, expect, it } from 'vitest';
 import {
   createDefaultPortsForKind,
+  createPluginRegistry,
   getFlowValueDataType,
   getNodeKindTag,
   isPortCompatible,
 } from './plugins';
+import type {
+  HarnessScreenPlugin,
+  NodeKindTag,
+  NodePlugin,
+  OutputRendererPlugin,
+  SessionViewId,
+  SessionViewPlugin,
+} from './plugins';
+
+function nodePlugin(kind: NodeKindTag): NodePlugin {
+  return {
+    kind,
+    displayName: kind,
+    description: '',
+    accentClass: '',
+    createDefaultNode: (id, position) => ({
+      id,
+      label: kind,
+      position,
+      kind: { Start: {} },
+      inputs: [],
+      outputs: [],
+    }),
+    getPorts: () => ({ inputs: [], outputs: [] }),
+    CardComponent: () => null,
+  };
+}
+
+const NODE_PLUGINS = (
+  ['Start', 'End', 'Input', 'Harness', 'LoopController'] as const
+).map(nodePlugin);
+
+function harnessScreen(harnessClass: string): HarnessScreenPlugin {
+  return {
+    harnessClass,
+    load: () => Promise.resolve({ Screen: () => null, commandDisplays: {} }),
+  };
+}
+
+function sessionView(id: SessionViewId): SessionViewPlugin {
+  return {
+    id,
+    label: id,
+    isAvailable: () => true,
+    loadComponent: () => Promise.resolve({ default: () => null }),
+  };
+}
+
+function outputRenderer(kind: OutputRendererPlugin['kind']): OutputRendererPlugin {
+  return {
+    kind,
+    loadComponent: () => Promise.resolve({ default: () => null }),
+  };
+}
 
 describe('contracts helpers', () => {
   it('validates port data type compatibility matching SPEC-001', () => {
@@ -23,5 +78,45 @@ describe('contracts helpers', () => {
     expect(createDefaultPortsForKind(inputKind).outputs[0]?.data_type).toBe(
       'Text',
     );
+  });
+});
+
+describe('plugin registry extension points', () => {
+  it('falls back to the default harness screen and output renderer', () => {
+    const own = harnessScreen('OwnHarness');
+    const fallbackScreen = harnessScreen('*');
+    const verdict = outputRenderer('Verdict');
+    const fallbackRenderer = outputRenderer('Any');
+    const registry = createPluginRegistry(NODE_PLUGINS, [], {
+      harnessScreens: [own],
+      defaultHarnessScreen: fallbackScreen,
+      outputRenderers: [verdict],
+      defaultOutputRenderer: fallbackRenderer,
+    });
+
+    expect(registry.getHarnessScreen('OwnHarness')).toBe(own);
+    expect(registry.getHarnessScreen('OtherHarness')).toBe(fallbackScreen);
+    expect(registry.getOutputRenderer('Verdict')).toBe(verdict);
+    expect(registry.getOutputRenderer('Code')).toBe(fallbackRenderer);
+  });
+
+  it('lists session views in the fixed order whatever order they register in', () => {
+    const registry = createPluginRegistry(NODE_PLUGINS, [], {
+      sessionViews: [sessionView('replay'), sessionView('board'), sessionView('summary')],
+    });
+
+    expect(registry.listSessionViews().map((view) => view.id)).toEqual([
+      'summary',
+      'board',
+      'replay',
+    ]);
+  });
+
+  it('has no extension plugins when none are registered', () => {
+    const registry = createPluginRegistry(NODE_PLUGINS, []);
+
+    expect(registry.getHarnessScreen('AnyHarness')).toBeUndefined();
+    expect(registry.listSessionViews()).toEqual([]);
+    expect(registry.getOutputRenderer('Text')).toBeUndefined();
   });
 });
