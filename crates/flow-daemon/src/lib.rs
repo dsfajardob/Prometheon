@@ -44,8 +44,8 @@ pub use lock::{
 };
 pub use projects_db::ProjectsDbError;
 pub use routes::{
-    AppState, NormalizedOrigin, OriginDecision, OriginPolicy, ProviderCache, TAURI_APP_ORIGINS,
-    build_router, evaluate_origin_request,
+    AppState, HarnessDetectionCache, NormalizedOrigin, OriginDecision, OriginPolicy,
+    TAURI_APP_ORIGINS, build_router, evaluate_origin_request,
 };
 pub use run_manager::{DaemonEventSink, LogCoalesceBuffer, RunManager, RunSubscription};
 pub use workspace_stores::{WorkspaceLookup, WorkspaceStore, WorkspaceStores};
@@ -192,8 +192,8 @@ async fn start_daemon_inner(
     }
 
     let shutdown_token = CancellationToken::new();
-    let provider_cache =
-        ProviderCache::spawn_warmup(Arc::clone(&provider_detector), shutdown_token.clone());
+    let detection_cache =
+        HarnessDetectionCache::spawn_warmup(Arc::clone(&provider_detector), shutdown_token.clone());
 
     let run_manager = Arc::new(RunManager::new(
         config.max_concurrency,
@@ -201,7 +201,7 @@ async fn start_daemon_inner(
         Arc::clone(&workspaces),
         harness_adapter,
         Arc::clone(&harness_registry),
-        provider_cache.clone(),
+        detection_cache.clone(),
     ));
 
     let state = AppState {
@@ -212,7 +212,7 @@ async fn start_daemon_inner(
         run_manager,
         harness_registry,
         provider_detector,
-        provider_cache,
+        detection_cache,
     };
 
     let origin_policy = OriginPolicy::new(addr, &config.allowed_origins);

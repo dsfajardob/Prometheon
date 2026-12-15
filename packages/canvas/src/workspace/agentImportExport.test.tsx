@@ -200,7 +200,7 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       <AgentsTab
         projectId={null}
         agents={[]}
-        onRefreshProviders={vi.fn()}
+        onRefreshHarnesses={vi.fn()}
         onCreateAgent={onCreateAgent}
         onUpdateAgent={vi.fn()}
         onDuplicateAgent={vi.fn()}
@@ -340,7 +340,7 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       <AgentsTab
         projectId={null}
         agents={[]}
-        onRefreshProviders={vi.fn()}
+        onRefreshHarnesses={vi.fn()}
         onCreateAgent={onCreateAgent}
         onUpdateAgent={vi.fn()}
         onDuplicateAgent={vi.fn()}
@@ -396,7 +396,7 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       <AgentsTab
         projectId={null}
         agents={[]}
-        onRefreshProviders={vi.fn()}
+        onRefreshHarnesses={vi.fn()}
         onCreateAgent={onCreateAgent}
         onUpdateAgent={vi.fn()}
         onDuplicateAgent={vi.fn()}
@@ -495,7 +495,7 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
         <AgentsTab
           projectId={null}
           agents={agents}
-          onRefreshProviders={vi.fn()}
+          onRefreshHarnesses={vi.fn()}
           onCreateAgent={vi.fn()}
           onUpdateAgent={vi.fn()}
           onDuplicateAgent={vi.fn()}
@@ -628,7 +628,7 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       <AgentsTab
         projectId={null}
         agents={[planner]}
-        onRefreshProviders={vi.fn()}
+        onRefreshHarnesses={vi.fn()}
         onCreateAgent={vi.fn()}
         onUpdateAgent={vi.fn()}
         onDuplicateAgent={vi.fn()}
@@ -704,7 +704,7 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       <AgentsTab
         projectId={null}
         agents={[planner]}
-        onRefreshProviders={vi.fn()}
+        onRefreshHarnesses={vi.fn()}
         onCreateAgent={vi.fn()}
         onUpdateAgent={vi.fn()}
         onDuplicateAgent={vi.fn()}

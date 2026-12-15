@@ -21,11 +21,11 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, ApiErrorEnvelope, AssetKind, AssetStore, CatalogModel, CheckDirectoryRequest,
-    CheckDirectoryResponse, CliProviderDetector, DetectedProvider, FlowGraph, FlowId, FlowNode,
-    FlowValue, GitSnapshot, HarnessDefinitionFile, NodeId, NodeKind, NodePosition, Project,
-    ProjectSpecDetail, RunDetailsResponse, RunStatus, Session, StartRunResponse, WorkspacePaths,
-    default_ports_for_kind,
+    AgentProfile, ApiErrorEnvelope, AssetKind, AssetStore, CheckDirectoryRequest,
+    CheckDirectoryResponse, CliProviderDetector, FlowGraph, FlowId, FlowNode, FlowValue,
+    GitSnapshot, HarnessDefinitionFile, HarnessDetection, HarnessOverview, LoginState, NodeId,
+    NodeKind, NodePosition, Project, ProjectSpecDetail, RunDetailsResponse, RunStatus, Session,
+    StartRunResponse, WorkspacePaths, default_ports_for_kind,
 };
 use flow_daemon::{
     DaemonConfig, LOCK_OWNER_FILE_NAME, PersistingAssetStore, RunningDaemon, WorkspaceDb,
@@ -47,9 +47,9 @@ struct CountingDetector {
 
 #[async_trait]
 impl CliProviderDetector for CountingDetector {
-    async fn detect_providers(&self, force_refresh: bool) -> Vec<DetectedProvider> {
+    async fn detect(&self) -> Vec<HarnessDetection> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.inner.detect_providers(force_refresh).await
+        self.inner.detect().await
     }
 }
 
@@ -234,7 +234,6 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
                     .into_iter()
                     .collect(),
             ),
-            Duration::ZERO,
             Duration::from_secs(2),
         ),
         calls: Arc::clone(&detect_calls),
@@ -250,8 +249,8 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     )
     .await?;
 
-    // Wait for the one-time boot provider warm-up before clearing spy_log and auditing GET routes.
-    assert_eq!(daemon.state().provider_cache.get().await.len(), 6);
+    // Wait for the one-time boot harness warm-up before clearing spy_log and auditing GET routes.
+    assert_eq!(daemon.state().detection_cache.get().await.len(), 6);
 
     // Seed sample entities via POST/PUT so every GET exercises real data paths.
     let (_, project): (_, Project) = send_json(
@@ -474,11 +473,6 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
-            "/api/providers",
-            "/api/providers?refresh=true".to_owned(),
-            StatusCode::OK,
-        ),
-        (
             "/api/harnesses",
             "/api/harnesses".to_owned(),
             StatusCode::OK,
@@ -567,26 +561,23 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     let claude_def: HarnessDefinitionFile = serde_json::from_str(&std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions/harnesses/ClaudeCode.json"),
     )?)?;
-    let expected_claude_catalog: Vec<CatalogModel> = claude_def
-        .models
-        .iter()
-        .map(|m| CatalogModel {
-            id: m.id.clone(),
-            label: m.label.clone(),
-            supported_efforts: m.efforts.clone(),
-        })
-        .collect();
-    assert!(!expected_claude_catalog.is_empty());
+    assert!(!claude_def.models.is_empty());
 
-    let (get_prov_st, get_providers): (_, Vec<DetectedProvider>) =
-        send_json(&daemon, Method::GET, "/api/providers", None).await?;
-    assert_eq!(get_prov_st, StatusCode::OK);
-    let claude_on_get = get_providers
+    let (get_harnesses_st, get_harnesses): (_, Vec<HarnessOverview>) =
+        send_json(&daemon, Method::GET, "/api/harnesses", None).await?;
+    assert_eq!(get_harnesses_st, StatusCode::OK);
+    let claude_on_get = get_harnesses
         .iter()
-        .find(|p| p.id.as_str() == "ClaudeCode")
-        .ok_or("missing ClaudeCode on GET /api/providers")?;
-    assert!(claude_on_get.installed);
-    assert_eq!(claude_on_get.catalog_models, expected_claude_catalog);
+        .find(|h| h.descriptor.harness_id.as_str() == "ClaudeCode")
+        .ok_or("missing ClaudeCode on GET /api/harnesses")?;
+    assert!(claude_on_get.detection.installed);
+    assert_eq!(claude_on_get.descriptor.models, claude_def.models);
+
+    let (removed_get_st, _) = send_raw(&daemon, Method::GET, "/api/providers", None).await?;
+    assert_eq!(removed_get_st, StatusCode::NOT_FOUND);
+    let (removed_post_st, _) =
+        send_raw(&daemon, Method::POST, "/api/providers/refresh", None).await?;
+    assert_eq!(removed_post_st, StatusCode::NOT_FOUND);
 
     assert_eq!(
         snapshot_tree(&browse_dir)?,
@@ -665,20 +656,20 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert!(checked.is_writable_on_disk);
-    let (st, refreshed): (_, Vec<DetectedProvider>) =
-        send_json(&daemon, Method::POST, "/api/providers/refresh", None).await?;
+    let (st, refreshed): (_, Vec<HarnessOverview>) =
+        send_json(&daemon, Method::POST, "/api/harnesses/refresh", None).await?;
     assert_eq!(
         (st, refreshed.len(), detect_calls.load(Ordering::SeqCst)),
         (StatusCode::OK, 6, 1)
     );
     let claude_on_refresh = refreshed
         .iter()
-        .find(|p| p.id.as_str() == "ClaudeCode")
-        .ok_or("missing ClaudeCode on POST /api/providers/refresh")?;
-    assert!(claude_on_refresh.installed);
-    assert_eq!(claude_on_refresh.catalog_models, expected_claude_catalog);
-    let (st, cached): (_, Vec<DetectedProvider>) =
-        send_json(&daemon, Method::GET, "/api/providers", None).await?;
+        .find(|h| h.descriptor.harness_id.as_str() == "ClaudeCode")
+        .ok_or("missing ClaudeCode on POST /api/harnesses/refresh")?;
+    assert!(claude_on_refresh.detection.installed);
+    assert_eq!(claude_on_refresh.descriptor.models, claude_def.models);
+    let (st, cached): (_, Vec<HarnessOverview>) =
+        send_json(&daemon, Method::GET, "/api/harnesses", None).await?;
     assert_eq!(
         (st, cached, detect_calls.load(Ordering::SeqCst)),
         (StatusCode::OK, refreshed, 1)
@@ -766,15 +757,13 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
     struct InstalledHermesDetector;
     #[async_trait]
     impl CliProviderDetector for InstalledHermesDetector {
-        async fn detect_providers(&self, _: bool) -> Vec<DetectedProvider> {
-            vec![DetectedProvider {
-                id: HarnessId::from("Hermes"),
-                display_name: "Hermes".to_owned(),
-                binary_name: "hermes".to_owned(),
+        async fn detect(&self) -> Vec<HarnessDetection> {
+            vec![HarnessDetection {
+                harness_id: HarnessId::from("Hermes"),
                 installed: true,
                 version: Some("1.0.0-test".to_owned()),
                 resolved_path: Some(PathBuf::from("/usr/bin/true")),
-                catalog_models: Vec::new(),
+                login: LoginState::Unknown,
             }]
         }
     }

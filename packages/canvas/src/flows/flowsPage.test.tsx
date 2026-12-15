@@ -2641,7 +2641,6 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       if (
         url.endsWith('/api/flows') ||
         url.endsWith('/api/projects') ||
-        url.endsWith('/api/providers') ||
         url.endsWith('/api/agents') ||
         url.endsWith('/api/sessions') ||
         url.endsWith('/api/attention')

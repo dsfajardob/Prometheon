@@ -6,8 +6,9 @@ import {
 import type {
   AgentProfile,
   ApiErrorEnvelope,
-  DetectedProvider,
   FieldValidationError,
+  HarnessCapabilities,
+  HarnessOverview,
 } from '@prometheon/contracts';
 import {
   agentProfileToDraft,
@@ -25,51 +26,82 @@ import {
   validateAgentDraft,
 } from './agentFormRules';
 
-const SAMPLE_PROVIDERS: readonly DetectedProvider[] = [
+const EMPTY_CAPS: HarnessCapabilities = {
+  structured_stream: false,
+  system_prompt: false,
+  resume: false,
+  fork: false,
+  reasoning_stream: false,
+  mcp: false,
+  sub_agents: false,
+  plan_windows: false,
+  list_models: false,
+  asset_generation: false,
+};
+
+const SAMPLE_PROVIDERS: readonly HarnessOverview[] = [
   {
-    id: 'Codex',
-    display_name: 'Codex',
-    binary_name: 'codex',
-    installed: false,
-    version: null,
-    resolved_path: null,
-    catalog_models: [
-      {
-        id: 'gpt-5.4',
-        label: 'GPT-5.4',
-        supported_efforts: ['Low', 'Medium', 'High', 'Max'],
-      },
-      {
-        id: 'gpt-5.3-codex-mini',
-        label: 'GPT-5.3 Codex Mini',
-        supported_efforts: [],
-      },
-    ],
+    descriptor: {
+      harness_id: 'Codex',
+      harness_class: 'CodexHarness',
+      display_name: 'Codex',
+      binary_name: 'codex',
+      capabilities: EMPTY_CAPS,
+      commands: [],
+      models: [
+        {
+          id: 'gpt-5.4',
+          label: 'GPT-5.4',
+          efforts: ['Low', 'Medium', 'High', 'Max'],
+        },
+        {
+          id: 'gpt-5.3-codex-mini',
+          label: 'GPT-5.3 Codex Mini',
+          efforts: [],
+        },
+      ],
+    },
+    detection: {
+      harness_id: 'Codex',
+      installed: false,
+      version: null,
+      resolved_path: null,
+      login: 'unknown',
+    },
   },
   {
-    id: 'ClaudeCode',
-    display_name: 'Claude Code',
-    binary_name: 'claude',
-    installed: true,
-    version: '1.2.3',
-    resolved_path: '/usr/local/bin/claude',
-    catalog_models: [
-      {
-        id: 'claude-sonnet-4-6',
-        label: 'Claude Sonnet 4.6',
-        supported_efforts: ['Low', 'Medium', 'High'],
-      },
-      {
-        id: 'claude-opus-4-6',
-        label: 'Claude Opus 4.6',
-        supported_efforts: ['Low', 'Medium', 'High', 'Max'],
-      },
-      {
-        id: 'claude-haiku-4-5',
-        label: 'Claude Haiku 4.5',
-        supported_efforts: [],
-      },
-    ],
+    descriptor: {
+      harness_id: 'ClaudeCode',
+      harness_class: 'ClaudeCodeHarness',
+      display_name: 'Claude Code',
+      binary_name: 'claude',
+      capabilities: EMPTY_CAPS,
+      commands: [],
+      models: [
+        {
+          id: 'claude-sonnet-4-6',
+          label: 'Claude Sonnet 4.6',
+          efforts: ['Low', 'Medium', 'High'],
+        },
+        {
+          id: 'claude-opus-4-6',
+          label: 'Claude Opus 4.6',
+          efforts: ['Low', 'Medium', 'High', 'Max'],
+        },
+        {
+          id: 'claude-haiku-4-5',
+          label: 'Claude Haiku 4.5',
+          efforts: [],
+        },
+      ],
+    },
+    detection: {
+      harness_id: 'ClaudeCode',
+      installed: true,
+      version: '1.2.3',
+      resolved_path: '/usr/local/bin/claude',
+      login: 'unknown',
+    },
   },
 ];
 
@@ -215,7 +247,10 @@ describe('catalog lookups and draft conversions', () => {
     });
 
     const noneInstalledDraft = createEmptyAgentDraft(
-      SAMPLE_PROVIDERS.map((p) => ({ ...p, installed: false })),
+      SAMPLE_PROVIDERS.map((h) => ({
+        ...h,
+        detection: { ...h.detection, installed: false },
+      })),
     );
     expect(noneInstalledDraft.provider).toBe('');
     expect(noneInstalledDraft.model).toBe('');

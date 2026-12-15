@@ -134,7 +134,7 @@ function makeDefaultOverview(): HarnessOverview {
 describe('Harness screens, shell, default display, and Antigravity usage', () => {
   beforeEach(() => {
     useNavigationStore.getState().resetNavigation();
-    useAgentRosterStore.setState({ agents: [], providers: [], loadingAgents: false, loadingProviders: false, errorMessage: null, fieldErrors: {} });
+    useAgentRosterStore.setState({ agents: [], harnesses: [], loadingAgents: false, loadingHarnesses: false, errorMessage: null, fieldErrors: {} });
   });
 
   afterEach(() => {

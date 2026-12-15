@@ -18,10 +18,10 @@ use axum::{
 };
 use flow_contracts::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
-    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, DetectedProvider, EffortId,
-    FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph, HarnessCommandReport,
-    HarnessDescriptor, HarnessDetection, HarnessId, HarnessOverview, HarnessRegistry,
-    InvocationPreview, InvocationPreviewRequest, LoginState, RunHarnessCommandRequest, now_utc_ms,
+    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, EffortId, FieldValidationError,
+    FlowConfigFile, FlowEngineBackend, FlowGraph, HarnessCommandReport, HarnessDescriptor,
+    HarnessDetection, HarnessId, HarnessOverview, HarnessRegistry, InvocationPreview,
+    InvocationPreviewRequest, LoginState, RunHarnessCommandRequest, now_utc_ms,
 };
 use flow_engine::TurnRoundFlowEngine;
 use flow_harnesses::{
@@ -739,6 +739,7 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
 pub fn harness_templates_router() -> Router<AppState> {
     Router::new()
         .route("/harnesses", get(list_harnesses))
+        .route("/harnesses/refresh", post(refresh_harnesses))
         .route(
             "/harnesses/{harness_id}/commands",
             post(run_harness_command_handler),
@@ -753,30 +754,27 @@ pub fn harness_templates_router() -> Router<AppState> {
         .route("/agents/{id}/config-file", get(get_agent_config_file))
 }
 
-fn build_harness_overviews(
+pub(crate) fn build_harness_overviews(
     descriptors: Vec<HarnessDescriptor>,
-    cached: Vec<DetectedProvider>,
+    cached: Vec<HarnessDetection>,
 ) -> Vec<HarnessOverview> {
-    let cached_by_id: HashMap<HarnessId, DetectedProvider> = cached
+    let mut cached_by_id: HashMap<HarnessId, HarnessDetection> = cached
         .into_iter()
-        .map(|provider| (provider.id.clone(), provider))
+        .map(|detection| (detection.harness_id.clone(), detection))
         .collect();
 
     descriptors
         .into_iter()
         .map(|descriptor| {
-            let (installed, version, resolved_path) = cached_by_id
-                .get(&descriptor.harness_id)
-                .map_or((false, None, None), |found| {
-                    (found.installed, found.version.clone(), found.resolved_path.clone())
+            let detection = cached_by_id
+                .remove(&descriptor.harness_id)
+                .unwrap_or_else(|| HarnessDetection {
+                    harness_id: descriptor.harness_id.clone(),
+                    installed: false,
+                    version: None,
+                    resolved_path: None,
+                    login: LoginState::Unknown,
                 });
-            let detection = HarnessDetection {
-                harness_id: descriptor.harness_id.clone(),
-                installed,
-                version,
-                resolved_path,
-                login: LoginState::Unknown,
-            };
             HarnessOverview {
                 descriptor,
                 detection,
@@ -787,8 +785,15 @@ fn build_harness_overviews(
 
 async fn list_harnesses(State(state): State<AppState>) -> Json<Vec<HarnessOverview>> {
     let descriptors = state.harness_registry.descriptors();
-    let cached = state.provider_cache.get().await;
+    let cached = state.detection_cache.get().await;
     Json(build_harness_overviews(descriptors, cached))
+}
+
+async fn refresh_harnesses(State(state): State<AppState>) -> Json<Vec<HarnessOverview>> {
+    let detected = state.provider_detector.detect().await;
+    state.detection_cache.set(detected.clone());
+    let descriptors = state.harness_registry.descriptors();
+    Json(build_harness_overviews(descriptors, detected))
 }
 
 async fn seed_default_agents(
@@ -934,10 +939,10 @@ async fn run_harness_command_handler(
     Json(req): Json<RunHarnessCommandRequest>,
 ) -> Result<Json<HarnessCommandReport>, Spec002ApiError> {
     let harness_id = HarnessId::new(raw_harness_id);
-    let detected = state.provider_detector.detect_providers(false).await;
+    let detected = state.detection_cache.get().await;
     let resolved_path = detected
         .into_iter()
-        .find(|item| item.id == harness_id && item.installed)
+        .find(|item| item.harness_id == harness_id && item.installed)
         .and_then(|item| item.resolved_path);
 
     let report = run_harness_command(

@@ -3,8 +3,8 @@ import { getOutputContractKind } from '@prometheon/contracts';
 import type {
   AgentId,
   AgentProfile,
-  DetectedProvider,
   FlowRoleSlot,
+  HarnessOverview,
   SlotReadiness,
 } from '@prometheon/contracts';
 import { Badge } from '@prometheon/ui';
@@ -27,7 +27,7 @@ export type BaseFlowSlotNodeData = {
   readonly slot: FlowRoleSlot;
   readonly assignedAgent?: AgentProfile | null | undefined;
   readonly availableAgents: readonly AgentProfile[];
-  readonly providers: readonly DetectedProvider[];
+  readonly harnesses: readonly HarnessOverview[];
   readonly readiness?: SlotReadiness | null | undefined;
   readonly isLoopMember?: boolean | undefined;
   readonly disabled?: boolean | undefined;
@@ -66,7 +66,7 @@ function stopCanvasPropagation(event: MouseEvent<HTMLElement>): void {
 function formatAgentOptionLabel(
   agent: AgentProfile,
   slot: FlowRoleSlot,
-  providers: readonly DetectedProvider[],
+  harnesses: readonly HarnessOverview[],
 ): string {
   const outputKind = getOutputContractKind(agent.output_contract);
   const requiredOutput = slot.required_output;
@@ -74,7 +74,7 @@ function formatAgentOptionLabel(
     requiredOutput !== undefined &&
     requiredOutput !== null &&
     outputKind !== requiredOutput;
-  const cliMissing = isAgentCliMissing(agent, providers);
+  const cliMissing = isAgentCliMissing(agent, harnesses);
 
   const details: string[] = [outputKind];
   if (incompatible) {
@@ -95,7 +95,7 @@ export function BaseFlowSlotNode(
     stepBadge,
     slot,
     availableAgents,
-    providers,
+    harnesses,
     readiness,
     isLoopMember = false,
     disabled = false,
@@ -125,7 +125,7 @@ export function BaseFlowSlotNode(
     assignedOutputKind !== requiredOutput;
 
   const hasCliMissing =
-    assignedAgent !== null && isAgentCliMissing(assignedAgent, providers);
+    assignedAgent !== null && isAgentCliMissing(assignedAgent, harnesses);
 
   const serverIssues = readiness?.issues ?? [];
   const displayIssues: DisplayIssue[] = [];
@@ -380,12 +380,12 @@ export function BaseFlowSlotNode(
             <option value="">Unassigned — select an agent...</option>
             {assignedMissingFromList && assignedAgent !== null ? (
               <option value={assignedAgent.id}>
-                {formatAgentOptionLabel(assignedAgent, slot, providers)}
+                {formatAgentOptionLabel(assignedAgent, slot, harnesses)}
               </option>
             ) : null}
             {availableAgents.map((candidate) => (
               <option key={candidate.id} value={candidate.id}>
-                {formatAgentOptionLabel(candidate, slot, providers)}
+                {formatAgentOptionLabel(candidate, slot, harnesses)}
               </option>
             ))}
           </select>
@@ -394,7 +394,7 @@ export function BaseFlowSlotNode(
         {assignedAgent !== null ? (
           <AgentCard
             agent={assignedAgent}
-            providers={providers}
+            harnesses={harnesses}
             compact
             testId={`base-flow-slot-agent-card-${slot.slot_key}`}
           />

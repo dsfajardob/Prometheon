@@ -71,6 +71,7 @@ import {
 
 export interface HarnessConfigApiClient {
   listHarnesses(): Promise<HarnessOverview[]>;
+  readonly refreshHarnesses?: () => Promise<HarnessOverview[]>;
   seedDefaultAgents(): Promise<AgentProfile[]>;
   getAgentConfigFile(agentId: AgentId): Promise<AgentConfigFileDocument>;
   runHarnessCommand(
@@ -105,6 +106,7 @@ export interface HarnessConfigApiClient {
 }
 
 export interface FullHarnessConfigApiClient extends HarnessConfigApiClient {
+  refreshHarnesses(): Promise<HarnessOverview[]>;
   previewHarnessInvocation(
     harnessId: HarnessId,
     req: InvocationPreviewRequest,
@@ -668,6 +670,17 @@ export function createHarnessConfigApiClient(
       return fetchJson(
         `${normalizedBase}/api/harnesses`,
         { method: 'GET' },
+        (raw) =>
+          expectArray(raw, 'HarnessOverview[]').map((item, idx) =>
+            parseHarnessOverview(item, `HarnessOverview[${String(idx)}]`),
+          ),
+      );
+    },
+
+    refreshHarnesses(): Promise<HarnessOverview[]> {
+      return fetchJson(
+        `${normalizedBase}/api/harnesses/refresh`,
+        { method: 'POST' },
         (raw) =>
           expectArray(raw, 'HarnessOverview[]').map((item, idx) =>
             parseHarnessOverview(item, `HarnessOverview[${String(idx)}]`),

@@ -5,30 +5,31 @@ import type {
   AgentProfile,
   AgentRuntimeConfig,
   CreateAgentProfileRequest,
-  DetectedProvider,
   HarnessId,
+  HarnessOverview,
   OutputContract,
   ProjectId,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import { mapApiErrorsToFields } from './agentFormRules';
+import type { HarnessConfigApiClient } from './harnessApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
 import type { Spec002ApiClient } from './spec002ApiClient';
 
 interface AgentRosterStoreData {
-  readonly providers: readonly DetectedProvider[];
+  readonly harnesses: readonly HarnessOverview[];
   readonly agents: readonly AgentProfile[];
-  readonly loadingProviders: boolean;
+  readonly loadingHarnesses: boolean;
   readonly loadingAgents: boolean;
   readonly errorMessage: string | null;
   readonly fieldErrors: Record<string, string>;
 }
 
 export interface AgentRosterStoreState extends AgentRosterStoreData {
-  readonly loadProviders: (
-    client: Spec002ApiClient,
+  readonly loadHarnesses: (
+    client: HarnessConfigApiClient,
     refresh?: boolean,
-  ) => Promise<readonly DetectedProvider[]>;
+  ) => Promise<readonly HarnessOverview[]>;
   readonly loadAgents: (
     client: Spec002ApiClient,
     projectId?: ProjectId,
@@ -81,9 +82,9 @@ function extractError(err: unknown): ExtractedError {
 
 function createInitialData(): AgentRosterStoreData {
   return {
-    providers: [],
+    harnesses: [],
     agents: [],
-    loadingProviders: false,
+    loadingHarnesses: false,
     loadingAgents: false,
     errorMessage: null,
     fieldErrors: {},
@@ -196,28 +197,31 @@ export const useAgentRosterStore: UseBoundStore<
 > = create<AgentRosterStoreState>((set, get) => ({
   ...createInitialData(),
 
-  async loadProviders(
-    client: Spec002ApiClient,
+  async loadHarnesses(
+    client: HarnessConfigApiClient,
     refresh?: boolean,
-  ): Promise<readonly DetectedProvider[]> {
+  ): Promise<readonly HarnessOverview[]> {
     set({
-      loadingProviders: true,
+      loadingHarnesses: true,
       errorMessage: null,
       fieldErrors: {},
     });
     try {
-      const providers = await client.getProviders(refresh);
+      const harnesses =
+        refresh === true && client.refreshHarnesses !== undefined
+          ? await client.refreshHarnesses()
+          : await client.listHarnesses();
       set({
-        providers,
-        loadingProviders: false,
+        harnesses,
+        loadingHarnesses: false,
       });
-      return providers;
+      return harnesses;
     } catch (err: unknown) {
       set({
-        loadingProviders: false,
+        loadingHarnesses: false,
         ...extractError(err),
       });
-      return get().providers;
+      return get().harnesses;
     }
   },
 
@@ -352,9 +356,9 @@ export const useAgentRosterStore: UseBoundStore<
   },
 }));
 
-const installedProvidersCache = new WeakMap<
-  readonly DetectedProvider[],
-  readonly DetectedProvider[]
+const installedHarnessesCache = new WeakMap<
+  readonly HarnessOverview[],
+  readonly HarnessOverview[]
 >();
 
 const agentsScopeCache = new WeakMap<
@@ -362,31 +366,37 @@ const agentsScopeCache = new WeakMap<
   Map<string, readonly AgentProfile[]>
 >();
 
-export function selectProviderById(
-  providerId: HarnessId,
-): (state: AgentRosterStoreState) => DetectedProvider | undefined {
-  return (state: AgentRosterStoreState): DetectedProvider | undefined =>
-    state.providers.find((provider) => provider.id === providerId);
+export function selectHarnessById(
+  harnessId: HarnessId,
+): (state: AgentRosterStoreState) => HarnessOverview | undefined {
+  return (state: AgentRosterStoreState): HarnessOverview | undefined =>
+    state.harnesses.find(
+      (harness) => harness.descriptor.harness_id === harnessId,
+    );
 }
 
-export function selectInstalledProviders(
+export function selectInstalledHarnesses(
   state: AgentRosterStoreState,
-): readonly DetectedProvider[] {
-  const cached = installedProvidersCache.get(state.providers);
+): readonly HarnessOverview[] {
+  const cached = installedHarnessesCache.get(state.harnesses);
   if (cached !== undefined) {
     return cached;
   }
-  const filtered = state.providers.filter((provider) => provider.installed);
-  installedProvidersCache.set(state.providers, filtered);
+  const filtered = state.harnesses.filter(
+    (harness) => harness.detection.installed,
+  );
+  installedHarnessesCache.set(state.harnesses, filtered);
   return filtered;
 }
 
-export function selectIsProviderInstalled(
-  providerId: HarnessId,
+export function selectIsHarnessInstalled(
+  harnessId: HarnessId,
 ): (state: AgentRosterStoreState) => boolean {
   return (state: AgentRosterStoreState): boolean =>
-    state.providers.some(
-      (provider) => provider.id === providerId && provider.installed,
+    state.harnesses.some(
+      (harness) =>
+        harness.descriptor.harness_id === harnessId &&
+        harness.detection.installed,
     );
 }
 

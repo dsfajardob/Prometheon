@@ -231,7 +231,7 @@ describe('Redesigned Agents Page & InsideAgentEditor', () => {
       <AgentsTab
         projectId={null}
         agents={agents}
-        onRefreshProviders={vi.fn()}
+        onRefreshHarnesses={vi.fn()}
         onCreateAgent={onCreateAgent}
         onUpdateAgent={onUpdateAgent}
         onDuplicateAgent={vi.fn()}

@@ -13,6 +13,7 @@ import type {
   FlowSummary,
   FlowTemplateId,
   HarnessId,
+  HarnessOverview,
   PluginRegistry,
   Project,
   ProjectFlowView,
@@ -176,9 +177,9 @@ function HomePage(props: {
   const projectFieldErrors = useProjectStore((state) => state.fieldErrors);
 
   const agents = useAgentRosterStore((state) => state.agents);
-  const providers = useAgentRosterStore((state) => state.providers);
-  const loadingProviders = useAgentRosterStore(
-    (state) => state.loadingProviders,
+  const harnesses = useAgentRosterStore((state) => state.harnesses);
+  const loadingHarnesses = useAgentRosterStore(
+    (state) => state.loadingHarnesses,
   );
   const loadingAgents = useAgentRosterStore((state) => state.loadingAgents);
   const agentErrorMessage = useAgentRosterStore((state) => state.errorMessage);
@@ -227,8 +228,10 @@ function HomePage(props: {
     useAgentRosterStore.getState().clearErrors();
   };
 
-  const handleRefreshProviders = (): Promise<readonly unknown[]> =>
-    useAgentRosterStore.getState().loadProviders(spec002Client, true);
+  const handleRefreshHarnesses = (): Promise<readonly HarnessOverview[] | undefined> =>
+    harnessClient !== undefined
+      ? useAgentRosterStore.getState().loadHarnesses(harnessClient, true)
+      : Promise.resolve(undefined);
 
   const handleCreateAgent = (
     req: CreateAgentProfileRequest,
@@ -348,12 +351,12 @@ function HomePage(props: {
           }}
           projectFlows={projectFlows}
           agents={agents}
-          providers={providers}
+          harnesses={harnesses}
           specs={specs}
           activeSpecDetail={activeSpecDetail}
           includeArchivedSpecs={includeArchivedSpecs}
           loadingWorkspace={loadingWorkspace}
-          loadingProviders={loadingProviders}
+          loadingHarnesses={loadingHarnesses}
           loadingAgents={loadingAgents}
           savingProject={savingProject}
           projectErrorMessage={projectErrorMessage}
@@ -365,9 +368,7 @@ function HomePage(props: {
           onAssignFlowSlot={handleAssignFlowSlot}
           onRunSingleAgentFlow={handleRunSingleAgent}
           onOpenRun={handleOpenRun}
-          onRefreshProviders={(): Promise<void> =>
-            handleRefreshProviders().then((): void => undefined)
-          }
+          onRefreshHarnesses={handleRefreshHarnesses}
           onCreateAgent={handleCreateAgent}
           onUpdateAgent={handleUpdateAgent}
           onDuplicateAgent={handleDuplicateAgent}
@@ -884,8 +885,9 @@ function AgentsPage(props: {
 
   const activeHarnessId = useNavigationStore((state) => state.activeHarnessId);
   const agents = useAgentRosterStore((state) => state.agents);
-  const loadingProviders = useAgentRosterStore(
-    (state) => state.loadingProviders,
+  const harnesses = useAgentRosterStore((state) => state.harnesses);
+  const loadingHarnesses = useAgentRosterStore(
+    (state) => state.loadingHarnesses,
   );
   const loadingAgents = useAgentRosterStore((state) => state.loadingAgents);
   const errorMessage = useAgentRosterStore((state) => state.errorMessage);
@@ -929,6 +931,7 @@ function AgentsPage(props: {
       >
         <HarnessesPage
           harnessId={activeHarnessId}
+          harnesses={harnesses.length > 0 ? harnesses : undefined}
           harnessClient={harnessClient}
           registry={registry}
           onBack={(): void => {
@@ -947,16 +950,18 @@ function AgentsPage(props: {
       <AgentsTab
         projectId={null}
         agents={agents}
-        loadingProviders={loadingProviders}
+        harnesses={
+          harnesses.length > 0 || loadingHarnesses ? harnesses : undefined
+        }
+        loadingHarnesses={loadingHarnesses}
         loadingAgents={loadingAgents}
         errorMessage={errorMessage}
         fieldErrors={fieldErrors}
         onLoadStarterAgents={handleLoadStarterAgents}
-        onRefreshProviders={(): Promise<void> =>
-          useAgentRosterStore
-            .getState()
-            .loadProviders(spec002Client, true)
-            .then((): void => undefined)
+        onRefreshHarnesses={(): Promise<readonly HarnessOverview[] | undefined> =>
+          harnessClient !== undefined
+            ? useAgentRosterStore.getState().loadHarnesses(harnessClient, true)
+            : Promise.resolve(undefined)
         }
         onCreateAgent={(
           req: CreateAgentProfileRequest,

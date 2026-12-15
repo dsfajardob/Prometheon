@@ -3,8 +3,8 @@ import type { ReactElement } from 'react';
 import type {
   AgentId,
   AgentProfile,
-  DetectedProvider,
   FlowRoleSlot,
+  HarnessOverview,
   Project,
   ProjectFlowView,
   SlotReadiness,
@@ -39,7 +39,7 @@ export interface BaseFlowCanvasProps {
   readonly project: Project;
   readonly flowView: ProjectFlowView;
   readonly availableAgents: readonly AgentProfile[];
-  readonly providers: readonly DetectedProvider[];
+  readonly harnesses: readonly HarnessOverview[];
   readonly disabled?: boolean | undefined;
   readonly onAssignSlot: (slotKey: string, agentId: AgentId | null) => void;
   readonly className?: string | undefined;
@@ -146,7 +146,7 @@ export function buildBaseFlowTopology(params: {
   readonly project: Project;
   readonly flowView: ProjectFlowView;
   readonly availableAgents: readonly AgentProfile[];
-  readonly providers: readonly DetectedProvider[];
+  readonly harnesses: readonly HarnessOverview[];
   readonly disabled: boolean;
   readonly onAssignSlot: (slotKey: string, agentId: AgentId | null) => void;
 }): BaseFlowTopology {
@@ -154,7 +154,7 @@ export function buildBaseFlowTopology(params: {
     project,
     flowView,
     availableAgents,
-    providers,
+    harnesses,
     disabled,
     onAssignSlot,
   } = params;
@@ -256,7 +256,7 @@ export function buildBaseFlowTopology(params: {
           slot,
           assignedAgent,
           availableAgents,
-          providers,
+          harnesses,
           readiness,
           isLoopMember: loopMemberKeys.has(slot.slot_key),
           disabled,
@@ -349,7 +349,7 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
     project,
     flowView,
     availableAgents,
-    providers,
+    harnesses,
     disabled = false,
     onAssignSlot,
     className,
@@ -363,11 +363,11 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
         project,
         flowView,
         availableAgents,
-        providers,
+        harnesses,
         disabled,
         onAssignSlot,
       }),
-    [project, flowView, availableAgents, providers, disabled, onAssignSlot],
+    [project, flowView, availableAgents, harnesses, disabled, onAssignSlot],
   );
 
   const nodes = useMemo<BaseFlowCanvasNode[]>(

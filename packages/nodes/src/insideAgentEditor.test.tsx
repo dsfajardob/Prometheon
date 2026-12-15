@@ -10,8 +10,8 @@ import type {
   AgentConfigFileDocument,
   AgentProfile,
   CreateAgentProfileRequest,
-  DetectedProvider,
   EffortId,
+  HarnessCapabilities,
   HarnessCommandReport,
   HarnessId,
   HarnessOverview,
@@ -30,85 +30,80 @@ afterEach(() => {
   cleanup();
 });
 
-function makeProvidersFixture(): readonly DetectedProvider[] {
-  return [
-    {
-      id: 'ClaudeCode',
-      display_name: 'Claude Code',
-      binary_name: 'claude',
-      installed: true,
-      version: '2.1.0',
-      resolved_path: '/usr/local/bin/claude',
-      catalog_models: [
-        {
-          id: 'claude-opus-4-6',
-          label: 'Claude Opus 4.6',
-          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
-        },
-        {
-          id: 'claude-sonnet-4-6',
-          label: 'Claude Sonnet 4.6',
-          supported_efforts: ['Low', 'Medium', 'High'],
-        },
-        {
-          id: 'claude-haiku-4-5',
-          label: 'Claude Haiku 4.5',
-          supported_efforts: [],
-        },
-      ],
-    },
-    {
-      id: 'Antigravity',
-      display_name: 'Antigravity',
-      binary_name: 'agy',
-      installed: true,
-      version: '1.4.2',
-      resolved_path: '/usr/local/bin/agy',
-      catalog_models: [
-        {
-          id: 'gemini-3.1-pro',
-          label: 'Gemini 3.1 Pro',
-          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
-        },
-      ],
-    },
-  ];
-}
+const EMPTY_CAPABILITIES: HarnessCapabilities = {
+  structured_stream: false,
+  system_prompt: false,
+  resume: false,
+  fork: false,
+  reasoning_stream: false,
+  mcp: false,
+  sub_agents: false,
+  plan_windows: false,
+  list_models: false,
+  asset_generation: false,
+};
 
 function makeHarnessesFixture(): readonly HarnessOverview[] {
-  return makeProvidersFixture().map((provider) => ({
-    descriptor: {
-      harness_id: provider.id,
-      harness_class: `${provider.id}Harness`,
-      display_name: provider.display_name,
-      binary_name: provider.binary_name,
-      capabilities: {
-        structured_stream: false,
-        system_prompt: false,
-        resume: false,
-        fork: false,
-        reasoning_stream: false,
-        mcp: false,
-        sub_agents: false,
-        plan_windows: false,
-        list_models: false,
-        asset_generation: false,
+  return [
+    {
+      descriptor: {
+        harness_id: 'ClaudeCode',
+        harness_class: 'ClaudeCodeHarness',
+        display_name: 'Claude Code',
+        binary_name: 'claude',
+        capabilities: EMPTY_CAPABILITIES,
+        commands: [],
+        models: [
+          {
+            id: 'claude-opus-4-6',
+            label: 'Claude Opus 4.6',
+            efforts: ['Low', 'Medium', 'High', 'Max'],
+          },
+          {
+            id: 'claude-sonnet-4-6',
+            label: 'Claude Sonnet 4.6',
+            efforts: ['Low', 'Medium', 'High'],
+          },
+          {
+            id: 'claude-haiku-4-5',
+            label: 'Claude Haiku 4.5',
+            efforts: [],
+          },
+        ],
       },
-      commands: [],
-      models: provider.catalog_models.map((model) => ({
-        id: model.id,
-        label: model.label,
-        efforts: [...model.supported_efforts],
-      })),
+      detection: {
+        harness_id: 'ClaudeCode',
+        installed: true,
+        version: '2.1.0',
+        resolved_path: '/usr/local/bin/claude',
+        login: 'unknown',
+      },
     },
-    detection: {
-      harness_id: provider.id,
-      installed: provider.installed,
-      version: provider.version ?? null,
-      resolved_path: provider.resolved_path ?? null,
-      login: 'unknown',
+    {
+      descriptor: {
+        harness_id: 'Antigravity',
+        harness_class: 'AntigravityHarness',
+        display_name: 'Antigravity',
+        binary_name: 'agy',
+        capabilities: EMPTY_CAPABILITIES,
+        commands: [],
+        models: [
+          {
+            id: 'gemini-3.1-pro',
+            label: 'Gemini 3.1 Pro',
+            efforts: ['Low', 'Medium', 'High', 'Max'],
+          },
+        ],
+      },
+      detection: {
+        harness_id: 'Antigravity',
+        installed: true,
+        version: '1.4.2',
+        resolved_path: '/usr/local/bin/agy',
+        login: 'unknown',
+      },
     },
-  }));
+  ];
 }
 
 function makeRichAgentFixture(
@@ -170,7 +165,7 @@ function makeRichAgentFixture(
 
 describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', () => {
   it('AgentCard renders category badge, Raw CLI pill, shell warning pill, quota bars, list mode, and quick model/effort changes', () => {
-    const providers = makeProvidersFixture();
+    const harnesses = makeHarnessesFixture();
     const agent = makeRichAgentFixture();
     const onSelect = vi.fn<(a: AgentProfile) => void>();
     const onQuickModelChange =
@@ -181,7 +176,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     const { rerender } = render(
       <AgentCard
         agent={agent}
-        providers={providers}
+        harnesses={harnesses}
         viewMode="cards"
         onSelect={onSelect}
         onQuickModelChange={onQuickModelChange}
@@ -235,7 +230,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     rerender(
       <AgentCard
         agent={agent}
-        providers={providers}
+        harnesses={harnesses}
         viewMode="list"
         onSelect={onSelect}
         onQuickModelChange={onQuickModelChange}

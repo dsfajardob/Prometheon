@@ -12,8 +12,8 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentRuntimeConfig, AgentUiMetadata, CatalogModel, EffortId, FieldValidationError,
-    FlowConfigFile, FlowGraph, HarnessDefinitionFile, HarnessModelDef, HarnessRegistry, NodeKind,
+    AgentRuntimeConfig, AgentUiMetadata, EffortId, FieldValidationError, FlowConfigFile, FlowGraph,
+    HarnessDefinitionFile, HarnessRegistry, NodeKind,
 };
 use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
@@ -691,14 +691,6 @@ pub fn build_harness_registry(data_dir: Option<&Path>) -> Arc<dyn HarnessRegistr
         .map(|entry| entry.definition)
         .collect();
     Arc::new(DefaultHarnessRegistry::new(definitions))
-}
-
-pub(crate) fn harness_model_to_catalog_model(model: &HarnessModelDef) -> CatalogModel {
-    CatalogModel {
-        id: model.id.clone(),
-        label: model.label.clone(),
-        supported_efforts: model.efforts.clone(),
-    }
 }
 
 const SECRET_ENV_NAMES: [&str; 3] = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"];

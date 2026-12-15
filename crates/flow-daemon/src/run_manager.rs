@@ -36,10 +36,9 @@ use crate::{
     folder_probe::inspect_folder,
     projects_db::ProjectsDbError,
     projects_routes::{
-        apply_harness_catalog_with, build_project_from_parts, default_workspace_record,
-        refresh_project_folders_live,
+        build_project_from_parts, default_workspace_record, refresh_project_folders_live,
     },
-    routes::ProviderCache,
+    routes::HarnessDetectionCache,
     workspace_stores::{
         WorkspaceLookup, WorkspaceStore, WorkspaceStores, is_blank_or_relative_path,
         validate_workspace_dir, workspace_open_error,
@@ -708,7 +707,7 @@ pub struct RunManager {
     workspaces: Arc<WorkspaceStores>,
     harness_adapter: Arc<dyn HarnessAdapter>,
     harness_registry: Arc<dyn HarnessRegistry>,
-    provider_cache: ProviderCache,
+    detection_cache: HarnessDetectionCache,
     registry: Arc<RwLock<RunRegistry>>,
 }
 
@@ -766,7 +765,7 @@ impl RunManager {
         workspaces: Arc<WorkspaceStores>,
         harness_adapter: Arc<dyn HarnessAdapter>,
         harness_registry: Arc<dyn HarnessRegistry>,
-        provider_cache: ProviderCache,
+        detection_cache: HarnessDetectionCache,
     ) -> Self {
         Self {
             max_concurrency: max_concurrency.max(1),
@@ -774,7 +773,7 @@ impl RunManager {
             workspaces,
             harness_adapter,
             harness_registry,
-            provider_cache,
+            detection_cache,
             registry: Arc::new(RwLock::new(RunRegistry::default())),
         }
     }
@@ -950,10 +949,7 @@ impl RunManager {
             .iter()
             .map(|p| (p.id.clone(), p.clone()))
             .collect();
-        let detected_providers = apply_harness_catalog_with(
-            self.harness_registry.as_ref(),
-            self.provider_cache.get().await,
-        );
+        let detections = self.detection_cache.get().await;
 
         let mut flow = match launch {
             RunLaunch::Config {
@@ -985,7 +981,7 @@ impl RunManager {
                     &config,
                     &binding,
                     &agents_hash,
-                    &detected_providers,
+                    &detections,
                     self.harness_registry.as_ref(),
                     project,
                     &brief,
@@ -1016,7 +1012,7 @@ impl RunManager {
                     project,
                     binding,
                     &agents_btree,
-                    &detected_providers,
+                    &detections,
                     self.harness_registry.as_ref(),
                     None,
                 )

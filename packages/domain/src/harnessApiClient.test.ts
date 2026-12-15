@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { InvocationPreview } from '@prometheon/contracts';
+import type { HarnessOverview, InvocationPreview } from '@prometheon/contracts';
 import { createHarnessConfigApiClient } from './harnessApiClient';
+import { makeHarnessOverviewsFromDefinitions } from './testing/harnessFixtures';
 
 describe('HarnessConfigApiClient invocation preview', () => {
   afterEach(() => {
@@ -57,5 +58,50 @@ describe('HarnessConfigApiClient invocation preview', () => {
       system_prompt: 'Be strict.',
       prompt: 'Ship it',
     });
+  });
+
+  it('lists harnesses via GET /api/harnesses and refreshes via POST /api/harnesses/refresh', async () => {
+    const requests: { url: string; method: string }[] = [];
+    const expected: HarnessOverview[] = makeHarnessOverviewsFromDefinitions();
+
+    vi.stubGlobal(
+      'fetch',
+      (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        const method = init?.method ?? 'GET';
+        requests.push({ url, method });
+        if (
+          (url.endsWith('/api/harnesses') && method === 'GET') ||
+          (url.endsWith('/api/harnesses/refresh') && method === 'POST')
+        ) {
+          return Promise.resolve(
+            new Response(JSON.stringify(expected), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.resolve(new Response('Not found', { status: 404 }));
+      },
+    );
+
+    const client = createHarnessConfigApiClient('http://127.0.0.1:4321/');
+    const listed = await client.listHarnesses();
+    const refreshed = await client.refreshHarnesses();
+
+    expect(listed).toHaveLength(expected.length);
+    expect(refreshed).toHaveLength(expected.length);
+    expect(refreshed[0]?.descriptor.harness_id).toBe(
+      expected[0]?.descriptor.harness_id,
+    );
+    expect(requests).toEqual([
+      { url: 'http://127.0.0.1:4321/api/harnesses', method: 'GET' },
+      { url: 'http://127.0.0.1:4321/api/harnesses/refresh', method: 'POST' },
+    ]);
   });
 });

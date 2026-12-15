@@ -18,12 +18,12 @@ import type {
   CreateAgentProfileRequest,
   CreateProjectRequest,
   CreateProjectSpecRequest,
-  DetectedProvider,
   FieldValidationError,
   FlowGraph,
   FlowSummary,
   FlowTemplate,
   FlowTemplateId,
+  HarnessCapabilities,
   HarnessCommandReport,
   HarnessId,
   HarnessOverview,
@@ -144,93 +144,71 @@ function makeDefaultTemplates(): readonly FlowTemplate[] {
   ];
 }
 
-function makeInitialProviders(options?: {
+const EMPTY_HARNESS_CAPS: HarnessCapabilities = {
+  structured_stream: false,
+  system_prompt: false,
+  resume: false,
+  fork: false,
+  reasoning_stream: false,
+  mcp: false,
+  sub_agents: false,
+  plan_windows: false,
+  list_models: false,
+  asset_generation: false,
+};
+
+function makeHarness(
+  harness_id: string,
+  display_name: string,
+  binary_name: string,
+  installed: boolean,
+  version: string | null = null,
+  models: HarnessOverview['descriptor']['models'] = [],
+): HarnessOverview {
+  return {
+    descriptor: {
+      harness_id,
+      harness_class: `${harness_id}Harness`,
+      display_name,
+      binary_name,
+      capabilities: EMPTY_HARNESS_CAPS,
+      commands: [],
+      models,
+    },
+    detection: {
+      harness_id,
+      installed,
+      version,
+      resolved_path: installed ? `/usr/local/bin/${binary_name}` : null,
+      login: 'unknown',
+    },
+  };
+}
+
+function makeInitialHarnesses(options?: {
   readonly antigravityInstalled?: boolean;
-}): DetectedProvider[] {
+}): HarnessOverview[] {
   const antigravityInstalled = options?.antigravityInstalled ?? false;
   return [
-    {
-      id: 'ClaudeCode',
-      display_name: 'Claude Code',
-      binary_name: 'claude',
-      installed: true,
-      version: '2.1.0',
-      resolved_path: '/usr/local/bin/claude',
-      catalog_models: [
-        {
-          id: 'claude-sonnet-4-6',
-          label: 'Claude Sonnet 4.6',
-          supported_efforts: ['Low', 'Medium', 'High'],
-        },
-        {
-          id: 'claude-opus-4-6',
-          label: 'Claude Opus 4.6',
-          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
-        },
-        {
-          id: 'claude-haiku-3-5',
-          label: 'Claude Haiku 3.5',
-          supported_efforts: [],
-        },
-      ],
-    },
-    {
-      id: 'Codex',
-      display_name: 'Codex',
-      binary_name: 'codex',
-      installed: true,
-      version: '0.9.1',
-      resolved_path: '/usr/local/bin/codex',
-      catalog_models: [
-        {
-          id: 'gpt-5.4',
-          label: 'GPT-5.4',
-          supported_efforts: ['Low', 'Medium', 'High', 'xhigh'],
-        },
-      ],
-    },
-    {
-      id: 'Antigravity',
-      display_name: 'Antigravity',
-      binary_name: 'agy',
-      installed: antigravityInstalled,
-      version: antigravityInstalled ? '1.5.0' : null,
-      resolved_path: antigravityInstalled ? '/usr/local/bin/agy' : null,
-      catalog_models: [
-        {
-          id: 'gemini-3.1-pro',
-          label: 'Gemini 3.1 Pro',
-          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
-        },
-      ],
-    },
-    {
-      id: 'Pi',
-      display_name: 'Pi',
-      binary_name: 'pi',
-      installed: false,
-      version: null,
-      resolved_path: null,
-      catalog_models: [],
-    },
-    {
-      id: 'Hermes',
-      display_name: 'Hermes',
-      binary_name: 'hermes',
-      installed: false,
-      version: null,
-      resolved_path: null,
-      catalog_models: [],
-    },
-    {
-      id: 'OpenCode',
-      display_name: 'OpenCode',
-      binary_name: 'opencode',
-      installed: false,
-      version: null,
-      resolved_path: null,
-      catalog_models: [],
-    },
+    makeHarness('ClaudeCode', 'Claude Code', 'claude', true, '2.1.0', [
+      { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', efforts: ['Low', 'Medium', 'High'] },
+      { id: 'claude-opus-4-6', label: 'Claude Opus 4.6', efforts: ['Low', 'Medium', 'High', 'Max'] },
+      { id: 'claude-haiku-3-5', label: 'Claude Haiku 3.5', efforts: [] },
+    ]),
+    makeHarness('Codex', 'Codex', 'codex', true, '0.9.1', [
+      { id: 'gpt-5.4', label: 'GPT-5.4', efforts: ['Low', 'Medium', 'High', 'xhigh'] },
+    ]),
+    makeHarness(
+      'Antigravity',
+      'Antigravity',
+      'agy',
+      antigravityInstalled,
+      antigravityInstalled ? '1.5.0' : null,
+      [{ id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro', efforts: ['Low', 'Medium', 'High', 'Max'] }],
+    ),
+    makeHarness('Pi', 'Pi', 'pi', false),
+    makeHarness('Hermes', 'Hermes', 'hermes', false),
+    makeHarness('OpenCode', 'OpenCode', 'opencode', false),
   ];
 }
 
@@ -370,16 +348,19 @@ function createMockFlowApiClient(): MockFlowApiHarness {
 interface MockSpec002HarnessOptions {
   readonly initialProjects?: readonly Project[];
   readonly initialAgents?: readonly AgentProfile[];
-  readonly initialProviders?: readonly DetectedProvider[];
-  readonly refreshedProviders?: readonly DetectedProvider[];
+  readonly initialHarnesses?: readonly HarnessOverview[];
+  readonly refreshedHarnesses?: readonly HarnessOverview[];
   readonly serverDuplicateName?: string;
 }
 
 interface MockSpec002Harness {
   readonly client: Spec002ApiClient;
   readonly harnessClient: HarnessConfigApiClient;
-  readonly getProvidersMock: ReturnType<
-    typeof vi.fn<(refresh?: boolean) => Promise<DetectedProvider[]>>
+  readonly listHarnessesMock: ReturnType<
+    typeof vi.fn<() => Promise<HarnessOverview[]>>
+  >;
+  readonly refreshHarnessesMock: ReturnType<
+    typeof vi.fn<() => Promise<HarnessOverview[]>>
   >;
   readonly listProjectsMock: ReturnType<typeof vi.fn<() => Promise<Project[]>>>;
   readonly createProjectMock: ReturnType<
@@ -426,10 +407,10 @@ function createStatefulMockSpec002Client(
   options: MockSpec002HarnessOptions = {},
 ): MockSpec002Harness {
   const templates = makeDefaultTemplates();
-  let providers: DetectedProvider[] = [
-    ...(options.initialProviders ?? makeInitialProviders()),
+  let harnesses: HarnessOverview[] = [
+    ...(options.initialHarnesses ?? makeInitialHarnesses()),
   ];
-  const refreshedProviders = options.refreshedProviders;
+  const refreshedHarnesses = options.refreshedHarnesses;
 
   let projects: Project[] = [...(options.initialProjects ?? [])];
   let agents: AgentProfile[] = [...(options.initialAgents ?? [])];
@@ -538,13 +519,17 @@ function createStatefulMockSpec002Client(
     };
   }
 
-  const getProvidersMock = vi
-    .fn<(refresh?: boolean) => Promise<DetectedProvider[]>>()
-    .mockImplementation(async (refresh?: boolean) => {
-      if (refresh === true && refreshedProviders !== undefined) {
-        providers = [...refreshedProviders];
+  const listHarnessesMock = vi
+    .fn<() => Promise<HarnessOverview[]>>()
+    .mockImplementation(async () => [...harnesses]);
+
+  const refreshHarnessesMock = vi
+    .fn<() => Promise<HarnessOverview[]>>()
+    .mockImplementation(async () => {
+      if (refreshedHarnesses !== undefined) {
+        harnesses = [...refreshedHarnesses];
       }
-      return [...providers];
+      return [...harnesses];
     });
 
   const listProjectsMock = vi
@@ -828,7 +813,6 @@ function createStatefulMockSpec002Client(
     );
 
   const client: Spec002ApiClient = {
-    getProviders: getProvidersMock,
     listProjects: listProjectsMock,
     createProject: createProjectMock,
     getProject: async (id: ProjectId): Promise<Project> => {
@@ -996,40 +980,8 @@ function createStatefulMockSpec002Client(
   };
 
   const harnessClient: HarnessConfigApiClient = {
-    listHarnesses: async (): Promise<HarnessOverview[]> =>
-      providers.map((provider) => ({
-        descriptor: {
-          harness_id: provider.id,
-          harness_class: `${provider.id}Harness`,
-          display_name: provider.display_name,
-          binary_name: provider.binary_name,
-          capabilities: {
-            structured_stream: false,
-            system_prompt: false,
-            resume: false,
-            fork: false,
-            reasoning_stream: false,
-            mcp: false,
-            sub_agents: false,
-            plan_windows: false,
-            list_models: false,
-            asset_generation: false,
-          },
-          commands: [],
-          models: provider.catalog_models.map((model) => ({
-            id: model.id,
-            label: model.label,
-            efforts: [...model.supported_efforts],
-          })),
-        },
-        detection: {
-          harness_id: provider.id,
-          installed: provider.installed,
-          version: provider.version ?? null,
-          resolved_path: provider.resolved_path ?? null,
-          login: 'unknown',
-        },
-      })),
+    listHarnesses: listHarnessesMock,
+    refreshHarnesses: refreshHarnessesMock,
     seedDefaultAgents: async (): Promise<AgentProfile[]> => [...agents],
     getAgentConfigFile: async (
       agentId: AgentId,
@@ -1060,7 +1012,8 @@ function createStatefulMockSpec002Client(
   return {
     client,
     harnessClient,
-    getProvidersMock,
+    listHarnessesMock,
+    refreshHarnessesMock,
     listProjectsMock,
     createProjectMock,
     updateProjectMock,
@@ -1132,12 +1085,13 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
         apiBaseUrl="http://127.0.0.1:4310"
         apiClient={flowApi.client}
         spec002Client={spec002.client}
+        harnessClient={spec002.harnessClient}
       />,
     );
 
     await waitFor(() => {
       expect(spec002.listProjectsMock).toHaveBeenCalledTimes(1);
-      expect(spec002.getProvidersMock).toHaveBeenCalledTimes(1);
+      expect(spec002.listHarnessesMock).toHaveBeenCalledTimes(1);
     });
 
     // Sidebar switcher hydrates existing Non-Git workspace
@@ -1244,8 +1198,8 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
     const spec002 = createStatefulMockSpec002Client({
       initialProjects: [project],
       initialAgents: [boundAgent],
-      initialProviders: makeInitialProviders({ antigravityInstalled: false }),
-      refreshedProviders: makeInitialProviders({ antigravityInstalled: true }),
+      initialHarnesses: makeInitialHarnesses({ antigravityInstalled: false }),
+      refreshedHarnesses: makeInitialHarnesses({ antigravityInstalled: true }),
       serverDuplicateName: 'Server Duplicate',
     });
 
@@ -1266,7 +1220,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
     );
 
     await waitFor(() => {
-      expect(spec002.getProvidersMock).toHaveBeenCalledTimes(1);
+      expect(spec002.listHarnessesMock).toHaveBeenCalledTimes(1);
     });
 
     // Click Global Agent Library shortcut in Left Activity Rail -> opens page-agents
@@ -1284,14 +1238,15 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
       screen.getByTestId('provider-pill-Antigravity').textContent,
     ).toContain('Not installed');
 
-    // Refresh CLIs -> calls GET /api/providers?refresh=true
+    // Refresh CLIs -> one call to POST /api/harnesses/refresh (no second GET /api/harnesses)
     fireEvent.click(screen.getByTestId('refresh-clis-button'));
     await waitFor(() => {
-      expect(spec002.getProvidersMock).toHaveBeenCalledWith(true);
+      expect(spec002.refreshHarnessesMock).toHaveBeenCalledTimes(1);
       expect(
         screen.getByTestId('provider-pill-Antigravity').textContent,
       ).toContain('1.5.0');
     });
+    expect(spec002.listHarnessesMock).toHaveBeenCalledTimes(1);
 
     // Open "+ New Agent" drawer
     fireEvent.click(screen.getByTestId('new-agent-button'));
@@ -1417,6 +1372,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
         apiBaseUrl="http://127.0.0.1:4310"
         apiClient={flowApi.client}
         spec002Client={spec002.client}
+        harnessClient={spec002.harnessClient}
       />,
     );
 
@@ -1587,6 +1543,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
         apiBaseUrl="http://127.0.0.1:4310"
         apiClient={flowApi.client}
         spec002Client={spec002.client}
+        harnessClient={spec002.harnessClient}
       />,
     );
 

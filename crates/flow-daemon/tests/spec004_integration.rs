@@ -19,7 +19,7 @@ use axum::{
 use flow_contracts::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentProfile,
     AgentRuntimeConfig, AgentUiMetadata, ApiErrorEnvelope, CliProviderDetector,
-    CreateAgentProfileRequest, DetectedProvider, EffortId, FlowGraph, HarnessCommandReport,
+    CreateAgentProfileRequest, EffortId, FlowGraph, HarnessCommandReport, HarnessDetection,
     HarnessId, HarnessOverview, HarnessRegistry, HarnessReportSection, InvocationBudgets,
     InvocationPreview, InvocationPreviewRequest, LoginState, OutputContract, OutputKind,
     RunHarnessCommandRequest, ToolPermissions, UpdateAgentProfileRequest,
@@ -43,7 +43,7 @@ struct ConfigurableProviderDetector {
 
 #[async_trait]
 impl CliProviderDetector for ConfigurableProviderDetector {
-    async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
+    async fn detect(&self) -> Vec<HarnessDetection> {
         DefaultHarnessRegistry::default()
             .descriptors()
             .into_iter()
@@ -62,14 +62,12 @@ impl CliProviderDetector for ConfigurableProviderDetector {
                         ))),
                     ),
                 };
-                DetectedProvider {
-                    id: desc.harness_id,
-                    display_name: desc.display_name,
-                    binary_name: desc.binary_name,
+                HarnessDetection {
+                    harness_id: desc.harness_id,
                     installed,
                     version: installed.then(|| "1.0.0-stub".to_owned()),
                     resolved_path,
-                    catalog_models: Vec::new(),
+                    login: LoginState::Unknown,
                 }
             })
             .collect()
@@ -219,6 +217,76 @@ async fn get_harnesses_returns_registry_order_overviews_with_detection_and_insta
     assert_eq!(hermes.detection.version, None);
     assert_eq!(hermes.detection.resolved_path, None);
     assert_eq!(hermes.detection.login, LoginState::Unknown);
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn post_harnesses_refresh_picks_up_cli_installed_after_start() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let bin_dir = TempDir::new()?;
+    std::fs::write(bin_dir.path().join("claude"), "#!/bin/sh\n")?;
+
+    let daemon =
+        start_spec004_daemon(data_dir.path(), Some(bin_dir.path().to_path_buf())).await?;
+
+    let (before_st, before): (_, Vec<HarnessOverview>) =
+        send_json(&daemon, Method::GET, "/api/harnesses", None).await?;
+    assert_eq!(before_st, StatusCode::OK);
+    let codex_before = before
+        .iter()
+        .find(|h| h.descriptor.harness_id.as_str() == "Codex")
+        .ok_or("Codex missing before refresh")?;
+    assert!(!codex_before.detection.installed);
+    assert_eq!(codex_before.detection.resolved_path, None);
+
+    // Install codex after daemon start: GET still serves cached detection until POST /api/harnesses/refresh.
+    let codex_path = bin_dir.path().join("codex");
+    std::fs::write(&codex_path, "#!/bin/sh\n")?;
+
+    let (_, still_cached): (_, Vec<HarnessOverview>) =
+        send_json(&daemon, Method::GET, "/api/harnesses", None).await?;
+    assert!(
+        still_cached
+            .iter()
+            .any(|h| h.descriptor.harness_id.as_str() == "Codex" && !h.detection.installed)
+    );
+
+    let (refresh_st, refreshed): (_, Vec<HarnessOverview>) =
+        send_json(&daemon, Method::POST, "/api/harnesses/refresh", None).await?;
+    assert_eq!(refresh_st, StatusCode::OK);
+    let ordered_ids: Vec<&str> = refreshed
+        .iter()
+        .map(|h| h.descriptor.harness_id.as_str())
+        .collect();
+    assert_eq!(
+        ordered_ids,
+        vec![
+            "ClaudeCode",
+            "Codex",
+            "Antigravity",
+            "Pi",
+            "Hermes",
+            "OpenCode",
+        ]
+    );
+    let codex_after = refreshed
+        .iter()
+        .find(|h| h.descriptor.harness_id.as_str() == "Codex")
+        .ok_or("Codex missing after refresh")?;
+    assert!(codex_after.detection.installed);
+    assert_eq!(codex_after.detection.version.as_deref(), Some("1.0.0-stub"));
+    assert_eq!(
+        codex_after.detection.resolved_path.as_deref(),
+        Some(codex_path.as_path())
+    );
+
+    // Subsequent GET reads the refreshed cache.
+    let (after_st, after): (_, Vec<HarnessOverview>) =
+        send_json(&daemon, Method::GET, "/api/harnesses", None).await?;
+    assert_eq!(after_st, StatusCode::OK);
+    assert_eq!(after, refreshed);
 
     daemon.shutdown().await;
     Ok(())
@@ -816,7 +884,7 @@ async fn definition_files_are_truth_across_restarts_edits_deletes_shipped_update
     let cfg = DaemonConfig { data_dir: data_dir.clone(), port: 0, max_concurrency: 2, ..DaemonConfig::default() };
 
     let d1 = start_daemon(cfg.clone()).await?;
-    assert_eq!(d1.state().provider_cache.get().await.len(), 6);
+    assert_eq!(d1.state().detection_cache.get().await.len(), 6);
     let make_req = |name: &str, prompt: &str, bk: Option<AgentBackingKind>| CreateAgentProfileRequest {
         project_id: None,
         name: name.to_owned(),

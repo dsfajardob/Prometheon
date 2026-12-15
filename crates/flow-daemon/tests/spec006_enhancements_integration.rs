@@ -21,8 +21,9 @@ use axum::{
 use flow_contracts::{
     AgentCategory, AgentConfigFile, AgentProfile, ApiErrorEnvelope, ApiErrorResponse, BoardColumn,
     CardSize, CliProviderDetector, CommitAuthorMode, CreateSessionRequest, CreateSessionTurnInput,
-    DeliveryPolicy, DetectedProvider, EffortId, FlowConfigFile, FlowGraph, FlowId, FlowSummary,
-    HarnessId, HarnessRegistry, InvocationBudgets, NodeRunStatus, OutputContract, OutputKind,
+    DeliveryPolicy, EffortId, FlowConfigFile, FlowGraph, FlowId, FlowSummary, HarnessDetection,
+    HarnessId, HarnessRegistry, InvocationBudgets, LoginState, NodeRunStatus, OutputContract,
+    OutputKind,
     RunDetailsResponse, RunStatus, Session, SessionTemplateConfigFile, SessionTemplateDocument,
     SessionTemplateTurnDef, StartRunResponse, StructuredCardDraft, SyncTurnCardsRequest,
     ToolPermissions, TurnOutputRequirement, TurnOutputSpec, UpdateSessionCardRequest,
@@ -55,21 +56,19 @@ struct StubDetector {
 
 #[async_trait]
 impl CliProviderDetector for StubDetector {
-    async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
+    async fn detect(&self) -> Vec<HarnessDetection> {
         DefaultHarnessRegistry::default()
             .descriptors()
             .into_iter()
             .map(|desc| {
                 let ext = if cfg!(windows) { ".cmd" } else { "" };
                 let bin_path = self.bin_dir.join(format!("{}{ext}", desc.binary_name));
-                DetectedProvider {
-                    id: desc.harness_id,
-                    display_name: desc.display_name,
-                    binary_name: desc.binary_name,
+                HarnessDetection {
+                    harness_id: desc.harness_id,
                     installed: true,
                     version: Some("1.0.0-fake".to_owned()),
                     resolved_path: Some(bin_path),
-                    catalog_models: Vec::new(),
+                    login: LoginState::Unknown,
                 }
             })
             .collect()

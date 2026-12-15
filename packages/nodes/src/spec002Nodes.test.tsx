@@ -2,8 +2,8 @@ import type { ReactElement } from 'react';
 import type {
   AgentProfile,
   CreateAgentProfileRequest,
-  DetectedProvider,
   FlowRoleSlot,
+  HarnessCapabilities,
   HarnessOverview,
   SlotReadiness,
   UpdateAgentProfileRequest,
@@ -33,127 +33,64 @@ function renderInReactFlow(element: ReactElement): ReturnType<typeof render> {
   return render(<ReactFlowProvider>{element}</ReactFlowProvider>);
 }
 
-function makeProvidersFixture(): readonly DetectedProvider[] {
-  return [
-    {
-      id: 'ClaudeCode',
-      display_name: 'Claude Code',
-      binary_name: 'claude',
-      installed: true,
-      version: '2.1.0',
-      resolved_path: '/usr/local/bin/claude',
-      catalog_models: [
-        {
-          id: 'claude-opus-4-6',
-          label: 'Claude Opus 4.6',
-          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
-        },
-        {
-          id: 'claude-sonnet-4-6',
-          label: 'Claude Sonnet 4.6',
-          supported_efforts: ['Low', 'Medium', 'High'],
-        },
-        {
-          id: 'claude-haiku-4-5',
-          label: 'Claude Haiku 4.5',
-          supported_efforts: [],
-        },
-      ],
+const EMPTY_CAPABILITIES: HarnessCapabilities = {
+  structured_stream: false,
+  system_prompt: false,
+  resume: false,
+  fork: false,
+  reasoning_stream: false,
+  mcp: false,
+  sub_agents: false,
+  plan_windows: false,
+  list_models: false,
+  asset_generation: false,
+};
+
+function makeHarness(
+  harness_id: string,
+  display_name: string,
+  binary_name: string,
+  installed: boolean,
+  version: string | null = null,
+  models: HarnessOverview['descriptor']['models'] = [],
+): HarnessOverview {
+  return {
+    descriptor: {
+      harness_id,
+      harness_class: `${harness_id}Harness`,
+      display_name,
+      binary_name,
+      capabilities: EMPTY_CAPABILITIES,
+      commands: [],
+      models,
     },
-    {
-      id: 'Codex',
-      display_name: 'Codex',
-      binary_name: 'codex',
-      installed: false,
-      version: null,
-      resolved_path: null,
-      catalog_models: [
-        {
-          id: 'gpt-5.4',
-          label: 'GPT-5.4',
-          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
-        },
-      ],
+    detection: {
+      harness_id,
+      installed,
+      version,
+      resolved_path: installed ? `/usr/local/bin/${binary_name}` : null,
+      login: 'unknown',
     },
-    {
-      id: 'Antigravity',
-      display_name: 'Antigravity',
-      binary_name: 'agy',
-      installed: true,
-      version: '1.4.2',
-      resolved_path: '/usr/local/bin/agy',
-      catalog_models: [
-        {
-          id: 'gemini-3.1-pro',
-          label: 'Gemini 3.1 Pro',
-          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
-        },
-      ],
-    },
-    {
-      id: 'Pi',
-      display_name: 'Pi',
-      binary_name: 'pi',
-      installed: false,
-      version: null,
-      resolved_path: null,
-      catalog_models: [],
-    },
-    {
-      id: 'Hermes',
-      display_name: 'Hermes',
-      binary_name: 'hermes',
-      installed: false,
-      version: null,
-      resolved_path: null,
-      catalog_models: [],
-    },
-    {
-      id: 'OpenCode',
-      display_name: 'OpenCode',
-      binary_name: 'opencode',
-      installed: false,
-      version: null,
-      resolved_path: null,
-      catalog_models: [],
-    },
-  ];
+  };
 }
 
 function makeHarnessesFixture(): readonly HarnessOverview[] {
-  return makeProvidersFixture().map((provider) => ({
-    descriptor: {
-      harness_id: provider.id,
-      harness_class: `${provider.id}Harness`,
-      display_name: provider.display_name,
-      binary_name: provider.binary_name,
-      capabilities: {
-        structured_stream: false,
-        system_prompt: false,
-        resume: false,
-        fork: false,
-        reasoning_stream: false,
-        mcp: false,
-        sub_agents: false,
-        plan_windows: false,
-        list_models: false,
-        asset_generation: false,
-      },
-      commands: [],
-      models: provider.catalog_models.map((model) => ({
-        id: model.id,
-        label: model.label,
-        efforts: [...model.supported_efforts],
-      })),
-    },
-    detection: {
-      harness_id: provider.id,
-      installed: provider.installed,
-      version: provider.version ?? null,
-      resolved_path: provider.resolved_path ?? null,
-      login: 'unknown',
-    },
-  }));
+  return [
+    makeHarness('ClaudeCode', 'Claude Code', 'claude', true, '2.1.0', [
+      { id: 'claude-opus-4-6', label: 'Claude Opus 4.6', efforts: ['Low', 'Medium', 'High', 'Max'] },
+      { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', efforts: ['Low', 'Medium', 'High'] },
+      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', efforts: [] },
+    ]),
+    makeHarness('Codex', 'Codex', 'codex', false, null, [
+      { id: 'gpt-5.4', label: 'GPT-5.4', efforts: ['Low', 'Medium', 'High', 'Max'] },
+    ]),
+    makeHarness('Antigravity', 'Antigravity', 'agy', true, '1.4.2', [
+      { id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro', efforts: ['Low', 'Medium', 'High', 'Max'] },
+    ]),
+    makeHarness('Pi', 'Pi', 'pi', false),
+    makeHarness('Hermes', 'Hermes', 'hermes', false),
+    makeHarness('OpenCode', 'OpenCode', 'opencode', false),
+  ];
 }
 
 function makeAgentFixture(
@@ -243,7 +180,7 @@ function getSelectOptionValues(select: HTMLSelectElement): string[] {
 
 describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desktop baseline)', () => {
   it('AgentCard renders identicon, name, role, provider/model/effort pill, output badge, scope, and action callbacks', () => {
-    const providers = makeProvidersFixture();
+    const harnesses = makeHarnessesFixture();
     const agent = makeAgentFixture();
     const onEdit = vi.fn<(a: AgentProfile) => void>();
     const onDuplicate = vi.fn<(a: AgentProfile) => void>();
@@ -252,7 +189,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
     render(
       <AgentCard
         agent={agent}
-        providers={providers}
+        harnesses={harnesses}
         scopeLabel="Global"
         onEdit={onEdit}
         onDuplicate={onDuplicate}
@@ -297,7 +234,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
   });
 
   it('AgentCard renders amber "CLI Missing" badge when provider is uninstalled and omits actions in compact mode', () => {
-    const providers = makeProvidersFixture();
+    const harnesses = makeHarnessesFixture();
     const codexAgent = makeAgentFixture({
       id: 'agt_01JAGENT000000000000000002',
       name: 'Codex Reviewer',
@@ -325,7 +262,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
     render(
       <AgentCard
         agent={codexAgent}
-        providers={providers}
+        harnesses={harnesses}
         compact
         onEdit={onEdit}
       />,
@@ -628,7 +565,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
   });
 
   it('BaseFlowSlotNode renders slot picker, marks incompatible outputs, embeds compact AgentCard, shows issues & loop handles, and BaseFlowTerminalNode renders endpoints', () => {
-    const providers = makeProvidersFixture();
+    const harnesses = makeHarnessesFixture();
     const textAgent = makeAgentFixture({
       id: 'agt_01JTEXT0000000000000000001',
       name: 'Spec Author',
@@ -688,7 +625,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
           slot: developerSlot,
           assignedAgent: textAgent,
           availableAgents: [textAgent, codeAgentMissingCli],
-          providers,
+          harnesses,
           readiness: invalidReadiness,
           isLoopMember: true,
           onAssignAgent,
@@ -752,7 +689,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
             slot: developerSlot,
             assignedAgent: codeAgentMissingCli,
             availableAgents: [textAgent, codeAgentMissingCli],
-            providers,
+            harnesses,
             isLoopMember: false,
             onAssignAgent,
           })}
@@ -937,7 +874,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
   });
 
   it('BaseFlowSlotNode renders Single Agent "Any output" worker slot from unassigned to ready state', () => {
-    const providers = makeProvidersFixture();
+    const harnesses = makeHarnessesFixture();
     const readyAgent = makeAgentFixture();
     const workerSlot: FlowRoleSlot = {
       slot_key: 'worker',
@@ -956,7 +893,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
           slot: workerSlot,
           assignedAgent: null,
           availableAgents: [readyAgent],
-          providers,
+          harnesses,
           onAssignAgent,
         })}
       />,
@@ -978,7 +915,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
             slot: workerSlot,
             assignedAgent: readyAgent,
             availableAgents: [readyAgent],
-            providers,
+            harnesses,
             onAssignAgent,
           })}
         />
