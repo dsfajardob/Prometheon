@@ -95,13 +95,6 @@ const SECRET_PATTERNS: readonly string[] = [
 const GENERIC_SK_KEY_REGEX = /(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{8,}/;
 const SAFE_DEFINITION_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
-const BUILT_IN_FLOW_ORDER: readonly string[] = [
-  'tpl_software_factory',
-  'tpl_nano_banana_studio',
-  'tpl_code_qa_loop',
-  'tpl_direct_cli_harness',
-];
-
 function findSecretPatternMatches(rawText: string): readonly string[] {
   const hits: string[] = [];
   for (const pattern of SECRET_PATTERNS) {
@@ -233,18 +226,12 @@ export function agentConfigFileToProfile(
       category: config.category,
       archived: false,
       icon_glyph: config.icon_glyph ?? deriveIconGlyph(config.name),
-      icon_color: config.icon_color ?? '#64748b',
+      icon_color: config.icon_color ?? null,
       brain_write: config.category === 'Dev' || config.category === 'Product',
       stop_on_repeat: true,
       fallback_models: [...config.fallback_models],
       fallback_when_judging: config.fallback_when_judging,
-      quota_windows: [
-        {
-          label: '5h rolling window',
-          used_percent: 24,
-          reset_note: 'Resets in 3h',
-        },
-      ],
+      quota_windows: [],
       backing_kind: backingKind,
       harness_class: config.harness_class,
       config_file_path: isRawCli ? null : `agents/${config.agent_id}.json`,
@@ -904,8 +891,7 @@ function applyWorkspaceRepoPathOverride(
 export function loadBuiltInFlowConfigDefinitions(
   repoPath?: string,
 ): readonly FlowConfigFile[] {
-  const byId = new Map<string, FlowConfigFile>();
-  const extras: FlowConfigFile[] = [];
+  const configs: FlowConfigFile[] = [];
 
   for (const entry of BUNDLED_FLOW_DEFINITION_FILES) {
     const result = parseAndValidateFlowConfigJson(entry.rawJson);
@@ -914,25 +900,10 @@ export function loadBuiltInFlowConfigDefinitions(
         `Invalid bundled flow definition "${entry.fileName}": ${result.errors.join('; ')}`,
       );
     }
-    const resolvedConfig = applyWorkspaceRepoPathOverride(
-      result.config,
-      repoPath,
-    );
-    if (BUILT_IN_FLOW_ORDER.includes(resolvedConfig.flow_id)) {
-      byId.set(resolvedConfig.flow_id, resolvedConfig);
-    } else {
-      extras.push(resolvedConfig);
-    }
+    configs.push(applyWorkspaceRepoPathOverride(result.config, repoPath));
   }
 
-  const ordered: FlowConfigFile[] = [];
-  for (const flowId of BUILT_IN_FLOW_ORDER) {
-    const config = byId.get(flowId);
-    if (config !== undefined) {
-      ordered.push(config);
-    }
-  }
-  return [...ordered, ...extras];
+  return configs;
 }
 
 export function loadBuiltInFlowGraphTemplates(
