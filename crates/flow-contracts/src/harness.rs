@@ -109,7 +109,8 @@ pub struct HarnessCapabilities {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct HarnessDescriptor {
     pub harness_id: HarnessId,
-    pub class_name: String,
+    /// The harness class that implements this CLI, as agent and harness files name it.
+    pub harness_class: String,
     pub display_name: String,
     pub binary_name: String,
     pub capabilities: HarnessCapabilities,
@@ -200,8 +201,10 @@ pub struct ScratchFile {
 /// A command line ready to spawn. `program` is the binary name; the adapter resolves it to the
 /// detected path. Arguments are discrete and never pass through a shell.
 ///
-/// The adapter builds the environment in this order: the user's environment, then the
-/// harness's `clean_run_env()`, then `env` of this command line. Later steps win.
+/// The adapter builds the environment in this order: the user's environment (a CLI needs it
+/// to find the user's own login), without the variables the environment filter hides unless
+/// the agent's `env_names` keeps them; then the harness's `clean_run_env()`; then `env` of
+/// this command line. Later steps win.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct HarnessCommandLine {
     pub program: String,

@@ -38,8 +38,9 @@ export type AgentConfigFile = {
 	/**  Whether the agent picks up its earlier conversation or starts clean. Fresh when missing. */
 	context_mode?: ContextMode | null,
 	/**
-	 *  Names of environment variables the agent's process may see. Names only: the values
-	 *  come from the user's own environment when the run starts and are never stored.
+	 *  Names of environment variables the agent's process keeps even when the app's
+	 *  environment filter would hide them from agents. Names only: the values come from the
+	 *  user's own environment when the run starts and are never stored.
 	 */
 	env_names?: string[] | null,
 	/**  Position in lists. Files without it follow, ordered by id. */
@@ -103,8 +104,9 @@ export type AgentOverride = {
 	fallback_models?: string[] | null,
 	context_mode?: ContextMode | null,
 	/**
-	 *  Names of environment variables the agent's process may see. Names only: the values
-	 *  come from the user's own environment when the run starts and are never stored.
+	 *  Names of environment variables the agent's process keeps even when the app's
+	 *  environment filter would hide them from agents. Names only: the values come from the
+	 *  user's own environment when the run starts and are never stored.
 	 */
 	env_names?: string[] | null,
 };
@@ -436,6 +438,10 @@ export type DeliveryRecord = {
 	delivered_at_utc_ms: number,
 };
 
+/**
+ *  Superseded by `HarnessDetection` and `HarnessDescriptor` (`harness.rs`); removed with the
+ *  closed provider enum in task FND-13.
+ */
 export type DetectedProvider = {
 	id: CliProviderId,
 	display_name: string,
@@ -702,8 +708,10 @@ export type FlowRoundDef = {
 };
 
 /**
- *  How a flow runs as a session. Every field is optional; a session may change them for
- *  itself without touching the flow.
+ *  How a flow runs as a session. In a flow file every field is optional and a missing field
+ *  means "not set here". In a session's events the settings are resolved: every field is
+ *  present except `max_rounds`, where a missing value means there is no limit, and an empty
+ *  `auto_resolve_gates` means no gate resolves by itself.
  */
 export type FlowSettings = {
 	/**  Gates that resolve as approved without the user. */
@@ -872,8 +880,10 @@ export type HarnessCommandDef = {
  *  A command line ready to spawn. `program` is the binary name; the adapter resolves it to the
  *  detected path. Arguments are discrete and never pass through a shell.
  * 
- *  The adapter builds the environment in this order: the user's environment, then the
- *  harness's `clean_run_env()`, then `env` of this command line. Later steps win.
+ *  The adapter builds the environment in this order: the user's environment (a CLI needs it
+ *  to find the user's own login), without the variables the environment filter hides unless
+ *  the agent's `env_names` keeps them; then the harness's `clean_run_env()`; then `env` of
+ *  this command line. Later steps win.
  */
 export type HarnessCommandLine = {
 	program: string,
@@ -921,6 +931,10 @@ export type HarnessCommandSpec = {
 	label: string,
 	description: string,
 	cli_args_preview: string,
+	/**
+	 *  Whether the command can run outside the CLI's interactive session. The registry sets
+	 *  it to "has `args`"; the field goes away in task FND-14.
+	 */
 	supports_inline_run: boolean,
 	/**
 	 *  Arguments that run this command without a terminal, from the harness definition file.
@@ -963,7 +977,8 @@ export type HarnessDefinitionFile = {
  */
 export type HarnessDescriptor = {
 	harness_id: HarnessId,
-	class_name: string,
+	/**  The harness class that implements this CLI, as agent and harness files name it. */
+	harness_class: string,
 	display_name: string,
 	binary_name: string,
 	capabilities: HarnessCapabilities,
@@ -1277,8 +1292,8 @@ export type ProjectSettingsFile = {
 	/**  Folder inside the repository for those documents, when they are kept. */
 	documents_folder?: string | null,
 	/**
-	 *  Names of environment variables every agent of this project may see, added to each
-	 *  agent's own list. Names only.
+	 *  Names of environment variables every agent of this project keeps (see
+	 *  `AgentOverride::env_names`), added to each agent's own list. Names only.
 	 */
 	env_names?: string[] | null,
 };
@@ -1552,14 +1567,20 @@ export type SessionEvent = { type: "session_started"; flow_id: FlowId;
  */
 flow_hash: Blake3Hash; project_id?: ProjectId | null; 
 /**
- *  The settings in force: the flow's, with the project's and the session's changes.
- *  Every field is filled in, so a replay never depends on a default that code may
- *  change later.
+ *  The project settings file as it was when the session started (agent overrides,
+ *  switched-off nodes), kept among the workspace's assets. `None` when the project
+ *  has no settings file.
+ */
+project_settings_hash?: Blake3Hash | null; 
+/**
+ *  The settings in force: the flow's, with the project's and the session's changes,
+ *  resolved as `FlowSettings` describes, so a replay never depends on a default that
+ *  code may change later.
  */
 settings: FlowSettings } | 
 /**
  *  The user changed how the session runs (for example which gates resolve by themselves).
- *  `settings` replaces the earlier ones in full and has every field filled in.
+ *  `settings` replaces the earlier ones in full and is resolved the same way.
  */
 { type: "settings_changed"; settings: FlowSettings; by: Actor } | { type: "session_paused"; reason: PauseReason } | { type: "session_resumed"; by: Actor } | { type: "session_finished"; status: SessionStatus } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
 /**  A turn started running its step's part of the flow graph. */
@@ -1583,7 +1604,19 @@ folder_id: string; target_branch: string } | { type: "delivery_finished"; delive
  *  Tokens one agent invocation spent in total, recorded once when it ends. This is the
  *  figure usage views add up; `RunEvent::NodeTelemetry` is live progress and is not added.
  */
-{ type: "usage_recorded"; run_id: RunId; node_id: NodeId; harness_id: HarnessId; usage: TokenUsage; agent_id?: AgentId | null; model?: string | null };
+{ type: "usage_recorded"; run_id: RunId; node_id: NodeId; harness_id: HarnessId; usage: TokenUsage; agent_id?: AgentId | null; model?: string | null; cached_input_tokens?: number | null; reasoning_tokens?: number | null; 
+/**  The cost the CLI itself reported, in US dollars. */
+cost_usd?: number | null } | 
+/**
+ *  The harness named the conversation of an agent's run. An agent whose context mode is
+ *  resume continues it the next time it runs, also after a restart.
+ */
+{ type: "conversation_recorded"; run_id: RunId; node_id: NodeId; harness_id: HarnessId; conversation_id: string; agent_id?: AgentId | null } | 
+/**
+ *  The user changed one agent for this session only (the session layer of the overrides).
+ *  `changes` replaces any earlier change of the same agent in this session.
+ */
+{ type: "agent_override_changed"; agent_id: AgentId; changes: AgentOverride; by: Actor };
 
 export type SessionId = string;
 
