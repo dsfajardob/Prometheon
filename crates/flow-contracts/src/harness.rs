@@ -399,6 +399,24 @@ pub enum HarnessReportSection {
     },
 }
 
+/// Request body to preview the command line a harness class builds for one invocation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct InvocationPreviewRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<EffortId>,
+    pub system_prompt: String,
+    pub prompt: String,
+}
+
+/// The command line a harness class builds for a previewed invocation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct InvocationPreview {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
 /// Request body to run one personalized command of a harness for real.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct RunHarnessCommandRequest {

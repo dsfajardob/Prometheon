@@ -14,6 +14,8 @@ import type {
   HarnessCommandReport,
   HarnessId,
   HarnessOverview,
+  InvocationPreview,
+  InvocationPreviewRequest,
   OutputContract,
   OutputKind,
   PlanQuotaWindow,
@@ -90,7 +92,53 @@ export const AGENT_PROMPT_VARIABLES: readonly string[] = [
 
 const CUSTOM_MODEL_SENTINEL = '__custom__';
 const DEFAULT_TIMEOUT_SECS = 1800;
+const COMMAND_PREVIEW_DEBOUNCE_MS = 150;
 const STRICT_NON_NEG_INT_RE = /^\d+$/;
+
+type CommandPreviewError =
+  | { readonly kind: 'offline' }
+  | { readonly kind: 'daemon'; readonly message: string };
+
+interface CommandPreviewState {
+  readonly preview: InvocationPreview | null;
+  readonly error: CommandPreviewError | null;
+}
+
+type EffectiveCommandPreview =
+  | { readonly status: 'offline' }
+  | { readonly status: 'loading' }
+  | { readonly status: 'error'; readonly message: string }
+  | { readonly status: 'ready'; readonly preview: InvocationPreview };
+
+const INITIAL_COMMAND_PREVIEW_STATE: CommandPreviewState = {
+  preview: null,
+  error: null,
+};
+
+function classifyCommandPreviewError(err: unknown): CommandPreviewError {
+  if (err instanceof TypeError) {
+    return { kind: 'offline' };
+  }
+  if (err instanceof Error) {
+    const message = err.message.trim();
+    if (message.length > 0) {
+      return { kind: 'daemon', message };
+    }
+  }
+  return { kind: 'daemon', message: 'Command preview failed.' };
+}
+
+function formatInvocationPreview(preview: InvocationPreview): string {
+  return [preview.program, ...preview.args]
+    .map((token) =>
+      token.length === 0
+        ? "''"
+        : /[\s"'\\]/.test(token)
+          ? JSON.stringify(token)
+          : token,
+    )
+    .join(' ');
+}
 
 const CUSTOM_FRAMEWORK_OPTIONS: readonly NativeSelectOption[] = [
   { value: 'Python', label: 'Python' },
@@ -198,6 +246,12 @@ export interface AgentProfileFormProps {
         harnessId: HarnessId,
         req: RunHarnessCommandRequest,
       ) => Promise<HarnessCommandReport>)
+    | undefined;
+  readonly onPreviewHarnessInvocation?:
+    | ((
+        harnessId: HarnessId,
+        req: InvocationPreviewRequest,
+      ) => Promise<InvocationPreview>)
     | undefined;
   readonly configDocument?: AgentConfigFileDocument | null | undefined;
   readonly availableFallbackModels?: readonly string[] | undefined;
@@ -819,6 +873,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     onCancel,
     onDelete,
     onExecuteHarnessCommand,
+    onPreviewHarnessInvocation,
     configDocument,
     availableFallbackModels,
     librarySkills = [],
@@ -857,6 +912,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     readonly summary: string;
   } | null>(null);
   const [isConfigJsonOpen, setIsConfigJsonOpen] = useState<boolean>(false);
+  const [isCommandPreviewOpen, setIsCommandPreviewOpen] =
+    useState<boolean>(false);
   const [runningHarnessCmd, setRunningHarnessCmd] = useState<string | null>(
     null,
   );
@@ -865,6 +922,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const [harnessCommandError, setHarnessCommandError] = useState<string | null>(
     null,
   );
+  const [commandPreviewState, setCommandPreviewState] =
+    useState<CommandPreviewState>(INITIAL_COMMAND_PREVIEW_STATE);
 
   const hasOpenPopover =
     isPicturePickerOpen ||
@@ -903,9 +962,11 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     setIsVersionsOpen(false);
     setTestResult(null);
     setIsConfigJsonOpen(false);
+    setIsCommandPreviewOpen(false);
     setRunningHarnessCmd(null);
     setHarnessCommandOutput(null);
     setHarnessCommandError(null);
+    setCommandPreviewState(INITIAL_COMMAND_PREVIEW_STATE);
   } else if (lastHarnesses !== harnesses) {
     setLastHarnesses(harnesses);
     if (isEditing && values.provider !== '' && values.isCustomModel) {
@@ -1121,6 +1182,9 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     });
     setHarnessCommandOutput(null);
     setHarnessCommandError(null);
+    setCommandPreviewState((prev) =>
+      prev.error !== null ? { preview: prev.preview, error: null } : prev,
+    );
     clearLocalErrors(['runtime.provider', 'runtime.model', 'runtime.effort']);
   }
 
@@ -1384,6 +1448,65 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     values.agentKind === 'cli_harness' && values.provider !== ''
       ? values.provider
       : null;
+
+  useEffect((): (() => void) | undefined => {
+    if (
+      !isCommandPreviewOpen ||
+      activeProvider === null ||
+      onPreviewHarnessInvocation === undefined
+    ) {
+      return undefined;
+    }
+    let cancelled = false;
+    const trimmedModel = effectiveModel.trim();
+    const timer = setTimeout((): void => {
+      setCommandPreviewState((prev) =>
+        prev.error !== null ? { preview: prev.preview, error: null } : prev,
+      );
+      void onPreviewHarnessInvocation(activeProvider, {
+        model: trimmedModel.length > 0 ? trimmedModel : null,
+        effort: resolvedEffortValue,
+        system_prompt: values.systemPrompt,
+        prompt: values.mainPrompt,
+      })
+        .then((preview) => {
+          if (!cancelled) {
+            setCommandPreviewState({ preview, error: null });
+          }
+        })
+        .catch((err: unknown): void => {
+          if (!cancelled) {
+            setCommandPreviewState({
+              preview: null,
+              error: classifyCommandPreviewError(err),
+            });
+          }
+        });
+    }, COMMAND_PREVIEW_DEBOUNCE_MS);
+    return (): void => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    isCommandPreviewOpen,
+    activeProvider,
+    effectiveModel,
+    resolvedEffortValue,
+    values.systemPrompt,
+    values.mainPrompt,
+    onPreviewHarnessInvocation,
+  ]);
+
+  const effectiveCommandPreview: EffectiveCommandPreview =
+    onPreviewHarnessInvocation === undefined || activeProvider === null
+      ? { status: 'offline' }
+      : commandPreviewState.error !== null
+        ? commandPreviewState.error.kind === 'offline'
+          ? { status: 'offline' }
+          : { status: 'error', message: commandPreviewState.error.message }
+        : commandPreviewState.preview !== null
+          ? { status: 'ready', preview: commandPreviewState.preview }
+          : { status: 'loading' };
 
   const backingKind: AgentBackingKind =
     configDocument?.backing_kind ??
@@ -2428,23 +2551,83 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                   ) : null}
                 </div>
 
-                {backingKind !== 'CliHarnessClass' ? (
+                <div className="flex flex-wrap items-center gap-1.5">
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
-                    testId="agent-toggle-config-json"
+                    testId="agent-toggle-command-preview"
                     onClick={(): void => {
-                      setIsConfigJsonOpen((prev) => !prev);
+                      if (!isCommandPreviewOpen) {
+                        setCommandPreviewState((prev) =>
+                          prev.error !== null
+                            ? { preview: prev.preview, error: null }
+                            : prev,
+                        );
+                      }
+                      setIsCommandPreviewOpen((prev) => !prev);
                     }}
                   >
-                    <Code2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <Terminal
+                      className="h-3.5 w-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
                     <span>
-                      {isConfigJsonOpen ? 'Hide Config JSON' : 'View Config JSON'}
+                      {isCommandPreviewOpen
+                        ? 'Hide Command Preview'
+                        : 'View Command Preview'}
                     </span>
                   </Button>
-                ) : null}
+                  {backingKind !== 'CliHarnessClass' ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      testId="agent-toggle-config-json"
+                      onClick={(): void => {
+                        setIsConfigJsonOpen((prev) => !prev);
+                      }}
+                    >
+                      <Code2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        {isConfigJsonOpen ? 'Hide Config JSON' : 'View Config JSON'}
+                      </span>
+                    </Button>
+                  ) : null}
+                </div>
               </div>
+
+              {isCommandPreviewOpen ? (
+                <pre
+                  data-testid="agent-invocation-preview"
+                  className={joinClassNames(
+                    'min-h-10 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono text-[11px] leading-relaxed',
+                    effectiveCommandPreview.status === 'ready'
+                      ? 'text-foreground'
+                      : effectiveCommandPreview.status === 'error'
+                        ? 'text-status-error'
+                        : 'text-muted-foreground',
+                  )}
+                >
+                  {effectiveCommandPreview.status === 'ready' ? (
+                    <span data-testid="agent-invocation-preview-command">
+                      {formatInvocationPreview(effectiveCommandPreview.preview)}
+                    </span>
+                  ) : effectiveCommandPreview.status === 'loading' ? (
+                    <span data-testid="agent-invocation-preview-loading">
+                      Loading command preview...
+                    </span>
+                  ) : effectiveCommandPreview.status === 'error' ? (
+                    <span data-testid="agent-invocation-preview-error">
+                      {effectiveCommandPreview.message}
+                    </span>
+                  ) : (
+                    <span data-testid="agent-invocation-preview-offline">
+                      Command preview unavailable while the daemon is offline.
+                    </span>
+                  )}
+                </pre>
+              ) : null}
 
               {isConfigJsonOpen && previewConfigJson.length > 0 ? (
                 <pre

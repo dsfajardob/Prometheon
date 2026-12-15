@@ -23,6 +23,7 @@ pub mod runner;
 
 pub use classes::{
     AntigravityHarness, ClaudeCodeHarness, CodexHarness, HermesHarness, OpenCodeHarness, PiHarness,
+    preview_invocation,
 };
 pub use command_runner::{
     DEFAULT_COMMAND_TIMEOUT, MAX_COMMAND_STREAM_BYTES, RunHarnessCommandError,

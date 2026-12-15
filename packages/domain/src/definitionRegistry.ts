@@ -27,7 +27,6 @@ import {
   BUNDLED_SESSION_DEFINITION_FILES,
 } from './generatedDefinitions';
 import { parseAgentConfigFile, parseFlowConfigFile } from './harnessApiClient';
-import { formatUnknownHarnessLabel, getHarnessClass } from './harnessClasses';
 import { isFlowCardProducing } from './kanbanRules';
 import { formatValidationError, validateFlowGraph } from './validation';
 import {
@@ -1030,8 +1029,14 @@ interface RegisteredAgentEntry {
   readonly isBuiltIn: boolean;
 }
 
+function formatUnknownHarnessLabel(provider: HarnessId): string {
+  const trimmed = provider.trim();
+  return trimmed.length > 0 ? `Unknown harness (${trimmed})` : 'Unknown harness';
+}
+
 function buildExportableAgentConfigFile(
   agent: AgentProfile,
+  harnessDef?: HarnessDefinitionFile,
 ): AgentConfigFile | null {
   if (agent.ui_meta?.backing_kind === 'CliHarnessClass') {
     return null;
@@ -1040,14 +1045,11 @@ function buildExportableAgentConfigFile(
     return null;
   }
 
-  const harness = getHarnessClass(agent.runtime.provider);
   const harnessClass =
     agent.ui_meta?.harness_class ??
-    harness?.className ??
+    harnessDef?.harness_class ??
     formatUnknownHarnessLabel(agent.runtime.provider);
-  const capabilities = [
-    ...(agent.ui_meta?.capabilities ?? harness?.capabilities ?? []),
-  ];
+  const capabilities = [...(agent.ui_meta?.capabilities ?? [])];
 
   return {
     schema_version: 1,
@@ -1323,7 +1325,12 @@ export function createDefinitionRegistry(): DefinitionRegistry {
     },
 
     exportAgentJson(agent: AgentProfile): string | null {
-      const config = buildExportableAgentConfigFile(agent);
+      ensureHarnessesLoaded();
+      const harnessDef =
+        agent.runtime.runtime_kind === 'cli_harness'
+          ? harnessesById.get(agent.runtime.provider)
+          : undefined;
+      const config = buildExportableAgentConfigFile(agent, harnessDef);
       if (config === null) {
         return null;
       }
