@@ -1,18 +1,25 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use async_trait::async_trait;
 use thiserror::Error;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AgentId, AssetHandle, AssetKind, Blake3Hash, CliProviderId, DetectedProvider, EffortLevel,
-    ExecuteHarnessCommandResponse, FlowConfigFile, FlowGraph, FlowNode, FlowValue, GitSnapshot,
-    HarnessClassDescriptor, HarnessCommandSpec, NodeId, PortId, QuotaStatus, RawLogChunk,
-    RunEvent, RunId, TokenUsage,
+    AgentId, AgentInvocation, AgentToolCall, AgentToolName, AgentToolResult, AssetHandle,
+    AssetKind, Blake3Hash, CardId, CardWorktree, CliProviderId, DeliverRequest, DeliveryOutcome,
+    DeliveryRecord, DetectedProvider, DiffSummary, EffortLevel, EnvChanges, EventFilter,
+    ExecuteHarnessCommandResponse, FlowConfigFile, FlowGraph, FlowNode, FlowValue, GitIdentity,
+    GitSnapshot, HarnessCapabilities, HarnessClassDescriptor, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessId, HarnessReportSection,
+    HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
+    OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent,
+    RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource,
+    TakeBackOutcome, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring,
 };
 
 #[derive(Debug, Error)]
@@ -82,6 +89,10 @@ pub trait AssetStore: Send + Sync {
     async fn materialize(&self, hash: &Blake3Hash, dest_path: &Path) -> ContractResult<()>;
 }
 
+/// The earlier shape of what an adapter runs: a binary, argument templates and a prompt
+/// template. Task FND-16 replaces those three fields with the `HarnessCommandLine` a harness
+/// class built and adds the run's tool access (`ToolWiring` and its `RunTicket`), which is
+/// the only typed path for a ticket into a process. Until then no ticket is issued.
 #[derive(Clone, Debug)]
 pub struct HarnessRequest {
     pub run_id: RunId,
@@ -142,9 +153,172 @@ pub trait NodeExecutor: Send + Sync {
     async fn execute(&self, req: NodeExecutionRequest) -> ContractResult<NodeExecutionResult>;
 }
 
+/// Finds the executor of a node. The coordinator runs every node through this lookup, so a new
+/// node kind is a new executor, not a new branch in the scheduler.
+pub trait NodeExecutorRegistry: Send + Sync {
+    /// `None` means no executor is registered for this kind; the graph must fail validation
+    /// before it runs.
+    fn executor_for(&self, kind: &NodeKind) -> Option<Arc<dyn NodeExecutor>>;
+}
+
+/// Judges a submitted output against its contract. Pure: everything that needs I/O arrives
+/// in the context as evidence. One implementation per `OutputKind`.
+pub trait OutputCheck: Send + Sync {
+    fn kind(&self) -> OutputKind;
+
+    fn check(&self, ctx: &OutputCheckContext) -> OutputCheckResult;
+}
+
 #[async_trait]
 pub trait RunEventSink: Send + Sync {
     async fn emit(&self, event: RunEvent);
+}
+
+/// The durable event log of one workspace, kept in that workspace's store. An event is
+/// stored, and so has its `seq`, before any subscriber sees it; a client that reconnects
+/// replays from the last `seq` it saw.
+///
+/// There is one writer, so subscribers receive events in `seq` order. To miss nothing, a
+/// client subscribes first, then replays from the last `seq` it saw, then ignores any live
+/// event whose `seq` it already has. `seq` counts per workspace: a client that follows
+/// several workspaces subscribes to each and remembers the last `seq` of each.
+#[async_trait]
+pub trait EventStore: Send + Sync {
+    async fn append(&self, event: NewEvent) -> ContractResult<StoredEvent>;
+
+    /// Live events, each sent after it was stored.
+    fn subscribe(&self) -> broadcast::Receiver<StoredEvent>;
+
+    /// Events with `seq` greater than `since_seq` that match the filter, oldest first, at most
+    /// `limit` of them.
+    async fn replay(
+        &self,
+        filter: &EventFilter,
+        since_seq: u64,
+        limit: u32,
+    ) -> ContractResult<Vec<StoredEvent>>;
+
+    /// The `seq` of the newest stored event, or 0 when the log is empty.
+    async fn last_seq(&self) -> ContractResult<u64>;
+}
+
+/// Carries out what the session engine decided. This is the imperative shell of a session:
+/// each command it runs shows up in the log as the events of what happened.
+///
+/// A command that cannot be carried out (Git refused, a process would not start) is recorded
+/// as an event too, so the session shows why it stopped. `Err` is only for the case where the
+/// log itself could not be written.
+#[async_trait]
+pub trait SessionCommandRunner: Send + Sync {
+    async fn run(&self, session_id: &SessionId, command: SessionCommand) -> ContractResult<()>;
+}
+
+/// Local Git delivery: session branches, card worktrees, merging a card and putting the
+/// session's work into the user's branch. No remotes and no hosting services.
+#[async_trait]
+pub trait DeliveryDriver: Send + Sync {
+    /// The identity Git commits with in this repository, or `None` when none is configured.
+    async fn identity(&self, repo: &Path) -> ContractResult<Option<GitIdentity>>;
+
+    /// Creates the session's branch from `base_branch`, or returns it when it exists.
+    async fn ensure_session_branch(
+        &self,
+        repo: &Path,
+        session_id: &SessionId,
+        base_branch: &str,
+    ) -> ContractResult<SessionBranch>;
+
+    /// The isolated checkout for one card, branched from the session branch, created at
+    /// `dest`. The caller takes `dest` from `WorkspacePaths::card_worktree`, so the driver
+    /// never decides where work is kept. Returns the existing checkout when `dest` has one.
+    async fn card_worktree(
+        &self,
+        repo: &Path,
+        session_branch: &SessionBranch,
+        card_id: &CardId,
+        dest: &Path,
+    ) -> ContractResult<CardWorktree>;
+
+    /// Removes a card's checkout once its work is merged or abandoned. Its branch stays.
+    async fn remove_card_worktree(
+        &self,
+        repo: &Path,
+        worktree: &CardWorktree,
+    ) -> ContractResult<()>;
+
+    async fn diff(&self, repo: &Path, base: &str, head: &str) -> ContractResult<DiffSummary>;
+
+    async fn merge_card(&self, req: &MergeCardRequest) -> ContractResult<MergeOutcome>;
+
+    /// Never leaves the target branch half changed: a conflict or a refusal changes nothing.
+    async fn deliver(&self, req: &DeliverRequest) -> ContractResult<DeliveryOutcome>;
+
+    /// Puts the target branch back where it was before this delivery, unless the branch has
+    /// moved since or its checkout has uncommitted changes.
+    async fn take_back(&self, record: &DeliveryRecord) -> ContractResult<TakeBackOutcome>;
+}
+
+/// Answers the tool calls agents make while they run.
+#[async_trait]
+pub trait AgentToolService: Send + Sync {
+    /// A ticket for one run. Kept in memory only and never written to disk.
+    fn issue_ticket(&self, caller: ToolCaller) -> RunTicket;
+
+    /// Ends a ticket. Called when its run ends, however it ends.
+    fn revoke_ticket(&self, ticket: &RunTicket);
+
+    /// A call the caller is not allowed, or with an unknown ticket, is answered with
+    /// `AgentToolResult::Refused`. A question whose answer is not there yet is answered with
+    /// `AgentToolResult::Pending`. `Err` is for failures of the service itself.
+    async fn call(
+        &self,
+        ticket: &RunTicket,
+        call: AgentToolCall,
+    ) -> ContractResult<AgentToolResult>;
+}
+
+/// One way for a running CLI to reach the tool service (an MCP helper, a helper on `PATH`).
+pub trait AgentToolTransport: Send + Sync {
+    fn name(&self) -> &'static str;
+
+    /// Whether a harness with these capabilities can use this transport.
+    fn supports(&self, capabilities: &HarnessCapabilities) -> bool;
+
+    /// Pure. How a run reaches the tool service through this transport. It never sees the
+    /// ticket: it names the variable, and the adapter sets the value on the process it spawns.
+    fn wiring(&self, endpoint: &ToolEndpoint, tools: &[AgentToolName]) -> ToolWiring;
+}
+
+/// Keeps the computer awake for as long as it lives. The computer may sleep again when every
+/// guard has been dropped.
+pub trait KeepAwakeGuard: Send + Sync {}
+
+/// A started process together with everything it started.
+pub trait ProcessTree: Send + Sync {
+    /// Ends all of it.
+    fn kill(&self) -> ContractResult<()>;
+}
+
+/// What the app asks of the operating system. One implementation per OS.
+pub trait PlatformServices: Send + Sync {
+    /// Prepares a command so that everything it starts can be ended together (its own process
+    /// group on Unix). Called before the command is spawned.
+    fn isolate(&self, command: &mut std::process::Command);
+
+    /// Takes hold of a process right after it was spawned from an isolated command (on
+    /// Windows this is where it joins a job object). The handle ends the whole tree.
+    fn adopt(&self, child_pid: u32) -> ContractResult<Box<dyn ProcessTree>>;
+
+    fn notify(&self, title: &str, body: &str) -> ContractResult<()>;
+
+    /// Opens a file or folder with the user's default app.
+    fn open_path(&self, path: &Path) -> ContractResult<()>;
+
+    /// Opens an address in the user's browser.
+    fn open_url(&self, url: &str) -> ContractResult<()>;
+
+    /// Keeps the computer from sleeping while the returned guard lives.
+    fn keep_awake(&self) -> ContractResult<Box<dyn KeepAwakeGuard>>;
 }
 
 #[async_trait]
@@ -196,6 +370,118 @@ pub trait CliHarnessBackend: Send + Sync {
         extra_args: Option<&str>,
         resolved_binary: Option<&Path>,
     ) -> ContractResult<ExecuteHarnessCommandResponse>;
+
+    // ── The harness contract of IMPLEMENTATION_PLAN.md §2.3 ──────────────────────────────
+    // Each method has a default so a harness class can adopt them one at a time. The methods
+    // above this line are the earlier surface; tasks FND-10 to FND-14 move every caller to the
+    // ones below and then delete it.
+
+    /// The open id of this harness. Agent definitions name it and the registry is keyed by it.
+    fn harness_id(&self) -> HarnessId {
+        HarnessId::from(self.provider_id())
+    }
+
+    /// What this class implements. Callers branch on these flags, never on the harness id.
+    fn harness_capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities::default()
+    }
+
+    /// Pure. The command line of one agent run. This is the only place that knows this CLI's
+    /// flags.
+    fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
+        HarnessCommandLine {
+            program: self.binary_name().to_owned(),
+            args: self.build_agent_invocation_args(
+                invocation.model.as_deref().unwrap_or_default(),
+                invocation.effort,
+                &invocation.system_prompt,
+                &invocation.prompt,
+                &[],
+            ),
+            ..HarnessCommandLine::default()
+        }
+    }
+
+    /// Pure. The meaning of one line this CLI printed during a run. A line of a structured
+    /// kind the class does not map must come back as `HarnessStreamEvent::Unknown`. The raw
+    /// line reaches the run log either way, so returning nothing hides nothing.
+    fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
+        match source {
+            StreamSource::Stdout => vec![HarnessStreamEvent::Text {
+                text: line.to_owned(),
+            }],
+            StreamSource::Stderr => Vec::new(),
+        }
+    }
+
+    /// Pure. The command line that runs one personalized command for real, or `None` when the
+    /// command cannot run outside the CLI's interactive session. `spec` comes from the harness
+    /// definition file; `extra_args` come from the user and stay discrete arguments.
+    fn command_invocation(
+        &self,
+        spec: &HarnessCommandSpec,
+        extra_args: &[String],
+    ) -> Option<HarnessCommandLine> {
+        let args = spec.args.as_ref().filter(|_| spec.supports_inline_run)?;
+        Some(HarnessCommandLine {
+            program: self.binary_name().to_owned(),
+            args: args.iter().chain(extra_args).cloned().collect(),
+            ..HarnessCommandLine::default()
+        })
+    }
+
+    /// The names this class accepts in `HarnessCommandSpec::output_parser`. The definition
+    /// loader rejects a harness file that names any other.
+    fn output_parsers(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Pure. Reads what a personalized command printed. An empty list means the class could
+    /// not read it and the output is shown as printed.
+    fn parse_command_output(
+        &self,
+        _spec: &HarnessCommandSpec,
+        _output: &HarnessCommandOutput,
+    ) -> Vec<HarnessReportSection> {
+        Vec::new()
+    }
+
+    /// Environment changes that keep every run of this CLI independent of the user's
+    /// interactive setup (colors, pagers, update checks). The adapter applies them before the
+    /// `env` of the command line being run.
+    fn clean_run_env(&self) -> EnvChanges {
+        EnvChanges::default()
+    }
+
+    /// A cheap command that tells whether the user is signed in to this CLI. `None` when the
+    /// CLI offers no such command.
+    fn login_probe(&self) -> Option<HarnessCommandLine> {
+        None
+    }
+
+    /// Pure. Reads the output of `login_probe`.
+    fn parse_login_probe(&self, _output: &HarnessCommandOutput) -> LoginState {
+        LoginState::Unknown
+    }
+}
+
+/// The single source of harnesses. Built once from the harness classes and their definition
+/// files; every list of harnesses and every lookup by id goes through it.
+pub trait HarnessRegistry: Send + Sync {
+    fn get(&self, id: &HarnessId) -> Option<Arc<dyn CliHarnessBackend>>;
+
+    /// Every registered harness, in a stable order.
+    fn all(&self) -> Vec<Arc<dyn CliHarnessBackend>>;
+
+    /// The class's identity and capabilities merged with its definition file.
+    fn descriptor(&self, id: &HarnessId) -> Option<HarnessDescriptor>;
+
+    fn descriptors(&self) -> Vec<HarnessDescriptor> {
+        self.all()
+            .iter()
+            .filter_map(|harness| self.descriptor(&harness.harness_id()))
+            .collect()
+    }
 }
 
 /// Pure-code flow engine interface separating flow compilation/execution functionality
