@@ -4,7 +4,6 @@ import type {
   AgentProfile,
   BrowseDirectoryResponse,
   CheckDirectoryResponse,
-  DetectedProvider,
   EdgeInteraction,
   EdgeKind,
   FlowConfigFile,
@@ -13,6 +12,7 @@ import type {
   FlowNode,
   FlowSummary,
   FlowTemplateId,
+  HarnessOverview,
   PluginRegistry,
   Project,
   ProjectId,
@@ -348,21 +348,24 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         // Silent on initial boot if daemon is offline.
       });
 
-    let providersBootError: string | null = null;
+    let harnessesBootError: string | null = null;
     let agentsBootError: string | null = null;
-    const silentAgentsClient: Spec002ApiClient = {
-      ...resolvedSpec002Client,
-      getProviders: async (refresh?: boolean): Promise<DetectedProvider[]> => {
+    const silentHarnessClient: HarnessConfigApiClient = {
+      ...resolvedHarnessClient,
+      listHarnesses: async (): Promise<HarnessOverview[]> => {
         try {
-          return await resolvedSpec002Client.getProviders(refresh);
+          return await resolvedHarnessClient.listHarnesses();
         } catch (err: unknown) {
-          providersBootError =
+          harnessesBootError =
             err instanceof Error
               ? err.message
               : 'An unexpected error occurred.';
           throw err;
         }
       },
+    };
+    const silentAgentsClient: Spec002ApiClient = {
+      ...resolvedSpec002Client,
       listAgents: async (projectId?: ProjectId): Promise<AgentProfile[]> => {
         try {
           return await resolvedSpec002Client.listAgents(projectId);
@@ -377,14 +380,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     };
 
     void Promise.all([
-      useAgentRosterStore.getState().loadProviders(silentAgentsClient),
+      useAgentRosterStore.getState().loadHarnesses(silentHarnessClient),
       useAgentRosterStore.getState().loadAgents(silentAgentsClient),
     ])
       .then(async () => {
         const currentError = useAgentRosterStore.getState().errorMessage;
         if (
           currentError !== null &&
-          (currentError === providersBootError ||
+          (currentError === harnessesBootError ||
             currentError === agentsBootError) &&
           Object.keys(useAgentRosterStore.getState().fieldErrors).length === 0
         ) {

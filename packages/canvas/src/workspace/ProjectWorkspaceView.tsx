@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AgentProfile,
-  DetectedProvider,
+  HarnessOverview,
   Project,
   ProjectFlowView,
   ProjectSpecDetail,
@@ -45,12 +45,12 @@ export interface ProjectWorkspaceViewProps {
   readonly onBackToProjects: () => void;
   readonly projectFlows: readonly ProjectFlowView[];
   readonly agents: readonly AgentProfile[];
-  readonly providers: readonly DetectedProvider[];
+  readonly harnesses: readonly HarnessOverview[];
   readonly specs: readonly ProjectSpecSummary[];
   readonly activeSpecDetail: ProjectSpecDetail | null;
   readonly includeArchivedSpecs: boolean;
   readonly loadingWorkspace?: boolean | undefined;
-  readonly loadingProviders?: boolean | undefined;
+  readonly loadingHarnesses?: boolean | undefined;
   readonly loadingAgents?: boolean | undefined;
   readonly savingProject?: boolean | undefined;
   readonly projectErrorMessage?: string | null | undefined;
@@ -62,7 +62,7 @@ export interface ProjectWorkspaceViewProps {
   readonly onAssignFlowSlot: FlowsTabProps['onAssignSlot'];
   readonly onRunSingleAgentFlow: FlowsTabProps['onRunSingleAgentFlow'];
   readonly onOpenRun?: FlowsTabProps['onOpenRun'];
-  readonly onRefreshProviders: AgentsTabProps['onRefreshProviders'];
+  readonly onRefreshHarnesses: AgentsTabProps['onRefreshHarnesses'];
   readonly onCreateAgent: AgentsTabProps['onCreateAgent'];
   readonly onUpdateAgent: AgentsTabProps['onUpdateAgent'];
   readonly onDuplicateAgent: AgentsTabProps['onDuplicateAgent'];
@@ -131,12 +131,12 @@ export function ProjectWorkspaceView(
     onBackToProjects,
     projectFlows,
     agents,
-    providers,
+    harnesses,
     specs,
     activeSpecDetail,
     includeArchivedSpecs,
     loadingWorkspace,
-    loadingProviders,
+    loadingHarnesses,
     loadingAgents,
     savingProject,
     projectErrorMessage,
@@ -148,7 +148,7 @@ export function ProjectWorkspaceView(
     onAssignFlowSlot,
     onRunSingleAgentFlow,
     onOpenRun,
-    onRefreshProviders,
+    onRefreshHarnesses,
     onCreateAgent,
     onUpdateAgent,
     onDuplicateAgent,
@@ -192,7 +192,7 @@ export function ProjectWorkspaceView(
             project={project}
             projectFlows={projectFlows}
             agents={agents}
-            providers={providers}
+            harnesses={harnesses}
             specs={specs}
             loading={loadingWorkspace}
             errorMessage={projectErrorMessage}
@@ -210,11 +210,18 @@ export function ProjectWorkspaceView(
             projectId={project.id}
             projectName={project.name}
             agents={agents}
-            loadingProviders={loadingProviders}
+            harnesses={
+              harnesses.length > 0 ||
+              loadingHarnesses === true ||
+              harnessClient === undefined
+                ? harnesses
+                : undefined
+            }
+            loadingHarnesses={loadingHarnesses}
             loadingAgents={loadingAgents}
             errorMessage={agentErrorMessage}
             fieldErrors={agentFieldErrors}
-            onRefreshProviders={onRefreshProviders}
+            onRefreshHarnesses={onRefreshHarnesses}
             onCreateAgent={onCreateAgent}
             onUpdateAgent={onUpdateAgent}
             onDuplicateAgent={onDuplicateAgent}

@@ -18,10 +18,11 @@ use axum::{
 };
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, ApiErrorResponse,
-    CliProviderDetector, CreateAgentProfileRequest, DetectedProvider, EdgeInteraction, EdgeKind,
-    EffortId, FlowConfigFileDocument, FlowEdge, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode,
-    FlowNodeUiMeta, FlowRoundDef, FlowTurnDef, FlowValue, GitSnapshot, HarnessId, HarnessRegistry,
-    NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract, OutputKind, PortId,
+    CliProviderDetector, CreateAgentProfileRequest, EdgeInteraction, EdgeKind, EffortId,
+    FlowConfigFileDocument, FlowEdge, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode, FlowNodeUiMeta,
+    FlowRoundDef, FlowTurnDef, FlowValue, GitSnapshot, HarnessDetection, HarnessId,
+    HarnessRegistry, LoginState, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract,
+    OutputKind, PortId,
     RunDetailsResponse, RunStatus, StartRunResponse, StepId, ToolPermissions,
     UpdateAgentProfileRequest, ValidationError, default_ports_for_kind, ports,
 };
@@ -45,21 +46,19 @@ struct FakeCliDetector {
 
 #[async_trait]
 impl CliProviderDetector for FakeCliDetector {
-    async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
+    async fn detect(&self) -> Vec<HarnessDetection> {
         DefaultHarnessRegistry::default()
             .descriptors()
             .into_iter()
             .map(|desc| {
                 let ext = if cfg!(windows) { ".cmd" } else { "" };
                 let bin_path = self.bin_dir.join(format!("{}{ext}", desc.binary_name));
-                DetectedProvider {
-                    id: desc.harness_id,
-                    display_name: desc.display_name,
-                    binary_name: desc.binary_name,
+                HarnessDetection {
+                    harness_id: desc.harness_id,
                     installed: true,
                     version: Some("1.0.0-fake".to_owned()),
                     resolved_path: Some(bin_path),
-                    catalog_models: Vec::new(),
+                    login: LoginState::Unknown,
                 }
             })
             .collect()

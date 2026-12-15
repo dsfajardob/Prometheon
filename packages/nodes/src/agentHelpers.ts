@@ -2,7 +2,6 @@ import type {
   AgentCategory,
   AgentProfile,
   AgentUiMetadata,
-  DetectedProvider,
   EffortId,
   HarnessCommandSpec,
   HarnessDescriptor,
@@ -15,29 +14,6 @@ import type {
 export interface OutputKindBadgeStyle {
   readonly label: string;
   readonly className: string;
-}
-
-export type HarnessSource = HarnessOverview | DetectedProvider;
-
-export interface HarnessModelOption {
-  readonly id: string;
-  readonly label: string;
-  readonly efforts: readonly EffortId[];
-}
-
-function isHarnessOverview(entry: HarnessSource): entry is HarnessOverview {
-  return 'descriptor' in entry;
-}
-
-function findHarnessEntry(
-  entries: readonly HarnessSource[],
-  id: HarnessId,
-): HarnessSource | undefined {
-  return entries.find((entry) =>
-    isHarnessOverview(entry)
-      ? entry.descriptor.harness_id === id
-      : entry.id === id,
-  );
 }
 
 export function findHarnessOverview(
@@ -83,36 +59,32 @@ export function pickDefaultHarnessModel(
 }
 
 export function resolveProviderDisplayName(
-  entries: readonly HarnessSource[],
+  harnesses: readonly HarnessOverview[],
   id: HarnessId,
 ): string {
-  const matched = findHarnessEntry(entries, id);
+  const matched = findHarnessOverview(harnesses, id);
   if (matched === undefined) {
     return id;
   }
-  const name = isHarnessOverview(matched)
-    ? matched.descriptor.display_name
-    : matched.display_name;
+  const name = matched.descriptor.display_name;
   return name.trim().length > 0 ? name : id;
 }
 
 export function isAgentCliMissing(
   agent: AgentProfile,
-  entries: readonly HarnessSource[],
+  harnesses: readonly HarnessOverview[],
 ): boolean {
   const runtime = agent.runtime;
   switch (runtime.runtime_kind) {
     case 'cli_harness': {
-      if (entries.length === 0) {
+      if (harnesses.length === 0) {
         return false;
       }
-      const matched = findHarnessEntry(entries, runtime.provider);
+      const matched = findHarnessOverview(harnesses, runtime.provider);
       if (matched === undefined) {
         return true;
       }
-      return isHarnessOverview(matched)
-        ? !matched.detection.installed
-        : !matched.installed;
+      return !matched.detection.installed;
     }
     case 'custom_program':
       return false;
@@ -122,25 +94,15 @@ export function isAgentCliMissing(
 }
 
 export function getCatalogModelsForProvider(
-  entries: readonly HarnessSource[],
+  harnesses: readonly HarnessOverview[],
   providerId: HarnessId,
-): readonly HarnessModelOption[] {
-  const matched = findHarnessEntry(entries, providerId);
-  if (matched === undefined) {
-    return [];
-  }
-  if (isHarnessOverview(matched)) {
-    return matched.descriptor.models;
-  }
-  return matched.catalog_models.map((model) => ({
-    id: model.id,
-    label: model.label,
-    efforts: model.supported_efforts,
-  }));
+): readonly HarnessModelDef[] {
+  const matched = findHarnessOverview(harnesses, providerId);
+  return matched !== undefined ? matched.descriptor.models : [];
 }
 
 export function getSupportedEffortsForModel(
-  entries: readonly HarnessSource[],
+  harnesses: readonly HarnessOverview[],
   providerId: HarnessId,
   modelId: string,
 ): readonly EffortId[] | null {
@@ -148,7 +110,7 @@ export function getSupportedEffortsForModel(
   if (trimmed.length === 0) {
     return null;
   }
-  const catalogModel = getCatalogModelsForProvider(entries, providerId).find(
+  const catalogModel = getCatalogModelsForProvider(harnesses, providerId).find(
     (model) => model.id === trimmed,
   );
   return catalogModel !== undefined ? catalogModel.efforts : null;
@@ -161,7 +123,7 @@ export function formatEffortLabel(effort: EffortId): string {
 }
 
 export function getAvailableEffortsForProvider(
-  entries: readonly HarnessSource[],
+  harnesses: readonly HarnessOverview[],
   providerId: HarnessId,
   currentEffort?: EffortId | null,
 ): readonly EffortId[] {
@@ -174,7 +136,7 @@ export function getAvailableEffortsForProvider(
     }
   };
 
-  for (const model of getCatalogModelsForProvider(entries, providerId)) {
+  for (const model of getCatalogModelsForProvider(harnesses, providerId)) {
     for (const effort of model.efforts) {
       pushUnique(effort);
     }

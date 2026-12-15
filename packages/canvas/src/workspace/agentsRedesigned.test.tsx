@@ -200,6 +200,8 @@ describe('Redesigned Agents Page & InsideAgentEditor', () => {
     const harnessClient: HarnessConfigApiClient = {
       listHarnesses: (): Promise<HarnessOverview[]> =>
         Promise.resolve([...harnesses]),
+      refreshHarnesses: (): Promise<HarnessOverview[]> =>
+        Promise.resolve([...harnesses]),
       seedDefaultAgents: (): Promise<AgentProfile[]> => Promise.resolve([]),
       getAgentConfigFile: (agentId: AgentId): Promise<AgentConfigFileDocument> =>
         Promise.resolve({
@@ -231,7 +233,7 @@ describe('Redesigned Agents Page & InsideAgentEditor', () => {
       <AgentsTab
         projectId={null}
         agents={agents}
-        onRefreshProviders={vi.fn()}
+        onRefreshHarnesses={vi.fn()}
         onCreateAgent={onCreateAgent}
         onUpdateAgent={onUpdateAgent}
         onDuplicateAgent={vi.fn()}

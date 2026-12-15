@@ -269,12 +269,6 @@ export type CardWorktree = {
 	branch: string,
 };
 
-export type CatalogModel = {
-	id: string,
-	label: string,
-	supported_efforts: EffortId[],
-};
-
 /**  What a folder's check command did. Gathered by the daemon, judged by the pure check. */
 export type CheckCommandEvidence = {
 	command: string,
@@ -447,17 +441,6 @@ export type DeliveryRecord = {
 	previous_head: string,
 	delivered_head: string,
 	delivered_at_utc_ms: number,
-};
-
-/**  Superseded by `HarnessDetection` and `HarnessDescriptor` (`harness.rs`). */
-export type DetectedProvider = {
-	id: HarnessId,
-	display_name: string,
-	binary_name: string,
-	installed: boolean,
-	version?: string | null,
-	resolved_path?: string | null,
-	catalog_models: CatalogModel[],
 };
 
 export type DiffFileStat = {

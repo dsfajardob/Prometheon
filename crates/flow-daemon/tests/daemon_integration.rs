@@ -21,9 +21,9 @@ use axum::{
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, ApiErrorResponse, AssetHandle,
     AssetKind, AssetStore, Blake3Hash, BreakReason, CancelRunResponse, CliProviderDetector,
-    DataPredicate, DetectedProvider, EdgeKind, EventPayload, FlowEdge, FlowGraph, FlowId,
-    FlowNode, FlowSummary, FlowValue, GitSnapshot, HarnessId, InvocationBudgets,
-    LogStream, LoopPolicy, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract,
+    DataPredicate, EdgeKind, EventPayload, FlowEdge, FlowGraph, FlowId, FlowNode, FlowSummary,
+    FlowValue, GitSnapshot, HarnessDetection, HarnessId, InvocationBudgets, LogStream, LoginState,
+    LoopPolicy, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract,
     OutputKind, PortDataType, PortId, QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunStatus,
     StartRunResponse, StoredEvent, TokenUsage, ToolPermissions, ValidationError,
     default_ports_for_kind, ports,
@@ -136,15 +136,13 @@ struct FakeHermesDetector {
 
 #[async_trait]
 impl CliProviderDetector for FakeHermesDetector {
-    async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
-        vec![DetectedProvider {
-            id: HarnessId::new("Hermes"),
-            display_name: "Hermes".to_owned(),
-            binary_name: "hermes".to_owned(),
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        vec![HarnessDetection {
+            harness_id: HarnessId::new("Hermes"),
             installed: true,
             version: Some("1.0.0-fake".to_owned()),
             resolved_path: Some(self.resolved_path.clone()),
-            catalog_models: Vec::new(),
+            login: LoginState::Unknown,
         }]
     }
 }

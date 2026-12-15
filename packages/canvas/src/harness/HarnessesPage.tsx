@@ -8,13 +8,14 @@ import { HarnessScreenShell, extractDaemonError } from './HarnessScreenShell';
 
 export interface HarnessesPageProps {
   readonly harnessId: HarnessId;
+  readonly harnesses?: readonly HarnessOverview[] | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly registry: PluginRegistry;
   readonly onBack: () => void;
 }
 
 export function HarnessesPage(props: HarnessesPageProps): ReactElement {
-  const { harnessId, harnessClient, registry, onBack } = props;
+  const { harnessId, harnesses, harnessClient, registry, onBack } = props;
   const [loaded, setLoaded] = useState<{
     readonly client: HarnessConfigApiClient;
     readonly overviews: readonly HarnessOverview[];
@@ -22,7 +23,7 @@ export function HarnessesPage(props: HarnessesPageProps): ReactElement {
   } | null>(null);
 
   useEffect(() => {
-    if (harnessClient === undefined) return undefined;
+    if (harnesses !== undefined || harnessClient === undefined) return undefined;
     let cancelled = false;
     void harnessClient
       .listHarnesses()
@@ -31,10 +32,11 @@ export function HarnessesPage(props: HarnessesPageProps): ReactElement {
         if (!cancelled) setLoaded({ client: harnessClient, overviews: [], error: extractDaemonError(err) });
       });
     return (): void => { cancelled = true; };
-  }, [harnessClient]);
+  }, [harnesses, harnessClient]);
 
   const current = harnessClient !== undefined && loaded?.client === harnessClient ? loaded : null;
-  const overview = current?.overviews.find((o) => o.descriptor.harness_id === harnessId) ?? null;
+  const effectiveOverviews = harnesses ?? current?.overviews ?? null;
+  const overview = effectiveOverviews?.find((o) => o.descriptor.harness_id === harnessId) ?? null;
 
   const runCommand = useCallback(
     (command: string): Promise<HarnessCommandReport> =>
@@ -68,7 +70,7 @@ export function HarnessesPage(props: HarnessesPageProps): ReactElement {
             </Button>
           }
         />
-        {harnessClient !== undefined && current === null ? (
+        {harnesses === undefined && harnessClient !== undefined && current === null ? (
           <div data-testid="harness-screen-loading" className="space-y-3">
             <Skeleton className="h-5 w-48" />
             <Skeleton className="h-16 w-full" />

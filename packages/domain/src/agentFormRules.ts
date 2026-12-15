@@ -6,12 +6,12 @@ import type {
   AgentId,
   AgentProfile,
   ApiErrorEnvelope,
-  CatalogModel,
   CreateAgentProfileRequest,
-  DetectedProvider,
   EffortId,
   FieldValidationError,
   HarnessId,
+  HarnessModelDef,
+  HarnessOverview,
   OutputKind,
   ProjectId,
   ToolPermissions,
@@ -79,15 +79,17 @@ export function estimateTokenCount(text: string): number {
 }
 
 export function getModelsForProvider(
-  providers: readonly DetectedProvider[],
+  harnesses: readonly HarnessOverview[],
   providerId: HarnessId,
-): readonly CatalogModel[] {
-  const provider = providers.find((item) => item.id === providerId);
-  return provider !== undefined ? provider.catalog_models : [];
+): readonly HarnessModelDef[] {
+  const harness = harnesses.find(
+    (item) => item.descriptor.harness_id === providerId,
+  );
+  return harness !== undefined ? harness.descriptor.models : [];
 }
 
 export function getSupportedEfforts(
-  providers: readonly DetectedProvider[],
+  harnesses: readonly HarnessOverview[],
   providerId: HarnessId,
   modelId: string,
 ): readonly EffortId[] | null {
@@ -95,12 +97,12 @@ export function getSupportedEfforts(
   if (trimmedModel.length === 0) {
     return null;
   }
-  const models = getModelsForProvider(providers, providerId);
+  const models = getModelsForProvider(harnesses, providerId);
   const catalogModel = models.find((item) => item.id === trimmedModel);
   if (catalogModel === undefined) {
     return null;
   }
-  return catalogModel.supported_efforts;
+  return catalogModel.efforts;
 }
 
 function createDefaultTools(): ToolPermissions {
@@ -114,18 +116,19 @@ function createDefaultTools(): ToolPermissions {
 }
 
 export function createEmptyAgentDraft(
-  providers: readonly DetectedProvider[],
+  harnesses: readonly HarnessOverview[],
   projectId: ProjectId | null = null,
 ): AgentDraft {
-  const firstInstalled = providers.find((item) => item.installed);
-  const firstModel = firstInstalled?.catalog_models[0];
-  const defaultEffort = firstModel?.supported_efforts[0] ?? null;
+  const firstInstalled = harnesses.find((item) => item.detection.installed);
+  const firstModel = firstInstalled?.descriptor.models[0];
+  const defaultEffort = firstModel?.efforts[0] ?? null;
 
   return {
     projectId,
     name: '',
     role: '',
-    provider: firstInstalled !== undefined ? firstInstalled.id : '',
+    provider:
+      firstInstalled !== undefined ? firstInstalled.descriptor.harness_id : '',
     model: firstModel !== undefined ? firstModel.id : '',
     effort: defaultEffort,
     systemPrompt: '',
@@ -297,13 +300,13 @@ export function draftToUpdateRequest(
 
 export function validateAgentDraft(
   draft: AgentDraft,
-  providers: readonly DetectedProvider[],
+  harnesses: readonly HarnessOverview[],
   existingAgents: readonly AgentProfile[],
   editingAgentId?: AgentId,
 ): Record<string, string> {
-  const detected =
+  const matched =
     draft.provider !== ''
-      ? providers.find((item) => item.id === draft.provider)
+      ? harnesses.find((item) => item.descriptor.harness_id === draft.provider)
       : undefined;
   const trimmedModel = draft.model.trim();
   return validateAgentFields({
@@ -312,12 +315,12 @@ export function validateAgentDraft(
     role: draft.role,
     agentKind: 'cli_harness',
     provider: draft.provider,
-    providerInstalled: detected !== undefined && detected.installed,
+    providerInstalled: matched !== undefined && matched.detection.installed,
     model: trimmedModel,
     effort: draft.effort,
     supportedEfforts:
       draft.provider !== '' && trimmedModel.length > 0
-        ? getSupportedEfforts(providers, draft.provider, trimmedModel)
+        ? getSupportedEfforts(harnesses, draft.provider, trimmedModel)
         : null,
     outputKind: draft.outputKind,
     expectedFilesText: draft.expectedFilesText,

@@ -20,12 +20,12 @@ use axum::{
 use flow_contracts::{
     AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, CopySpecToProjectRequest,
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider, FieldValidationError,
-    FlowConfigFile, FlowTemplate, FlowTemplateId, FolderAccessMode, LinkedFolder, Project,
-    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecSummary, ProjectSpecVersion, RunProjectFlowRequest, SpecId, StartRunResponse,
-    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
-    UpdateProjectSpecRequest, generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
+    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, FieldValidationError, FlowConfigFile,
+    FlowTemplate, FlowTemplateId, FolderAccessMode, LinkedFolder, Project, ProjectFlowBinding,
+    ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
+    ProjectSpecVersion, RunProjectFlowRequest, SpecId, StartRunResponse, UpdateAgentProfileRequest,
+    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
+    generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
 };
 use flow_engine::{
     evaluate_flow_binding, flow_template_from_config, validate_agent_profile_fields,
@@ -34,8 +34,11 @@ use flow_engine::{
 use serde::Deserialize;
 
 use crate::{
-    agent_configs::{delete_agent_config_file_on_disk, persist_global_agent_profile_file_first},
-    definitions::{agent_runtime_cli_id_errors, ensure_no_secret, harness_model_to_catalog_model},
+    agent_configs::{
+        build_harness_overviews, delete_agent_config_file_on_disk,
+        persist_global_agent_profile_file_first,
+    },
+    definitions::{agent_runtime_cli_id_errors, ensure_no_secret},
     error::{DaemonError, Spec002ApiError},
     flow_configs::list_valid_flow_configs,
     folder_probe::{
@@ -65,8 +68,6 @@ struct ListAgentsQuery {
 /// Builds the sub-router containing all SPEC-002 REST endpoints (nested under `/api`).
 pub fn spec002_router() -> Router<AppState> {
     Router::new()
-        .route("/providers", get(get_providers))
-        .route("/providers/refresh", post(refresh_providers))
         .route("/projects", get(list_projects).post(create_project))
         .route(
             "/projects/{id}",
@@ -209,12 +210,6 @@ async fn refresh_project_folders_readonly(project: &mut Project) {
     }
 }
 
-async fn resolve_providers_for_mutation(state: &AppState) -> Vec<DetectedProvider> {
-    let detected = state.provider_detector.detect_providers(false).await;
-    state.provider_cache.set(detected.clone());
-    detected
-}
-
 fn normalize_runtime_config(runtime: AgentRuntimeConfig) -> AgentRuntimeConfig {
     match runtime {
         AgentRuntimeConfig::CliHarness {
@@ -281,44 +276,6 @@ async fn find_spec_across_workspaces(
     state.workspaces.search(&state.db, for_write, |entry, store| async move {
         Ok(store.db().get_project_spec_detail(spec_id, &entry.id).await?.map(|d| (entry, d)))
     }).await
-}
-
-// ─── PROVIDERS ──────────────────────────────────────────────────────────────
-
-pub(crate) fn apply_harness_catalog_with(
-    registry: &dyn flow_contracts::HarnessRegistry,
-    mut detected: Vec<DetectedProvider>,
-) -> Vec<DetectedProvider> {
-    for provider in &mut detected {
-        if let Some(desc) = registry.descriptor(&provider.id) {
-            provider.catalog_models = desc
-                .models
-                .iter()
-                .map(harness_model_to_catalog_model)
-                .collect();
-        }
-    }
-    detected
-}
-
-fn apply_harness_catalog(
-    state: &AppState,
-    detected: Vec<DetectedProvider>,
-) -> Vec<DetectedProvider> {
-    apply_harness_catalog_with(state.harness_registry.as_ref(), detected)
-}
-
-async fn get_providers(State(state): State<AppState>) -> Json<Vec<DetectedProvider>> {
-    Json(apply_harness_catalog(
-        &state,
-        state.provider_cache.get().await,
-    ))
-}
-
-async fn refresh_providers(State(state): State<AppState>) -> Json<Vec<DetectedProvider>> {
-    let detected = state.provider_detector.detect_providers(true).await;
-    state.provider_cache.set(detected.clone());
-    Json(apply_harness_catalog(&state, detected))
 }
 
 // ─── PROJECTS ───────────────────────────────────────────────────────────────
@@ -948,7 +905,10 @@ async fn list_project_flows(
         .map(|binding| (binding.flow_template_id.clone(), binding))
         .collect();
 
-    let detected_providers = apply_harness_catalog(&state, state.provider_cache.get().await);
+    let harnesses = build_harness_overviews(
+        state.harness_registry.descriptors(),
+        state.detection_cache.get().await,
+    );
 
     let mut views = Vec::with_capacity(templates.len());
     for template in templates {
@@ -965,7 +925,7 @@ async fn list_project_flows(
             &template,
             &binding.slot_assignments,
             &agents_map,
-            &detected_providers,
+            &harnesses,
             false,
         );
 
@@ -1010,14 +970,16 @@ async fn update_project_flow_binding(
             .collect();
     let template = flow_template_from_config(&config, &agents_map);
 
-    let detected_providers =
-        apply_harness_catalog(&state, resolve_providers_for_mutation(&state).await);
+    let harnesses = build_harness_overviews(
+        state.harness_registry.descriptors(),
+        state.detection_cache.get().await,
+    );
 
     let evaluation = evaluate_flow_binding(
         &template,
         &req.slot_assignments,
         &agents_map,
-        &detected_providers,
+        &harnesses,
         true,
     );
 
@@ -1228,14 +1190,16 @@ async fn create_agent(
         None => None,
     };
 
-    let detected_providers =
-        apply_harness_catalog(&state, resolve_providers_for_mutation(&state).await);
+    let harnesses = build_harness_overviews(
+        state.harness_registry.descriptors(),
+        state.detection_cache.get().await,
+    );
     let mut validation_errors = validate_agent_profile_fields(
         &req.name,
         &req.role,
         &req.runtime,
         &req.output_contract,
-        &detected_providers,
+        &harnesses,
     );
     append_agent_security_errors(
         &req,
@@ -1307,14 +1271,16 @@ async fn update_agent(
     let (entry_opt, existing) = find_agent_location(&state, &agent_id, true)
         .await?
         .into_write_result(format!("Agent '{agent_id}' not found"))?;
-    let detected_providers =
-        apply_harness_catalog(&state, resolve_providers_for_mutation(&state).await);
+    let harnesses = build_harness_overviews(
+        state.harness_registry.descriptors(),
+        state.detection_cache.get().await,
+    );
     let mut validation_errors = validate_agent_profile_fields(
         &req.name,
         &req.role,
         &req.runtime,
         &req.output_contract,
-        &detected_providers,
+        &harnesses,
     );
     append_agent_security_errors(
         &req,

@@ -11,11 +11,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentInvocation, AgentToolCall, AgentToolName, AgentToolResult, AssetHandle, AssetKind,
-    Blake3Hash, CardId, CardWorktree, DeliverRequest, DeliveryOutcome, DeliveryRecord,
-    DetectedProvider, DiffSummary, EffortId, EnvChanges, EventFilter, FlowConfigFile, FlowGraph,
-    FlowNode, FlowValue, GitIdentity, GitSnapshot, HarnessCapabilities, HarnessCommandLine,
-    HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessId, HarnessReportSection,
-    HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
+    Blake3Hash, CardId, CardWorktree, DeliverRequest, DeliveryOutcome, DeliveryRecord, DiffSummary,
+    EffortId, EnvChanges, EventFilter, FlowConfigFile, FlowGraph, FlowNode, FlowValue, GitIdentity,
+    GitSnapshot, HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec,
+    HarnessDescriptor, HarnessDetection, HarnessId, HarnessReportSection, HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
     OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent,
     RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource,
     TakeBackOutcome, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring, WorkspacePaths,
@@ -430,7 +429,7 @@ pub trait PlatformServices: Send + Sync {
 
 #[async_trait]
 pub trait CliProviderDetector: Send + Sync {
-    async fn detect_providers(&self, force_refresh: bool) -> Vec<DetectedProvider>;
+    async fn detect(&self) -> Vec<HarnessDetection>;
 }
 
 /// Unified backend interface implemented by each concrete CLI harness class

@@ -11,14 +11,13 @@ use crate::{
     AgentToolResult, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope, ApiErrorResponse,
     AssetHandle, AssetKind, AttentionItem, AttentionKind, Blake3Hash, BoardColumn,
     BreakReason, BrowseDirectoryResponse, CancelRunResponse, CardId, CardSize, CardWorktree,
-    CatalogModel, CheckCommandEvidence, CheckDirectoryRequest, CheckDirectoryResponse,
-    CommitAuthorMode, ComposedPromptPart,
-    ComposedSystemPrompt, ContextMode, ConversationMode, CopySpecToProjectRequest,
-    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
-    CreateProjectRequest, CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
-    CreateSessionTurnInput, CutRunReason, DataPredicate, DeliverRequest, DeliveryId,
-    DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DetectedProvider, DiffFileStat,
-    DiffFileStatus, DiffSummary, DisabledNodeRef, EdgeInteraction, EdgeKind, EffortId,
+    CheckCommandEvidence, CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode,
+    ComposedPromptPart, ComposedSystemPrompt, ContextMode, ConversationMode,
+    CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
+    CreateDirectoryRequest, CreateProjectRequest, CreateProjectSpecRequest,
+    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, CutRunReason,
+    DataPredicate, DeliverRequest, DeliveryId, DeliveryOutcome, DeliveryPolicy, DeliveryRecord,
+    DiffFileStat, DiffFileStatus, DiffSummary, DisabledNodeRef, EdgeInteraction, EdgeKind, EffortId,
     EnvChanges, EventFilter, EventPayload, ExecutionContext, FieldValidationError, FindingSeverity,
     FlowAgentBindingDef, FlowConfigFile, FlowConfigFileDocument, FlowConnectionDef, FlowEdge,
     FlowEndpointNodeDef, FlowGateRole, FlowGraph, FlowGraphUiMeta, FlowId, FlowInputBindingDef,
@@ -115,8 +114,6 @@ pub fn collect_types() -> Types {
         .register::<FlowSlotLoopBack>()
         .register::<FlowTemplate>()
         .register::<ProjectFlowBinding>()
-        .register::<CatalogModel>()
-        .register::<DetectedProvider>()
         .register::<ToolPermissions>()
         .register::<OutputKind>()
         .register::<OutputContract>()

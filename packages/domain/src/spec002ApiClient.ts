@@ -5,13 +5,11 @@ import type {
   AgentProfile,
   AgentRuntimeConfig,
   AgentUiMetadata,
-  CatalogModel,
   CopySpecToProjectRequest,
   CopySpecToProjectResponse,
   CreateAgentProfileRequest,
   CreateProjectRequest,
   CreateProjectSpecRequest,
-  DetectedProvider,
   EffortId,
   FlowRoleSlot,
   FlowSlotEdge,
@@ -65,7 +63,6 @@ import {
 export { Spec002ApiError };
 
 export interface Spec002ApiClient {
-  getProviders(refresh?: boolean): Promise<DetectedProvider[]>;
   listProjects(): Promise<Project[]>;
   createProject(req: CreateProjectRequest): Promise<Project>;
   getProject(id: ProjectId): Promise<Project>;
@@ -204,41 +201,6 @@ function parseRunStatus(value: unknown, field: string): RunStatus {
     default:
       throw new Error(`Invalid RunStatus for ${field}`);
   }
-}
-
-function parseCatalogModel(value: unknown, field: string): CatalogModel {
-  const rec = expectRecord(value, field);
-  return {
-    id: expectString(rec['id'], `${field}.id`),
-    label: expectString(rec['label'], `${field}.label`),
-    supported_efforts: expectArray(
-      rec['supported_efforts'],
-      `${field}.supported_efforts`,
-    ).map((item, idx) =>
-      parseEffortId(item, `${field}.supported_efforts[${String(idx)}]`),
-    ),
-  };
-}
-
-function parseDetectedProvider(value: unknown, field: string): DetectedProvider {
-  const rec = expectRecord(value, field);
-  return {
-    id: parseHarnessId(rec['id'], `${field}.id`),
-    display_name: expectString(rec['display_name'], `${field}.display_name`),
-    binary_name: expectString(rec['binary_name'], `${field}.binary_name`),
-    installed: expectBoolean(rec['installed'], `${field}.installed`),
-    version: expectNullableString(rec['version'], `${field}.version`),
-    resolved_path: expectNullableString(
-      rec['resolved_path'],
-      `${field}.resolved_path`,
-    ),
-    catalog_models: expectArray(
-      rec['catalog_models'],
-      `${field}.catalog_models`,
-    ).map((item, idx) =>
-      parseCatalogModel(item, `${field}.catalog_models[${String(idx)}]`),
-    ),
-  };
 }
 
 function parseLinkedFolder(value: unknown, field: string): LinkedFolder {
@@ -774,20 +736,6 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
   const normalizedBase = normalizeBaseUrl(baseUrl);
 
   return {
-    getProviders(refresh?: boolean): Promise<DetectedProvider[]> {
-      const isRefresh = refresh === true;
-      return fetchJson(
-        isRefresh
-          ? `${normalizedBase}/api/providers/refresh`
-          : `${normalizedBase}/api/providers`,
-        { method: isRefresh ? 'POST' : 'GET' },
-        (raw) =>
-          expectArray(raw, 'DetectedProvider[]').map((item, idx) =>
-            parseDetectedProvider(item, `DetectedProvider[${String(idx)}]`),
-          ),
-      );
-    },
-
     listProjects(): Promise<Project[]> {
       return fetchJson(
         `${normalizedBase}/api/projects`,

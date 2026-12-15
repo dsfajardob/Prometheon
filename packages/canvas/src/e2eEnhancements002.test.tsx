@@ -24,7 +24,6 @@ import type {
   CreateSessionCardRequest,
   CreateSessionRequest,
   CreateSessionTurnInput,
-  DetectedProvider,
   FlowConfigFile,
   FlowConfigFileDocument,
   FlowGraph,
@@ -91,56 +90,6 @@ import type {
 import { FlowWorkbench } from './FlowWorkbench';
 
 const NOW_MS = 1_765_500_000_000;
-
-function makeDetectedProviders(): readonly DetectedProvider[] {
-  return [
-    {
-      id: 'ClaudeCode',
-      display_name: 'Claude Code',
-      binary_name: 'claude',
-      installed: true,
-      version: '2.1.0',
-      resolved_path: '/usr/local/bin/claude',
-      catalog_models: [
-        {
-          id: 'claude-sonnet-4-6',
-          label: 'Claude Sonnet 4.6',
-          supported_efforts: ['Low', 'Medium', 'High'],
-        },
-      ],
-    },
-    {
-      id: 'Codex',
-      display_name: 'Codex',
-      binary_name: 'codex',
-      installed: true,
-      version: '0.9.4',
-      resolved_path: '/usr/local/bin/codex',
-      catalog_models: [
-        {
-          id: 'gpt-5.4',
-          label: 'GPT-5.4',
-          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
-        },
-      ],
-    },
-    {
-      id: 'Antigravity',
-      display_name: 'Antigravity',
-      binary_name: 'agy',
-      installed: true,
-      version: '2.0.0',
-      resolved_path: '/usr/local/bin/agy',
-      catalog_models: [
-        {
-          id: 'gemini-3-pro',
-          label: 'Gemini 3 Pro',
-          supported_efforts: ['Low', 'Medium', 'High'],
-        },
-      ],
-    },
-  ];
-}
 
 function makeStarterProject(): Project {
   return {
@@ -269,9 +218,6 @@ function createE2EClientsBundle(): E2EClientsBundle {
   };
 
   const spec002Client: Spec002ApiClient = {
-    getProviders: async (): Promise<DetectedProvider[]> => [
-      ...makeDetectedProviders(),
-    ],
     listProjects: async (): Promise<Project[]> => [...projects],
     createProject: async (req: CreateProjectRequest): Promise<Project> => {
       const created: Project = {
@@ -710,6 +656,8 @@ function createE2EClientsBundle(): E2EClientsBundle {
 
   const harnessClient: HarnessConfigApiClient = {
     listHarnesses: async (): Promise<HarnessOverview[]> =>
+      makeHarnessOverviewsFromDefinitions(),
+    refreshHarnesses: async (): Promise<HarnessOverview[]> =>
       makeHarnessOverviewsFromDefinitions(),
     seedDefaultAgents: async (): Promise<AgentProfile[]> => [...agents],
     getAgentConfigFile: async (

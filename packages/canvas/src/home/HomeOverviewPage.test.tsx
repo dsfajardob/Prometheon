@@ -557,7 +557,7 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
             ready_to_run: true,
           }]}
           agents={[]}
-          providers={[]}
+          harnesses={[]}
           specs={[]}
           onAssignSlot={vi.fn()}
           onRunSingleAgentFlow={vi.fn()}

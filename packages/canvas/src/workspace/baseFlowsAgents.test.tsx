@@ -15,9 +15,9 @@ import type {
   AgentId,
   AgentProfile,
   CreateAgentProfileRequest,
-  DetectedProvider,
   FlowGraph,
   FlowTemplateId,
+  HarnessCapabilities,
   HarnessCommandReport,
   HarnessId,
   HarnessOverview,
@@ -44,123 +44,65 @@ import {
   buildBaseFlowTopology,
 } from './index';
 
-function makeProviders(): readonly DetectedProvider[] {
-  return [
-    {
-      id: 'ClaudeCode',
-      display_name: 'Claude Code',
-      binary_name: 'claude',
-      installed: true,
-      version: '2.1.0',
-      resolved_path: '/usr/local/bin/claude',
-      catalog_models: [
-        {
-          id: 'claude-sonnet-4-6',
-          label: 'Claude Sonnet 4.6',
-          supported_efforts: ['Low', 'Medium', 'High'],
-        },
-      ],
-    },
-    {
-      id: 'Codex',
-      display_name: 'Codex',
-      binary_name: 'codex',
-      installed: false,
-      version: null,
-      resolved_path: null,
-      catalog_models: [
-        {
-          id: 'gpt-5.4',
-          label: 'GPT-5.4',
-          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
-        },
-      ],
-    },
-    {
-      id: 'Antigravity',
-      display_name: 'Antigravity',
-      binary_name: 'agy',
-      installed: true,
-      version: '1.4.2',
-      resolved_path: '/usr/local/bin/agy',
-      catalog_models: [
-        {
-          id: 'gemini-3.1-pro',
-          label: 'Gemini 3.1 Pro',
-          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
-        },
-      ],
-    },
-    {
-      id: 'Pi',
-      display_name: 'Pi',
-      binary_name: 'pi',
-      installed: false,
-      version: null,
-      resolved_path: null,
-      catalog_models: [],
-    },
-    {
-      id: 'Hermes',
-      display_name: 'Hermes',
-      binary_name: 'hermes',
-      installed: false,
-      version: null,
-      resolved_path: null,
-      catalog_models: [],
-    },
-    {
-      id: 'OpenCode',
-      display_name: 'OpenCode',
-      binary_name: 'opencode',
-      installed: false,
-      version: null,
-      resolved_path: null,
-      catalog_models: [],
-    },
-  ];
-}
+const EMPTY_CAPS: HarnessCapabilities = {
+  structured_stream: true,
+  system_prompt: true,
+  resume: false,
+  fork: false,
+  reasoning_stream: false,
+  mcp: false,
+  sub_agents: false,
+  plan_windows: false,
+  list_models: false,
+  asset_generation: false,
+};
 
-function makeHarnesses(): readonly HarnessOverview[] {
-  return makeProviders().map((p) => ({
+function makeHarness(
+  harness_id: string,
+  display_name: string,
+  binary_name: string,
+  installed: boolean,
+  version: string | null = null,
+  models: HarnessOverview['descriptor']['models'] = [],
+): HarnessOverview {
+  return {
     descriptor: {
-      harness_id: p.id,
-      harness_class: `${p.id}Harness`,
-      display_name: p.display_name,
-      binary_name: p.binary_name,
-      capabilities: {
-        structured_stream: true,
-        system_prompt: true,
-        resume: false,
-        fork: false,
-        reasoning_stream: false,
-        mcp: false,
-        sub_agents: false,
-        plan_windows: false,
-        list_models: false,
-        asset_generation: false,
-      },
+      harness_id,
+      harness_class: `${harness_id}Harness`,
+      display_name,
+      binary_name,
+      capabilities: EMPTY_CAPS,
       commands: [],
-      models: p.catalog_models.map((m) => ({
-        id: m.id,
-        label: m.label,
-        efforts: m.supported_efforts,
-        context_window: null,
-        max_output_tokens: null,
-        price: null,
-      })),
-      default_model: p.catalog_models[0]?.id ?? null,
-      install_hint: p.installed ? null : `Install ${p.binary_name}`,
+      models,
+      default_model: models[0]?.id ?? null,
+      install_hint: installed ? null : `Install ${binary_name}`,
       checked_versions: null,
     },
     detection: {
-      harness_id: p.id,
-      installed: p.installed,
-      version: p.version ?? null,
-      resolved_path: p.resolved_path ?? null,
+      harness_id,
+      installed,
+      version,
+      resolved_path: installed ? `/usr/local/bin/${binary_name}` : null,
       login: 'unknown',
     },
-  }));
+  };
+}
+
+function makeHarnesses(): readonly HarnessOverview[] {
+  return [
+    makeHarness('ClaudeCode', 'Claude Code', 'claude', true, '2.1.0', [
+      { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', efforts: ['Low', 'Medium', 'High'] },
+    ]),
+    makeHarness('Codex', 'Codex', 'codex', false, null, [
+      { id: 'gpt-5.4', label: 'GPT-5.4', efforts: ['Low', 'Medium', 'High', 'Max'] },
+    ]),
+    makeHarness('Antigravity', 'Antigravity', 'agy', true, '1.4.2', [
+      { id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro', efforts: ['Low', 'Medium', 'High', 'Max'] },
+    ]),
+    makeHarness('Pi', 'Pi', 'pi', false),
+    makeHarness('Hermes', 'Hermes', 'hermes', false),
+    makeHarness('OpenCode', 'OpenCode', 'opencode', false),
+  ];
 }
 
 function makeProject(overrides: Partial<Project> = {}): Project {
@@ -430,7 +372,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
 
   it('renders both Base Flows, runs Single Agent Flow with brief + active non-archived spec only, and exposes Watch link', async () => {
     const project = makeProject();
-    const providers = makeProviders();
+    const harnesses = makeHarnesses();
     const workerAgent = makeAgent();
     const flows = makeFlowsFixture(project.id, { singleReady: true });
     const specs = makeSpecsFixture(project.id);
@@ -463,7 +405,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
         project={project}
         projectFlows={flows}
         agents={[workerAgent]}
-        providers={providers}
+        harnesses={harnesses}
         specs={specs}
         onAssignSlot={onAssignSlot}
         onRunSingleAgentFlow={onRunSingleAgentFlow}
@@ -552,7 +494,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
 
   it('switches to Software Team Flow showing all 4 role slots, SPEC-003 disabled Run notice, Review Loop edge, and 422 ErrorBanner on incompatible slot assignment', async () => {
     const project = makeProject();
-    const providers = makeProviders();
+    const harnesses = makeHarnesses();
     const specWriterAgent = makeAgent({
       id: 'agt_spec_writer',
       name: 'Spec Author',
@@ -593,7 +535,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
         project={project}
         projectFlows={flows}
         agents={[specWriterAgent, devAgent]}
-        providers={providers}
+        harnesses={harnesses}
         specs={[]}
         onAssignSlot={onAssignSlot}
         onRunSingleAgentFlow={vi.fn().mockResolvedValue(null)}
@@ -622,7 +564,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
         project,
         flowView: softwareFlowView,
         availableAgents: [specWriterAgent, devAgent],
-        providers,
+        harnesses,
         disabled: false,
         onAssignSlot: vi.fn(),
       });
@@ -672,7 +614,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
 
   it('launches any ready multi-step flow definition with its selected flow id', async () => {
     const project = makeProject();
-    const providers = makeProviders();
+    const harnesses = makeHarnesses();
     const readyFlows = makeFlowsFixture(project.id, {
       singleReady: true,
       teamReady: true,
@@ -695,7 +637,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
         project={project}
         projectFlows={readyFlows}
         agents={[makeAgent()]}
-        providers={providers}
+        harnesses={harnesses}
         specs={[]}
         onAssignSlot={vi.fn()}
         onRunSingleAgentFlow={onRunFlow}
@@ -728,7 +670,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
 
   it('defaults to first ready flow, hides raw ids in compact rows, and stacks parallel step branches with definition edges', () => {
     const project = makeProject();
-    const providers = makeProviders();
+    const harnesses = makeHarnesses();
     const [single, team] = makeFlowsFixture(project.id, {
       singleReady: true,
       teamReady: false,
@@ -742,7 +684,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
         project={project}
         projectFlows={[team, single]}
         agents={[makeAgent()]}
-        providers={providers}
+        harnesses={harnesses}
         specs={[]}
         onAssignSlot={vi.fn()}
         onRunSingleAgentFlow={vi.fn().mockResolvedValue(null)}
@@ -803,7 +745,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
         slot_readiness: [],
       },
       availableAgents: [],
-      providers,
+      harnesses,
       disabled: false,
       onAssignSlot: vi.fn(),
     });
@@ -824,7 +766,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
 
   it('shows workspace output copy for Git/non-Git folders and fetches finished run result_branches through the given apiClient', async () => {
     const gitProject = makeProject();
-    const providers = makeProviders();
+    const harnesses = makeHarnesses();
     const flows = makeFlowsFixture(gitProject.id, { singleReady: true });
     const getRunMock = vi
       .fn<(runId: RunId) => Promise<RunDetailsResponse>>()
@@ -854,7 +796,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
           project={gitProject}
           projectFlows={flows}
           agents={[makeAgent()]}
-          providers={providers}
+          harnesses={harnesses}
           specs={[]}
           apiClient={{ getRun: getRunMock }}
           onAssignSlot={vi.fn()}
@@ -941,7 +883,7 @@ describe('AgentsTab', () => {
       },
     });
 
-    const onRefreshProviders = vi
+    const onRefreshHarnesses = vi
       .fn<() => Promise<void>>()
       .mockResolvedValue(undefined);
     const onCreateAgent = vi
@@ -998,6 +940,8 @@ describe('AgentsTab', () => {
     const harnessClient: HarnessConfigApiClient = {
       listHarnesses: (): Promise<HarnessOverview[]> =>
         Promise.resolve([...harnesses]),
+      refreshHarnesses: (): Promise<HarnessOverview[]> =>
+        Promise.resolve([...harnesses]),
       seedDefaultAgents: (): Promise<AgentProfile[]> => Promise.resolve([]),
       getAgentConfigFile: (agentId: AgentId): Promise<AgentConfigFileDocument> =>
         Promise.resolve({
@@ -1030,7 +974,7 @@ describe('AgentsTab', () => {
         projectId="prj_01J_WORK"
         projectName="Prometheon App"
         agents={[globalInstalledAgent, projectMissingCliAgent]}
-        onRefreshProviders={onRefreshProviders}
+        onRefreshHarnesses={onRefreshHarnesses}
         onCreateAgent={onCreateAgent}
         onUpdateAgent={onUpdateAgent}
         onDuplicateAgent={onDuplicateAgent}
@@ -1065,7 +1009,7 @@ describe('AgentsTab', () => {
     // Refresh CLIs button triggers callback
     fireEvent.click(screen.getByTestId('refresh-clis-button'));
     await waitFor(() => {
-      expect(onRefreshProviders).toHaveBeenCalledTimes(1);
+      expect(onRefreshHarnesses).toHaveBeenCalledTimes(1);
     });
 
     // Amber CLI Missing badge appears on agent backed by uninstalled Codex CLI
@@ -1172,7 +1116,7 @@ describe('AgentsTab', () => {
       <AgentsTab
         projectId={null}
         agents={[globalAgent, projectOnlyAgent]}
-        onRefreshProviders={vi.fn()}
+        onRefreshHarnesses={vi.fn()}
         onCreateAgent={vi.fn().mockResolvedValue(null)}
         onUpdateAgent={vi.fn().mockResolvedValue(null)}
         onDuplicateAgent={vi.fn().mockResolvedValue(null)}
@@ -1194,7 +1138,7 @@ describe('ProjectWorkspaceView', () => {
 
   it('renders project header metadata and switches smoothly across all 5 workspace tabs', () => {
     const project = makeProject();
-    const providers = makeProviders();
+    const harnesses = makeHarnesses();
     const agents = [makeAgent()];
     const flows = makeFlowsFixture(project.id);
     const specs = makeSpecsFixture(project.id);
@@ -1210,13 +1154,13 @@ describe('ProjectWorkspaceView', () => {
           onBackToProjects={onBackToProjects}
           projectFlows={flows}
           agents={agents}
-          providers={providers}
+          harnesses={harnesses}
           specs={specs}
           activeSpecDetail={null}
           includeArchivedSpecs={false}
           onAssignFlowSlot={vi.fn()}
           onRunSingleAgentFlow={vi.fn().mockResolvedValue(null)}
-          onRefreshProviders={vi.fn()}
+          onRefreshHarnesses={vi.fn()}
           onCreateAgent={vi.fn().mockResolvedValue(null)}
           onUpdateAgent={vi.fn().mockResolvedValue(null)}
           onDuplicateAgent={vi.fn().mockResolvedValue(null)}
@@ -1307,13 +1251,13 @@ describe('ProjectWorkspaceView', () => {
         onBackToProjects={vi.fn()}
         projectFlows={[]}
         agents={[]}
-        providers={[]}
+        harnesses={[]}
         specs={[]}
         activeSpecDetail={null}
         includeArchivedSpecs={false}
         onAssignFlowSlot={vi.fn()}
         onRunSingleAgentFlow={vi.fn().mockResolvedValue(null)}
-        onRefreshProviders={vi.fn()}
+        onRefreshHarnesses={vi.fn()}
         onCreateAgent={vi.fn().mockResolvedValue(null)}
         onUpdateAgent={vi.fn().mockResolvedValue(null)}
         onDuplicateAgent={vi.fn().mockResolvedValue(null)}

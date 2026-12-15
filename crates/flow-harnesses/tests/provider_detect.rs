@@ -12,15 +12,14 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, CliProviderDetector, ConversationMode, DetectedProvider,
-    EffortId, HarnessAdapter, HarnessCommandOutput, HarnessCommandSpec, HarnessId,
-    HarnessRegistry, HarnessReportSection, HarnessRequest, NodeId, QuotaStatus, RawLogChunk,
-    ReportMeter, ReportTone, RunId, TokenUsage, ToolPermissions,
+    AgentInvocation, CliHarnessBackend, CliProviderDetector, ConversationMode, EffortId,
+    HarnessAdapter, HarnessCommandOutput, HarnessCommandSpec, HarnessDetection, HarnessId,
+    HarnessRegistry, HarnessReportSection, HarnessRequest, LoginState, NodeId, QuotaStatus,
+    RawLogChunk, ReportMeter, ReportTone, RunId, TokenUsage, ToolPermissions,
 };
 use flow_harnesses::{
-    AntigravityHarness, ClaudeCodeHarness, DEFAULT_CACHE_TTL, DefaultHarnessRegistry,
-    HeadlessHarnessAdapter, HostCliProviderDetector, MAX_COMMAND_STREAM_BYTES, is_process_alive,
-    run_harness_command,
+    AntigravityHarness, ClaudeCodeHarness, DefaultHarnessRegistry, HeadlessHarnessAdapter,
+    HostCliProviderDetector, MAX_COMMAND_STREAM_BYTES, is_process_alive, run_harness_command,
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -76,14 +75,14 @@ fn install_fake_cli_shim(
     }
 }
 
-fn find_provider<'a>(
-    providers: &'a [DetectedProvider],
+fn find_detection<'a>(
+    detections: &'a [HarnessDetection],
     id: &str,
-) -> Result<&'a DetectedProvider, String> {
-    providers
+) -> Result<&'a HarnessDetection, String> {
+    detections
         .iter()
-        .find(|item| item.id.as_str() == id)
-        .ok_or_else(|| format!("missing provider entry for {id}"))
+        .find(|item| item.harness_id.as_str() == id)
+        .ok_or_else(|| format!("missing detection entry for {id}"))
 }
 
 #[tokio::test]
@@ -112,31 +111,30 @@ async fn detects_installed_and_missing_providers_on_controlled_path()
 
     let detector = HostCliProviderDetector::with_options(
         Some(vec![bin_dir.clone()]),
-        DEFAULT_CACHE_TTL,
         Duration::from_millis(1_500),
     );
 
-    let detected = detector.detect_providers(false).await;
+    let detected = detector.detect().await;
     assert_eq!(detected.len(), DefaultHarnessRegistry::default().all().len());
 
-    let claude = find_provider(&detected, "ClaudeCode")?;
+    let claude = find_detection(&detected, "ClaudeCode")?;
     assert!(claude.installed);
     assert_eq!(claude.version.as_deref(), Some("claude 2.1.0-fake"));
     assert_eq!(claude.resolved_path.as_ref(), Some(&claude_path));
 
-    let codex = find_provider(&detected, "Codex")?;
+    let codex = find_detection(&detected, "Codex")?;
     assert!(codex.installed);
     assert_eq!(codex.version.as_deref(), Some("codex 0.114.0-fake"));
     assert_eq!(codex.resolved_path.as_ref(), Some(&codex_path));
 
     for missing_id in ["Antigravity", "Pi", "Hermes", "OpenCode"] {
-        let provider = find_provider(&detected, missing_id)?;
+        let entry = find_detection(&detected, missing_id)?;
         assert!(
-            !provider.installed,
+            !entry.installed,
             "expected {missing_id} to be reported as not installed"
         );
-        assert_eq!(provider.version, None);
-        assert_eq!(provider.resolved_path, None);
+        assert_eq!(entry.version, None);
+        assert_eq!(entry.resolved_path, None);
     }
 
     Ok(())
@@ -173,14 +171,11 @@ async fn timeout_guard_aborts_hanging_probe_promptly_without_orphans()
         install_fake_cli_shim(&bin_dir, "agy", &["--sleep-ms", "10000"])?;
     }
 
-    let detector = HostCliProviderDetector::with_options(
-        Some(vec![bin_dir]),
-        Duration::from_secs(30),
-        Duration::from_millis(450),
-    );
+    let detector =
+        HostCliProviderDetector::with_options(Some(vec![bin_dir]), Duration::from_millis(450));
 
     let started = Instant::now();
-    let detected = detector.detect_providers(true).await;
+    let detected = detector.detect().await;
     let elapsed = started.elapsed();
 
     assert!(
@@ -188,13 +183,13 @@ async fn timeout_guard_aborts_hanging_probe_promptly_without_orphans()
         "hanging probe should abort near 450 ms timeout, took {elapsed:?}"
     );
 
-    let agy = find_provider(&detected, "Antigravity")?;
+    let agy = find_detection(&detected, "Antigravity")?;
     assert!(!agy.installed);
     assert_eq!(agy.version, None);
     assert_eq!(agy.resolved_path, None);
 
     // Concurrent healthy probe must still succeed despite sibling hanging.
-    let claude = find_provider(&detected, "ClaudeCode")?;
+    let claude = find_detection(&detected, "ClaudeCode")?;
     assert!(claude.installed);
     assert_eq!(claude.resolved_path.as_ref(), Some(&claude_path));
 
@@ -212,7 +207,7 @@ async fn timeout_guard_aborts_hanging_probe_promptly_without_orphans()
 }
 
 #[tokio::test]
-async fn caches_detection_results_for_ttl_and_honors_force_refresh()
+async fn detect_probes_live_without_a_second_ttl_cache()
 -> Result<(), Box<dyn std::error::Error>> {
     let tmp = TempDir::new()?;
     let bin_dir = tmp.path().join("bin");
@@ -222,79 +217,55 @@ async fn caches_detection_results_for_ttl_and_honors_force_refresh()
 
     let detector = HostCliProviderDetector::with_options(
         Some(vec![bin_dir.clone()]),
-        Duration::from_secs(30),
         Duration::from_millis(1_500),
     );
 
-    // First call populates the 30s cache.
-    let first = detector.detect_providers(false).await;
-    assert!(find_provider(&first, "ClaudeCode")?.installed);
-    assert!(!find_provider(&first, "Codex")?.installed);
+    let first = detector.detect().await;
+    assert!(find_detection(&first, "ClaudeCode")?.installed);
+    assert!(!find_detection(&first, "Codex")?.installed);
 
     // Mutate binaries on disk: remove `claude`, add `codex`.
     std::fs::remove_file(&claude_path)?;
     let codex_path = install_fake_cli_shim(&bin_dir, "codex", &[])?;
 
-    // Without force_refresh, cached result is still returned.
-    let cached = detector.detect_providers(false).await;
-    assert!(find_provider(&cached, "ClaudeCode")?.installed);
-    assert!(!find_provider(&cached, "Codex")?.installed);
-
-    // With force_refresh = true, disk changes are observed immediately.
-    let refreshed = detector.detect_providers(true).await;
-    assert!(!find_provider(&refreshed, "ClaudeCode")?.installed);
-    assert_eq!(find_provider(&refreshed, "ClaudeCode")?.resolved_path, None);
-    let codex = find_provider(&refreshed, "Codex")?;
+    // Every detect() call probes live; caching is owned solely by the daemon.
+    let refreshed = detector.detect().await;
+    assert!(!find_detection(&refreshed, "ClaudeCode")?.installed);
+    assert_eq!(find_detection(&refreshed, "ClaudeCode")?.resolved_path, None);
+    let codex = find_detection(&refreshed, "Codex")?;
     assert!(codex.installed);
     assert_eq!(codex.resolved_path.as_ref(), Some(&codex_path));
-
-    // Verify TTL expiration refreshes automatically without force_refresh.
-    let short_ttl_detector = HostCliProviderDetector::with_options(
-        Some(vec![bin_dir]),
-        Duration::from_millis(50),
-        Duration::from_millis(1_500),
-    );
-    let initial = short_ttl_detector.detect_providers(false).await;
-    assert!(find_provider(&initial, "Codex")?.installed);
-
-    std::fs::remove_file(&codex_path)?;
-    tokio::time::sleep(Duration::from_millis(80)).await;
-
-    let expired = short_ttl_detector.detect_providers(false).await;
-    assert!(!find_provider(&expired, "Codex")?.installed);
 
     Ok(())
 }
 
 #[tokio::test]
-async fn all_six_providers_expose_metadata_in_provider_order()
+async fn all_six_harnesses_report_detections_in_registry_order()
 -> Result<(), Box<dyn std::error::Error>> {
     let tmp = TempDir::new()?;
     let empty_dir = tmp.path().join("empty");
     std::fs::create_dir_all(&empty_dir)?;
 
-    let detector = HostCliProviderDetector::with_options(
-        Some(vec![empty_dir]),
-        DEFAULT_CACHE_TTL,
-        Duration::from_millis(1_500),
-    );
+    let detector =
+        HostCliProviderDetector::with_options(Some(vec![empty_dir]), Duration::from_millis(1_500));
 
-    let detected = detector.detect_providers(false).await;
+    let detected = detector.detect().await;
     assert_eq!(detected.len(), 6);
 
     let registry = DefaultHarnessRegistry::default();
     let expected_descriptors = registry.descriptors();
-    let ordered_ids: Vec<HarnessId> = detected.iter().map(|entry| entry.id.clone()).collect();
+    let ordered_ids: Vec<HarnessId> = detected.iter().map(|entry| entry.harness_id.clone()).collect();
     let expected_ids: Vec<HarnessId> = expected_descriptors
         .iter()
         .map(|d| d.harness_id.clone())
         .collect();
     assert_eq!(ordered_ids, expected_ids);
 
-    for (entry, desc) in detected.iter().zip(expected_descriptors) {
-        assert_eq!(entry.display_name, desc.display_name);
-        assert_eq!(entry.binary_name, desc.binary_name);
-        assert!(entry.catalog_models.is_empty());
+    for entry in &detected {
+        assert!(!entry.installed);
+        assert_eq!(entry.version, None);
+        assert_eq!(entry.resolved_path, None);
+        assert_eq!(entry.login, LoginState::Unknown);
     }
 
     Ok(())

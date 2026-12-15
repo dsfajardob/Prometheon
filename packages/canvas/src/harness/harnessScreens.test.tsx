@@ -134,7 +134,7 @@ function makeDefaultOverview(): HarnessOverview {
 describe('Harness screens, shell, default display, and Antigravity usage', () => {
   beforeEach(() => {
     useNavigationStore.getState().resetNavigation();
-    useAgentRosterStore.setState({ agents: [], providers: [], loadingAgents: false, loadingProviders: false, errorMessage: null, fieldErrors: {} });
+    useAgentRosterStore.setState({ agents: [], harnesses: [], loadingAgents: false, loadingHarnesses: false, errorMessage: null, fieldErrors: {} });
   });
 
   afterEach(() => {
@@ -312,6 +312,7 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
       .mockResolvedValue(AGY_USAGE_REPORT);
     const harnessClient: HarnessConfigApiClient = {
       listHarnesses: (): Promise<HarnessOverview[]> => Promise.resolve(overviews),
+      refreshHarnesses: (): Promise<HarnessOverview[]> => Promise.resolve(overviews),
       seedDefaultAgents: (): Promise<AgentProfile[]> => Promise.resolve([]),
       getAgentConfigFile: (agentId: AgentId): Promise<AgentConfigFileDocument> =>
         Promise.resolve({ agent_id: agentId, backing_kind: 'ConfigFile', harness_class: 'AntigravityHarness', file_path: null, config: null, raw_json: '{}' }),

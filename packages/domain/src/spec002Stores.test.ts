@@ -6,8 +6,9 @@ import type {
   CopySpecToProjectResponse,
   CreateAgentProfileRequest,
   CreateProjectRequest,
-  DetectedProvider,
   FlowTemplateId,
+  HarnessCapabilities,
+  HarnessOverview,
   Project,
   ProjectFlowView,
   ProjectSpecDetail,
@@ -19,11 +20,13 @@ const TEST_SINGLE_FLOW_ID: FlowTemplateId = 'flw_single_agent';
 const TEST_TEAM_FLOW_ID: FlowTemplateId = 'tpl_software_factory';
 import {
   selectAgentsForScope,
-  selectInstalledProviders,
-  selectIsProviderInstalled,
-  selectProviderById,
+  selectHarnessById,
+  selectInstalledHarnesses,
+  selectIsHarnessInstalled,
   useAgentRosterStore,
 } from './agentRosterStore';
+import { createHarnessConfigApiClient } from './harnessApiClient';
+import type { HarnessConfigApiClient } from './harnessApiClient';
 import { selectActiveProjectRecord, useProjectStore } from './projectStore';
 import { createSpec002ApiClient, Spec002ApiError } from './spec002ApiClient';
 import type { Spec002ApiClient } from './spec002ApiClient';
@@ -120,37 +123,68 @@ function makeSingleAgentFlowView(
   };
 }
 
-function makeProviders(): DetectedProvider[] {
+const EMPTY_CAPS: HarnessCapabilities = {
+  structured_stream: false,
+  system_prompt: false,
+  resume: false,
+  fork: false,
+  reasoning_stream: false,
+  mcp: false,
+  sub_agents: false,
+  plan_windows: false,
+  list_models: false,
+  asset_generation: false,
+};
+
+function makeHarnesses(): HarnessOverview[] {
   return [
     {
-      id: 'ClaudeCode',
-      display_name: 'Claude Code',
-      binary_name: 'claude',
-      installed: true,
-      version: '1.5.0',
-      resolved_path: '/usr/local/bin/claude',
-      catalog_models: [
-        {
-          id: 'claude-sonnet-4-6',
-          label: 'Claude Sonnet 4.6',
-          supported_efforts: ['Low', 'Medium', 'High'],
-        },
-      ],
+      descriptor: {
+        harness_id: 'ClaudeCode',
+        harness_class: 'ClaudeCodeHarness',
+        display_name: 'Claude Code',
+        binary_name: 'claude',
+        capabilities: EMPTY_CAPS,
+        commands: [],
+        models: [
+          {
+            id: 'claude-sonnet-4-6',
+            label: 'Claude Sonnet 4.6',
+            efforts: ['Low', 'Medium', 'High'],
+          },
+        ],
+      },
+      detection: {
+        harness_id: 'ClaudeCode',
+        installed: true,
+        version: '1.5.0',
+        resolved_path: '/usr/local/bin/claude',
+        login: 'unknown',
+      },
     },
     {
-      id: 'Codex',
-      display_name: 'Codex',
-      binary_name: 'codex',
-      installed: false,
-      version: null,
-      resolved_path: null,
-      catalog_models: [
-        {
-          id: 'gpt-5.4',
-          label: 'GPT-5.4',
-          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
-        },
-      ],
+      descriptor: {
+        harness_id: 'Codex',
+        harness_class: 'CodexHarness',
+        display_name: 'Codex',
+        binary_name: 'codex',
+        capabilities: EMPTY_CAPS,
+        commands: [],
+        models: [
+          {
+            id: 'gpt-5.4',
+            label: 'GPT-5.4',
+            efforts: ['Low', 'Medium', 'High', 'Max'],
+          },
+        ],
+      },
+      detection: {
+        harness_id: 'Codex',
+        installed: false,
+        version: null,
+        resolved_path: null,
+        login: 'unknown',
+      },
     },
   ];
 }
@@ -199,7 +233,6 @@ function createMockClient(
     throw new Error(`Unexpected call to unmocked method: ${name}`);
   };
   return {
-    getProviders: () => Promise.resolve(unimplemented('getProviders')),
     listProjects: () => Promise.resolve(unimplemented('listProjects')),
     createProject: () => Promise.resolve(unimplemented('createProject')),
     getProject: () => Promise.resolve(unimplemented('getProject')),
@@ -259,17 +292,17 @@ describe('Spec002ApiClient', () => {
         const method = init?.method ?? 'GET';
         seenRequests.push({ url, method });
 
-        if (url.endsWith('/api/providers') && method === 'GET') {
+        if (url.endsWith('/api/harnesses') && method === 'GET') {
           return Promise.resolve(
-            new Response(JSON.stringify(makeProviders()), {
+            new Response(JSON.stringify(makeHarnesses()), {
               status: 200,
               headers: { 'Content-Type': 'application/json' },
             }),
           );
         }
-        if (url.endsWith('/api/providers/refresh') && method === 'POST') {
+        if (url.endsWith('/api/harnesses/refresh') && method === 'POST') {
           return Promise.resolve(
-            new Response(JSON.stringify(makeProviders()), {
+            new Response(JSON.stringify(makeHarnesses()), {
               status: 200,
               headers: { 'Content-Type': 'application/json' },
             }),
@@ -291,11 +324,12 @@ describe('Spec002ApiClient', () => {
     );
 
     const client = createSpec002ApiClient('http://127.0.0.1:4321/');
-    const cachedProviders = await client.getProviders();
-    expect(cachedProviders).toHaveLength(2);
-    const providers = await client.getProviders(true);
-    expect(providers).toHaveLength(2);
-    expect(providers[0]?.id).toBe('ClaudeCode');
+    const harnessClient = createHarnessConfigApiClient('http://127.0.0.1:4321/');
+    const cachedHarnesses = await harnessClient.listHarnesses();
+    expect(cachedHarnesses).toHaveLength(2);
+    const harnesses = await harnessClient.refreshHarnesses();
+    expect(harnesses).toHaveLength(2);
+    expect(harnesses[0]?.descriptor.harness_id).toBe('ClaudeCode');
 
     let caught: unknown = null;
     try {
@@ -322,8 +356,8 @@ describe('Spec002ApiClient', () => {
 
     await client.deleteAgent('agt_1');
     expect(seenRequests).toEqual([
-      { url: 'http://127.0.0.1:4321/api/providers', method: 'GET' },
-      { url: 'http://127.0.0.1:4321/api/providers/refresh', method: 'POST' },
+      { url: 'http://127.0.0.1:4321/api/harnesses', method: 'GET' },
+      { url: 'http://127.0.0.1:4321/api/harnesses/refresh', method: 'POST' },
       { url: 'http://127.0.0.1:4321/api/agents', method: 'POST' },
       { url: 'http://127.0.0.1:4321/api/agents/agt_1', method: 'DELETE' },
     ]);
@@ -366,7 +400,7 @@ describe('Spec002ApiClient', () => {
     const client = createSpec002ApiClient('http://127.0.0.1:4321');
     let firstErr: unknown = null;
     try {
-      await client.getProviders(true);
+      await client.listProjects();
     } catch (err: unknown) {
       firstErr = err;
     }
@@ -380,7 +414,7 @@ describe('Spec002ApiClient', () => {
 
     let secondErr: unknown = null;
     try {
-      await client.getProviders(true);
+      await client.listProjects();
     } catch (err: unknown) {
       secondErr = err;
     }
@@ -760,8 +794,8 @@ describe('useAgentRosterStore', () => {
     useAgentRosterStore.getState().reset();
   });
 
-  it('loads providers and agents and provides referentially stable scope selectors', async () => {
-    const providers = makeProviders();
+  it('loads harnesses and agents and provides referentially stable scope selectors', async () => {
+    const harnesses = makeHarnesses();
     const globalAgent = makeAgent({
       id: 'agt_global',
       project_id: null,
@@ -778,25 +812,36 @@ describe('useAgentRosterStore', () => {
       name: 'Beta Dev',
     });
 
+    const refreshHarnesses = vi.fn(() => Promise.resolve(harnesses));
+    const harnessClient: HarnessConfigApiClient = {
+      listHarnesses: vi.fn(() => Promise.resolve(harnesses)),
+      refreshHarnesses,
+      seedDefaultAgents: vi.fn(() => Promise.resolve([])),
+      getAgentConfigFile: vi.fn(() => Promise.reject(new Error('unused'))),
+      runHarnessCommand: vi.fn(() => Promise.reject(new Error('unused'))),
+      listFlowGraphTemplates: vi.fn(() => Promise.resolve([])),
+    };
     const client = createMockClient({
-      getProviders: vi.fn(() => Promise.resolve(providers)),
       listAgents: vi.fn(() =>
         Promise.resolve([globalAgent, projAAgent, projBAgent]),
       ),
     });
 
-    await useAgentRosterStore.getState().loadProviders(client, true);
+    await useAgentRosterStore.getState().loadHarnesses(harnessClient, true);
     await useAgentRosterStore.getState().loadAgents(client);
 
+    expect(refreshHarnesses).toHaveBeenCalledTimes(1);
     const state = useAgentRosterStore.getState();
-    expect(selectProviderById('ClaudeCode')(state)?.installed).toBe(true);
-    expect(selectIsProviderInstalled('ClaudeCode')(state)).toBe(true);
-    expect(selectIsProviderInstalled('Codex')(state)).toBe(false);
+    expect(selectHarnessById('ClaudeCode')(state)?.detection.installed).toBe(
+      true,
+    );
+    expect(selectIsHarnessInstalled('ClaudeCode')(state)).toBe(true);
+    expect(selectIsHarnessInstalled('Codex')(state)).toBe(false);
 
-    const installedFirst = selectInstalledProviders(state);
-    const installedSecond = selectInstalledProviders(state);
+    const installedFirst = selectInstalledHarnesses(state);
+    const installedSecond = selectInstalledHarnesses(state);
     expect(installedFirst).toHaveLength(1);
-    expect(installedFirst[0]?.id).toBe('ClaudeCode');
+    expect(installedFirst[0]?.descriptor.harness_id).toBe('ClaudeCode');
     expect(installedFirst).toBe(installedSecond);
 
     const globalScope = selectAgentsForScope(null)(state);

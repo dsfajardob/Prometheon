@@ -64,11 +64,14 @@ export interface AgentsTabProps {
   readonly projectId: ProjectId | null;
   readonly projectName?: string | undefined;
   readonly agents: readonly AgentProfile[];
-  readonly loadingProviders?: boolean | undefined;
+  readonly harnesses?: readonly HarnessOverview[] | undefined;
+  readonly loadingHarnesses?: boolean | undefined;
   readonly loadingAgents?: boolean | undefined;
   readonly errorMessage?: string | null | undefined;
   readonly fieldErrors?: Readonly<Record<string, string>> | undefined;
-  readonly onRefreshProviders?: (() => Promise<unknown> | void) | undefined;
+  readonly onRefreshHarnesses?:
+    | (() => Promise<readonly HarnessOverview[] | undefined> | Promise<void> | void)
+    | undefined;
   readonly onCreateAgent: (
     req: CreateAgentProfileRequest,
   ) => Promise<AgentProfile | null | void> | void;
@@ -433,11 +436,12 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const {
     projectId,
     agents,
-    loadingProviders = false,
+    harnesses: harnessesProp,
+    loadingHarnesses = false,
     loadingAgents = false,
     errorMessage,
     fieldErrors,
-    onRefreshProviders,
+    onRefreshHarnesses,
     onCreateAgent,
     onUpdateAgent,
     onDuplicateAgent,
@@ -473,7 +477,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const exportResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
-  const [refreshingProviders, setRefreshingProviders] =
+  const [refreshingHarnesses, setRefreshingHarnesses] =
     useState<boolean>(false);
   const [submittingForm, setSubmittingForm] = useState<boolean>(false);
   const [rosterErrors, setRosterErrors] = useState<readonly string[]>([]);
@@ -583,7 +587,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   );
 
   useEffect(() => {
-    if (harnessClient === undefined) {
+    if (harnessesProp !== undefined || harnessClient === undefined) {
       return undefined;
     }
     let cancelled = false;
@@ -603,7 +607,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     return (): void => {
       cancelled = true;
     };
-  }, [harnessClient]);
+  }, [harnessesProp, harnessClient]);
 
   const loadedHarnesses =
     harnessClient !== undefined &&
@@ -613,8 +617,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       : null;
 
   const resolvedHarnesses = useMemo<readonly HarnessOverview[]>(
-    () => loadedHarnesses ?? [],
-    [loadedHarnesses],
+    () => harnessesProp ?? loadedHarnesses ?? [],
+    [harnessesProp, loadedHarnesses],
   );
 
   const editingAgentId: AgentId | null =
@@ -1036,13 +1040,18 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   async function runRefreshProviders(): Promise<void> {
     setRosterErrors([]);
     onClearErrors?.();
-    setRefreshingProviders(true);
+    setRefreshingHarnesses(true);
     try {
-      if (onRefreshProviders !== undefined) {
-        await onRefreshProviders();
-      }
-      if (harnessClient !== undefined) {
-        const refreshed = await harnessClient.listHarnesses();
+      if (onRefreshHarnesses !== undefined) {
+        const refreshed = await onRefreshHarnesses();
+        if (refreshed !== undefined && harnessClient !== undefined) {
+          setLoadedHarnessesState({
+            client: harnessClient,
+            harnesses: refreshed,
+          });
+        }
+      } else if (harnessClient !== undefined) {
+        const refreshed = await harnessClient.refreshHarnesses();
         setLoadedHarnessesState({
           client: harnessClient,
           harnesses: refreshed,
@@ -1051,7 +1060,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     } catch (err: unknown) {
       setRosterErrors(collectRosterErrorMessages(err));
     } finally {
-      setRefreshingProviders(false);
+      setRefreshingHarnesses(false);
     }
   }
 
@@ -1222,9 +1231,11 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   };
 
   const isRefreshing =
-    loadingProviders ||
-    refreshingProviders ||
-    (harnessClient !== undefined && loadedHarnesses === null);
+    loadingHarnesses ||
+    refreshingHarnesses ||
+    (harnessesProp === undefined &&
+      harnessClient !== undefined &&
+      loadedHarnesses === null);
 
   if (editorState !== null) {
     return (

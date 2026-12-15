@@ -22,8 +22,9 @@ use flow_contracts::{
     AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardSize,
     CheckDirectoryRequest, CheckDirectoryResponse, CliProviderDetector, CreateAgentProfileRequest,
     CreateDirectoryRequest, CreateProjectRequest, CreateSessionCardRequest, CreateSessionRequest,
-    CreateSessionTurnInput, DetectedProvider, EffortId, HarnessId, HarnessRegistry,
-    InvocationBudgets, OutputContract, OutputKind, PlanQuotaWindow, Project, ProjectSpecDetail,
+    CreateSessionTurnInput, EffortId, HarnessDetection, HarnessId, HarnessRegistry,
+    InvocationBudgets, LoginState, OutputContract, OutputKind, PlanQuotaWindow, Project,
+    ProjectSpecDetail,
     Session, SessionStatus, ToolPermissions, TurnConversationItem, TurnOutputRecord,
     TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
     UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest, WorkspacePaths,
@@ -52,21 +53,19 @@ struct StubCliProviderDetector;
 
 #[async_trait]
 impl CliProviderDetector for StubCliProviderDetector {
-    async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
+    async fn detect(&self) -> Vec<HarnessDetection> {
         DefaultHarnessRegistry::default()
             .descriptors()
             .into_iter()
-            .map(|desc| DetectedProvider {
-                id: desc.harness_id,
-                display_name: desc.display_name,
-                binary_name: desc.binary_name.clone(),
+            .map(|desc| HarnessDetection {
+                harness_id: desc.harness_id,
                 installed: true,
                 version: Some("1.0.0-stub".to_owned()),
                 resolved_path: Some(PathBuf::from(format!(
                     "/usr/local/bin/{}",
                     desc.binary_name
                 ))),
-                catalog_models: Vec::new(),
+                login: LoginState::Unknown,
             })
             .collect()
     }
