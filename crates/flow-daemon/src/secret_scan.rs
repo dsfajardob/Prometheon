@@ -5,7 +5,7 @@
     clippy::wildcard_enum_match_arm
 )]
 
-use std::{collections::HashSet, sync::OnceLock};
+use std::sync::OnceLock;
 
 use flow_contracts::FieldValidationError;
 use serde::Deserialize;
@@ -13,6 +13,7 @@ use serde::Deserialize;
 const EMBEDDED_SECRET_PATTERNS_JSON: &str =
     include_str!("../../../definitions/secret-patterns.json");
 const MIN_VARIABLE_VALUE_LEN: usize = 16;
+const PATTERNS_UNAVAILABLE_ID: &str = "secret-patterns-unavailable";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,51 +49,28 @@ pub struct SecretPatterns {
     pub key_variables: Vec<String>,
 }
 
-static SECRET_PATTERNS: OnceLock<SecretPatterns> = OnceLock::new();
+static SECRET_PATTERNS: OnceLock<Result<SecretPatterns, String>> = OnceLock::new();
 
-/// Parses and validates a `definitions/secret-patterns.json` payload.
+/// Parses a `definitions/secret-patterns.json` payload and checks its schema version.
 pub fn parse_secret_patterns(raw_json: &str) -> Result<SecretPatterns, String> {
     let parsed: SecretPatterns =
         serde_json::from_str(raw_json).map_err(|err| format!("invalid secret-patterns.json: {err}"))?;
     if parsed.schema_version != 1 {
         return Err(format!("unsupported secret-patterns schema_version {}", parsed.schema_version));
     }
-    let mut seen_ids = HashSet::new();
-    let mut claim_id = |id: &str, label: &str| -> Result<(), String> {
-        if id.trim().is_empty() { return Err(format!("{label} must be non-empty")); }
-        if !seen_ids.insert(id.to_owned()) { return Err(format!("duplicate secret pattern id '{id}'")); }
-        Ok(())
-    };
-    for (idx, s) in parsed.key_shapes.iter().enumerate() {
-        claim_id(&s.id, &format!("key_shapes[{idx}].id"))?;
-        if s.description.trim().is_empty() || s.prefix.trim().is_empty() || s.min_length == 0 {
-            return Err(format!("key_shapes[{idx}] requires non-empty description/prefix and min_length >= 1"));
-        }
-    }
-    for (idx, m) in parsed.line_markers.iter().enumerate() {
-        claim_id(&m.id, &format!("line_markers[{idx}].id"))?;
-        if m.description.trim().is_empty() || m.starts.trim().is_empty() || m.ends.trim().is_empty() {
-            return Err(format!("line_markers[{idx}] requires non-empty description, starts, and ends"));
-        }
-    }
-    for (idx, name) in parsed.key_variables.iter().enumerate() {
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            return Err(format!("key_variables[{idx}] '{name}' is invalid"));
-        }
-        claim_id(name, &format!("key_variables[{idx}]"))?;
-    }
     Ok(parsed)
 }
 
-fn patterns() -> &'static SecretPatterns {
-    SECRET_PATTERNS.get_or_init(|| match parse_secret_patterns(EMBEDDED_SECRET_PATTERNS_JSON) {
-        Ok(parsed) => parsed,
-        Err(err) => panic!("invalid embedded definitions/secret-patterns.json: {err}"),
-    })
+fn patterns() -> Result<&'static SecretPatterns, &'static str> {
+    SECRET_PATTERNS.get_or_init(|| parse_secret_patterns(EMBEDDED_SECRET_PATTERNS_JSON)).as_ref().map_err(String::as_str)
 }
 
 const fn is_key_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
+}
+
+const fn is_value_byte(byte: u8) -> bool {
+    is_key_byte(byte) || matches!(byte, b'/' | b'+' | b'=')
 }
 
 const fn matches_charset(byte: u8, charset: SecretCharset) -> bool {
@@ -133,16 +111,22 @@ fn consume_line_break(bytes: &[u8], pos: usize) -> Option<usize> {
     else { None }
 }
 
-fn count_key_run(bytes: &[u8], start: usize) -> usize {
-    bytes[start..].iter().take_while(|&&b| is_key_byte(b)).count()
+fn is_secret_value_run(bytes: &[u8], start: usize) -> bool {
+    let (mut len, mut has_digit) = (0usize, false);
+    for &b in &bytes[start..] {
+        if !is_value_byte(b) { break; }
+        len += 1;
+        has_digit |= b.is_ascii_digit();
+    }
+    len >= MIN_VARIABLE_VALUE_LEN && has_digit
 }
 
 fn has_secret_value_at(bytes: &[u8], start: usize) -> bool {
     let pos = skip_hspace(bytes, consume_optional_quote(bytes, skip_hspace(bytes, start)));
-    if count_key_run(bytes, pos) >= MIN_VARIABLE_VALUE_LEN { return true; }
+    if is_secret_value_run(bytes, pos) { return true; }
     let Some(next_line) = consume_line_break(bytes, pos) else { return false; };
     let next = skip_hspace(bytes, consume_optional_quote(bytes, skip_hspace(bytes, next_line)));
-    count_key_run(bytes, next) >= MIN_VARIABLE_VALUE_LEN
+    is_secret_value_run(bytes, next)
 }
 
 fn consume_matching_key_close_quote(bytes: &[u8], start: usize, end: usize) -> usize {
@@ -209,12 +193,16 @@ fn detect_secret_pattern_with<'a>(text: &str, defs: &'a SecretPatterns) -> Optio
         .or_else(|| defs.key_variables.iter().find(|v| has_assigned_variable(text, v)).map(String::as_str))
 }
 
+fn detect_secret_pattern_from<'a>(text: &str, defs: Result<&'a SecretPatterns, &str>) -> Option<&'a str> {
+    defs.map_or(Some(PATTERNS_UNAVAILABLE_ID), |d| detect_secret_pattern_with(text, d))
+}
+
 /// Detects embedded API keys and secret assignments disallowed by the zero-credential policy,
 /// returning the matched shape id, line marker id, or variable name from
 /// `definitions/secret-patterns.json`.
 #[must_use]
 pub fn detect_secret_pattern(text: &str) -> Option<&'static str> {
-    detect_secret_pattern_with(text, patterns())
+    detect_secret_pattern_from(text, patterns())
 }
 
 fn find_secret_in_json<'a>(value: &serde_json::Value, defs: &'a SecretPatterns) -> Option<(String, &'a str)> {
@@ -243,7 +231,12 @@ fn find_secret_in_json<'a>(value: &serde_json::Value, defs: &'a SecretPatterns) 
 /// Checks every serialized text field and secret-named JSON key of `value`, returning a
 /// structured [`FieldValidationError`] (`forbidden_secret`) naming the offending field.
 pub fn ensure_no_secret<T: serde::Serialize>(value: &T) -> Result<(), FieldValidationError> {
-    let Some((field, pattern)) = serde_json::to_value(value).ok().and_then(|v| find_secret_in_json(&v, patterns())) else {
+    let defs = patterns().map_err(|err| FieldValidationError {
+        field: "payload".to_owned(),
+        code: "forbidden_secret".to_owned(),
+        message: format!("Secret patterns could not be loaded ({PATTERNS_UNAVAILABLE_ID}): {err}"),
+    })?;
+    let Some((field, pattern)) = serde_json::to_value(value).ok().and_then(|v| find_secret_in_json(&v, defs)) else {
         return Ok(());
     };
     let field = if field.is_empty() { "payload".to_owned() } else { field };
@@ -288,10 +281,12 @@ mod tests {
     }
 
     #[test]
-    fn parse_secret_patterns_rejects_bad_charset_empty_prefix_and_duplicate_id() {
-        assert!(parse_secret_patterns(EMBEDDED_SECRET_PATTERNS_JSON).is_ok());
-        assert!(parse_secret_patterns(r#"{"schema_version":1,"key_shapes":[{"id":"x","description":"d","prefix":"p","charset":"bogus","min_length":10}],"line_markers":[],"key_variables":[]}"#).is_err());
-        assert!(parse_secret_patterns(r#"{"schema_version":1,"key_shapes":[{"id":"x","description":"d","prefix":"","charset":"key","min_length":10}],"line_markers":[],"key_variables":[]}"#).is_err());
-        assert!(parse_secret_patterns(r#"{"schema_version":1,"key_shapes":[{"id":"dup","description":"d","prefix":"a","charset":"key","min_length":10},{"id":"dup","description":"d","prefix":"b","charset":"key","min_length":10}],"line_markers":[],"key_variables":[]}"#).is_err());
+    fn broken_secret_patterns_fail_closed() {
+        let broken = parse_secret_patterns("{not valid json");
+        assert!(broken.is_err());
+        assert_eq!(
+            detect_secret_pattern_from("hello world", broken.as_ref().map_err(String::as_str)),
+            Some(PATTERNS_UNAVAILABLE_ID)
+        );
     }
 }

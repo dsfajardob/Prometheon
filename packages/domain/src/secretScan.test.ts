@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { findSecretPatternMatches } from './definitionRegistry';
+import { findSecretPatternMatches } from './secretScan';
 import { BUNDLED_SECRET_PATTERNS } from './generatedDefinitions';
 import {
   expectArray,
@@ -17,15 +17,16 @@ interface SecretScanCase {
   readonly expected: string | null;
 }
 
+const REPO_ROOT = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  '..',
+  '..',
+  '..',
+);
+
 function loadSharedCases(): readonly SecretScanCase[] {
-  const repoRoot = resolve(
-    dirname(fileURLToPath(import.meta.url)),
-    '..',
-    '..',
-    '..',
-  );
   const raw = readFileSync(
-    join(repoRoot, 'tests', 'fixtures', 'secret-scan-cases.json'),
+    join(REPO_ROOT, 'tests', 'fixtures', 'secret-scan-cases.json'),
     'utf8',
   );
   const parsed: unknown = JSON.parse(raw);
@@ -43,7 +44,10 @@ function loadSharedCases(): readonly SecretScanCase[] {
 
 describe('shared secret pattern scanner', () => {
   it('matches every row in tests/fixtures/secret-scan-cases.json using the bundled definition', () => {
-    expect(BUNDLED_SECRET_PATTERNS.schema_version).toBe(1);
+    const filePatterns: unknown = JSON.parse(
+      readFileSync(join(REPO_ROOT, 'definitions', 'secret-patterns.json'), 'utf8'),
+    );
+    expect(BUNDLED_SECRET_PATTERNS).toEqual(filePatterns);
     const cases = loadSharedCases();
     expect(cases.length).toBeGreaterThan(0);
 
