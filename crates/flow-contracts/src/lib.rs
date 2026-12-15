@@ -5,20 +5,26 @@
     clippy::wildcard_enum_match_arm
 )]
 
+pub mod catalog;
 pub mod delivery;
 pub mod export;
 pub mod flow_schema;
 pub mod harness;
+pub mod overrides;
 pub mod projects_agents;
 pub mod session_runtime;
 pub mod sessions_turns;
 pub mod tools;
 pub mod traits;
+pub mod workspace;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 
+pub use catalog::{
+    EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, ModelPrice,
+};
 pub use delivery::{
     CardWorktree, DeliverRequest, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
     GitIdentity, MergeCardRequest, MergeOutcome, SessionBranch, TakeBackOutcome,
@@ -26,9 +32,13 @@ pub use delivery::{
 pub use flow_schema::{FlowSettings, StepGateDef};
 pub use harness::{
     AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
-    HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessId, HarnessReportSection,
-    HarnessStreamEvent, LoginState, McpServerSpec, ReportFact, ReportMeter, ReportTone,
-    ScratchFile, StreamSource, UsageScope,
+    HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessDetection, HarnessId,
+    HarnessReportSection, HarnessStreamEvent, LoginState, McpServerSpec, ReportFact, ReportMeter,
+    ReportTone, ScratchFile, StreamSource, UsageScope,
+};
+pub use overrides::{
+    AgentOverride, ContextMode, DisabledNodeRef, OverrideLayer, ProjectAgentOverride,
+    ProjectSettingsFile, ResolvedAgent, SettingOrigins,
 };
 pub use projects_agents::{
     ALL_CLI_PROVIDERS, AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument,
@@ -74,6 +84,7 @@ pub use traits::{
     NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck, PlatformServices,
     ProcessTree, RunEventSink, SessionCommandRunner, WorktreeDriver,
 };
+pub use workspace::{WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths};
 
 macro_rules! impl_branded_id {
     ($name:ident) => {
@@ -428,6 +439,15 @@ pub struct FlowTurnDef {
     pub output_kind: Option<OutputKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_turns: Option<u32>,
+    /// The decision this step waits for once its output is in. `None` means it goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<StepGateDef>,
+    /// Steps whose outputs must exist before this one starts, beyond what the graph implies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires: Option<Vec<StepId>>,
+    /// The app tools this step's agents may call. `None` means the engine's default set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_tools: Option<Vec<AgentToolName>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -499,6 +519,9 @@ pub struct FlowAgentBindingDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_globs: Option<Vec<String>>,
     pub position: NodePosition,
+    /// This node's changes to its agent (the flow-node layer of the scoped overrides).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrides: Option<AgentOverride>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -544,6 +567,11 @@ pub struct FlowConfigFile {
     pub agents: Vec<FlowAgentBindingDef>,
     pub loops: Vec<FlowLoopBindingDef>,
     pub connections: Vec<FlowConnectionDef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<FlowSettings>,
+    /// Position in lists. Files without it follow, ordered by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_index: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

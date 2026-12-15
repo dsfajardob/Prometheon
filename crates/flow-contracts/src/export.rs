@@ -6,44 +6,47 @@ use specta_util::Remapper;
 
 use crate::{
     Actor, AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
-    AgentInvocation, AgentProfile, AgentRuntimeConfig, AgentToolCall, AgentToolName,
+    AgentInvocation, AgentOverride, AgentProfile, AgentRuntimeConfig, AgentToolCall, AgentToolName,
     AgentToolResult, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope, ApiErrorResponse,
     AssetHandle, AssetKind, AttentionItem, AttentionKind, BaseFlowKind, Blake3Hash, BoardColumn,
     BreakReason, BrowseDirectoryResponse, CancelRunResponse, CardId, CardSize, CardWorktree,
     CatalogModel, CheckCommandEvidence, CliProviderId, CommitAuthorMode, ComposedPromptPart,
-    ComposedSystemPrompt, ConversationMode, CopySpecToProjectRequest, CopySpecToProjectResponse,
-    CreateAgentProfileRequest, CreateDirectoryRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
+    ComposedSystemPrompt, ContextMode, ConversationMode, CopySpecToProjectRequest,
+    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
+    CreateProjectRequest, CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
     CreateSessionTurnInput, CutRunReason, DataPredicate, DeliverRequest, DeliveryId,
     DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DetectedProvider, DiffFileStat,
-    DiffFileStatus, DiffSummary, EdgeInteraction, EdgeKind, EffortLevel, EnvChanges, EventFilter,
-    EventPayload, ExecuteHarnessCommandRequest, ExecuteHarnessCommandResponse, ExecutionContext,
-    FieldValidationError, FindingSeverity, FlowAgentBindingDef, FlowConfigFile,
-    FlowConfigFileDocument, FlowConnectionDef, FlowEdge, FlowEndpointNodeDef, FlowGateRole,
-    FlowGraph, FlowGraphUiMeta, FlowId, FlowInputBindingDef, FlowInputMediaKind,
-    FlowLoopBindingDef, FlowNode, FlowNodeUiMeta, FlowRoleSlot, FlowRoundDef, FlowSettings,
-    FlowSummary, FlowTemplate, FlowTemplateId, FlowTurnDef, FlowValue, FolderAccessMode,
-    FsDirectoryEntry, FsShortcut, GateDecision, GateId, GateKind, GitIdentity, GitSnapshot,
-    HarnessCapabilities, HarnessClassDescriptor, HarnessCommandLine, HarnessCommandOutput,
-    HarnessCommandReport, HarnessCommandSpec, HarnessDescriptor, HarnessId, HarnessReportSection,
-    HarnessStreamEvent, InvocationBudgets, LimitKind, LinkedFolder, LinkedFolderInput, LogStream,
-    LoginState, LoopPolicy, McpServerSpec, MergeCardRequest, MergeOutcome, NodeExecutionSnapshot,
-    NodeId, NodeKind, NodePosition, NodeRunStatus, OutputCheckContext, OutputCheckResult,
-    OutputContract, OutputEvidence, OutputFinding, OutputKind, PauseReason, PlanQuotaWindow,
-    PortDataType, PortDirection, PortId, PortSpec, Project, ProjectFlowBinding, ProjectFlowView,
-    ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion,
-    PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus, ReportFact, ReportMeter, ReportTone,
-    RunDetailsResponse, RunEvent, RunId, RunSingleAgentFlowRequest, RunStatus, RunSummary,
-    ScratchFile, Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCommand,
-    SessionEvent, SessionId, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn, SlotReadiness, SpecId,
-    StartRunResponse, StepGateDef, StepId, StoredEvent, StreamSource, StructuredCardDraft,
-    SyncTurnCardsRequest, TakeBackOutcome, TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint,
-    ToolPermissions, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
-    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
+    DiffFileStatus, DiffSummary, DisabledNodeRef, EdgeInteraction, EdgeKind, EffortId, EffortLevel,
+    EnvChanges, EventFilter, EventPayload, ExecuteHarnessCommandRequest,
+    ExecuteHarnessCommandResponse, ExecutionContext, FieldValidationError, FindingSeverity,
+    FlowAgentBindingDef, FlowConfigFile, FlowConfigFileDocument, FlowConnectionDef, FlowEdge,
+    FlowEndpointNodeDef, FlowGateRole, FlowGraph, FlowGraphUiMeta, FlowId, FlowInputBindingDef,
+    FlowInputMediaKind, FlowLoopBindingDef, FlowNode, FlowNodeUiMeta, FlowRoleSlot, FlowRoundDef,
+    FlowSettings, FlowSummary, FlowTemplate, FlowTemplateId, FlowTurnDef, FlowValue,
+    FolderAccessMode, FsDirectoryEntry, FsShortcut, GateDecision, GateId, GateKind, GitIdentity,
+    GitSnapshot, HarnessCapabilities, HarnessClassDescriptor, HarnessCommandDef,
+    HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec,
+    HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef,
+    HarnessReportSection, HarnessStreamEvent, InvocationBudgets, LimitKind, LinkedFolder,
+    LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec, MergeCardRequest,
+    MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus,
+    OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence, OutputFinding,
+    OutputKind, OverrideLayer, PauseReason, PlanQuotaWindow, PortDataType, PortDirection, PortId,
+    PortSpec, Project, ProjectAgentOverride, ProjectFlowBinding, ProjectFlowView, ProjectId,
+    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
+    ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus, ReportFact,
+    ReportMeter, ReportTone, ResolvedAgent, RunDetailsResponse, RunEvent, RunId,
+    RunSingleAgentFlowRequest, RunStatus, RunSummary, ScratchFile, Session, SessionAssetRecord,
+    SessionBranch, SessionCard, SessionCommand, SessionEvent, SessionId, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
+    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecId, StartRunResponse,
+    StepGateDef, StepId, StoredEvent, StreamSource, StructuredCardDraft, SyncTurnCardsRequest,
+    TakeBackOutcome, TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint, ToolPermissions,
+    TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord,
+    TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
     UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
     UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest, UsageScope,
-    ValidationError,
+    ValidationError, WorkspacePaths,
 };
 
 #[must_use]
@@ -183,11 +186,28 @@ pub fn collect_types() -> Types {
         .register::<HarnessStreamEvent>()
         .register::<HarnessCommandOutput>()
         .register::<LoginState>()
+        .register::<HarnessDetection>()
         .register::<ReportTone>()
         .register::<ReportFact>()
         .register::<ReportMeter>()
         .register::<HarnessReportSection>()
         .register::<HarnessCommandReport>()
+        .register::<ModelPrice>()
+        .register::<EffortId>()
+        .register::<HarnessCommandDef>()
+        .register::<HarnessModelDef>()
+        .register::<HarnessDefinitionFile>()
+        .register::<StepGateDef>()
+        .register::<FlowSettings>()
+        .register::<OverrideLayer>()
+        .register::<ContextMode>()
+        .register::<AgentOverride>()
+        .register::<SettingOrigins>()
+        .register::<ResolvedAgent>()
+        .register::<ProjectAgentOverride>()
+        .register::<DisabledNodeRef>()
+        .register::<ProjectSettingsFile>()
+        .register::<WorkspacePaths>()
         .register::<StepId>()
         .register::<GateId>()
         .register::<QuestionId>()
@@ -222,8 +242,6 @@ pub fn collect_types() -> Types {
         .register::<DeliverRequest>()
         .register::<DeliveryRecord>()
         .register::<TakeBackOutcome>()
-        .register::<StepGateDef>()
-        .register::<FlowSettings>()
         .register::<McpServerSpec>()
         .register::<ScratchFile>()
         .register::<AgentToolName>()
