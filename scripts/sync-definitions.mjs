@@ -5,24 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, '..');
-
-function parseCliOption(flag) {
-  const idx = process.argv.indexOf(flag);
-  if (idx === -1) {
-    return null;
-  }
-  const value = process.argv[idx + 1];
-  if (!value || value.startsWith('--')) {
-    console.error(`Missing value for ${flag}`);
-    process.exit(1);
-  }
-  return path.resolve(value);
-}
-
-const defsRoot = parseCliOption('--defs-dir') ?? path.join(repoRoot, 'definitions');
-const outPath =
-  parseCliOption('--out') ??
-  path.join(repoRoot, 'packages', 'domain', 'src', 'generatedDefinitions.ts');
+const defsRoot = path.join(repoRoot, 'definitions');
+const outPath = path.join(repoRoot, 'packages', 'domain', 'src', 'generatedDefinitions.ts');
 
 const MIN_BOUNDING_BOX_GAP_PX = 36;
 const UPPERCASE_ASCII_MONOGRAM_RE = /^[A-Z0-9]{1,3}$/;

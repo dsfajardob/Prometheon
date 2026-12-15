@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "flow_id": "tpl_code_qa_loop",
+  "sort_index": 30,
   "name": "Code Verification Loop",
   "description": "3-step DAG: architecture boundary review, bounded Backend Dev + QA verification rounds, and technical documentation.",
   "is_template": true,

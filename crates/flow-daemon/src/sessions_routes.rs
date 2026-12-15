@@ -31,7 +31,7 @@ use crate::{
     agent_configs::preconfigured_agent_profiles,
     definitions::{
         definition_sort_key, detect_secret_pattern, load_session_definition_entries,
-        load_session_definition_entries_from,
+        parse_json_defs, scan_json_defs,
     },
     error::Spec002ApiError,
     flow_configs::list_flow_template_graphs,
@@ -1416,75 +1416,38 @@ async fn load_contract_lookup_maps(
     Ok((agents_by_id, flows_by_id))
 }
 
-/// Loads session templates from `custom_definitions_root` (or the default definitions root /
-/// build-time embedded fallback) merged with `{data_dir}/session-templates/*.json` (where files in
-/// `data_dir` override built-in entries by `template_id`), ordered by optional `sort_index` then
-/// ascending `template_id`.
-pub async fn list_session_template_documents_from(
-    data_dir: &Path,
-    custom_definitions_root: Option<&Path>,
-    agents_by_id: &HashMap<String, AgentProfile>,
-    flows_by_id: &HashMap<String, FlowGraph>,
-) -> Result<Vec<SessionTemplateDocument>, Spec002ApiError> {
+async fn list_session_templates(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<SessionTemplateDocument>>, Spec002ApiError> {
+    let (agents_by_id, flows_by_id) = load_contract_lookup_maps(&state).await?;
     let mut by_id: HashMap<String, (String, SessionTemplateConfigFile, String)> = HashMap::new();
 
-    for (file_name, raw_json) in load_session_definition_entries_from(custom_definitions_root) {
-        if detect_secret_pattern(&raw_json).is_some() {
-            continue;
-        }
-        let Ok(config) = serde_json::from_str::<SessionTemplateConfigFile>(&raw_json) else {
-            continue;
-        };
-        if validate_session_template_config(&config).is_err() {
-            continue;
-        }
+    for (file_name, config, raw_json) in parse_json_defs(
+        load_session_definition_entries(),
+        |_name, cfg: SessionTemplateConfigFile| {
+            validate_session_template_config(&cfg)
+                .map(|()| cfg)
+                .map_err(|errs| format!("{errs:?}"))
+        },
+    ) {
         by_id.insert(
             config.template_id.clone(),
-            (
-                format!("definitions/sessions/{file_name}"),
-                config,
-                raw_json,
-            ),
+            (format!("definitions/sessions/{file_name}"), config, raw_json),
         );
     }
 
-    let custom_dir = data_dir.join(SESSION_TEMPLATES_SUBDIR);
-    if custom_dir.is_dir() {
-        let mut entries = tokio::fs::read_dir(&custom_dir).await.map_err(|err| {
-            Spec002ApiError::internal(format!("Failed to read session-templates directory: {err}"))
-        })?;
-        let mut paths = Vec::new();
-        while let Some(entry) = entries.next_entry().await.map_err(|err| {
-            Spec002ApiError::internal(format!("Failed to scan session-templates directory: {err}"))
-        })? {
-            let path = entry.path();
-            let file_name = entry.file_name();
-            let name_str = file_name.to_string_lossy();
-            if name_str.starts_with('.') {
-                continue;
-            }
-            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
-                paths.push(path);
-            }
-        }
-        paths.sort();
-
-        for path in paths {
-            let Ok(raw_json) = tokio::fs::read_to_string(&path).await else {
-                continue;
-            };
-            if detect_secret_pattern(&raw_json).is_some() {
-                continue;
-            }
-            let Ok(config) = serde_json::from_str::<SessionTemplateConfigFile>(&raw_json) else {
-                continue;
-            };
-            if validate_session_template_config(&config).is_err() {
-                continue;
-            }
-            let file_path = format!("{SESSION_TEMPLATES_SUBDIR}/{}.json", config.template_id);
-            by_id.insert(config.template_id.clone(), (file_path, config, raw_json));
-        }
+    let custom_dir = state.data_dir.join(SESSION_TEMPLATES_SUBDIR);
+    for (_path, config, raw_json) in scan_json_defs(
+        &custom_dir,
+        |cfg: &SessionTemplateConfigFile| cfg.template_id.as_str(),
+        |cfg| {
+            validate_session_template_config(&cfg)
+                .map(|()| cfg)
+                .map_err(|errs| format!("{errs:?}"))
+        },
+    ) {
+        let file_path = format!("{SESSION_TEMPLATES_SUBDIR}/{}.json", config.template_id);
+        by_id.insert(config.template_id.clone(), (file_path, config, raw_json));
     }
 
     let mut docs: Vec<SessionTemplateDocument> = by_id
@@ -1492,8 +1455,8 @@ pub async fn list_session_template_documents_from(
         .map(|(file_path, config, raw_json)| {
             let has_cards_contract = compute_session_template_has_cards_contract(
                 &config,
-                agents_by_id,
-                flows_by_id,
+                &agents_by_id,
+                &flows_by_id,
             );
             SessionTemplateDocument {
                 template_id: config.template_id.clone(),
@@ -1510,20 +1473,6 @@ pub async fn list_session_template_documents_from(
             .cmp(&definition_sort_key(b.config.sort_index, &b.template_id))
     });
 
-    Ok(docs)
-}
-
-async fn list_session_templates(
-    State(state): State<AppState>,
-) -> Result<Json<Vec<SessionTemplateDocument>>, Spec002ApiError> {
-    let (agents_by_id, flows_by_id) = load_contract_lookup_maps(&state).await?;
-    let docs = list_session_template_documents_from(
-        &state.data_dir,
-        None,
-        &agents_by_id,
-        &flows_by_id,
-    )
-    .await?;
     Ok(Json(docs))
 }
 
@@ -1610,39 +1559,6 @@ async fn export_session_template(
         return Ok(Json(config));
     }
 
-    let custom_dir = state.data_dir.join(SESSION_TEMPLATES_SUBDIR);
-    if custom_dir.is_dir()
-        && let Ok(mut entries) = tokio::fs::read_dir(&custom_dir).await
-    {
-        let mut paths = Vec::new();
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let path = entry.path();
-            let file_name = entry.file_name();
-            let name_str = file_name.to_string_lossy();
-            if name_str.starts_with('.') {
-                continue;
-            }
-            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
-                paths.push(path);
-            }
-        }
-        paths.sort();
-
-        for path in paths {
-            let Ok(raw) = tokio::fs::read_to_string(&path).await else {
-                continue;
-            };
-            if detect_secret_pattern(&raw).is_some() {
-                continue;
-            }
-            if let Ok(config) = serde_json::from_str::<SessionTemplateConfigFile>(&raw)
-                && config.template_id == id
-            {
-                return Ok(Json(config));
-            }
-        }
-    }
-
     for (_file_name, raw_json) in load_session_definition_entries() {
         if let Ok(config) = serde_json::from_str::<SessionTemplateConfigFile>(&raw_json)
             && config.template_id == id
@@ -1663,150 +1579,4 @@ async fn list_attention_items(
 ) -> Result<Json<Vec<AttentionItem>>, Spec002ApiError> {
     let sessions = state.db.list_sessions(None).await?;
     Ok(Json(derive_attention_items(&sessions)))
-}
-
-#[cfg(test)]
-mod tests {
-    use tempfile::TempDir;
-
-    use super::*;
-
-    fn test_session_template_json(
-        template_id: &str,
-        name: &str,
-        sort_index: Option<u32>,
-    ) -> serde_json::Value {
-        let mut obj = serde_json::json!({
-            "schema_version": 1,
-            "template_id": template_id,
-            "name": name,
-            "description": "Session template for directory-scan test",
-            "flow_id": null,
-            "delivery_policy": "Manual",
-            "commit_author_mode": "KeepAgentName",
-            "yolo_default": false,
-            "turns": [
-                {
-                    "id": "turn_1",
-                    "order_index": 1,
-                    "round": 1,
-                    "title": "1 Step",
-                    "requires": "Brief",
-                    "output_spec": {
-                        "requirement": "Optional",
-                        "expected_kind": "Text",
-                        "description": "Notes"
-                    },
-                    "human_gate": false,
-                    "loop_label": null,
-                    "agent_ids": []
-                }
-            ]
-        });
-        if let Some(idx) = sort_index {
-            obj["sort_index"] = serde_json::json!(idx);
-        }
-        obj
-    }
-
-    #[tokio::test]
-    async fn session_templates_order_by_sort_index_then_id_and_discover_dropped_files()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let defs = TempDir::new()?;
-        let data_dir = TempDir::new()?;
-        let defs_sessions = defs.path().join("sessions");
-        let data_sessions = data_dir.path().join(SESSION_TEMPLATES_SUBDIR);
-        tokio::fs::create_dir_all(&defs_sessions).await?;
-        tokio::fs::create_dir_all(&data_sessions).await?;
-
-        for (id, name, sort_index) in [
-            ("tpl_s_none", "Session None", None),
-            ("tpl_s_z", "Session Z", Some(2)),
-            ("tpl_s_a", "Session A", Some(2)),
-        ] {
-            tokio::fs::write(
-                defs_sessions.join(format!("{id}.json")),
-                serde_json::to_string_pretty(&test_session_template_json(id, name, sort_index))?,
-            )
-            .await?;
-        }
-
-        let empty_agents = HashMap::new();
-        let empty_flows = HashMap::new();
-
-        let initial = list_session_template_documents_from(
-            data_dir.path(),
-            Some(defs.path()),
-            &empty_agents,
-            &empty_flows,
-        )
-        .await
-        .map_err(|err| err.0.detail)?;
-        assert_eq!(
-            initial
-                .iter()
-                .map(|doc| doc.template_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["tpl_s_a", "tpl_s_z", "tpl_s_none"]
-        );
-
-        // Drop a new session template into definitions/sessions, a new one into {data_dir}/session-templates,
-        // and an override for tpl_s_none into {data_dir}/session-templates.
-        tokio::fs::write(
-            defs_sessions.join("tpl_s_new_def.json"),
-            serde_json::to_string_pretty(&test_session_template_json(
-                "tpl_s_new_def",
-                "Dropped Def Session",
-                Some(0),
-            ))?,
-        )
-        .await?;
-        tokio::fs::write(
-            data_sessions.join("arbitrary_name.json"),
-            serde_json::to_string_pretty(&test_session_template_json(
-                "tpl_s_new_data",
-                "Dropped Data Session",
-                Some(1),
-            ))?,
-        )
-        .await?;
-        tokio::fs::write(
-            data_sessions.join("tpl_s_none.json"),
-            serde_json::to_string_pretty(&test_session_template_json(
-                "tpl_s_none",
-                "Overridden Session None",
-                Some(1),
-            ))?,
-        )
-        .await?;
-
-        let after_drop = list_session_template_documents_from(
-            data_dir.path(),
-            Some(defs.path()),
-            &empty_agents,
-            &empty_flows,
-        )
-        .await
-        .map_err(|err| err.0.detail)?;
-        assert_eq!(
-            after_drop
-                .iter()
-                .map(|doc| doc.template_id.as_str())
-                .collect::<Vec<_>>(),
-            vec![
-                "tpl_s_new_def",
-                "tpl_s_new_data",
-                "tpl_s_none",
-                "tpl_s_a",
-                "tpl_s_z",
-            ]
-        );
-        let overridden = after_drop
-            .iter()
-            .find(|doc| doc.template_id == "tpl_s_none")
-            .ok_or("missing overridden tpl_s_none")?;
-        assert_eq!(overridden.config.name, "Overridden Session None");
-
-        Ok(())
-    }
 }

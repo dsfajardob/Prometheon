@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "flow_id": "tpl_direct_cli_harness",
+  "sort_index": 40,
   "name": "Direct CLI Harness",
   "description": "Minimal 1-step DAG: Workspace + Prompt entry inputs feeding the raw Antigravity CLI harness directly.",
   "is_template": true,
