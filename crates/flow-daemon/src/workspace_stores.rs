@@ -283,7 +283,7 @@ impl WorkspaceUnavailable {
     pub fn outdated(root_path: &Path) -> Self {
         Self {
             root_path: root_path.to_path_buf(),
-            reason: "workspace store schema is older than expected; open for writing to upgrade"
+            reason: "this project's records need an upgrade: any change to the project upgrades them"
                 .to_owned(),
         }
     }
@@ -767,6 +767,10 @@ mod tests {
                 expected == StatusCode::CONFLICT
             );
         }
+        assert_eq!(
+            WorkspaceUnavailable::outdated(root).reason,
+            "this project's records need an upgrade: any change to the project upgrades them"
+        );
     }
 
     #[tokio::test]

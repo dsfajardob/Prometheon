@@ -1052,7 +1052,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     const invalidSecretAgentConfig: AgentConfigFile = {
       ...validAgentConfig,
       agent_id: 'agt_bad_secret',
-      system_prompt: 'Do not embed sk-ant-api03-leak12345 in JSON configs.',
+      system_prompt: 'Do not embed sk-ant-api03-a1a1a1a1a1a1a1a1 in JSON configs.',
     };
 
     fireEvent.click(screen.getByTestId('agents-more-actions'));
@@ -1069,7 +1069,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     const agentErrorBanner = within(agentImportModal).getByTestId(
       'agent-import-error-banner',
     );
-    expect(agentErrorBanner.textContent).toContain('sk-ant-');
+    expect(agentErrorBanner.textContent).toContain('sk-*');
     expect(screen.getByTestId('agent-import-json-modal')).toBeTruthy();
 
     // Import valid agt_custom_backlog_architect with Cards contract

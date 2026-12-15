@@ -4473,7 +4473,7 @@ async fn secrets_and_unsafe_cli_ids_refused_at_every_write_and_load_point() -> T
 
     for (flow_id, ov, expected_field, expected_code) in [
         ("flw_sec_p", AgentOverride { main_prompt: Some(format!("use {secret}")), ..AgentOverride::default() }, "nodes[0].kind.Agent.overrides.main_prompt", "forbidden_secret"),
-        ("flw_sec_e", AgentOverride { env_names: Some(vec!["OPENAI_API_KEY=secret123".to_owned()]), ..AgentOverride::default() }, "nodes[0].kind.Agent.overrides.env_names[0]", "forbidden_secret"),
+        ("flw_sec_e", AgentOverride { env_names: Some(vec!["OPENAI_API_KEY=a1a1a1a1a1a1a1a1".to_owned()]), ..AgentOverride::default() }, "nodes[0].kind.Agent.overrides.env_names[0]", "forbidden_secret"),
         ("flw_bad_m", AgentOverride { model: Some("-flag".to_owned()), ..AgentOverride::default() }, "nodes[0].overrides.model", "invalid_cli_id"),
         ("flw_bad_e", AgentOverride { effort: Some(EffortId::new("high extra")), ..AgentOverride::default() }, "nodes[0].overrides.effort", "invalid_cli_id"),
     ] {

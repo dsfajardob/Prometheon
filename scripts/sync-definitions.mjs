@@ -457,6 +457,79 @@ function toBundledEntries(entries, idField) {
 }
 
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+const VALID_SECRET_CHARSETS = new Set(['key', 'upper_alnum']);
+const SECRET_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function readJsonFileEntry(fileName, errors) {
+  const filePath = path.join(defsRoot, fileName);
+  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+    errors.push(`Missing definition file: definitions/${fileName}`);
+    return null;
+  }
+  try {
+    const rawJson = fs.readFileSync(filePath, 'utf8');
+    const data = JSON.parse(rawJson);
+    if (!isNonNullObject(data)) {
+      errors.push(`${fileName}: root value must be a JSON object`);
+      return null;
+    }
+    return { fileName, rawJson, data };
+  } catch (error) {
+    errors.push(`${fileName}: invalid JSON (${error instanceof Error ? error.message : String(error)})`);
+    return null;
+  }
+}
+
+function validateSecretPatterns(entry, errors) {
+  if (!entry) return;
+  const { fileName, data } = entry;
+  const nonEmptyStr = (v) => typeof v === 'string' && v.trim().length > 0;
+  if (data.schema_version !== 1) errors.push(`${fileName}: schema_version must be 1`);
+  const seenIds = new Set();
+  const claimId = (id, label) => {
+    if (!nonEmptyStr(id)) errors.push(`${fileName}: ${label} must be a non-empty string`);
+    else if (seenIds.has(id)) errors.push(`${fileName}: duplicate pattern id '${id}'`);
+    else seenIds.add(id);
+  };
+  if (!Array.isArray(data.key_shapes)) errors.push(`${fileName}: key_shapes must be an array`);
+  else {
+    for (const [idx, s] of data.key_shapes.entries()) {
+      const tag = `key_shapes[${String(idx)}]`;
+      if (!isNonNullObject(s)) { errors.push(`${fileName}: ${tag} must be an object`); continue; }
+      claimId(s.id, `${tag}.id`);
+      if (!nonEmptyStr(s.description)) errors.push(`${fileName}: ${tag}.description must be non-empty`);
+      if (!nonEmptyStr(s.prefix)) errors.push(`${fileName}: ${tag}.prefix must be non-empty`);
+      if (typeof s.charset !== 'string' || !VALID_SECRET_CHARSETS.has(s.charset)) {
+        errors.push(`${fileName}: ${tag}.charset has unknown charset '${String(s.charset)}'`);
+      }
+      if (!Number.isInteger(s.min_length) || s.min_length < 1) errors.push(`${fileName}: ${tag}.min_length must be >= 1`);
+      if (s.requires_digit !== undefined && typeof s.requires_digit !== 'boolean') {
+        errors.push(`${fileName}: ${tag}.requires_digit must be a boolean`);
+      }
+    }
+  }
+  if (!Array.isArray(data.line_markers)) errors.push(`${fileName}: line_markers must be an array`);
+  else {
+    for (const [idx, m] of data.line_markers.entries()) {
+      const tag = `line_markers[${String(idx)}]`;
+      if (!isNonNullObject(m)) { errors.push(`${fileName}: ${tag} must be an object`); continue; }
+      claimId(m.id, `${tag}.id`);
+      if (!nonEmptyStr(m.description) || !nonEmptyStr(m.starts) || !nonEmptyStr(m.ends)) {
+        errors.push(`${fileName}: ${tag} requires non-empty description, starts, and ends`);
+      }
+    }
+  }
+  if (!Array.isArray(data.key_variables)) errors.push(`${fileName}: key_variables must be an array`);
+  else {
+    for (const [idx, name] of data.key_variables.entries()) {
+      if (typeof name !== 'string' || !SECRET_VAR_NAME_RE.test(name)) {
+        errors.push(`${fileName}: key_variables[${String(idx)}] must be a valid variable name`);
+      } else {
+        claimId(name, `key_variables[${String(idx)}]`);
+      }
+    }
+  }
+}
 
 function validateHarnesses(harnessEntries, errors) {
   const seenHarnesses = new Set();
@@ -537,11 +610,13 @@ const harnessEntries = readDirJsonEntries('harnesses', errors);
 const agentEntries = readDirJsonEntries('agents', errors);
 const flowEntries = readDirJsonEntries('flows', errors);
 const sessionEntries = readDirJsonEntries('sessions', errors);
+const secretPatternsEntry = readJsonFileEntry('secret-patterns.json', errors);
 
 validateHarnesses(harnessEntries, errors);
 const knownAgentIds = validateAgents(agentEntries, errors);
 const knownFlowById = validateFlows(flowEntries, knownAgentIds, errors);
 validateSessions(sessionEntries, knownAgentIds, knownFlowById, errors);
+validateSecretPatterns(secretPatternsEntry, errors);
 
 if (errors.length > 0) {
   console.error('Definition validation failed:');
@@ -557,13 +632,40 @@ const flowDefs = toBundledEntries(flowEntries, 'flow_id');
 const sessionDefs = toBundledEntries(sessionEntries, 'template_id');
 
 const lines = [
-  '// Auto-synced from definitions/{agents,flows,harnesses,sessions}/*.json via scripts/sync-definitions.mjs.',
+  '// Auto-synced from definitions/{agents,flows,harnesses,sessions}/*.json and definitions/secret-patterns.json via scripts/sync-definitions.mjs.',
   '// Do not edit hardcoded definitions here — edit or add JSON files under definitions/ instead.',
   '',
   'export interface BundledDefinitionEntry {',
   '  readonly fileName: string;',
   '  readonly rawJson: string;',
   '}',
+  '',
+  "export type SecretPatternCharset = 'key' | 'upper_alnum';",
+  '',
+  'export interface SecretKeyShapePattern {',
+  '  readonly id: string;',
+  '  readonly description: string;',
+  '  readonly prefix: string;',
+  '  readonly charset: SecretPatternCharset;',
+  '  readonly min_length: number;',
+  '  readonly requires_digit?: boolean;',
+  '}',
+  '',
+  'export interface SecretLineMarkerPattern {',
+  '  readonly id: string;',
+  '  readonly description: string;',
+  '  readonly starts: string;',
+  '  readonly ends: string;',
+  '}',
+  '',
+  'export interface SecretPatternsConfig {',
+  '  readonly schema_version: number;',
+  '  readonly key_shapes: readonly SecretKeyShapePattern[];',
+  '  readonly line_markers: readonly SecretLineMarkerPattern[];',
+  '  readonly key_variables: readonly string[];',
+  '}',
+  '',
+  `export const BUNDLED_SECRET_PATTERNS: SecretPatternsConfig = ${JSON.stringify(secretPatternsEntry.data)};`,
   '',
   `export const BUNDLED_HARNESS_DEFINITION_FILES: readonly BundledDefinitionEntry[] = ${JSON.stringify(harnessDefs, null, 2)};`,
   '',
