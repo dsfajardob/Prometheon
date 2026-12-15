@@ -147,7 +147,7 @@ export function parseStoredProjects(
   return validProjects;
 }
 
-function getStorage(): Storage | null {
+export function getStorage(): Storage | null {
   try {
     const storage = globalThis.localStorage;
     if (

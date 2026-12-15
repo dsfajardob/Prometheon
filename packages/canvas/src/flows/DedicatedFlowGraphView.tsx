@@ -15,10 +15,11 @@ import type {
   PluginRegistry,
 } from '@prometheon/contracts';
 import {
+  FlowApiError,
   flowHasExplicitWorkspaceInput,
+  forgetFlowWorkspace,
   getRememberedFlowWorkspace,
   rememberFlowWorkspace,
-  subscribeFlowWorkspacePrefs,
   useFlowGraphStore,
 } from '@prometheon/domain';
 import {
@@ -67,7 +68,7 @@ export interface DedicatedFlowGraphViewProps {
   readonly onSelectSavedFlow: (flowId: FlowId) => void;
   readonly onRefreshSavedFlows: () => void;
   readonly onSave: () => void;
-  readonly onRun: (workspaceRoot?: string) => void;
+  readonly onRun: (workspaceRoot?: string) => Promise<void>;
   readonly onCancel: () => void;
   readonly onBrowseDirectory: (
     path?: string,
@@ -166,17 +167,10 @@ export function DedicatedFlowGraphView(
   }
   const rememberedWorkspace =
     rememberedPref.flowId === flowId ? rememberedPref.path : null;
-
-  useEffect(
-    () =>
-      subscribeFlowWorkspacePrefs(() => {
-        setRememberedPref({
-          flowId,
-          path: getRememberedFlowWorkspace(flowId),
-        });
-      }),
-    [flowId],
-  );
+  const rememberedFolderName =
+    rememberedWorkspace !== null
+      ? folderDisplayName(rememberedWorkspace)
+      : null;
 
   const hasExplicitWorkspace = useMemo<boolean>(
     () => flowHasExplicitWorkspaceInput(nodes),
@@ -411,21 +405,42 @@ export function DedicatedFlowGraphView(
     [],
   );
 
+  const runFlow = useCallback(
+    (workspaceRoot?: string): void => {
+      const targetFlowId = flowId;
+      void onRun(workspaceRoot).catch((err: unknown) => {
+        if (
+          workspaceRoot !== undefined &&
+          err instanceof FlowApiError &&
+          err.status === 422
+        ) {
+          forgetFlowWorkspace(targetFlowId);
+          setRememberedPref((prev) =>
+            prev.flowId === targetFlowId
+              ? { flowId: targetFlowId, path: null }
+              : prev,
+          );
+        }
+      });
+    },
+    [flowId, onRun],
+  );
+
   const handleToolbarRun = useCallback((): void => {
     const graphState = useFlowGraphStore.getState();
     if (
       graphState.validationErrors.length > 0 ||
       flowHasExplicitWorkspaceInput(graphState.nodes)
     ) {
-      onRun();
+      runFlow();
       return;
     }
     if (rememberedWorkspace !== null) {
-      onRun(rememberedWorkspace);
+      runFlow(rememberedWorkspace);
       return;
     }
     setWorkspacePickerMode('run');
-  }, [onRun, rememberedWorkspace]);
+  }, [rememberedWorkspace, runFlow]);
 
   return (
     <div
@@ -456,11 +471,13 @@ export function DedicatedFlowGraphView(
         onRun={handleToolbarRun}
         onCancel={onCancel}
         runFolderAction={
-          !hasExplicitWorkspace && rememberedWorkspace !== null ? (
+          !hasExplicitWorkspace &&
+          rememberedWorkspace !== null &&
+          rememberedFolderName !== null ? (
             <Button
               variant="ghost"
               size="md"
-              ariaLabel="Change run folder"
+              ariaLabel={`Change run folder: ${rememberedFolderName}`}
               title={rememberedWorkspace}
               testId="toolbar-change-run-folder"
               onClick={(): void => {
@@ -468,9 +485,7 @@ export function DedicatedFlowGraphView(
               }}
               className="max-w-[160px] px-2 font-normal"
             >
-              <span className="truncate">
-                {folderDisplayName(rememberedWorkspace)}
-              </span>
+              <span className="min-w-0 truncate">{rememberedFolderName}</span>
             </Button>
           ) : undefined
         }
@@ -624,7 +639,7 @@ export function DedicatedFlowGraphView(
           const mode = workspacePickerMode;
           setWorkspacePickerMode(null);
           if (mode === 'run') {
-            onRun(selectedPath);
+            runFlow(selectedPath);
           }
         }}
         onClose={(): void => {
