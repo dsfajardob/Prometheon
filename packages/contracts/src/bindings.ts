@@ -35,6 +35,15 @@ export type AgentConfigFile = {
 	budgets: InvocationBudgets,
 	icon_glyph?: string | null,
 	icon_color?: string | null,
+	/**  Whether the agent picks up its earlier conversation or starts clean. Fresh when missing. */
+	context_mode?: ContextMode | null,
+	/**
+	 *  Names of environment variables the agent's process may see. Names only: the values
+	 *  come from the user's own environment when the run starts and are never stored.
+	 */
+	env_names?: string[] | null,
+	/**  Position in lists. Files without it follow, ordered by id. */
+	sort_index?: number | null,
 };
 
 export type AgentConfigFileDocument = {
@@ -73,6 +82,31 @@ export type AgentInvocation = {
 	scratch_dir: string,
 	/**  Extra CLI arguments from the agent definition, appended as they are. */
 	extra_args: string[],
+};
+
+/**
+ *  One layer's changes to an agent. A field left out is inherited from the layer below; a
+ *  field that is present replaces the value below it, lists included. The one exception is
+ *  the project-wide `ProjectSettingsFile::env_names`, which is added to every agent's list.
+ */
+export type AgentOverride = {
+	model?: string | null,
+	effort?: EffortId | null,
+	system_prompt?: string | null,
+	/**
+	 *  The agent's task prompt. On a flow node this is what the node asks of its agent in
+	 *  that step.
+	 */
+	main_prompt?: string | null,
+	tools?: ToolPermissions | null,
+	budgets?: InvocationBudgets | null,
+	fallback_models?: string[] | null,
+	context_mode?: ContextMode | null,
+	/**
+	 *  Names of environment variables the agent's process may see. Names only: the values
+	 *  come from the user's own environment when the run starts and are never stored.
+	 */
+	env_names?: string[] | null,
 };
 
 export type AgentProfile = {
@@ -260,6 +294,9 @@ export type ComposedSystemPrompt = {
 	rendered: string,
 };
 
+/**  Whether an agent picks up its earlier conversation or starts clean each time it runs. */
+export type ContextMode = "resume" | "fresh";
+
 /**  How an invocation relates to earlier conversations of the same harness. */
 export type ConversationMode = 
 /**  A new conversation with no memory of earlier ones. */
@@ -425,9 +462,22 @@ export type DiffSummary = {
 	deletions: number,
 };
 
+/**  A flow node a project has switched off. */
+export type DisabledNodeRef = {
+	flow_id: FlowId,
+	node_id: NodeId,
+};
+
 export type EdgeInteraction = "OutputHandoff" | "Conversation" | "NextRound";
 
 export type EdgeKind = "Forward" | "LoopBack";
+
+/**
+ *  An effort level as a CLI names it (`low`, `high`, `xhigh`, `minimal`). Open, because each
+ *  CLI has its own set and adds to it: the levels a model accepts are listed in its harness
+ *  definition file, and the harness class passes the id to its CLI.
+ */
+export type EffortId = string;
 
 export type EffortLevel = "Low" | "Medium" | "High" | "Max";
 
@@ -506,6 +556,8 @@ export type FlowAgentBindingDef = {
 	consult_agent_names?: string[] | null,
 	output_globs?: string[] | null,
 	position: NodePosition,
+	/**  This node's changes to its agent (the flow-node layer of the scoped overrides). */
+	overrides?: AgentOverride | null,
 };
 
 export type FlowConfigFile = {
@@ -524,6 +576,9 @@ export type FlowConfigFile = {
 	agents: FlowAgentBindingDef[],
 	loops: FlowLoopBindingDef[],
 	connections: FlowConnectionDef[],
+	settings?: FlowSettings | null,
+	/**  Position in lists. Files without it follow, ordered by id. */
+	sort_index?: number | null,
 };
 
 export type FlowConfigFileDocument = {
@@ -689,6 +744,12 @@ export type FlowTurnDef = {
 	output_name?: string | null,
 	output_kind?: OutputKind | null,
 	conversation_turns?: number | null,
+	/**  The decision this step waits for once its output is in. `None` means it goes on. */
+	gate?: StepGateDef | null,
+	/**  Steps whose outputs must exist before this one starts, beyond what the graph implies. */
+	requires?: StepId[] | null,
+	/**  The app tools this step's agents may call. `None` means the engine's default set. */
+	app_tools?: AgentToolName[] | null,
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
@@ -786,6 +847,28 @@ export type HarnessClassDescriptor = {
 };
 
 /**
+ *  One personalized command of a CLI as its definition file declares it. The registry turns it
+ *  into the `HarnessCommandSpec` the rest of the system sees, adding the preview of the
+ *  command line.
+ */
+export type HarnessCommandDef = {
+	/**  The command as the user knows it (`/usage`). */
+	command: string,
+	label: string,
+	description: string,
+	/**
+	 *  Arguments that run the command without a terminal. Left out for a command that only
+	 *  exists inside the CLI's interactive session; such a command is listed but cannot be run.
+	 */
+	args?: string[] | null,
+	/**
+	 *  Which of the harness class's output parsers reads the command's output. The loader
+	 *  rejects a name the class does not list. Left out, the output is shown as printed.
+	 */
+	output_parser?: string | null,
+};
+
+/**
  *  A command line ready to spawn. `program` is the binary name; the adapter resolves it to the
  *  detected path. Arguments are discrete and never pass through a shell.
  * 
@@ -851,6 +934,29 @@ export type HarnessCommandSpec = {
 	output_parser?: string | null,
 };
 
+/**  `definitions/harnesses/<harness_id>.json`. */
+export type HarnessDefinitionFile = {
+	schema_version: number,
+	harness_id: HarnessId,
+	/**
+	 *  The harness class that implements this CLI. The loader rejects a file that names a
+	 *  class the registry does not have.
+	 */
+	harness_class: string,
+	display_name: string,
+	binary_name: string,
+	/**  One line telling the user how to install the CLI. */
+	install_hint?: string | null,
+	/**  CLI version range the harness class was checked with, as free text (`>=2.1 <3`). */
+	checked_versions?: string | null,
+	/**  The CLI's personalized commands (`/usage`, `/status`, ...). */
+	commands: HarnessCommandDef[],
+	models: HarnessModelDef[],
+	default_model?: string | null,
+	/**  Position in lists. Files without it follow, ordered by id. */
+	sort_index?: number | null,
+};
+
 /**
  *  One harness as the rest of the system sees it: the class's identity and capabilities merged
  *  with the data of its definition file. Built by the `HarnessRegistry`.
@@ -862,7 +968,7 @@ export type HarnessDescriptor = {
 	binary_name: string,
 	capabilities: HarnessCapabilities,
 	commands: HarnessCommandSpec[],
-	models: CatalogModel[],
+	models: HarnessModelDef[],
 	default_model?: string | null,
 	/**  One line telling the user how to install the CLI. */
 	install_hint?: string | null,
@@ -878,6 +984,17 @@ export type HarnessDescriptor = {
  *  (`ClaudeCode`, `Codex`, `Antigravity`, `Pi`, `Hermes`, `OpenCode`).
  */
 export type HarnessId = string;
+
+/**  One model a harness offers. */
+export type HarnessModelDef = {
+	/**  The id the CLI accepts. */
+	id: string,
+	label: string,
+	/**  Effort levels this model accepts. Empty means the model has no effort setting. */
+	efforts: EffortId[],
+	default_effort?: EffortId | null,
+	price_per_mtok?: ModelPrice | null,
+};
 
 /**
  *  A block of a command report. Harness classes parse their CLI's output into these; harness
@@ -987,6 +1104,17 @@ export type MergeOutcome = { outcome: "merged"; commit: string } |
 /**  Nothing was merged; the session branch is unchanged. */
 { outcome: "conflict"; files: string[] } | { outcome: "nothing_to_merge" };
 
+/**
+ *  What a model costs, in US dollars per million tokens. Used for estimates only: the app
+ *  never bills and never talks to a model provider itself.
+ */
+export type ModelPrice = {
+	input: number,
+	output: number,
+	/**  Price of input tokens served from the provider's cache, when it differs. */
+	cached_input?: number | null,
+};
+
 export type NodeExecutionSnapshot = {
 	node_id: NodeId,
 	status: NodeRunStatus,
@@ -1054,6 +1182,12 @@ export type OutputFinding = {
 
 export type OutputKind = "Any" | "Text" | "Code" | "Data" | "Verdict" | "Asset" | "Cards";
 
+/**
+ *  Where a setting can be changed, from the least to the most specific. A more specific layer
+ *  wins.
+ */
+export type OverrideLayer = "agent" | "flow_node" | "project" | "session";
+
 /**  Why a session is not advancing. */
 export type PauseReason = { reason: "user" } | 
 /**  The app restarted; sessions wait until the user continues them. */
@@ -1091,6 +1225,12 @@ export type Project = {
 	updated_at_utc_ms: number,
 };
 
+/**  A project's change to one agent. */
+export type ProjectAgentOverride = {
+	agent_id: AgentId,
+	changes: AgentOverride,
+};
+
 export type ProjectFlowBinding = {
 	project_id: ProjectId,
 	flow_template_id: FlowTemplateId,
@@ -1106,6 +1246,33 @@ export type ProjectFlowView = {
 };
 
 export type ProjectId = string;
+
+/**
+ *  `<workspace>/.prometheon/settings.json` (`WorkspacePaths::settings_file`): what a project
+ *  changes about the agents and flows it uses, and its own defaults. Every field is optional
+ *  and a missing file means no changes. The file does not name its project: the folder it is
+ *  in does, so a copied project folder keeps working as a project of its own.
+ */
+export type ProjectSettingsFile = {
+	/**  Left out by hand-written files; read as the first version. */
+	schema_version?: number | null,
+	agent_overrides?: ProjectAgentOverride[] | null,
+	disabled_nodes?: DisabledNodeRef[] | null,
+	delivery_policy?: DeliveryPolicy | null,
+	commit_author_mode?: CommitAuthorMode | null,
+	/**
+	 *  Keep the session's documents of record (spec, plan, summaries) in the repository.
+	 *  Off when missing, so a session leaves nothing in the repository but the work itself.
+	 */
+	documents_of_record?: boolean | null,
+	/**  Folder inside the repository for those documents, when they are kept. */
+	documents_folder?: string | null,
+	/**
+	 *  Names of environment variables every agent of this project may see, added to each
+	 *  agent's own list. Names only.
+	 */
+	env_names?: string[] | null,
+};
 
 export type ProjectSpecDetail = {
 	spec: ProjectSpecSummary,
@@ -1167,6 +1334,29 @@ export type ReportMeter = {
 
 /**  How a fact or meter should read at a glance. Maps to the `--status-*` tokens in the UI. */
 export type ReportTone = "neutral" | "good" | "warning" | "critical";
+
+/**  An agent with every layer applied: what actually runs. */
+export type ResolvedAgent = {
+	agent_id: AgentId,
+	harness_id: HarnessId,
+	name: string,
+	/**  `None` means the CLI's own default model. */
+	model?: string | null,
+	/**
+	 *  `None` when no layer set an effort, or when the resolved model does not list the
+	 *  effort that was inherited: an effort is only kept if the model accepts it.
+	 */
+	effort?: EffortId | null,
+	system_prompt: string,
+	main_prompt: string,
+	output_contract: OutputContract,
+	tools: ToolPermissions,
+	budgets: InvocationBudgets,
+	fallback_models: string[],
+	context_mode: ContextMode,
+	env_names: string[],
+	origins: SettingOrigins,
+};
 
 export type RunDetailsResponse = {
 	summary: RunSummary,
@@ -1347,8 +1537,9 @@ export type SessionCommand =
  */
 export type SessionEvent = { type: "session_started"; flow_id: FlowId; 
 /**
- *  The flow definition as it was when the session started, kept in the asset store.
- *  The session runs this copy, so editing the flow later does not change it.
+ *  The flow definition as it was when the session started, kept among the
+ *  workspace's assets. The session runs this copy, so editing the flow later does not
+ *  change it.
  */
 flow_hash: Blake3Hash; project_id?: ProjectId | null; 
 /**
@@ -1399,6 +1590,8 @@ export type SessionTemplateConfigFile = {
 	commit_author_mode: CommitAuthorMode,
 	yolo_default: boolean,
 	turns: SessionTemplateTurnDef[],
+	/**  Position in lists. Files without it follow, ordered by id. */
+	sort_index?: number | null,
 };
 
 export type SessionTemplateDocument = {
@@ -1453,6 +1646,22 @@ export type SessionTurn = {
 	activity: TurnActivityItem[],
 };
 
+/**
+ *  The layer each setting of a resolved agent came from. One field per setting an
+ *  [`AgentOverride`] can change, so adding a setting cannot leave its origin out.
+ */
+export type SettingOrigins = {
+	model: OverrideLayer,
+	effort: OverrideLayer,
+	system_prompt: OverrideLayer,
+	main_prompt: OverrideLayer,
+	tools: OverrideLayer,
+	budgets: OverrideLayer,
+	fallback_models: OverrideLayer,
+	context_mode: OverrideLayer,
+	env_names: OverrideLayer,
+};
+
 export type SlotReadiness = {
 	slot_key: string,
 	agent_id?: AgentId | null,
@@ -1479,8 +1688,8 @@ export type StepGateDef = {
 export type StepId = string;
 
 /**
- *  An event as stored and as sent to clients. `seq` grows by one per data directory, so a
- *  client that remembers the last `seq` it saw can ask for exactly what it missed.
+ *  An event as stored and as sent to clients. `seq` grows by one per workspace store, so a
+ *  client that remembers the last `seq` it saw there can ask for exactly what it missed.
  *  `session_id` and `run_id` are what the log is filtered by; a run event repeats its run id
  *  inside the payload.
  */
@@ -1708,3 +1917,23 @@ export type ValidationError = ({ DuplicateNodeId: {
 } }) & { DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
+
+/**  Every place Prometheon writes inside one workspace. Built only by [`WorkspacePaths::of`]. */
+export type WorkspacePaths = {
+	/**  The project folder itself: the user's files. */
+	workspace_root: string,
+	/**  `<workspace>/.prometheon` */
+	root: string,
+	/**  The workspace's SQLite store: sessions, turns, cards, runs and the event log. */
+	store_db: string,
+	/**  Project settings (`ProjectSettingsFile`). */
+	settings_file: string,
+	/**  Git worktrees agents work in. */
+	worktrees: string,
+	/**  One folder per run, holding its scratch folders and logs. */
+	runs: string,
+	/**  Content-addressed blobs: logs, pictures, artifacts, flow snapshots. */
+	assets: string,
+	/**  Specs and project instructions. */
+	documents: string,
+};

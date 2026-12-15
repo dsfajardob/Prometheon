@@ -170,8 +170,9 @@ pub trait RunEventSink: Send + Sync {
     async fn emit(&self, event: RunEvent);
 }
 
-/// The durable event log. An event is stored, and so has its `seq`, before any subscriber sees
-/// it; a client that reconnects replays from the last `seq` it saw.
+/// The durable event log of one workspace, kept in that workspace's store. An event is
+/// stored, and so has its `seq`, before any subscriber sees it; a client that reconnects
+/// replays from the last `seq` it saw.
 ///
 /// There is one writer, so subscribers receive events in `seq` order. To miss nothing, a
 /// client subscribes first, then replays from the last `seq` it saw, then ignores any live

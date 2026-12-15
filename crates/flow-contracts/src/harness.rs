@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AssetKind, CatalogModel, CliProviderId, EffortLevel, HarnessCommandSpec, QuotaStatus,
+    AssetKind, CliProviderId, EffortLevel, HarnessCommandSpec, HarnessModelDef, QuotaStatus,
     TokenUsage, ToolPermissions,
 };
 
@@ -106,7 +106,7 @@ pub struct HarnessCapabilities {
 
 /// One harness as the rest of the system sees it: the class's identity and capabilities merged
 /// with the data of its definition file. Built by the `HarnessRegistry`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct HarnessDescriptor {
     pub harness_id: HarnessId,
     pub class_name: String,
@@ -114,7 +114,7 @@ pub struct HarnessDescriptor {
     pub binary_name: String,
     pub capabilities: HarnessCapabilities,
     pub commands: Vec<HarnessCommandSpec>,
-    pub models: Vec<CatalogModel>,
+    pub models: Vec<HarnessModelDef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
     /// One line telling the user how to install the CLI.
@@ -276,6 +276,7 @@ pub enum HarnessStreamEvent {
         reasoning_tokens: Option<u64>,
         /// The cost the CLI itself reported, in US dollars.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(type = Option<specta_typescript::Number>)]
         cost_usd: Option<f64>,
     },
     /// The agent produced a file worth keeping (a picture, a document).

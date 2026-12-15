@@ -267,8 +267,9 @@ pub enum DeliveryOutcome {
 pub enum SessionEvent {
     SessionStarted {
         flow_id: FlowId,
-        /// The flow definition as it was when the session started, kept in the asset store.
-        /// The session runs this copy, so editing the flow later does not change it.
+        /// The flow definition as it was when the session started, kept among the
+        /// workspace's assets. The session runs this copy, so editing the flow later does not
+        /// change it.
         flow_hash: Blake3Hash,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_id: Option<ProjectId>,
@@ -566,8 +567,8 @@ impl NewEvent {
     }
 }
 
-/// An event as stored and as sent to clients. `seq` grows by one per data directory, so a
-/// client that remembers the last `seq` it saw can ask for exactly what it missed.
+/// An event as stored and as sent to clients. `seq` grows by one per workspace store, so a
+/// client that remembers the last `seq` it saw there can ask for exactly what it missed.
 /// `session_id` and `run_id` are what the log is filtered by; a run event repeats its run id
 /// inside the payload.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
