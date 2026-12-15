@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "template_id": "tpl_session_software_factory",
+  "sort_index": 10,
   "name": "Software Factory Session",
   "description": "5-turn Software Factory session with structured PM Kanban card planning, parallel Dev/QA implementation, human review, and integration.",
   "flow_id": "tpl_software_factory",

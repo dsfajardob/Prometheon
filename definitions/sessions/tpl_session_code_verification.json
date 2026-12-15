@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "template_id": "tpl_session_code_verification",
+  "sort_index": 20,
   "name": "Discovery & Verification Session",
   "description": "Custom non-card engineering session (no Kanban board): context discovery, bounded Backend/QA verification loop, and documentation.",
   "flow_id": "tpl_code_qa_loop",

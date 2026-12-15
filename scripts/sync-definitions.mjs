@@ -10,6 +10,29 @@ const outPath = path.join(repoRoot, 'packages', 'domain', 'src', 'generatedDefin
 
 const MIN_BOUNDING_BOX_GAP_PX = 36;
 const UPPERCASE_ASCII_MONOGRAM_RE = /^[A-Z0-9]{1,3}$/;
+const MAX_U32 = 0xffff_ffff;
+
+function compareAscii(a, b) {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function validateOptionalSortIndex(fileName, data, errors) {
+  if (data.sort_index === undefined || data.sort_index === null) {
+    return;
+  }
+  if (
+    typeof data.sort_index !== 'number' ||
+    !Number.isInteger(data.sort_index) ||
+    data.sort_index < 0 ||
+    data.sort_index > MAX_U32
+  ) {
+    errors.push(
+      `${fileName}: sort_index must be a non-negative 32-bit integer when present (got ${JSON.stringify(data.sort_index)})`,
+    );
+  }
+}
 
 function getDefinitionNodeDimensions(node, role) {
   if (role === 'endpoint') {
@@ -40,8 +63,13 @@ function readDirJsonEntries(subdir, errors) {
   }
   const files = fs
     .readdirSync(dir)
-    .filter((f) => f.endsWith('.json'))
-    .sort();
+    .filter((f) => {
+      if (f.startsWith('.') || !f.endsWith('.json')) {
+        return false;
+      }
+      return fs.statSync(path.join(dir, f)).isFile();
+    })
+    .sort(compareAscii);
   const entries = [];
   for (const file of files) {
     const fileName = `${subdir}/${file}`;
@@ -79,6 +107,7 @@ function validateAgents(agentEntries, errors) {
         `${fileName}: icon_glyph must be 1-3 uppercase ASCII alphanumeric characters (got ${JSON.stringify(data.icon_glyph)})`,
       );
     }
+    validateOptionalSortIndex(fileName, data, errors);
   }
   return knownAgentIds;
 }
@@ -108,6 +137,7 @@ function validateFlows(flowEntries, knownAgentIds, errors) {
     } else {
       knownFlowById.set(data.flow_id, data);
     }
+    validateOptionalSortIndex(fileName, data, errors);
 
     const rounds = Array.isArray(data.rounds) ? data.rounds : [];
     const turns = Array.isArray(data.turns) ? data.turns : [];
@@ -362,6 +392,7 @@ function validateSessions(sessionEntries, knownAgentIds, knownFlowById, errors) 
     } else {
       seenTemplateIds.add(data.template_id);
     }
+    validateOptionalSortIndex(fileName, data, errors);
 
     const flow = typeof data.flow_id === 'string' ? knownFlowById.get(data.flow_id) : undefined;
     if (!flow) {
@@ -399,8 +430,30 @@ function validateSessions(sessionEntries, knownAgentIds, knownFlowById, errors) 
   }
 }
 
-function toBundledEntries(entries) {
-  return entries.map(({ fileName, rawJson }) => ({ fileName, rawJson }));
+function compareDefinitionEntries(a, b, idField) {
+  const sortA = typeof a.data.sort_index === 'number' ? a.data.sort_index : null;
+  const sortB = typeof b.data.sort_index === 'number' ? b.data.sort_index : null;
+
+  if (sortA !== null && sortB === null) {
+    return -1;
+  }
+  if (sortA === null && sortB !== null) {
+    return 1;
+  }
+  if (sortA !== null && sortB !== null && sortA !== sortB) {
+    return sortA - sortB;
+  }
+
+  const idA = typeof a.data[idField] === 'string' ? a.data[idField] : a.fileName;
+  const idB = typeof b.data[idField] === 'string' ? b.data[idField] : b.fileName;
+  const idCmp = compareAscii(idA, idB);
+  return idCmp !== 0 ? idCmp : compareAscii(a.fileName, b.fileName);
+}
+
+function toBundledEntries(entries, idField) {
+  return [...entries]
+    .sort((a, b) => compareDefinitionEntries(a, b, idField))
+    .map(({ fileName, rawJson }) => ({ fileName, rawJson }));
 }
 
 const errors = [];
@@ -420,9 +473,9 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
-const agentDefs = toBundledEntries(agentEntries);
-const flowDefs = toBundledEntries(flowEntries);
-const sessionDefs = toBundledEntries(sessionEntries);
+const agentDefs = toBundledEntries(agentEntries, 'agent_id');
+const flowDefs = toBundledEntries(flowEntries, 'flow_id');
+const sessionDefs = toBundledEntries(sessionEntries, 'template_id');
 
 const lines = [
   '// Auto-synced from definitions/{agents,flows,sessions}/*.json via scripts/sync-definitions.mjs.',
