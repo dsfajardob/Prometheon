@@ -158,12 +158,12 @@ export function summarizeUnifiedDiff(patchText: string): DiffStatSummary {
   };
 }
 
-function buildAssetUrl(apiBaseUrl: string, hash: Blake3Hash): string {
+export function buildAssetUrl(apiBaseUrl: string, hash: Blake3Hash): string {
   const trimmedBase = apiBaseUrl.replace(/\/+$/, '');
   return `${trimmedBase}/api/assets/${encodeURIComponent(hash)}`;
 }
 
-function formatShortHash(hash: Blake3Hash): string {
+export function formatShortHash(hash: Blake3Hash): string {
   return hash.length > 12 ? hash.slice(0, 12) : hash;
 }
 
