@@ -130,7 +130,10 @@ async fn e2e_edits_file_captures_globs_tokens_result_json_and_logs()
     let edited_contents = tokio::fs::read_to_string(workdir.join("src/generated.txt")).await?;
     assert!(edited_contents.contains("harness-node"));
     assert!(edited_contents.contains("iteration 1"));
-    assert!(scratch_dir.is_dir(), "scratch_dir should be created by adapter");
+    assert!(
+        scratch_dir.is_dir(),
+        "scratch_dir should be created by adapter"
+    );
 
     let expected_files = vec![
         workdir.join("artifacts/nested/summary.txt"),
@@ -153,8 +156,8 @@ async fn e2e_edits_file_captures_globs_tokens_result_json_and_logs()
 }
 
 #[tokio::test]
-async fn e2e_quota_exhaustion_triggers_on_iteration_three()
--> Result<(), Box<dyn std::error::Error>> {
+async fn e2e_quota_exhaustion_triggers_on_iteration_three() -> Result<(), Box<dyn std::error::Error>>
+{
     let tmp = TempDir::new()?;
     let workdir = tmp.path().join("workdir");
     let scratch_dir = tmp.path().join("scratch");
@@ -419,7 +422,8 @@ async fn e2e_cancellation_escalates_to_sigkill_when_sigterm_is_ignored()
 
     assert!(matches!(result, Err(ContractError::Cancelled)));
     assert!(
-        cancel_elapsed >= Duration::from_millis(180) && cancel_elapsed < Duration::from_millis(1_500),
+        cancel_elapsed >= Duration::from_millis(180)
+            && cancel_elapsed < Duration::from_millis(1_500),
         "expected SIGKILL escalation shortly after 200 ms grace period, took {cancel_elapsed:?}"
     );
     assert!(
@@ -434,18 +438,37 @@ struct TestCleanEnvHarness;
 
 #[async_trait]
 impl CliHarnessBackend for TestCleanEnvHarness {
-    fn harness_id(&self) -> HarnessId { HarnessId::new("TestCli") }
-    fn class_name(&self) -> &'static str { "TestCleanEnvHarness" }
-    fn display_name(&self) -> &'static str { "Test CLI" }
-    fn binary_name(&self) -> &'static str { "test-cli" }
-    fn capabilities(&self) -> Vec<String> { Vec::new() }
+    fn harness_id(&self) -> HarnessId {
+        HarnessId::new("TestCli")
+    }
+    fn class_name(&self) -> &'static str {
+        "TestCleanEnvHarness"
+    }
+    fn display_name(&self) -> &'static str {
+        "Test CLI"
+    }
+    fn binary_name(&self) -> &'static str {
+        "test-cli"
+    }
+    fn capabilities(&self) -> Vec<String> {
+        Vec::new()
+    }
     fn build_agent_invocation_args(
-        &self, _model: &str, _effort: Option<EffortId>, _sys: &str, _main: &str, _caps: &[String],
+        &self,
+        _model: &str,
+        _effort: Option<EffortId>,
+        _sys: &str,
+        _main: &str,
+        _caps: &[String],
     ) -> Vec<String> {
         Vec::new()
     }
     async fn execute_personalized_command(
-        &self, _agent: &AgentId, _cmd: &str, _args: Option<&str>, _bin: Option<&Path>,
+        &self,
+        _agent: &AgentId,
+        _cmd: &str,
+        _args: Option<&str>,
+        _bin: Option<&Path>,
     ) -> ContractResult<ExecuteHarnessCommandResponse> {
         Err(ContractError::InvalidInput("unused".to_owned()))
     }
@@ -467,7 +490,9 @@ impl HarnessRegistry for TestCleanEnvRegistry {
     fn get(&self, id: &HarnessId) -> Option<Arc<dyn CliHarnessBackend>> {
         (id.as_str() == "TestCli").then(|| Arc::clone(&self.0))
     }
-    fn all(&self) -> Vec<Arc<dyn CliHarnessBackend>> { vec![Arc::clone(&self.0)] }
+    fn all(&self) -> Vec<Arc<dyn CliHarnessBackend>> {
+        vec![Arc::clone(&self.0)]
+    }
     fn descriptor(&self, id: &HarnessId) -> Option<HarnessDescriptor> {
         (id.as_str() == "TestCli").then(|| HarnessDescriptor {
             harness_id: HarnessId::new("TestCli"),
@@ -487,7 +512,11 @@ impl HarnessRegistry for TestCleanEnvRegistry {
 fn collect_files_recursively(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        if path.is_dir() { collect_files_recursively(&path, out)?; } else { out.push(path); }
+        if path.is_dir() {
+            collect_files_recursively(&path, out)?;
+        } else {
+            out.push(path);
+        }
     }
     Ok(())
 }
@@ -527,7 +556,10 @@ async fn e2e_runs_command_line_with_tool_access_and_never_leaks_ticket()
     )?;
 
     let cli_shim = if cfg!(windows) {
-        std::fs::write(tool_dir.join("prometheon-tool-probe.cmd"), "@echo tool-path-ok\r\n")?;
+        std::fs::write(
+            tool_dir.join("prometheon-tool-probe.cmd"),
+            "@echo tool-path-ok\r\n",
+        )?;
         let shim = bin_dir.join("test-cli.cmd");
         std::fs::write(&shim, format!("@node \"{}\" %*\r\n", probe_mjs.display()))?;
         shim
@@ -535,7 +567,13 @@ async fn e2e_runs_command_line_with_tool_access_and_never_leaks_ticket()
         let helper = tool_dir.join("prometheon-tool-probe");
         std::fs::write(&helper, "#!/usr/bin/env sh\nprintf 'tool-path-ok\\n'\n")?;
         let shim = bin_dir.join("test-cli");
-        std::fs::write(&shim, format!("#!/usr/bin/env sh\nexec node '{}' \"$@\"\n", probe_mjs.display()))?;
+        std::fs::write(
+            &shim,
+            format!(
+                "#!/usr/bin/env sh\nexec node '{}' \"$@\"\n",
+                probe_mjs.display()
+            ),
+        )?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -546,9 +584,9 @@ async fn e2e_runs_command_line_with_tool_access_and_never_leaks_ticket()
     };
 
     let secret_ticket = "tkt_fnd16_secret_canary_8b71d4e92a3c";
-    let expected_fnv = secret_ticket
-        .bytes()
-        .fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    let expected_fnv = secret_ticket.bytes().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
 
     let mut req = base_request(&workdir, &scratch_dir, &log_file, 1, Vec::new());
     req.command_line = HarnessCommandLine {
