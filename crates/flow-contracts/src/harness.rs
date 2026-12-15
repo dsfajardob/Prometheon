@@ -155,10 +155,11 @@ pub struct AgentInvocation {
     pub working_dir: PathBuf,
     /// Other folders the agent may read or change, for projects with several linked folders.
     pub extra_dirs: Vec<PathBuf>,
-    /// Per-run MCP config written by the agent tool transport. Only set for harnesses whose
-    /// capabilities say `mcp`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mcp_config_path: Option<PathBuf>,
+    /// MCP servers to give the CLI for this run. Empty unless the harness's capabilities say
+    /// `mcp`. The harness class turns them into its CLI's own flags or config file.
+    pub mcp_servers: Vec<McpServerSpec>,
+    /// A folder that exists only for this run. Files the command line needs go here.
+    pub scratch_dir: PathBuf,
     /// Extra CLI arguments from the agent definition, appended as they are.
     pub extra_args: Vec<String>,
 }
@@ -176,6 +177,26 @@ pub struct EnvChanges {
     pub remove: Vec<String>,
 }
 
+/// An MCP server described without any CLI's config format. The server process inherits the
+/// run's environment only for the names listed, which is how it receives the run's ticket.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct McpServerSpec {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    /// Names of environment variables the CLI must pass on to the server. Names only.
+    pub env_names: Vec<String>,
+}
+
+/// A file the adapter writes before it starts the process. It lets a pure command-line
+/// builder ask for a config file without doing I/O itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ScratchFile {
+    /// Path relative to the run's scratch folder.
+    pub relative_path: String,
+    pub contents: String,
+}
+
 /// A command line ready to spawn. `program` is the binary name; the adapter resolves it to the
 /// detected path. Arguments are discrete and never pass through a shell.
 ///
@@ -186,6 +207,8 @@ pub struct HarnessCommandLine {
     pub program: String,
     pub args: Vec<String>,
     pub env: EnvChanges,
+    /// Files to write under the run's scratch folder before the process starts.
+    pub scratch_files: Vec<ScratchFile>,
     /// Text piped to standard input, for CLIs that read the prompt there. `None` closes stdin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stdin: Option<String>,

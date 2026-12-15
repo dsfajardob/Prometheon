@@ -7,6 +7,7 @@
 
 pub mod delivery;
 pub mod export;
+pub mod flow_schema;
 pub mod harness;
 pub mod projects_agents;
 pub mod session_runtime;
@@ -25,13 +26,14 @@ use std::{
 
 pub use delivery::{
     CardWorktree, DeliverRequest, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
-    GitIdentity, MergeCardRequest, MergeOutcome, SessionBranch,
+    GitIdentity, MergeCardRequest, MergeOutcome, SessionBranch, TakeBackOutcome,
 };
+pub use flow_schema::{FlowSettings, StepGateDef};
 pub use harness::{
     AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessId,
-    HarnessReportSection, HarnessStreamEvent, LoginState, ReportFact, ReportMeter, ReportTone,
-    StreamSource, UsageScope,
+    HarnessReportSection, HarnessStreamEvent, LoginState, McpServerSpec, ReportFact,
+    ReportMeter, ReportTone, ScratchFile, StreamSource, UsageScope,
 };
 pub use projects_agents::{
     ALL_CLI_PROVIDERS, AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument,
@@ -74,8 +76,9 @@ pub use tools::{
 pub use traits::{
     AssetStore, CliHarnessBackend, CliProviderDetector, ContractError, ContractResult,
     AgentToolService, AgentToolTransport, DeliveryDriver, EventStore, FlowEngineBackend,
-    HarnessAdapter, HarnessOutcome, HarnessRegistry, HarnessRequest, NodeExecutionRequest,
-    NodeExecutorRegistry, OutputCheck, PlatformServices, SessionCommandRunner,
+    HarnessAdapter, HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard,
+    NodeExecutionRequest, NodeExecutorRegistry, OutputCheck, PlatformServices,
+    SessionCommandRunner,
     NodeExecutionResult, NodeExecutor, RunEventSink, WorktreeDriver,
 };
 

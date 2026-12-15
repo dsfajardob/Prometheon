@@ -3,7 +3,8 @@
 //!
 //! A run proves who it is with a [`RunTicket`]. A ticket lives in the daemon's memory and in
 //! the environment of the one process it was issued for. It is never written to disk, which is
-//! why it has no serde or specta derive.
+//! why it has no serde or specta derive, and it never enters a type that has: the adapter sets
+//! it on the process it spawns, under the variable name the transport declares.
 //!
 //! This module holds types only. No logic, no I/O.
 
@@ -12,7 +13,10 @@ use std::{collections::BTreeMap, fmt, path::PathBuf};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{AgentId, Blake3Hash, EnvChanges, FlowValue, NodeId, RunId, SessionId, TurnId};
+use crate::{
+    AgentId, Blake3Hash, EnvChanges, FlowValue, McpServerSpec, NodeId, QuestionId, RunId,
+    SessionId, TurnId,
+};
 
 /// The tools the app offers to agents. Which of them a step's agents get is declared in the
 /// flow, never decided by an agent's name or role.
@@ -57,6 +61,8 @@ pub enum AgentToolCall {
     },
     /// Read a context file pinned to the flow or project.
     OpenContext { name: String },
+    /// Ask again for the answer to a question that was still pending.
+    GetAnswer { question_id: QuestionId },
 }
 
 /// The answer to one tool call. `Refused` is an answer too: the agent reads the reason and
@@ -66,6 +72,11 @@ pub enum AgentToolCall {
 pub enum AgentToolResult {
     Answer {
         text: String,
+    },
+    /// The question is waiting for its answer, which can take longer than a tool call may.
+    /// The agent asks again with `AgentToolCall::GetAnswer`.
+    Pending {
+        question_id: QuestionId,
     },
     Accepted,
     ArtifactSaved {
@@ -135,16 +146,19 @@ pub struct ToolEndpoint {
     pub base_url: String,
 }
 
-/// What a transport prepared for one run. The adapter merges it into the run's command line.
+/// How one run reaches the tool service. It names the variable that carries the ticket and
+/// never the ticket itself, so it is safe to log and to show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolWiring {
-    /// Environment of the run's process. The ticket travels here and nowhere else.
+    /// Name of the environment variable in which the adapter hands the run its ticket.
+    pub ticket_var: String,
+    /// Other environment changes for the run's process (the service address, for example).
     pub env: EnvChanges,
     /// Folders put in front of `PATH` so the agent finds the helper program.
     pub path_prepend: Vec<PathBuf>,
-    /// Per-run MCP config for `AgentInvocation::mcp_config_path`. It names the helper to
-    /// start and never contains the ticket.
-    pub mcp_config_path: Option<PathBuf>,
-    /// Extra lines for the agent's prompt explaining how to call the tools.
+    /// MCP servers for `AgentInvocation::mcp_servers`. Each harness class writes them in its
+    /// own CLI's way.
+    pub mcp_servers: Vec<McpServerSpec>,
+    /// Extra lines for the agent's prompt explaining how to call each tool.
     pub prompt_note: BTreeMap<AgentToolName, String>,
 }

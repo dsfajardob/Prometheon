@@ -5,7 +5,8 @@ use specta_typescript::Typescript;
 use specta_util::Remapper;
 
 use crate::{
-    Actor, AgentToolCall, AgentToolName, AgentToolResult, CardWorktree, CheckCommandEvidence, CutRunReason, DeliverRequest, DeliveryId, DeliveryOutcome, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary, EventFilter, EventPayload, FindingSeverity, GateDecision, GateId, GateKind, GitIdentity, LimitKind, MergeCardRequest, MergeOutcome, NewEvent, OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, QuestionId, QuestionTarget, SessionBranch, SessionCommand, SessionEvent, StepId, StoredEvent, ToolCaller, ToolEndpoint,
+    FlowSettings, McpServerSpec, ScratchFile, StepGateDef, TakeBackOutcome,
+    Actor, AgentToolCall, AgentToolName, AgentToolResult, CardWorktree, CheckCommandEvidence, CutRunReason, DeliverRequest, DeliveryId, DeliveryOutcome, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary, EventFilter, EventPayload, FindingSeverity, GateDecision, GateId, GateKind, GitIdentity, LimitKind, MergeCardRequest, MergeOutcome, OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, QuestionId, QuestionTarget, SessionBranch, SessionCommand, SessionEvent, StepId, StoredEvent, ToolCaller, ToolEndpoint,
     AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessId,
     HarnessReportSection, HarnessStreamEvent, LoginState, ReportFact, ReportMeter, ReportTone,
@@ -206,7 +207,6 @@ pub fn collect_types() -> Types {
         .register::<SessionEvent>()
         .register::<SessionCommand>()
         .register::<EventPayload>()
-        .register::<NewEvent>()
         .register::<StoredEvent>()
         .register::<EventFilter>()
         .register::<GitIdentity>()
@@ -219,6 +219,11 @@ pub fn collect_types() -> Types {
         .register::<MergeOutcome>()
         .register::<DeliverRequest>()
         .register::<DeliveryRecord>()
+        .register::<TakeBackOutcome>()
+        .register::<StepGateDef>()
+        .register::<FlowSettings>()
+        .register::<McpServerSpec>()
+        .register::<ScratchFile>()
         .register::<AgentToolName>()
         .register::<AgentToolCall>()
         .register::<AgentToolResult>()
