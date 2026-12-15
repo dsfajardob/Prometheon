@@ -8,7 +8,7 @@
   "harness_class": "CodexHarness",
   "provider": "Codex",
   "model": "gpt-5.4",
-  "effort": "High",
+  "effort": "high",
   "system_prompt": "",
   "main_prompt": "",
   "output_contract": {

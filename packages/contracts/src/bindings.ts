@@ -836,16 +836,6 @@ export type HarnessCapabilities = {
 	asset_generation: boolean,
 };
 
-/**  Superseded by `HarnessDescriptor` (`harness.rs`). */
-export type HarnessClassDescriptor = {
-	provider: HarnessId,
-	class_name: string,
-	display_name: string,
-	binary_name: string,
-	capabilities: string[],
-	commands: HarnessCommandSpec[],
-};
-
 /**
  *  One personalized command of a CLI as its definition file declares it. The registry turns it
  *  into the `HarnessCommandSpec` the rest of the system sees, adding the preview of the
@@ -1008,6 +998,12 @@ export type HarnessModelDef = {
 	efforts: EffortId[],
 	default_effort?: EffortId | null,
 	price_per_mtok?: ModelPrice | null,
+};
+
+/**  One harness's descriptor paired with its detected state on this computer. */
+export type HarnessOverview = {
+	descriptor: HarnessDescriptor,
+	detection: HarnessDetection,
 };
 
 /**
@@ -1709,6 +1705,10 @@ export type SlotReadiness = {
 };
 
 export type SpecId = string;
+
+export type StartRunRequest = {
+	workspace_root?: string | null,
+};
 
 export type StartRunResponse = {
 	run_id: RunId,

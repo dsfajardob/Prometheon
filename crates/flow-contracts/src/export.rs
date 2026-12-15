@@ -26,10 +26,11 @@ use crate::{
     FlowTurnDef,
     FlowValue,
     FolderAccessMode, FsDirectoryEntry, FsShortcut, GateDecision, GateId, GateKind, GitIdentity,
-    GitSnapshot, HarnessCapabilities, HarnessClassDescriptor, HarnessCommandDef,
+    GitSnapshot, HarnessCapabilities, HarnessCommandDef,
     HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec,
     HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef,
-    HarnessReportSection, HarnessStreamEvent, InvocationBudgets, LimitKind, LinkedFolder,
+    HarnessOverview, HarnessReportSection, HarnessStreamEvent, InvocationBudgets, LimitKind,
+    LinkedFolder,
     LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec, MergeCardRequest,
     MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus,
     OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence, OutputFinding,
@@ -42,7 +43,8 @@ use crate::{
     Session, SessionAssetRecord,
     SessionBranch, SessionCard, SessionCommand, SessionEvent, SessionId, SessionStatus,
     SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
-    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecId, StartRunResponse,
+    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecId, StartRunRequest,
+    StartRunResponse,
     StepGateDef, StepId, StoredEvent, StreamSource, StructuredCardDraft, SyncTurnCardsRequest,
     TakeBackOutcome, TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint, ToolPermissions,
     TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord,
@@ -86,6 +88,7 @@ pub fn collect_types() -> Types {
         .register::<LogStream>()
         .register::<NodeExecutionSnapshot>()
         .register::<RunSummary>()
+        .register::<StartRunRequest>()
         .register::<StartRunResponse>()
         .register::<CancelRunResponse>()
         .register::<RunDetailsResponse>()
@@ -177,7 +180,6 @@ pub fn collect_types() -> Types {
         // SPEC-004: CLI Harness Classes, Config Files, Personalized Commands & Turn-Aware Flows
         .register::<AgentBackingKind>()
         .register::<HarnessCommandSpec>()
-        .register::<HarnessClassDescriptor>()
         .register::<HarnessId>()
         .register::<HarnessCapabilities>()
         .register::<HarnessDescriptor>()
@@ -191,6 +193,7 @@ pub fn collect_types() -> Types {
         .register::<HarnessCommandOutput>()
         .register::<LoginState>()
         .register::<HarnessDetection>()
+        .register::<HarnessOverview>()
         .register::<ReportTone>()
         .register::<ReportFact>()
         .register::<ReportMeter>()

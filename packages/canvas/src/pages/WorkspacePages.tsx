@@ -928,7 +928,6 @@ function AgentsPage(props: {
       <AgentsTab
         projectId={null}
         agents={agents}
-        providers={providers}
         loadingProviders={loadingProviders}
         loadingAgents={loadingAgents}
         errorMessage={errorMessage}

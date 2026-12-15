@@ -4,8 +4,8 @@ import type {
   AgentConfigFileDocument,
   AgentProfile,
   FlowGraph,
-  HarnessClassDescriptor,
   HarnessCommandReport,
+  HarnessOverview,
 } from '@prometheon/contracts';
 import { useFlowGraphStore } from './flowGraphStore';
 import {
@@ -48,7 +48,7 @@ describe('OOP CLI harness classes & config serializer', () => {
     for (const harness of classes) {
       expect(getHarnessClass(harness.provider)).toBe(harness);
       const descriptor = harness.toDescriptor();
-      expect(descriptor.class_name).toBe(harness.className);
+      expect(descriptor.harness_class).toBe(harness.className);
       expect(descriptor.binary_name).toBe(harness.binaryName);
 
       const cmdNames = new Set(
@@ -300,8 +300,20 @@ describe('HarnessConfigApiClient wire parsing', () => {
   });
 
   it('calls harness, seed-defaults, config-file, command, and template endpoints cleanly', async () => {
-    const harnesses: HarnessClassDescriptor[] = listCliHarnessClasses().map(
-      (h) => h.toDescriptor(),
+    const harnesses: HarnessOverview[] = listCliHarnessClasses().map(
+      (h, idx) => ({
+        descriptor: {
+          ...h.toDescriptor(),
+          ...(idx === 5 ? { install_hint: 'brew install hermes' } : {}),
+        },
+        detection: {
+          harness_id: h.provider,
+          installed: idx !== 5,
+          version: idx !== 5 ? '1.0.0' : null,
+          resolved_path: idx !== 5 ? `/usr/local/bin/${h.binaryName}` : null,
+          login: 'unknown',
+        },
+      }),
     );
     const starterAgents = createStarterAgents(1_700_000_000_000);
     const architect = starterAgents.find(
@@ -384,7 +396,13 @@ describe('HarnessConfigApiClient wire parsing', () => {
     );
 
     const client = createHarnessConfigApiClient('http://127.0.0.1:4321/');
-    expect(await client.listHarnesses()).toHaveLength(6);
+    const listedHarnesses = await client.listHarnesses();
+    expect(listedHarnesses).toHaveLength(6);
+    expect(listedHarnesses[0]?.detection.installed).toBe(true);
+    expect(listedHarnesses[5]?.detection.installed).toBe(false);
+    expect(listedHarnesses[5]?.descriptor.install_hint).toBe(
+      'brew install hermes',
+    );
     expect(await client.seedDefaultAgents()).toHaveLength(15);
     expect((await client.getAgentConfigFile(architect.id)).backing_kind).toBe(
       'ConfigFile',

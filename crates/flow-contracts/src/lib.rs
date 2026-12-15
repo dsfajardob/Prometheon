@@ -33,8 +33,9 @@ pub use flow_schema::{FlowSettings, StepGateDef};
 pub use harness::{
     AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessDetection, HarnessId,
-    HarnessReportSection, HarnessStreamEvent, LoginState, McpServerSpec, ReportFact, ReportMeter,
-    ReportTone, RunHarnessCommandRequest, ScratchFile, StreamSource, UsageScope,
+    HarnessOverview, HarnessReportSection, HarnessStreamEvent, LoginState, McpServerSpec,
+    ReportFact, ReportMeter, ReportTone, RunHarnessCommandRequest, ScratchFile, StreamSource,
+    UsageScope,
 };
 pub use overrides::{
     AgentOverride, ContextMode, DisabledNodeRef, OverrideLayer, ProjectAgentOverride,
@@ -47,7 +48,7 @@ pub use projects_agents::{
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
     CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider, FieldValidationError,
     FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FolderAccessMode,
-    HarnessClassDescriptor, HarnessCommandSpec, InvocationBudgets, LinkedFolder, LinkedFolderInput,
+    HarnessCommandSpec, InvocationBudgets, LinkedFolder, LinkedFolderInput,
     OutputContract, OutputKind, PlanQuotaWindow, Project, ProjectFlowBinding, ProjectFlowView,
     ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion,
     PromptPartOrigin, RunSingleAgentFlowRequest, SlotReadiness, SpecId, ToolPermissions,
@@ -724,6 +725,12 @@ pub struct RunSummary {
     #[specta(type = Option<specta_typescript::Number>)]
     pub finished_at_ms: Option<u64>,
     pub total_tokens: TokenUsage,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StartRunRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

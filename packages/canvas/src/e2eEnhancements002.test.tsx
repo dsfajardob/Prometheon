@@ -32,9 +32,9 @@ import type {
   FlowSummary,
   FlowTemplate,
   FlowTemplateId,
-  HarnessClassDescriptor,
   HarnessCommandReport,
   HarnessId,
+  HarnessOverview,
   Project,
   ProjectFlowView,
   ProjectId,
@@ -716,8 +716,17 @@ function createE2EClientsBundle(): E2EClientsBundle {
     });
 
   const harnessClient: HarnessConfigApiClient = {
-    listHarnesses: async (): Promise<HarnessClassDescriptor[]> =>
-      listCliHarnessClasses().map((h) => h.toDescriptor()),
+    listHarnesses: async (): Promise<HarnessOverview[]> =>
+      listCliHarnessClasses().map((h) => ({
+        descriptor: h.toDescriptor(),
+        detection: {
+          harness_id: h.provider,
+          installed: true,
+          version: '1.0.0',
+          resolved_path: `/usr/local/bin/${h.binaryName}`,
+          login: 'unknown',
+        },
+      })),
     seedDefaultAgents: async (): Promise<AgentProfile[]> => [...agents],
     getAgentConfigFile: async (
       agentId: AgentId,
@@ -1427,6 +1436,9 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
         'new-session-template-tpl_session_software_factory',
       ),
     );
+    fireEvent.change(within(modalA).getByTestId('new-session-project'), {
+      target: { value: 'prj_e2e_factory' },
+    });
     fireEvent.change(within(modalA).getByTestId('new-session-title'), {
       target: { value: 'Session A Cards Factory' },
     });
@@ -1570,6 +1582,9 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
         'new-session-template-tpl_session_code_verification',
       ),
     );
+    fireEvent.change(within(modalB).getByTestId('new-session-project'), {
+      target: { value: 'prj_e2e_factory' },
+    });
     fireEvent.change(within(modalB).getByTestId('new-session-title'), {
       target: { value: 'Session B Code Verification' },
     });
@@ -1704,6 +1719,9 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
       ).textContent,
     ).toContain('Kanban Board');
 
+    fireEvent.change(within(sessionModal).getByTestId('new-session-project'), {
+      target: { value: 'prj_e2e_factory' },
+    });
     fireEvent.change(within(sessionModal).getByTestId('new-session-title'), {
       target: { value: 'Backlog Architect Session Run' },
     });

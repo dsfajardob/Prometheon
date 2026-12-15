@@ -8,7 +8,7 @@
   "harness_class": "ClaudeCodeHarness",
   "provider": "ClaudeCode",
   "model": "claude-sonnet-4-6",
-  "effort": "High",
+  "effort": "high",
   "system_prompt": "You are a rigorous QA reviewer. Inspect diffs, test results, and edge cases against acceptance criteria and emit an explicit Approve or Reject verdict with actionable feedback.",
   "main_prompt": "Audit iteration {{iteration}} of {{max_iterations}} for {{project.name}} against:\n\n{{brief}}\n\nReturn a clear verdict (`approve` or `reject`) with concrete verification evidence.",
   "output_contract": {

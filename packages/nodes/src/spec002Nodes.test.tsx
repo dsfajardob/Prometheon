@@ -4,6 +4,7 @@ import type {
   CreateAgentProfileRequest,
   DetectedProvider,
   FlowRoleSlot,
+  HarnessOverview,
   SlotReadiness,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
@@ -117,6 +118,42 @@ function makeProvidersFixture(): readonly DetectedProvider[] {
       catalog_models: [],
     },
   ];
+}
+
+function makeHarnessesFixture(): readonly HarnessOverview[] {
+  return makeProvidersFixture().map((provider) => ({
+    descriptor: {
+      harness_id: provider.id,
+      harness_class: `${provider.id}Harness`,
+      display_name: provider.display_name,
+      binary_name: provider.binary_name,
+      capabilities: {
+        structured_stream: false,
+        system_prompt: false,
+        resume: false,
+        fork: false,
+        reasoning_stream: false,
+        mcp: false,
+        sub_agents: false,
+        plan_windows: false,
+        list_models: false,
+        asset_generation: false,
+      },
+      commands: [],
+      models: provider.catalog_models.map((model) => ({
+        id: model.id,
+        label: model.label,
+        efforts: [...model.supported_efforts],
+      })),
+    },
+    detection: {
+      harness_id: provider.id,
+      installed: provider.installed,
+      version: provider.version ?? null,
+      resolved_path: provider.resolved_path ?? null,
+      login: 'unknown',
+    },
+  }));
 }
 
 function makeAgentFixture(
@@ -311,7 +348,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
   });
 
   it('AgentProfileForm disables uninstalled CLI providers and contains zero credential inputs or CustomProgram option', () => {
-    const providers = makeProvidersFixture();
+    const harnesses = makeHarnessesFixture();
     const onSubmit =
       vi.fn<
         (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
@@ -320,7 +357,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
 
     const { container } = render(
       <AgentProfileForm
-        providers={providers}
+        harnesses={harnesses}
         existingAgents={[]}
         onSubmit={onSubmit}
         onCancel={onCancel}
@@ -367,7 +404,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
   });
 
   it('AgentProfileForm enforces catalog effort rules (disables on Haiku, restricts on Sonnet, enables Max on custom model)', () => {
-    const providers = makeProvidersFixture();
+    const harnesses = makeHarnessesFixture();
     const onSubmit =
       vi.fn<
         (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
@@ -376,7 +413,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
 
     const { container } = render(
       <AgentProfileForm
-        providers={providers}
+        harnesses={harnesses}
         existingAgents={[]}
         onSubmit={onSubmit}
         onCancel={onCancel}
@@ -475,7 +512,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
   });
 
   it('AgentProfileForm inserts {{brief}} into Main Prompt when clicking variable chip', () => {
-    const providers = makeProvidersFixture();
+    const harnesses = makeHarnessesFixture();
     const onSubmit =
       vi.fn<
         (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
@@ -484,7 +521,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
 
     const { container } = render(
       <AgentProfileForm
-        providers={providers}
+        harnesses={harnesses}
         existingAgents={[]}
         onSubmit={onSubmit}
         onCancel={onCancel}
@@ -505,7 +542,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
   });
 
   it('AgentProfileForm rejects case-insensitive duplicate names and path traversal in expected_files, and renders serverErrors inline', () => {
-    const providers = makeProvidersFixture();
+    const harnesses = makeHarnessesFixture();
     const existing = makeAgentFixture({
       id: 'agt_01JEXISTING000000000000001',
       project_id: null,
@@ -519,7 +556,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
 
     const { container, rerender } = render(
       <AgentProfileForm
-        providers={providers}
+        harnesses={harnesses}
         existingAgents={[existing]}
         onSubmit={onSubmit}
         onCancel={onCancel}
@@ -559,7 +596,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
     // Rerender with serverErrors (409 / 422) and verify inline mapping
     rerender(
       <AgentProfileForm
-        providers={providers}
+        harnesses={harnesses}
         existingAgents={[]}
         serverErrors={{
           name: 'Server 409: duplicate agent name',
@@ -769,7 +806,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
   });
 
   it('AgentProfileForm supports project scope toggle, conditional OutputContract fields, tool checkboxes, budgets, and edit mode payload', () => {
-    const providers = makeProvidersFixture();
+    const harnesses = makeHarnessesFixture();
     const onSubmit =
       vi.fn<
         (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
@@ -779,7 +816,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
     const { container, rerender } = render(
       <AgentProfileForm
         projectId="prj_01JPROJECT00000000000001"
-        providers={providers}
+        harnesses={harnesses}
         existingAgents={[]}
         onSubmit={onSubmit}
         onCancel={onCancel}
@@ -866,7 +903,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
       <AgentProfileForm
         initialAgent={existingAgent}
         projectId="prj_01JPROJECT00000000000001"
-        providers={providers}
+        harnesses={harnesses}
         existingAgents={[existingAgent]}
         onSubmit={onSubmit}
         onCancel={onCancel}

@@ -29,6 +29,7 @@ import { AgentsTab } from './AgentsTab';
 import type { AgentsTabProps } from './AgentsTab';
 import { FlowsTab } from './FlowsTab';
 import type { FlowsTabProps } from './FlowsTab';
+import { FolderUnavailableNote } from './FolderUnavailableNote';
 import { FoldersTab } from './FoldersTab';
 import type { FoldersTabProps } from './FoldersTab';
 import { InstructionTab } from './InstructionTab';
@@ -206,7 +207,6 @@ export function ProjectWorkspaceView(
             projectId={project.id}
             projectName={project.name}
             agents={agents}
-            providers={providers}
             loadingProviders={loadingProviders}
             loadingAgents={loadingAgents}
             errorMessage={agentErrorMessage}
@@ -309,6 +309,10 @@ export function ProjectWorkspaceView(
               <Folder className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span className="truncate">{project.root_path}</span>
             </span>
+
+            {project.available === false ? (
+              <FolderUnavailableNote testId="workspace-project-unavailable" />
+            ) : null}
 
             <span
               data-testid="workspace-git-branch-pill"
