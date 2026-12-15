@@ -1056,6 +1056,17 @@ function parseValidationError(value: unknown, field: string): ValidationError {
       },
     };
   }
+  if (Object.hasOwn(rec, 'RawCommandNode')) {
+    const payload = expectRecord(rec.RawCommandNode, `${field}.RawCommandNode`);
+    return {
+      RawCommandNode: {
+        node_id: expectString(
+          payload.node_id,
+          `${field}.RawCommandNode.node_id`,
+        ),
+      },
+    };
+  }
   throw new Error(`Invalid ValidationError for ${field}`);
 }
 

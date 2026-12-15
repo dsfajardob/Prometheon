@@ -639,8 +639,8 @@ pub fn flow_template_from_config(config: &FlowConfigFile) -> FlowTemplate {
             };
             let turn_entry = agent
                 .turn_id
-                .as_deref()
-                .and_then(|tid| turn_meta.get(tid).copied());
+                .as_ref()
+                .and_then(|tid| turn_meta.get(tid.as_str()).copied());
             let turn_title = turn_entry.map(|(title, _)| title.to_owned());
             let description = turn_entry
                 .map(|(_, desc)| desc.trim())
@@ -687,65 +687,26 @@ pub fn flow_template_from_config(config: &FlowConfigFile) -> FlowTemplate {
         if agent_ids.contains(from) && agent_ids.contains(to) {
             push_slot_edge(from, to);
         } else if agent_ids.contains(from) && loop_ids.contains(to) {
-            let mut entries: Vec<&str> = config
-                .connections
-                .iter()
-                .filter(|c| {
-                    c.kind == EdgeKind::Forward
-                        && c.from_node.as_str() == to
-                        && c.from_port.as_str() == ports::LOOP_CONTINUE
-                        && agent_ids.contains(c.to_node.as_str())
-                })
-                .map(|c| c.to_node.as_str())
-                .collect();
-            if entries.is_empty()
-                && let Some(first) = config
-                    .loops
-                    .iter()
-                    .find(|lp| lp.node_id.as_str() == to)
-                    .and_then(|lp| {
-                        lp.member_node_ids
-                            .iter()
-                            .map(NodeId::as_str)
-                            .find(|id| agent_ids.contains(id))
-                    })
-            {
-                entries.push(first);
-            }
-            for entry in entries {
-                push_slot_edge(from, entry);
+            for c in &config.connections {
+                if c.kind == EdgeKind::Forward
+                    && c.from_node.as_str() == to
+                    && c.from_port.as_str() == ports::LOOP_CONTINUE
+                    && agent_ids.contains(c.to_node.as_str())
+                {
+                    push_slot_edge(from, c.to_node.as_str());
+                }
             }
         } else if loop_ids.contains(from)
             && conn.from_port.as_str() == ports::LOOP_EXIT
             && agent_ids.contains(to)
         {
-            let mut exits: Vec<&str> = config
-                .connections
-                .iter()
-                .filter(|c| {
-                    c.kind == EdgeKind::LoopBack
-                        && c.to_node.as_str() == from
-                        && agent_ids.contains(c.from_node.as_str())
-                })
-                .map(|c| c.from_node.as_str())
-                .collect();
-            if exits.is_empty()
-                && let Some(last) = config
-                    .loops
-                    .iter()
-                    .find(|lp| lp.node_id.as_str() == from)
-                    .and_then(|lp| {
-                        lp.member_node_ids
-                            .iter()
-                            .rev()
-                            .map(NodeId::as_str)
-                            .find(|id| agent_ids.contains(id))
-                    })
-            {
-                exits.push(last);
-            }
-            for exit in exits {
-                push_slot_edge(exit, to);
+            for c in &config.connections {
+                if c.kind == EdgeKind::LoopBack
+                    && c.to_node.as_str() == from
+                    && agent_ids.contains(c.from_node.as_str())
+                {
+                    push_slot_edge(c.from_node.as_str(), to);
+                }
             }
         }
     }
@@ -955,7 +916,8 @@ pub fn bind_flow_config(
                 | ValidationError::IncompatiblePortTypes { .. }
                 | ValidationError::InvalidLoopBackTarget { .. }
                 | ValidationError::InvalidEndConnection { .. }
-                | ValidationError::UnguardedCycle { .. } => FieldValidationError {
+                | ValidationError::UnguardedCycle { .. }
+                | ValidationError::RawCommandNode { .. } => FieldValidationError {
                     field: "flow".to_owned(),
                     code: "validation_failed".to_owned(),
                     message: format!("{err:?}"),
@@ -1766,8 +1728,8 @@ mod tests {
                 { "node_id": "input-brief", "label": "Brief", "media_kind": "Text", "value": { "Text": "placeholder" }, "position": { "x": 140.0, "y": 180.0 } }
             ],
             "agents": [
-                { "node_id": "builder", "label": "Builder", "agent_name": "Builder", "agent_role": "Coder", "cli_bin": "codex", "args_template": ["--prompt", "{{prompt}}"], "prompt_template": "UI sentence not used as description", "output_kind": "Code", "turn_id": "turn_1", "position": { "x": 380.0, "y": 120.0 } },
-                { "node_id": "verifier", "label": "Verifier", "agent_name": "Verifier", "agent_role": "Reviewer", "cli_bin": "claude", "args_template": ["--prompt", "{{prompt}}"], "prompt_template": "{{prompt}}", "output_kind": "Verdict", "turn_id": "turn_2", "position": { "x": 600.0, "y": 120.0 } }
+                { "node_id": "builder", "label": "Builder", "agent_name": "Builder", "agent_role": "Coder", "output_kind": "Code", "turn_id": "turn_1", "position": { "x": 380.0, "y": 120.0 } },
+                { "node_id": "verifier", "label": "Verifier", "agent_name": "Verifier", "agent_role": "Reviewer", "output_kind": "Verdict", "turn_id": "turn_2", "position": { "x": 600.0, "y": 120.0 } }
             ],
             "loops": [],
             "connections": [

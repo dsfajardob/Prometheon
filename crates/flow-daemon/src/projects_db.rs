@@ -599,10 +599,7 @@ impl DaemonDb {
     // ─── GLOBAL AGENT DEFINITIONS INDEX (`{FLOW_DATA_DIR}/state.db`) ────────
 
     /// Lists global agent profiles (`project_id IS NULL`) ordered by `name_lower ASC`.
-    pub async fn list_agents(
-        &self,
-        _project_id: Option<&ProjectId>,
-    ) -> Result<Vec<AgentProfile>, ProjectsDbError> {
+    pub async fn list_agents(&self) -> Result<Vec<AgentProfile>, ProjectsDbError> {
         let rows = sqlx::query(
             "SELECT a.id, a.name, a.role, a.avatar_cas_hash,
                     a.runtime_json, a.output_contract_json, a.budgets_json,
@@ -1269,7 +1266,7 @@ mod tests {
         .execute(db.pool())
         .await?;
         assert_eq!(db.get_agent(&AgentId::new("agt_legacy_scoped")).await?, None);
-        assert_eq!(db.list_agents(None).await?.len(), 1);
+        assert_eq!(db.list_agents().await?.len(), 1);
 
         let proj_dev = sample_agent("Backend Dev", Some(w2.id.clone()), 2_200)?;
         ws_db.create_agent(&proj_dev).await?;

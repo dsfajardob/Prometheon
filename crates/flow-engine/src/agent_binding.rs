@@ -188,30 +188,15 @@ fn incoming_text_port<'a>(graph: &'a FlowGraph, node: &'a FlowNode) -> Option<&'
         .map(|port| port.id.as_str())
 }
 
-// shortcut: a brief (or any static variable's value) containing `{{iteration}}` or `{{prompt}}`
-// is inserted at bind time and then rendered again by the executor; the renderer has no escape.
-fn render_bind_vars(
-    template: &str,
-    max_iterations: &str,
-    static_vars: &BTreeMap<String, String>,
-) -> String {
-    render_template_with_lookup(template, |key| {
-        if key == "max_iterations" {
-            Some(max_iterations)
-        } else {
-            static_vars.get(key).map(String::as_str)
-        }
-    })
-}
-
 /// Pure run-start binder rewriting every [`NodeKind::Agent`] in `graph` into a bound
 /// [`NodeKind::Harness`] via its [`HarnessRegistry`] class and detected binary path. When
 /// `project_system_prompt` is `Some` and non-empty, it is appended after each agent's own
-/// resolved system prompt (separated by a blank line when both are non-empty). Renders
-/// `static_vars` and per-node `{{max_iterations}}` (from the enclosing `LoopController`'s policy,
-/// or `""` outside any loop) into the resolved system and main prompts while leaving runtime
-/// variables (`{{prompt}}`, `{{iteration}}`, `{{workdir}}`, etc.) unrendered for per-execution
-/// expansion in `AgentExecutor`. Collects all validation errors across all nodes.
+/// resolved system prompt (separated by a blank line when both are non-empty). Leaves all
+/// placeholders unrendered in the bound templates while attaching `static_vars` plus per-node
+/// `max_iterations` (from the enclosing `LoopController`'s policy, or `""` outside any loop) on
+/// the bound node so `AgentExecutor` renders every placeholder in a single pass. Rejects any raw
+/// [`NodeKind::Harness`] in `graph` with [`ValidationError::RawCommandNode`] and collects all
+/// validation errors across all nodes.
 pub fn bind_agent_nodes(
     graph: &FlowGraph,
     agents: &BTreeMap<AgentId, AgentProfile>,
@@ -320,13 +305,10 @@ pub fn bind_agent_nodes(
                     (true, None) => String::new(),
                     (false, None) => resolved.system_prompt.clone(),
                 };
-                let effective_system_prompt =
-                    render_bind_vars(&combined_sys, &max_iterations_str, static_vars);
-
                 let invocation = AgentInvocation {
                     model: resolved.model.clone(),
                     effort: resolved.effort.clone(),
-                    system_prompt: effective_system_prompt,
+                    system_prompt: combined_sys,
                     prompt: "{{prompt}}".to_owned(),
                     conversation: ConversationMode::Fresh,
                     permissions: resolved.tools.clone(),
@@ -337,14 +319,14 @@ pub fn bind_agent_nodes(
                 };
                 let cmd = harness.build_invocation(&invocation);
 
-                let prompt_with_input = ensure_prompt_input_placeholder(
+                let prompt_template = ensure_prompt_input_placeholder(
                     &resolved.main_prompt,
                     &node.inputs,
                     incoming_text_port(graph, node),
                     has_brief,
                 );
-                let prompt_template =
-                    render_bind_vars(&prompt_with_input, &max_iterations_str, static_vars);
+                let mut node_static_vars = static_vars.clone();
+                node_static_vars.insert("max_iterations".to_owned(), max_iterations_str);
 
                 let env = (!cmd.env.set.is_empty() || !cmd.env.remove.is_empty()).then_some(cmd.env);
                 let scratch_files =
@@ -364,13 +346,18 @@ pub fn bind_agent_nodes(
                     env,
                     scratch_files,
                     stdin: cmd.stdin,
+                    static_vars: Some(node_static_vars),
                 };
                 bound_nodes.push(bound_node);
+            }
+            NodeKind::Harness { .. } => {
+                errors.push(ValidationError::RawCommandNode {
+                    node_id: node.id.clone(),
+                });
             }
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
-            | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. } => {
                 bound_nodes.push(node.clone());
             }
@@ -391,32 +378,26 @@ pub fn bind_agent_nodes(
     })
 }
 
-/// Normalizes an authored [`FlowGraph`]: any legacy [`NodeKind::Harness`] carrying
-/// `ui_meta.agent_id` or an empty `cli_bin` becomes [`NodeKind::Agent`] with `ui_meta.agent_id`
-/// cleared, and any [`NodeKind::Agent`] also has `ui_meta.agent_id` cleared. Raw
-/// [`NodeKind::Harness`] nodes with a non-empty `cli_bin` and no `ui_meta.agent_id` stay raw.
+/// Normalizes an authored [`FlowGraph`] on read: converts every legacy [`NodeKind::Harness`] into
+/// [`NodeKind::Agent`] (taking `agent_id` from `ui_meta.agent_id` when non-empty, otherwise
+/// `None`, and dropping copied `cli_bin`, `args_template`, and `prompt_template`), and clears
+/// `ui_meta.agent_id` across all agent nodes.
 #[must_use]
 pub fn authored_graph(mut graph: FlowGraph) -> FlowGraph {
     for node in &mut graph.nodes {
         match &mut node.kind {
-            NodeKind::Harness {
-                cli_bin,
-                output_globs,
-                ..
-            } => {
+            NodeKind::Harness { output_globs, .. } => {
                 let legacy_id = node
                     .ui_meta
                     .as_mut()
                     .and_then(|meta| meta.agent_id.take())
                     .filter(|id| !id.as_str().trim().is_empty());
-                if legacy_id.is_some() || cli_bin.trim().is_empty() {
-                    let globs = std::mem::take(output_globs);
-                    node.kind = NodeKind::Agent {
-                        agent_id: legacy_id,
-                        overrides: None,
-                        output_globs: globs,
-                    };
-                }
+                let globs = std::mem::take(output_globs);
+                node.kind = NodeKind::Agent {
+                    agent_id: legacy_id,
+                    overrides: None,
+                    output_globs: globs,
+                };
             }
             NodeKind::Agent { .. } => {
                 if let Some(meta) = &mut node.ui_meta {
@@ -792,7 +773,7 @@ mod tests {
                 edges: vec![start_edge.clone()],
                 brief: Some("Hero banner"),
                 expected_port: None,
-                expected_prompt: "Break direction into asset cards.\n\nHero banner",
+                expected_prompt: "Break direction into asset cards.\n\n{{brief}}",
             },
             Case {
                 label: "start-only without brief",
@@ -849,7 +830,9 @@ mod tests {
             assert!(
                 matches!(
                     &bound.nodes[2].kind,
-                    NodeKind::Harness { prompt_template, .. } if prompt_template == expected_prompt
+                    NodeKind::Harness { prompt_template, static_vars: Some(sv), .. }
+                        if prompt_template == expected_prompt
+                            && sv.get("brief").map(String::as_str) == brief
                 ),
                 "case {label}"
             );
@@ -857,7 +840,7 @@ mod tests {
     }
 
     #[test]
-    fn bind_agent_nodes_binds_with_overrides_leaves_runtime_vars_unrendered_and_passes_bound_harness() {
+    fn bind_agent_nodes_binds_with_overrides_carries_static_vars_and_rejects_raw_harness() {
         let mut profile = base_profile("agt_1", "FakeCli");
         if let AgentRuntimeConfig::CliHarness { system_prompt, .. } = &mut profile.runtime {
             *system_prompt = "Base system for {{project.name}}".to_owned();
@@ -880,42 +863,21 @@ mod tests {
             output_globs: vec!["out/*.json".to_owned()],
         };
         let (a_in, a_out) = default_ports_for_kind(&agent_kind);
-        let raw_harness_kind = NodeKind::Harness {
-            cli_bin: "/bin/already-bound".to_owned(),
-            args_template: vec!["--ok".to_owned()],
-            prompt_template: "keep".to_owned(),
-            output_globs: Vec::new(),
-            harness_id: None,
-            env: None,
-            scratch_files: None,
-            stdin: None,
+        let agent_node = FlowNode {
+            id: NodeId::from("n_agent"),
+            label: "Step Agent".to_owned(),
+            position: NodePosition::default(),
+            kind: agent_kind,
+            inputs: a_in,
+            outputs: a_out,
+            ui_meta: None,
         };
-        let (h_in, h_out) = default_ports_for_kind(&raw_harness_kind);
 
         let graph = FlowGraph {
             id: FlowId::from("flw_bind"),
             name: "Bind".to_owned(),
             description: String::new(),
-            nodes: vec![
-                FlowNode {
-                    id: NodeId::from("n_agent"),
-                    label: "Step Agent".to_owned(),
-                    position: NodePosition::default(),
-                    kind: agent_kind,
-                    inputs: a_in,
-                    outputs: a_out,
-                    ui_meta: None,
-                },
-                FlowNode {
-                    id: NodeId::from("n_bound"),
-                    label: "Already Bound".to_owned(),
-                    position: NodePosition::default(),
-                    kind: raw_harness_kind.clone(),
-                    inputs: h_in,
-                    outputs: h_out,
-                    ui_meta: None,
-                },
-            ],
+            nodes: vec![agent_node.clone()],
             edges: Vec::new(),
             ui_meta: None,
         };
@@ -935,7 +897,6 @@ mod tests {
             panic!("expected successful bind");
         };
 
-        assert_eq!(bound.nodes[1].kind, raw_harness_kind);
         assert_eq!(
             bound.nodes[0]
                 .ui_meta
@@ -953,6 +914,7 @@ mod tests {
                 env,
                 scratch_files,
                 stdin,
+                static_vars: bound_static_vars,
             } => {
                 assert_eq!(cli_bin, "/opt/bin/fake-cli");
                 assert_eq!(
@@ -961,14 +923,15 @@ mod tests {
                         "--model".to_owned(),
                         "step-model".to_owned(),
                         "--sys".to_owned(),
-                        "Base system for Apollo\n\nProject rules for Apollo".to_owned(),
+                        "Base system for {{project.name}}\n\nProject rules for {{project.name}}"
+                            .to_owned(),
                         "--prompt".to_owned(),
                         "{{prompt}}".to_owned(),
                     ]
                 );
                 assert_eq!(
                     prompt_template,
-                    "Verify Apollo (/ws/apollo) round {{iteration}} in {{workdir}}"
+                    "Verify {{project.name}} ({{project.root_path}}) round {{iteration}} in {{workdir}}"
                 );
                 assert_eq!(output_globs, &vec!["out/*.json".to_owned()]);
                 assert_eq!(harness_id.as_ref(), Some(&HarnessId::new("FakeCli")));
@@ -981,6 +944,14 @@ mod tests {
                     Some("task={{prompt}}")
                 );
                 assert_eq!(stdin.as_deref(), Some("stdin:{{prompt}}"));
+                assert_eq!(
+                    bound_static_vars.as_ref(),
+                    Some(&BTreeMap::from([
+                        ("max_iterations".to_owned(), String::new()),
+                        ("project.name".to_owned(), "Apollo".to_owned()),
+                        ("project.root_path".to_owned(), "/ws/apollo".to_owned()),
+                    ]))
+                );
             }
             NodeKind::Start {}
             | NodeKind::End {}
@@ -988,6 +959,45 @@ mod tests {
             | NodeKind::Agent { .. }
             | NodeKind::LoopController { .. } => panic!("expected bound Harness kind"),
         }
+
+        // Passing a raw Harness node into bind_agent_nodes fails with RawCommandNode.
+        let raw_harness_kind = NodeKind::Harness {
+            cli_bin: "/bin/already-bound".to_owned(),
+            args_template: vec!["--ok".to_owned()],
+            prompt_template: "keep".to_owned(),
+            output_globs: Vec::new(),
+            harness_id: None,
+            env: None,
+            scratch_files: None,
+            stdin: None,
+            static_vars: None,
+        };
+        let (h_in, h_out) = default_ports_for_kind(&raw_harness_kind);
+        let graph_with_raw = FlowGraph {
+            id: FlowId::from("flw_bind_raw"),
+            name: "Bind Raw".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                agent_node,
+                FlowNode {
+                    id: NodeId::from("n_raw"),
+                    label: "Raw Command".to_owned(),
+                    position: NodePosition::default(),
+                    kind: raw_harness_kind,
+                    inputs: h_in,
+                    outputs: h_out,
+                    ui_meta: None,
+                },
+            ],
+            edges: Vec::new(),
+            ui_meta: None,
+        };
+        assert_eq!(
+            bind_agent_nodes(&graph_with_raw, &agents, &registry, &binaries, None, &static_vars),
+            Err(vec![ValidationError::RawCommandNode {
+                node_id: NodeId::from("n_raw"),
+            }])
+        );
     }
 
     #[test]
@@ -1095,18 +1105,20 @@ mod tests {
         else {
             panic!("expected successful bind");
         };
-        let expected = [
-            (2, "Audit {{iteration}} of 2: Ship safely"),
-            (3, "Audit {{iteration}} of 5: Ship safely"),
-            (4, "Audit {{iteration}} of : Ship safely"),
-        ];
-        for (idx, want) in expected {
+        let expected = [(2, "2"), (3, "5"), (4, "")];
+        for (idx, want_max) in expected {
             assert!(
                 matches!(
                     &bound.nodes[idx].kind,
-                    NodeKind::Harness { prompt_template, .. } if prompt_template == want
+                    NodeKind::Harness {
+                        prompt_template,
+                        static_vars: Some(sv),
+                        ..
+                    } if prompt_template == "Audit {{iteration}} of {{max_iterations}}: {{brief}}"
+                        && sv.get("max_iterations").map(String::as_str) == Some(want_max)
+                        && sv.get("brief").map(String::as_str) == Some("Ship safely")
                 ),
-                "node[{idx}] expected {want:?}"
+                "node[{idx}] expected max_iterations={want_max:?}"
             );
         }
     }
@@ -1214,7 +1226,7 @@ mod tests {
     }
 
     #[test]
-    fn authored_graph_migrates_legacy_agent_backed_or_blank_harness_and_preserves_raw_harness() {
+    fn authored_graph_converts_every_legacy_harness_into_agent() {
         let legacy_kind = NodeKind::Harness {
             cli_bin: "claude".to_owned(),
             args_template: vec!["--print".to_owned()],
@@ -1224,17 +1236,19 @@ mod tests {
             env: None,
             scratch_files: None,
             stdin: None,
+            static_vars: None,
         };
         let (in1, out1) = default_ports_for_kind(&legacy_kind);
         let raw_kind = NodeKind::Harness {
             cli_bin: "fake-harness".to_owned(),
-            args_template: Vec::new(),
+            args_template: vec!["--exec".to_owned()],
             prompt_template: "raw".to_owned(),
-            output_globs: Vec::new(),
+            output_globs: vec!["raw/*.out".to_owned()],
             harness_id: None,
             env: None,
             scratch_files: None,
             stdin: None,
+            static_vars: None,
         };
         let (in2, out2) = default_ports_for_kind(&raw_kind);
         let blank_kind = NodeKind::Harness {
@@ -1246,6 +1260,7 @@ mod tests {
             env: None,
             scratch_files: None,
             stdin: None,
+            static_vars: None,
         };
         let (in3, out3) = default_ports_for_kind(&blank_kind);
 
@@ -1271,7 +1286,7 @@ mod tests {
                     id: NodeId::from("raw_cmd"),
                     label: "Raw".to_owned(),
                     position: NodePosition::default(),
-                    kind: raw_kind.clone(),
+                    kind: raw_kind,
                     inputs: in2,
                     outputs: out2,
                     ui_meta: None,
@@ -1291,6 +1306,12 @@ mod tests {
         };
 
         let migrated = authored_graph(graph);
+        assert!(
+            !migrated
+                .nodes
+                .iter()
+                .any(|n| matches!(n.kind, NodeKind::Harness { .. }))
+        );
         assert_eq!(
             migrated.nodes[0].kind,
             NodeKind::Agent {
@@ -1303,7 +1324,14 @@ mod tests {
             migrated.nodes[0].ui_meta.as_ref().and_then(|m| m.agent_id.as_ref()),
             None
         );
-        assert_eq!(migrated.nodes[1].kind, raw_kind);
+        assert_eq!(
+            migrated.nodes[1].kind,
+            NodeKind::Agent {
+                agent_id: None,
+                overrides: None,
+                output_globs: vec!["raw/*.out".to_owned()],
+            }
+        );
         assert_eq!(
             migrated.nodes[2].kind,
             NodeKind::Agent {

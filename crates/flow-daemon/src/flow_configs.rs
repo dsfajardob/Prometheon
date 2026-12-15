@@ -17,10 +17,10 @@ use axum::{
     routing::{delete, get, post},
 };
 use flow_contracts::{
-    FlowConfigFile, FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowId, ValidationError,
-    generate_prefixed_ulid,
+    FlowConfigFile, FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowId, NodeId,
+    ValidationError, generate_prefixed_ulid,
 };
-use flow_engine::{TurnRoundFlowEngine, validate_flow};
+use flow_engine::{TurnRoundFlowEngine, validate_authored_flow};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
@@ -135,16 +135,13 @@ fn map_safe_id_err(err: std::io::Error) -> DaemonError {
 }
 
 /// Extracts a declarative [`FlowConfigFile`] using [`TurnRoundFlowEngine`] and writes
-/// `{data_dir}/flows/{flow_id}.json` atomically; if extraction fails (for example, on a graph
-/// containing a raw `Harness` node), deletes any stale disk config file and returns `Ok(())`.
+/// `{data_dir}/flows/{flow_id}.json` atomically.
 pub async fn sync_flow_config_file_on_disk(
     data_dir: &Path,
     graph: &FlowGraph,
 ) -> Result<(), DaemonError> {
     let _ = validate_safe_flow_id(&graph.id).map_err(map_safe_id_err)?;
-    let Ok(config) = TurnRoundFlowEngine.extract_config_file(graph, false) else {
-        return delete_flow_config_file_on_disk(data_dir, &graph.id).await;
-    };
+    let config = TurnRoundFlowEngine.extract_config_file(graph, false)?;
     let path = flow_config_path(data_dir, &graph.id);
     let pretty = serde_json::to_string_pretty(&config)?;
     atomic_write_text(&path, &format!("{pretty}\n")).await?;
@@ -480,13 +477,80 @@ fn validate_flow_config_structure(
     Ok(())
 }
 
+/// Detects raw command nodes (`NodeKind::Harness` in `"nodes"` or entries in `"harnesses"`) in an
+/// untyped flow JSON payload so imports, duplicates, and definition loaders refuse them naming
+/// every offending node.
+#[must_use]
+pub fn detect_raw_command_nodes_in_json(raw_value: &serde_json::Value) -> Vec<ValidationError> {
+    let Some(obj) = raw_value.as_object() else {
+        return Vec::new();
+    };
+    let mut errors = Vec::new();
+
+    if let Some(nodes) = obj.get("nodes").and_then(serde_json::Value::as_array) {
+        for (idx, item) in nodes.iter().enumerate() {
+            let is_harness = item
+                .get("kind")
+                .is_some_and(|k| k.as_str() == Some("Harness") || k.get("Harness").is_some());
+            if is_harness {
+                let id = item
+                    .get("id")
+                    .or_else(|| item.get("node_id"))
+                    .and_then(serde_json::Value::as_str)
+                    .map_or_else(|| format!("nodes[{idx}]"), str::to_owned);
+                errors.push(ValidationError::RawCommandNode {
+                    node_id: NodeId::new(id),
+                });
+            }
+        }
+    }
+
+    if let Some(harnesses) = obj.get("harnesses").and_then(serde_json::Value::as_array) {
+        for (idx, item) in harnesses.iter().enumerate() {
+            let id = item
+                .get("node_id")
+                .or_else(|| item.get("id"))
+                .and_then(serde_json::Value::as_str)
+                .map_or_else(|| format!("harnesses[{idx}]"), str::to_owned);
+            errors.push(ValidationError::RawCommandNode {
+                node_id: NodeId::new(id),
+            });
+        }
+    }
+
+    errors
+}
+
 fn parse_valid_flow_config(config: FlowConfigFile) -> Result<(FlowConfigFile, FlowGraph), String> {
     validate_flow_config_structure(&config, false).map_err(|err| err.to_string())?;
     let graph = TurnRoundFlowEngine
         .compile_config_to_graph(&config)
         .map_err(|err| err.to_string())?;
-    validate_flow(&graph).map_err(|errs| format!("{errs:?}"))?;
+    validate_authored_flow(&graph).map_err(|errs| format!("{errs:?}"))?;
     Ok((config, graph))
+}
+
+pub(crate) fn parse_valid_flow_config_value(
+    raw_value: serde_json::Value,
+    force_is_template: Option<bool>,
+) -> Result<(FlowConfigFile, FlowGraph), String> {
+    let raw_errors = detect_raw_command_nodes_in_json(&raw_value);
+    if !raw_errors.is_empty() {
+        return Err(format!("raw command node(s) refused: {raw_errors:?}"));
+    }
+    let mut config: FlowConfigFile =
+        serde_json::from_value(raw_value).map_err(|err| err.to_string())?;
+    if let Some(is_template) = force_is_template {
+        config.is_template = is_template;
+    }
+    parse_valid_flow_config(config)
+}
+
+fn json_flow_id(val: &serde_json::Value) -> &str {
+    val.get("flow_id")
+        .or_else(|| val.get("id"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
 }
 
 /// Scans `{data_dir}/flows/*.json` on startup and registers any valid disk-defined flows
@@ -497,14 +561,9 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
         return Ok(());
     }
 
-    let parsed_flows = scan_json_defs(
-        &flows_dir,
-        |cfg: &FlowConfigFile| cfg.flow_id.as_str(),
-        |mut config| {
-            config.is_template = false;
-            parse_valid_flow_config(config).map(|(_, graph)| graph)
-        },
-    );
+    let parsed_flows = scan_json_defs(&flows_dir, json_flow_id, |raw_val| {
+        parse_valid_flow_config_value(raw_val, Some(false)).map(|(_, graph)| graph)
+    });
 
     for (_path, graph, _raw) in parsed_flows {
         if db.get_flow(&graph.id).await?.is_none() {
@@ -530,17 +589,14 @@ pub async fn list_flow_template_graphs_from(
 /// [`TurnRoundFlowEngine`], sorted deterministically without writing to disk.
 pub async fn list_flow_template_graphs(data_dir: &Path) -> Result<Vec<FlowGraph>, DaemonError> {
     let templates_dir = data_dir.join(FLOW_TEMPLATES_SUBDIR);
-    let mut graphs: Vec<(Option<u32>, FlowGraph)> = scan_json_defs(
-        &templates_dir,
-        |cfg: &FlowConfigFile| cfg.flow_id.as_str(),
-        |config| {
-            let (cfg, graph) = parse_valid_flow_config(config)?;
+    let mut graphs: Vec<(Option<u32>, FlowGraph)> =
+        scan_json_defs(&templates_dir, json_flow_id, |raw_val| {
+            let (cfg, graph) = parse_valid_flow_config_value(raw_val, None)?;
             Ok((cfg.sort_index, graph))
-        },
-    )
-    .into_iter()
-    .map(|(_, item, _)| item)
-    .collect();
+        })
+        .into_iter()
+        .map(|(_, item, _)| item)
+        .collect();
 
     graphs.sort_by(|(sort_a, graph_a), (sort_b, graph_b)| {
         definition_sort_key(*sort_a, graph_a.id.as_str())
@@ -559,16 +615,14 @@ pub async fn list_valid_flow_configs(
     let mut by_id: HashMap<String, FlowConfigFile> = HashMap::new();
     for (_, cfg, _) in scan_json_defs(
         &data_dir.join(FLOW_TEMPLATES_SUBDIR),
-        |c: &FlowConfigFile| c.flow_id.as_str(),
-        |config| parse_valid_flow_config(config).map(|(c, _)| c),
+        json_flow_id,
+        |raw_val| parse_valid_flow_config_value(raw_val, None).map(|(c, _)| c),
     ) {
         by_id.insert(cfg.flow_id.as_str().to_owned(), cfg);
     }
-    for (_, cfg, _) in scan_json_defs(
-        &data_dir.join(FLOWS_SUBDIR),
-        |c: &FlowConfigFile| c.flow_id.as_str(),
-        |config| parse_valid_flow_config(config).map(|(c, _)| c),
-    ) {
+    for (_, cfg, _) in scan_json_defs(&data_dir.join(FLOWS_SUBDIR), json_flow_id, |raw_val| {
+        parse_valid_flow_config_value(raw_val, None).map(|(c, _)| c)
+    }) {
         by_id.entry(cfg.flow_id.as_str().to_owned()).or_insert(cfg);
     }
     for summary in db.list_flows().await? {
@@ -640,13 +694,19 @@ pub async fn duplicate_flow_template_on_disk(
         Err(err) => return Err(DaemonError::Io(err)),
     };
 
-    let mut config: FlowConfigFile = serde_json::from_str(&raw_json)?;
+    let raw_val: serde_json::Value = serde_json::from_str(&raw_json)?;
+    let raw_errors = detect_raw_command_nodes_in_json(&raw_val);
+    if !raw_errors.is_empty() {
+        return Err(DaemonError::Validation(raw_errors));
+    }
+    let mut config: FlowConfigFile = serde_json::from_value(raw_val)?;
     let copy_id = FlowId::new(generate_prefixed_ulid("tpl"));
     config.flow_id = copy_id.clone();
     config.name = format!("{} Copy", config.name);
     config.is_template = true;
 
     let compiled = TurnRoundFlowEngine.compile_config_to_graph(&config)?;
+    validate_authored_flow(&compiled).map_err(DaemonError::Validation)?;
     let dest_path = flow_template_config_path(data_dir, &copy_id);
     let pretty = serde_json::to_string_pretty(&config)?;
     atomic_write_text(&dest_path, &format!("{pretty}\n")).await?;
@@ -710,6 +770,11 @@ fn validate_and_compile_imported_flow(
         )));
     }
 
+    let raw_errors = detect_raw_command_nodes_in_json(&raw_value);
+    if !raw_errors.is_empty() {
+        return Err(DaemonError::Validation(raw_errors));
+    }
+
     let mut config: FlowConfigFile = serde_json::from_value(raw_value).map_err(|err| {
         DaemonError::Unprocessable(format!("Invalid FlowConfigFile schema: {err}"))
     })?;
@@ -721,7 +786,7 @@ fn validate_and_compile_imported_flow(
         .compile_config_to_graph(&config)
         .map_err(|err| DaemonError::Unprocessable(err.to_string()))?;
 
-    if let Err(errors) = validate_flow(&graph) {
+    if let Err(errors) = validate_authored_flow(&graph) {
         return Err(DaemonError::Validation(errors));
     }
 
@@ -807,6 +872,14 @@ async fn duplicate_flow(
 ) -> Result<(StatusCode, Json<FlowGraph>), DaemonError> {
     let flow_id = FlowId::new(id);
     let _ = validate_safe_flow_id(&flow_id).map_err(map_safe_id_err)?;
+    if let Ok(raw_json) = tokio::fs::read_to_string(flow_config_path(&state.data_dir, &flow_id)).await
+        && let Ok(raw_val) = serde_json::from_str::<serde_json::Value>(&raw_json)
+    {
+        let raw_errors = detect_raw_command_nodes_in_json(&raw_val);
+        if !raw_errors.is_empty() {
+            return Err(DaemonError::Validation(raw_errors));
+        }
+    }
     let Some(mut graph) = state.db.get_flow(&flow_id).await? else {
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
     };
@@ -820,7 +893,7 @@ async fn duplicate_flow(
         ui_meta.config_file_path = Some(format!("{FLOWS_SUBDIR}/{new_id}.json"));
     }
 
-    if let Err(errors) = validate_flow(&graph) {
+    if let Err(errors) = validate_authored_flow(&graph) {
         return Err(DaemonError::Validation(errors));
     }
 

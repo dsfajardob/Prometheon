@@ -19,7 +19,7 @@ import type {
   ProjectId,
   ProjectSpecDetail,
   RunId,
-  RunSingleAgentFlowRequest,
+  RunProjectFlowRequest,
   Session,
   SessionId,
   SessionStatus,
@@ -91,7 +91,7 @@ export interface WorkspacePagesProps {
   readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
   readonly onRunSingleAgentFlow: (
     projectId: ProjectId,
-    req: RunSingleAgentFlowRequest,
+    req: RunProjectFlowRequest,
     flowId: FlowTemplateId,
   ) => Promise<StartRunResponse>;
   readonly onBrowseDirectory?:
@@ -120,7 +120,7 @@ function HomePage(props: {
   readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
   readonly onRunSingleAgentFlow: (
     projectId: ProjectId,
-    req: RunSingleAgentFlowRequest,
+    req: RunProjectFlowRequest,
     flowId: FlowTemplateId,
   ) => Promise<StartRunResponse>;
   readonly onBrowseDirectory?:
@@ -264,7 +264,7 @@ function HomePage(props: {
         );
 
     const handleRunSingleAgent = (
-      req: RunSingleAgentFlowRequest,
+      req: RunProjectFlowRequest,
       flowId: FlowTemplateId,
     ): Promise<StartRunResponse> =>
       onRunSingleAgentFlow(projectId, req, flowId);

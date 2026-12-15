@@ -1442,7 +1442,7 @@ async fn load_contract_lookup_maps(
         .into_iter()
         .map(|a| (a.id.as_str().to_owned(), a))
         .collect();
-    for agent in state.db.list_agents(None).await? {
+    for agent in state.db.list_agents().await? {
         agents_by_id.insert(agent.id.as_str().to_owned(), agent);
     }
 

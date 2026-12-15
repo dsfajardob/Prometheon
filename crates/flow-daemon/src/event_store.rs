@@ -175,22 +175,19 @@ impl EventStore for WorkspaceEventStore {
         };
 
         let limit_i64 = i64::from(limit);
+        let sql_limit = if filter.run_id.is_some() && filter.session_id.is_some() {
+            i64::MAX
+        } else {
+            limit_i64
+        };
         let query = match (filter.run_id.as_ref(), filter.session_id.as_ref()) {
-            (Some(run_id), Some(session_id)) => sqlx::query(
-                "SELECT seq, ts_utc_ms, session_id, run_id, payload_json FROM events \
-                 WHERE run_id = ?1 AND session_id = ?2 AND seq > ?3 ORDER BY seq ASC LIMIT ?4",
-            )
-            .bind(run_id.as_str())
-            .bind(session_id.as_str())
-            .bind(since_i64)
-            .bind(limit_i64),
-            (Some(run_id), None) => sqlx::query(
+            (Some(run_id), _) => sqlx::query(
                 "SELECT seq, ts_utc_ms, session_id, run_id, payload_json FROM events \
                  WHERE run_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
             )
             .bind(run_id.as_str())
             .bind(since_i64)
-            .bind(limit_i64),
+            .bind(sql_limit),
             (None, Some(session_id)) => sqlx::query(
                 "SELECT seq, ts_utc_ms, session_id, run_id, payload_json FROM events \
                  WHERE session_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
@@ -210,7 +207,14 @@ impl EventStore for WorkspaceEventStore {
             .await
             .map_err(|err| ContractError::Database(err.to_string()))?;
 
-        rows.iter().map(row_to_stored_event).collect()
+        Ok(rows
+            .iter()
+            .map(row_to_stored_event)
+            .collect::<ContractResult<Vec<_>>>()?
+            .into_iter()
+            .filter(|ev| event_matches_filter(ev, filter))
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .collect())
     }
 
     async fn last_seq(&self) -> ContractResult<u64> {

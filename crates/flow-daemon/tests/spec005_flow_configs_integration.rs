@@ -22,8 +22,8 @@ use flow_contracts::{
     EffortId, FlowConfigFileDocument, FlowEdge, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode,
     FlowNodeUiMeta, FlowRoundDef, FlowTurnDef, FlowValue, GitSnapshot, HarnessId, HarnessRegistry,
     NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract, OutputKind, PortId,
-    RunDetailsResponse, RunStatus, StartRunResponse, ToolPermissions, UpdateAgentProfileRequest,
-    ValidationError, default_ports_for_kind, ports,
+    RunDetailsResponse, RunStatus, StartRunResponse, StepId, ToolPermissions,
+    UpdateAgentProfileRequest, ValidationError, default_ports_for_kind, ports,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon,
@@ -393,7 +393,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
                 inputs: h_in,
                 outputs: h_out,
                 ui_meta: Some(FlowNodeUiMeta {
-                    turn_id: Some("turn_exec".to_owned()),
+                    turn_id: Some(StepId::from("turn_exec")),
                     round_id: Some("round_1".to_owned()),
                     agent_name: Some("Worker".to_owned()),
                     agent_role: Some("Executor".to_owned()),
@@ -422,7 +422,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
         }],
         ui_meta: Some(FlowGraphUiMeta {
             turns: vec![FlowTurnDef {
-                id: "turn_exec".to_owned(),
+                id: StepId::from("turn_exec"),
                 order_index: 0,
                 title: "Execute".to_owned(),
                 description: "Run worker".to_owned(),
@@ -440,7 +440,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
                 order_index: 0,
                 short_label: "R1".to_owned(),
                 title: "Main Round".to_owned(),
-                turn_ids: vec!["turn_exec".to_owned()],
+                turn_ids: vec![StepId::from("turn_exec")],
                 auto_advance: false,
             }]),
             active_round_id: Some("round_1".to_owned()),
@@ -657,7 +657,7 @@ fn build_single_agent_test_flow(
                 inputs: a_in,
                 outputs: a_out,
                 ui_meta: Some(FlowNodeUiMeta {
-                    turn_id: Some("turn_1".to_owned()),
+                    turn_id: Some(StepId::from("turn_1")),
                     agent_name: Some(worker_label.to_owned()),
                     agent_role: Some("Worker".to_owned()),
                     agent_output_kind: Some(OutputKind::Text),
@@ -685,7 +685,7 @@ fn build_single_agent_test_flow(
         }],
         ui_meta: Some(FlowGraphUiMeta {
             turns: vec![FlowTurnDef {
-                id: "turn_1".to_owned(),
+                id: StepId::from("turn_1"),
                 order_index: 1,
                 title: "1 Execute".to_owned(),
                 description: String::new(),

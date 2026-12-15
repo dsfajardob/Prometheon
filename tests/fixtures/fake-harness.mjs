@@ -23,58 +23,78 @@ function sleep(ms) {
   });
 }
 
-function parseArgs(argv) {
-  /**
-   * @type {{
-   *   edits: Array<{ filePath: string, content: string | null, append: string | null }>,
-   *   globalContent: string | null,
-   *   globalAppend: string | null,
-   *   artifacts: Array<{ filePath: string, content: string | null }>,
-   *   globalArtifactContent: string | null,
-   *   hasTokens: boolean,
-   *   tokensIn: number,
-   *   tokensOut: number,
-   *   resultJson: string | null,
-   *   passOnIteration: number | null,
-   *   quotaWarningOnIteration: number | null,
-   *   quotaExhaustedOnIteration: number | null,
-   *   quotaExhausted: boolean,
-   *   spawnGrandchildSleepMs: number | null,
-   *   pidFile: string | null,
-   *   sleepMs: number | null,
-   *   logBurst: number | null,
-   *   exitCode: number | null,
-   *   prompt: string | null,
-   *   ignoreSigterm: boolean,
-   * }}
-   */
-  const opts = {
-    edits: [],
-    globalContent: null,
-    globalAppend: null,
-    artifacts: [],
-    globalArtifactContent: null,
-    hasTokens: false,
-    tokensIn: 0,
-    tokensOut: 0,
-    resultJson: null,
-    passOnIteration: null,
-    quotaWarningOnIteration: null,
-    quotaExhaustedOnIteration: null,
-    quotaExhausted: false,
-    spawnGrandchildSleepMs: null,
-    pidFile: null,
-    sleepMs: null,
-    logBurst: null,
-    exitCode: null,
-    prompt: null,
-    ignoreSigterm: false,
-  };
+function tokenizeDirectives(line) {
+  const tokens = [];
+  let i = 0;
+  while (i < line.length) {
+    while (i < line.length && /\s/.test(line[i])) {
+      i += 1;
+    }
+    if (i >= line.length) {
+      break;
+    }
+    let current = '';
+    while (i < line.length && !/\s/.test(line[i])) {
+      const ch = line[i];
+      if (ch === '"' || ch === "'") {
+        const quote = ch;
+        i += 1;
+        while (i < line.length && line[i] !== quote) {
+          if (quote === '"' && line[i] === '\\' && i + 1 < line.length) {
+            i += 1;
+            const esc = line[i];
+            if (esc === 'n') current += '\n';
+            else if (esc === 'r') current += '\r';
+            else if (esc === 't') current += '\t';
+            else current += esc;
+          } else {
+            current += line[i];
+          }
+          i += 1;
+        }
+        if (i < line.length) {
+          i += 1;
+        }
+      } else {
+        current += ch;
+        i += 1;
+      }
+    }
+    tokens.push(current);
+  }
+  return tokens;
+}
 
+function normalizeDirectiveToken(token) {
+  if (token.startsWith('--')) {
+    return token;
+  }
+  const eqIdx = token.indexOf('=');
+  if (eqIdx < 0) {
+    return `--${token.replace(/_/g, '-')}`;
+  }
+  const rawKey = token.slice(0, eqIdx).replace(/_/g, '-');
+  const val = token.slice(eqIdx + 1);
+  if (rawKey === 'tokens') return `--tokens-in=${val}`;
+  if (rawKey === 'exit') return `--exit-code=${val}`;
+  if (rawKey === 'emit-json') return `--result-json=${val}`;
+  return `--${rawKey}=${val}`;
+}
+
+function applyTokens(opts, argv) {
+  const positionals = [];
   let i = 0;
   while (i < argv.length) {
     const token = argv[i];
-    if (!token.startsWith('--')) {
+    if (!token.startsWith('-')) {
+      if (
+        positionals.length === 0 &&
+        (token === 'chat' || token === 'exec' || token === 'run')
+      ) {
+        i += 1;
+        continue;
+      }
+      positionals.push(token);
       i += 1;
       continue;
     }
@@ -95,6 +115,23 @@ function parseArgs(argv) {
     };
 
     switch (flag) {
+      case '--version':
+      case '-V': {
+        opts.showVersion = true;
+        break;
+      }
+      case '--model':
+      case '-m':
+      case '--effort':
+      case '--thinking':
+      case '-c':
+      case '--system-prompt':
+      case '--append-system-prompt':
+      case '--output-format':
+      case '--format': {
+        takeValue();
+        break;
+      }
       case '--edit': {
         opts.edits.push({
           filePath: takeValue(),
@@ -147,7 +184,8 @@ function parseArgs(argv) {
         opts.tokensOut = parseNonNegativeInt(takeValue(), 0);
         break;
       }
-      case '--result-json': {
+      case '--result-json':
+      case '--emit-json': {
         opts.resultJson = takeValue();
         break;
       }
@@ -187,7 +225,9 @@ function parseArgs(argv) {
         opts.exitCode = parseSignedInt(takeValue(), 0);
         break;
       }
-      case '--prompt': {
+      case '--prompt':
+      case '--query':
+      case '-q': {
         opts.prompt = takeValue();
         break;
       }
@@ -203,11 +243,86 @@ function parseArgs(argv) {
     i += 1;
   }
 
+  if (opts.prompt === null && positionals.length > 0) {
+    opts.prompt = positionals.join(' ');
+  }
+}
+
+function parseArgs(argv) {
+  /**
+   * @type {{
+   *   showVersion: boolean,
+   *   edits: Array<{ filePath: string, content: string | null, append: string | null }>,
+   *   globalContent: string | null,
+   *   globalAppend: string | null,
+   *   artifacts: Array<{ filePath: string, content: string | null }>,
+   *   globalArtifactContent: string | null,
+   *   hasTokens: boolean,
+   *   tokensIn: number,
+   *   tokensOut: number,
+   *   resultJson: string | null,
+   *   passOnIteration: number | null,
+   *   quotaWarningOnIteration: number | null,
+   *   quotaExhaustedOnIteration: number | null,
+   *   quotaExhausted: boolean,
+   *   spawnGrandchildSleepMs: number | null,
+   *   pidFile: string | null,
+   *   sleepMs: number | null,
+   *   logBurst: number | null,
+   *   exitCode: number | null,
+   *   prompt: string | null,
+   *   ignoreSigterm: boolean,
+   * }}
+   */
+  const opts = {
+    showVersion: false,
+    edits: [],
+    globalContent: null,
+    globalAppend: null,
+    artifacts: [],
+    globalArtifactContent: null,
+    hasTokens: false,
+    tokensIn: 0,
+    tokensOut: 0,
+    resultJson: null,
+    passOnIteration: null,
+    quotaWarningOnIteration: null,
+    quotaExhaustedOnIteration: null,
+    quotaExhausted: false,
+    spawnGrandchildSleepMs: null,
+    pidFile: null,
+    sleepMs: null,
+    logBurst: null,
+    exitCode: null,
+    prompt: null,
+    ignoreSigterm: false,
+  };
+
+  applyTokens(opts, argv);
+
+  if (opts.prompt !== null && /^#fake(?:\s|$)/.test(opts.prompt)) {
+    const nlIndex = opts.prompt.indexOf('\n');
+    const firstLine =
+      nlIndex >= 0 ? opts.prompt.slice(0, nlIndex).replace(/\r$/, '') : opts.prompt;
+    const rest = nlIndex >= 0 ? opts.prompt.slice(nlIndex + 1) : '';
+    const directiveBody = firstLine.slice('#fake'.length).trim();
+    opts.prompt = rest.length > 0 ? rest : null;
+    if (directiveBody.length > 0) {
+      const directiveTokens = tokenizeDirectives(directiveBody).map(normalizeDirectiveToken);
+      applyTokens(opts, directiveTokens);
+    }
+  }
+
   return opts;
 }
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (opts.showVersion) {
+    process.stdout.write('fake-harness 1.0.0\n');
+    process.exitCode = opts.exitCode ?? 0;
+    return;
+  }
   const iteration = parsePositiveInt(process.env.FLOW_ITERATION, 1);
   const nodeId = process.env.FLOW_NODE_ID || 'unknown-node';
 

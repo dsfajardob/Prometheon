@@ -37,7 +37,7 @@ import type {
   RunDetailsResponse,
   RunEvent,
   RunHarnessCommandRequest,
-  RunSingleAgentFlowRequest,
+  RunProjectFlowRequest,
   SlotReadiness,
   SpecId,
   StartRunResponse,
@@ -401,7 +401,7 @@ interface MockSpec002Harness {
     typeof vi.fn<
       (
         projectId: ProjectId,
-        req: RunSingleAgentFlowRequest,
+        req: RunProjectFlowRequest,
         flowId: FlowTemplateId,
       ) => Promise<StartRunResponse>
     >
@@ -712,7 +712,7 @@ function createStatefulMockSpec002Client(
     .fn<
       (
         projectId: ProjectId,
-        req: RunSingleAgentFlowRequest,
+        req: RunProjectFlowRequest,
         flowId: FlowTemplateId,
       ) => Promise<StartRunResponse>
     >()

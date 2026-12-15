@@ -414,6 +414,24 @@
       "interaction": "OutputHandoff"
     },
     {
+      "id": "edge-sf-ws-backend",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-backend-dev",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-ws-frontend",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-frontend-dev",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
       "id": "edge-sf-loop-backend",
       "from_node": "dev-loop",
       "from_port": "continue",
