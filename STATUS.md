@@ -1,11 +1,11 @@
 # STATUS
 
-Updated 2026-12-15 16:45. The only live status file (keep under 5 KB). Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges).
+Updated 2026-12-15 17:05. The only live status file (keep under 5 KB). Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges).
 
 ## Resume here
 Checkout: `epic/EPC-001-workers`. E00 is closed. The pilot (Phase 1) has started.
-1. **WORKER-01** (contract task, `neon:high`, dispatched 16:40; notes `briefs/WORKER-01.notes.txt`): when it returns, `gate.sh .worktrees/WORKER-01 --fast --task WORKER-01`, look at the diff, one Opus review (it changes core types), a fix round only for must-fixes and only with `--fresh`, merge into `feature/EPC-001-WORKER`. Record its weekly points below (read `agy usage` before and after).
-2. Before WORKER-02 (daemon): it names three oversized files (`projects_routes.rs` 1458, `agent_configs.rs` 1352, `routes.rs` 1195). Give it new modules (`crates/flow-daemon/src/settings.rs`, a new `avatar.rs`) and pre-wire the route registrations myself, or split first. Its row already follows the rulings (avatar as a file beside the definition, no CAS).
+1. **WORKER-02** (daemon: settings file and avatar routes; `neon:high`; dispatched 17:00; notes `briefs/WORKER-02.notes.txt`; worktree `.worktrees/WORKER-02` from `feature/EPC-001-WORKER`): when it returns, `gate.sh .worktrees/WORKER-02 --fast --task WORKER-02`, look at the diff, one Opus review (it adds a wire field and decides where a picture is stored), a fix round only for must-fixes and only with `--fresh`, merge into the feature branch, remove the worktree.
+2. WORKER-01 is merged into `feature/EPC-001-WORKER` (Opus: Ship). Its "later" notes went into WORKER-02's brief.
 3. Before WORKER-03 (UI): split `packages/nodes/src/AgentProfileForm.tsx` (3308 lines) and `packages/canvas/src/workspace/AgentsTab.tsx` (1994) or mount new section components.
 4. After three `neon:high` tasks and their fix rounds: write the projection (points per task by tier against points available per week) and decide whether to scale. Stop and write why if a task costs more than 0.5 weekly points.
 
@@ -28,7 +28,7 @@ Checkout: `epic/EPC-001-workers`. E00 is closed. The pilot (Phase 1) has started
 | 12-15 16:14 | 24% / 72% | 3 exploration runs (`neon:low`, 74 k to 354 k tokens each), 2 fix rounds (`neon:medium`), a probe: about 1 point in all. |
 
 - Fix rounds: fresh = 108 k tokens (FND-97); resumed = 1.27 M tokens and 29 M cached (FND-96). **Always `dispatch.sh <task> --fresh --note …`.**
-- E00 baseline: about 1.25 weekly points per task. Pilot: WORKER-01 pending.
+- E00 baseline: about 1.25 weekly points per task. **Pilot so far:** WORKER-01 (`neon:high`, contract): 144 k tokens plus 1.65 M cached, 462 s, one round, weekly meter unchanged at 24% (below its 1-point resolution); its Opus review took 70 k tokens.
 
 ## For the user (nothing here blocks the next step)
 - The flash-tier stand-in (`gemini-4-neon:low`) and the EPC-001 storage rulings above are my decisions; overturn any of them and I rework the rows.
