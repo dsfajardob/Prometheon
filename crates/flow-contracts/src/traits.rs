@@ -92,24 +92,30 @@ pub trait AssetStore: Send + Sync {
     async fn materialize(&self, hash: &Blake3Hash, dest_path: &Path) -> ContractResult<()>;
 }
 
-/// The earlier shape of what an adapter runs: a binary, argument templates and a prompt
-/// template. Task FND-16 replaces those three fields with the `HarnessCommandLine` a harness
-/// class built and adds the run's tool access (`ToolWiring` and its `RunTicket`), which is
-/// the only typed path for a ticket into a process. Until then no ticket is issued.
+/// Tool-service wiring and the in-memory run ticket handed to a spawned harness process.
+///
+/// Deliberately derives `Clone` and `Debug` only (no `Serialize`, `Deserialize` or `specta::Type`):
+/// a ticket must never be serialized or written to logs or disk.
+#[derive(Clone, Debug)]
+pub struct ToolAccess {
+    pub wiring: ToolWiring,
+    pub ticket: RunTicket,
+}
+
+/// What an adapter runs: a resolved [`HarnessCommandLine`] plus optional [`ToolAccess`]
+/// carrying the only typed path for an in-memory [`RunTicket`] into a spawned process.
 #[derive(Clone, Debug)]
 pub struct HarnessRequest {
     pub run_id: RunId,
     pub node_id: NodeId,
     pub iteration: u32,
-    pub cli_bin: String,
-    pub args_template: Vec<String>,
-    pub prompt_template: String,
+    pub command_line: HarnessCommandLine,
     pub output_globs: Vec<String>,
     pub workdir: PathBuf,
     pub scratch_dir: PathBuf,
     pub log_file: PathBuf,
     pub inputs: BTreeMap<PortId, FlowValue>,
-    pub env_overrides: BTreeMap<String, String>,
+    pub tool_access: Option<ToolAccess>,
 }
 
 #[derive(Clone, Debug)]

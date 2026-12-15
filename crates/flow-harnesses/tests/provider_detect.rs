@@ -341,19 +341,19 @@ async fn single_agent_invocation_against_fake_cli_writes_deliverable_and_reports
         scratch_dir: scratch_dir.clone(),
     };
 
+    let mut command_line = ClaudeCodeHarness.build_invocation(&invocation);
+    command_line.program = claude_bin.to_string_lossy().into_owned();
     let req = HarnessRequest {
         run_id: RunId::from("run-single-agent"),
         node_id: NodeId::from("worker"),
         iteration: 1,
-        cli_bin: claude_bin.to_string_lossy().into_owned(),
-        args_template: ClaudeCodeHarness.build_invocation(&invocation).args,
-        prompt_template: String::new(),
+        command_line,
         output_globs: vec!["outputs/**/*.md".to_owned()],
         workdir: workdir.clone(),
         scratch_dir,
         log_file,
         inputs: BTreeMap::new(),
-        env_overrides: BTreeMap::new(),
+        tool_access: None,
     };
 
     let (log_tx, _log_rx) = mpsc::channel::<RawLogChunk>(64);
