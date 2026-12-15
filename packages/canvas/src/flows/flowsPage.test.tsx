@@ -51,6 +51,7 @@ import type {
 } from '@prometheon/domain';
 import { createDefaultPluginRegistry } from '../registry';
 import { FlowWorkbench } from '../FlowWorkbench';
+import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
 import {
   buildFlowCanvasTopology,
   isHandleCompatibleWithDragSource,
@@ -328,7 +329,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
     });
 
     // Directory view is separate from Graph view
@@ -482,7 +483,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
     });
 
     // Instantiate Software Factory -> transitions to DedicatedFlowGraphView
@@ -690,7 +691,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
     });
 
     // Click + New Flow -> transitions to DedicatedFlowGraphView
@@ -778,7 +779,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     // Wait for auto-seed to populate all 14 starter agents
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
     });
     expect(mockHarness.seedDefaultAgentsMock).toHaveBeenCalledTimes(1);
 
@@ -787,9 +788,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     const agentsPage = screen.getByTestId('page-agents');
     expect(
       within(agentsPage).getByTestId('agents-count-badge').textContent,
-    ).toBe('14 agents');
+    ).toBe('15 agents');
 
-    // 5 raw CLI harnesses
+    // 6 raw CLI harnesses
     expect(
       within(agentsPage).getByTestId('agent-card-agt_cli_antigravity').textContent,
     ).toContain('Antigravity');
@@ -805,6 +806,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(
       within(agentsPage).getByTestId('agent-card-agt_cli_opencode').textContent,
     ).toContain('OpenCode');
+    expect(
+      within(agentsPage).getByTestId('agent-card-agt_cli_hermes').textContent,
+    ).toContain('Hermes');
 
     // 3 Devs + Architect
     expect(
@@ -878,7 +882,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
     });
 
     fireEvent.click(
@@ -1064,7 +1068,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
     });
 
     fireEvent.click(
@@ -1175,7 +1179,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
     });
 
     fireEvent.click(
@@ -1297,7 +1301,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
     });
 
     // Export JSON directly from a template card in FlowsOverviewPage
@@ -1656,7 +1660,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
     });
 
     fireEvent.click(
@@ -2031,7 +2035,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
     });
 
     fireEvent.click(screen.getByTestId('flows-create-new'));
@@ -2287,5 +2291,39 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     );
     expect(screen.queryByTestId('step-inspector-drawer')).toBeNull();
     expect(useFlowGraphStore.getState().selectedNodeId).toBe('dev-loop');
+  });
+
+  it('FlowGraphPaletteSidebar lists only supplied definitions with no starter fallback', () => {
+    const { rerender } = render(
+      <FlowGraphPaletteSidebar
+        rosterAgents={[]}
+        onAddNodeKind={vi.fn()}
+        onAddAgent={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByTestId('flow-graph-palette-sidebar').textContent,
+    ).toContain('No agents defined yet.');
+    expect(
+      screen.queryByTestId('palette-drag-agent-agt_cli_hermes'),
+    ).toBeNull();
+
+    const hermesOnly = defaultDefinitionRegistry
+      .listAgents()
+      .filter((a) => a.id === 'agt_cli_hermes');
+    expect(hermesOnly).toHaveLength(1);
+    rerender(
+      <FlowGraphPaletteSidebar
+        rosterAgents={hermesOnly}
+        onAddNodeKind={vi.fn()}
+        onAddAgent={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByTestId('palette-drag-agent-agt_cli_hermes'),
+    ).toBeTruthy();
+    expect(
+      screen.queryByTestId('palette-drag-agent-agt_cli_claude'),
+    ).toBeNull();
   });
 });

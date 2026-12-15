@@ -13,6 +13,7 @@ import type {
   FlowEdge,
   FlowGraph,
   FlowNode,
+  HarnessClassDescriptor,
   InspectorPanelProps,
   InspectorPlugin,
   NodeId,
@@ -121,6 +122,7 @@ export function LazyInspectorHost(
   const storeNodes = useFlowGraphStore((state) => state.nodes);
   const storeEdges = useFlowGraphStore((state) => state.edges);
   const storeAgents = useAgentRosterStore((state) => state.agents);
+  const storeProviders = useAgentRosterStore((state) => state.providers);
 
   const [mode, setMode] = useState<InspectorHostMode>('inspect');
   const [selectedInspectorId, setSelectedInspectorId] = useState<string | null>(
@@ -143,6 +145,38 @@ export function LazyInspectorHost(
     () => defaultDefinitionRegistry.listAgents(),
     [],
   );
+
+  const harnessDescriptors = useMemo<readonly HarnessClassDescriptor[]>(() => {
+    const byProvider = new Map<string, HarnessClassDescriptor>();
+    for (const def of defaultDefinitionRegistry.listHarnesses()) {
+      byProvider.set(def.harness_id, {
+        provider: def.harness_id,
+        class_name: def.harness_class,
+        display_name: def.display_name,
+        binary_name: def.binary_name,
+        capabilities: [],
+        commands: [...defaultDefinitionRegistry.listHarnessCommands(def.harness_id)],
+      });
+    }
+    for (const detected of storeProviders) {
+      const existing = byProvider.get(detected.id);
+      byProvider.set(detected.id, {
+        provider: detected.id,
+        class_name: existing?.class_name ?? detected.id,
+        display_name:
+          detected.display_name.trim().length > 0
+            ? detected.display_name
+            : (existing?.display_name ?? detected.id),
+        binary_name:
+          detected.binary_name.trim().length > 0
+            ? detected.binary_name
+            : (existing?.binary_name ?? ''),
+        capabilities: existing?.capabilities ?? [],
+        commands: existing?.commands ?? [],
+      });
+    }
+    return [...byProvider.values()];
+  }, [storeProviders]);
 
   const resolvedGraph = graph ?? currentStoreGraph;
   const resolvedRosterAgents =
@@ -387,7 +421,12 @@ export function LazyInspectorHost(
             onClose={onClose}
             testId="node-config-drawer"
           >
-            <ConfigEditor node={node} onChange={onUpdateNode} />
+            <ConfigEditor
+              node={node}
+              onChange={onUpdateNode}
+              rosterAgents={resolvedRosterAgents}
+              harnessDescriptors={harnessDescriptors}
+            />
           </DrawerShell>
         ) : activeInspector !== undefined ? (
           <Suspense

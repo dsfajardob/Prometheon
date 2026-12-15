@@ -315,19 +315,27 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
         (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
       >();
 
+    const qaTemplate = makeRichAgentFixture({
+      id: 'agt_tpl_qa',
+      name: 'QA Reviewer',
+      role: 'Verifies implementations and emits verdicts',
+      output_contract: { kind: 'verdict' },
+    });
+
     render(
       <InsideAgentEditor
         providers={providers}
         existingAgents={[]}
+        templateAgents={[qaTemplate]}
         onSubmit={onSubmit}
         onCancel={vi.fn<() => void>()}
       />,
     );
 
-    // Apply Builder preset
+    // Apply definition-backed role template
     fireEvent.click(screen.getByTestId('agent-editor-more-actions'));
     fireEvent.click(screen.getByTestId('agent-editor-builder-btn'));
-    fireEvent.click(screen.getByTestId('agent-builder-preset-qa-reviewer'));
+    fireEvent.click(screen.getByTestId('agent-builder-preset-agt_tpl_qa'));
     const nameInput = screen.getByLabelText(/^Name/);
     expect(nameInput instanceof HTMLInputElement).toBe(true);
     if (nameInput instanceof HTMLInputElement) {

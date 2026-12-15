@@ -7,6 +7,7 @@ import type {
   FlowGraph,
   FlowNode,
   FlowValue,
+  HarnessClassDescriptor,
   HarnessCommandReport,
   HarnessCommandSpec,
   HarnessDescriptor,
@@ -67,6 +68,8 @@ export interface NodeCardProps {
 export interface NodeConfigEditorProps {
   readonly node: FlowNode;
   readonly onChange: (updated: FlowNode) => void;
+  readonly rosterAgents?: readonly AgentProfile[] | undefined;
+  readonly harnessDescriptors?: readonly HarnessClassDescriptor[] | undefined;
 }
 
 export interface NodePlugin {

@@ -321,8 +321,13 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     );
 
     expect(screen.getByTestId('harness-profile-harness_1').textContent).toBe(
-      'claude',
+      'unset binary',
     );
+    if ('Harness' in node.kind) {
+      expect(node.kind.Harness.cli_bin).toBe('');
+      expect(node.kind.Harness.args_template).toEqual([]);
+      expect(node.kind.Harness.prompt_template).toBe('');
+    }
     expect(screen.getByTestId('harness-globs-harness_1').textContent).toBe(
       '0 output globs',
     );
@@ -371,7 +376,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       return;
     }
 
-    const { container } = render(
+    const { container, rerender } = render(
       <ConfigEditor node={node} onChange={onChange} />,
     );
 
@@ -379,7 +384,34 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       'Inherits local host CLI session — zero credentials stored.',
     );
     expect(container.querySelector('input[type="password"]')).toBeNull();
+    expect(screen.queryByTestId('harness-preset-codex')).toBeNull();
 
+    rerender(
+      <ConfigEditor
+        node={node}
+        onChange={onChange}
+        harnessDescriptors={[
+          {
+            provider: 'Codex',
+            class_name: 'CodexHarness',
+            display_name: 'Codex',
+            binary_name: 'codex',
+            capabilities: ['raw-cli'],
+            commands: [],
+          },
+          {
+            provider: 'Hermes',
+            class_name: 'HermesHarness',
+            display_name: 'Hermes',
+            binary_name: 'hermes',
+            capabilities: ['raw-cli'],
+            commands: [],
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByTestId('harness-preset-hermes')).toBeDefined();
     fireEvent.click(screen.getByTestId('harness-preset-codex'));
 
     expect(onChange).toHaveBeenCalledTimes(1);
@@ -747,11 +779,56 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       return;
     }
 
-    render(<ConfigEditor node={node} onChange={onChange} />);
+    render(
+      <ConfigEditor
+        node={node}
+        onChange={onChange}
+        rosterAgents={[
+          {
+            id: 'agt_starter_artist',
+            project_id: null,
+            name: 'Nano Banana Artist',
+            role: 'Visual & Asset Artist',
+            avatar_cas_hash: null,
+            runtime: {
+              runtime_kind: 'cli_harness',
+              provider: 'Antigravity',
+              model: 'gemini-4-carbon',
+              effort: 'high',
+              system_prompt: '',
+              main_prompt: 'Generate visual asset.',
+              tools: {
+                read: true,
+                edit: true,
+                shell: false,
+                web: true,
+                library_item_ids: [],
+              },
+            },
+            output_contract: { kind: 'asset', accepted_mimes: ['image/png'] },
+            budgets: { timeout_secs: 300, max_turns: 12, max_consults: 4 },
+            ui_meta: null,
+            created_at_utc_ms: 1,
+            updated_at_utc_ms: 1,
+          },
+        ]}
+        harnessDescriptors={[
+          {
+            provider: 'Antigravity',
+            class_name: 'AntigravityHarness',
+            display_name: 'Antigravity',
+            binary_name: 'agy',
+            capabilities: ['raw-cli'],
+            commands: [],
+          },
+        ]}
+      />,
+    );
 
-    fireEvent.click(screen.getByTestId('agent-node-preset-nano-banana-artist'));
+    fireEvent.click(screen.getByTestId('agent-node-preset-agt_starter_artist'));
     const presetUpdated = onChange.mock.calls[0]?.[0];
     expect(presetUpdated?.label).toBe('Nano Banana Artist');
+    expect(presetUpdated?.ui_meta?.agent_id).toBe('agt_starter_artist');
     expect(presetUpdated?.ui_meta?.agent_output_kind).toBe('Asset');
     if (presetUpdated !== undefined && 'Harness' in presetUpdated.kind) {
       expect(presetUpdated.kind.Harness.cli_bin).toBe('agy');

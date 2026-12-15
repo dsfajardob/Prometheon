@@ -3,11 +3,14 @@ import type { ReactElement } from 'react';
 import {
   ALL_OUTPUT_KINDS,
   createDefaultPortsForKind,
+  getOutputContractKind,
 } from '@prometheon/contracts';
 import type {
+  AgentProfile,
   FlowGateRole,
   FlowNode,
   FlowNodeUiMeta,
+  HarnessClassDescriptor,
   NodeCardProps,
   NodeConfigEditorProps,
   NodeId,
@@ -34,182 +37,6 @@ const EDITOR_INPUT_CLASS: string =
 const EDITOR_MONO_TEXTAREA_CLASS: string =
   'w-full rounded-md border border-input bg-muted px-2.5 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring';
 
-interface HarnessProfilePreset {
-  readonly id: string;
-  readonly label: string;
-  readonly cliBin: string;
-  readonly defaultArgs: readonly string[];
-}
-
-const HARNESS_PROFILE_PRESETS: readonly HarnessProfilePreset[] = [
-  {
-    id: 'claude',
-    label: 'claude',
-    cliBin: 'claude',
-    defaultArgs: ['--print', '{{prompt}}'],
-  },
-  {
-    id: 'codex',
-    label: 'codex',
-    cliBin: 'codex',
-    defaultArgs: ['exec', '{{prompt}}'],
-  },
-  {
-    id: 'agy',
-    label: 'agy',
-    cliBin: 'agy',
-    defaultArgs: ['--prompt', '{{prompt}}'],
-  },
-  {
-    id: 'pi',
-    label: 'pi',
-    cliBin: 'pi',
-    defaultArgs: ['--prompt', '{{prompt}}'],
-  },
-  {
-    id: 'opencode',
-    label: 'opencode',
-    cliBin: 'opencode',
-    defaultArgs: ['run', '{{prompt}}'],
-  },
-  {
-    id: 'hermes',
-    label: 'hermes',
-    cliBin: 'hermes',
-    defaultArgs: ['--prompt', '{{prompt}}'],
-  },
-  {
-    id: 'fake-harness',
-    label: 'fake-harness',
-    cliBin: 'fake-harness',
-    defaultArgs: ['--prompt', '{{prompt}}'],
-  },
-];
-
-interface AgentNodeRolePreset {
-  readonly id: string;
-  readonly label: string;
-  readonly role: string;
-  readonly cliBin: string;
-  readonly defaultArgs: readonly string[];
-  readonly outputKind: OutputKind;
-}
-
-const AGENT_NODE_ROLE_PRESETS: readonly AgentNodeRolePreset[] = [
-  {
-    id: 'raw-antigravity',
-    label: 'Antigravity',
-    role: 'Raw Antigravity CLI',
-    cliBin: 'agy',
-    defaultArgs: ['--prompt', '{{prompt}}'],
-    outputKind: 'Any',
-  },
-  {
-    id: 'raw-claude-code',
-    label: 'Claude Code',
-    role: 'Raw Claude Code CLI',
-    cliBin: 'claude',
-    defaultArgs: ['--print', '{{prompt}}'],
-    outputKind: 'Any',
-  },
-  {
-    id: 'raw-codex',
-    label: 'Codex',
-    role: 'Raw Codex CLI',
-    cliBin: 'codex',
-    defaultArgs: ['exec', '{{prompt}}'],
-    outputKind: 'Any',
-  },
-  {
-    id: 'raw-pi',
-    label: 'Pi',
-    role: 'Raw Pi CLI',
-    cliBin: 'pi',
-    defaultArgs: ['--prompt', '{{prompt}}'],
-    outputKind: 'Any',
-  },
-  {
-    id: 'raw-opencode',
-    label: 'OpenCode',
-    role: 'Raw OpenCode CLI',
-    cliBin: 'opencode',
-    defaultArgs: ['run', '{{prompt}}'],
-    outputKind: 'Any',
-  },
-  {
-    id: 'dev-backend',
-    label: 'Backend Engineer',
-    role: 'Backend Engineer',
-    cliBin: 'codex',
-    defaultArgs: ['exec', '{{prompt}}'],
-    outputKind: 'Code',
-  },
-  {
-    id: 'dev-frontend',
-    label: 'Frontend Engineer',
-    role: 'Frontend Engineer',
-    cliBin: 'claude',
-    defaultArgs: ['--print', '{{prompt}}'],
-    outputKind: 'Code',
-  },
-  {
-    id: 'dev-systems',
-    label: 'Systems Engineer',
-    role: 'Systems Engineer',
-    cliBin: 'claude',
-    defaultArgs: ['--print', '{{prompt}}'],
-    outputKind: 'Code',
-  },
-  {
-    id: 'nano-banana-artist',
-    label: 'Nano Banana Artist',
-    role: 'Visual & Asset Artist',
-    cliBin: 'agy',
-    defaultArgs: ['--nano-banana', '--prompt', '{{prompt}}'],
-    outputKind: 'Asset',
-  },
-  {
-    id: 'pm',
-    label: 'PM',
-    role: 'Product Manager',
-    cliBin: 'claude',
-    defaultArgs: ['--print', '{{prompt}}'],
-    outputKind: 'Cards',
-  },
-  {
-    id: 'qa',
-    label: 'QA',
-    role: 'QA Reviewer',
-    cliBin: 'codex',
-    defaultArgs: ['exec', '{{prompt}}'],
-    outputKind: 'Verdict',
-  },
-  {
-    id: 'architect',
-    label: 'Architect',
-    role: 'Principal Architect',
-    cliBin: 'claude',
-    defaultArgs: ['--print', '{{prompt}}'],
-    outputKind: 'Text',
-  },
-  {
-    id: 'deep-researcher',
-    label: 'Deep Researcher',
-    role: 'Deep Researcher',
-    cliBin: 'claude',
-    defaultArgs: ['--print', '{{prompt}}'],
-    outputKind: 'Text',
-  },
-  {
-    id: 'technical-writer',
-    label: 'Technical Writer',
-    role: 'Technical Writer',
-    cliBin: 'claude',
-    defaultArgs: ['--print', '{{prompt}}'],
-    outputKind: 'Text',
-  },
-];
-
 interface ProfilePresentation {
   readonly label: string;
 }
@@ -229,26 +56,7 @@ function classifyCliProfile(cliBin: string): ProfilePresentation {
   if (basename.length === 0) {
     return { label: 'unset binary' };
   }
-
-  const lower = basename.toLowerCase();
-  const stem = lower.replace(/\.(sh|exe|cmd|bat|mjs|js|py)$/, '');
-
-  if (
-    stem === 'claude' ||
-    stem === 'codex' ||
-    stem === 'agy' ||
-    stem === 'pi' ||
-    stem === 'opencode' ||
-    stem === 'hermes'
-  ) {
-    return { label: stem };
-  }
-
-  if (lower.includes('fake') || lower.includes('fixture')) {
-    return { label: basename };
-  }
-
-  return { label: `custom: ${basename}` };
+  return { label: basename };
 }
 
 function parseOutputKind(raw: string): OutputKind | null {
@@ -310,37 +118,6 @@ function stringArraysEqual(
     return false;
   }
   return left.every((value, index) => value === right[index]);
-}
-
-function getAgentRoleAccentClass(node: FlowNode): string {
-  const combined = `${node.ui_meta?.agent_role ?? ''} ${node.label}`.toLowerCase();
-  if (/\bpm\b/.test(combined) || combined.includes('product')) {
-    return 'border-status-accent/35 bg-status-accent/12 text-status-accent';
-  }
-  if (
-    /\bqa\b/.test(combined) ||
-    combined.includes('review') ||
-    combined.includes('test')
-  ) {
-    return 'border-status-success/35 bg-status-success/12 text-status-success';
-  }
-  if (
-    /\bart\b/.test(combined) ||
-    combined.includes('artist') ||
-    combined.includes('banana') ||
-    combined.includes('design')
-  ) {
-    return 'border-status-warning/35 bg-status-warning/12 text-status-warning';
-  }
-  if (
-    combined.includes('backend') ||
-    combined.includes('frontend') ||
-    /\bdev\b/.test(combined) ||
-    combined.includes('engineer')
-  ) {
-    return 'border-status-running/35 bg-status-running/12 text-status-running';
-  }
-  return HARNESS_ACCENT_CLASS;
 }
 
 interface GateVariantCardProps {
@@ -652,7 +429,7 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
       title={node.label}
       kindLabel="Agent"
       kindBadgeTone="info"
-      accentClass={getAgentRoleAccentClass(node)}
+      accentClass={outputStyle.className}
       icon={<Terminal className="h-3 w-3" aria-hidden="true" />}
       selected={selected}
       runtime={runtime}
@@ -713,7 +490,12 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
 }
 
 function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
-  const { node, onChange } = props;
+  const {
+    node,
+    onChange,
+    rosterAgents = [],
+    harnessDescriptors = [],
+  } = props;
   const harness = 'Harness' in node.kind ? node.kind.Harness : null;
 
   const incomingArgsKey = harness !== null ? harness.args_template.join('\0') : '';
@@ -804,19 +586,36 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
     emitHarnessUpdate({ ui_meta: nextUiMeta });
   }
 
-  function applyRolePreset(preset: AgentNodeRolePreset): void {
-    const nextArgs = [...preset.defaultArgs];
-    setArgsText(nextArgs.join('\n'));
+  const availableHarnesses: readonly HarnessClassDescriptor[] =
+    harnessDescriptors.filter((desc) => desc.binary_name.trim().length > 0);
+
+  function applyAgentDefinition(agent: AgentProfile): void {
+    const outputKind = getOutputContractKind(agent.output_contract);
+    const runtime = agent.runtime;
+    const providerId =
+      runtime.runtime_kind === 'cli_harness' ? runtime.provider : null;
+    const cliBin =
+      providerId !== null
+        ? (harnessDescriptors
+            .find((desc) => desc.provider === providerId)
+            ?.binary_name.trim() ?? '')
+        : '';
+    const nextPrompt =
+      runtime.runtime_kind === 'cli_harness' &&
+      runtime.main_prompt.trim().length > 0
+        ? runtime.main_prompt
+        : currentHarness.prompt_template;
     const nextUiMeta: FlowNodeUiMeta = {
       ...(node.ui_meta ?? {}),
-      agent_name: preset.label,
-      agent_role: preset.role,
-      agent_output_kind: preset.outputKind,
+      agent_id: agent.id,
+      agent_name: agent.name,
+      agent_role: agent.role,
+      agent_output_kind: outputKind,
     };
     emitHarnessUpdate({
-      label: preset.label,
-      cli_bin: preset.cliBin,
-      args_template: nextArgs,
+      label: agent.name,
+      ...(cliBin.length > 0 ? { cli_bin: cliBin } : {}),
+      prompt_template: nextPrompt,
       ui_meta: nextUiMeta,
     });
   }
@@ -844,40 +643,48 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         />
       </div>
 
-      {/* Agent Preset / Role Quick Selector */}
+      {/* Agent Definition Quick Selector */}
       <div className="space-y-1.5">
         <span className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-          Agent Preset / Role
+          Agent Definition
         </span>
-        <div className="flex flex-wrap gap-1.5">
-          {AGENT_NODE_ROLE_PRESETS.map((preset) => {
-            const isActive =
-              currentRoleName === preset.role &&
-              currentBasename === preset.cliBin.toLowerCase() &&
-              currentOutputKind === preset.outputKind;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                data-testid={`agent-node-preset-${preset.id}`}
-                onClick={() => {
-                  applyRolePreset(preset);
-                }}
-                className={joinClassNames(
-                  'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors',
-                  isActive
-                    ? 'border-primary bg-primary/12 text-primary'
-                    : 'border-border bg-card text-foreground hover:border-border-strong hover:bg-accent',
-                )}
-              >
-                <span>{preset.label}</span>
-                <span className="font-mono text-[10px] text-muted-foreground">
-                  {preset.outputKind}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        {rosterAgents.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {rosterAgents.map((agent) => {
+              const outputKind = getOutputContractKind(agent.output_contract);
+              const isActive =
+                node.ui_meta?.agent_id === agent.id ||
+                (currentRoleName === agent.role &&
+                  node.label === agent.name &&
+                  currentOutputKind === outputKind);
+              return (
+                <button
+                  key={agent.id}
+                  type="button"
+                  data-testid={`agent-node-preset-${agent.id}`}
+                  onClick={() => {
+                    applyAgentDefinition(agent);
+                  }}
+                  className={joinClassNames(
+                    'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                    isActive
+                      ? 'border-primary bg-primary/12 text-primary'
+                      : 'border-border bg-card text-foreground hover:border-border-strong hover:bg-accent',
+                  )}
+                >
+                  <span>{agent.name}</span>
+                  <span className="font-mono text-[10px] text-muted-foreground">
+                    {outputKind}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-[11px] text-muted-foreground">
+            No agent definitions available.
+          </p>
+        )}
       </div>
 
       {/* Output Type & Turn Assignment */}
@@ -980,7 +787,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               consult_agent_names: parsed.length > 0 ? parsed : null,
             });
           }}
-          placeholder="e.g. Architect, Backend Dev"
+          placeholder="Comma-separated agent names"
           className={EDITOR_INPUT_CLASS}
         />
         <p className="text-[11px] text-muted-foreground">
@@ -988,41 +795,36 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         </p>
       </div>
 
-      <div className="space-y-1.5">
-        <span className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-          CLI Profile Preset
-        </span>
-        <div className="flex flex-wrap gap-1.5">
-          {HARNESS_PROFILE_PRESETS.map((preset) => {
-            const isActive =
-              currentBasename === preset.cliBin.toLowerCase() ||
-              currentHarness.cli_bin.trim() === preset.cliBin;
-            return (
-              <Button
-                key={preset.id}
-                size="sm"
-                variant={isActive ? 'primary' : 'secondary'}
-                testId={`harness-preset-${preset.id}`}
-                onClick={() => {
-                  const nextArgs =
-                    currentHarness.args_template.length > 0
-                      ? currentHarness.args_template
-                      : [...preset.defaultArgs];
-                  if (currentHarness.args_template.length === 0) {
-                    setArgsText(nextArgs.join('\n'));
-                  }
-                  emitHarnessUpdate({
-                    cli_bin: preset.cliBin,
-                    args_template: nextArgs,
-                  });
-                }}
-              >
-                {preset.label}
-              </Button>
-            );
-          })}
+      {availableHarnesses.length > 0 ? (
+        <div className="space-y-1.5">
+          <span className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+            CLI Harness
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {availableHarnesses.map((desc) => {
+              const binary = desc.binary_name.trim();
+              const isActive =
+                currentBasename === binary.toLowerCase() ||
+                currentHarness.cli_bin.trim() === binary;
+              return (
+                <Button
+                  key={desc.provider}
+                  size="sm"
+                  variant={isActive ? 'primary' : 'secondary'}
+                  testId={`harness-preset-${binary}`}
+                  onClick={() => {
+                    emitHarnessUpdate({
+                      cli_bin: binary,
+                    });
+                  }}
+                >
+                  {desc.display_name || binary}
+                </Button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      ) : null}
 
       <div className="space-y-1">
         <label
@@ -1038,7 +840,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           onChange={(event) => {
             emitHarnessUpdate({ cli_bin: event.target.value });
           }}
-          placeholder="claude"
+          placeholder="Select a harness or enter binary"
           className={joinClassNames(EDITOR_INPUT_CLASS, 'font-mono')}
         />
         <p className="text-[11px] text-muted-foreground">
@@ -1062,7 +864,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             setArgsText(nextText);
             emitHarnessUpdate({ args_template: parseArgsLines(nextText) });
           }}
-          placeholder={'--print\n{{prompt}}'}
+          placeholder="{{prompt}}"
           className={EDITOR_MONO_TEXTAREA_CLASS}
         />
       </div>
@@ -1081,7 +883,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           onChange={(event) => {
             emitHarnessUpdate({ prompt_template: event.target.value });
           }}
-          placeholder="Inspect workspace and apply task."
+          placeholder="Enter prompt template..."
           className={EDITOR_MONO_TEXTAREA_CLASS}
         />
       </div>
@@ -1119,9 +921,9 @@ export const harnessNodePlugin: NodePlugin = {
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = {
       Harness: {
-        cli_bin: 'claude',
-        args_template: ['--print', '{{prompt}}'],
-        prompt_template: 'Inspect workspace and apply task.',
+        cli_bin: '',
+        args_template: [],
+        prompt_template: '',
         output_globs: [],
       },
     };
