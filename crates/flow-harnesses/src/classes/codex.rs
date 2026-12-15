@@ -71,6 +71,7 @@ impl_cli_harness_backend! {
             } else {
                 format!("{}\n\n{}", invocation.system_prompt, invocation.prompt)
             };
+            args.push("--".to_owned());
             args.push(combined_prompt);
 
             HarnessCommandLine {

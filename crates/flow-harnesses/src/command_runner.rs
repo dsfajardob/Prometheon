@@ -13,13 +13,12 @@ use thiserror::Error;
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
-    task::JoinHandle,
 };
 
 use crate::{
-    platform::{ProcessTreeGuard, configure_process_group, terminate_process_tree},
+    platform::{ProcessTreeGuard, configure_process_group},
     registry::known_harness_ids,
-    runner::DEFAULT_GRACE_PERIOD_MS,
+    runner::{DEFAULT_GRACE_PERIOD_MS, cleanup_process_group_and_drain},
 };
 
 /// Bounded wall-clock timeout for a personalized harness command.
@@ -28,7 +27,6 @@ pub const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 /// Maximum bytes retained per stream (stdout and stderr each) for a personalized command.
 pub const MAX_COMMAND_STREAM_BYTES: usize = 256 * 1024;
 
-const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 const TRUNCATION_NOTICE: &str = "[output truncated at 256 KiB]";
 
 /// Typed outcomes when resolving or spawning a personalized harness command.
@@ -188,16 +186,6 @@ async fn read_bounded<R>(
     }
 }
 
-async fn drain_reader_task(mut task: JoinHandle<()>) {
-    if tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut task)
-        .await
-        .is_err()
-    {
-        task.abort();
-        let _ = task.await;
-    }
-}
-
 /// Resolves `harness_id` and `command` in `registry` and runs the real CLI subcommand at
 /// `resolved_binary` with stdin closed, in the OS temporary directory, bounded by `timeout`.
 ///
@@ -277,31 +265,25 @@ pub async fn run_harness_command(
         MAX_COMMAND_STREAM_BYTES,
     ));
 
-    let (exit_code, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(Ok(status)) => {
-            drop(guard);
-            (status.code(), false)
-        }
-        Ok(Err(err)) => {
-            terminate_process_tree(&mut child, &mut guard, DEFAULT_GRACE_PERIOD_MS).await;
-            drop(guard);
-            stdout_task.abort();
-            stderr_task.abort();
-            let _ = stdout_task.await;
-            let _ = stderr_task.await;
-            return Err(RunHarnessCommandError::Execution(err.to_string()));
-        }
-        Err(_) => {
-            terminate_process_tree(&mut child, &mut guard, DEFAULT_GRACE_PERIOD_MS).await;
-            drop(guard);
-            (None, true)
-        }
+    let (grace_ms, wait_outcome) = match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => (0, Ok((status.code(), false))),
+        Ok(Err(err)) => (
+            DEFAULT_GRACE_PERIOD_MS,
+            Err(RunHarnessCommandError::Execution(err.to_string())),
+        ),
+        Err(_) => (DEFAULT_GRACE_PERIOD_MS, Ok((None, true))),
     };
 
-    tokio::join!(
-        drain_reader_task(stdout_task),
-        drain_reader_task(stderr_task)
-    );
+    cleanup_process_group_and_drain(
+        &mut child,
+        &mut guard,
+        grace_ms,
+        Some(stdout_task),
+        Some(stderr_task),
+    )
+    .await;
+
+    let (exit_code, timed_out) = wait_outcome?;
     let stdout_captured = take_stream_capture(&stdout_capture);
     let stderr_captured = take_stream_capture(&stderr_capture);
 
@@ -328,6 +310,7 @@ mod tests {
     use tokio::io::AsyncWriteExt;
 
     use super::*;
+    use crate::runner::drain_reader_task;
 
     #[tokio::test]
     async fn drain_cutoff_preserves_already_read_bytes_and_aborts_reader()

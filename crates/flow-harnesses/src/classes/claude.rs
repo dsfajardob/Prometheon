@@ -53,6 +53,7 @@ impl_cli_harness_backend! {
                 "json".to_owned(),
             ];
             push_optional_flags(&mut args, invocation, "--effort", "--append-system-prompt");
+            args.push("--".to_owned());
             args.push(invocation.prompt.clone());
 
             HarnessCommandLine {

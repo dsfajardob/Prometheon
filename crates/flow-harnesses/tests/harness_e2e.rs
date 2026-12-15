@@ -19,8 +19,8 @@ use flow_contracts::{
     ScratchFile, TokenUsage, ToolWiring, traits::ToolAccess,
 };
 use flow_harnesses::{
-    CoalescedLogFrame, HeadlessHarnessAdapter, LOG_COALESCE_INTERVAL_MS, is_process_alive,
-    spawn_log_coalescer,
+    CoalescedLogFrame, DefaultHarnessRegistry, HeadlessHarnessAdapter, LOG_COALESCE_INTERVAL_MS,
+    is_process_alive, preview_invocation, spawn_log_coalescer,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -639,5 +639,163 @@ async fn e2e_runs_command_line_with_tool_access_and_never_leaks_ticket()
             file.display()
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_dash_prefixed_prompt_arrives_as_prompt_across_harnesses()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let fake_cli = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/fake-cli-provider.mjs")
+        .canonicalize()?
+        .to_string_lossy()
+        .into_owned();
+
+    // `--quota-exhausted` is a real flag of fake-cli-provider.mjs: if parsed as an option
+    // instead of the prompt, the run fails with exit code 1 and omits the prompt from the deliverable.
+    let prompt = "--quota-exhausted";
+    let adapter = HeadlessHarnessAdapter::default();
+
+    for backend in DefaultHarnessRegistry::default().all() {
+        let label = backend.harness_id();
+        let workdir = tmp.path().join(format!("work-{}", label.as_str()));
+        std::fs::create_dir_all(&workdir)?;
+
+        let mut command_line = backend.build_invocation(&preview_invocation(
+            None,
+            None,
+            String::new(),
+            prompt.to_owned(),
+        ));
+        let mut args = vec![
+            fake_cli.clone(),
+            "--provider".to_owned(),
+            backend.binary_name().to_owned(),
+            "--deliverable".to_owned(),
+            "deliverable.md".to_owned(),
+        ];
+        args.extend(command_line.args);
+        command_line.program = "node".to_owned();
+        command_line.args = args;
+
+        let mut req = base_request(
+            &workdir,
+            &tmp.path().join(format!("scratch-{}", label.as_str())),
+            &tmp.path().join(format!("logs/{}.log", label.as_str())),
+            1,
+            Vec::new(),
+        );
+        req.harness_id = Some(label.clone());
+        req.command_line = command_line;
+
+        let (log_tx, _log_rx) = mpsc::channel::<RawLogChunk>(64);
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(10),
+            adapter.execute(req, log_tx, CancellationToken::new()),
+        )
+        .await??;
+
+        assert_eq!(outcome.exit_code, 0, "dash prompt treated as flag for {label}");
+        assert_eq!(outcome.quota_status, QuotaStatus::Healthy);
+        let deliverable = tokio::fs::read_to_string(workdir.join("deliverable.md")).await?;
+        assert!(
+            deliverable.contains(&format!("- Prompt: {prompt}")),
+            "expected prompt '{prompt}' in deliverable for {label}, got:\n{deliverable}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_leftover_stdout_holder_is_killed_after_child_exit_and_cancel_ends_run()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let script = tmp.path().join("stdout-holder.mjs");
+    std::fs::write(
+        &script,
+        "import { spawn } from 'node:child_process';\n\
+         import fs from 'node:fs';\n\
+         const [pidFile, holdParentMs] = process.argv.slice(2);\n\
+         const bg = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000);'], {\n\
+           stdio: ['ignore', 'inherit', 'inherit'],\n\
+         });\n\
+         fs.writeFileSync(`${pidFile}.tmp`, `${bg.pid}\\n`);\n\
+         fs.renameSync(`${pidFile}.tmp`, pidFile);\n\
+         fs.writeSync(1, 'output before exit\\n');\n\
+         const delay = Number(holdParentMs || 0);\n\
+         if (delay > 0) {\n\
+           setTimeout(() => process.exit(0), delay);\n\
+         } else {\n\
+           bg.unref();\n\
+           process.exit(0);\n\
+         }\n",
+    )?;
+    let script_arg = script.to_string_lossy().into_owned();
+    let adapter = HeadlessHarnessAdapter::new(200);
+
+    // 1. Child exits immediately while a background grandchild holds stdout open:
+    //    the run must finish promptly with the output read so far and kill the leftover process.
+    let (work1, log1, pid1) = (
+        tmp.path().join("work1"),
+        tmp.path().join("logs/exit.log"),
+        tmp.path().join("bg-exit.pid"),
+    );
+    std::fs::create_dir_all(&work1)?;
+    let mut req1 = base_request(&work1, &tmp.path().join("scratch1"), &log1, 1, Vec::new());
+    req1.command_line.program = "node".to_owned();
+    req1.command_line.args = vec![
+        script_arg.clone(),
+        pid1.to_string_lossy().into_owned(),
+        "0".to_owned(),
+    ];
+
+    let (tx1, _rx1) = mpsc::channel::<RawLogChunk>(64);
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(5),
+        adapter.execute(req1, tx1, CancellationToken::new()),
+    )
+    .await??;
+
+    let bg_pid1 = wait_for_pid_file(&pid1, Duration::from_secs(1))
+        .await
+        .map_err(std::io::Error::other)?;
+    assert_eq!(outcome.exit_code, 0);
+    assert!(outcome.stdout_text.contains("output before exit"));
+    assert!(tokio::fs::read_to_string(&log1).await?.contains("output before exit"));
+    assert!(!is_process_alive(bg_pid1), "leftover process {bg_pid1} still alive");
+
+    // 2. Cancelling a run whose child spawned a stdout-holding background process ends the run.
+    let (work2, pid2) = (tmp.path().join("work2"), tmp.path().join("bg-cancel.pid"));
+    std::fs::create_dir_all(&work2)?;
+    let mut req2 = base_request(
+        &work2,
+        &tmp.path().join("scratch2"),
+        &tmp.path().join("logs/cancel.log"),
+        1,
+        Vec::new(),
+    );
+    req2.command_line.program = "node".to_owned();
+    req2.command_line.args = vec![
+        script_arg,
+        pid2.to_string_lossy().into_owned(),
+        "30000".to_owned(),
+    ];
+
+    let (tx2, _rx2) = mpsc::channel::<RawLogChunk>(64);
+    let cancel = CancellationToken::new();
+    let cancel_for_exec = cancel.clone();
+    let exec_handle =
+        tokio::spawn(async move { adapter.execute(req2, tx2, cancel_for_exec).await });
+
+    let bg_pid2 = wait_for_pid_file(&pid2, Duration::from_secs(5))
+        .await
+        .map_err(std::io::Error::other)?;
+    assert!(is_process_alive(bg_pid2));
+
+    cancel.cancel();
+    let res = tokio::time::timeout(Duration::from_secs(5), exec_handle).await??;
+    assert!(matches!(res, Err(ContractError::Cancelled)), "got {res:?}");
+    assert!(!is_process_alive(bg_pid2), "leftover process {bg_pid2} still alive after cancel");
     Ok(())
 }

@@ -54,13 +54,12 @@ impl_cli_harness_backend! {
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
-            let mut args = vec![
-                "--print".to_owned(),
-                "--output-format".to_owned(),
-                "json".to_owned(),
-            ];
+            let mut args = vec!["--output-format".to_owned(), "json".to_owned()];
             push_optional_flags(&mut args, invocation, "--effort", "--system-prompt");
-            args.push(invocation.prompt.clone());
+            // `agy --help` documents `--prompt` as an alias for `--print`, which takes the prompt
+            // string as its flag value; `--flag=value` prevents dash-prefixed prompts from being
+            // parsed as options.
+            args.push(format!("--prompt={}", invocation.prompt));
 
             HarnessCommandLine {
                 program: self.binary_name().to_owned(),

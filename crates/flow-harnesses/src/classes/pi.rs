@@ -46,6 +46,7 @@ impl_cli_harness_backend! {
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["--print".to_owned()];
             push_optional_flags(&mut args, invocation, "--thinking", "--system-prompt");
+            args.push("--".to_owned());
             args.push(invocation.prompt.clone());
 
             HarnessCommandLine {

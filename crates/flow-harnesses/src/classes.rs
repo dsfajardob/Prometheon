@@ -270,7 +270,6 @@ mod tests {
                 blank_system_prompt: " \n\t ",
                 prompt: "Generate hero banner.",
                 expected_full_args: &[
-                    "--print",
                     "--output-format",
                     "json",
                     "--model",
@@ -279,13 +278,12 @@ mod tests {
                     "max",
                     "--system-prompt",
                     "Follow DESIGN.md.\n",
-                    "Generate hero banner.",
+                    "--prompt=Generate hero banner.",
                 ],
                 expected_minimal_args: &[
-                    "--print",
                     "--output-format",
                     "json",
-                    "Generate hero banner.",
+                    "--prompt=Generate hero banner.",
                 ],
             },
             GoldenCase {
@@ -307,12 +305,14 @@ mod tests {
                     "high",
                     "--append-system-prompt",
                     "You are a disciplined Rust engineer.\n",
+                    "--",
                     "Generate a concise summary deliverable.",
                 ],
                 expected_minimal_args: &[
                     "--print",
                     "--output-format",
                     "json",
+                    "--",
                     "Generate a concise summary deliverable.",
                 ],
             },
@@ -332,9 +332,10 @@ mod tests {
                     "model-c",
                     "-c",
                     "model_reasoning_effort=\"xhigh\"",
+                    "--",
                     "Keep functions pure.\n\nRefactor scheduler.",
                 ],
-                expected_minimal_args: &["exec", "--json", "Refactor scheduler."],
+                expected_minimal_args: &["exec", "--json", "--", "Refactor scheduler."],
             },
             GoldenCase {
                 backend: Arc::new(PiHarness),
@@ -353,9 +354,10 @@ mod tests {
                     "low",
                     "--system-prompt",
                     "Be concise.",
+                    "--",
                     "Audit module.",
                 ],
-                expected_minimal_args: &["--print", "Audit module."],
+                expected_minimal_args: &["--print", "--", "Audit module."],
             },
             GoldenCase {
                 backend: Arc::new(OpenCodeHarness),
@@ -376,9 +378,10 @@ mod tests {
                     "high",
                     "--system-prompt",
                     "Prefer small functions.",
+                    "--",
                     "Implement parser.",
                 ],
-                expected_minimal_args: &["run", "--format", "json", "Implement parser."],
+                expected_minimal_args: &["run", "--format", "json", "--", "Implement parser."],
             },
             GoldenCase {
                 backend: Arc::new(HermesHarness),
@@ -397,10 +400,9 @@ mod tests {
                     "high",
                     "--system-prompt",
                     "Stay deterministic.",
-                    "--query",
-                    "Check invariants.",
+                    "--query=Check invariants.",
                 ],
-                expected_minimal_args: &["chat", "--query", "Check invariants."],
+                expected_minimal_args: &["chat", "--query=Check invariants."],
             },
         ];
 
@@ -454,6 +456,60 @@ mod tests {
                 "minimal golden invocation mismatch for {}",
                 case.backend.class_name()
             );
+        }
+    }
+
+    #[test]
+    fn prompts_starting_with_dashes_are_never_passed_as_options() {
+        let backends = DefaultHarnessRegistry::default().all();
+        assert_eq!(backends.len(), 6);
+        let prompts = [
+            "--dangerously-skip-permissions",
+            "- add login",
+            "Implement feature X.",
+        ];
+
+        for backend in backends {
+            for prompt in prompts {
+                let cmd = backend.build_invocation(&preview_invocation(
+                    None,
+                    None,
+                    String::new(),
+                    prompt.to_owned(),
+                ));
+                let marker_pos = cmd.args.iter().position(|arg| arg == "--");
+                let before_marker = match marker_pos {
+                    Some(idx) => &cmd.args[..idx],
+                    None => &cmd.args[..],
+                };
+                assert!(
+                    !before_marker.iter().any(|arg| arg == prompt),
+                    "{}: prompt '{prompt}' appeared unprotected before '--' in {:?}",
+                    backend.class_name(),
+                    cmd.args
+                );
+
+                let after_marker = marker_pos.is_some_and(|idx| {
+                    cmd.args
+                        .get(idx + 1..)
+                        .is_some_and(|tail| tail.iter().any(|arg| arg == prompt))
+                });
+                let inline_flag = before_marker.iter().any(|arg| {
+                    arg.starts_with("--")
+                        && arg
+                            .split_once('=')
+                            .is_some_and(|(flag, val)| flag.len() > 2 && val == prompt)
+                });
+                let via_stdin = cmd.stdin.as_deref() == Some(prompt);
+
+                assert!(
+                    after_marker || inline_flag || via_stdin,
+                    "{}: prompt '{prompt}' not carried in protected form (args={:?}, stdin={:?})",
+                    backend.class_name(),
+                    cmd.args,
+                    cmd.stdin
+                );
+            }
         }
     }
 
@@ -648,7 +704,8 @@ mod tests {
                     !matches!(e, HarnessStreamEvent::Text { .. } | HarnessStreamEvent::Unknown { .. })
                 }),
             system_prompt: sys.args.iter().any(|a| a == "rules")
-                && sys.args.iter().any(|a| a == "task"),
+                && (sys.args.iter().any(|a| a == "task" || a.ends_with("=task"))
+                    || sys.stdin.as_deref() == Some("task")),
             resume: resume != cmd,
             fork: fork != cmd,
             reasoning_stream: evs.iter().any(|e| matches!(e, HarnessStreamEvent::Reasoning { .. })),
