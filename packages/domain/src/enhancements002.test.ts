@@ -1607,6 +1607,7 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
     if ('Agent' in addedNode.kind) {
       expect(addedNode.kind.Agent.agent_id).toBe('agt_unknown_harness');
       expect(addedNode.kind.Agent.overrides).toBeNull();
+      expect(addedNode.kind.Agent.required_output).toBeNull();
     }
 
     const swap = useFlowGraphStore
@@ -1626,6 +1627,7 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
     );
     if (replacedNode !== undefined && 'Agent' in replacedNode.kind) {
       expect(replacedNode.kind.Agent.agent_id).toBe('agt_unknown_harness');
+      expect(replacedNode.kind.Agent.required_output).toBe('Code');
       expect(replacedNode.kind.Agent.overrides).toEqual({
         main_prompt:
           "Implement the current round's independent backend cards in an isolated git worktree.",

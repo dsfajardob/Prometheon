@@ -6,8 +6,8 @@ use std::{collections::BTreeMap, path::PathBuf};
 use flow_contracts::{
     AgentId, AgentInvocation, AgentNotRunnableReason, AgentOverride, AgentProfile,
     AgentRuntimeConfig, ContextMode, ConversationMode, FlowGraph, FlowNode, HarnessId,
-    HarnessRegistry, NodeId, NodeKind, OverrideLayer, PortDataType, PortSpec, ResolvedAgent,
-    SettingOrigins, ToolPermissions, ValidationError, is_safe_relative_path,
+    HarnessRegistry, NodeId, NodeKind, OutputKind, OverrideLayer, PortDataType, PortSpec,
+    ResolvedAgent, SettingOrigins, ToolPermissions, ValidationError, is_safe_relative_path,
 };
 use serde::Deserialize;
 
@@ -233,6 +233,7 @@ pub fn bind_agent_nodes(
                 agent_id,
                 overrides,
                 output_globs,
+                required_output: _,
             } => {
                 let Some(chosen_id) = agent_id.as_ref().filter(|id| !id.as_str().trim().is_empty())
                 else {
@@ -380,6 +381,8 @@ pub fn bind_agent_nodes(
 struct LegacyNodeUiMeta {
     #[serde(default)]
     agent_id: Option<AgentId>,
+    #[serde(default)]
+    agent_output_kind: Option<OutputKind>,
 }
 
 #[derive(Deserialize)]
@@ -420,6 +423,7 @@ pub fn authored_graph(mut graph: FlowGraph) -> FlowGraph {
                     agent_id: preserved_id,
                     overrides: None,
                     output_globs: globs,
+                    required_output: None,
                 };
             }
             NodeKind::Agent { output_globs, .. } => {
@@ -435,19 +439,38 @@ pub fn authored_graph(mut graph: FlowGraph) -> FlowGraph {
 }
 
 /// Deserializes a stored [`FlowGraph`] JSON payload and normalizes it with [`authored_graph`],
-/// also preserving any legacy `ui_meta.agent_id` from pre-FND-26 stored `Harness` nodes while
-/// ignoring removed display-copy fields.
+/// also preserving any legacy `ui_meta.agent_id` (on pre-FND-26 `Harness` nodes) and
+/// `ui_meta.agent_output_kind` (into `required_output`) while ignoring removed display-copy fields.
 pub fn authored_graph_from_json(json: &str) -> Result<FlowGraph, serde_json::Error> {
     let mut graph: FlowGraph = serde_json::from_str(json)?;
     let legacy: LegacyFlowGraphMeta = serde_json::from_str(json)?;
-    for (node, legacy_node) in graph.nodes.iter_mut().zip(legacy.nodes) {
-        if let NodeKind::Harness { agent_id, .. } = &mut node.kind
-            && non_empty_agent_id(agent_id.clone()).is_none()
+    let was_harness: Vec<bool> = graph
+        .nodes
+        .iter()
+        .map(|node| matches!(node.kind, NodeKind::Harness { .. }))
+        .collect();
+    graph = authored_graph(graph);
+    for ((node, legacy_node), is_legacy_harness) in
+        graph.nodes.iter_mut().zip(legacy.nodes).zip(was_harness)
+    {
+        let Some(meta) = legacy_node.ui_meta else {
+            continue;
+        };
+        if let NodeKind::Agent {
+            agent_id,
+            required_output,
+            ..
+        } = &mut node.kind
         {
-            *agent_id = non_empty_agent_id(legacy_node.ui_meta.and_then(|meta| meta.agent_id));
+            if is_legacy_harness && non_empty_agent_id(agent_id.clone()).is_none() {
+                *agent_id = non_empty_agent_id(meta.agent_id);
+            }
+            if required_output.is_none() {
+                *required_output = meta.agent_output_kind;
+            }
         }
     }
-    Ok(authored_graph(graph))
+    Ok(graph)
 }
 
 #[cfg(test)]
@@ -672,6 +695,7 @@ mod tests {
             agent_id: None,
             overrides: None,
             output_globs: Vec::new(),
+            required_output: None,
         })
         .0;
         inputs.push(PortSpec {
@@ -781,6 +805,7 @@ mod tests {
                         ..AgentOverride::default()
                     }),
                     output_globs: Vec::new(),
+                    required_output: None,
                 },
             ),
         ];
@@ -898,6 +923,7 @@ mod tests {
                 ..AgentOverride::default()
             }),
             output_globs: vec!["out/*.json".to_owned()],
+            required_output: None,
         };
         let (a_in, a_out) = default_ports_for_kind(&agent_kind);
         let agent_node = FlowNode {
@@ -1075,6 +1101,7 @@ mod tests {
                 agent_id: Some(AgentId::new("agt_qa")),
                 overrides: None,
                 output_globs: Vec::new(),
+                required_output: None,
             };
             let (inputs, outputs) = default_ports_for_kind(&kind);
             FlowNode {
@@ -1181,6 +1208,7 @@ mod tests {
                 agent_id: agent_id.map(AgentId::new),
                 overrides: None,
                 output_globs: Vec::new(),
+                required_output: None,
             };
             let (inputs, outputs) = default_ports_for_kind(&kind);
             FlowNode {
@@ -1350,6 +1378,7 @@ mod tests {
                 agent_id: Some(AgentId::new("agt_starter_architect")),
                 overrides: None,
                 output_globs: vec!["docs/*.md".to_owned()],
+                required_output: None,
             }
         );
         assert_eq!(
@@ -1358,6 +1387,7 @@ mod tests {
                 agent_id: None,
                 overrides: None,
                 output_globs: vec!["raw/*.out".to_owned()],
+                required_output: None,
             }
         );
         assert_eq!(
@@ -1366,6 +1396,7 @@ mod tests {
                 agent_id: None,
                 overrides: None,
                 output_globs: vec!["draft/*.txt".to_owned()],
+                required_output: None,
             }
         );
     }
@@ -1414,6 +1445,7 @@ mod tests {
                 agent_id: Some(AgentId::new("agt_starter_architect")),
                 overrides: None,
                 output_globs: vec!["docs/*.md".to_owned()],
+                required_output: Some(OutputKind::Text),
             }
         );
         assert_eq!(

@@ -24,7 +24,7 @@ use flow_contracts::{
     DataPredicate, DetectedProvider, EdgeKind, EventPayload, FlowEdge, FlowGraph, FlowId,
     FlowNode, FlowSummary, FlowValue, GitSnapshot, HarnessId, InvocationBudgets,
     LogStream, LoopPolicy, NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract,
-    PortDataType, PortId, QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunStatus,
+    OutputKind, PortDataType, PortId, QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunStatus,
     StartRunResponse, StoredEvent, TokenUsage, ToolPermissions, ValidationError,
     default_ports_for_kind, ports,
 };
@@ -597,6 +597,7 @@ fn make_agent_node(id: &str, task: Option<&str>, output_globs: &[&str]) -> FlowN
                 ..AgentOverride::default()
             }),
             output_globs: output_globs.iter().map(|g| (*g).to_owned()).collect(),
+            required_output: None,
         },
     )
 }
@@ -3551,11 +3552,21 @@ async fn authored_flows_refuse_raw_command_nodes_and_convert_legacy_stored_rows_
     assert!(!converted.nodes.iter().any(|n| matches!(n.kind, NodeKind::Harness { .. })));
     assert_eq!(
         converted.nodes[0].kind,
-        NodeKind::Agent { agent_id: Some(AgentId::new(FAKE_AGENT_ID)), overrides: None, output_globs: vec!["out/*.txt".to_owned()] }
+        NodeKind::Agent {
+            agent_id: Some(AgentId::new(FAKE_AGENT_ID)),
+            overrides: None,
+            output_globs: vec!["out/*.txt".to_owned()],
+            required_output: Some(OutputKind::Text),
+        }
     );
     assert_eq!(
         converted.nodes[1].kind,
-        NodeKind::Agent { agent_id: None, overrides: None, output_globs: vec!["out/*.txt".to_owned()] }
+        NodeKind::Agent {
+            agent_id: None,
+            overrides: None,
+            output_globs: vec!["out/*.txt".to_owned()],
+            required_output: None,
+        }
     );
 
     daemon.shutdown().await;

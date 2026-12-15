@@ -98,6 +98,7 @@
       "node_id": "agent-pm",
       "label": "PM",
       "agent_id": "agt_starter_pm",
+      "output_kind": "Cards",
       "overrides": {
         "main_prompt": "Break the visual direction into structured asset cards and acceptance criteria."
       },
@@ -120,6 +121,7 @@
       "node_id": "agent-artist",
       "label": "Nano Banana Artist",
       "agent_id": "agt_starter_artist",
+      "output_kind": "Asset",
       "overrides": {
         "main_prompt": "Generate PNG, WebP, or GLB assets via /nano-banana matching the asset cards."
       },
@@ -140,6 +142,7 @@
       "node_id": "agent-qa",
       "label": "QA",
       "agent_id": "agt_starter_qa",
+      "output_kind": "Verdict",
       "overrides": {
         "main_prompt": "Validate asset resolution, contrast, and MIME conformance; emit /tests_passed verdict."
       },
@@ -160,6 +163,7 @@
       "node_id": "agent-frontend-dev",
       "label": "Frontend Dev",
       "agent_id": "agt_starter_frontend",
+      "output_kind": "Code",
       "overrides": {
         "main_prompt": "Integrate verified visual assets into the application UI and scene components."
       },

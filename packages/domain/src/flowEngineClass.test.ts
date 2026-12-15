@@ -711,6 +711,11 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
       .getState()
       .quickConnectNewAgent('input-workspace', researcher);
     expect(fromInput).not.toBeNull();
+    expect(
+      fromInput !== null && 'Agent' in fromInput.kind
+        ? fromInput.kind.Agent.required_output
+        : 'not-agent',
+    ).toBeNull();
     expect(useFlowGraphStore.getState().selectedNodeId).toBe(fromInput?.id);
     const inputEdge = useFlowGraphStore
       .getState()
@@ -945,6 +950,16 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify(legacyFlowDoc), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     const parsedDoc = await createHarnessConfigApiClient('http://127.0.0.1:4321').getFlowConfigFile('flw_legacy');
     expect(parsedDoc.config.agents[0]?.agent_id).toBe(backend.id);
+    expect(parsedDoc.config.agents[0]?.output_kind).toBe('Code');
+    const compiledLegacy = turnRoundFlowEngine.compileConfigToGraph(parsedDoc.config);
+    const compiledNode = compiledLegacy.nodes.find((n) => n.id === 'n1');
+    expect(
+      compiledNode !== undefined && 'Agent' in compiledNode.kind
+        ? compiledNode.kind.Agent.required_output
+        : null,
+    ).toBe('Code');
+    const reExtracted = turnRoundFlowEngine.extractConfigFile(compiledLegacy);
+    expect(reExtracted.agents[0]?.output_kind).toBe('Code');
   });
 
   it('toggleNodeConsultPartner removes a conversation edge by agent id when the peer label differs from its agent name', () => {

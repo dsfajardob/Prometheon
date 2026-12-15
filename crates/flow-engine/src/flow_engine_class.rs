@@ -173,11 +173,13 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                     agent_id,
                     overrides,
                     output_globs,
+                    required_output,
                 } => {
                     agents.push(FlowAgentBindingDef {
                         node_id: node.id.clone(),
                         label: node.label.clone(),
                         agent_id: agent_id.clone(),
+                        output_kind: *required_output,
                         turn_id: ui_meta.and_then(|meta| meta.turn_id.clone()),
                         round_id: ui_meta.and_then(|meta| meta.round_id.clone()),
                         parent_loop_id: ui_meta.and_then(|meta| meta.parent_loop_id.clone()),
@@ -349,6 +351,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 agent_id: agent.agent_id.clone(),
                 overrides: agent.overrides.clone(),
                 output_globs: agent.output_globs.clone().unwrap_or_default(),
+                required_output: agent.output_kind,
             };
             let (inputs, outputs) = default_ports_for_kind(&kind);
             nodes.push(FlowNode {
@@ -586,6 +589,7 @@ mod tests {
             agent_id: Some(AgentId::new("agt_starter_backend")),
             overrides: None,
             output_globs: Vec::new(),
+            required_output: None,
         };
         let (h_in, h_out) = default_ports_for_kind(&harness_kind);
 
@@ -637,6 +641,7 @@ mod tests {
                 ..AgentOverride::default()
             }),
             output_globs: Vec::new(),
+            required_output: Some(OutputKind::Verdict),
         };
         let (a_in, a_out) = default_ports_for_kind(&agent_kind);
         let loop_kind = NodeKind::LoopController {
@@ -792,6 +797,7 @@ mod tests {
         assert_eq!(config.turns.len(), 1);
         assert_eq!(config.inputs.len(), 1);
         assert_eq!(config.agents.len(), 1);
+        assert_eq!(config.agents[0].output_kind, Some(OutputKind::Verdict));
         assert_eq!(
             config.agents[0]
                 .overrides
@@ -907,6 +913,7 @@ mod tests {
                 node_id: NodeId::from("node_agent"),
                 label: "Worker".to_owned(),
                 agent_id: Some(AgentId::new("agt_worker")),
+                output_kind: None,
                 turn_id: Some(StepId::from("turn_1")),
                 round_id: Some("round_1".to_owned()),
                 parent_loop_id: None,
@@ -1027,6 +1034,7 @@ mod tests {
             config.agents[0].agent_id.as_ref().map(|id| id.as_str()),
             Some("agt_starter_backend")
         );
+        assert_eq!(config.agents[0].output_kind, Some(OutputKind::Code));
 
         let graph = default_flow_engine().compile_config_to_graph(&config)?;
         let agent_node = graph
@@ -1036,8 +1044,14 @@ mod tests {
             .ok_or("missing compiled agent node")?;
         assert!(matches!(
             &agent_node.kind,
-            NodeKind::Agent { agent_id: Some(id), .. } if id.as_str() == "agt_starter_backend"
+            NodeKind::Agent {
+                agent_id: Some(id),
+                required_output: Some(OutputKind::Code),
+                ..
+            } if id.as_str() == "agt_starter_backend"
         ));
+        let re_extracted = default_flow_engine().extract_config_file(&graph, false)?;
+        assert_eq!(re_extracted.agents[0].output_kind, Some(OutputKind::Code));
 
         Ok(())
     }

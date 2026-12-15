@@ -348,6 +348,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
             ..Default::default()
         }),
         output_globs: vec!["agent-output.md".to_owned()],
+        required_output: None,
     };
     let (h_in, h_out) = default_ports_for_kind(&harness_kind);
     let end_kind = NodeKind::End {};
@@ -618,6 +619,7 @@ fn build_single_agent_test_flow(
         agent_id,
         overrides: None,
         output_globs: vec!["agent-output.md".to_owned()],
+        required_output: None,
     };
     let (a_in, a_out) = default_ports_for_kind(&agent_kind);
     let end_kind = NodeKind::End {};

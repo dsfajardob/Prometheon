@@ -587,28 +587,6 @@ pub fn flow_template_from_config(
         .iter()
         .map(|agent| agent.node_id.as_str())
         .collect();
-    let predicate_loop_ids: HashSet<&str> = config
-        .loops
-        .iter()
-        .filter(|lp| lp.member_node_ids.len() > 1 && !lp.policy.until_data.is_empty())
-        .map(|lp| lp.node_id.as_str())
-        .collect();
-    let forward_producers: HashSet<&str> = config
-        .connections
-        .iter()
-        .filter(|c| c.kind == EdgeKind::Forward && c.interaction == EdgeInteraction::OutputHandoff)
-        .map(|c| c.from_node.as_str())
-        .collect();
-    let loop_verifiers: HashSet<&str> = config
-        .connections
-        .iter()
-        .filter(|c| {
-            c.kind == EdgeKind::LoopBack
-                && predicate_loop_ids.contains(c.to_node.as_str())
-                && !forward_producers.contains(c.from_node.as_str())
-        })
-        .map(|c| c.from_node.as_str())
-        .collect();
 
     let role_slots: Vec<FlowRoleSlot> = config
         .agents
@@ -631,14 +609,10 @@ pub fn flow_template_from_config(
                 .map(|(_, desc, _)| desc.trim())
                 .filter(|desc| !desc.is_empty())
                 .map_or_else(|| label.clone(), str::to_owned);
-            let required_output = if loop_verifiers.contains(agent.node_id.as_str()) {
-                Some(OutputKind::Verdict)
-            } else {
-                turn_entry
-                    .and_then(|(_, _, kind)| kind)
-                    .or_else(|| profile.map(|found| found.output_contract.kind()))
-                    .filter(|kind| *kind != OutputKind::Any)
-            };
+            let required_output = agent
+                .output_kind
+                .or_else(|| turn_entry.and_then(|(_, _, kind)| kind))
+                .filter(|kind| *kind != OutputKind::Any);
             let in_loop =
                 agent.parent_loop_id.is_some() || loop_members.contains(agent.node_id.as_str());
 
@@ -1892,5 +1866,55 @@ mod tests {
             }));
             assert!(validate_flow(&bound).is_ok());
         }
+    }
+
+    #[test]
+    fn slot_required_output_prefers_node_then_step_then_none() {
+        let Ok(config) = serde_json::from_value::<FlowConfigFile>(serde_json::json!({
+            "schema_version": 1,
+            "flow_id": "flw_slot_req_precedence",
+            "name": "Slot Requirement Precedence",
+            "description": "",
+            "is_template": true,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": { "node_id": "node-start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
+            "end_node": { "node_id": "node-end", "label": "End", "position": { "x": 400.0, "y": 0.0 } },
+            "rounds": [],
+            "turns": [
+                { "id": "t_code", "order_index": 1, "title": "1 Verify", "description": "", "output_kind": "Code" },
+                { "id": "t_untyped", "order_index": 2, "title": "2 Open", "description": "" }
+            ],
+            "inputs": [],
+            "agents": [
+                { "node_id": "s_override", "label": "QA", "output_kind": "Verdict", "turn_id": "t_code", "position": { "x": 100.0, "y": 0.0 } },
+                { "node_id": "s_from_step", "label": "Worker", "turn_id": "t_code", "position": { "x": 150.0, "y": 0.0 } },
+                { "node_id": "s_any", "label": "Flexible", "output_kind": "Any", "turn_id": "t_code", "position": { "x": 200.0, "y": 0.0 } },
+                { "node_id": "s_none", "label": "Open", "agent_id": "agt_code", "turn_id": "t_untyped", "position": { "x": 250.0, "y": 0.0 } }
+            ],
+            "loops": [],
+            "connections": []
+        })) else {
+            panic!("valid test config JSON");
+        };
+
+        let code_agent = sample_agent(
+            "agt_code",
+            "Code Agent",
+            "ClaudeCode",
+            "claude-sonnet-4-6",
+            None,
+            OutputContract::Code { check_command: None },
+        );
+        let agents = HashMap::from([(code_agent.id.clone(), code_agent)]);
+        let tpl = flow_template_from_config(&config, &agents);
+        let by_key: HashMap<&str, Option<OutputKind>> = tpl
+            .role_slots
+            .iter()
+            .map(|slot| (slot.slot_key.as_str(), slot.required_output))
+            .collect();
+        assert_eq!(by_key.get("s_override").copied(), Some(Some(OutputKind::Verdict)));
+        assert_eq!(by_key.get("s_from_step").copied(), Some(Some(OutputKind::Code)));
+        assert_eq!(by_key.get("s_any").copied(), Some(None));
+        assert_eq!(by_key.get("s_none").copied(), Some(None));
     }
 }

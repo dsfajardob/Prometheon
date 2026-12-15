@@ -1887,10 +1887,12 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
       }
       if ('Agent' in node.kind) {
         const clonedOverrides = cloneAgentOverride(node.kind.Agent.overrides);
+        const requiredOutput = node.kind.Agent.required_output ?? null;
         agents.push({
           node_id: node.id,
           label: node.label,
           agent_id: getFlowNodeAgentId(node),
+          ...(requiredOutput !== null ? { output_kind: requiredOutput } : {}),
           turn_id: node.ui_meta?.turn_id ?? null,
           round_id: node.ui_meta?.round_id ?? null,
           parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
@@ -2058,6 +2060,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
             agentDef.output_globs !== null
               ? [...agentDef.output_globs]
               : [],
+          required_output: agentDef.output_kind ?? null,
         },
       };
       const ports = createDefaultPortsForKind(kind);

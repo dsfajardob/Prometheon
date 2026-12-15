@@ -537,6 +537,7 @@ export type FlowAgentBindingDef = {
 	node_id: NodeId,
 	label: string,
 	agent_id?: AgentId | null,
+	output_kind?: OutputKind | null,
 	turn_id?: StepId | null,
 	round_id?: string | null,
 	parent_loop_id?: NodeId | null,
@@ -1156,6 +1157,7 @@ export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; End
 	agent_id?: AgentId | null,
 	overrides?: AgentOverride | null,
 	output_globs: string[],
+	required_output?: OutputKind | null,
 } }) & { End?: never; Harness?: never; Input?: never; LoopController?: never; Start?: never } | ({ Harness: {
 	cli_bin: string,
 	args_template: string[],

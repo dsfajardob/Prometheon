@@ -594,6 +594,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             ? patch.overrides
             : (agentPayload.overrides ?? null),
         output_globs: patch.output_globs ?? agentPayload.output_globs,
+        required_output: agentPayload.required_output ?? null,
       },
     };
     const nextUiMeta = patch.ui_meta ?? node.ui_meta;
@@ -785,6 +786,7 @@ export const harnessNodePlugin: NodePlugin = {
         agent_id: null,
         overrides: null,
         output_globs: [],
+        required_output: null,
       },
     };
     const ports = createDefaultPortsForKind(kind);

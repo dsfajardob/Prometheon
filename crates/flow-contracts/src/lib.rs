@@ -351,6 +351,8 @@ pub enum NodeKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         overrides: Option<AgentOverride>,
         output_globs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_output: Option<OutputKind>,
     },
     Harness {
         cli_bin: String,
@@ -513,6 +515,8 @@ pub struct FlowAgentBindingDef {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_kind: Option<OutputKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<StepId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

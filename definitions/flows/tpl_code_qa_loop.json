@@ -91,6 +91,7 @@
       "node_id": "agent-architect",
       "label": "Architect",
       "agent_id": "agt_starter_architect",
+      "output_kind": "Text",
       "overrides": {
         "main_prompt": "Review the input code snippet and write strict boundary specifications."
       },
@@ -113,6 +114,7 @@
       "node_id": "agent-backend-dev",
       "label": "Backend Dev",
       "agent_id": "agt_starter_backend",
+      "output_kind": "Code",
       "overrides": {
         "main_prompt": "Implement the specified module changes and unit tests cleanly."
       },
@@ -133,6 +135,7 @@
       "node_id": "agent-qa",
       "label": "QA",
       "agent_id": "agt_starter_qa",
+      "output_kind": "Verdict",
       "overrides": {
         "main_prompt": "Run cargo test and clippy; emit JSON verdict with /tests_passed."
       },
@@ -153,6 +156,7 @@
       "node_id": "agent-writer",
       "label": "Technical Writer",
       "agent_id": "agt_starter_writer",
+      "output_kind": "Text",
       "overrides": {
         "main_prompt": "Update module documentation and changelog from the verified implementation."
       },

@@ -1422,6 +1422,23 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
         .ok_or("missing agent-pm-spec slot")?;
     assert_eq!(pm_spec_slot.required_output, Some(OutputKind::Text));
 
+    let code_qa_loop = templates
+        .iter()
+        .find(|t| t.id.as_str() == "tpl_code_qa_loop")
+        .ok_or("missing tpl_code_qa_loop template")?;
+    let qa_slot = code_qa_loop
+        .role_slots
+        .iter()
+        .find(|slot| slot.slot_key == "agent-qa")
+        .ok_or("missing agent-qa slot")?;
+    let worker_slot = code_qa_loop
+        .role_slots
+        .iter()
+        .find(|slot| slot.slot_key == "agent-backend-dev")
+        .ok_or("missing agent-backend-dev slot")?;
+    assert_eq!(qa_slot.required_output, Some(OutputKind::Verdict));
+    assert_eq!(worker_slot.required_output, Some(OutputKind::Code));
+
     // 2. Create project and verify all 7 flow definitions appear
     let (_, project): (StatusCode, Project) = send_json(
         &daemon,

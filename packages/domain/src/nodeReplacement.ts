@@ -143,11 +143,16 @@ function buildAgentReplacementNode(
     existingTask !== null && existingTask.trim().length > 0
       ? { main_prompt: existingTask }
       : null;
+  const existingRequiredOutput =
+    'Agent' in targetNode.kind
+      ? (targetNode.kind.Agent.required_output ?? null)
+      : null;
   const kind: NodeKind = {
     Agent: {
       agent_id: agent.id,
       overrides: preservedOverrides,
       output_globs: outputGlobs,
+      required_output: existingRequiredOutput,
     },
   };
   const ports = createDefaultPortsForKind(kind);

@@ -550,6 +550,10 @@ function parseNodeKind(value: unknown, field: string): NodeKind {
                 payload.output_globs,
                 `${field}.Agent.output_globs`,
               ),
+        required_output: parseNullableOutputKindForNode(
+          payload.required_output,
+          `${field}.Agent.required_output`,
+        ),
       },
     };
   }

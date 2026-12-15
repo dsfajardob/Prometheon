@@ -279,6 +279,7 @@ function buildAgentProfileNode(
       agent_id: agent.id,
       overrides: null,
       output_globs: outputGlobs,
+      required_output: null,
     },
   };
   const ports = createDefaultPortsForKind(kind);
@@ -317,6 +318,7 @@ function buildDefaultQuickConnectAgentNode(
       agent_id: null,
       overrides: null,
       output_globs: [],
+      required_output: null,
     },
   };
   const ports = createDefaultPortsForKind(kind);
