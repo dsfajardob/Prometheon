@@ -1,31 +1,334 @@
 #!/bin/sh
 # Verification gate for a checkout or worktree. Exit 0 only when everything passes.
-# usage: gate.sh <dir> [--rust]
-#   always: tsc --build, oxlint --type-aware, vitest, DESIGN.md token grep, credential grep,
-#           generated definitions bundle check
-#   --rust: also Specta sync check, cargo clippy -D warnings, cargo test (shared target dir)
+#
+# usage:
+#   gate.sh <dir>                                    # full TS + lint + vitest + design/secret/bundle checks
+#   gate.sh <dir> --rust                             # above + Specta parity + workspace clippy + workspace cargo test
+#   gate.sh <dir> --fast [--task ID] [--base REF]    # fast sub-agent mode (30-90s):
+#                                                    #   - D-040 diff size & file-scope pre-review guard
+#                                                    #   - design token, credential, and definitions bundle checks
+#                                                    #   - tsc/oxlint + `vitest run --changed` ONLY if TS/defs/contracts changed
+#                                                    #   - targeted `cargo clippy -p <crate>` + `cargo test -p <crate>`
+#                                                    #     (plus `cargo check --workspace --tests` if library crates changed)
+#
+# env overrides:
+#   GATE_MAX_NONTEST_ADDITIONS=650   Max added non-test lines in --fast mode before failing (D-040 guard)
+#   GATE_ALLOW_LARGE=1               Bypass the D-040 non-test line cap
+#   GATE_STRICT_SCOPE=1              Fail (instead of warn) when non-test files outside task scope change
+set -u
+
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 case "$ROOT" in */.worktrees/*) ROOT="${ROOT%%/.worktrees/*}" ;; esac
-dir="$1"; rust="${2:-}"
+
+if [ "$#" -lt 1 ]; then
+  echo "usage: gate.sh <dir> [--rust | --fast] [--task <ID>] [--base <git-ref>]" >&2
+  exit 2
+fi
+
+dir="$1"; shift
+mode="ts"
+task_id="${GATE_TASK:-}"
+base_ref=""
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --rust) mode="rust"; shift ;;
+    --fast) mode="fast"; shift ;;
+    --task) task_id="${2:?missing value for --task}"; shift 2 ;;
+    --base) base_ref="${2:?missing value for --base}"; shift 2 ;;
+    *) echo "gate.sh: unknown argument '$1'" >&2; exit 2 ;;
+  esac
+done
+
 cd "$dir" || exit 2
 BIN="$ROOT/node_modules/.bin"
-tmp="$ROOT/.worktrees/_orchestration/logs/gate-$$"; mkdir -p "$(dirname "$tmp")"
+O="$ROOT/scripts/orchestration"
+tmp="$ROOT/.worktrees/_orchestration/logs/gate-$$"
+mkdir -p "$(dirname "$tmp")"
+trap 'rm -f "$tmp".*' EXIT
 fail=0
-"$BIN/tsc" --build --checkers 4 > "$tmp.tsc" 2>&1 && echo "== tsc ok" || { fail=1; echo "== tsc FAILED"; tail -40 "$tmp.tsc"; }
-"$BIN/oxlint" --type-aware > "$tmp.ox" 2>&1 && { [ -s "$tmp.ox" ] && { echo "== oxlint output (must be empty):"; tail -20 "$tmp.ox"; grep -q "warning\|error" "$tmp.ox" && fail=1; } || echo "== oxlint ok"; } || { fail=1; echo "== oxlint FAILED"; tail -40 "$tmp.ox"; }
-"$BIN/vitest" run > "$tmp.vt" 2>&1 && echo "== vitest ok: $(grep -E 'Tests ' "$tmp.vt" | tr -s ' ')" || { fail=1; echo "== vitest FAILED"; grep -vE "ECONNREFUSED|TCPConnectWrap|errno|  code:|syscall|address:|  port:|^\}$" "$tmp.vt" | tail -80; }
+
+# Infer task_id from branch `task/<ID>` if not explicitly supplied.
+cur_branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")"
+if [ -z "$task_id" ]; then
+  case "$cur_branch" in
+    task/*) task_id="${cur_branch#task/}" ;;
+  esac
+fi
+
+# Resolve merge-base for diff-aware checks (--fast and --task scope/size checks).
+if [ -z "$base_ref" ] && [ -n "$task_id" ] && [ -f "$O/brief.py" ]; then
+  feat_branch="$(python3 "$O/brief.py" "$task_id" --field branch 2>/dev/null || true)"
+  if [ -n "$feat_branch" ] && git show-ref --verify --quiet "refs/heads/$feat_branch" 2>/dev/null; then
+    base_ref="$feat_branch"
+  fi
+fi
+merge_base=""
+if [ -n "$base_ref" ]; then
+  merge_base="$(git merge-base HEAD "$base_ref" 2>/dev/null || true)"
+fi
+if [ -z "$merge_base" ]; then
+  merge_base="$(git rev-parse HEAD~1 2>/dev/null || true)"
+fi
+
+# Collect changed files when in --fast mode or when checking task scope/size.
+changed_files=""
+if [ -n "$merge_base" ]; then
+  changed_files="$(
+    {
+      git diff --name-only "$merge_base" 2>/dev/null
+      git status --porcelain -uall 2>/dev/null | sed 's/^...//; s/.* -> //'
+    } | awk 'NF' | sort -u
+  )"
+fi
+
+# 1. Pre-review D-040 size budget & file-scope check (prevents 1,600-line over-builds before Opus review).
+if [ -n "$task_id" ] && [ -n "$merge_base" ] && [ -f "$O/brief.py" ]; then
+  last_msg="$(git log -1 --format=%B 2>/dev/null || true)"
+  scope_status="$(
+    GATE_TASK_ID="$task_id" \
+    GATE_MERGE_BASE="$merge_base" \
+    GATE_MAX_LINES="${GATE_MAX_NONTEST_ADDITIONS:-650}" \
+    GATE_ALLOW_LARGE="${GATE_ALLOW_LARGE:-0}" \
+    GATE_STRICT_SCOPE="${GATE_STRICT_SCOPE:-0}" \
+    GATE_MODE="$mode" \
+    GATE_LAST_MSG="$last_msg" \
+    GATE_BRIEF_PY="$O/brief.py" \
+    python3 - <<'PY'
+import os, subprocess, sys
+
+task_id = os.environ["GATE_TASK_ID"]
+base = os.environ["GATE_MERGE_BASE"]
+max_lines = int(os.environ["GATE_MAX_LINES"])
+allow_large = os.environ["GATE_ALLOW_LARGE"] == "1" or "[size-ok]" in os.environ.get("GATE_LAST_MSG", "")
+strict_scope = os.environ["GATE_STRICT_SCOPE"] == "1"
+mode = os.environ["GATE_MODE"]
+brief_py = os.environ["GATE_BRIEF_PY"]
+
+try:
+    allowed_raw = subprocess.check_output(
+        ["python3", brief_py, task_id, "--field", "files"],
+        stderr=subprocess.DEVNULL,
+        text=True,
+    ).splitlines()
+except Exception:
+    sys.exit(0)
+
+allowed = [a.strip() for a in allowed_raw if a.strip()]
+always_ok = {
+    "packages/contracts/src/bindings.ts",
+    "packages/domain/src/generatedDefinitions.ts",
+    "Cargo.lock",
+}
+
+def is_test_or_generated(path):
+    if path in always_ok or path.startswith("tests/"):
+        return True
+    if "/tests/" in f"/{path}" or "/testing/" in f"/{path}":
+        return True
+    if path.endswith((".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx", ".test.mjs")):
+        return True
+    return False
+
+def in_scope(path):
+    if is_test_or_generated(path):
+        return True
+    for a in allowed:
+        if path == a or path.startswith(a.rstrip("/") + "/"):
+            return True
+    return False
+
+numstat = subprocess.check_output(
+    ["git", "diff", "--numstat", base],
+    stderr=subprocess.DEVNULL,
+    text=True,
+).splitlines()
+
+nontest_added = 0
+test_added = 0
+out_of_scope = []
+
+for row in numstat:
+    parts = row.split("\t")
+    if len(parts) < 3:
+        continue
+    add_s, _, path = parts[0], parts[1], parts[2]
+    # Handle rename notation `a/{old => new}/b`
+    if " => " in path:
+        path = path.split(" => ")[-1].replace("}", "")
+    added = int(add_s) if add_s.isdigit() else 0
+    if is_test_or_generated(path) or path.startswith("definitions/"):
+        if path not in always_ok and not path.startswith("definitions/"):
+            test_added += added
+    else:
+        nontest_added += added
+    if allowed and not in_scope(path):
+        out_of_scope.append(path)
+
+fail = False
+msgs = [f"== scope & size ({task_id}): +{nontest_added} non-test lines, +{test_added} test lines"]
+if out_of_scope:
+    joined = ", ".join(out_of_scope[:8])
+    if strict_scope:
+        fail = True
+        msgs.append(f"== scope FAILED: out-of-scope files modified: {joined}")
+    else:
+        msgs.append(f"== scope NOTE: files outside brief scope ({joined}) — revert if accidental, or justify compile necessity in reply")
+
+if mode == "fast" and nontest_added > max_lines and not allow_large:
+    fail = True
+    msgs.append(
+        f"== size budget FAILED: +{nontest_added} non-test lines exceeds cap ({max_lines}; target ~400). "
+        "Cut unrequested helpers/options (D-040), or add '[size-ok]' in commit message if genuinely required."
+    )
+elif nontest_added > 450:
+    msgs.append(f"== size NOTE: +{nontest_added} non-test lines exceeds ~400-line target (D-040); trim anything unrequested")
+
+print(("FAIL\n" if fail else "OK\n") + "\n".join(msgs))
+PY
+  )"
+  if [ -n "$scope_status" ]; then
+    first_line="$(printf '%s\n' "$scope_status" | head -n 1)"
+    printf '%s\n' "$scope_status" | tail -n +2
+    [ "$first_line" = "FAIL" ] && fail=1
+  fi
+fi
+
+# Decide whether TS / Rust checks need to run.
+run_ts=1
+run_rust=0
+rust_crates=""
+contracts_touched=0
+broad_vitest=1
+
+if [ "$mode" = "rust" ]; then
+  run_ts=1
+  run_rust=1
+elif [ "$mode" = "fast" ]; then
+  if [ -z "$changed_files" ]; then
+    # Fallback when no diff base exists: run TS fast checks; add Rust if cargo files dirty.
+    run_ts=1
+    run_rust=0
+  else
+    run_ts=0
+    broad_vitest=0
+    for f in $changed_files; do
+      case "$f" in
+        packages/contracts/*|definitions/*|scripts/sync-definitions.mjs|tsconfig*)
+          run_ts=1
+          broad_vitest=1
+          ;;
+        packages/*)
+          run_ts=1
+          ;;
+        crates/flow-contracts/*)
+          run_ts=1
+          broad_vitest=1
+          run_rust=1
+          contracts_touched=1
+          ;;
+        crates/*)
+          run_rust=1
+          ;;
+        tests/fixtures/*)
+          run_rust=1
+          ;;
+      esac
+      case "$f" in
+        packages/contracts/src/bindings.ts) contracts_touched=1 ;;
+      esac
+      case "$f" in
+        crates/*/*)
+          crate_dir="${f#crates/}"
+          crate_name="${crate_dir%%/*}"
+          case " $rust_crates " in
+            *" $crate_name "*) ;;
+            *) rust_crates="$rust_crates $crate_name" ;;
+          esac
+          ;;
+      esac
+    done
+  fi
+fi
+
+# 2. TypeScript build, type-aware oxlint, and Vitest.
+if [ "$run_ts" -eq 1 ]; then
+  "$BIN/tsc" --build --checkers 4 > "$tmp.tsc" 2>&1 && echo "== tsc ok" || { fail=1; echo "== tsc FAILED"; tail -40 "$tmp.tsc"; }
+  "$BIN/oxlint" --type-aware > "$tmp.ox" 2>&1 && { [ -s "$tmp.ox" ] && { echo "== oxlint output (must be empty):"; tail -20 "$tmp.ox"; grep -q "warning\|error" "$tmp.ox" && fail=1; } || echo "== oxlint ok"; } || { fail=1; echo "== oxlint FAILED"; tail -40 "$tmp.ox"; }
+  if [ "$mode" = "fast" ] && [ "$broad_vitest" -eq 0 ] && [ -n "$merge_base" ]; then
+    "$BIN/vitest" run --changed "$merge_base" --passWithNoTests > "$tmp.vt" 2>&1 \
+      && echo "== vitest (--changed) ok: $(grep -E 'Tests |No test files found' "$tmp.vt" | tail -1 | tr -s ' ')" \
+      || { fail=1; echo "== vitest (--changed) FAILED"; grep -vE "ECONNREFUSED|TCPConnectWrap|errno|  code:|syscall|address:|  port:|^\}$" "$tmp.vt" | tail -80; }
+  else
+    "$BIN/vitest" run > "$tmp.vt" 2>&1 \
+      && echo "== vitest ok: $(grep -E 'Tests ' "$tmp.vt" | tr -s ' ')" \
+      || { fail=1; echo "== vitest FAILED"; grep -vE "ECONNREFUSED|TCPConnectWrap|errno|  code:|syscall|address:|  port:|^\}$" "$tmp.vt" | tail -80; }
+  fi
+else
+  echo "== ts/vitest skipped (--fast: no packages/ or definitions/ changes)"
+fi
+
+# 3. Always-run fast static invariant checks (<1s): DESIGN.md tokens, HC2 credentials, definitions bundle.
 n=$(grep -rnE "(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{3,8}|transition-all" packages/ui/src packages/nodes/src packages/inspectors/src packages/canvas/src --exclude="*.test.ts" --exclude="*.test.tsx" --exclude="styles.css" | wc -l | tr -d ' ')
 [ "$n" = "0" ] && echo "== design token grep ok" || { fail=1; echo "== design token grep: $n matches (must be 0)"; }
+
 c=$(grep -rniE "keychain|keyring|secret[-_ ]?service|libsecret|api[_-]?key|access[_-]?token|client[_-]?secret" crates/*/src packages/*/src --include="*.rs" --include="*.ts" --include="*.tsx" 2>/dev/null | grep -viE "\.test\.|/tests/|never store|no api key|zero[- ]credential|secret[-_ ]scan|forbidden|SECRET_PATTERN|looks like a secret|redact" | wc -l | tr -d ' ')
 echo "== credential grep: $c candidate lines (review any new ones; hard constraint 2)"
+
 node scripts/sync-definitions.mjs --check > "$tmp.sync" 2>&1 && echo "== definitions bundle ok" || { fail=1; echo "== definitions bundle STALE (run: node scripts/sync-definitions.mjs)"; tail -10 "$tmp.sync"; }
-if [ "$rust" = "--rust" ]; then
-  # One target folder per worktree, built fresh: parallel sub-agents sharing one replace each
-  # other's artifacts mid-test. Remove target/wt-<name> when the worktree is removed.
-  export PATH="$HOME/.cargo/bin:$PATH"; export CARGO_TARGET_DIR="$ROOT/target/wt-$(basename "$PWD")"
+
+# 4. Rust verification: full workspace (--rust) vs targeted crate fast path (--fast).
+if [ "$mode" = "rust" ]; then
+  # One target folder per worktree: parallel sub-agents sharing one replace artifacts mid-test.
+  export PATH="$HOME/.cargo/bin:$PATH"
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/wt-$(basename "$PWD")}"
+  if command -v sccache >/dev/null 2>&1 && [ -z "${RUSTC_WRAPPER:-}" ]; then
+    export RUSTC_WRAPPER="sccache"
+  fi
   node scripts/verify-types.mjs > "$tmp.types" 2>&1 && echo "== specta types ok" || { fail=1; echo "== specta types FAILED"; tail -20 "$tmp.types"; }
   cargo clippy --workspace --all-targets -- -D warnings > "$tmp.clippy" 2>&1 && echo "== clippy ok" || { fail=1; echo "== clippy FAILED"; tail -40 "$tmp.clippy"; }
   cargo test --workspace > "$tmp.ct" 2>&1 && echo "== cargo test ok" || { fail=1; echo "== cargo test FAILED"; grep -E "FAILED|failed|panicked|error" "$tmp.ct" | tail -40; }
+elif [ "$mode" = "fast" ] && [ "$run_rust" -eq 1 ]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/wt-$(basename "$PWD")}"
+  if command -v sccache >/dev/null 2>&1 && [ -z "${RUSTC_WRAPPER:-}" ]; then
+    export RUSTC_WRAPPER="sccache"
+  fi
+
+  if [ "$contracts_touched" -eq 1 ]; then
+    node scripts/verify-types.mjs > "$tmp.types" 2>&1 && echo "== specta types ok" || { fail=1; echo "== specta types FAILED"; tail -20 "$tmp.types"; }
+  fi
+
+  pkg_args=""
+  lib_crate_touched=0
+  for cr in $rust_crates; do
+    if [ -f "crates/$cr/Cargo.toml" ]; then
+      pkg_args="$pkg_args -p $cr"
+      case "$cr" in
+        flow-contracts|flow-engine|flow-harnesses|flow-git-cas) lib_crate_touched=1 ;;
+      esac
+    fi
+  done
+  [ -z "$pkg_args" ] && pkg_args="-p flow-harnesses -p flow-daemon"
+
+  # Fast cross-crate compile check when a shared library crate changed, without running slow unmodified test suites.
+  if [ "$lib_crate_touched" -eq 1 ]; then
+    cargo check --workspace --tests > "$tmp.chk" 2>&1 \
+      && echo "== cargo check (workspace downstream) ok" \
+      || { fail=1; echo "== cargo check (workspace downstream) FAILED"; tail -40 "$tmp.chk"; }
+  fi
+
+  # Targeted clippy + tests ONLY for touched crates.
+  # shellcheck disable=SC2086
+  cargo clippy $pkg_args --all-targets -- -D warnings > "$tmp.clippy" 2>&1 \
+    && echo "== clippy ($pkg_args ) ok" \
+    || { fail=1; echo "== clippy ($pkg_args ) FAILED"; tail -40 "$tmp.clippy"; }
+  # shellcheck disable=SC2086
+  cargo test $pkg_args > "$tmp.ct" 2>&1 \
+    && echo "== cargo test ($pkg_args ) ok" \
+    || { fail=1; echo "== cargo test ($pkg_args ) FAILED"; grep -E "FAILED|failed|panicked|error" "$tmp.ct" | tail -40; }
+elif [ "$mode" = "fast" ]; then
+  echo "== rust skipped (--fast: no crates/ changes)"
 fi
-rm -f "$tmp".*
-exit $fail
+
+exit "$fail"
