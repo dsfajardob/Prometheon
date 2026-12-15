@@ -576,7 +576,11 @@ async fn harness_commands_route_runs_fake_cli_and_refuses_unlisted_or_interactiv
     assert_eq!(usage_report.raw, expected_agy_raw);
     assert!(matches!(
         usage_report.sections.as_slice(),
-        [HarnessReportSection::Meters { meters, .. }] if meters.len() == 4
+        [
+            HarnessReportSection::Meters { title: t1, meters: m1 },
+            HarnessReportSection::Meters { title: t2, meters: m2 },
+        ] if t1 == "Gemini Models" && m1.len() == 2
+            && t2 == "Claude and GPT models" && m2.len() == 2
     ));
 
     // 2. Refused cases: unlisted command, commands without args (interactive only), unknown harness.
