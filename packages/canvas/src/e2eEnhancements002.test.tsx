@@ -1427,6 +1427,9 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
         'new-session-template-tpl_session_software_factory',
       ),
     );
+    fireEvent.change(within(modalA).getByTestId('new-session-project'), {
+      target: { value: 'prj_e2e_factory' },
+    });
     fireEvent.change(within(modalA).getByTestId('new-session-title'), {
       target: { value: 'Session A Cards Factory' },
     });
@@ -1570,6 +1573,9 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
         'new-session-template-tpl_session_code_verification',
       ),
     );
+    fireEvent.change(within(modalB).getByTestId('new-session-project'), {
+      target: { value: 'prj_e2e_factory' },
+    });
     fireEvent.change(within(modalB).getByTestId('new-session-title'), {
       target: { value: 'Session B Code Verification' },
     });
@@ -1704,6 +1710,9 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
       ).textContent,
     ).toContain('Kanban Board');
 
+    fireEvent.change(within(sessionModal).getByTestId('new-session-project'), {
+      target: { value: 'prj_e2e_factory' },
+    });
     fireEvent.change(within(sessionModal).getByTestId('new-session-title'), {
       target: { value: 'Backlog Architect Session Run' },
     });

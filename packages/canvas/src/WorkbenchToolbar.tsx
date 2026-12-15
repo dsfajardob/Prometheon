@@ -52,6 +52,7 @@ export interface WorkbenchToolbarProps {
   readonly onSave: () => void;
   readonly onRun: () => void;
   readonly onCancel: () => void;
+  readonly runFolderAction?: ReactNode | undefined;
 }
 
 interface RunControlsTelemetryProps {
@@ -62,6 +63,7 @@ interface RunControlsTelemetryProps {
   readonly onCancel: () => void;
   /** Rendered between the run state readout and the Run button (Save, menu). */
   readonly secondaryActions?: ReactNode | undefined;
+  readonly runFolderAction?: ReactNode | undefined;
 }
 
 // Isolated telemetry subscriber so live 30 Hz run token/status updates never
@@ -74,6 +76,7 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
     onRun,
     onCancel,
     secondaryActions,
+    runFolderAction,
   } = props;
 
   const activeRunId = useRunTelemetryStore((state) => state.activeRunId);
@@ -131,6 +134,8 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
         </Button>
       ) : null}
 
+      {runFolderAction}
+
       <Button
         variant="primary"
         size="md"
@@ -175,6 +180,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
     onSave,
     onRun,
     onCancel,
+    runFolderAction,
   } = props;
 
   const flowId = useFlowGraphStore((state) => state.flowId);
@@ -293,6 +299,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
           isCancellingRun={isCancellingRun}
           onRun={onRun}
           onCancel={onCancel}
+          runFolderAction={runFolderAction}
           secondaryActions={
             <>
               <ActionMenu

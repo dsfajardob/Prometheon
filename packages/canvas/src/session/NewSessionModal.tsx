@@ -157,7 +157,7 @@ function NewSessionModalBody(
         return matched.id;
       }
     }
-    return projects.find((p) => p.available !== false)?.id ?? '';
+    return '';
   });
   const [title, setTitle] = useState<string>('');
   const [brief, setBrief] = useState<string>('');
@@ -813,9 +813,6 @@ export function NewSessionModal(
   if (!isOpen) {
     return null;
   }
-  const instanceKey =
-    rest.defaultProjectId ??
-    rest.projects.find((p) => p.available !== false)?.id ??
-    'default';
+  const instanceKey = rest.defaultProjectId ?? 'default';
   return <NewSessionModalBody key={instanceKey} {...rest} />;
 }

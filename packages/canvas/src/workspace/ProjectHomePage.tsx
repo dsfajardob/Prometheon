@@ -30,6 +30,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import { FolderUnavailableNote } from './FolderUnavailableNote';
 import {
   buildInputClassName,
   extractSubmissionError,
@@ -591,12 +592,9 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                               <Badge tone="info">Active</Badge>
                             ) : null}
                             {isUnavailable ? (
-                              <span
-                                data-testid={`project-unavailable-${project.id}`}
-                                className="text-xs text-muted-foreground"
-                              >
-                                Folder unavailable
-                              </span>
+                              <FolderUnavailableNote
+                                testId={`project-unavailable-${project.id}`}
+                              />
                             ) : null}
                           </div>
 

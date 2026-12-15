@@ -5,6 +5,7 @@ export * from './loopGroups';
 export * from './navigationStore';
 export * from './flowGraphStore';
 export * from './runTelemetryStore';
+export * from './flowWorkspacePrefs';
 export * from './apiClient';
 export * from './agentFormRules';
 export * from './spec002ApiClient';

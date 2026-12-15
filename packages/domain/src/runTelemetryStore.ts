@@ -2,8 +2,6 @@ import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
   BreakReason,
-  FlowId,
-  FlowNode,
   LogLineEntry,
   NodeId,
   NodeRuntimeState,
@@ -434,91 +432,4 @@ export function selectActiveRunSummary(
     status: state.runStatus,
     totalTokens: state.totalTokens,
   };
-}
-
-export const FLOW_WORKSPACES_STORAGE_KEY: string =
-  'prometheon.flowWorkspaces.v1';
-
-function isExplicitAbsolutePath(rawPath: string): boolean {
-  const t = rawPath.trim();
-  return t.startsWith('/') || t.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(t);
-}
-
-/** True only when `nodes` has Workspace input(s) and every one names an explicit absolute path. */
-export function flowHasExplicitWorkspaceInput(
-  nodes: readonly FlowNode[],
-): boolean {
-  let found = false;
-  for (const node of nodes) {
-    if (
-      'Input' in node.kind &&
-      node.kind.Input.value !== 'Skip' &&
-      'Workspace' in node.kind.Input.value
-    ) {
-      found = true;
-      if (!isExplicitAbsolutePath(node.kind.Input.value.Workspace.repo_root)) {
-        return false;
-      }
-    }
-  }
-  return found;
-}
-
-function readFlowWorkspaceMap(): Record<string, string> {
-  try {
-    const raw = globalThis.localStorage?.getItem(FLOW_WORKSPACES_STORAGE_KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : null;
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return {};
-    }
-    const map: Record<string, string> = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      if (k.trim().length > 0 && typeof v === 'string' && isExplicitAbsolutePath(v)) {
-        map[k] = v.trim();
-      }
-    }
-    return map;
-  } catch {
-    return {};
-  }
-}
-
-function writeFlowWorkspaceMap(map: Record<string, string>): void {
-  try {
-    if (Object.keys(map).length === 0) {
-      globalThis.localStorage?.removeItem(FLOW_WORKSPACES_STORAGE_KEY);
-    } else {
-      globalThis.localStorage?.setItem(
-        FLOW_WORKSPACES_STORAGE_KEY,
-        JSON.stringify(map),
-      );
-    }
-  } catch {
-    // Ignore storage errors in constrained environments.
-  }
-}
-
-export function getRememberedFlowWorkspace(flowId: FlowId): string | null {
-  return readFlowWorkspaceMap()[flowId] ?? null;
-}
-
-export function rememberFlowWorkspace(
-  flowId: FlowId,
-  workspaceRoot: string,
-): void {
-  const trimmed = workspaceRoot.trim();
-  if (flowId.trim().length === 0 || !isExplicitAbsolutePath(trimmed)) {
-    return;
-  }
-  const map = readFlowWorkspaceMap();
-  map[flowId] = trimmed;
-  writeFlowWorkspaceMap(map);
-}
-
-export function forgetFlowWorkspace(flowId: FlowId): void {
-  const map = readFlowWorkspaceMap();
-  if (flowId in map) {
-    delete map[flowId];
-    writeFlowWorkspaceMap(map);
-  }
 }

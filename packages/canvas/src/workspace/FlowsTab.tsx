@@ -26,6 +26,7 @@ import {
 import type { BadgeTone, NativeSelectOption } from '@prometheon/ui';
 import { CheckCircle2, ExternalLink, Play } from 'lucide-react';
 import { BaseFlowCanvas } from './BaseFlowCanvas';
+import { FolderUnavailableNote } from './FolderUnavailableNote';
 import { extractSubmissionError } from './shared';
 
 export interface FlowsTabProps {
@@ -483,12 +484,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
 
                         <div className="flex flex-wrap items-center justify-end gap-2">
                           {isProjectUnavailable ? (
-                            <span
-                              data-testid="single-agent-unavailable-hint"
-                              className="text-[11px] text-muted-foreground"
-                            >
-                              Folder unavailable
-                            </span>
+                            <FolderUnavailableNote testId="single-agent-unavailable-hint" />
                           ) : !activeFlowView.ready_to_run ? (
                             <span
                               data-testid="single-agent-not-ready-hint"

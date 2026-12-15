@@ -373,7 +373,10 @@ async fn create_project(
                         inspection.canonical_path.display()
                     ),
                 });
-            } else if let Err(err) = validate_workspace_dir(&inspection.canonical_path).await {
+            } else if let Err(err) =
+                validate_workspace_dir(&inspection.canonical_path, state.workspaces.data_dir())
+                    .await
+            {
                 let message = if let DaemonError::Unprocessable(msg) = err {
                     msg
                 } else {

@@ -3117,16 +3117,59 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
         send_json(&daemon, Method::POST, "/api/flows/flw-no-ws-input/runs", None).await?;
     assert_eq!(missing_st, StatusCode::UNPROCESSABLE_ENTITY);
 
+    let valid_ws = tmp.path().join("valid-ws");
+    tokio::fs::create_dir_all(&valid_ws).await?;
+    let flow_with_ws = FlowGraph {
+        id: FlowId::from("flw-explicit-ws-input"),
+        name: "Explicit Workspace Input".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node(
+                "ws_in",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(GitSnapshot {
+                        repo_root: valid_ws.clone(),
+                        commit_sha: String::new(),
+                        hidden_ref: String::new(),
+                        diff_asset: None,
+                    }),
+                },
+            ),
+            make_node(
+                "worker",
+                NodeKind::Harness {
+                    cli_bin: fake_harness_bin()?,
+                    args_template: vec!["--emit-json".to_owned(), r#"{"ok":true}"#.to_owned()],
+                    prompt_template: "hello".to_owned(),
+                    output_globs: Vec::new(),
+                },
+            ),
+        ],
+        edges: vec![make_edge("e1", "ws_in", ports::INPUT_OUT, "worker", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward)],
+        ui_meta: None,
+    };
+    let (put_ws_st, _): (_, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw-explicit-ws-input",
+        Some(serde_json::to_value(&flow_with_ws)?),
+    )
+    .await?;
+    assert_eq!(put_ws_st, StatusCode::OK);
+
     let file_path = tmp.path().join("not-a-dir.txt");
     tokio::fs::write(&file_path, "plain file").await?;
-    let (symlink_ws, symlink_target, readonly_ws) = (
+    let (symlink_ws, symlink_target, readonly_ws, other_ws, inside_store, inside_data) = (
         tmp.path().join("symlink-ws"),
         tmp.path().join("outside-target"),
         tmp.path().join("readonly-ws"),
+        tmp.path().join("other-ws"),
+        tmp.path().join("outer-ws").join(".prometheon").join("nested"),
+        data_dir.join("nested-in-data"),
     );
-    tokio::fs::create_dir_all(&symlink_ws).await?;
-    tokio::fs::create_dir_all(&symlink_target).await?;
-    tokio::fs::create_dir_all(&readonly_ws).await?;
+    for dir in [&symlink_ws, &symlink_target, &readonly_ws, &other_ws, &inside_store, &inside_data] {
+        tokio::fs::create_dir_all(dir).await?;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -3134,18 +3177,36 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
         std::fs::set_permissions(&readonly_ws, std::fs::Permissions::from_mode(0o555))?;
     }
 
-    let mut invalid_roots = vec![PathBuf::from("."), PathBuf::from("rel/ws"), tmp.path().join("missing"), file_path];
+    let mut invalid_cases: Vec<(&str, PathBuf, &str)> = vec![
+        ("/api/flows/flw-no-ws-input/runs", PathBuf::from("."), "absolute"),
+        ("/api/flows/flw-no-ws-input/runs", PathBuf::from("rel/ws"), "absolute"),
+        ("/api/flows/flw-no-ws-input/runs", tmp.path().join("missing"), "missing"),
+        ("/api/flows/flw-no-ws-input/runs", file_path, "not a directory"),
+        ("/api/flows/flw-no-ws-input/runs", inside_store, ".prometheon"),
+        ("/api/flows/flw-no-ws-input/runs", data_dir.clone(), "data folder"),
+        ("/api/flows/flw-no-ws-input/runs", inside_data, "data folder"),
+        ("/api/flows/flw-explicit-ws-input/runs", other_ws, "multiple distinct workspace folders"),
+    ];
     #[cfg(unix)]
-    invalid_roots.extend([readonly_ws.clone(), symlink_ws]);
-    for bad in invalid_roots {
-        let (st, _): (_, ApiErrorResponse) = send_json(
+    invalid_cases.extend([
+        ("/api/flows/flw-no-ws-input/runs", readonly_ws.clone(), "not writable"),
+        ("/api/flows/flw-no-ws-input/runs", symlink_ws, "symlink"),
+    ]);
+    for (url, bad, expected_substr) in invalid_cases {
+        let (st, err): (_, ApiErrorResponse) = send_json(
             &daemon,
             Method::POST,
-            "/api/flows/flw-no-ws-input/runs",
-            Some(serde_json::to_value(StartRunRequest { workspace_root: Some(bad) })?),
+            url,
+            Some(serde_json::to_value(StartRunRequest { workspace_root: Some(bad.clone()) })?),
         )
         .await?;
-        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "path: {}", bad.display());
+        assert!(
+            err.message.to_lowercase().contains(expected_substr),
+            "expected '{expected_substr}' in '{}' for {}",
+            err.message,
+            bad.display()
+        );
     }
     #[cfg(unix)]
     {
@@ -3153,9 +3214,8 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
         std::fs::set_permissions(&readonly_ws, std::fs::Permissions::from_mode(0o755))?;
     }
     assert!(!WorkspacePaths::of(&readonly_ws).store_db.exists());
+    assert!(!WorkspacePaths::of(&data_dir).root.exists());
 
-    let valid_ws = tmp.path().join("valid-ws");
-    tokio::fs::create_dir_all(&valid_ws).await?;
     let (ok_st, started): (_, StartRunResponse) = send_json(
         &daemon,
         Method::POST,

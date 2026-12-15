@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    path::{Path, PathBuf},
+    ffi::OsStr,
+    path::{Component, Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -8,8 +9,8 @@ use std::{
 };
 
 use flow_contracts::{
-    AssetHandle, AssetStore, Blake3Hash, ContractError, FieldValidationError, WorkspacePaths,
-    WorktreeDriver,
+    AssetHandle, AssetStore, Blake3Hash, ContractError, FieldValidationError, WORKSPACE_DIR_NAME,
+    WorkspacePaths, WorktreeDriver,
 };
 use flow_git_cas::{
     FsAssetStore, GitWorktreeDriver, SharedRepoLocks, validate_blake3_hash,
@@ -48,9 +49,23 @@ async fn validate_workspace_subdir(path: &Path, label: &str) -> Result<(), Daemo
     }
 }
 
-/// Canonicalizes and validates `raw` as an explicit, existing directory whose `.prometheon` and
+fn has_workspace_store_component(path: &Path) -> bool {
+    let store_name = OsStr::new(WORKSPACE_DIR_NAME);
+    path.components().any(|component| match component {
+        Component::Normal(name) => name == store_name,
+        Component::Prefix(_) | Component::RootDir | Component::CurDir | Component::ParentDir => {
+            false
+        }
+    })
+}
+
+/// Canonicalizes and validates `raw` as an explicit, existing directory that does not lie inside
+/// a `.prometheon` store directory or Prometheon's data folder, and whose `.prometheon` and
 /// `.prometheon/assets` entries are not symlinks or regular files.
-pub async fn validate_workspace_dir(raw: &Path) -> Result<WorkspacePaths, DaemonError> {
+pub async fn validate_workspace_dir(
+    raw: &Path,
+    data_dir: Option<&Path>,
+) -> Result<WorkspacePaths, DaemonError> {
     if is_blank_or_relative_path(raw) {
         return Err(DaemonError::Unprocessable(format!(
             "workspace folder '{}' must be an explicit absolute directory path",
@@ -81,6 +96,24 @@ pub async fn validate_workspace_dir(raw: &Path) -> Result<WorkspacePaths, Daemon
             "workspace path '{}' is not a directory",
             canonical.display()
         )));
+    }
+    if has_workspace_store_component(&canonical) {
+        return Err(DaemonError::Unprocessable(format!(
+            "workspace folder '{}' must not be inside a '{WORKSPACE_DIR_NAME}' store directory",
+            canonical.display()
+        )));
+    }
+    if let Some(app_data_dir) = data_dir {
+        let canonical_data_dir = tokio::fs::canonicalize(app_data_dir)
+            .await
+            .unwrap_or_else(|_| app_data_dir.to_path_buf());
+        if canonical.starts_with(&canonical_data_dir) {
+            return Err(DaemonError::Unprocessable(format!(
+                "workspace folder '{}' must not be or lie inside Prometheon's data folder '{}'",
+                canonical.display(),
+                canonical_data_dir.display()
+            )));
+        }
     }
     let workspace = WorkspacePaths::of(&canonical);
     validate_workspace_subdir(&workspace.root, "workspace store").await?;
@@ -306,6 +339,7 @@ pub struct WorkspaceStores {
     stores: RwLock<BTreeMap<PathBuf, Arc<WorkspaceStore>>>,
     open_gate: Mutex<()>,
     repo_locks: SharedRepoLocks,
+    data_dir: Option<PathBuf>,
 }
 
 impl WorkspaceStores {
@@ -315,7 +349,23 @@ impl WorkspaceStores {
             stores: RwLock::new(BTreeMap::new()),
             open_gate: Mutex::new(()),
             repo_locks: Arc::new(Mutex::new(HashMap::new())),
+            data_dir: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_data_dir(data_dir: PathBuf) -> Self {
+        Self {
+            stores: RwLock::new(BTreeMap::new()),
+            open_gate: Mutex::new(()),
+            repo_locks: Arc::new(Mutex::new(HashMap::new())),
+            data_dir: Some(data_dir),
+        }
+    }
+
+    #[must_use]
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.data_dir.as_deref()
     }
 
     /// Evicts any cached [`WorkspaceStore`] for `raw_root`, closing its SQLite pool and releasing
@@ -340,7 +390,7 @@ impl WorkspaceStores {
     /// `raw_root`, acquiring the directory lock on `<workspace>/.prometheon/` and pruning any
     /// expired worktree leases once per store.
     pub async fn open(&self, raw_root: &Path) -> Result<Arc<WorkspaceStore>, DaemonError> {
-        let workspace = match validate_workspace_dir(raw_root).await {
+        let workspace = match validate_workspace_dir(raw_root, self.data_dir.as_deref()).await {
             Ok(workspace) => workspace,
             Err(err) => {
                 self.evict_key(raw_root).await;
@@ -358,7 +408,7 @@ impl WorkspaceStores {
     ///   exist yet.
     /// - Lazily opens and caches the existing `store.db` otherwise without pruning leases.
     pub async fn lookup(&self, raw_root: &Path) -> Result<WorkspaceLookup, DaemonError> {
-        let workspace = match validate_workspace_dir(raw_root).await {
+        let workspace = match validate_workspace_dir(raw_root, self.data_dir.as_deref()).await {
             Ok(workspace) => workspace,
             Err(err) => {
                 self.evict_key(raw_root).await;
@@ -520,7 +570,9 @@ impl WorkspaceStores {
             .await
             .map_err(|err| DaemonError::Database(err.to_string()))?
         {
-            let Ok(workspace) = validate_workspace_dir(&entry.root_path).await else {
+            let Ok(workspace) =
+                validate_workspace_dir(&entry.root_path, self.data_dir.as_deref()).await
+            else {
                 continue;
             };
             if !checked.insert(workspace.workspace_root.clone()) {

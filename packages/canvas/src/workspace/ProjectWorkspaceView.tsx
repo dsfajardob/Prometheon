@@ -29,6 +29,7 @@ import { AgentsTab } from './AgentsTab';
 import type { AgentsTabProps } from './AgentsTab';
 import { FlowsTab } from './FlowsTab';
 import type { FlowsTabProps } from './FlowsTab';
+import { FolderUnavailableNote } from './FolderUnavailableNote';
 import { FoldersTab } from './FoldersTab';
 import type { FoldersTabProps } from './FoldersTab';
 import { InstructionTab } from './InstructionTab';
@@ -311,12 +312,7 @@ export function ProjectWorkspaceView(
             </span>
 
             {project.available === false ? (
-              <span
-                data-testid="workspace-project-unavailable"
-                className="text-xs text-muted-foreground"
-              >
-                Folder unavailable
-              </span>
+              <FolderUnavailableNote testId="workspace-project-unavailable" />
             ) : null}
 
             <span

@@ -44,6 +44,7 @@ import {
   Play,
   Plus,
 } from 'lucide-react';
+import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
 import {
   buildInputClassName,
   extractSubmissionError,
@@ -1192,20 +1193,20 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       {project.root_path}
                     </p>
 
-                    <p
-                      {...(isUnavailable
-                        ? { 'data-testid': `project-unavailable-${project.id}` }
-                        : {})}
-                      className="truncate text-xs text-muted-foreground"
-                    >
-                      {isUnavailable
-                        ? 'Folder unavailable'
-                        : latestSession !== null
+                    {isUnavailable ? (
+                      <FolderUnavailableNote
+                        testId={`project-unavailable-${project.id}`}
+                        className="block truncate"
+                      />
+                    ) : (
+                      <p className="truncate text-xs text-muted-foreground">
+                        {latestSession !== null
                           ? `${latestSession.title} · ${describeSessionStand(latestSession)}`
                           : project.description.trim().length > 0
                             ? project.description
                             : 'No sessions yet'}
-                    </p>
+                      </p>
+                    )}
                   </article>
                 );
               })}

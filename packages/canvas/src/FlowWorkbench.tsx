@@ -908,7 +908,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           if (
             workspaceRoot !== undefined &&
             err instanceof FlowApiError &&
-            (err.status === 422 || err.status === 409)
+            err.status === 422
           ) {
             forgetFlowWorkspace(graphState.flowId);
           }

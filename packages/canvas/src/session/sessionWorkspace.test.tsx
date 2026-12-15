@@ -390,18 +390,15 @@ describe('SessionWorkspace & 9 Views', () => {
     const unavailable: Project = { ...makeStarterProject(), id: 'prj_missing', name: 'Missing', available: false };
     const available: Project = { ...makeStarterProject(), id: 'prj_ready', name: 'Ready', available: true };
 
-    const { rerender } = render(
-      <NewSessionModal isOpen projects={[unavailable]} agents={[]} onClose={vi.fn()} onCreated={onCreated} />,
+    render(
+      <NewSessionModal isOpen projects={[unavailable, available]} defaultProjectId={unavailable.id} agents={[]} onClose={vi.fn()} onCreated={onCreated} />,
     );
     fireEvent.change(screen.getByTestId('new-session-title'), { target: { value: 'Blocked Session' } });
     expect(screen.getByTestId('new-session-project-hint').textContent).toBe('Choose a project');
     expect(screen.getByTestId('new-session-submit').hasAttribute('disabled')).toBe(true);
     expect(screen.getByTestId('new-session-project').textContent).toContain('Folder unavailable');
 
-    rerender(
-      <NewSessionModal isOpen projects={[unavailable, available]} defaultProjectId={null} agents={[]} onClose={vi.fn()} onCreated={onCreated} />,
-    );
-    fireEvent.change(screen.getByTestId('new-session-title'), { target: { value: 'Ready Session' } });
+    fireEvent.change(screen.getByTestId('new-session-project'), { target: { value: 'prj_ready' } });
     expect(screen.queryByTestId('new-session-project-hint')).toBeNull();
     expect(screen.getByTestId('new-session-submit').hasAttribute('disabled')).toBe(false);
     fireEvent.click(screen.getByTestId('new-session-submit'));
