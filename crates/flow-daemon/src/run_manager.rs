@@ -10,16 +10,19 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AssetStore, CancelRunResponse, ContractResult, FlowGraph, FlowValue, HarnessAdapter,
-    HarnessOutcome, HarnessRequest, LogStream, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodeRunStatus, QuotaStatus, RawLogChunk, RunDetailsResponse, RunEvent, RunEventSink, RunId,
-    RunStatus, StartRunResponse, TokenUsage, WorkspacePaths, WorktreeDriver,
+    AssetStore, Blake3Hash, CancelRunResponse, ContractError, ContractResult, FlowGraph,
+    FlowValue, HarnessAdapter, HarnessOutcome, HarnessRequest, LogStream, NodeExecutionSnapshot,
+    NodeId, NodeKind, NodeRunStatus, QuotaStatus, RawLogChunk, RunDetailsResponse, RunEvent,
+    RunEventSink, RunId, RunStatus, StartRunResponse, TokenUsage, WorkspacePaths, WorktreeDriver,
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator,
-    executors::is_visual_only_kind,
+    executors::is_visual_only_kind, validate_flow,
 };
-use flow_git_cas::{list_leases_for_run, worktree::ensure_workspace_git_exclude};
+use flow_git_cas::{
+    FsAssetStore, GitWorktreeDriver, list_leases_for_run, validate_blake3_hash,
+    worktree::ensure_workspace_git_exclude,
+};
 use flow_harnesses::LOG_COALESCE_INTERVAL_MS;
 use tokio::{
     sync::{Mutex, RwLock, broadcast, mpsc, watch},
@@ -28,7 +31,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    db::{DaemonDb, now_unix_ms},
+    db::{DaemonDb, PersistingAssetStore, now_unix_ms},
     error::DaemonError,
 };
 
@@ -583,6 +586,7 @@ pub struct ActiveRunHandle {
     pub history: Arc<RwLock<Vec<SequencedRunEvent>>>,
     done_rx: watch::Receiver<bool>,
     active: Arc<AtomicBool>,
+    worktree_driver: Arc<dyn WorktreeDriver>,
 }
 
 /// Subscription returned to WebSocket handlers connecting to a run's event stream.
@@ -639,6 +643,25 @@ fn is_blank_or_relative_path(path: &Path) -> bool {
         || !path.is_absolute()
 }
 
+async fn validate_workspace_subdir(path: &Path, label: &str) -> Result<(), DaemonError> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) if meta.file_type().is_symlink() => Err(DaemonError::Unprocessable(format!(
+            "{label} '{}' must not be a symlink",
+            path.display()
+        ))),
+        Ok(meta) if !meta.is_dir() => Err(DaemonError::Unprocessable(format!(
+            "{label} '{}' exists and is not a directory",
+            path.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(DaemonError::Unprocessable(format!(
+            "cannot inspect {label} '{}': {err}",
+            path.display()
+        ))),
+    }
+}
+
 async fn validate_workspace_dir(raw: &Path) -> Result<WorkspacePaths, DaemonError> {
     if is_blank_or_relative_path(raw) {
         return Err(DaemonError::Unprocessable(format!(
@@ -665,59 +688,218 @@ async fn validate_workspace_dir(raw: &Path) -> Result<WorkspacePaths, DaemonErro
         )));
     }
     let workspace = WorkspacePaths::of(&canonical);
-    match tokio::fs::symlink_metadata(&workspace.root).await {
-        Ok(store_meta) if store_meta.file_type().is_symlink() => {
-            return Err(DaemonError::Unprocessable(format!(
-                "workspace store '{}' must not be a symlink",
-                workspace.root.display()
-            )));
-        }
-        Ok(store_meta) if !store_meta.is_dir() => {
-            return Err(DaemonError::Unprocessable(format!(
-                "workspace store '{}' exists and is not a directory",
-                workspace.root.display()
-            )));
-        }
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => {
-            return Err(DaemonError::Unprocessable(format!(
-                "cannot inspect workspace store '{}': {err}",
-                workspace.root.display()
-            )));
-        }
-    }
+    validate_workspace_subdir(&workspace.root, "workspace store").await?;
+    validate_workspace_subdir(&workspace.assets, "workspace assets directory").await?;
     Ok(workspace)
 }
 
-/// Manages active flow runs, event replay buffers, 30 Hz coalescing sinks, and cancellation.
+async fn lookup_blob_in_workspace(workspace_root: &Path, hash: &Blake3Hash) -> Option<PathBuf> {
+    let workspace = WorkspacePaths::of(workspace_root);
+    let blob_path = FsAssetStore::new(&workspace.assets).blob_path(hash).ok()?;
+    let leaf_meta = tokio::fs::symlink_metadata(&blob_path).await.ok()?;
+    if !leaf_meta.file_type().is_file() {
+        return None;
+    }
+    let mut cursor = blob_path.parent();
+    while let Some(dir) = cursor {
+        let meta = tokio::fs::symlink_metadata(dir).await.ok()?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return None;
+        }
+        if dir == workspace.root {
+            return Some(blob_path);
+        }
+        cursor = dir.parent();
+    }
+    None
+}
+
+struct WorkspaceServices {
+    asset_store: Arc<PersistingAssetStore>,
+    worktree_driver: Arc<dyn WorktreeDriver>,
+}
+
+/// Manages active flow runs, per-workspace asset stores, event replay buffers, 30 Hz coalescing
+/// sinks, and cancellation.
 pub struct RunManager {
     max_concurrency: usize,
     db: DaemonDb,
-    worktree_driver: Arc<dyn WorktreeDriver>,
-    asset_store: Arc<dyn AssetStore>,
+    lease_driver: Arc<dyn WorktreeDriver>,
     harness_adapter: Arc<dyn HarnessAdapter>,
+    workspace_services: Arc<RwLock<BTreeMap<PathBuf, WorkspaceServices>>>,
     registry: Arc<RwLock<RunRegistry>>,
 }
 
 impl RunManager {
     /// Creates a new [`RunManager`] backed by the provided persistence and host-native adapters.
+    ///
+    /// Each run builds and caches a workspace-scoped [`PersistingAssetStore`] and
+    /// [`GitWorktreeDriver`] rooted at `<workspace>/.prometheon/assets`. `lease_driver` is used
+    /// only for cleaning up worktree leases of runs whose workspace runtime is not cached in memory.
     #[must_use]
     pub fn new(
         max_concurrency: usize,
         db: DaemonDb,
-        worktree_driver: Arc<dyn WorktreeDriver>,
-        asset_store: Arc<dyn AssetStore>,
+        lease_driver: Arc<dyn WorktreeDriver>,
         harness_adapter: Arc<dyn HarnessAdapter>,
     ) -> Self {
         Self {
             max_concurrency: max_concurrency.max(1),
             db,
-            worktree_driver,
-            asset_store,
+            lease_driver,
             harness_adapter,
+            workspace_services: Arc::new(RwLock::new(BTreeMap::new())),
             registry: Arc::new(RwLock::new(RunRegistry::default())),
         }
+    }
+
+    async fn services_for_workspace(
+        &self,
+        workspace: &WorkspacePaths,
+    ) -> (Arc<PersistingAssetStore>, Arc<dyn WorktreeDriver>) {
+        {
+            let cache = self.workspace_services.read().await;
+            if let Some(entry) = cache.get(&workspace.workspace_root) {
+                return (
+                    Arc::clone(&entry.asset_store),
+                    Arc::clone(&entry.worktree_driver),
+                );
+            }
+        }
+        let mut cache = self.workspace_services.write().await;
+        let entry = cache
+            .entry(workspace.workspace_root.clone())
+            .or_insert_with(|| {
+                let asset_store = Arc::new(PersistingAssetStore::new(
+                    &workspace.assets,
+                    self.db.clone(),
+                ));
+                let worktree_driver: Arc<dyn WorktreeDriver> = Arc::new(GitWorktreeDriver::new(
+                    self.db.pool().clone(),
+                    Arc::clone(&asset_store) as Arc<dyn AssetStore>,
+                ));
+                WorkspaceServices {
+                    asset_store,
+                    worktree_driver,
+                }
+            });
+        (
+            Arc::clone(&entry.asset_store),
+            Arc::clone(&entry.worktree_driver),
+        )
+    }
+
+    /// Validates `workspace_root` and returns the cached [`PersistingAssetStore`] rooted at
+    /// `<workspace>/.prometheon/assets`.
+    pub async fn asset_store_for_workspace(
+        &self,
+        workspace_root: &Path,
+    ) -> Result<Arc<PersistingAssetStore>, DaemonError> {
+        let workspace = validate_workspace_dir(workspace_root).await?;
+        let (asset_store, _) = self.services_for_workspace(&workspace).await;
+        Ok(asset_store)
+    }
+
+    async fn persisted_workspace_roots(&self) -> Result<Vec<PathBuf>, DaemonError> {
+        let mut raw_paths = BTreeSet::new();
+        for root in sqlx::query_scalar::<_, String>("SELECT root_path FROM projects")
+            .fetch_all(self.db.pool())
+            .await?
+        {
+            raw_paths.insert(PathBuf::from(root));
+        }
+        for raw_json in sqlx::query_scalar::<_, String>("SELECT flow_snapshot_json FROM runs")
+            .fetch_all(self.db.pool())
+            .await?
+        {
+            let Ok(flow) = serde_json::from_str::<FlowGraph>(&raw_json) else {
+                continue;
+            };
+            for node in &flow.nodes {
+                if let NodeKind::Input {
+                    value: FlowValue::Workspace(snap),
+                } = &node.kind
+                {
+                    raw_paths.insert(snap.repo_root.clone());
+                }
+            }
+        }
+        let mut canonical_roots = Vec::new();
+        let mut seen = BTreeSet::new();
+        for raw in raw_paths {
+            if is_blank_or_relative_path(&raw) {
+                continue;
+            }
+            if let Ok(canonical) = tokio::fs::canonicalize(&raw).await
+                && seen.insert(canonical.clone())
+            {
+                canonical_roots.push(canonical);
+            }
+        }
+        Ok(canonical_roots)
+    }
+
+    /// Read-only lookup resolving a validated BLAKE3 asset blob path either in one explicitly
+    /// named known workspace (`workspace = Some(...)`) or across all known workspaces of running,
+    /// finished, or registered project runs (`workspace = None`).
+    pub async fn resolve_asset_blob_path(
+        &self,
+        hash: &Blake3Hash,
+        workspace: Option<&Path>,
+    ) -> Result<PathBuf, DaemonError> {
+        let valid_hash = validate_blake3_hash(hash)?;
+        let not_found = || {
+            DaemonError::Contract(ContractError::Cas(format!(
+                "asset blob not found: {valid_hash}"
+            )))
+        };
+
+        if let Some(raw_workspace) = workspace {
+            if is_blank_or_relative_path(raw_workspace) {
+                return Err(DaemonError::Contract(ContractError::InvalidInput(format!(
+                    "workspace '{}' must be an explicit absolute directory path",
+                    raw_workspace.display()
+                ))));
+            }
+            let Ok(canonical) = tokio::fs::canonicalize(raw_workspace).await else {
+                return Err(not_found());
+            };
+            let is_cached = self.workspace_services.read().await.contains_key(&canonical);
+            let is_known = is_cached
+                || self
+                    .persisted_workspace_roots()
+                    .await?
+                    .iter()
+                    .any(|known| known == &canonical);
+            if !is_known {
+                return Err(not_found());
+            }
+            return lookup_blob_in_workspace(&canonical, hash)
+                .await
+                .ok_or_else(not_found);
+        }
+
+        let cached_roots: Vec<PathBuf> = {
+            let cache = self.workspace_services.read().await;
+            cache.keys().cloned().collect()
+        };
+        for root in &cached_roots {
+            if let Some(path) = lookup_blob_in_workspace(root, hash).await {
+                return Ok(path);
+            }
+        }
+
+        let checked: BTreeSet<PathBuf> = cached_roots.into_iter().collect();
+        for root in self.persisted_workspace_roots().await? {
+            if checked.contains(&root) {
+                continue;
+            }
+            if let Some(path) = lookup_blob_in_workspace(&root, hash).await {
+                return Ok(path);
+            }
+        }
+
+        Err(not_found())
     }
 
     /// Validates `flow` and its explicit workspace folder, persists a `Queued` snapshot, spawns
@@ -799,13 +981,16 @@ impl RunManager {
             Arc::clone(&history),
         ));
 
+        validate_flow(&flow).map_err(DaemonError::Validation)?;
+        let (asset_store, worktree_driver) = self.services_for_workspace(&workspace).await;
+
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
                 max_concurrency: self.max_concurrency,
             },
             CoordinatorServices {
-                worktree_driver: Arc::clone(&self.worktree_driver),
-                asset_store: Arc::clone(&self.asset_store),
+                worktree_driver: Arc::clone(&worktree_driver),
+                asset_store: asset_store as Arc<dyn AssetStore>,
                 harness_adapter,
                 event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
             },
@@ -835,6 +1020,7 @@ impl RunManager {
                     history,
                     done_rx,
                     active: Arc::clone(&active),
+                    worktree_driver: Arc::clone(&worktree_driver),
                 },
             );
         }
@@ -846,7 +1032,6 @@ impl RunManager {
         };
 
         let db = self.db.clone();
-        let worktree_driver = Arc::clone(&self.worktree_driver);
         let registry = Arc::clone(&self.registry);
 
         tokio::spawn(async move {
@@ -952,15 +1137,16 @@ impl RunManager {
                     h.cancel.clone(),
                     h.done_rx.clone(),
                     h.active.load(Ordering::SeqCst),
+                    Arc::clone(&h.worktree_driver),
                 )
             })
         };
 
-        let Some((cancel_token, mut done_rx, was_active)) = active_entry else {
+        let Some((cancel_token, mut done_rx, was_active, worktree_driver)) = active_entry else {
             if !self.db.run_exists(run_id).await? {
                 return Err(DaemonError::NotFound(format!("run '{run_id}' not found")));
             }
-            sweep_leases_for_run(&self.db, self.worktree_driver.as_ref(), run_id).await;
+            sweep_leases_for_run(&self.db, self.lease_driver.as_ref(), run_id).await;
             return Ok(CancelRunResponse {
                 run_id: run_id.clone(),
                 cancelled: false,
@@ -968,7 +1154,7 @@ impl RunManager {
         };
 
         if !was_active {
-            sweep_leases_for_run(&self.db, self.worktree_driver.as_ref(), run_id).await;
+            sweep_leases_for_run(&self.db, worktree_driver.as_ref(), run_id).await;
             return Ok(CancelRunResponse {
                 run_id: run_id.clone(),
                 cancelled: false,
@@ -983,7 +1169,7 @@ impl RunManager {
         )
         .await;
 
-        sweep_leases_for_run(&self.db, self.worktree_driver.as_ref(), run_id).await;
+        sweep_leases_for_run(&self.db, worktree_driver.as_ref(), run_id).await;
 
         Ok(CancelRunResponse {
             run_id: run_id.clone(),
@@ -1017,26 +1203,38 @@ impl RunManager {
 
     /// Cancels every currently active run and waits briefly for cleanup during daemon shutdown.
     pub async fn cancel_all_active(&self) {
-        let active_handles: Vec<(RunId, CancellationToken, watch::Receiver<bool>)> = {
+        struct ActiveCancelTarget {
+            run_id: RunId,
+            cancel: CancellationToken,
+            done_rx: watch::Receiver<bool>,
+            worktree_driver: Arc<dyn WorktreeDriver>,
+        }
+
+        let active_handles: Vec<ActiveCancelTarget> = {
             let reg = self.registry.read().await;
             reg.handles
                 .iter()
                 .filter(|(_, handle)| handle.active.load(Ordering::SeqCst))
-                .map(|(id, handle)| (id.clone(), handle.cancel.clone(), handle.done_rx.clone()))
+                .map(|(id, handle)| ActiveCancelTarget {
+                    run_id: id.clone(),
+                    cancel: handle.cancel.clone(),
+                    done_rx: handle.done_rx.clone(),
+                    worktree_driver: Arc::clone(&handle.worktree_driver),
+                })
                 .collect()
         };
 
-        for (_, token, _) in &active_handles {
-            token.cancel();
+        for target in &active_handles {
+            target.cancel.cancel();
         }
 
-        for (run_id, _, mut done_rx) in active_handles {
+        for mut target in active_handles {
             let _ = tokio::time::timeout(
                 Duration::from_millis(CANCEL_WAIT_TIMEOUT_MS),
-                done_rx.wait_for(|finished| *finished),
+                target.done_rx.wait_for(|finished| *finished),
             )
             .await;
-            sweep_leases_for_run(&self.db, self.worktree_driver.as_ref(), &run_id).await;
+            sweep_leases_for_run(&self.db, target.worktree_driver.as_ref(), &target.run_id).await;
         }
     }
 }
