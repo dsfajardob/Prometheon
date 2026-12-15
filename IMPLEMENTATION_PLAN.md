@@ -73,18 +73,18 @@ feat/002-unified-flow-interactions   (base; never committed to directly, never m
 └─ epic/E00-foundation               (plan, orchestration tooling, core contracts)
    └─ epic/<next epic> …             (STACK: each epic branch starts at the tip of the previous one)
       ├─ feature/<EPIC>-<FTR>        (from its epic branch)
-      │  └─ task/<FTR>-<nn>-<slug>   (from its feature branch, one worktree per task)
+      │  └─ task/<task id>           (from its feature branch, one worktree per task: .worktrees/<task id>)
 ```
 
 - **Stacked epics.** Epics are built in the order of §6. Each epic branch is created from the tip of the previous epic branch, so later epics build on earlier ones and the whole build is one linear, reviewable sequence. The main checkout always sits on the current (latest) epic branch, which therefore always carries the newest version of this file.
 - A feature whose hard dependency lives in a later epic is scheduled inside that later epic's branch window and merged there; §3 records the re-homing.
 - **Merge gate, task → feature** (orchestrator decides):
-  1. `gate.sh <worktree>` passes (`--rust` when Rust changed).
-  2. Opus review with `ponytail-review` on `git diff <feature-branch>...<task-branch>`; hard constraints HC1–HC7 checked explicitly.
+  1. `gate.sh <worktree>` exits 0 (`--rust` when the diff touches `crates/` or `bindings.ts`). The orchestrator runs it again itself and acts on the exit status, never on filtered output.
+  2. Opus review with `ponytail-review` on `git diff <feature-branch>...<task-branch>`; hard constraints HC1–HC8 checked explicitly.
   3. UI diff: frontend design skills applied (§1.5), with before/after screenshots when a screen changed.
   4. Findings go back to the same Antigravity model as a fix brief. Only what changed is re-reviewed.
-  5. `git merge --no-ff` into the feature branch; delete the task branch and its worktree.
-- **Feature → epic:** all tasks merged, `gate.sh` on the feature branch, then `git merge --no-ff` into the epic branch. Update §7 and commit this file.
+  5. `git merge --no-ff` into the feature branch; delete the task branch, its worktree and `target/wt-<task id>`.
+- **Feature → epic:** all tasks merged, `gate.sh` on the feature branch, an Opus review of the whole feature diff that looks only at consistency across its tasks, then `git merge --no-ff` into the epic branch. Update §7 and commit this file. A feature may be merged into the epic before all its tasks are done when later features need its finished part; the rest follows the same way.
 - **Epic close:** `ponytail-audit` on the packages/crates the epic touched, full `gate.sh --rust`, fix or log findings, then create the next epic branch from this tip.
 - Never force-push, never rewrite history, never touch `main`, never delete anything outside the repo.
 
