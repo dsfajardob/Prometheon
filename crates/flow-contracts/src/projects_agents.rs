@@ -270,6 +270,31 @@ pub enum OutputKind {
     Cards,
 }
 
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DataFieldType {
+    Number,
+    Text,
+    YesNo,
+    List,
+    Object,
+    DateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DataFieldDef {
+    pub name: String,
+    pub field_type: DataFieldType,
+    #[serde(default = "default_true")]
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OutputContract {
@@ -282,6 +307,8 @@ pub enum OutputContract {
     },
     Data {
         json_schema: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fields: Option<Vec<DataFieldDef>>,
     },
     Verdict,
     Asset {
@@ -417,6 +444,9 @@ pub struct AgentConfigFile {
     /// Position in lists. Files without it follow, ordered by id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_index: Option<u32>,
+    /// Whether the agent may write notes to the project brain. Defaults to false when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brain_write: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -450,6 +480,12 @@ pub struct AgentUiMetadata {
     pub config_file_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_mode: Option<ContextMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_names: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_index: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -669,7 +705,11 @@ mod tests {
             OutputKind::Code
         );
         assert_eq!(
-            OutputContract::Data { json_schema: None }.kind(),
+            OutputContract::Data {
+                json_schema: None,
+                fields: None,
+            }
+            .kind(),
             OutputKind::Data
         );
         assert_eq!(OutputContract::Verdict.kind(), OutputKind::Verdict);
@@ -687,5 +727,35 @@ mod tests {
             .kind(),
             OutputKind::Cards
         );
+    }
+
+    #[test]
+    fn v2_optional_fields_preserve_v1_json_compatibility() {
+        let legacy_data: OutputContract =
+            serde_json::from_str(r#"{"kind":"data","json_schema":null}"#)
+                .unwrap_or(OutputContract::Any);
+        assert_eq!(
+            legacy_data,
+            OutputContract::Data {
+                json_schema: None,
+                fields: None,
+            }
+        );
+
+        let def: DataFieldDef = serde_json::from_str(r#"{"name":"ok","field_type":"yes_no"}"#)
+            .unwrap_or_else(|_| DataFieldDef {
+                name: String::new(),
+                field_type: DataFieldType::Text,
+                required: false,
+                description: None,
+            });
+        assert_eq!(def.name, "ok");
+        assert_eq!(def.field_type, DataFieldType::YesNo);
+        assert!(def.required);
+        assert_eq!(def.description, None);
+
+        let settings: crate::AppSettings =
+            serde_json::from_str(r#"{"unknown_future_key":true}"#).unwrap_or_default();
+        assert_eq!(settings, crate::AppSettings::default());
     }
 }

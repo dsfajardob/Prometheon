@@ -375,6 +375,7 @@ fn make_custom_agent_config(agent_id: &str, name: &str) -> AgentConfigFile {
         context_mode: None,
         env_names: None,
         sort_index: None,
+        brain_write: None,
     }
 }
 

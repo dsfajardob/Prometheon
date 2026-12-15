@@ -156,6 +156,7 @@ pub fn export_agent_config_file(
         context_mode: None,
         env_names: None,
         sort_index: None,
+        brain_write: None,
     })
 }
 
@@ -262,6 +263,9 @@ pub fn agent_profile_from_config_file(
             harness_class: Some(expected_harness_class.to_owned()),
             config_file_path,
             capabilities: Some(resolved_capabilities),
+            context_mode: None,
+            env_names: None,
+            sort_index: None,
         }),
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,

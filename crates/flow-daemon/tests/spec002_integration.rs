@@ -1364,7 +1364,10 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
                 effort: Some("low"),
                 system_prompt: "Help",
                 main_prompt: "{{brief}}",
-                output_contract: OutputContract::Data { json_schema: None },
+                output_contract: OutputContract::Data {
+                    json_schema: None,
+                    fields: None,
+                },
             }
             .into_request(),
         )?),
