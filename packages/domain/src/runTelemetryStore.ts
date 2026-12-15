@@ -30,6 +30,7 @@ interface RunTelemetryData {
   readonly activeRunId: RunId | null;
   readonly runStatus: RunStatus | null;
   readonly runError: string | null;
+  readonly lastSeq: number;
   readonly totalTokens: TokenUsage;
   readonly nodesById: Readonly<Record<string, NodeRuntimeState>>;
   readonly logsByNodeId: Readonly<Record<string, readonly LogLineEntry[]>>;
@@ -41,6 +42,7 @@ export interface RunTelemetryStoreState {
   readonly activeRunId: RunId | null;
   readonly runStatus: RunStatus | null;
   readonly runError: string | null;
+  readonly lastSeq: number;
   readonly totalTokens: TokenUsage;
   readonly nodesById: Readonly<Record<string, NodeRuntimeState>>;
   readonly logsByNodeId: Readonly<Record<string, readonly LogLineEntry[]>>;
@@ -48,7 +50,7 @@ export interface RunTelemetryStoreState {
   readonly wsState: WebSocketConnectionState;
   readonly beginRun: (runId: RunId) => void;
   readonly setWsState: (wsState: WebSocketConnectionState) => void;
-  readonly applyRunEvent: (event: RunEvent) => void;
+  readonly applyRunEvent: (event: RunEvent, seq?: number) => void;
   readonly hydrateRunDetails: (details: RunDetailsResponse) => void;
   readonly reset: () => void;
 }
@@ -65,6 +67,7 @@ function createInitialData(): RunTelemetryData {
     activeRunId: null,
     runStatus: null,
     runError: null,
+    lastSeq: 0,
     totalTokens: { ...ZERO_TOKENS },
     nodesById: {},
     logsByNodeId: {},
@@ -344,6 +347,7 @@ export const useRunTelemetryStore: UseBoundStore<
       activeRunId: runId,
       runStatus: 'Queued',
       runError: null,
+      lastSeq: 0,
       totalTokens: { ...ZERO_TOKENS },
       nodesById: {},
       logsByNodeId: {},
@@ -355,10 +359,24 @@ export const useRunTelemetryStore: UseBoundStore<
     set({ wsState });
   },
 
-  applyRunEvent(event: RunEvent): void {
+  applyRunEvent(event: RunEvent, seq?: number): void {
     set((state) => {
+      if (
+        seq !== undefined &&
+        Number.isInteger(seq) &&
+        seq > 0 &&
+        seq <= state.lastSeq
+      ) {
+        return state;
+      }
       const patch = computeRunEventPatch(state, event);
-      return patch === null ? state : patch;
+      if (patch === null) {
+        return state;
+      }
+      if (seq !== undefined && Number.isInteger(seq) && seq > state.lastSeq) {
+        return { ...patch, lastSeq: seq };
+      }
+      return patch;
     });
   },
 
@@ -387,6 +405,7 @@ export const useRunTelemetryStore: UseBoundStore<
         activeRunId: details.summary.run_id,
         runStatus: details.summary.status,
         runError: sameRun ? state.runError : null,
+        lastSeq: sameRun ? state.lastSeq : 0,
         totalTokens: {
           input_tokens: details.summary.total_tokens.input_tokens,
           output_tokens: details.summary.total_tokens.output_tokens,

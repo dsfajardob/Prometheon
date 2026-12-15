@@ -11,6 +11,7 @@ pub mod agent_configs;
 pub mod db;
 pub mod definitions;
 pub mod error;
+pub mod event_store;
 pub mod flow_configs;
 pub mod folder_probe;
 pub mod fs_browse;
@@ -33,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use db::{DaemonDb, PersistingAssetStore, WorkspaceDb};
 pub use error::{DaemonError, Spec002ApiError};
+pub use event_store::WorkspaceEventStore;
 pub use folder_probe::{
     FolderInspection, atomic_write_spec_to_project, detect_git_branch, inspect_folder,
     inspect_folder_for_field, probe_existing_folder_status,

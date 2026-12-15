@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -19,7 +20,7 @@ use sqlx::{
     },
 };
 
-use crate::error::DaemonError;
+use crate::{error::DaemonError, event_store::WorkspaceEventStore};
 
 const DB_FILENAME: &str = "state.db";
 const DEFAULT_MAX_CONNECTIONS: u32 = 8;
@@ -275,6 +276,7 @@ impl DaemonDb {
 #[derive(Clone, Debug)]
 pub struct WorkspaceDb {
     pool: SqlitePool,
+    event_store: Arc<WorkspaceEventStore>,
 }
 
 impl WorkspaceDb {
@@ -291,13 +293,20 @@ impl WorkspaceDb {
         )
         .await?;
         run_workspace_migrations(&pool).await?;
-        Ok(Self { pool })
+        let event_store = Arc::new(WorkspaceEventStore::new(pool.clone()));
+        Ok(Self { pool, event_store })
     }
 
     /// Returns a reference to the underlying `SqlitePool`.
     #[must_use]
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// Returns the workspace's durable [`WorkspaceEventStore`].
+    #[must_use]
+    pub fn event_store(&self) -> &Arc<WorkspaceEventStore> {
+        &self.event_store
     }
 
     /// Inserts a new run snapshot row and initializes `Pending` rows in `node_runs` for all nodes.
@@ -337,7 +346,7 @@ impl WorkspaceDb {
                     run_id, node_id, status, iteration, input_tokens, output_tokens,
                     quota_json, break_reason_json, outputs_json, log_asset_json, error
                  ) VALUES (?1, ?2, ?3, 0, 0, 0, ?4, NULL, ?5, NULL, NULL)
-                 ON CONFLICT(run_id, node_id) DO NOTHING",
+                 ON CONFLICT(run_id, node_id, iteration) DO NOTHING",
             )
             .bind(run_id.as_str())
             .bind(node.id.as_str())
@@ -434,9 +443,8 @@ impl WorkspaceDb {
                 run_id, node_id, status, iteration, input_tokens, output_tokens,
                 quota_json, break_reason_json, outputs_json, log_asset_json, error
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-             ON CONFLICT(run_id, node_id) DO UPDATE SET
+             ON CONFLICT(run_id, node_id, iteration) DO UPDATE SET
                 status = excluded.status,
-                iteration = excluded.iteration,
                 input_tokens = excluded.input_tokens,
                 output_tokens = excluded.output_tokens,
                 quota_json = excluded.quota_json,
@@ -483,11 +491,16 @@ impl WorkspaceDb {
         let summary = row_to_run_summary(&run_row)?;
 
         let node_rows = sqlx::query(
-            "SELECT node_id, status, iteration, input_tokens, output_tokens,
-                    quota_json, break_reason_json, outputs_json, log_asset_json, error
-             FROM node_runs
-             WHERE run_id = ?1
-             ORDER BY node_id ASC",
+            "SELECT nr.node_id, nr.status, nr.iteration, totals.input_tokens, totals.output_tokens,
+                    nr.quota_json, nr.break_reason_json, nr.outputs_json, nr.log_asset_json, nr.error
+             FROM node_runs nr
+             JOIN (
+                 SELECT node_id, MAX(iteration) AS max_iter,
+                        SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens
+                 FROM node_runs WHERE run_id = ?1 GROUP BY node_id
+             ) totals ON totals.node_id = nr.node_id AND totals.max_iter = nr.iteration
+             WHERE nr.run_id = ?1
+             ORDER BY nr.node_id ASC",
         )
         .bind(run_id.as_str())
         .fetch_all(&self.pool)
@@ -585,8 +598,64 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
         .execute(pool)
         .await?;
 
+    migrate_node_runs_primary_key(pool).await?;
+
     init_worktree_leases_schema(pool).await?;
 
+    Ok(())
+}
+
+async fn migrate_node_runs_primary_key(pool: &SqlitePool) -> Result<(), DaemonError> {
+    let iteration_pk: Option<i64> = sqlx::query_scalar(
+        "SELECT pk FROM pragma_table_info('node_runs') WHERE name = 'iteration'",
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    if iteration_pk != Some(0) {
+        return Ok(());
+    }
+
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "CREATE TABLE node_runs_v2 (
+            run_id TEXT NOT NULL,
+            node_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            iteration INTEGER NOT NULL,
+            input_tokens INTEGER NOT NULL DEFAULT 0,
+            output_tokens INTEGER NOT NULL DEFAULT 0,
+            quota_json TEXT NOT NULL,
+            break_reason_json TEXT,
+            outputs_json TEXT NOT NULL,
+            log_asset_json TEXT,
+            error TEXT,
+            PRIMARY KEY (run_id, node_id, iteration)
+        )",
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO node_runs_v2 (
+            run_id, node_id, status, iteration, input_tokens, output_tokens,
+            quota_json, break_reason_json, outputs_json, log_asset_json, error
+         )
+         SELECT
+            run_id, node_id, status, iteration, input_tokens, output_tokens,
+            quota_json, break_reason_json, outputs_json, log_asset_json, error
+         FROM node_runs",
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("DROP TABLE node_runs")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("ALTER TABLE node_runs_v2 RENAME TO node_runs")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -871,6 +940,110 @@ mod tests {
             .await?;
         let fetched = ws_db.get_asset_metadata(&handle.hash).await?;
         assert_eq!(fetched, Some(handle));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn migrates_legacy_node_runs_in_place_and_keeps_each_iteration()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ws_tmp = TempDir::new()?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        if let Some(parent) = store_path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+
+        // Simulate a workspace store created before FND-40: old `(run_id, node_id)` PK and no `events` table.
+        let legacy_pool = connect_wal_pool(&store_path, 1, None).await?;
+        sqlx::raw_sql(
+            "CREATE TABLE runs (
+                id TEXT PRIMARY KEY,
+                flow_id TEXT NOT NULL,
+                flow_snapshot_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                started_at_ms INTEGER NOT NULL,
+                finished_at_ms INTEGER,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                error TEXT
+             );
+             CREATE TABLE node_runs (
+                run_id TEXT NOT NULL,
+                node_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                iteration INTEGER NOT NULL,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                quota_json TEXT NOT NULL,
+                break_reason_json TEXT,
+                outputs_json TEXT NOT NULL,
+                log_asset_json TEXT,
+                error TEXT,
+                PRIMARY KEY (run_id, node_id)
+             );
+             INSERT INTO runs VALUES ('run-legacy', 'flow-1', '{}', 'Succeeded', 100, 200, 50, 25, NULL);
+             INSERT INTO node_runs VALUES ('run-legacy', 'worker', 'Succeeded', 1, 50, 25, '\"Healthy\"', NULL, '{\"out\":{\"Text\":\"iter1\"}}', NULL, NULL);",
+        )
+        .execute(&legacy_pool)
+        .await?;
+        legacy_pool.close().await;
+
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        let events_table_present: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'events'",
+        )
+        .fetch_one(ws_db.pool())
+        .await?;
+        assert_eq!(events_table_present, 1);
+
+        let run_id = RunId::from("run-legacy");
+        ws_db
+            .upsert_node_run(
+                &run_id,
+                &NodeExecutionSnapshot {
+                    node_id: NodeId::from("worker"),
+                    status: NodeRunStatus::Succeeded,
+                    iteration: 2,
+                    token_usage: TokenUsage {
+                        input_tokens: 70,
+                        output_tokens: 35,
+                    },
+                    quota_status: QuotaStatus::Healthy,
+                    break_reason: None,
+                    outputs: BTreeMap::from([(
+                        PortId::from("out"),
+                        FlowValue::Text("iter2".to_owned()),
+                    )]),
+                    log_asset: None,
+                    error: None,
+                },
+            )
+            .await?;
+
+        let stored_iters: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT iteration, input_tokens FROM node_runs WHERE run_id = 'run-legacy' AND node_id = 'worker' ORDER BY iteration ASC",
+        )
+        .fetch_all(ws_db.pool())
+        .await?;
+        assert_eq!(stored_iters, vec![(1, 50), (2, 70)]);
+
+        let details = ws_db
+            .get_run_details(&run_id)
+            .await?
+            .ok_or("missing run-legacy details")?;
+        assert_eq!(details.nodes.len(), 1);
+        assert_eq!(details.nodes[0].iteration, 2);
+        assert_eq!(
+            details.nodes[0].token_usage,
+            TokenUsage {
+                input_tokens: 120,
+                output_tokens: 60,
+            }
+        );
+        assert_eq!(
+            details.nodes[0].outputs.get(&PortId::from("out")),
+            Some(&FlowValue::Text("iter2".to_owned()))
+        );
 
         Ok(())
     }
