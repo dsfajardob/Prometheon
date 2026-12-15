@@ -2,7 +2,7 @@ use flow_contracts::{
     AgentInvocation, CliHarnessBackend, CliProviderId, HarnessCommandLine, HarnessCommandSpec,
 };
 
-use super::{command_spec, impl_cli_harness_backend, push_optional_flags};
+use super::{impl_cli_harness_backend, push_optional_flags};
 
 /// Concrete `CliHarnessBackend` implementation for Claude Code (`claude`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,50 +36,7 @@ impl_cli_harness_backend! {
         }
 
         fn supported_commands(&self) -> Vec<HarnessCommandSpec> {
-            vec![
-                command_spec(
-                    "/status",
-                    "Session & Auth Status",
-                    "Inspect active Claude Code session, model, and subscription status",
-                    "claude status",
-                    true,
-                ),
-                command_spec(
-                    "/usage",
-                    "Usage & Rate Windows",
-                    "Show current Claude subscription usage and rolling limits",
-                    "claude usage",
-                    true,
-                ),
-                command_spec(
-                    "/cost",
-                    "Session Token Cost",
-                    "Display token usage breakdown for the active session",
-                    "claude cost",
-                    true,
-                ),
-                command_spec(
-                    "/doctor",
-                    "Environment Doctor",
-                    "Run Claude Code host environment and CLI health diagnostics",
-                    "claude doctor",
-                    true,
-                ),
-                command_spec(
-                    "/compact",
-                    "Compact Context",
-                    "Summarize and compact the active conversation window",
-                    "claude compact",
-                    true,
-                ),
-                command_spec(
-                    "/mcp",
-                    "MCP Servers",
-                    "Inspect connected Model Context Protocol servers",
-                    "claude mcp list",
-                    true,
-                ),
-            ]
+            Vec::new()
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {

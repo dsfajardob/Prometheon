@@ -14,6 +14,7 @@ import type {
   EffortLevel,
   ExecuteHarnessCommandRequest,
   ExecuteHarnessCommandResponse,
+  HarnessClassDescriptor,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -246,7 +247,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
 
     // Add fallback chip + custom fallback + Also when it judges
     fireEvent.click(
-      screen.getByRole('button', { name: /Claude Haiku 5\.5 \(plan\)/ }),
+      screen.getByRole('button', { name: /Claude Haiku 4\.5/ }),
     );
     fireEvent.click(screen.getByTestId('agent-fallback-add-btn'));
     fireEvent.change(screen.getByTestId('agent-fallback-custom-input'), {
@@ -299,7 +300,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
         icon_color: 'emerald',
         brain_write: true,
         stop_on_repeat: false,
-        fallback_models: ['Claude Haiku 5.5 (plan)', 'local-coder-7b'],
+        fallback_models: ['Claude Haiku 4.5', 'local-coder-7b'],
         fallback_when_judging: true,
         quota_windows: agent.ui_meta?.quota_windows ?? [],
       });
@@ -430,12 +431,46 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
       executed_at_utc_ms: 1735689600000,
     }));
 
+    const harnessDescriptors: readonly HarnessClassDescriptor[] = [
+      {
+        provider: 'Antigravity',
+        class_name: 'AntigravityHarness',
+        display_name: 'Antigravity',
+        binary_name: 'agy',
+        capabilities: ['raw-cli', 'slash-commands', 'nano-banana'],
+        commands: [
+          {
+            command: '/status',
+            label: 'Session & Quota Status',
+            description: 'Inspect active Antigravity workspace status.',
+            cli_args_preview: 'agy status',
+            supports_inline_run: true,
+          },
+          {
+            command: '/usage',
+            label: 'Usage & Rolling Windows',
+            description: 'Show Antigravity usage windows.',
+            cli_args_preview: 'agy usage',
+            supports_inline_run: true,
+          },
+          {
+            command: '/nano-banana',
+            label: 'Nano Banana Asset Gen',
+            description: 'Generate visual assets via Nano Banana.',
+            cli_args_preview: 'agy --skill image-generator',
+            supports_inline_run: true,
+          },
+        ],
+      },
+    ];
+
     const { rerender } = render(
       <InsideAgentEditor
         agent={nanoArtist}
         providers={providers}
         existingAgents={[nanoArtist]}
         configDocument={configDoc}
+        harnessDescriptors={harnessDescriptors}
         onExecuteHarnessCommand={onExecuteHarnessCommand}
         onSubmit={vi.fn<
           (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
@@ -522,6 +557,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
         agent={rawAgy}
         providers={providers}
         existingAgents={[rawAgy]}
+        harnessDescriptors={harnessDescriptors}
         onSubmit={vi.fn<
           (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
         >()}

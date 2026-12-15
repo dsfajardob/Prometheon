@@ -614,236 +614,6 @@ export function getHarnessClassNameForProvider(provider: CliProviderId): string 
   }
 }
 
-export function getPersonalizedCommandsForProvider(
-  provider: CliProviderId,
-): readonly HarnessCommandSpec[] {
-  switch (provider) {
-    case 'Antigravity':
-      return [
-        {
-          command: '/status',
-          label: 'Status',
-          description:
-            'Show active Antigravity session, model, and workspace state.',
-          cli_args_preview: 'status --json',
-          supports_inline_run: true,
-        },
-        {
-          command: '/usage',
-          label: 'Usage',
-          description:
-            'Inspect Antigravity plan quota windows and token consumption.',
-          cli_args_preview: 'usage --json',
-          supports_inline_run: true,
-        },
-        {
-          command: '/nano-banana',
-          label: 'Nano Banana',
-          description:
-            'Invoke Nano Banana image/asset generation pipeline via agy.',
-          cli_args_preview: '--nano-banana --prompt "..."',
-          supports_inline_run: true,
-        },
-        {
-          command: '/compact',
-          label: 'Compact',
-          description: 'Summarize and compact active conversation context.',
-          cli_args_preview: '--command /compact',
-          supports_inline_run: true,
-        },
-        {
-          command: '/plan',
-          label: 'Plan',
-          description:
-            'Switch into step-by-step planning mode before editing.',
-          cli_args_preview: '--command /plan',
-          supports_inline_run: true,
-        },
-        {
-          command: '/boost',
-          label: 'Boost',
-          description:
-            'Enable deep reasoning & multi-perspective verification.',
-          cli_args_preview: '--command /boost',
-          supports_inline_run: true,
-        },
-      ];
-    case 'ClaudeCode':
-      return [
-        {
-          command: '/status',
-          label: 'Status',
-          description:
-            'Check Claude Code CLI session, git branch, and active model.',
-          cli_args_preview: '--print "/status"',
-          supports_inline_run: true,
-        },
-        {
-          command: '/usage',
-          label: 'Usage',
-          description:
-            'Inspect Claude subscription 5-hour and weekly quota windows.',
-          cli_args_preview: '--print "/usage"',
-          supports_inline_run: true,
-        },
-        {
-          command: '/cost',
-          label: 'Cost',
-          description:
-            'Show token and session usage breakdown for the current run.',
-          cli_args_preview: '--print "/cost"',
-          supports_inline_run: true,
-        },
-        {
-          command: '/doctor',
-          label: 'Doctor',
-          description:
-            'Verify local Claude Code CLI installation and host environment.',
-          cli_args_preview: 'doctor',
-          supports_inline_run: true,
-        },
-        {
-          command: '/compact',
-          label: 'Compact',
-          description:
-            'Compact conversation history to free up context budget.',
-          cli_args_preview: '--print "/compact"',
-          supports_inline_run: true,
-        },
-      ];
-    case 'Codex':
-      return [
-        {
-          command: '/status',
-          label: 'Status',
-          description:
-            'Show Codex CLI workspace status and active model profile.',
-          cli_args_preview: 'exec "/status"',
-          supports_inline_run: true,
-        },
-        {
-          command: '/usage',
-          label: 'Usage',
-          description:
-            'Check Codex subscription rate limits and remaining quota.',
-          cli_args_preview: 'exec "/usage"',
-          supports_inline_run: true,
-        },
-        {
-          command: '/diff',
-          label: 'Diff',
-          description: 'Inspect staged and unstaged worktree diff summary.',
-          cli_args_preview: 'exec "/diff"',
-          supports_inline_run: true,
-        },
-        {
-          command: '/approvals',
-          label: 'Approvals',
-          description:
-            'Inspect host command approval mode for Codex execution.',
-          cli_args_preview: 'exec "/approvals"',
-          supports_inline_run: true,
-        },
-        {
-          command: '/compact',
-          label: 'Compact',
-          description: 'Compact active Codex session transcript.',
-          cli_args_preview: 'exec "/compact"',
-          supports_inline_run: true,
-        },
-      ];
-    case 'Pi':
-      return [
-        {
-          command: '/status',
-          label: 'Status',
-          description: 'Check Pi harness session and active model state.',
-          cli_args_preview: '--command /status',
-          supports_inline_run: true,
-        },
-        {
-          command: '/usage',
-          label: 'Usage',
-          description: 'Inspect Pi session token and subscription usage.',
-          cli_args_preview: '--command /usage',
-          supports_inline_run: true,
-        },
-        {
-          command: '/model',
-          label: 'Model',
-          description:
-            'Inspect or switch the active model configured for Pi.',
-          cli_args_preview: '--command /model',
-          supports_inline_run: true,
-        },
-        {
-          command: '/session',
-          label: 'Session',
-          description: 'Print Pi session metadata and checkpoint status.',
-          cli_args_preview: '--command /session',
-          supports_inline_run: true,
-        },
-      ];
-    case 'OpenCode':
-      return [
-        {
-          command: '/status',
-          label: 'Status',
-          description: 'Check OpenCode CLI session and active provider state.',
-          cli_args_preview: 'status',
-          supports_inline_run: true,
-        },
-        {
-          command: '/usage',
-          label: 'Usage',
-          description: 'Inspect OpenCode token and quota consumption.',
-          cli_args_preview: 'usage',
-          supports_inline_run: true,
-        },
-        {
-          command: '/models',
-          label: 'Models',
-          description: 'List models available via your host OpenCode session.',
-          cli_args_preview: 'models list',
-          supports_inline_run: true,
-        },
-        {
-          command: '/sessions',
-          label: 'Sessions',
-          description: 'List recent OpenCode host sessions.',
-          cli_args_preview: 'sessions list',
-          supports_inline_run: true,
-        },
-      ];
-    case 'Hermes':
-      return [
-        {
-          command: '/status',
-          label: 'Status',
-          description: 'Show Hermes CLI runtime status and workspace context.',
-          cli_args_preview: 'status',
-          supports_inline_run: true,
-        },
-        {
-          command: '/usage',
-          label: 'Usage',
-          description: 'Inspect Hermes session token usage and quota status.',
-          cli_args_preview: 'usage',
-          supports_inline_run: true,
-        },
-        {
-          command: '/doctor',
-          label: 'Doctor',
-          description: 'Verify Hermes binary health and local environment.',
-          cli_args_preview: 'doctor',
-          supports_inline_run: true,
-        },
-      ];
-    default:
-      return provider satisfies never;
-  }
-}
-
 export function buildPreviewAgentConfigJson(agent: AgentProfile): string {
   const uiMeta = agent.ui_meta ?? null;
   const backingKind = uiMeta?.backing_kind ?? 'ConfigFile';
@@ -924,6 +694,7 @@ export function buildPreviewAgentConfigJson(agent: AgentProfile): string {
 export function runFallbackHarnessCommand(
   agent: AgentProfile,
   command: string,
+  commands: readonly HarnessCommandSpec[] = [],
 ): ExecuteHarnessCommandResponse {
   const provider: CliProviderId =
     agent.runtime.runtime_kind === 'cli_harness'
@@ -933,11 +704,13 @@ export function runFallbackHarnessCommand(
     agent.ui_meta?.harness_class?.trim() ||
     getHarnessClassNameForProvider(provider);
   const binaryName = getDefaultProviderBinaryName(provider);
-  const commands = getPersonalizedCommandsForProvider(provider);
   const matched = commands.find((item) => item.command === command);
   const invokedCli =
     matched !== undefined
-      ? `${binaryName} ${matched.cli_args_preview}`
+      ? matched.cli_args_preview === binaryName ||
+        matched.cli_args_preview.startsWith(`${binaryName} `)
+        ? matched.cli_args_preview
+        : `${binaryName} ${matched.cli_args_preview}`
       : `${binaryName} ${command}`;
 
   const modelLabel =
@@ -961,9 +734,6 @@ export function runFallbackHarnessCommand(
             })
             .join(' | ')
         : 'No plan usage reported yet.';
-  } else if (command === '/nano-banana') {
-    detailLine =
-      'Nano Banana pipeline ready via AntigravityHarness (agy) — emits Asset deliverables (PNG/WebP/GLB).';
   } else if (matched !== undefined) {
     detailLine = `${matched.label}: ${matched.description}`;
   }

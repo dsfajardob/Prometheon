@@ -18,6 +18,7 @@ import type {
   EffortLevel,
   ExecuteHarnessCommandRequest,
   ExecuteHarnessCommandResponse,
+  HarnessClassDescriptor,
   OutputContract,
   OutputKind,
   PlanQuotaWindow,
@@ -64,7 +65,6 @@ import {
   getCatalogModelsForProvider,
   getDefaultProviderBinaryName,
   getHarnessClassNameForProvider,
-  getPersonalizedCommandsForProvider,
   getSupportedEffortsForModel,
   isSafeRelativePath,
   parseCliProviderId,
@@ -93,13 +93,6 @@ export const AGENT_PROMPT_VARIABLES: readonly string[] = [
 const CUSTOM_MODEL_SENTINEL = '__custom__';
 const DEFAULT_TIMEOUT_SECS = 1800;
 const STRICT_NON_NEG_INT_RE = /^\d+$/;
-
-const DEFAULT_FALLBACK_SUGGESTIONS: readonly string[] = [
-  'Gemini 4 Neon (Medium) (plan)',
-  'Claude Haiku 5.5 (plan)',
-  'GPT-6.2-Sol (plan)',
-  'qwen3.5-4b-agentic-coder-v4-mlx (local)',
-];
 
 const CUSTOM_FRAMEWORK_OPTIONS: readonly NativeSelectOption[] = [
   { value: 'Python', label: 'Python' },
@@ -208,6 +201,7 @@ export interface AgentProfileFormProps {
       ) => Promise<ExecuteHarnessCommandResponse>)
     | undefined;
   readonly configDocument?: AgentConfigFileDocument | null | undefined;
+  readonly harnessDescriptors?: readonly HarnessClassDescriptor[] | undefined;
   readonly availableFallbackModels?: readonly string[] | undefined;
   readonly librarySkills?: readonly AgentNamedItem[] | undefined;
   readonly mcpServers?: readonly AgentNamedItem[] | undefined;
@@ -828,6 +822,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     onDelete,
     onExecuteHarnessCommand,
     configDocument,
+    harnessDescriptors,
     availableFallbackModels,
     librarySkills = [],
     mcpServers = [],
@@ -1345,10 +1340,13 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const quotaWindowsToRender: readonly PlanQuotaWindow[] = values.quotaWindows;
 
   const fallbackSuggestions: readonly string[] = Array.from(
-    new Set([
-      ...(availableFallbackModels ?? []),
-      ...DEFAULT_FALLBACK_SUGGESTIONS,
-    ]),
+    new Set(
+      availableFallbackModels !== undefined
+        ? availableFallbackModels
+        : providers.flatMap((provider) =>
+            provider.catalog_models.map((model) => model.label),
+          ),
+    ),
   ).filter((candidate) => !values.fallbackModels.includes(candidate));
 
   const promptsAreEmpty =
@@ -1381,7 +1379,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
   const personalizedCommands =
     activeProvider !== null
-      ? getPersonalizedCommandsForProvider(activeProvider)
+      ? (harnessDescriptors?.find((desc) => desc.provider === activeProvider)
+          ?.commands ?? [])
       : [];
 
   async function handleRunPersonalizedCommand(command: string): Promise<void> {
@@ -1417,7 +1416,9 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     }
 
     setHarnessCommandError(null);
-    setHarnessCommandOutput(runFallbackHarnessCommand(snapshot, command));
+    setHarnessCommandOutput(
+      runFallbackHarnessCommand(snapshot, command, personalizedCommands),
+    );
   }
 
   const previewConfigJson: string =
@@ -2135,7 +2136,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                     required
                     disabled={submitting}
                     value={values.customModel}
-                    placeholder="e.g. claude-experimental-v2"
+                    placeholder="Enter custom model id"
                     aria-invalid={modelError !== undefined}
                     {...(modelError !== undefined
                       ? { 'aria-describedby': 'agent-custom-model-error' }
@@ -2315,7 +2316,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                   onChange={(event): void => {
                     setCustomFallbackInput(event.currentTarget.value);
                   }}
-                  placeholder="e.g. claude-haiku-4-5"
+                  placeholder="Enter fallback model id"
                   className="h-8 min-w-0 flex-1 rounded-md border border-input bg-field px-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
                 />
                 <Button

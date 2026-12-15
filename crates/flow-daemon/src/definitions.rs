@@ -5,8 +5,14 @@
     clippy::wildcard_enum_match_arm
 )]
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
 
+use flow_contracts::{
+    CatalogModel, EffortLevel, HarnessCommandSpec, HarnessDefinitionFile, HarnessModelDef,
+};
 use serde::de::DeserializeOwned;
 
 mod embedded_fallback {
@@ -192,6 +198,14 @@ pub fn scan_json_defs<T: DeserializeOwned, U>(
     id_of: impl Fn(&T) -> &str,
     validate: impl Fn(T) -> Result<U, String>,
 ) -> Vec<(PathBuf, U, String)> {
+    scan_json_defs_checked(dir, |item| Some(id_of(item)), |_stem, item| validate(item))
+}
+
+fn scan_json_defs_checked<T: DeserializeOwned, U>(
+    dir: &Path,
+    id_of: impl Fn(&T) -> Option<&str>,
+    validate: impl Fn(&str, T) -> Result<U, String>,
+) -> Vec<(PathBuf, U, String)> {
     if !dir.is_dir() {
         return Vec::new();
     }
@@ -200,17 +214,260 @@ pub fn scan_json_defs<T: DeserializeOwned, U>(
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("");
-        let id = id_of(&parsed);
-        if stem != id {
+        if let Some(id) = id_of(&parsed)
+            && stem != id
+        {
             return Err(format!(
                 "file stem '{stem}' does not match definition id '{id}'"
             ));
         }
-        validate(parsed)
+        validate(stem, parsed)
     })
     .into_iter()
     .map(|(file_name, item, raw_json)| (dir.join(file_name), item, raw_json))
     .collect()
+}
+
+/// A validated harness definition together with its merged JSON text (preserving unknown keys).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadedHarnessDefinition {
+    pub definition: HarnessDefinitionFile,
+    pub raw_json: String,
+}
+
+fn validate_harness_definition(def: &HarnessDefinitionFile) -> Result<(), String> {
+    if def.schema_version != 1 {
+        return Err(format!("unsupported harness schema_version {}", def.schema_version));
+    }
+    let id_ok = !def.harness_id.as_str().is_empty()
+        && def
+            .harness_id
+            .as_str()
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !id_ok {
+        return Err(format!("invalid harness_id '{}'", def.harness_id));
+    }
+    if def.harness_class.trim().is_empty()
+        || def.display_name.trim().is_empty()
+        || def.binary_name.trim().is_empty()
+        || def.default_model.as_deref().is_some_and(|m| m.trim().is_empty())
+    {
+        return Err("harness class, display_name, binary_name, and default_model must be non-empty".to_owned());
+    }
+
+    let mut seen_cmds = HashSet::with_capacity(def.commands.len());
+    for cmd in &def.commands {
+        let name = cmd.command.trim();
+        if !name.starts_with('/') || name.len() < 2 || !seen_cmds.insert(name) {
+            return Err(format!("invalid or duplicate command '{}'", cmd.command));
+        }
+        if cmd.label.trim().is_empty()
+            || cmd.description.trim().is_empty()
+            || cmd.output_parser.as_deref().is_some_and(|p| p.trim().is_empty())
+        {
+            return Err(format!("command '{name}' has empty label, description, or output_parser"));
+        }
+    }
+
+    let mut seen_models = HashSet::with_capacity(def.models.len());
+    for model in &def.models {
+        let id = model.id.trim();
+        if id.is_empty() || !seen_models.insert(id) || model.label.trim().is_empty() {
+            return Err(format!("invalid or duplicate model '{}'", model.id));
+        }
+        let mut seen_efforts = HashSet::with_capacity(model.efforts.len());
+        if model.efforts.iter().any(|e| {
+            let t = e.as_str().trim();
+            t.is_empty() || !seen_efforts.insert(t)
+        }) {
+            return Err(format!("model '{id}' has invalid or duplicate effort"));
+        }
+        if let Some(default_effort) = &model.default_effort
+            && !model.efforts.iter().any(|e| e == default_effort)
+        {
+            return Err(format!("model '{id}' default_effort is not in efforts"));
+        }
+        if let Some(p) = &model.price_per_mtok
+            && (!p.input.is_finite()
+                || p.input < 0.0
+                || !p.output.is_finite()
+                || p.output < 0.0
+                || p.cached_input.is_some_and(|v| !v.is_finite() || v < 0.0))
+        {
+            return Err(format!("model '{id}' has invalid price_per_mtok"));
+        }
+    }
+    Ok(())
+}
+
+fn merge_array_by_key(
+    base_items: &mut Vec<serde_json::Value>,
+    overlay_items: Vec<serde_json::Value>,
+    key_field: &str,
+) {
+    for ov_item in overlay_items {
+        if let serde_json::Value::Object(ov_map) = ov_item {
+            let ov_key = ov_map.get(key_field).and_then(serde_json::Value::as_str).map(str::to_owned);
+            if let Some(key_val) = ov_key
+                && let Some(existing) = base_items.iter_mut().find_map(|item| {
+                    let obj = item.as_object_mut()?;
+                    (obj.get(key_field).and_then(serde_json::Value::as_str) == Some(key_val.as_str()))
+                        .then_some(obj)
+                })
+            {
+                merge_json_objects(existing, ov_map, false);
+            } else {
+                base_items.push(serde_json::Value::Object(ov_map));
+            }
+        } else {
+            base_items.push(ov_item);
+        }
+    }
+}
+
+fn merge_json_objects(
+    base: &mut serde_json::Map<String, serde_json::Value>,
+    overlay: serde_json::Map<String, serde_json::Value>,
+    root_level: bool,
+) {
+    for (key, overlay_val) in overlay {
+        if root_level
+            && (key == "models" || key == "commands")
+            && base.get(&key).is_some_and(serde_json::Value::is_array)
+            && let serde_json::Value::Array(ov_arr) = overlay_val
+        {
+            if let Some(serde_json::Value::Array(base_arr)) = base.get_mut(&key) {
+                merge_array_by_key(base_arr, ov_arr, if key == "models" { "id" } else { "command" });
+            }
+        } else if base.get(&key).is_some_and(serde_json::Value::is_object)
+            && let serde_json::Value::Object(ov_obj) = overlay_val
+        {
+            if let Some(serde_json::Value::Object(base_obj)) = base.get_mut(&key) {
+                merge_json_objects(base_obj, ov_obj, false);
+            }
+        } else {
+            base.insert(key, overlay_val);
+        }
+    }
+}
+
+fn parse_validated_harness(
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> Result<HarnessDefinitionFile, String> {
+    let def: HarnessDefinitionFile = serde_json::from_value(serde_json::Value::Object(map.clone()))
+        .map_err(|err| format!("invalid harness definition schema: {err}"))?;
+    validate_harness_definition(&def)?;
+    Ok(def)
+}
+
+fn load_harness_definitions_from(
+    custom_root: Option<&Path>,
+    data_dir: Option<&Path>,
+) -> Vec<LoadedHarnessDefinition> {
+    let mut by_id: HashMap<String, (HarnessDefinitionFile, serde_json::Map<String, serde_json::Value>)> =
+        HashMap::new();
+
+    for (_file_name, (def, map), _raw) in parse_json_defs(
+        load_definition_entries_from(custom_root, "harnesses", embedded_fallback::HARNESSES),
+        |file_name, map: serde_json::Map<String, serde_json::Value>| {
+            let stem = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            let def = parse_validated_harness(&map)?;
+            if stem != def.harness_id.as_str() {
+                return Err(format!("file stem '{stem}' does not match harness_id '{}'", def.harness_id));
+            }
+            Ok((def, map))
+        },
+    ) {
+        by_id.insert(def.harness_id.as_str().to_owned(), (def, map));
+    }
+
+    if let Some(dir) = data_dir {
+        let user_entries = scan_json_defs_checked(
+            &dir.join("harnesses"),
+            |map: &serde_json::Map<String, serde_json::Value>| {
+                map.get("harness_id").and_then(serde_json::Value::as_str)
+            },
+            |stem, map| Ok((stem.to_owned(), map)),
+        );
+        for (path, (stem, overlay_map), _raw) in user_entries {
+            let merged_map = match by_id.get(&stem) {
+                Some((_, base_map)) => {
+                    let mut candidate = base_map.clone();
+                    merge_json_objects(&mut candidate, overlay_map, true);
+                    candidate
+                }
+                None => overlay_map,
+            };
+            match parse_validated_harness(&merged_map) {
+                Ok(def) if def.harness_id.as_str() == stem => {
+                    by_id.insert(stem, (def, merged_map));
+                }
+                Ok(def) => tracing::warn!(path = %path.display(), stem = %stem, harness_id = %def.harness_id, "skipping user harness override with mismatched harness_id"),
+                Err(err) => tracing::warn!(path = %path.display(), error = %err, "skipping invalid user harness override"),
+            }
+        }
+    }
+
+    let mut entries: Vec<LoadedHarnessDefinition> = by_id
+        .into_values()
+        .filter_map(|(definition, map)| {
+            serde_json::to_string_pretty(&serde_json::Value::Object(map))
+                .ok()
+                .map(|raw_json| LoadedHarnessDefinition { definition, raw_json })
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        definition_sort_key(a.definition.sort_index, a.definition.harness_id.as_str()).cmp(
+            &definition_sort_key(b.definition.sort_index, b.definition.harness_id.as_str()),
+        )
+    });
+    entries
+}
+
+/// Loads all harness definitions from `definitions/harnesses/*.json` (or the build-time embedded
+/// fallback), overlaying user files from `{data_dir}/harnesses/<harness_id>.json` key by key
+/// (`models` matched by `id`, `commands` matched by `command`) while preserving unknown keys.
+#[must_use]
+pub fn load_harness_definitions(data_dir: Option<&Path>) -> Vec<LoadedHarnessDefinition> {
+    load_harness_definitions_from(None, data_dir)
+}
+
+pub(crate) fn harness_model_to_catalog_model(model: &HarnessModelDef) -> CatalogModel {
+    CatalogModel {
+        id: model.id.clone(),
+        label: model.label.clone(),
+        supported_efforts: model
+            .efforts
+            .iter()
+            .filter_map(|e| match e.as_str().trim().to_ascii_lowercase().as_str() {
+                "low" => Some(EffortLevel::Low),
+                "medium" => Some(EffortLevel::Medium),
+                "high" => Some(EffortLevel::High),
+                "max" => Some(EffortLevel::Max),
+                _ => None,
+            })
+            .collect(),
+    }
+}
+
+pub(crate) fn harness_commands_to_specs(def: &HarnessDefinitionFile) -> Vec<HarnessCommandSpec> {
+    def.commands
+        .iter()
+        .map(|cmd| HarnessCommandSpec {
+            command: cmd.command.clone(),
+            label: cmd.label.clone(),
+            description: cmd.description.clone(),
+            cli_args_preview: match cmd.args.as_deref() {
+                Some([]) => def.binary_name.clone(),
+                Some(args) => format!("{} {}", def.binary_name, args.join(" ")),
+                None => cmd.command.clone(),
+            },
+            supports_inline_run: cmd.args.is_some(),
+            args: cmd.args.clone(),
+            output_parser: cmd.output_parser.clone(),
+        })
+        .collect()
 }
 
 /// Detects embedded API keys / credential patterns disallowed by the zero-credential policy.
@@ -300,6 +557,7 @@ mod tests {
         for (subdir, embedded) in [
             ("agents", embedded_fallback::AGENTS),
             ("flows", embedded_fallback::FLOWS),
+            ("harnesses", embedded_fallback::HARNESSES),
             ("sessions", embedded_fallback::SESSIONS),
         ] {
             let disk_entries = read_json_dir_sync(&defs_root.join(subdir));
@@ -349,5 +607,122 @@ mod tests {
         assert_eq!(detect_secret_pattern("OPENAI_API_KEY=foo"), Some("OPENAI_API_KEY"));
         assert_eq!(detect_secret_pattern("sk-abcdefgh"), Some("sk-*"));
         assert_eq!(detect_secret_pattern("task-manager-ui"), None);
+    }
+
+    #[test]
+    fn shipped_harness_definitions_cover_all_six_harnesses_without_capabilities()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let loaded = load_harness_definitions(None);
+        let expected = [
+            ("ClaudeCode", "ClaudeCodeHarness", "claude", "claude-opus-4-6", 4, 6),
+            ("Codex", "CodexHarness", "codex", "gpt-5.4", 4, 5),
+            ("Antigravity", "AntigravityHarness", "agy", "gemini-4-carbon", 5, 6),
+            ("Pi", "PiHarness", "pi", "pi-default", 2, 5),
+            ("Hermes", "HermesHarness", "hermes", "hermes-default", 2, 3),
+            ("OpenCode", "OpenCodeHarness", "opencode", "qwen3.5-4b-agentic-coder-v4-mlx", 3, 5),
+        ];
+        assert_eq!(loaded.len(), expected.len());
+
+        for (entry, (id, class, bin, default_model, model_count, cmd_count)) in
+            loaded.iter().zip(expected)
+        {
+            assert_eq!(entry.definition.harness_id.as_str(), id);
+            assert_eq!(entry.definition.harness_class, class);
+            assert_eq!(entry.definition.binary_name, bin);
+            assert_eq!(entry.definition.default_model.as_deref(), Some(default_model));
+            assert_eq!(entry.definition.models.len(), model_count);
+            assert_eq!(entry.definition.commands.len(), cmd_count);
+            let raw_val: serde_json::Value = serde_json::from_str(&entry.raw_json)?;
+            assert!(raw_val.get("capabilities").is_none(), "{id} must not declare capabilities");
+        }
+
+        let claude = &loaded[0].definition;
+        let opus = claude.models.iter().find(|m| m.id == "claude-opus-4-6").ok_or("missing opus")?;
+        assert!(opus.price_per_mtok.is_some());
+        let haiku55 = claude.models.iter().find(|m| m.id == "claude-haiku-5-5").ok_or("missing haiku 5.5")?;
+        assert!(haiku55.price_per_mtok.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn user_harness_override_merges_key_by_key_and_preserves_unknown_keys_across_round_trip()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let data_dir = TempDir::new()?;
+        let user_dir = data_dir.path().join("harnesses");
+        std::fs::create_dir_all(&user_dir)?;
+        std::fs::write(
+            user_dir.join("ClaudeCode.json"),
+            r#"{
+              "default_model": "claude-sonnet-4-6",
+              "billing_mode": "plan",
+              "x_meta": { "owner": "team-a" },
+              "models": [
+                {
+                  "id": "claude-opus-4-6",
+                  "price_per_mtok": { "input": 4.5 },
+                  "context_window": 1000000
+                }
+              ],
+              "commands": [
+                {
+                  "command": "/usage",
+                  "label": "Custom Quota",
+                  "x_cmd_tag": true
+                }
+              ]
+            }"#,
+        )?;
+
+        let first = load_harness_definitions(Some(data_dir.path()));
+        let claude = first.iter().find(|h| h.definition.harness_id.as_str() == "ClaudeCode").ok_or("missing ClaudeCode")?;
+        assert_eq!(claude.definition.default_model.as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!(claude.definition.models.len(), 4);
+        let opus = claude.definition.models.iter().find(|m| m.id == "claude-opus-4-6").ok_or("missing opus")?;
+        let price = opus.price_per_mtok.ok_or("missing price")?;
+        assert!((price.input - 4.5).abs() < f64::EPSILON);
+        assert!((price.output - 25.0).abs() < f64::EPSILON);
+        assert_eq!(price.cached_input, Some(0.5));
+        let usage = claude.definition.commands.iter().find(|c| c.command == "/usage").ok_or("missing /usage")?;
+        assert_eq!(usage.label, "Custom Quota");
+        assert_eq!(usage.args, Some(vec!["usage".to_owned()]));
+
+        // Write merged JSON back to disk and reload (round trip).
+        std::fs::write(user_dir.join("ClaudeCode.json"), &claude.raw_json)?;
+        let second = load_harness_definitions(Some(data_dir.path()));
+        let round_tripped = second.iter().find(|h| h.definition.harness_id.as_str() == "ClaudeCode").ok_or("missing round-tripped")?;
+        let val: serde_json::Value = serde_json::from_str(&round_tripped.raw_json)?;
+        assert_eq!(val["billing_mode"], "plan");
+        assert_eq!(val["x_meta"]["owner"], "team-a");
+        assert_eq!(val["models"][0]["context_window"], 1_000_000);
+        assert_eq!(val["commands"][1]["x_cmd_tag"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn adding_a_model_needs_only_a_json_edit() -> Result<(), Box<dyn std::error::Error>> {
+        let data_dir = TempDir::new()?;
+        let user_dir = data_dir.path().join("harnesses");
+        std::fs::create_dir_all(&user_dir)?;
+        std::fs::write(
+            user_dir.join("Codex.json"),
+            r#"{
+              "models": [
+                {
+                  "id": "gpt-9-preview",
+                  "label": "GPT-9 Preview",
+                  "efforts": ["low", "xhigh"],
+                  "default_effort": "xhigh"
+                }
+              ]
+            }"#,
+        )?;
+
+        let loaded = load_harness_definitions(Some(data_dir.path()));
+        let codex = loaded.iter().find(|h| h.definition.harness_id.as_str() == "Codex").ok_or("missing Codex")?;
+        assert_eq!(codex.definition.models.len(), 5);
+        let added = codex.definition.models.iter().find(|m| m.id == "gpt-9-preview").ok_or("added model missing")?;
+        assert_eq!(added.label, "GPT-9 Preview");
+        assert_eq!(added.efforts.iter().map(|e| e.as_str()).collect::<Vec<_>>(), vec!["low", "xhigh"]);
+        Ok(())
     }
 }

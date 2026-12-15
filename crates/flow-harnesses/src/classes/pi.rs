@@ -2,7 +2,7 @@ use flow_contracts::{
     AgentInvocation, CliHarnessBackend, CliProviderId, HarnessCommandLine, HarnessCommandSpec,
 };
 
-use super::{command_spec, impl_cli_harness_backend, push_optional_flags};
+use super::{impl_cli_harness_backend, push_optional_flags};
 
 /// Concrete `CliHarnessBackend` implementation for Pi (`pi`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,43 +35,7 @@ impl_cli_harness_backend! {
         }
 
         fn supported_commands(&self) -> Vec<HarnessCommandSpec> {
-            vec![
-                command_spec(
-                    "/status",
-                    "Pi Session Status",
-                    "Inspect active Pi minimal-agent session and model",
-                    "pi status",
-                    true,
-                ),
-                command_spec(
-                    "/usage",
-                    "Usage & Tokens",
-                    "Show Pi token usage and quota state",
-                    "pi usage",
-                    true,
-                ),
-                command_spec(
-                    "/model",
-                    "Select Model",
-                    "Inspect or switch the active Pi model configuration",
-                    "pi model",
-                    true,
-                ),
-                command_spec(
-                    "/session",
-                    "Session Info",
-                    "Show active Pi session metadata and checkpoint status",
-                    "pi session",
-                    true,
-                ),
-                command_spec(
-                    "/tree",
-                    "Session Tree",
-                    "Inspect Pi conversation branching tree",
-                    "pi tree",
-                    true,
-                ),
-            ]
+            Vec::new()
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {

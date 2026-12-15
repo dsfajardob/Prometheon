@@ -21,6 +21,7 @@ import {
   buildAgentConfigFileDocument,
   defaultDefinitionRegistry,
   getHarnessClass,
+  listCliHarnessClasses,
   mapApiErrorsToFields,
   useAgentRosterStore,
   useNavigationStore,
@@ -431,7 +432,10 @@ function buildDraftAgentFromDescription(
   const providerId = resolveProviderFromDescription(lower, providers);
   const detectedProvider = providers.find((p) => p.id === providerId);
   const defaultModel =
-    detectedProvider?.catalog_models[0]?.id ?? 'claude-sonnet-4-6';
+    detectedProvider?.catalog_models[0]?.id ??
+    defaultDefinitionRegistry.getHarness(providerId)?.default_model ??
+    defaultDefinitionRegistry.getHarness(providerId)?.models[0]?.id ??
+    '';
 
   const now = Date.now();
   const baseUi = createDefaultAgentUiMetadata();
@@ -1255,6 +1259,9 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             serverErrors={editorServerErrors}
             submitting={submittingForm}
             configDocument={resolvedConfigDocument}
+            harnessDescriptors={listCliHarnessClasses().map((harness) =>
+              harness.toDescriptor(),
+            )}
             onExecuteHarnessCommand={handleExecuteHarnessCommand}
             onSubmit={handleFormSubmit}
             onCancel={handleCloseEditor}
