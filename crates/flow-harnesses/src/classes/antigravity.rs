@@ -135,11 +135,12 @@ fn parse_usage_meter_line(line: &str) -> Option<(String, ReportMeter)> {
         return None;
     }
 
-    let used_percent = if strip_ascii_case_suffix(window, " Remaining").is_some() {
-        100_u8.saturating_sub(pct_num)
-    } else {
-        pct_num
-    };
+    let (label, used_percent) =
+        if let Some(window_base) = strip_ascii_case_suffix(window, " Remaining") {
+            (window_base.trim(), 100_u8.saturating_sub(pct_num))
+        } else {
+            (window, pct_num)
+        };
 
     let reset_raw = cols.get(3).map_or("", |s| s.trim());
     let (resets_at_utc_ms, note) = if reset_raw.is_empty() {
@@ -161,7 +162,7 @@ fn parse_usage_meter_line(line: &str) -> Option<(String, ReportMeter)> {
     Some((
         family.to_owned(),
         ReportMeter {
-            label: window.to_owned(),
+            label: label.to_owned(),
             used_percent,
             resets_at_utc_ms,
             note,

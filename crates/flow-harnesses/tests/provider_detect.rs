@@ -420,14 +420,14 @@ fn antigravity_usage_parser_extracts_meters_and_flags_unparsed_output()
                 title: "Gemini Models".to_owned(),
                 meters: vec![
                     ReportMeter {
-                        label: "Weekly Limit Remaining".to_owned(),
+                        label: "Weekly Limit".to_owned(),
                         used_percent: 51,
                         resets_at_utc_ms: Some(1_797_730_349_000),
                         note: None,
                         tone: ReportTone::Good,
                     },
                     ReportMeter {
-                        label: "Five Hour Limit Remaining".to_owned(),
+                        label: "Five Hour Limit".to_owned(),
                         used_percent: 27,
                         resets_at_utc_ms: Some(1_797_336_833_000),
                         note: None,
@@ -439,14 +439,14 @@ fn antigravity_usage_parser_extracts_meters_and_flags_unparsed_output()
                 title: "Claude and GPT models".to_owned(),
                 meters: vec![
                     ReportMeter {
-                        label: "Weekly Limit Remaining".to_owned(),
+                        label: "Weekly Limit".to_owned(),
                         used_percent: 0,
                         resets_at_utc_ms: None,
                         note: None,
                         tone: ReportTone::Good,
                     },
                     ReportMeter {
-                        label: "Five Hour Limit Remaining".to_owned(),
+                        label: "Five Hour Limit".to_owned(),
                         used_percent: 0,
                         resets_at_utc_ms: None,
                         note: None,
@@ -462,7 +462,8 @@ fn antigravity_usage_parser_extracts_meters_and_flags_unparsed_output()
         &HarnessCommandOutput {
             exit_code: Some(0),
             timed_out: false,
-            stdout: "Gemini Models\tWeekly Limit Remaining\t15%\tresets in 3h 12m\n".to_owned(),
+            stdout: "Gemini Models\tWeekly Limit  remaining\t15%\tresets in 3h 12m\nGemini Models\tDaily Quota\t40%\t\n"
+                .to_owned(),
             stderr: String::new(),
         },
     );
@@ -470,13 +471,22 @@ fn antigravity_usage_parser_extracts_meters_and_flags_unparsed_output()
         freeform_reset,
         vec![HarnessReportSection::Meters {
             title: "Gemini Models".to_owned(),
-            meters: vec![ReportMeter {
-                label: "Weekly Limit Remaining".to_owned(),
-                used_percent: 85,
-                resets_at_utc_ms: None,
-                note: Some("resets in 3h 12m".to_owned()),
-                tone: ReportTone::Warning,
-            }],
+            meters: vec![
+                ReportMeter {
+                    label: "Weekly Limit".to_owned(),
+                    used_percent: 85,
+                    resets_at_utc_ms: None,
+                    note: Some("resets in 3h 12m".to_owned()),
+                    tone: ReportTone::Warning,
+                },
+                ReportMeter {
+                    label: "Daily Quota".to_owned(),
+                    used_percent: 40,
+                    resets_at_utc_ms: None,
+                    note: None,
+                    tone: ReportTone::Good,
+                },
+            ],
         }]
     );
 

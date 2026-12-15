@@ -40,16 +40,16 @@ const AGY_USAGE_REPORT: HarnessCommandReport = {
       kind: 'meters',
       title: 'Gemini Models',
       meters: [
-        { label: 'Weekly Limit Remaining', used_percent: 51, resets_at_utc_ms: 1_797_730_349_000, note: null, tone: 'good' },
-        { label: 'Five Hour Limit Remaining', used_percent: 27, resets_at_utc_ms: 1_797_336_833_000, note: null, tone: 'good' },
+        { label: 'Weekly Limit', used_percent: 51, resets_at_utc_ms: 1_797_730_349_000, note: null, tone: 'good' },
+        { label: 'Five Hour Limit', used_percent: 27, resets_at_utc_ms: 1_797_336_833_000, note: null, tone: 'good' },
       ],
     },
     {
       kind: 'meters',
       title: 'Claude and GPT models',
       meters: [
-        { label: 'Weekly Limit Remaining', used_percent: 0, resets_at_utc_ms: null, note: null, tone: 'good' },
-        { label: 'Five Hour Limit Remaining', used_percent: 0, resets_at_utc_ms: null, note: 'resets in 3h 12m', tone: 'good' },
+        { label: 'Weekly Limit', used_percent: 0, resets_at_utc_ms: null, note: null, tone: 'good' },
+        { label: 'Five Hour Limit', used_percent: 0, resets_at_utc_ms: null, note: 'resets in 3h 12m', tone: 'good' },
       ],
     },
     {
@@ -68,8 +68,8 @@ const AGY_LOW_USAGE_REPORT: HarnessCommandReport = {
       kind: 'meters',
       title: 'Gemini Models',
       meters: [
-        { label: 'Weekly Limit Remaining', used_percent: 85, resets_at_utc_ms: 1_797_730_349_000, note: null, tone: 'warning' },
-        { label: 'Five Hour Limit Remaining', used_percent: 20, resets_at_utc_ms: 1_797_336_833_000, note: null, tone: 'good' },
+        { label: 'Weekly Limit', used_percent: 85, resets_at_utc_ms: 1_797_730_349_000, note: null, tone: 'warning' },
+        { label: 'Five Hour Limit', used_percent: 20, resets_at_utc_ms: 1_797_336_833_000, note: null, tone: 'good' },
       ],
     },
   ],
@@ -273,7 +273,7 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
     const groups = screen.getAllByTestId('usage-family-group');
     expect(groups).toHaveLength(2);
     expect(groups[0]?.textContent).toContain('Gemini Models');
-    expect(groups[0]?.textContent).toContain('Weekly Limit Remaining');
+    expect(groups[0]?.textContent).toContain('Weekly Limit');
     expect(groups[0]?.textContent).toContain('49% remaining');
     expect(groups[0]?.textContent).toContain('73% remaining');
     expect(groups[0]?.textContent).toContain(formatResetTime(1_797_730_349_000));

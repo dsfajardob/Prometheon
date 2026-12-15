@@ -1504,7 +1504,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${entry.installed ? 'bg-status-success' : 'bg-status-idle'}`} />
                     <span {...(onOpenHarness !== undefined ? { className: 'underline-offset-4 group-hover:underline' } : {})}>{entry.displayName}</span>
                     {versionText !== null ? (
-                      <span className="font-mono text-[11px] text-muted-foreground">{versionText}</span>
+                      <span className="font-mono text-xs text-muted-foreground">{versionText}</span>
                     ) : !entry.installed ? <span>Uninstalled</span> : null}
                   </>
                 );
