@@ -4,6 +4,7 @@ import type {
   AgentProfile,
   Session,
   SessionTurn,
+  SessionViewProps,
   TurnAgentExecution,
   TurnId,
   TurnStatus,
@@ -59,6 +60,7 @@ import {
   Square,
   User,
 } from 'lucide-react';
+import { useSessionWorkspaceContext } from './SessionWorkspace';
 import {
   formatDurationCompact,
   formatTokensCompact,
@@ -2252,3 +2254,22 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     </div>
   );
 }
+
+function SessionGraphPluginView(props: SessionViewProps): ReactElement {
+  const { session, selectedTurnId, onSelectTurn, onOpenView } = props;
+  const { openAddTurnDialog } = useSessionWorkspaceContext();
+  return (
+    <SessionGraphView
+      session={session}
+      selectedTurnId={selectedTurnId}
+      onSelectTurn={onSelectTurn}
+      onOpenTurnTab={(turnId) => {
+        onSelectTurn(turnId);
+        onOpenView('turn');
+      }}
+      onOpenAddTurn={openAddTurnDialog}
+    />
+  );
+}
+
+export default SessionGraphPluginView;

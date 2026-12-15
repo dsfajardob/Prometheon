@@ -9,8 +9,8 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
-import type { FlowGraph, Project, Session, SessionViewContext, SessionViewPlugin, SessionViewProps, SessionViewTab } from '@prometheon/contracts';
-import { createStarterAgents, useSessionStore } from '@prometheon/domain';
+import type { Project, Session, SessionViewPlugin, SessionViewProps, SessionViewTab } from '@prometheon/contracts';
+import { createStarterAgents, isKanbanBoardAvailable, useSessionStore } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
@@ -37,13 +37,11 @@ function Harness(props: {
   readonly initialSessionId: string;
   readonly initialTab?: SessionViewTab;
   readonly onBackToHome?: () => void;
-  readonly onOpenGlobalDashboard?: () => void;
 }): ReactElement {
   const {
     initialSessionId,
     initialTab = 'summary',
     onBackToHome = () => {},
-    onOpenGlobalDashboard,
   } = props;
   const [activeTab, setActiveTab] = useState<SessionViewTab>(initialTab);
   const sessions = useSessionStore((state) => state.sessions);
@@ -62,7 +60,6 @@ function Harness(props: {
       agents={agents}
       onChangeTab={setActiveTab}
       onBackToHome={onBackToHome}
-      onOpenGlobalDashboard={onOpenGlobalDashboard}
     />
   );
 }
@@ -225,7 +222,7 @@ describe('SessionWorkspace & 9 Views', () => {
     useSessionStore.getState().reset();
   });
 
-  it('renders all 9 views cleanly at 1440x900 and NEVER renders Retrospective', () => {
+  it('renders all 9 views cleanly at 1440x900 and NEVER renders Retrospective', async () => {
     const onBackToHome = vi.fn();
     render(
       <Harness
@@ -240,7 +237,7 @@ describe('SessionWorkspace & 9 Views', () => {
 
     for (const tab of SESSION_VIEW_TABS) {
       fireEvent.click(screen.getByTestId(`session-tab-${tab}`));
-      expect(screen.getByTestId(`session-view-${tab}`)).toBeDefined();
+      expect(await screen.findByTestId(`session-view-${tab}`)).toBeDefined();
       expect(screen.queryByText(/retrospective/i)).toBeNull();
     }
 
@@ -388,12 +385,12 @@ describe('SessionWorkspace & 9 Views', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('renders Graph view controls, talk lines toggle, and List mode', () => {
+  it('renders Graph view controls, talk lines toggle, and List mode', async () => {
     render(
       <Harness initialSessionId="ses_01JCALC_ROUND3" initialTab="graph" />,
     );
 
-    expect(screen.getByTestId('session-graph-canvas')).toBeDefined();
+    expect(await screen.findByTestId('session-graph-canvas')).toBeDefined();
     fireEvent.click(screen.getByTestId('graph-filter-turn-trn_calc_4'));
     expect(screen.getByTestId('graph-inspector-strip').textContent).toContain(
       '4 Review',
@@ -409,13 +406,13 @@ describe('SessionWorkspace & 9 Views', () => {
     expect(screen.getByTestId('session-graph-list')).toBeDefined();
   });
 
-  it('updates Replay snapshot with scrubber and renders Assets empty & populated states', () => {
+  it('updates Replay snapshot with scrubber and renders Assets empty & populated states', async () => {
     // Session 1: Replay scrubber & Assets empty state when filtered to Video (or empty assets session)
     render(
       <Harness initialSessionId="ses_01JCALC_ROUND3" initialTab="replay" />,
     );
 
-    const clockBefore = screen.getByTestId('replay-clock').textContent;
+    const clockBefore = (await screen.findByTestId('replay-clock')).textContent;
     const scrubber = screen.getByTestId('replay-scrubber');
     fireEvent.change(scrubber, { target: { value: '25' } });
     const clockAfter = screen.getByTestId('replay-clock').textContent;
@@ -423,7 +420,7 @@ describe('SessionWorkspace & 9 Views', () => {
 
     // Filter Assets on session 1 to Video to verify empty state
     fireEvent.click(screen.getByTestId('session-tab-assets'));
-    fireEvent.change(screen.getByTestId('assets-kind-select'), {
+    fireEvent.change(await screen.findByTestId('assets-kind-select'), {
       target: { value: 'Video' },
     });
     expect(screen.getByTestId('assets-empty-state')).toBeDefined();
@@ -440,7 +437,7 @@ describe('SessionWorkspace & 9 Views', () => {
         initialTab="assets"
       />,
     );
-    expect(screen.getByText('sober-shell-concept.png')).toBeDefined();
+    expect(await screen.findByText('sober-shell-concept.png')).toBeDefined();
     expect(screen.getByText('viewport-gizmo.glb')).toBeDefined();
   });
 
@@ -480,8 +477,21 @@ describe('SessionWorkspace & 9 Views', () => {
       'Summary', 'Turn', 'Board', 'Plan', 'Graph', 'Usage', 'Assets', 'Timeline', 'Replay',
     ]);
 
-    function CustomTurnView({ session }: SessionViewProps): ReactElement {
-      return <div data-testid="custom-plugin-turn">{session.title}</div>;
+    function CustomTurnView({ session, onOpenView }: SessionViewProps): ReactElement {
+      return (
+        <div>
+          <div data-testid="custom-plugin-turn">{session.title}</div>
+          <button
+            type="button"
+            data-testid="custom-try-hidden-board"
+            onClick={() => {
+              onOpenView('board');
+            }}
+          >
+            Try board
+          </button>
+        </div>
+      );
     }
     const customTurnPlugin: SessionViewPlugin = {
       id: 'turn',
@@ -515,68 +525,44 @@ describe('SessionWorkspace & 9 Views', () => {
 
     fireEvent.click(screen.getByTestId('session-tab-turn'));
     expect((await screen.findByTestId('custom-plugin-turn')).textContent).toBe('Ordered Session');
+
+    // Calling onOpenView with a hidden/unregistered view id is ignored (stays on Turn)
+    fireEvent.click(screen.getByTestId('custom-try-hidden-board'));
+    expect(screen.getByTestId('custom-plugin-turn')).toBeDefined();
   });
 
-  it('decides Board availability through the registered board plugin from output contracts', () => {
-    const starterAgents = createStarterAgents(1_765_000_000_000);
-    const cardsAgent = starterAgents.find((a) => a.output_contract.kind === 'cards');
-    const textAgent = starterAgents.find((a) => a.output_contract.kind === 'text');
-    expect(cardsAgent).toBeDefined();
-    expect(textAgent).toBeDefined();
-
-    const cardsFlow: FlowGraph = {
-      id: 'flw_cards_contract',
-      name: 'Cards Flow',
-      description: '',
-      nodes: [],
-      edges: [],
-      ui_meta: {
-        is_template: false,
-        turns: [{ id: 'turn_1', order_index: 1, title: 'Plan', description: '', output_kind: 'Cards' }],
-      },
-    };
-    const cases: readonly { readonly name: string; readonly context: SessionViewContext; readonly expected: boolean }[] = [
-      {
-        name: 'text-only session has no cards contract',
-        context: {
-          session: makeSession({ turns: [makeTurn({ agents: textAgent ? [makeExec({ agent_id: textAgent.id, agent_name: textAgent.name })] : [] })] }),
-          agents: textAgent ? [textAgent] : [],
-          flows: [],
-        },
-        expected: false,
-      },
-      { name: 'existing cards enable board', context: { session: makeSession({ cards: [makeCard()] }), agents: [], flows: [] }, expected: true },
-      {
-        name: 'turn expecting Cards enables board',
-        context: {
-          session: makeSession({ turns: [makeTurn({ output_spec: { requirement: 'Required', expected_kind: 'Cards', description: 'Cards' } })] }),
-          agents: [],
-          flows: [],
-        },
-        expected: true,
-      },
-      {
-        name: 'agent cards output contract enables board',
-        context: {
-          session: makeSession({ turns: [makeTurn({ agents: cardsAgent ? [makeExec({ agent_id: cardsAgent.id, agent_name: cardsAgent.name })] : [] })] }),
-          agents: cardsAgent ? [cardsAgent] : [],
-          flows: [],
-        },
-        expected: true,
-      },
-      { name: 'linked flow cards output enables board', context: { session: makeSession({ flow_id: cardsFlow.id }), agents: [], flows: [cardsFlow] }, expected: true },
-    ];
-    for (const entry of cases) {
-      expect(boardSessionViewPlugin.isAvailable(entry.context), entry.name).toBe(entry.expected);
-    }
+  it('decides Board availability through the registered board plugin and ignores hidden views', async () => {
+    expect(boardSessionViewPlugin.isAvailable).toBe(isKanbanBoardAvailable);
 
     const boardDisabledRegistry = createPluginRegistry(STARTER_NODE_PLUGINS, STARTER_INSPECTOR_PLUGINS, {
       sessionViews: STARTER_SESSION_VIEW_PLUGINS.map((p) => (p.id === 'board' ? { ...p, isAvailable: () => false } : p)),
     });
+    const sessionWithCardsOutput = makeSession({
+      cards: [makeCard()],
+      active_turn_id: 'trn_cards',
+      turns: [
+        makeTurn({
+          id: 'trn_cards',
+          outputs: [
+            {
+              id: 'out_cards',
+              label: 'Kanban Cards',
+              kind: 'Cards',
+              summary: 'Synced cards',
+              card_code: null,
+              branch_or_path: null,
+              status_badge: 'Ready',
+              asset_hash: null,
+              created_at_utc_ms: 1_765_000_000_000,
+            },
+          ],
+        }),
+      ],
+    });
     const onChangeTab = vi.fn<(tab: SessionViewTab) => void>();
-    render(
+    const { rerender } = render(
       <SessionWorkspace
-        session={makeSession({ cards: [makeCard()] })}
+        session={sessionWithCardsOutput}
         activeTab="board"
         agents={[]}
         flows={[]}
@@ -587,5 +573,19 @@ describe('SessionWorkspace & 9 Views', () => {
     );
     expect(screen.queryByTestId('session-tab-board')).toBeNull();
     expect(onChangeTab).toHaveBeenCalledWith('summary');
+
+    rerender(
+      <SessionWorkspace
+        session={sessionWithCardsOutput}
+        activeTab="turn"
+        agents={[]}
+        flows={[]}
+        registry={boardDisabledRegistry}
+        onChangeTab={onChangeTab}
+        onBackToHome={() => {}}
+      />,
+    );
+    expect(await screen.findByTestId('session-view-turn')).toBeDefined();
+    expect(screen.queryByTestId('turn-output-open-board')).toBeNull();
   });
 });

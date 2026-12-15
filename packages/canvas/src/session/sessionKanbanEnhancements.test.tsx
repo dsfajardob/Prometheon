@@ -384,7 +384,7 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
       />,
     );
     expect(screen.getByTestId('session-tab-board')).toBeDefined();
-    expect(screen.getByTestId('board-empty-state')).toBeDefined();
+    expect(await screen.findByTestId('board-empty-state')).toBeDefined();
     expect(screen.getByTestId('board-empty-open-planning-turn')).toBeDefined();
     for (const column of ALL_BOARD_COLUMNS) {
       expect(screen.getByTestId(`board-col-${column}`)).toBeDefined();
@@ -401,7 +401,7 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
 
     // Clicking "Go to card-producing turn" navigates to TurnView with structured cards panel
     fireEvent.click(screen.getByTestId('board-empty-open-planning-turn'));
-    expect(screen.getByTestId('session-view-turn')).toBeDefined();
+    expect(await screen.findByTestId('session-view-turn')).toBeDefined();
     expect(screen.getByTestId('turn-structured-cards-panel')).toBeDefined();
 
     cleanup();
@@ -417,7 +417,7 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
       />,
     );
     expect(screen.queryByTestId('session-tab-board')).toBeNull();
-    expect(screen.getByTestId('session-view-summary')).toBeDefined();
+    expect(await screen.findByTestId('session-view-summary')).toBeDefined();
     await waitFor(() => {
       expect(onTabSpy).toHaveBeenCalledWith('summary');
     });
@@ -595,7 +595,7 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
     );
 
     // Invalid JSON shows actionable error
-    fireEvent.change(screen.getByTestId('turn-cards-json-input'), {
+    fireEvent.change(await screen.findByTestId('turn-cards-json-input'), {
       target: { value: '{not valid json' },
     });
     fireEvent.click(screen.getByTestId('turn-sync-cards-submit'));
@@ -672,7 +672,7 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
 
     // Switch to Board via complementary Turn output button
     fireEvent.click(screen.getByTestId('turn-output-open-board'));
-    expect(screen.getByTestId('session-view-board')).toBeDefined();
+    expect(await screen.findByTestId('session-view-board')).toBeDefined();
 
     expect(screen.getByTestId('board-card-wave-C-1').textContent).toBe(
       'Wave 1',

@@ -10,8 +10,7 @@ import type {
   Session,
   SessionCard,
   SessionTurn,
-  TurnId,
-  UpdateSessionCardRequest,
+  SessionViewProps,
 } from '@prometheon/contracts';
 import {
   computeCardWaves,
@@ -34,17 +33,6 @@ import {
   formatRelativeTime,
   formatTokensCompact,
 } from './sessionFormatters';
-
-export interface BoardViewProps {
-  readonly session: Session;
-  readonly agents: readonly AgentProfile[];
-  readonly onAddCard: (req: CreateSessionCardRequest) => Promise<void> | void;
-  readonly onUpdateCard: (
-    cardId: CardId,
-    req: UpdateSessionCardRequest,
-  ) => Promise<void> | void;
-  readonly onSelectTurn?: ((turnId: TurnId) => void) | undefined;
-}
 
 const CARD_SIZES: readonly CardSize[] = ['S', 'M', 'L'];
 
@@ -105,8 +93,8 @@ function findFirstCardProducingTurn(
   });
 }
 
-export function BoardView(props: BoardViewProps): ReactElement {
-  const { session, agents, onAddCard, onUpdateCard, onSelectTurn } = props;
+export function BoardView(props: SessionViewProps): ReactElement {
+  const { session, agents, onSelectTurn, onOpenView } = props;
 
   const errorMessage = useSessionStore((state) => state.errorMessage);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -248,12 +236,14 @@ export function BoardView(props: BoardViewProps): ReactElement {
     setNewAcceptanceCriteria('');
     setNewDependsOn('');
     setShowAddForm(false);
-    void onAddCard(req);
+    void useSessionStore.getState().addCard(session.id, req);
   };
 
   const handlePromoteReadyWave = async (): Promise<void> => {
     for (const card of readyWaveBacklogCards) {
-      await onUpdateCard(card.id, { column: 'InProgress' });
+      await useSessionStore
+        .getState()
+        .updateCard(session.id, card.id, { column: 'InProgress' });
     }
   };
 
@@ -500,7 +490,8 @@ export function BoardView(props: BoardViewProps): ReactElement {
               size="sm"
               testId="board-empty-open-planning-turn"
               onClick={() => {
-                onSelectTurn?.(cardProducingTurn.id);
+                onSelectTurn(cardProducingTurn.id);
+                onOpenView('turn');
               }}
             >
               Go to card-producing turn
@@ -635,7 +626,11 @@ export function BoardView(props: BoardViewProps): ReactElement {
                               size="xs"
                               testId={`board-approve-${card.code}`}
                               onClick={() => {
-                                void onUpdateCard(card.id, { column: 'Done' });
+                                void useSessionStore
+                                  .getState()
+                                  .updateCard(session.id, card.id, {
+                                    column: 'Done',
+                                  });
                               }}
                               className="bg-status-success/14 text-status-success hover:bg-status-success/22 hover:text-status-success"
                             >
@@ -646,9 +641,11 @@ export function BoardView(props: BoardViewProps): ReactElement {
                               size="xs"
                               testId={`board-send-back-${card.code}`}
                               onClick={() => {
-                                void onUpdateCard(card.id, {
-                                  column: 'InProgress',
-                                });
+                                void useSessionStore
+                                  .getState()
+                                  .updateCard(session.id, card.id, {
+                                    column: 'InProgress',
+                                  });
                               }}
                             >
                               Send back
@@ -659,7 +656,11 @@ export function BoardView(props: BoardViewProps): ReactElement {
                             variant="ghost"
                             size="xs"
                             onClick={() => {
-                              void onUpdateCard(card.id, { column: 'Backlog' });
+                              void useSessionStore
+                                .getState()
+                                .updateCard(session.id, card.id, {
+                                  column: 'Backlog',
+                                });
                             }}
                           >
                             <RotateCcw />
@@ -677,7 +678,11 @@ export function BoardView(props: BoardViewProps): ReactElement {
                               (c) => c === e.target.value,
                             );
                             if (found !== undefined) {
-                              void onUpdateCard(card.id, { column: found });
+                              void useSessionStore
+                                .getState()
+                                .updateCard(session.id, card.id, {
+                                  column: found,
+                                });
                             }
                           }}
                           className="h-6 cursor-pointer rounded-sm bg-transparent px-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
@@ -700,3 +705,5 @@ export function BoardView(props: BoardViewProps): ReactElement {
     </div>
   );
 }
+
+export default BoardView;

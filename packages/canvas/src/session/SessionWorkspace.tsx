@@ -1,5 +1,19 @@
-import { Suspense, createElement, useEffect, useMemo, useState } from 'react';
-import type { FormEvent, ReactElement } from 'react';
+import {
+  Suspense,
+  createContext,
+  lazy,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
+import type {
+  ComponentType,
+  FormEvent,
+  LazyExoticComponent,
+  ReactElement,
+} from 'react';
 import type {
   AgentProfile,
   CommitAuthorMode,
@@ -11,6 +25,7 @@ import type {
   SessionStatus,
   SessionTurn,
   SessionViewContext,
+  SessionViewId,
   SessionViewPlugin,
   SessionViewProps,
   SessionViewTab,
@@ -21,12 +36,12 @@ import {
   useFlowGraphStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { Spec003ApiClient } from '@prometheon/domain';
 import {
   Button,
   Popover,
   PopoverContent,
   PopoverTrigger,
+  Skeleton,
 } from '@prometheon/ui';
 import {
   ArrowLeft,
@@ -44,7 +59,24 @@ import {
 import { createDefaultPluginRegistry } from '../registry';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { SessionTurnLine } from './SessionTurnLine';
-import { resolveSessionView } from './sessionViews';
+
+export interface SessionWorkspaceContextValue {
+  readonly visibleViewIds: ReadonlySet<SessionViewId>;
+  readonly openAddTurnDialog: () => void;
+}
+
+const DEFAULT_SESSION_WORKSPACE_CONTEXT: SessionWorkspaceContextValue = {
+  visibleViewIds: new Set<SessionViewId>(),
+  openAddTurnDialog: (): void => {},
+};
+
+const SessionWorkspaceContext = createContext<SessionWorkspaceContextValue>(
+  DEFAULT_SESSION_WORKSPACE_CONTEXT,
+);
+
+export function useSessionWorkspaceContext(): SessionWorkspaceContextValue {
+  return useContext(SessionWorkspaceContext);
+}
 
 export interface SessionWorkspaceProps {
   readonly session: Session;
@@ -52,11 +84,47 @@ export interface SessionWorkspaceProps {
   readonly agents: readonly AgentProfile[];
   readonly flows?: readonly FlowGraph[] | undefined;
   readonly registry?: PluginRegistry | undefined;
-  readonly spec003Client?: Spec003ApiClient | undefined;
   readonly onChangeTab: (tab: SessionViewTab) => void;
   readonly onBackToHome: () => void;
-  readonly onOpenGlobalDashboard?: (() => void) | undefined;
   readonly onCopyToProject?: ((session: Session) => void) | undefined;
+}
+
+const lazySessionViewCache = new WeakMap<
+  SessionViewPlugin,
+  LazyExoticComponent<ComponentType<SessionViewProps>>
+>();
+
+function getLazySessionView(
+  plugin: SessionViewPlugin,
+): LazyExoticComponent<ComponentType<SessionViewProps>> {
+  const cached = lazySessionViewCache.get(plugin);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const created = lazy(() => plugin.loadComponent());
+  lazySessionViewCache.set(plugin, created);
+  return created;
+}
+
+function SessionViewSlot(props: {
+  readonly Component: ComponentType<SessionViewProps>;
+  readonly viewProps: SessionViewProps;
+}): ReactElement {
+  const { Component, viewProps } = props;
+  return <Component {...viewProps} />;
+}
+
+function SessionViewFallback(): ReactElement {
+  return (
+    <div
+      data-testid="session-view-loading"
+      className="mx-auto min-h-[420px] max-w-4xl space-y-4 px-6 pt-4 pb-12"
+    >
+      <Skeleton className="h-6 w-48" />
+      <Skeleton className="h-28 w-full" />
+      <Skeleton className="h-40 w-full" />
+    </div>
+  );
 }
 
 const DELIVERY_POLICY_LABELS: Readonly<Record<DeliveryPolicy, string>> = {
@@ -107,27 +175,19 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     agents,
     flows,
     registry,
-    spec003Client,
     onChangeTab,
     onBackToHome,
     onCopyToProject,
   } = props;
 
-  useEffect(() => {
-    if (spec003Client === undefined) {
-      return undefined;
-    }
-    useSessionStore.getState().setClient(spec003Client);
-    return (): void => {
-      if (useSessionStore.getState().client === spec003Client) {
-        useSessionStore.getState().setClient(null);
-      }
-    };
-  }, [spec003Client]);
-
   const resolvedRegistry = useMemo<PluginRegistry>(
     () => registry ?? createDefaultPluginRegistry(),
     [registry],
+  );
+
+  const registeredViews = useMemo<readonly SessionViewPlugin[]>(
+    () => resolvedRegistry.listSessionViews(),
+    [resolvedRegistry],
   );
 
   const activeFlowId = useFlowGraphStore((state) => state.flowId);
@@ -173,11 +233,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   );
 
   const visibleViews = useMemo<readonly SessionViewPlugin[]>(
-    () =>
-      resolvedRegistry
-        .listSessionViews()
-        .filter((view) => view.isAvailable(viewContext)),
-    [resolvedRegistry, viewContext],
+    () => registeredViews.filter((view) => view.isAvailable(viewContext)),
+    [registeredViews, viewContext],
+  );
+
+  const visibleViewIds = useMemo<ReadonlySet<SessionViewId>>(
+    () => new Set(visibleViews.map((view) => view.id)),
+    [visibleViews],
   );
 
   const activeView = useMemo<SessionViewPlugin | undefined>(
@@ -291,15 +353,31 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       .updateSession(session.id, { status: nextStatus });
   };
 
-  const resolvedView =
-    activeView !== undefined ? resolveSessionView(activeView) : null;
+  const openAddTurnDialog = useCallback((): void => {
+    setAddTurnOpen(true);
+  }, []);
+
+  const workspaceContextValue = useMemo<SessionWorkspaceContextValue>(
+    () => ({ visibleViewIds, openAddTurnDialog }),
+    [visibleViewIds, openAddTurnDialog],
+  );
+
+  const handleOpenView = useCallback(
+    (viewId: SessionViewId): void => {
+      if (visibleViewIds.has(viewId)) {
+        onChangeTab(viewId);
+      }
+    },
+    [visibleViewIds, onChangeTab],
+  );
+
   const viewProps: SessionViewProps = {
     session,
     agents,
     flows: resolvedFlows,
     selectedTurnId: resolvedSelectedTurn?.id ?? null,
     onSelectTurn: setSelectedTurnId,
-    onOpenView: onChangeTab,
+    onOpenView: handleOpenView,
   };
 
   const deliveryStateLabel =
@@ -554,9 +632,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             variant="secondary"
             size="sm"
             testId="session-add-turn-button"
-            onClick={() => {
-              setAddTurnOpen(true);
-            }}
+            onClick={openAddTurnDialog}
           >
             <Plus />
             Add turn
@@ -625,25 +701,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
       {/* Active View Panel */}
       <main className="flex-1 bg-background">
-        {activeView === undefined || resolvedView === null ? null : resolvedView.lazy ? (
-          <Suspense
-            fallback={
-              <div className="px-6 py-8 text-xs text-muted-foreground">
-                Loading {activeView.label}...
-              </div>
-            }
-          >
-            {createElement(resolvedView.Component, {
-              key: activeView.id,
-              ...viewProps,
-            })}
-          </Suspense>
-        ) : (
-          createElement(resolvedView.Component, {
-            key: activeView.id,
-            ...viewProps,
-          })
-        )}
+        <SessionWorkspaceContext.Provider value={workspaceContextValue}>
+          {activeView === undefined ? null : (
+            <Suspense fallback={<SessionViewFallback />}>
+              <SessionViewSlot
+                key={activeView.id}
+                Component={getLazySessionView(activeView)}
+                viewProps={viewProps}
+              />
+            </Suspense>
+          )}
+        </SessionWorkspaceContext.Provider>
       </main>
 
       <PersonalizedTurnDialog

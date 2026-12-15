@@ -1,9 +1,9 @@
-import type { ReactElement } from 'react';
+import type { ComponentType, ReactElement } from 'react';
 import type { FlowValue, OutputRendererProps } from '@prometheon/contracts';
 import { buildAssetUrl, formatBytes, formatShortHash } from '../AssetAndDiffPanel';
 import { JsonBlock, OutputFrame, ProseBlock } from './OutputFrame';
 
-export function renderPlainValue(value: Exclude<FlowValue, 'Skip'>, apiBaseUrl: string): ReactElement {
+function renderPlainValue(value: Exclude<FlowValue, 'Skip'>, apiBaseUrl: string): ReactElement {
   if ('Text' in value) return <ProseBlock text={value.Text} />;
   if ('Json' in value) return <JsonBlock value={value.Json} />;
   if ('Asset' in value) {
@@ -32,12 +32,19 @@ export function renderPlainValue(value: Exclude<FlowValue, 'Skip'>, apiBaseUrl: 
   return value satisfies never;
 }
 
-export function PlainOutputRenderer({ value, check, apiBaseUrl }: OutputRendererProps): ReactElement {
-  return (
-    <OutputFrame value={value} check={check} testId="output-renderer-plain">
-      {value !== null && value !== 'Skip' ? renderPlainValue(value, apiBaseUrl) : null}
-    </OutputFrame>
-  );
+export function makePlainRenderer(testId: string): ComponentType<OutputRendererProps> {
+  return function PlainRenderer({ value, check, apiBaseUrl }: OutputRendererProps): ReactElement {
+    return (
+      <OutputFrame value={value} check={check} testId={testId}>
+        {value !== null && value !== 'Skip' ? renderPlainValue(value, apiBaseUrl) : null}
+      </OutputFrame>
+    );
+  };
 }
+
+export const TextOutputRenderer: ComponentType<OutputRendererProps> = makePlainRenderer('output-renderer-text');
+export const DataOutputRenderer: ComponentType<OutputRendererProps> = makePlainRenderer('output-renderer-data');
+export const VerdictOutputRenderer: ComponentType<OutputRendererProps> = makePlainRenderer('output-renderer-verdict');
+export const PlainOutputRenderer: ComponentType<OutputRendererProps> = makePlainRenderer('output-renderer-plain');
 
 export default PlainOutputRenderer;
