@@ -911,9 +911,24 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
     assert_eq!(export_tpl_status, StatusCode::OK);
     assert_eq!(exported_tpl_cfg, custom_tpl_cfg);
 
-    // 3. Create Session A (Software Factory / Planning turn with Cards contract) and Session B (non-card verification).
+    // 3. Create a workspace project and Session A (Planning turn with Cards contract) + Session B (non-card verification).
+    let ws_dir = TempDir::new()?;
+    let (proj_status, project): (_, flow_contracts::Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(flow_contracts::CreateProjectRequest {
+            name: "Alpha Workspace".to_owned(),
+            description: String::new(),
+            root_path: ws_dir.path().to_path_buf(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(proj_status, StatusCode::CREATED);
+
     let create_a_req = CreateSessionRequest {
-        project_id: None,
+        project_id: Some(project.id.clone()),
         flow_id: Some(FlowId::from("tpl_software_factory")),
         project_name: Some("Alpha Workspace".to_owned()),
         title: "Session A (Factory)".to_owned(),
@@ -963,7 +978,7 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
     assert!(session_a.cards.is_empty());
 
     let create_b_req = CreateSessionRequest {
-        project_id: None,
+        project_id: Some(project.id.clone()),
         flow_id: Some(FlowId::from("tpl_code_qa_loop")),
         project_name: Some("Alpha Workspace".to_owned()),
         title: "Session B (Verification)".to_owned(),

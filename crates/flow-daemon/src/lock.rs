@@ -64,6 +64,23 @@ pub enum DirLockError {
 }
 
 fn format_already_locked(dir: &Path, holder: Option<&LockOwner>) -> String {
+    if dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        == Some(flow_contracts::WORKSPACE_DIR_NAME)
+    {
+        let folder = dir.parent().unwrap_or(dir);
+        return match holder {
+            Some(owner) => format!(
+                "another Prometheon instance ({owner}) is using this folder ('{}')",
+                folder.display()
+            ),
+            None => format!(
+                "another Prometheon instance is using this folder ('{}')",
+                folder.display()
+            ),
+        };
+    }
     match holder {
         Some(owner) => format!(
             "directory '{}' is already locked by process {owner}; stop that process or start with a different --data-dir",

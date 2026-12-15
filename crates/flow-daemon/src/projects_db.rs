@@ -7,19 +7,19 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use flow_contracts::{
     AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference,
-    FlowTemplateId, FolderAccessMode, InvocationBudgets, LinkedFolder, OutputContract, Project,
+    FlowTemplateId, FolderAccessMode, InvocationBudgets, LinkedFolder, OutputContract,
     ProjectFlowBinding, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
-    ProjectSpecVersion, SpecId, generate_spec_version_id,
+    ProjectSpecVersion, SpecId, generate_spec_version_id, now_utc_ms,
 };
-use sqlx::{Row, sqlite::SqliteRow};
+use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
 use thiserror::Error;
 
-use crate::db::DaemonDb;
+use crate::db::{DaemonDb, WorkspaceDb};
 
 /// Typed persistence errors for SPEC-002 projects, specs, flow bindings, and agent profiles.
 #[derive(Debug, Error)]
@@ -34,6 +34,27 @@ pub enum ProjectsDbError {
     Database(#[from] sqlx::Error),
     #[error("serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
+}
+
+/// App-level workspace list entry stored in `{FLOW_DATA_DIR}/state.db`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceListEntry {
+    pub id: ProjectId,
+    pub name: String,
+    pub root_path: PathBuf,
+    pub created_at_utc_ms: i64,
+    pub updated_at_utc_ms: i64,
+}
+
+/// Per-workspace project settings, instructions, and linked folders stored in
+/// `<workspace>/.prometheon/store.db`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceProjectRecord {
+    pub description: String,
+    pub asset_output_subdir: String,
+    pub core_instruction: String,
+    pub linked_folders: Vec<LinkedFolder>,
+    pub updated_at_utc_ms: i64,
 }
 
 /// Pure serialization of [`FolderAccessMode`] to its canonical SQLite text representation.
@@ -100,8 +121,8 @@ fn is_unique_violation_for(err: &sqlx::Error, markers: &[&str]) -> bool {
     markers.iter().any(|marker| msg.contains(marker))
 }
 
-fn map_project_write_error(err: sqlx::Error) -> ProjectsDbError {
-    if is_unique_violation_for(&err, &["projects.root_path", "root_path"]) {
+fn map_workspace_write_error(err: sqlx::Error) -> ProjectsDbError {
+    if is_unique_violation_for(&err, &["workspaces.root_path", "root_path"]) {
         return ProjectsDbError::DuplicateProjectRootPath;
     }
     ProjectsDbError::Database(err)
@@ -113,13 +134,29 @@ fn map_agent_write_error(err: sqlx::Error) -> ProjectsDbError {
         &[
             "agent_profiles.name_lower",
             "idx_agents_global_name",
-            "idx_agents_project_name",
+            "idx_agents_workspace_name",
             "name_lower",
         ],
     ) {
         return ProjectsDbError::DuplicateAgentName;
     }
     ProjectsDbError::Database(err)
+}
+
+fn row_to_workspace_entry(row: &SqliteRow) -> Result<WorkspaceListEntry, ProjectsDbError> {
+    let id: String = row.try_get("id")?;
+    let name: String = row.try_get("name")?;
+    let root_path: String = row.try_get("root_path")?;
+    let created_at_utc_ms: i64 = row.try_get("created_at_utc_ms")?;
+    let updated_at_utc_ms: i64 = row.try_get("updated_at_utc_ms")?;
+
+    Ok(WorkspaceListEntry {
+        id: ProjectId::new(id),
+        name,
+        root_path: PathBuf::from(root_path),
+        created_at_utc_ms,
+        updated_at_utc_ms,
+    })
 }
 
 fn row_to_linked_folder(row: &SqliteRow) -> Result<LinkedFolder, ProjectsDbError> {
@@ -144,35 +181,11 @@ fn row_to_linked_folder(row: &SqliteRow) -> Result<LinkedFolder, ProjectsDbError
     })
 }
 
-fn row_to_project(
+fn row_to_spec_summary(
     row: &SqliteRow,
-    linked_folders: Vec<LinkedFolder>,
-) -> Result<Project, ProjectsDbError> {
+    project_id: &ProjectId,
+) -> Result<ProjectSpecSummary, ProjectsDbError> {
     let id: String = row.try_get("id")?;
-    let name: String = row.try_get("name")?;
-    let description: String = row.try_get("description")?;
-    let root_path: String = row.try_get("root_path")?;
-    let asset_output_subdir: String = row.try_get("asset_output_subdir")?;
-    let core_instruction: String = row.try_get("core_instruction")?;
-    let created_at_utc_ms: i64 = row.try_get("created_at_utc_ms")?;
-    let updated_at_utc_ms: i64 = row.try_get("updated_at_utc_ms")?;
-
-    Ok(Project {
-        id: ProjectId::new(id),
-        name,
-        description,
-        root_path: PathBuf::from(root_path),
-        asset_output_subdir,
-        linked_folders,
-        core_instruction,
-        created_at_utc_ms,
-        updated_at_utc_ms,
-    })
-}
-
-fn row_to_spec_summary(row: &SqliteRow) -> Result<ProjectSpecSummary, ProjectsDbError> {
-    let id: String = row.try_get("id")?;
-    let project_id: String = row.try_get("project_id")?;
     let title: String = row.try_get("title")?;
     let status_raw: String = row.try_get("status")?;
     let current_version: i64 = row.try_get("current_version")?;
@@ -180,7 +193,7 @@ fn row_to_spec_summary(row: &SqliteRow) -> Result<ProjectSpecSummary, ProjectsDb
 
     Ok(ProjectSpecSummary {
         id: SpecId::new(id),
-        project_id: ProjectId::new(project_id),
+        project_id: project_id.clone(),
         title,
         status: project_spec_status_from_str(&status_raw)?,
         current_version: i64_to_u32_checked(current_version, "current_version")?,
@@ -206,25 +219,28 @@ fn row_to_spec_version(row: &SqliteRow) -> Result<ProjectSpecVersion, ProjectsDb
     })
 }
 
-fn row_to_flow_binding(row: &SqliteRow) -> Result<ProjectFlowBinding, ProjectsDbError> {
-    let project_id: String = row.try_get("project_id")?;
+fn row_to_flow_binding(
+    row: &SqliteRow,
+    project_id: &ProjectId,
+) -> Result<ProjectFlowBinding, ProjectsDbError> {
     let flow_template_id: String = row.try_get("flow_template_id")?;
     let slot_assignments_json: String = row.try_get("slot_assignments_json")?;
     let updated_at_utc_ms: i64 = row.try_get("updated_at_utc_ms")?;
-
     let slot_assignments: HashMap<String, AgentId> = serde_json::from_str(&slot_assignments_json)?;
 
     Ok(ProjectFlowBinding {
-        project_id: ProjectId::new(project_id),
+        project_id: project_id.clone(),
         flow_template_id: FlowTemplateId::new(flow_template_id),
         slot_assignments,
         updated_at_utc_ms,
     })
 }
 
-fn row_to_agent_profile(row: &SqliteRow) -> Result<AgentProfile, ProjectsDbError> {
+fn row_to_agent_profile(
+    row: &SqliteRow,
+    project_id: Option<&ProjectId>,
+) -> Result<AgentProfile, ProjectsDbError> {
     let id: String = row.try_get("id")?;
-    let project_id: Option<String> = row.try_get("project_id")?;
     let name: String = row.try_get("name")?;
     let role: String = row.try_get("role")?;
     let avatar_cas_hash: Option<String> = row.try_get("avatar_cas_hash")?;
@@ -245,7 +261,7 @@ fn row_to_agent_profile(row: &SqliteRow) -> Result<AgentProfile, ProjectsDbError
 
     Ok(AgentProfile {
         id: AgentId::new(id),
-        project_id: project_id.map(ProjectId::new),
+        project_id: project_id.cloned(),
         name,
         role,
         avatar_cas_hash,
@@ -258,103 +274,405 @@ fn row_to_agent_profile(row: &SqliteRow) -> Result<AgentProfile, ProjectsDbError
     })
 }
 
-async fn insert_linked_folders_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    project_id: &ProjectId,
-    linked_folders: &[LinkedFolder],
-) -> Result<(), ProjectsDbError> {
-    for folder in linked_folders {
-        let folder_path = folder.path.to_string_lossy().into_owned();
+async fn get_agent_in_pool(
+    pool: &SqlitePool,
+    id: &AgentId,
+    project_id: Option<&ProjectId>,
+    global_only: bool,
+) -> Result<Option<AgentProfile>, ProjectsDbError> {
+    let sql = if global_only {
+        "SELECT a.id, a.name, a.role, a.avatar_cas_hash,
+                a.runtime_json, a.output_contract_json, a.budgets_json,
+                m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
+         FROM agent_profiles AS a
+         LEFT JOIN agent_ui_metadata AS m ON m.agent_id = a.id
+         WHERE a.id = ?1 AND a.project_id IS NULL"
+    } else {
+        "SELECT a.id, a.name, a.role, a.avatar_cas_hash,
+                a.runtime_json, a.output_contract_json, a.budgets_json,
+                m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
+         FROM agent_profiles AS a
+         LEFT JOIN agent_ui_metadata AS m ON m.agent_id = a.id
+         WHERE a.id = ?1"
+    };
+    let row = sqlx::query(sql)
+        .bind(id.as_str())
+        .fetch_optional(pool)
+        .await?;
+
+    match row {
+        Some(ref r) => Ok(Some(row_to_agent_profile(r, project_id)?)),
+        None => Ok(None),
+    }
+}
+
+async fn insert_agent_in_pool(
+    pool: &SqlitePool,
+    profile: &AgentProfile,
+    ignore_conflicts: bool,
+) -> Result<bool, ProjectsDbError> {
+    let runtime_json = serde_json::to_string(&profile.runtime)?;
+    let output_contract_json = serde_json::to_string(&profile.output_contract)?;
+    let budgets_json = serde_json::to_string(&profile.budgets)?;
+    let ui_meta_json = match &profile.ui_meta {
+        Some(meta) => Some(serde_json::to_string(meta)?),
+        None => None,
+    };
+
+    let mut tx = pool.begin().await?;
+    let sql = if ignore_conflicts {
+        "INSERT OR IGNORE INTO agent_profiles (
+            id, name, role, avatar_cas_hash,
+            runtime_json, output_contract_json, budgets_json,
+            created_at_utc_ms, updated_at_utc_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+    } else {
+        "INSERT INTO agent_profiles (
+            id, name, role, avatar_cas_hash,
+            runtime_json, output_contract_json, budgets_json,
+            created_at_utc_ms, updated_at_utc_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+    };
+
+    let result = sqlx::query(sql)
+        .bind(profile.id.as_str())
+        .bind(&profile.name)
+        .bind(&profile.role)
+        .bind(profile.avatar_cas_hash.as_deref())
+        .bind(&runtime_json)
+        .bind(&output_contract_json)
+        .bind(&budgets_json)
+        .bind(profile.created_at_utc_ms)
+        .bind(profile.updated_at_utc_ms)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_agent_write_error)?;
+
+    let inserted = result.rows_affected() > 0;
+    if inserted && let Some(ref meta_json) = ui_meta_json {
         sqlx::query(
-            "INSERT INTO project_linked_folders (
-                id, project_id, path, label, is_primary_output, access, git_branch, description
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO agent_ui_metadata (agent_id, ui_meta_json)
+             VALUES (?1, ?2)
+             ON CONFLICT(agent_id) DO UPDATE SET ui_meta_json = excluded.ui_meta_json",
         )
-        .bind(&folder.id)
-        .bind(project_id.as_str())
-        .bind(&folder_path)
-        .bind(&folder.label)
-        .bind(i64::from(folder.is_primary_output))
-        .bind(folder_access_mode_to_str(folder.access))
-        .bind(folder.git_branch.as_deref())
-        .bind(&folder.description)
-        .execute(&mut **tx)
+        .bind(profile.id.as_str())
+        .bind(meta_json)
+        .execute(&mut *tx)
         .await?;
     }
-    Ok(())
+
+    tx.commit().await?;
+    Ok(inserted)
+}
+
+async fn update_agent_in_pool(
+    pool: &SqlitePool,
+    profile: &AgentProfile,
+    global_only: bool,
+) -> Result<Option<AgentProfile>, ProjectsDbError> {
+    let runtime_json = serde_json::to_string(&profile.runtime)?;
+    let output_contract_json = serde_json::to_string(&profile.output_contract)?;
+    let budgets_json = serde_json::to_string(&profile.budgets)?;
+    let ui_meta_json = match &profile.ui_meta {
+        Some(meta) => Some(serde_json::to_string(meta)?),
+        None => None,
+    };
+
+    let mut tx = pool.begin().await?;
+    let select_sql = if global_only {
+        "SELECT created_at_utc_ms FROM agent_profiles WHERE id = ?1 AND project_id IS NULL"
+    } else {
+        "SELECT created_at_utc_ms FROM agent_profiles WHERE id = ?1"
+    };
+    let existing_created_at: Option<i64> = sqlx::query_scalar(select_sql)
+        .bind(profile.id.as_str())
+        .fetch_optional(&mut *tx)
+        .await?;
+
+    let Some(created_at_utc_ms) = existing_created_at else {
+        return Ok(None);
+    };
+
+    let update_sql = if global_only {
+        "UPDATE agent_profiles
+         SET name = ?1,
+             role = ?2,
+             avatar_cas_hash = ?3,
+             runtime_json = ?4,
+             output_contract_json = ?5,
+             budgets_json = ?6,
+             updated_at_utc_ms = ?7
+         WHERE id = ?8 AND project_id IS NULL"
+    } else {
+        "UPDATE agent_profiles
+         SET name = ?1,
+             role = ?2,
+             avatar_cas_hash = ?3,
+             runtime_json = ?4,
+             output_contract_json = ?5,
+             budgets_json = ?6,
+             updated_at_utc_ms = ?7
+         WHERE id = ?8"
+    };
+    sqlx::query(update_sql)
+        .bind(&profile.name)
+        .bind(&profile.role)
+        .bind(profile.avatar_cas_hash.as_deref())
+        .bind(&runtime_json)
+        .bind(&output_contract_json)
+        .bind(&budgets_json)
+        .bind(profile.updated_at_utc_ms)
+        .bind(profile.id.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(map_agent_write_error)?;
+
+    match ui_meta_json {
+        Some(ref meta_json) => {
+            sqlx::query(
+                "INSERT INTO agent_ui_metadata (agent_id, ui_meta_json)
+                 VALUES (?1, ?2)
+                 ON CONFLICT(agent_id) DO UPDATE SET ui_meta_json = excluded.ui_meta_json",
+            )
+            .bind(profile.id.as_str())
+            .bind(meta_json)
+            .execute(&mut *tx)
+            .await?;
+        }
+        None => {
+            sqlx::query("DELETE FROM agent_ui_metadata WHERE agent_id = ?1")
+                .bind(profile.id.as_str())
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+
+    tx.commit().await?;
+    let mut updated = profile.clone();
+    updated.created_at_utc_ms = created_at_utc_ms;
+    Ok(Some(updated))
+}
+
+async fn delete_agent_in_pool(
+    pool: &SqlitePool,
+    id: &AgentId,
+    global_only: bool,
+) -> Result<bool, ProjectsDbError> {
+    let sql = if global_only {
+        "DELETE FROM agent_profiles WHERE id = ?1 AND project_id IS NULL"
+    } else {
+        "DELETE FROM agent_profiles WHERE id = ?1"
+    };
+    let result = sqlx::query(sql).bind(id.as_str()).execute(pool).await?;
+    Ok(result.rows_affected() > 0)
 }
 
 impl DaemonDb {
-    // ─── PROJECTS & LINKED FOLDERS ──────────────────────────────────────────
+    // ─── WORKSPACE LIST (`{FLOW_DATA_DIR}/state.db`) ────────────────────────
 
-    /// Lists all projects ordered by `updated_at_utc_ms DESC`, hydrating `linked_folders`.
-    /// Note: `is_writable_on_disk` defaults to `access == FolderAccessMode::ReadWrite` and
-    /// is refreshed live against the host filesystem by the HTTP route layer.
-    pub async fn list_projects(&self) -> Result<Vec<Project>, ProjectsDbError> {
-        let project_rows = sqlx::query(
-            "SELECT id, name, description, root_path, asset_output_subdir,
-                    core_instruction, created_at_utc_ms, updated_at_utc_ms
-             FROM projects
+    /// Lists all registered workspaces ordered by `updated_at_utc_ms DESC, id ASC`.
+    pub async fn list_workspaces(&self) -> Result<Vec<WorkspaceListEntry>, ProjectsDbError> {
+        let rows = sqlx::query(
+            "SELECT id, name, root_path, created_at_utc_ms, updated_at_utc_ms
+             FROM workspaces
              ORDER BY updated_at_utc_ms DESC, id ASC",
         )
         .fetch_all(self.pool())
         .await?;
 
-        if project_rows.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let folder_rows = sqlx::query(
-            "SELECT id, project_id, path, label, is_primary_output, access, git_branch, description
-             FROM project_linked_folders
-             ORDER BY is_primary_output DESC, id ASC",
-        )
-        .fetch_all(self.pool())
-        .await?;
-
-        let mut folders_by_project: HashMap<String, Vec<LinkedFolder>> = HashMap::new();
-        for row in &folder_rows {
-            let project_id: String = row.try_get("project_id")?;
-            let folder = row_to_linked_folder(row)?;
-            folders_by_project
-                .entry(project_id)
-                .or_default()
-                .push(folder);
-        }
-
-        let mut projects = Vec::with_capacity(project_rows.len());
-        for row in &project_rows {
-            let project_id: String = row.try_get("id")?;
-            let linked_folders = folders_by_project.remove(&project_id).unwrap_or_default();
-            projects.push(row_to_project(row, linked_folders)?);
-        }
-
-        Ok(projects)
+        rows.iter().map(row_to_workspace_entry).collect()
     }
 
-    /// Loads a single project and its linked folders by [`ProjectId`], or `None` if absent.
-    pub async fn get_project(&self, id: &ProjectId) -> Result<Option<Project>, ProjectsDbError> {
-        let project_row = sqlx::query(
-            "SELECT id, name, description, root_path, asset_output_subdir,
-                    core_instruction, created_at_utc_ms, updated_at_utc_ms
-             FROM projects
+    /// Loads a single [`WorkspaceListEntry`] by [`ProjectId`], or `None` if absent.
+    pub async fn get_workspace(
+        &self,
+        id: &ProjectId,
+    ) -> Result<Option<WorkspaceListEntry>, ProjectsDbError> {
+        let row = sqlx::query(
+            "SELECT id, name, root_path, created_at_utc_ms, updated_at_utc_ms
+             FROM workspaces
              WHERE id = ?1",
         )
         .bind(id.as_str())
         .fetch_optional(self.pool())
         .await?;
 
-        let Some(project_row) = project_row else {
+        row.as_ref().map(row_to_workspace_entry).transpose()
+    }
+
+    /// Inserts a new workspace list entry in `{FLOW_DATA_DIR}/state.db`.
+    pub async fn create_workspace(
+        &self,
+        entry: &WorkspaceListEntry,
+    ) -> Result<WorkspaceListEntry, ProjectsDbError> {
+        let root_path = entry.root_path.to_string_lossy().into_owned();
+        sqlx::query(
+            "INSERT INTO workspaces (id, name, root_path, created_at_utc_ms, updated_at_utc_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(entry.id.as_str())
+        .bind(&entry.name)
+        .bind(&root_path)
+        .bind(entry.created_at_utc_ms)
+        .bind(entry.updated_at_utc_ms)
+        .execute(self.pool())
+        .await
+        .map_err(map_workspace_write_error)?;
+
+        Ok(entry.clone())
+    }
+
+    /// Updates a workspace list entry's `name`, `root_path`, and `updated_at_utc_ms`, preserving
+    /// `created_at_utc_ms`. Returns `Ok(None)` if absent.
+    pub async fn update_workspace(
+        &self,
+        entry: &WorkspaceListEntry,
+    ) -> Result<Option<WorkspaceListEntry>, ProjectsDbError> {
+        let existing_created_at: Option<i64> =
+            sqlx::query_scalar("SELECT created_at_utc_ms FROM workspaces WHERE id = ?1")
+                .bind(entry.id.as_str())
+                .fetch_optional(self.pool())
+                .await?;
+        let Some(created_at_utc_ms) = existing_created_at else {
+            return Ok(None);
+        };
+
+        let root_path = entry.root_path.to_string_lossy().into_owned();
+        sqlx::query(
+            "UPDATE workspaces
+             SET name = ?1,
+                 root_path = ?2,
+                 updated_at_utc_ms = ?3
+             WHERE id = ?4",
+        )
+        .bind(&entry.name)
+        .bind(&root_path)
+        .bind(entry.updated_at_utc_ms)
+        .bind(entry.id.as_str())
+        .execute(self.pool())
+        .await
+        .map_err(map_workspace_write_error)?;
+
+        let mut updated = entry.clone();
+        updated.created_at_utc_ms = created_at_utc_ms;
+        Ok(Some(updated))
+    }
+
+    /// Ensures `canonical_root` is recorded in the known-workspaces list (`INSERT OR IGNORE`,
+    /// using the folder's name when newly inserted).
+    pub async fn ensure_workspace_registered(
+        &self,
+        canonical_root: &Path,
+    ) -> Result<(), ProjectsDbError> {
+        let name = canonical_root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| canonical_root.to_string_lossy().into_owned());
+        let root_path = canonical_root.to_string_lossy().into_owned();
+        let now = now_utc_ms();
+        let id = ProjectId::generate();
+        sqlx::query(
+            "INSERT OR IGNORE INTO workspaces (id, name, root_path, created_at_utc_ms, updated_at_utc_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(id.as_str())
+        .bind(&name)
+        .bind(&root_path)
+        .bind(now)
+        .bind(now)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Removes a workspace entry from the list in `{FLOW_DATA_DIR}/state.db` without touching its
+    /// folder on disk.
+    pub async fn delete_workspace(&self, id: &ProjectId) -> Result<bool, ProjectsDbError> {
+        let result = sqlx::query("DELETE FROM workspaces WHERE id = ?1")
+            .bind(id.as_str())
+            .execute(self.pool())
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    // ─── GLOBAL AGENT DEFINITIONS INDEX (`{FLOW_DATA_DIR}/state.db`) ────────
+
+    /// Lists global agent profiles (`project_id IS NULL`) ordered by `name_lower ASC`.
+    pub async fn list_agents(
+        &self,
+        _project_id: Option<&ProjectId>,
+    ) -> Result<Vec<AgentProfile>, ProjectsDbError> {
+        let rows = sqlx::query(
+            "SELECT a.id, a.name, a.role, a.avatar_cas_hash,
+                    a.runtime_json, a.output_contract_json, a.budgets_json,
+                    m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
+             FROM agent_profiles AS a
+             LEFT JOIN agent_ui_metadata AS m ON m.agent_id = a.id
+             WHERE a.project_id IS NULL
+             ORDER BY a.name_lower ASC, a.id ASC",
+        )
+        .fetch_all(self.pool())
+        .await?;
+
+        rows.iter().map(|row| row_to_agent_profile(row, None)).collect()
+    }
+
+    pub async fn get_agent(&self, id: &AgentId) -> Result<Option<AgentProfile>, ProjectsDbError> {
+        get_agent_in_pool(self.pool(), id, None, true).await
+    }
+
+    pub async fn create_agent(
+        &self,
+        profile: &AgentProfile,
+    ) -> Result<AgentProfile, ProjectsDbError> {
+        let _ = insert_agent_in_pool(self.pool(), profile, false).await?;
+        Ok(profile.clone())
+    }
+
+    pub async fn insert_seeded_agent(
+        &self,
+        profile: &AgentProfile,
+    ) -> Result<bool, ProjectsDbError> {
+        insert_agent_in_pool(self.pool(), profile, true).await
+    }
+
+    pub async fn update_agent(
+        &self,
+        profile: &AgentProfile,
+    ) -> Result<Option<AgentProfile>, ProjectsDbError> {
+        update_agent_in_pool(self.pool(), profile, true).await
+    }
+
+    pub async fn delete_agent(&self, id: &AgentId) -> Result<bool, ProjectsDbError> {
+        delete_agent_in_pool(self.pool(), id, true).await
+    }
+}
+
+impl WorkspaceDb {
+    // ─── WORKSPACE PROJECT RECORD & LINKED FOLDERS ──────────────────────────
+
+    /// Loads the workspace-local project settings, instructions, and linked folders, if written.
+    pub async fn get_workspace_project(
+        &self,
+    ) -> Result<Option<WorkspaceProjectRecord>, ProjectsDbError> {
+        let row = sqlx::query(
+            "SELECT description, asset_output_subdir, core_instruction, updated_at_utc_ms
+             FROM workspace_project
+             WHERE singleton = 1",
+        )
+        .fetch_optional(self.pool())
+        .await?;
+
+        let Some(row) = row else {
             return Ok(None);
         };
 
         let folder_rows = sqlx::query(
             "SELECT id, path, label, is_primary_output, access, git_branch, description
              FROM project_linked_folders
-             WHERE project_id = ?1
              ORDER BY is_primary_output DESC, id ASC",
         )
-        .bind(id.as_str())
         .fetch_all(self.pool())
         .await?;
 
@@ -363,106 +681,67 @@ impl DaemonDb {
             .map(row_to_linked_folder)
             .collect::<Result<Vec<_>, _>>()?;
 
-        Ok(Some(row_to_project(&project_row, linked_folders)?))
+        Ok(Some(WorkspaceProjectRecord {
+            description: row.try_get("description")?,
+            asset_output_subdir: row.try_get("asset_output_subdir")?,
+            core_instruction: row.try_get("core_instruction")?,
+            linked_folders,
+            updated_at_utc_ms: row.try_get("updated_at_utc_ms")?,
+        }))
     }
 
-    /// Creates a new project and its linked folders in a single SQLite transaction.
-    pub async fn create_project(&self, project: &Project) -> Result<Project, ProjectsDbError> {
-        let root_path = project.root_path.to_string_lossy().into_owned();
-        let mut tx = self.pool().begin().await?;
-
-        sqlx::query(
-            "INSERT INTO projects (
-                id, name, description, root_path, asset_output_subdir,
-                core_instruction, created_at_utc_ms, updated_at_utc_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        )
-        .bind(project.id.as_str())
-        .bind(&project.name)
-        .bind(&project.description)
-        .bind(&root_path)
-        .bind(&project.asset_output_subdir)
-        .bind(&project.core_instruction)
-        .bind(project.created_at_utc_ms)
-        .bind(project.updated_at_utc_ms)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_project_write_error)?;
-
-        insert_linked_folders_tx(&mut tx, &project.id, &project.linked_folders).await?;
-
-        tx.commit().await?;
-        Ok(project.clone())
-    }
-
-    /// Transactionally updates a project row and replaces its `project_linked_folders` rows.
-    /// Returns `Ok(None)` if no project exists with `project.id`.
-    pub async fn update_project(
+    /// Transactionally saves workspace-local project instructions, settings, and linked folders.
+    pub async fn upsert_workspace_project(
         &self,
-        project: &Project,
-    ) -> Result<Option<Project>, ProjectsDbError> {
-        let root_path = project.root_path.to_string_lossy().into_owned();
+        record: &WorkspaceProjectRecord,
+    ) -> Result<(), ProjectsDbError> {
         let mut tx = self.pool().begin().await?;
 
-        let existing_created_at: Option<i64> =
-            sqlx::query_scalar("SELECT created_at_utc_ms FROM projects WHERE id = ?1")
-                .bind(project.id.as_str())
-                .fetch_optional(&mut *tx)
-                .await?;
-
-        let Some(created_at_utc_ms) = existing_created_at else {
-            return Ok(None);
-        };
-
         sqlx::query(
-            "UPDATE projects
-             SET name = ?1,
-                 description = ?2,
-                 root_path = ?3,
-                 asset_output_subdir = ?4,
-                 core_instruction = ?5,
-                 updated_at_utc_ms = ?6
-             WHERE id = ?7",
+            "INSERT INTO workspace_project (
+                singleton, description, asset_output_subdir, core_instruction, updated_at_utc_ms
+             ) VALUES (1, ?1, ?2, ?3, ?4)
+             ON CONFLICT(singleton) DO UPDATE SET
+                description = excluded.description,
+                asset_output_subdir = excluded.asset_output_subdir,
+                core_instruction = excluded.core_instruction,
+                updated_at_utc_ms = excluded.updated_at_utc_ms",
         )
-        .bind(&project.name)
-        .bind(&project.description)
-        .bind(&root_path)
-        .bind(&project.asset_output_subdir)
-        .bind(&project.core_instruction)
-        .bind(project.updated_at_utc_ms)
-        .bind(project.id.as_str())
+        .bind(&record.description)
+        .bind(&record.asset_output_subdir)
+        .bind(&record.core_instruction)
+        .bind(record.updated_at_utc_ms)
         .execute(&mut *tx)
-        .await
-        .map_err(map_project_write_error)?;
+        .await?;
 
-        sqlx::query("DELETE FROM project_linked_folders WHERE project_id = ?1")
-            .bind(project.id.as_str())
+        sqlx::query("DELETE FROM project_linked_folders")
             .execute(&mut *tx)
             .await?;
 
-        insert_linked_folders_tx(&mut tx, &project.id, &project.linked_folders).await?;
+        for folder in &record.linked_folders {
+            let folder_path = folder.path.to_string_lossy().into_owned();
+            sqlx::query(
+                "INSERT INTO project_linked_folders (
+                    id, path, label, is_primary_output, access, git_branch, description
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )
+            .bind(&folder.id)
+            .bind(&folder_path)
+            .bind(&folder.label)
+            .bind(i64::from(folder.is_primary_output))
+            .bind(folder_access_mode_to_str(folder.access))
+            .bind(folder.git_branch.as_deref())
+            .bind(&folder.description)
+            .execute(&mut *tx)
+            .await?;
+        }
 
         tx.commit().await?;
-
-        let mut updated = project.clone();
-        updated.created_at_utc_ms = created_at_utc_ms;
-        Ok(Some(updated))
-    }
-
-    /// Deletes project metadata from SQLite (never touches files on disk), cascading deletes
-    /// to linked folders, specs, spec versions, flow bindings, and project-owned agents.
-    pub async fn delete_project(&self, id: &ProjectId) -> Result<bool, ProjectsDbError> {
-        let result = sqlx::query("DELETE FROM projects WHERE id = ?1")
-            .bind(id.as_str())
-            .execute(self.pool())
-            .await?;
-        Ok(result.rows_affected() > 0)
+        Ok(())
     }
 
     // ─── PROJECT SPECS & VERSIONS ───────────────────────────────────────────
 
-    /// Lists project specifications ordered by `updated_at_utc_ms DESC`.
-    /// Excludes `ProjectSpecStatus::Archived` unless `include_archived` is `true`.
     pub async fn list_project_specs(
         &self,
         project_id: &ProjectId,
@@ -470,31 +749,29 @@ impl DaemonDb {
     ) -> Result<Vec<ProjectSpecSummary>, ProjectsDbError> {
         let rows = if include_archived {
             sqlx::query(
-                "SELECT id, project_id, title, status, current_version, updated_at_utc_ms
+                "SELECT id, title, status, current_version, updated_at_utc_ms
                  FROM project_specs
-                 WHERE project_id = ?1
                  ORDER BY updated_at_utc_ms DESC, id ASC",
             )
-            .bind(project_id.as_str())
             .fetch_all(self.pool())
             .await?
         } else {
             sqlx::query(
-                "SELECT id, project_id, title, status, current_version, updated_at_utc_ms
+                "SELECT id, title, status, current_version, updated_at_utc_ms
                  FROM project_specs
-                 WHERE project_id = ?1 AND status != ?2
+                 WHERE status != ?1
                  ORDER BY updated_at_utc_ms DESC, id ASC",
             )
-            .bind(project_id.as_str())
             .bind(project_spec_status_to_str(ProjectSpecStatus::Archived))
             .fetch_all(self.pool())
             .await?
         };
 
-        rows.iter().map(row_to_spec_summary).collect()
+        rows.iter()
+            .map(|row| row_to_spec_summary(row, project_id))
+            .collect()
     }
 
-    /// Transactionally inserts a new project spec and its initial version (`v1`).
     pub async fn create_project_spec(
         &self,
         summary: &ProjectSpecSummary,
@@ -504,11 +781,10 @@ impl DaemonDb {
 
         sqlx::query(
             "INSERT INTO project_specs (
-                id, project_id, title, status, current_version, created_at_utc_ms, updated_at_utc_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                id, title, status, current_version, created_at_utc_ms, updated_at_utc_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )
         .bind(summary.id.as_str())
-        .bind(summary.project_id.as_str())
         .bind(&summary.title)
         .bind(project_spec_status_to_str(summary.status))
         .bind(i64::from(summary.current_version))
@@ -539,13 +815,13 @@ impl DaemonDb {
         })
     }
 
-    /// Loads a project spec summary along with all append-only versions ordered by `version ASC`.
     pub async fn get_project_spec_detail(
         &self,
         spec_id: &SpecId,
+        project_id: &ProjectId,
     ) -> Result<Option<ProjectSpecDetail>, ProjectsDbError> {
         let spec_row = sqlx::query(
-            "SELECT id, project_id, title, status, current_version, updated_at_utc_ms
+            "SELECT id, title, status, current_version, updated_at_utc_ms
              FROM project_specs
              WHERE id = ?1",
         )
@@ -557,7 +833,7 @@ impl DaemonDb {
             return Ok(None);
         };
 
-        let spec = row_to_spec_summary(&spec_row)?;
+        let spec = row_to_spec_summary(&spec_row, project_id)?;
 
         let version_rows = sqlx::query(
             "SELECT id, spec_id, version, markdown_body, author_label, created_at_utc_ms
@@ -577,11 +853,10 @@ impl DaemonDb {
         Ok(Some(ProjectSpecDetail { spec, versions }))
     }
 
-    /// Atomically updates a spec's metadata and, when `new_markdown` is provided, increments
-    /// `current_version` and appends a new immutable row to `project_spec_versions`.
     pub async fn update_project_spec(
         &self,
         spec_id: &SpecId,
+        project_id: &ProjectId,
         title: Option<String>,
         status: Option<ProjectSpecStatus>,
         new_markdown: Option<(String, String)>,
@@ -590,7 +865,7 @@ impl DaemonDb {
         let mut tx = self.pool().begin().await?;
 
         let existing_row = sqlx::query(
-            "SELECT id, project_id, title, status, current_version, updated_at_utc_ms
+            "SELECT id, title, status, current_version, updated_at_utc_ms
              FROM project_specs
              WHERE id = ?1",
         )
@@ -602,7 +877,7 @@ impl DaemonDb {
             return Ok(None);
         };
 
-        let existing = row_to_spec_summary(&existing_row)?;
+        let existing = row_to_spec_summary(&existing_row, project_id)?;
         let next_title = title.unwrap_or(existing.title);
         let next_status = status.unwrap_or(existing.status);
         let next_version = if new_markdown.is_some() {
@@ -664,7 +939,7 @@ impl DaemonDb {
         Ok(Some(ProjectSpecDetail {
             spec: ProjectSpecSummary {
                 id: existing.id,
-                project_id: existing.project_id,
+                project_id: project_id.clone(),
                 title: next_title,
                 status: next_status,
                 current_version: next_version,
@@ -674,27 +949,25 @@ impl DaemonDb {
         }))
     }
 
-    // ─── BASE FLOW BINDINGS ─────────────────────────────────────────────────
+    // ─── FLOW BINDINGS ──────────────────────────────────────────────────────
 
-    /// Returns all persisted Base Flow slot bindings for `project_id`.
     pub async fn get_project_flow_bindings(
         &self,
         project_id: &ProjectId,
     ) -> Result<Vec<ProjectFlowBinding>, ProjectsDbError> {
         let rows = sqlx::query(
-            "SELECT project_id, flow_template_id, slot_assignments_json, updated_at_utc_ms
+            "SELECT flow_template_id, slot_assignments_json, updated_at_utc_ms
              FROM project_flow_bindings
-             WHERE project_id = ?1
              ORDER BY flow_template_id ASC",
         )
-        .bind(project_id.as_str())
         .fetch_all(self.pool())
         .await?;
 
-        rows.iter().map(row_to_flow_binding).collect()
+        rows.iter()
+            .map(|row| row_to_flow_binding(row, project_id))
+            .collect()
     }
 
-    /// Inserts or updates a project's slot assignments for a Base Flow template.
     pub async fn upsert_project_flow_binding(
         &self,
         binding: &ProjectFlowBinding,
@@ -703,13 +976,12 @@ impl DaemonDb {
 
         sqlx::query(
             "INSERT INTO project_flow_bindings (
-                project_id, flow_template_id, slot_assignments_json, updated_at_utc_ms
-             ) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(project_id, flow_template_id) DO UPDATE SET
+                flow_template_id, slot_assignments_json, updated_at_utc_ms
+             ) VALUES (?1, ?2, ?3)
+             ON CONFLICT(flow_template_id) DO UPDATE SET
                 slot_assignments_json = excluded.slot_assignments_json,
                 updated_at_utc_ms = excluded.updated_at_utc_ms",
         )
-        .bind(binding.project_id.as_str())
         .bind(binding.flow_template_id.as_str())
         .bind(&slot_assignments_json)
         .bind(binding.updated_at_utc_ms)
@@ -719,272 +991,88 @@ impl DaemonDb {
         Ok(binding.clone())
     }
 
-    /// Finds every `(project_id, project_name, flow_template_id, slot_key)` referencing `agent_id`.
     pub async fn find_agent_flow_usages(
         &self,
+        project_id: &ProjectId,
+        project_name: &str,
         agent_id: &AgentId,
     ) -> Result<Vec<AgentUsageReference>, ProjectsDbError> {
         let rows = sqlx::query(
-            "SELECT b.project_id, p.name AS project_name, b.flow_template_id, b.slot_assignments_json
-             FROM project_flow_bindings AS b
-             INNER JOIN projects AS p ON p.id = b.project_id
-             ORDER BY p.name ASC, b.project_id ASC, b.flow_template_id ASC",
+            "SELECT flow_template_id, slot_assignments_json
+             FROM project_flow_bindings
+             ORDER BY flow_template_id ASC",
         )
         .fetch_all(self.pool())
         .await?;
 
         let mut usages = Vec::new();
         for row in &rows {
-            let project_id: String = row.try_get("project_id")?;
-            let project_name: String = row.try_get("project_name")?;
             let flow_template_id: String = row.try_get("flow_template_id")?;
             let slot_assignments_json: String = row.try_get("slot_assignments_json")?;
-
             let slot_assignments: BTreeMap<String, AgentId> =
                 serde_json::from_str(&slot_assignments_json)?;
 
             for (slot_key, assigned_agent_id) in slot_assignments {
                 if &assigned_agent_id == agent_id {
                     usages.push(AgentUsageReference {
-                        project_id: ProjectId::new(project_id.clone()),
-                        project_name: project_name.clone(),
+                        project_id: project_id.clone(),
+                        project_name: project_name.to_owned(),
                         flow_template_id: FlowTemplateId::new(flow_template_id.clone()),
                         slot_key,
                     });
                 }
             }
         }
-
         Ok(usages)
     }
 
-    // ─── AGENT PROFILES ─────────────────────────────────────────────────────
+    // ─── PROJECT-SCOPED AGENT PROFILES ──────────────────────────────────────
 
-    /// Lists agent profiles ordered by `name_lower ASC`.
-    /// When `project_id` is `None`, returns global agents (`project_id IS NULL`).
-    /// When `project_id` is `Some(pid)`, returns global agents plus agents owned by `pid`.
-    pub async fn list_agents(
+    pub async fn list_project_agents(
         &self,
-        project_id: Option<&ProjectId>,
+        project_id: &ProjectId,
     ) -> Result<Vec<AgentProfile>, ProjectsDbError> {
-        let rows = match project_id {
-            None => {
-                sqlx::query(
-                    "SELECT a.id, a.project_id, a.name, a.role, a.avatar_cas_hash,
-                            a.runtime_json, a.output_contract_json, a.budgets_json,
-                            m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
-                     FROM agent_profiles AS a
-                     LEFT JOIN agent_ui_metadata AS m ON m.agent_id = a.id
-                     WHERE a.project_id IS NULL
-                     ORDER BY a.name_lower ASC, a.id ASC",
-                )
-                .fetch_all(self.pool())
-                .await?
-            }
-            Some(pid) => {
-                sqlx::query(
-                    "SELECT a.id, a.project_id, a.name, a.role, a.avatar_cas_hash,
-                            a.runtime_json, a.output_contract_json, a.budgets_json,
-                            m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
-                     FROM agent_profiles AS a
-                     LEFT JOIN agent_ui_metadata AS m ON m.agent_id = a.id
-                     WHERE a.project_id IS NULL OR a.project_id = ?1
-                     ORDER BY a.name_lower ASC, a.id ASC",
-                )
-                .bind(pid.as_str())
-                .fetch_all(self.pool())
-                .await?
-            }
-        };
-
-        rows.iter().map(row_to_agent_profile).collect()
-    }
-
-    /// Loads an [`AgentProfile`] by [`AgentId`], or `None` if absent.
-    pub async fn get_agent(&self, id: &AgentId) -> Result<Option<AgentProfile>, ProjectsDbError> {
-        let row = sqlx::query(
-            "SELECT a.id, a.project_id, a.name, a.role, a.avatar_cas_hash,
+        let rows = sqlx::query(
+            "SELECT a.id, a.name, a.role, a.avatar_cas_hash,
                     a.runtime_json, a.output_contract_json, a.budgets_json,
                     m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
              FROM agent_profiles AS a
              LEFT JOIN agent_ui_metadata AS m ON m.agent_id = a.id
-             WHERE a.id = ?1",
+             ORDER BY a.name_lower ASC, a.id ASC",
         )
-        .bind(id.as_str())
-        .fetch_optional(self.pool())
+        .fetch_all(self.pool())
         .await?;
 
-        match row {
-            Some(ref r) => Ok(Some(row_to_agent_profile(r)?)),
-            None => Ok(None),
-        }
+        rows.iter()
+            .map(|row| row_to_agent_profile(row, Some(project_id)))
+            .collect()
     }
 
-    async fn insert_agent_internal(
+    pub async fn get_agent(
         &self,
-        profile: &AgentProfile,
-        ignore_conflicts: bool,
-    ) -> Result<bool, ProjectsDbError> {
-        let runtime_json = serde_json::to_string(&profile.runtime)?;
-        let output_contract_json = serde_json::to_string(&profile.output_contract)?;
-        let budgets_json = serde_json::to_string(&profile.budgets)?;
-        let ui_meta_json = match &profile.ui_meta {
-            Some(meta) => Some(serde_json::to_string(meta)?),
-            None => None,
-        };
-
-        let mut tx = self.pool().begin().await?;
-
-        let sql = if ignore_conflicts {
-            "INSERT OR IGNORE INTO agent_profiles (
-                id, project_id, name, role, avatar_cas_hash,
-                runtime_json, output_contract_json, budgets_json,
-                created_at_utc_ms, updated_at_utc_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
-        } else {
-            "INSERT INTO agent_profiles (
-                id, project_id, name, role, avatar_cas_hash,
-                runtime_json, output_contract_json, budgets_json,
-                created_at_utc_ms, updated_at_utc_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
-        };
-
-        let result = sqlx::query(sql)
-            .bind(profile.id.as_str())
-            .bind(profile.project_id.as_ref().map(ProjectId::as_str))
-            .bind(&profile.name)
-            .bind(&profile.role)
-            .bind(profile.avatar_cas_hash.as_deref())
-            .bind(&runtime_json)
-            .bind(&output_contract_json)
-            .bind(&budgets_json)
-            .bind(profile.created_at_utc_ms)
-            .bind(profile.updated_at_utc_ms)
-            .execute(&mut *tx)
-            .await
-            .map_err(map_agent_write_error)?;
-
-        let inserted = result.rows_affected() > 0;
-        if inserted && let Some(ref meta_json) = ui_meta_json {
-            sqlx::query(
-                "INSERT INTO agent_ui_metadata (agent_id, ui_meta_json)
-                 VALUES (?1, ?2)
-                 ON CONFLICT(agent_id) DO UPDATE SET ui_meta_json = excluded.ui_meta_json",
-            )
-            .bind(profile.id.as_str())
-            .bind(meta_json)
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        tx.commit().await?;
-        Ok(inserted)
+        id: &AgentId,
+        project_id: &ProjectId,
+    ) -> Result<Option<AgentProfile>, ProjectsDbError> {
+        get_agent_in_pool(self.pool(), id, Some(project_id), false).await
     }
 
-    /// Inserts a new [`AgentProfile`], mapping case-insensitive name collisions to
-    /// [`ProjectsDbError::DuplicateAgentName`].
     pub async fn create_agent(
         &self,
         profile: &AgentProfile,
     ) -> Result<AgentProfile, ProjectsDbError> {
-        let _ = self.insert_agent_internal(profile, false).await?;
+        let _ = insert_agent_in_pool(self.pool(), profile, false).await?;
         Ok(profile.clone())
     }
 
-    /// Idempotently inserts a pre-configured [`AgentProfile`] if neither its `id` nor
-    /// case-insensitive `name` already exists in the target scope. Returns `true` if inserted.
-    pub async fn insert_seeded_agent(
-        &self,
-        profile: &AgentProfile,
-    ) -> Result<bool, ProjectsDbError> {
-        self.insert_agent_internal(profile, true).await
-    }
-
-    /// Updates an existing [`AgentProfile`], preserving its `created_at_utc_ms` and mapping
-    /// case-insensitive name collisions to [`ProjectsDbError::DuplicateAgentName`].
     pub async fn update_agent(
         &self,
         profile: &AgentProfile,
     ) -> Result<Option<AgentProfile>, ProjectsDbError> {
-        let runtime_json = serde_json::to_string(&profile.runtime)?;
-        let output_contract_json = serde_json::to_string(&profile.output_contract)?;
-        let budgets_json = serde_json::to_string(&profile.budgets)?;
-        let ui_meta_json = match &profile.ui_meta {
-            Some(meta) => Some(serde_json::to_string(meta)?),
-            None => None,
-        };
-
-        let mut tx = self.pool().begin().await?;
-
-        let existing_created_at: Option<i64> =
-            sqlx::query_scalar("SELECT created_at_utc_ms FROM agent_profiles WHERE id = ?1")
-                .bind(profile.id.as_str())
-                .fetch_optional(&mut *tx)
-                .await?;
-
-        let Some(created_at_utc_ms) = existing_created_at else {
-            return Ok(None);
-        };
-
-        sqlx::query(
-            "UPDATE agent_profiles
-             SET project_id = ?1,
-                 name = ?2,
-                 role = ?3,
-                 avatar_cas_hash = ?4,
-                 runtime_json = ?5,
-                 output_contract_json = ?6,
-                 budgets_json = ?7,
-                 updated_at_utc_ms = ?8
-             WHERE id = ?9",
-        )
-        .bind(profile.project_id.as_ref().map(ProjectId::as_str))
-        .bind(&profile.name)
-        .bind(&profile.role)
-        .bind(profile.avatar_cas_hash.as_deref())
-        .bind(&runtime_json)
-        .bind(&output_contract_json)
-        .bind(&budgets_json)
-        .bind(profile.updated_at_utc_ms)
-        .bind(profile.id.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(map_agent_write_error)?;
-
-        match ui_meta_json {
-            Some(ref meta_json) => {
-                sqlx::query(
-                    "INSERT INTO agent_ui_metadata (agent_id, ui_meta_json)
-                     VALUES (?1, ?2)
-                     ON CONFLICT(agent_id) DO UPDATE SET ui_meta_json = excluded.ui_meta_json",
-                )
-                .bind(profile.id.as_str())
-                .bind(meta_json)
-                .execute(&mut *tx)
-                .await?;
-            }
-            None => {
-                sqlx::query("DELETE FROM agent_ui_metadata WHERE agent_id = ?1")
-                    .bind(profile.id.as_str())
-                    .execute(&mut *tx)
-                    .await?;
-            }
-        }
-
-        tx.commit().await?;
-
-        let mut updated = profile.clone();
-        updated.created_at_utc_ms = created_at_utc_ms;
-        Ok(Some(updated))
+        update_agent_in_pool(self.pool(), profile, false).await
     }
 
-    /// Deletes an [`AgentProfile`] by [`AgentId`]. Returns `true` if a row was removed.
     pub async fn delete_agent(&self, id: &AgentId) -> Result<bool, ProjectsDbError> {
-        let result = sqlx::query("DELETE FROM agent_profiles WHERE id = ?1")
-            .bind(id.as_str())
-            .execute(self.pool())
-            .await?;
-        Ok(result.rows_affected() > 0)
+        delete_agent_in_pool(self.pool(), id, false).await
     }
 }
 
@@ -993,43 +1081,18 @@ mod tests {
     use std::num::NonZeroU32;
 
     use flow_contracts::{
-        DEFAULT_CORE_INSTRUCTION, EffortId, HarnessId, ToolPermissions, generate_linked_folder_id,
+        DEFAULT_CORE_INSTRUCTION, EffortId, HarnessId, ToolPermissions, WorkspacePaths,
+        generate_linked_folder_id,
     };
     use tempfile::TempDir;
 
     use super::*;
 
-    fn sample_project(name: &str, root: &str, ts_ms: i64) -> Project {
-        let root_path = PathBuf::from(root);
-        Project {
+    fn sample_workspace(name: &str, root: &str, ts_ms: i64) -> WorkspaceListEntry {
+        WorkspaceListEntry {
             id: ProjectId::generate(),
             name: name.to_owned(),
-            description: format!("Description for {name}"),
-            root_path: root_path.clone(),
-            asset_output_subdir: "outputs".to_owned(),
-            linked_folders: vec![
-                LinkedFolder {
-                    id: generate_linked_folder_id(),
-                    path: root_path,
-                    label: "Primary Workspace".to_owned(),
-                    is_primary_output: true,
-                    access: FolderAccessMode::ReadWrite,
-                    is_writable_on_disk: true,
-                    git_branch: Some("main".to_owned()),
-                    description: "Root deliverable directory".to_owned(),
-                },
-                LinkedFolder {
-                    id: generate_linked_folder_id(),
-                    path: PathBuf::from(format!("{root}-docs")),
-                    label: "Reference Docs".to_owned(),
-                    is_primary_output: false,
-                    access: FolderAccessMode::ReadOnly,
-                    is_writable_on_disk: false,
-                    git_branch: None,
-                    description: "Read-only architecture references".to_owned(),
-                },
-            ],
-            core_instruction: DEFAULT_CORE_INSTRUCTION.to_owned(),
+            root_path: PathBuf::from(root),
             created_at_utc_ms: ts_ms,
             updated_at_utc_ms: ts_ms,
         }
@@ -1102,405 +1165,135 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn migration_is_idempotent_across_reconnects() -> Result<(), Box<dyn std::error::Error>> {
-        let tmp = TempDir::new()?;
-        let db1 = DaemonDb::connect(tmp.path()).await?;
-        let project = sample_project("Idempotent", "/tmp/prometheon-idem", 1_700_000_000_000);
-        db1.create_project(&project).await?;
-        db1.pool().close().await;
-
-        let db2 = DaemonDb::connect(tmp.path()).await?;
-        let fetched = db2.get_project(&project.id).await?;
-        assert_eq!(fetched, Some(project));
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn project_crud_seeds_base_flows_rejects_duplicate_root_and_cascades_delete()
+    async fn workspace_list_and_workspace_store_round_trip()
     -> Result<(), Box<dyn std::error::Error>> {
-        let tmp = TempDir::new()?;
-        let db = DaemonDb::connect(tmp.path()).await?;
+        let data_tmp = TempDir::new()?;
+        let ws_tmp = TempDir::new()?;
+        let db = DaemonDb::connect(data_tmp.path()).await?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(ws_tmp.path()).store_db).await?;
 
-        let p1 = sample_project("Alpha", "/tmp/prometheon-alpha", 1_000);
-        let p2 = sample_project("Beta", "/tmp/prometheon-beta", 2_000);
+        let w1 = sample_workspace("Alpha", "/tmp/prometheon-alpha", 1_000);
+        let w2 = sample_workspace("Beta", "/tmp/prometheon-beta", 2_000);
+        db.create_workspace(&w1).await?;
+        db.create_workspace(&w2).await?;
 
-        db.create_project(&p1).await?;
-        db.create_project(&p2).await?;
+        assert_eq!(db.list_workspaces().await?, vec![w2.clone(), w1.clone()]);
 
-        // List ordered by updated_at_utc_ms DESC (p2 before p1).
-        let listed = db.list_projects().await?;
-        assert_eq!(listed.len(), 2);
-        assert_eq!(listed[0].id, p2.id);
-        assert_eq!(listed[1].id, p1.id);
-        assert_eq!(listed[1].linked_folders.len(), 2);
-        assert!(listed[1].linked_folders[0].is_primary_output);
-        assert!(listed[1].linked_folders[0].is_writable_on_disk);
-        assert!(!listed[1].linked_folders[1].is_writable_on_disk);
-
-        // New projects start with zero pre-saved flow bindings until slots are bound.
-        let bindings = db.get_project_flow_bindings(&p1.id).await?;
-        assert!(bindings.is_empty());
-
-        // Duplicate root_path rejected with DuplicateProjectRootPath (both create and update).
-        let dup_root = sample_project("Alpha Clone", "/tmp/prometheon-alpha", 3_000);
-        let dup_err = db.create_project(&dup_root).await;
+        let dup = sample_workspace("Dup", "/tmp/prometheon-alpha", 3_000);
         assert!(matches!(
-            dup_err,
+            db.create_workspace(&dup).await,
             Err(ProjectsDbError::DuplicateProjectRootPath)
         ));
 
-        let mut p2_collide = p2.clone();
-        p2_collide.root_path = p1.root_path.clone();
-        assert!(matches!(
-            db.update_project(&p2_collide).await,
-            Err(ProjectsDbError::DuplicateProjectRootPath)
-        ));
-
-        // Update project metadata + replace linked folders.
-        let mut updated_p1 = p1.clone();
-        updated_p1.name = "Alpha Updated".to_owned();
-        updated_p1.updated_at_utc_ms = 5_000;
-        updated_p1.linked_folders.truncate(1);
-        let updated = db.update_project(&updated_p1).await?;
-        assert_eq!(updated, Some(updated_p1.clone()));
-        let reloaded = db.get_project(&p1.id).await?;
-        assert_eq!(reloaded, Some(updated_p1));
-
-        // Update non-existent project returns Ok(None).
-        let ghost = sample_project("Ghost", "/tmp/prometheon-ghost", 6_000);
-        assert_eq!(db.update_project(&ghost).await?, None);
-
-        // Attach a spec, a project-owned agent, and a global agent before cascade delete.
-        let spec_id = SpecId::generate();
-        let spec_summary = ProjectSpecSummary {
-            id: spec_id.clone(),
-            project_id: p1.id.clone(),
-            title: "Cascade Spec".to_owned(),
-            status: ProjectSpecStatus::Draft,
-            current_version: 1,
-            updated_at_utc_ms: 5_100,
+        let record = WorkspaceProjectRecord {
+            description: "Desc".to_owned(),
+            asset_output_subdir: "outputs".to_owned(),
+            core_instruction: DEFAULT_CORE_INSTRUCTION.to_owned(),
+            linked_folders: vec![LinkedFolder {
+                id: generate_linked_folder_id(),
+                path: PathBuf::from("/tmp/prometheon-alpha"),
+                label: "Primary".to_owned(),
+                is_primary_output: true,
+                access: FolderAccessMode::ReadWrite,
+                is_writable_on_disk: true,
+                git_branch: Some("main".to_owned()),
+                description: String::new(),
+            }],
+            updated_at_utc_ms: 1_500,
         };
-        let spec_v1 = ProjectSpecVersion {
-            id: generate_spec_version_id(),
-            spec_id: spec_id.clone(),
-            version: 1,
-            markdown_body: "# Spec".to_owned(),
-            author_label: "user".to_owned(),
-            created_at_utc_ms: 5_100,
-        };
-        db.create_project_spec(&spec_summary, &spec_v1).await?;
-
-        let proj_agent = sample_agent("Local Helper", Some(p1.id.clone()), 5_200)?;
-        let global_agent = sample_agent("Global Worker", None, 5_300)?;
-        db.create_agent(&proj_agent).await?;
-        db.create_agent(&global_agent).await?;
-
-        // Delete p1 cascades to linked_folders, specs, versions, flow_bindings, project-owned agents.
-        assert!(db.delete_project(&p1.id).await?);
-        assert!(!db.delete_project(&p1.id).await?);
-        assert_eq!(db.get_project(&p1.id).await?, None);
-        assert!(db.get_project_flow_bindings(&p1.id).await?.is_empty());
-        assert_eq!(db.get_project_spec_detail(&spec_id).await?, None);
-        assert_eq!(db.get_agent(&proj_agent.id).await?, None);
-
-        let orphan_folders: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM project_linked_folders WHERE project_id = ?1")
-                .bind(p1.id.as_str())
-                .fetch_one(db.pool())
-                .await?;
-        let orphan_versions: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM project_spec_versions WHERE spec_id = ?1")
-                .bind(spec_id.as_str())
-                .fetch_one(db.pool())
-                .await?;
-        assert_eq!(orphan_folders, 0);
-        assert_eq!(orphan_versions, 0);
-
-        // Global agent survives project deletion.
-        assert_eq!(db.get_agent(&global_agent.id).await?, Some(global_agent));
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn specs_append_versions_preserve_history_and_filter_archived()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let tmp = TempDir::new()?;
-        let db = DaemonDb::connect(tmp.path()).await?;
-
-        let project = sample_project("Specs Workspace", "/tmp/prometheon-specs", 1_000);
-        db.create_project(&project).await?;
+        ws_db.upsert_workspace_project(&record).await?;
+        assert_eq!(ws_db.get_workspace_project().await?, Some(record.clone()));
 
         let spec_id = SpecId::generate();
         let summary = ProjectSpecSummary {
             id: spec_id.clone(),
-            project_id: project.id.clone(),
+            project_id: w1.id.clone(),
             title: "Product Spec".to_owned(),
             status: ProjectSpecStatus::Draft,
             current_version: 1,
-            updated_at_utc_ms: 1_100,
+            updated_at_utc_ms: 1_600,
         };
         let v1 = ProjectSpecVersion {
             id: generate_spec_version_id(),
             spec_id: spec_id.clone(),
             version: 1,
-            markdown_body: "# Version 1\nInitial draft.".to_owned(),
+            markdown_body: "# Version 1".to_owned(),
             author_label: "user".to_owned(),
-            created_at_utc_ms: 1_100,
+            created_at_utc_ms: 1_600,
         };
-
-        let created = db.create_project_spec(&summary, &v1).await?;
-        assert_eq!(created.spec.current_version, 1);
-        assert_eq!(created.versions.len(), 1);
-        assert_eq!(created.versions[0], v1);
-
-        // Edit markdown appends v2 while preserving v1 untouched.
-        let edited = db
+        ws_db.create_project_spec(&summary, &v1).await?;
+        let edited = ws_db
             .update_project_spec(
                 &spec_id,
-                Some("Product Spec Revised".to_owned()),
+                &w1.id,
+                Some("Product Spec v2".to_owned()),
                 Some(ProjectSpecStatus::InProgress),
-                Some((
-                    "# Version 2\nExpanded architecture.".to_owned(),
-                    "run_01JXYZ".to_owned(),
-                )),
+                Some(("# Version 2".to_owned(), "reviewer".to_owned())),
                 2_200,
             )
             .await?
             .ok_or("spec should exist")?;
-
-        assert_eq!(edited.spec.title, "Product Spec Revised");
-        assert_eq!(edited.spec.status, ProjectSpecStatus::InProgress);
         assert_eq!(edited.spec.current_version, 2);
         assert_eq!(edited.versions.len(), 2);
-        assert_eq!(edited.versions[0], v1);
-        assert_eq!(edited.versions[1].version, 2);
-        assert_eq!(
-            edited.versions[1].markdown_body,
-            "# Version 2\nExpanded architecture."
-        );
-        assert_eq!(edited.versions[1].author_label, "run_01JXYZ");
-        assert!(edited.versions[1].id.starts_with("spv_"));
 
-        // Metadata-only edit does not create a new version.
-        let status_only = db
-            .update_project_spec(&spec_id, None, Some(ProjectSpecStatus::Done), None, 3_300)
-            .await?
-            .ok_or("spec should exist")?;
-        assert_eq!(status_only.spec.current_version, 2);
-        assert_eq!(status_only.versions.len(), 2);
-        assert_eq!(status_only.spec.status, ProjectSpecStatus::Done);
-
-        // Create a second spec and archive it to test archived filtering.
-        let archived_id = SpecId::generate();
-        let archived_summary = ProjectSpecSummary {
-            id: archived_id.clone(),
-            project_id: project.id.clone(),
-            title: "Deprecated Spec".to_owned(),
-            status: ProjectSpecStatus::Archived,
-            current_version: 1,
-            updated_at_utc_ms: 4_400,
-        };
-        let archived_v1 = ProjectSpecVersion {
-            id: generate_spec_version_id(),
-            spec_id: archived_id,
-            version: 1,
-            markdown_body: "# Old".to_owned(),
-            author_label: "user".to_owned(),
-            created_at_utc_ms: 4_400,
-        };
-        db.create_project_spec(&archived_summary, &archived_v1)
-            .await?;
-
-        let active_only = db.list_project_specs(&project.id, false).await?;
-        assert_eq!(active_only.len(), 1);
-        assert_eq!(active_only[0].id, spec_id);
-
-        let all_specs = db.list_project_specs(&project.id, true).await?;
-        assert_eq!(all_specs.len(), 2);
-        assert_eq!(all_specs[0].status, ProjectSpecStatus::Archived);
-        assert_eq!(all_specs[1].id, spec_id);
-
-        // Updating a non-existent spec returns Ok(None).
-        assert_eq!(
-            db.update_project_spec(
-                &SpecId::generate(),
-                Some("Missing".to_owned()),
-                None,
-                None,
-                5_000
-            )
-            .await?,
-            None
+        // Removing workspace from list leaves workspace store untouched.
+        assert!(db.delete_workspace(&w1.id).await?);
+        assert_eq!(db.get_workspace(&w1.id).await?, None);
+        assert_eq!(ws_db.get_workspace_project().await?, Some(record));
+        assert!(
+            ws_db
+                .get_project_spec_detail(&spec_id, &w1.id)
+                .await?
+                .is_some()
         );
 
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn agent_case_insensitive_uniqueness_across_global_and_project_scopes()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let tmp = TempDir::new()?;
-        let db = DaemonDb::connect(tmp.path()).await?;
-
-        let p1 = sample_project("Project One", "/tmp/prometheon-ag-1", 1_000);
-        let p2 = sample_project("Project Two", "/tmp/prometheon-ag-2", 1_100);
-        db.create_project(&p1).await?;
-        db.create_project(&p2).await?;
-
-        // Global scope uniqueness: "Backend Dev" vs "backend dev" -> DuplicateAgentName.
         let global_dev = sample_agent("Backend Dev", None, 2_000)?;
         db.create_agent(&global_dev).await?;
-
-        let dup_global = sample_agent("backend dev", None, 2_100)?;
         assert!(matches!(
-            db.create_agent(&dup_global).await,
+            db.create_agent(&sample_agent("backend dev", None, 2_100)?)
+                .await,
             Err(ProjectsDbError::DuplicateAgentName)
         ));
 
-        // Partial unique index idx_agents_project_name allows project-scoped agent with same name
-        // as global agent, and rejects case-insensitive duplicate within the same project.
-        let p1_dev = sample_agent("Backend Dev", Some(p1.id.clone()), 2_200)?;
-        db.create_agent(&p1_dev).await?;
+        // Legacy upgraded state.db row with non-null project_id must not come back as a global agent.
+        sqlx::query(
+            "INSERT INTO agent_profiles (
+                id, project_id, name, role, avatar_cas_hash,
+                runtime_json, output_contract_json, budgets_json,
+                created_at_utc_ms, updated_at_utc_ms
+             ) VALUES ('agt_legacy_scoped', 'prj_old', 'Legacy Scoped', 'Dev', NULL, ?1, ?2, ?3, 1, 1)",
+        )
+        .bind(serde_json::to_string(&global_dev.runtime)?)
+        .bind(serde_json::to_string(&global_dev.output_contract)?)
+        .bind(serde_json::to_string(&global_dev.budgets)?)
+        .execute(db.pool())
+        .await?;
+        assert_eq!(db.get_agent(&AgentId::new("agt_legacy_scoped")).await?, None);
+        assert_eq!(db.list_agents(None).await?.len(), 1);
 
-        let dup_p1_dev = sample_agent("BACKEND DEV", Some(p1.id.clone()), 2_300)?;
+        let proj_dev = sample_agent("Backend Dev", Some(w2.id.clone()), 2_200)?;
+        ws_db.create_agent(&proj_dev).await?;
         assert!(matches!(
-            db.create_agent(&dup_p1_dev).await,
+            ws_db
+                .create_agent(&sample_agent("BACKEND DEV", Some(w2.id.clone()), 2_300)?)
+                .await,
             Err(ProjectsDbError::DuplicateAgentName)
         ));
 
-        // Different project can also have its own "backend dev".
-        let p2_dev = sample_agent("backend dev", Some(p2.id.clone()), 2_400)?;
-        db.create_agent(&p2_dev).await?;
-
-        // Another global agent can be created, and renaming it to collide with global_dev fails.
-        let mut global_qa = sample_agent("QA Lead", None, 2_500)?;
-        db.create_agent(&global_qa).await?;
-
-        let mut colliding_update = global_qa.clone();
-        colliding_update.name = "bAcKeNd DeV".to_owned();
-        colliding_update.updated_at_utc_ms = 2_600;
-        assert!(matches!(
-            db.update_agent(&colliding_update).await,
-            Err(ProjectsDbError::DuplicateAgentName)
-        ));
-
-        // In-place case change on the same agent succeeds and preserves created_at_utc_ms.
-        global_qa.name = "qa lead".to_owned();
-        global_qa.updated_at_utc_ms = 2_700;
-        let updated = db
-            .update_agent(&global_qa)
-            .await?
-            .ok_or("global_qa should exist")?;
-        assert_eq!(updated.name, "qa lead");
-        assert_eq!(updated.created_at_utc_ms, 2_500);
-
-        // Scope listing checks + name_lower ASC ordering.
-        let globals = db.list_agents(None).await?;
-        assert_eq!(globals.len(), 2);
-        assert_eq!(globals[0].id, global_dev.id);
-        assert_eq!(globals[1].id, global_qa.id);
-
-        let p1_visible = db.list_agents(Some(&p1.id)).await?;
-        assert_eq!(p1_visible.len(), 3);
-        assert!(p1_visible.iter().any(|a| a.id == p1_dev.id));
-        assert!(!p1_visible.iter().any(|a| a.id == p2_dev.id));
-
-        assert!(db.delete_agent(&p2_dev.id).await?);
-        assert!(!db.delete_agent(&p2_dev.id).await?);
-        assert_eq!(db.update_agent(&p2_dev).await?, None);
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn find_agent_flow_usages_tracks_bind_and_unbind()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let tmp = TempDir::new()?;
-        let db = DaemonDb::connect(tmp.path()).await?;
-
-        let project_a = sample_project("Core Platform", "/tmp/prometheon-usages-a", 1_000);
-        let project_b = sample_project("Design Studio", "/tmp/prometheon-usages-b", 1_050);
-        db.create_project(&project_a).await?;
-        db.create_project(&project_b).await?;
-
-        let worker = sample_agent("Coder", None, 1_100)?;
-        db.create_agent(&worker).await?;
-
-        // Initially unbound.
-        assert!(db.find_agent_flow_usages(&worker.id).await?.is_empty());
-
-        // Bind worker across both projects & two flow definitions.
-        let mut single_slots = HashMap::new();
-        single_slots.insert("worker".to_owned(), worker.id.clone());
-        db.upsert_project_flow_binding(&ProjectFlowBinding {
-            project_id: project_a.id.clone(),
-            flow_template_id: FlowTemplateId::new("flw_single_agent"),
-            slot_assignments: single_slots.clone(),
-            updated_at_utc_ms: 2_000,
-        })
-        .await?;
-
-        let mut team_slots = HashMap::new();
-        team_slots.insert("agent-backend-dev".to_owned(), worker.id.clone());
-        db.upsert_project_flow_binding(&ProjectFlowBinding {
-            project_id: project_a.id.clone(),
-            flow_template_id: FlowTemplateId::new("tpl_software_factory"),
-            slot_assignments: team_slots,
-            updated_at_utc_ms: 2_100,
-        })
-        .await?;
-
-        db.upsert_project_flow_binding(&ProjectFlowBinding {
-            project_id: project_b.id.clone(),
-            flow_template_id: FlowTemplateId::new("flw_single_agent"),
-            slot_assignments: single_slots,
-            updated_at_utc_ms: 2_200,
-        })
-        .await?;
-
-        let usages = db.find_agent_flow_usages(&worker.id).await?;
-        assert_eq!(
-            usages,
-            vec![
-                AgentUsageReference {
-                    project_id: project_a.id.clone(),
-                    project_name: "Core Platform".to_owned(),
-                    flow_template_id: FlowTemplateId::new("flw_single_agent"),
-                    slot_key: "worker".to_owned(),
-                },
-                AgentUsageReference {
-                    project_id: project_a.id.clone(),
-                    project_name: "Core Platform".to_owned(),
-                    flow_template_id: FlowTemplateId::new("tpl_software_factory"),
-                    slot_key: "agent-backend-dev".to_owned(),
-                },
-                AgentUsageReference {
-                    project_id: project_b.id.clone(),
-                    project_name: "Design Studio".to_owned(),
-                    flow_template_id: FlowTemplateId::new("flw_single_agent"),
-                    slot_key: "worker".to_owned(),
-                },
-            ]
-        );
-
-        // Unbind all slots -> usages becomes empty.
-        for (pid, template_id) in [
-            (&project_a.id, "flw_single_agent"),
-            (&project_a.id, "tpl_software_factory"),
-            (&project_b.id, "flw_single_agent"),
-        ] {
-            db.upsert_project_flow_binding(&ProjectFlowBinding {
-                project_id: pid.clone(),
-                flow_template_id: FlowTemplateId::new(template_id),
-                slot_assignments: HashMap::new(),
-                updated_at_utc_ms: 3_000,
+        let mut slots = HashMap::new();
+        slots.insert("worker".to_owned(), global_dev.id.clone());
+        ws_db
+            .upsert_project_flow_binding(&ProjectFlowBinding {
+                project_id: w2.id.clone(),
+                flow_template_id: FlowTemplateId::new("flw_single_agent"),
+                slot_assignments: slots,
+                updated_at_utc_ms: 2_500,
             })
             .await?;
-        }
-
-        assert!(db.find_agent_flow_usages(&worker.id).await?.is_empty());
+        let usages = ws_db
+            .find_agent_flow_usages(&w2.id, &w2.name, &global_dev.id)
+            .await?;
+        assert_eq!(usages.len(), 1);
 
         Ok(())
     }

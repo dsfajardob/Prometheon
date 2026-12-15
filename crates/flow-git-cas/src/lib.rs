@@ -18,5 +18,6 @@ pub use leases::{
     upsert_lease,
 };
 pub use worktree::{
-    DEFAULT_LEASE_TTL_MS, GitWorktreeDriver, parse_producer_node_from_ref, validate_hidden_ref,
+    DEFAULT_LEASE_TTL_MS, GitWorktreeDriver, SharedRepoLocks, parse_producer_node_from_ref,
+    validate_hidden_ref,
 };

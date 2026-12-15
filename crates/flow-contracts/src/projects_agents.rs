@@ -165,6 +165,8 @@ pub struct Project {
     pub created_at_utc_ms: i64,
     #[specta(type = specta_typescript::Number)]
     pub updated_at_utc_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

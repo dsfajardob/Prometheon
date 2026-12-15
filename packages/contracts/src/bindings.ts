@@ -1235,6 +1235,7 @@ export type Project = {
 	core_instruction: string,
 	created_at_utc_ms: number,
 	updated_at_utc_ms: number,
+	available?: boolean | null,
 };
 
 /**  A project's change to one agent. */

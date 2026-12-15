@@ -1027,6 +1027,7 @@ mod tests {
             core_instruction: core_instruction.to_owned(),
             created_at_utc_ms: 1_700_000_000_000,
             updated_at_utc_ms: 1_700_000_000_000,
+            available: None,
         }
     }
 
