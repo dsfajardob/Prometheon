@@ -5,6 +5,10 @@ use specta_typescript::Typescript;
 use specta_util::Remapper;
 
 use crate::{
+    AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessId,
+    HarnessReportSection, HarnessStreamEvent, LoginState, ReportFact, ReportMeter, ReportTone,
+    StreamSource, UsageScope,
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope,
     ApiErrorResponse, AssetHandle, AssetKind, AttentionItem, AttentionKind, BaseFlowKind,
@@ -163,6 +167,23 @@ pub fn collect_types() -> Types {
         .register::<AgentBackingKind>()
         .register::<HarnessCommandSpec>()
         .register::<HarnessClassDescriptor>()
+        .register::<HarnessId>()
+        .register::<HarnessCapabilities>()
+        .register::<HarnessDescriptor>()
+        .register::<ConversationMode>()
+        .register::<AgentInvocation>()
+        .register::<HarnessCommandLine>()
+        .register::<EnvChanges>()
+        .register::<StreamSource>()
+        .register::<UsageScope>()
+        .register::<HarnessStreamEvent>()
+        .register::<HarnessCommandOutput>()
+        .register::<LoginState>()
+        .register::<ReportTone>()
+        .register::<ReportFact>()
+        .register::<ReportMeter>()
+        .register::<HarnessReportSection>()
+        .register::<HarnessCommandReport>()
         .register::<ExecuteHarnessCommandRequest>()
         .register::<ExecuteHarnessCommandResponse>()
         .register::<AgentConfigFile>()

@@ -43,6 +43,31 @@ export type AgentConfigFileDocument = {
 
 export type AgentId = string;
 
+/**
+ *  Everything a harness class needs to build the command line of one agent run. It is already
+ *  resolved: prompts are rendered and overrides are applied before it reaches the harness.
+ */
+export type AgentInvocation = {
+	/**  Model id from the harness catalog. `None` means the CLI's own default. */
+	model?: string | null,
+	effort?: EffortLevel | null,
+	system_prompt: string,
+	prompt: string,
+	conversation: ConversationMode,
+	permissions: ToolPermissions,
+	/**  The folder the agent works in. The adapter also makes it the process's directory. */
+	working_dir: string,
+	/**  Other folders the agent may read or change, for projects with several linked folders. */
+	extra_dirs: string[],
+	/**
+	 *  Per-run MCP config written by the agent tool transport. Only set for harnesses whose
+	 *  capabilities say `mcp`.
+	 */
+	mcp_config_path?: string | null,
+	/**  Extra CLI arguments from the agent definition, appended as they are. */
+	extra_args: string[],
+};
+
 export type AgentProfile = {
 	id: AgentId,
 	project_id?: ProjectId | null,
@@ -173,6 +198,15 @@ export type ComposedSystemPrompt = {
 	rendered: string,
 };
 
+/**  How an invocation relates to earlier conversations of the same harness. */
+export type ConversationMode = 
+/**  A new conversation with no memory of earlier ones. */
+{ mode: "fresh" } | 
+/**  Continue the conversation with this harness-issued id. */
+{ mode: "resume"; conversation_id: string } | 
+/**  Start a new conversation that begins with the history of this one. */
+{ mode: "fork"; conversation_id: string };
+
 export type CopySpecToProjectRequest = {
 	version?: number | null,
 };
@@ -276,6 +310,18 @@ export type EdgeInteraction = "OutputHandoff" | "Conversation" | "NextRound";
 export type EdgeKind = "Forward" | "LoopBack";
 
 export type EffortLevel = "Low" | "Medium" | "High" | "Max";
+
+/**
+ *  Changes to the environment a subprocess inherits from the user. The values are run facts
+ *  (ids, paths, switches that silence colors or pagers), never the user's credentials: the CLI
+ *  finds those in the inherited environment itself. `remove` applies before `set`, so a name in
+ *  both ends up set.
+ */
+export type EnvChanges = {
+	set?: { [key in string]: string },
+	/**  Names of inherited variables to remove. */
+	remove?: string[],
+};
 
 export type ExecuteHarnessCommandRequest = {
 	command: string,
@@ -519,6 +565,37 @@ export type GitSnapshot = {
 	diff_asset?: AssetHandle | null,
 };
 
+/**
+ *  What a harness class can do. Declared by the class in code, because each flag promises that
+ *  the class implements it. Callers branch on these flags, never on which harness it is.
+ */
+export type HarnessCapabilities = {
+	/**  Emits machine-readable stream lines that `parse_stream_line` understands. */
+	structured_stream: boolean,
+	/**  Takes a system prompt separately from the task prompt. */
+	system_prompt: boolean,
+	/**  Can continue an earlier conversation by id. */
+	resume: boolean,
+	/**  Can branch a new conversation off an earlier one. */
+	fork: boolean,
+	/**  Streams its reasoning as separate events. */
+	reasoning_stream: boolean,
+	/**  Accepts per-run MCP servers (the transport for agent tools). */
+	mcp: boolean,
+	/**  Can start its own sub-agents. */
+	sub_agents: boolean,
+	/**  Has a command that reports subscription plan windows. */
+	plan_windows: boolean,
+	/**  Can list its models at run time. */
+	list_models: boolean,
+	/**  Can produce image assets itself. */
+	asset_generation: boolean,
+};
+
+/**
+ *  Superseded by `HarnessDescriptor` (`harness.rs`); removed with the closed provider enum in
+ *  task FND-13.
+ */
 export type HarnessClassDescriptor = {
 	provider: CliProviderId,
 	class_name: string,
@@ -528,13 +605,135 @@ export type HarnessClassDescriptor = {
 	commands: HarnessCommandSpec[],
 };
 
+/**
+ *  A command line ready to spawn. `program` is the binary name; the adapter resolves it to the
+ *  detected path. Arguments are discrete and never pass through a shell.
+ * 
+ *  The adapter builds the environment in this order: the user's environment, then the
+ *  harness's `clean_run_env()`, then `env` of this command line. Later steps win.
+ */
+export type HarnessCommandLine = {
+	program: string,
+	args: string[],
+	env: EnvChanges,
+	/**  Text piped to standard input, for CLIs that read the prompt there. `None` closes stdin. */
+	stdin?: string | null,
+};
+
+/**  What a finished subprocess printed. Input of the pure output parsers. */
+export type HarnessCommandOutput = {
+	/**  `None` when the process was ended by a signal or by the timeout. */
+	exit_code?: number | null,
+	/**  True when the bounded timeout ended the process. */
+	timed_out: boolean,
+	stdout: string,
+	stderr: string,
+};
+
+/**  The outcome of running one personalized command of a harness for real. */
+export type HarnessCommandReport = {
+	harness_id: HarnessId,
+	/**  The command as the definition file names it (`/usage`). */
+	command: string,
+	/**  The command line that ran, for display. */
+	invoked: string,
+	/**  `None` when the process was ended by a signal or by the timeout. */
+	exit_code?: number | null,
+	/**  True when the bounded timeout ended the process. */
+	timed_out: boolean,
+	executed_at_utc_ms: number,
+	/**
+	 *  Parsed blocks. Empty when the harness class could not read the output; the screen then
+	 *  shows `raw`.
+	 */
+	sections: HarnessReportSection[],
+	/**  The output as printed, always present so nothing is hidden by parsing. */
+	raw: string,
+};
+
 export type HarnessCommandSpec = {
 	command: string,
 	label: string,
 	description: string,
 	cli_args_preview: string,
 	supports_inline_run: boolean,
+	/**
+	 *  Arguments that run this command without a terminal, from the harness definition file.
+	 *  `None` means the command only exists inside the CLI's interactive session.
+	 */
+	args?: string[] | null,
+	/**
+	 *  Which of the harness class's output parsers reads this command's output. The harness
+	 *  class gives the name its meaning; `None` means the output is shown as printed.
+	 */
+	output_parser?: string | null,
 };
+
+/**
+ *  One harness as the rest of the system sees it: the class's identity and capabilities merged
+ *  with the data of its definition file. Built by the `HarnessRegistry`.
+ */
+export type HarnessDescriptor = {
+	harness_id: HarnessId,
+	class_name: string,
+	display_name: string,
+	binary_name: string,
+	capabilities: HarnessCapabilities,
+	commands: HarnessCommandSpec[],
+	models: CatalogModel[],
+	default_model?: string | null,
+	/**  One line telling the user how to install the CLI. */
+	install_hint?: string | null,
+	/**  CLI version range this harness class was checked with, as free text (`>=2.1 <3`). */
+	checked_versions?: string | null,
+};
+
+/**
+ *  Open identifier of a CLI harness, validated against the `HarnessRegistry` rather than a
+ *  closed enum, so a new CLI is a harness class plus a definition file.
+ * 
+ *  The six shipped harnesses keep the spelling already on the wire and in stored agent files
+ *  (`ClaudeCode`, `Codex`, `Antigravity`, `Pi`, `Hermes`, `OpenCode`).
+ */
+export type HarnessId = string;
+
+/**
+ *  A block of a command report. Harness classes parse their CLI's output into these; harness
+ *  screens render each kind with their own command displays.
+ */
+export type HarnessReportSection = { kind: "facts"; title: string; items: ReportFact[] } | { kind: "meters"; title: string; meters: ReportMeter[] } | { kind: "table"; title: string; columns: string[]; rows: string[][] } | { kind: "diff"; title: string; patch: string } | { kind: "text"; title: string; body: string };
+
+/**
+ *  The meaning of one line of harness output, in terms every harness shares. A line a harness
+ *  does not understand becomes `Unknown`, so it is counted and never dropped silently.
+ */
+export type HarnessStreamEvent = 
+/**  Text the agent wrote for the reader. */
+{ type: "text"; text: string } | 
+/**  The agent's reasoning, when the harness streams it. */
+{ type: "reasoning"; text: string } | 
+/**
+ *  The agent started using a tool. `call_id` pairs it with its result when the CLI runs
+ *  tools in parallel.
+ */
+{ type: "tool_call"; name: string; summary: string; call_id?: string | null } | 
+/**  A tool finished. */
+{ type: "tool_result"; name: string; ok: boolean; summary: string; call_id?: string | null } | 
+/**
+ *  Tokens spent. `usage.input_tokens` includes the cached ones; the optional figures are
+ *  what the CLI reported on top, and are absent when it reported nothing.
+ */
+{ type: "usage"; usage: TokenUsage; scope: UsageScope; model?: string | null; cached_input_tokens?: number | null; reasoning_tokens?: number | null; 
+/**  The cost the CLI itself reported, in US dollars. */
+cost_usd?: number | null } | 
+/**  The agent produced a file worth keeping (a picture, a document). */
+{ type: "asset"; path: string; kind?: AssetKind | null } | { type: "quota"; status: QuotaStatus } | 
+/**  The id to pass back in `ConversationMode::Resume` or `Fork`. */
+{ type: "conversation"; conversation_id: string } | 
+/**  The final answer of the invocation. */
+{ type: "result"; text: string; json?: Value | null } | { type: "error"; message: string } | 
+/**  A structured line of a kind this harness class does not map. */
+{ type: "unknown"; kind: string };
 
 export type InvocationBudgets = {
 	timeout_secs: number,
@@ -563,6 +762,11 @@ export type LinkedFolderInput = {
 };
 
 export type LogStream = "Stdout" | "Stderr" | "System";
+
+/**  Result of a harness's sign-in probe. */
+export type LoginState = "signed_in" | "signed_out" | 
+/**  The harness has no probe, or its answer could not be read. */
+"unknown";
 
 export type LoopPolicy = {
 	max_iterations: number,
@@ -690,6 +894,28 @@ export type QuotaStatus = "Healthy" | ({ Warning: {
 	provider: string,
 	reset_unix_ms?: number | null,
 } }) & { Warning?: never };
+
+/**  One labelled value of a command report (`Version` / `2.1.0`). */
+export type ReportFact = {
+	label: string,
+	value: string,
+	tone: ReportTone,
+};
+
+/**  One bounded quantity of a command report, such as a subscription plan window. */
+export type ReportMeter = {
+	label: string,
+	/**  0 to 100. */
+	used_percent: number,
+	/**  When the window resets, if the CLI gave a time that could be read. */
+	resets_at_utc_ms?: number | null,
+	/**  The CLI's own wording next to the meter (`resets in 3h 12m`). */
+	note?: string | null,
+	tone: ReportTone,
+};
+
+/**  How a fact or meter should read at a glance. Maps to the `--status-*` tokens in the UI. */
+export type ReportTone = "neutral" | "good" | "warning" | "critical";
 
 export type RunDetailsResponse = {
 	summary: RunSummary,
@@ -900,6 +1126,12 @@ export type StartRunResponse = {
 	status: RunStatus,
 };
 
+/**
+ *  Which stream of the subprocess a line came from. CLIs differ in what they print where
+ *  (progress and rate-limit notices often arrive on stderr), so the harness class is told.
+ */
+export type StreamSource = "stdout" | "stderr";
+
 export type StructuredCardDraft = {
 	code?: string | null,
 	title: string,
@@ -1053,6 +1285,12 @@ export type UpdateSessionTurnRequest = {
 	add_conversation?: TurnConversationItem | null,
 	add_activity?: string | null,
 };
+
+/**
+ *  Whether a usage figure is what was spent since the previous usage event or the running
+ *  total of the invocation. A harness reports whichever its CLI prints; the runner folds both.
+ */
+export type UsageScope = "delta" | "total";
 
 export type ValidationError = ({ DuplicateNodeId: {
 	node_id: NodeId,

@@ -438,8 +438,18 @@ pub struct HarnessCommandSpec {
     pub description: String,
     pub cli_args_preview: String,
     pub supports_inline_run: bool,
+    /// Arguments that run this command without a terminal, from the harness definition file.
+    /// `None` means the command only exists inside the CLI's interactive session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    /// Which of the harness class's output parsers reads this command's output. The harness
+    /// class gives the name its meaning; `None` means the output is shown as printed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_parser: Option<String>,
 }
 
+/// Superseded by `HarnessDescriptor` (`harness.rs`); removed with the closed provider enum in
+/// task FND-13.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct HarnessClassDescriptor {
     pub provider: CliProviderId,

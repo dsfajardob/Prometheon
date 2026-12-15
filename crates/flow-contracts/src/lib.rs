@@ -6,6 +6,7 @@
 )]
 
 pub mod export;
+pub mod harness;
 pub mod projects_agents;
 pub mod sessions_turns;
 pub mod traits;
@@ -19,6 +20,12 @@ use std::{
     path::PathBuf,
 };
 
+pub use harness::{
+    AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessId,
+    HarnessReportSection, HarnessStreamEvent, LoginState, ReportFact, ReportMeter, ReportTone,
+    StreamSource, UsageScope,
+};
 pub use projects_agents::{
     ALL_CLI_PROVIDERS, AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument,
     AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference,
@@ -49,7 +56,8 @@ pub use sessions_turns::{
 };
 pub use traits::{
     AssetStore, CliHarnessBackend, CliProviderDetector, ContractError, ContractResult,
-    FlowEngineBackend, HarnessAdapter, HarnessOutcome, HarnessRequest, NodeExecutionRequest,
+    FlowEngineBackend, HarnessAdapter, HarnessOutcome, HarnessRegistry, HarnessRequest,
+    NodeExecutionRequest,
     NodeExecutionResult, NodeExecutor, RunEventSink, WorktreeDriver,
 };
 

@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use async_trait::async_trait;
@@ -9,10 +10,12 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AgentId, AssetHandle, AssetKind, Blake3Hash, CliProviderId, DetectedProvider, EffortLevel,
-    ExecuteHarnessCommandResponse, FlowConfigFile, FlowGraph, FlowNode, FlowValue, GitSnapshot,
-    HarnessClassDescriptor, HarnessCommandSpec, NodeId, PortId, QuotaStatus, RawLogChunk,
-    RunEvent, RunId, TokenUsage,
+    AgentId, AgentInvocation, AssetHandle, AssetKind, Blake3Hash, CliProviderId,
+    DetectedProvider, EffortLevel, EnvChanges, ExecuteHarnessCommandResponse, FlowConfigFile,
+    FlowGraph, FlowNode, FlowValue, GitSnapshot, HarnessCapabilities, HarnessClassDescriptor,
+    HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessId,
+    HarnessReportSection, HarnessStreamEvent, LoginState, NodeId, PortId, QuotaStatus,
+    RawLogChunk, RunEvent, RunId, StreamSource, TokenUsage,
 };
 
 #[derive(Debug, Error)]
@@ -196,6 +199,118 @@ pub trait CliHarnessBackend: Send + Sync {
         extra_args: Option<&str>,
         resolved_binary: Option<&Path>,
     ) -> ContractResult<ExecuteHarnessCommandResponse>;
+
+    // ── The harness contract of IMPLEMENTATION_PLAN.md §2.3 ──────────────────────────────
+    // Each method has a default so a harness class can adopt them one at a time. The methods
+    // above this line are the earlier surface; tasks FND-10 to FND-14 move every caller to the
+    // ones below and then delete it.
+
+    /// The open id of this harness. Agent definitions name it and the registry is keyed by it.
+    fn harness_id(&self) -> HarnessId {
+        HarnessId::from(self.provider_id())
+    }
+
+    /// What this class implements. Callers branch on these flags, never on the harness id.
+    fn harness_capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities::default()
+    }
+
+    /// Pure. The command line of one agent run. This is the only place that knows this CLI's
+    /// flags.
+    fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
+        HarnessCommandLine {
+            program: self.binary_name().to_owned(),
+            args: self.build_agent_invocation_args(
+                invocation.model.as_deref().unwrap_or_default(),
+                invocation.effort,
+                &invocation.system_prompt,
+                &invocation.prompt,
+                &[],
+            ),
+            ..HarnessCommandLine::default()
+        }
+    }
+
+    /// Pure. The meaning of one line this CLI printed during a run. A line of a structured
+    /// kind the class does not map must come back as `HarnessStreamEvent::Unknown`. The raw
+    /// line reaches the run log either way, so returning nothing hides nothing.
+    fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
+        match source {
+            StreamSource::Stdout => vec![HarnessStreamEvent::Text {
+                text: line.to_owned(),
+            }],
+            StreamSource::Stderr => Vec::new(),
+        }
+    }
+
+    /// Pure. The command line that runs one personalized command for real, or `None` when the
+    /// command cannot run outside the CLI's interactive session. `spec` comes from the harness
+    /// definition file; `extra_args` come from the user and stay discrete arguments.
+    fn command_invocation(
+        &self,
+        spec: &HarnessCommandSpec,
+        extra_args: &[String],
+    ) -> Option<HarnessCommandLine> {
+        let args = spec.args.as_ref().filter(|_| spec.supports_inline_run)?;
+        Some(HarnessCommandLine {
+            program: self.binary_name().to_owned(),
+            args: args.iter().chain(extra_args).cloned().collect(),
+            ..HarnessCommandLine::default()
+        })
+    }
+
+    /// The names this class accepts in `HarnessCommandSpec::output_parser`. The definition
+    /// loader rejects a harness file that names any other.
+    fn output_parsers(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Pure. Reads what a personalized command printed. An empty list means the class could
+    /// not read it and the output is shown as printed.
+    fn parse_command_output(
+        &self,
+        _spec: &HarnessCommandSpec,
+        _output: &HarnessCommandOutput,
+    ) -> Vec<HarnessReportSection> {
+        Vec::new()
+    }
+
+    /// Environment changes that keep every run of this CLI independent of the user's
+    /// interactive setup (colors, pagers, update checks). The adapter applies them before the
+    /// `env` of the command line being run.
+    fn clean_run_env(&self) -> EnvChanges {
+        EnvChanges::default()
+    }
+
+    /// A cheap command that tells whether the user is signed in to this CLI. `None` when the
+    /// CLI offers no such command.
+    fn login_probe(&self) -> Option<HarnessCommandLine> {
+        None
+    }
+
+    /// Pure. Reads the output of `login_probe`.
+    fn parse_login_probe(&self, _output: &HarnessCommandOutput) -> LoginState {
+        LoginState::Unknown
+    }
+}
+
+/// The single source of harnesses. Built once from the harness classes and their definition
+/// files; every list of harnesses and every lookup by id goes through it.
+pub trait HarnessRegistry: Send + Sync {
+    fn get(&self, id: &HarnessId) -> Option<Arc<dyn CliHarnessBackend>>;
+
+    /// Every registered harness, in a stable order.
+    fn all(&self) -> Vec<Arc<dyn CliHarnessBackend>>;
+
+    /// The class's identity and capabilities merged with its definition file.
+    fn descriptor(&self, id: &HarnessId) -> Option<HarnessDescriptor>;
+
+    fn descriptors(&self) -> Vec<HarnessDescriptor> {
+        self.all()
+            .iter()
+            .filter_map(|harness| self.descriptor(&harness.harness_id()))
+            .collect()
+    }
 }
 
 /// Pure-code flow engine interface separating flow compilation/execution functionality
