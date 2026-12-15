@@ -47,9 +47,14 @@ import {
   synchronizeSessionTurnCards,
 } from './kanbanRules';
 import { evaluateNodeReplacements } from './nodeReplacement';
-import { createStarterAgents, createStarterSessions } from './sessionRules';
+import { createStarterAgents } from './sessionRules';
 import { useSessionStore } from './sessionStore';
 import { createSpec003ApiClient } from './spec003ApiClient';
+import {
+  makeExec,
+  makeSession,
+  makeTurn,
+} from './testing/sessionFixtures';
 
 function DummyComponent(): null {
   return null;
@@ -883,7 +888,29 @@ describe('C. Conditional Kanban board & structured PM card sync', () => {
   it('determines Kanban board availability strictly from output contracts, never agent names', () => {
     const starterAgents = createStarterAgents(1_700_000_000_000);
     const flows = listBuiltInFlowGraphTemplates('/tmp/repo');
-    const baseSession = createStarterSessions(1_700_000_000_000)[1]!; // non-card session (cards: [])
+    const baseSession = makeSession({
+      id: 'ses_non_card_fixture',
+      active_turn_id: 'trn_fixture_1',
+      turns: [
+        makeTurn({
+          id: 'trn_fixture_1',
+          session_id: 'ses_non_card_fixture',
+          output_spec: {
+            requirement: 'Optional',
+            expected_kind: 'Text',
+            description: 'Discovery notes',
+          },
+          status: 'Pending',
+          agents: [
+            makeExec({
+              agent_id: 'agt_starter_architect',
+              agent_name: 'Architect',
+              status: 'Pending',
+            }),
+          ],
+        }),
+      ],
+    });
 
     // 1. Custom non-card session -> false
     expect(
