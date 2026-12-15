@@ -5,10 +5,10 @@ use specta_typescript::Typescript;
 use specta_util::Remapper;
 
 use crate::{
-    AgentInvocation, CleanRunEnv, ConversationMode, HarnessCapabilities, HarnessCommandLine,
+    AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessId,
     HarnessReportSection, HarnessStreamEvent, LoginState, ReportFact, ReportMeter, ReportTone,
-    UsageScope,
+    StreamSource, UsageScope,
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope,
     ApiErrorResponse, AssetHandle, AssetKind, AttentionItem, AttentionKind, BaseFlowKind,
@@ -173,7 +173,8 @@ pub fn collect_types() -> Types {
         .register::<ConversationMode>()
         .register::<AgentInvocation>()
         .register::<HarnessCommandLine>()
-        .register::<CleanRunEnv>()
+        .register::<EnvChanges>()
+        .register::<StreamSource>()
         .register::<UsageScope>()
         .register::<HarnessStreamEvent>()
         .register::<HarnessCommandOutput>()

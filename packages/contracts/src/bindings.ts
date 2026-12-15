@@ -48,13 +48,17 @@ export type AgentId = string;
  *  resolved: prompts are rendered and overrides are applied before it reaches the harness.
  */
 export type AgentInvocation = {
-	/**  Model id from the harness catalog. Empty means the CLI's own default. */
-	model: string,
+	/**  Model id from the harness catalog. `None` means the CLI's own default. */
+	model?: string | null,
 	effort?: EffortLevel | null,
 	system_prompt: string,
 	prompt: string,
 	conversation: ConversationMode,
 	permissions: ToolPermissions,
+	/**  The folder the agent works in. The adapter also makes it the process's directory. */
+	working_dir: string,
+	/**  Other folders the agent may read or change, for projects with several linked folders. */
+	extra_dirs: string[],
 	/**
 	 *  Per-run MCP config written by the agent tool transport. Only set for harnesses whose
 	 *  capabilities say `mcp`.
@@ -178,15 +182,6 @@ export type CatalogModel = {
 	id: string,
 	label: string,
 	supported_efforts: EffortLevel[],
-};
-
-/**
- *  Environment changes that make a run independent of the user's interactive setup (colors,
- *  pagers, update checks, telemetry prompts).
- */
-export type CleanRunEnv = {
-	set?: { [key in string]: string },
-	remove?: string[],
 };
 
 export type CliProviderId = "ClaudeCode" | "Codex" | "Antigravity" | "Pi" | "Hermes" | "OpenCode";
@@ -315,6 +310,17 @@ export type EdgeInteraction = "OutputHandoff" | "Conversation" | "NextRound";
 export type EdgeKind = "Forward" | "LoopBack";
 
 export type EffortLevel = "Low" | "Medium" | "High" | "Max";
+
+/**
+ *  Changes to the environment a subprocess inherits from the user. The values are run facts
+ *  (ids, paths, switches that silence colors or pagers), never the user's credentials: the CLI
+ *  finds those in the inherited environment itself.
+ */
+export type EnvChanges = {
+	set?: { [key in string]: string },
+	/**  Names of inherited variables to remove. */
+	remove?: string[],
+};
 
 export type ExecuteHarnessCommandRequest = {
 	command: string,
@@ -601,24 +607,24 @@ export type HarnessClassDescriptor = {
 /**
  *  A command line ready to spawn. `program` is the binary name; the adapter resolves it to the
  *  detected path. Arguments are discrete and never pass through a shell.
+ * 
+ *  The adapter builds the environment in this order: the user's environment, then the
+ *  harness's `clean_run_env()`, then `env` of this command line. Later steps win.
  */
 export type HarnessCommandLine = {
 	program: string,
 	args: string[],
-	/**
-	 *  Variables the app sets for this run. Run facts only (ids, paths), never credentials: the
-	 *  CLI inherits those from the user's own environment.
-	 */
-	env: { [key in string]: string },
-	/**  Names of inherited variables removed for this run. */
-	env_remove: string[],
+	env: EnvChanges,
 	/**  Text piped to standard input, for CLIs that read the prompt there. `None` closes stdin. */
 	stdin?: string | null,
 };
 
 /**  What a finished subprocess printed. Input of the pure output parsers. */
 export type HarnessCommandOutput = {
-	exit_code: number,
+	/**  `None` when the process was ended by a signal or by the timeout. */
+	exit_code?: number | null,
+	/**  True when the bounded timeout ended the process. */
+	timed_out: boolean,
 	stdout: string,
 	stderr: string,
 };
@@ -630,14 +636,18 @@ export type HarnessCommandReport = {
 	command: string,
 	/**  The command line that ran, for display. */
 	invoked: string,
-	exit_code: number,
+	/**  `None` when the process was ended by a signal or by the timeout. */
+	exit_code?: number | null,
+	/**  True when the bounded timeout ended the process. */
+	timed_out: boolean,
 	executed_at_utc_ms: number,
-	/**  Parsed blocks. Empty when the harness class could not read the output. */
+	/**
+	 *  Parsed blocks. Empty when the harness class could not read the output; the screen then
+	 *  shows `raw`.
+	 */
 	sections: HarnessReportSection[],
 	/**  The output as printed, always present so nothing is hidden by parsing. */
 	raw: string,
-	/**  False when `sections` is empty or incomplete and the screen must show `raw`. */
-	parsed: boolean,
 };
 
 export type HarnessCommandSpec = {
@@ -701,10 +711,22 @@ export type HarnessStreamEvent =
 { type: "text"; text: string } | 
 /**  The agent's reasoning, when the harness streams it. */
 { type: "reasoning"; text: string } | 
-/**  The agent started using a tool. */
-{ type: "tool_call"; name: string; summary: string } | 
+/**
+ *  The agent started using a tool. `call_id` pairs it with its result when the CLI runs
+ *  tools in parallel.
+ */
+{ type: "tool_call"; name: string; summary: string; call_id?: string | null } | 
 /**  A tool finished. */
-{ type: "tool_result"; name: string; ok: boolean; summary: string } | { type: "usage"; usage: TokenUsage; scope: UsageScope; model?: string | null } | { type: "quota"; status: QuotaStatus } | 
+{ type: "tool_result"; name: string; ok: boolean; summary: string; call_id?: string | null } | 
+/**
+ *  Tokens spent. `usage.input_tokens` includes the cached ones; the optional figures are
+ *  what the CLI reported on top, and are absent when it reported nothing.
+ */
+{ type: "usage"; usage: TokenUsage; scope: UsageScope; model?: string | null; cached_input_tokens?: number | null; reasoning_tokens?: number | null; 
+/**  The cost the CLI itself reported, in US dollars. */
+cost_usd?: number | null } | 
+/**  The agent produced a file worth keeping (a picture, a document). */
+{ type: "asset"; path: string; kind?: AssetKind | null } | { type: "quota"; status: QuotaStatus } | 
 /**  The id to pass back in `ConversationMode::Resume` or `Fork`. */
 { type: "conversation"; conversation_id: string } | 
 /**  The final answer of the invocation. */
@@ -872,7 +894,7 @@ export type QuotaStatus = "Healthy" | ({ Warning: {
 	reset_unix_ms?: number | null,
 } }) & { Warning?: never };
 
-/**  One labelled value of a command report (`Model` / `opus`). */
+/**  One labelled value of a command report (`Version` / `2.1.0`). */
 export type ReportFact = {
 	label: string,
 	value: string,
@@ -1102,6 +1124,12 @@ export type StartRunResponse = {
 	flow_id: FlowId,
 	status: RunStatus,
 };
+
+/**
+ *  Which stream of the subprocess a line came from. CLIs differ in what they print where
+ *  (progress and rate-limit notices often arrive on stderr), so the harness class is told.
+ */
+export type StreamSource = "stdout" | "stderr";
 
 export type StructuredCardDraft = {
 	code?: string | null,

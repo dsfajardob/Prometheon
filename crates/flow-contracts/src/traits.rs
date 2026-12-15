@@ -10,12 +10,12 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AgentId, AgentInvocation, AssetHandle, AssetKind, Blake3Hash, CleanRunEnv, CliProviderId,
-    DetectedProvider, EffortLevel, ExecuteHarnessCommandResponse, FlowConfigFile, FlowGraph,
-    FlowNode, FlowValue, GitSnapshot, HarnessCapabilities, HarnessClassDescriptor,
+    AgentId, AgentInvocation, AssetHandle, AssetKind, Blake3Hash, CliProviderId,
+    DetectedProvider, EffortLevel, EnvChanges, ExecuteHarnessCommandResponse, FlowConfigFile,
+    FlowGraph, FlowNode, FlowValue, GitSnapshot, HarnessCapabilities, HarnessClassDescriptor,
     HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessId,
     HarnessReportSection, HarnessStreamEvent, LoginState, NodeId, PortId, QuotaStatus,
-    RawLogChunk, RunEvent, RunId, TokenUsage,
+    RawLogChunk, RunEvent, RunId, StreamSource, TokenUsage,
 };
 
 #[derive(Debug, Error)]
@@ -221,7 +221,7 @@ pub trait CliHarnessBackend: Send + Sync {
         HarnessCommandLine {
             program: self.binary_name().to_owned(),
             args: self.build_agent_invocation_args(
-                &invocation.model,
+                invocation.model.as_deref().unwrap_or_default(),
                 invocation.effort,
                 &invocation.system_prompt,
                 &invocation.prompt,
@@ -232,11 +232,15 @@ pub trait CliHarnessBackend: Send + Sync {
     }
 
     /// Pure. The meaning of one line this CLI printed during a run. A line of a structured
-    /// kind the class does not map must come back as `HarnessStreamEvent::Unknown`.
-    fn parse_stream_line(&self, line: &str) -> Vec<HarnessStreamEvent> {
-        vec![HarnessStreamEvent::Text {
-            text: line.to_owned(),
-        }]
+    /// kind the class does not map must come back as `HarnessStreamEvent::Unknown`. The raw
+    /// line reaches the run log either way, so returning nothing hides nothing.
+    fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
+        match source {
+            StreamSource::Stdout => vec![HarnessStreamEvent::Text {
+                text: line.to_owned(),
+            }],
+            StreamSource::Stderr => Vec::new(),
+        }
     }
 
     /// Pure. The command line that runs one personalized command for real, or `None` when the
@@ -255,6 +259,12 @@ pub trait CliHarnessBackend: Send + Sync {
         })
     }
 
+    /// The names this class accepts in `HarnessCommandSpec::output_parser`. The definition
+    /// loader rejects a harness file that names any other.
+    fn output_parsers(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Pure. Reads what a personalized command printed. An empty list means the class could
     /// not read it and the output is shown as printed.
     fn parse_command_output(
@@ -265,9 +275,11 @@ pub trait CliHarnessBackend: Send + Sync {
         Vec::new()
     }
 
-    /// Environment changes that keep a run independent of the user's interactive setup.
-    fn clean_run_env(&self) -> CleanRunEnv {
-        CleanRunEnv::default()
+    /// Environment changes that keep every run of this CLI independent of the user's
+    /// interactive setup (colors, pagers, update checks). The adapter applies them before the
+    /// `env` of the command line being run.
+    fn clean_run_env(&self) -> EnvChanges {
+        EnvChanges::default()
     }
 
     /// A cheap command that tells whether the user is signed in to this CLI. `None` when the

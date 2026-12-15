@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    CatalogModel, CliProviderId, EffortLevel, HarnessCommandSpec, QuotaStatus, TokenUsage,
-    ToolPermissions,
+    AssetKind, CatalogModel, CliProviderId, EffortLevel, HarnessCommandSpec, QuotaStatus,
+    TokenUsage, ToolPermissions,
 };
 
 /// Open identifier of a CLI harness, validated against the `HarnessRegistry` rather than a
@@ -142,14 +142,19 @@ pub enum ConversationMode {
 /// resolved: prompts are rendered and overrides are applied before it reaches the harness.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AgentInvocation {
-    /// Model id from the harness catalog. Empty means the CLI's own default.
-    pub model: String,
+    /// Model id from the harness catalog. `None` means the CLI's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<EffortLevel>,
     pub system_prompt: String,
     pub prompt: String,
     pub conversation: ConversationMode,
     pub permissions: ToolPermissions,
+    /// The folder the agent works in. The adapter also makes it the process's directory.
+    pub working_dir: PathBuf,
+    /// Other folders the agent may read or change, for projects with several linked folders.
+    pub extra_dirs: Vec<PathBuf>,
     /// Per-run MCP config written by the agent tool transport. Only set for harnesses whose
     /// capabilities say `mcp`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -158,30 +163,40 @@ pub struct AgentInvocation {
     pub extra_args: Vec<String>,
 }
 
+/// Changes to the environment a subprocess inherits from the user. The values are run facts
+/// (ids, paths, switches that silence colors or pagers), never the user's credentials: the CLI
+/// finds those in the inherited environment itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct EnvChanges {
+    #[serde(default)]
+    pub set: BTreeMap<String, String>,
+    /// Names of inherited variables to remove.
+    #[serde(default)]
+    pub remove: Vec<String>,
+}
+
 /// A command line ready to spawn. `program` is the binary name; the adapter resolves it to the
 /// detected path. Arguments are discrete and never pass through a shell.
+///
+/// The adapter builds the environment in this order: the user's environment, then the
+/// harness's `clean_run_env()`, then `env` of this command line. Later steps win.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct HarnessCommandLine {
     pub program: String,
     pub args: Vec<String>,
-    /// Variables the app sets for this run. Run facts only (ids, paths), never credentials: the
-    /// CLI inherits those from the user's own environment.
-    pub env: BTreeMap<String, String>,
-    /// Names of inherited variables removed for this run.
-    pub env_remove: Vec<String>,
+    pub env: EnvChanges,
     /// Text piped to standard input, for CLIs that read the prompt there. `None` closes stdin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stdin: Option<String>,
 }
 
-/// Environment changes that make a run independent of the user's interactive setup (colors,
-/// pagers, update checks, telemetry prompts).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct CleanRunEnv {
-    #[serde(default)]
-    pub set: BTreeMap<String, String>,
-    #[serde(default)]
-    pub remove: Vec<String>,
+/// Which stream of the subprocess a line came from. CLIs differ in what they print where
+/// (progress and rate-limit notices often arrive on stderr), so the harness class is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamSource {
+    Stdout,
+    Stderr,
 }
 
 /// Whether a usage figure is what was spent since the previous usage event or the running
@@ -202,19 +217,44 @@ pub enum HarnessStreamEvent {
     Text { text: String },
     /// The agent's reasoning, when the harness streams it.
     Reasoning { text: String },
-    /// The agent started using a tool.
-    ToolCall { name: String, summary: String },
+    /// The agent started using a tool. `call_id` pairs it with its result when the CLI runs
+    /// tools in parallel.
+    ToolCall {
+        name: String,
+        summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
+    },
     /// A tool finished.
     ToolResult {
         name: String,
         ok: bool,
         summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
     },
+    /// Tokens spent. `usage.input_tokens` includes the cached ones; the optional figures are
+    /// what the CLI reported on top, and are absent when it reported nothing.
     Usage {
         usage: TokenUsage,
         scope: UsageScope,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(type = Option<specta_typescript::Number>)]
+        cached_input_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(type = Option<specta_typescript::Number>)]
+        reasoning_tokens: Option<u64>,
+        /// The cost the CLI itself reported, in US dollars.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_usd: Option<f64>,
+    },
+    /// The agent produced a file worth keeping (a picture, a document).
+    Asset {
+        path: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<AssetKind>,
     },
     Quota { status: QuotaStatus },
     /// The id to pass back in `ConversationMode::Resume` or `Fork`.
@@ -233,7 +273,11 @@ pub enum HarnessStreamEvent {
 /// What a finished subprocess printed. Input of the pure output parsers.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct HarnessCommandOutput {
-    pub exit_code: i32,
+    /// `None` when the process was ended by a signal or by the timeout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// True when the bounded timeout ended the process.
+    pub timed_out: bool,
     pub stdout: String,
     pub stderr: String,
 }
@@ -260,7 +304,7 @@ pub enum ReportTone {
     Critical,
 }
 
-/// One labelled value of a command report (`Model` / `opus`).
+/// One labelled value of a command report (`Version` / `2.1.0`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ReportFact {
     pub label: String,
@@ -320,13 +364,16 @@ pub struct HarnessCommandReport {
     pub command: String,
     /// The command line that ran, for display.
     pub invoked: String,
-    pub exit_code: i32,
+    /// `None` when the process was ended by a signal or by the timeout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// True when the bounded timeout ended the process.
+    pub timed_out: bool,
     #[specta(type = specta_typescript::Number)]
     pub executed_at_utc_ms: i64,
-    /// Parsed blocks. Empty when the harness class could not read the output.
+    /// Parsed blocks. Empty when the harness class could not read the output; the screen then
+    /// shows `raw`.
     pub sections: Vec<HarnessReportSection>,
     /// The output as printed, always present so nothing is hidden by parsing.
     pub raw: String,
-    /// False when `sections` is empty or incomplete and the screen must show `raw`.
-    pub parsed: bool,
 }

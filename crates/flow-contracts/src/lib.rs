@@ -21,10 +21,10 @@ use std::{
 };
 
 pub use harness::{
-    AgentInvocation, CleanRunEnv, ConversationMode, HarnessCapabilities, HarnessCommandLine,
+    AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessId,
     HarnessReportSection, HarnessStreamEvent, LoginState, ReportFact, ReportMeter, ReportTone,
-    UsageScope,
+    StreamSource, UsageScope,
 };
 pub use projects_agents::{
     ALL_CLI_PROVIDERS, AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument,
