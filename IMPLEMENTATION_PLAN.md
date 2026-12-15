@@ -2563,7 +2563,8 @@ Planner questions (answered in §5 where they needed a decision): Should agent-b
 - **On `epic/E00-foundation` (tip `3d921e8`):** the whole contracts feature (FND-01 to FND-04 plus the fixes of the feature-level review) and the docs feature (FND-70: `AGENTS.md` §3 item 4 and §8, README note). Every task and the contracts feature as a whole were reviewed by Opus with ponytail-review, verdict Ship; gate exit 0.
 - **Antigravity work in flight** (one line per finished run in `.worktrees/_orchestration/logs/_runs.log`; briefs in `.worktrees/_orchestration/briefs/`):
   - FND-23 is **merged** (feature branch and epic): fabricated client data is gone, shared test fixtures live in `packages/domain/src/testing/sessionFixtures.ts` (`@prometheon/domain/testing`, guarded by an oxlint rule). Left for FND-21: the `createStarterAgents()` fallback in `FlowGraphPaletteSidebar.tsx` and `DedicatedFlowGraphView.tsx`.
-  - FND-50 (`task/FND-50`, feature `feature/E00-FND-BOUNDARY`, merged up to the epic): fix round 1 done (`977e3f7`; the diff went from 1,636 to 732 added lines; gate exit 0). The security re-review confirmed the Host rule, the `Sec-Fetch-Site` rule and that the check cannot be switched off, and found one thing: asset links (`/api/assets/<hash>`) are navigations and got 403. Fix round 2 (`briefs/FND-50.fix2.txt`) exempts GET/HEAD on that route from the `Sec-Fetch-Site` rule only. When it reports: gate, read the small diff yourself, merge. Then dispatch FND-51 and FND-52.
+  - FND-50 is **merged** into `feature/E00-FND-BOUNDARY` (tip `66dab4c`; two security reviews, last finding fixed as prescribed; gate exit 0): Host and Origin are checked on every request, `Sec-Fetch-Site` on requests without Origin, the permissive CORS layer is gone, dev origins come from the Makefile.
+  - FND-51 (`task/FND-51`) and FND-52 (`task/FND-52`), both on `feature/E00-FND-BOUNDARY`: dispatched. When both are merged the boundary feature goes to the epic.
   - FND-10 is **merged** into `feature/E00-FND-HARNESS` (tip `d63e8d0`; reviewed, Ship): each harness class builds its own command line in `crates/flow-harnesses/src/classes/<harness>.rs`, with one shared flag helper and one table-driven golden test.
   - FND-11 (`task/FND-11`, feature `feature/E00-FND-HARNESS`): dispatched (stream parsing behind each class).
   - FND-30 fix round 1 (`task/FND-30`, feature `feature/E00-FND-EXECUTORS`): the review confirmed event order, loop sequence, break rules, Skip, worktree reuse, rollback refs and cancellation unchanged, and found two regressions (usage of failed runs lost; rollback on failure covering more cases) plus simplifications (loop break evaluation back in the planner as a pure call, `reuse_worktree` and test-only API removed); findings in `briefs/FND-30.fix1.txt`. Re-review the fix with Opus.
@@ -2615,7 +2616,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - FND-WORKSPACE: [ ]FND-80 [ ]FND-81 [ ]FND-82 [ ]FND-83
 - FND-EXECUTORS: [~]FND-30
 - FND-EVENTS: [ ]FND-40
-- FND-BOUNDARY: [~]FND-50 [ ]FND-51 [ ]FND-52
+- FND-BOUNDARY: [x]FND-50 [~]FND-51 [~]FND-52
 - FND-SCREENS: [ ]FND-60 [ ]FND-61 [ ]FND-62 [ ]FND-63 [ ]FND-64 [ ]FND-65 [~]FND-66
 - FND-DOCS: [x]FND-70 — feature merged into the epic
 
