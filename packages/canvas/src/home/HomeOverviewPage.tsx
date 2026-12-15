@@ -57,7 +57,6 @@ export interface HomeOverviewPageProps {
   readonly projects: readonly Project[];
   readonly activeProjectId?: ProjectId | null | undefined;
   readonly loadingProjects?: boolean | undefined;
-  readonly sessionErrorMessage?: string | null | undefined;
   readonly projectErrorMessage?: string | null | undefined;
   readonly projectFieldErrors?: Readonly<Record<string, string>> | undefined;
   readonly onOpenNewSession?: (() => void) | undefined;
@@ -220,7 +219,6 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     projects,
     activeProjectId = null,
     loadingProjects = false,
-    sessionErrorMessage,
     projectErrorMessage,
     projectFieldErrors,
     onOpenNewSession,
@@ -254,13 +252,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     Record<string, string>
   >({});
 
-  const storeSessionErrorMessage = useSessionStore(
-    (state) => state.errorMessage,
-  );
-  const resolvedSessionErrorMessage =
-    sessionErrorMessage !== undefined
-      ? sessionErrorMessage
-      : storeSessionErrorMessage;
+  const sessionErrorMessage = useSessionStore((state) => state.errorMessage);
 
   const attentionItems = useMemo<readonly AttentionItem[]>(
     () => computeAttentionItems(sessions, agents),
@@ -825,14 +817,16 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           />
 
           {displayedSessions.length === 0 ? (
-            resolvedSessionErrorMessage !== null &&
-            resolvedSessionErrorMessage.trim().length > 0 ? (
+            sessionErrorMessage !== null &&
+            sessionErrorMessage.trim().length > 0 ? (
               <p
                 role="alert"
                 data-testid="home-continue-error"
+                title={sessionErrorMessage}
                 className="text-[13px] text-muted-foreground"
               >
-                {resolvedSessionErrorMessage}
+                Can&apos;t reach the daemon. Your sessions will show here when
+                it&apos;s back.
               </p>
             ) : (
               <p

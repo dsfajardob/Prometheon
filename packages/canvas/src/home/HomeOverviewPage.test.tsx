@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -183,6 +184,7 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
 
   afterEach(() => {
     cleanup();
+    useSessionStore.getState().reset();
     vi.restoreAllMocks();
   });
 
@@ -234,51 +236,51 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     expect(screen.queryByTestId('nav-home-attention-count')).toBeNull();
   });
 
-  it('shows the session store error message in one quiet line instead of "No sessions yet" when the daemon is unreachable', async () => {
-    const failingClient = {
-      ...createSpec003ApiClient('http://127.0.0.1:4310'),
-      listSessions: vi
-        .fn<() => Promise<Session[]>>()
-        .mockRejectedValue(new TypeError('Daemon unreachable on 127.0.0.1:4310')),
-    };
-    await useSessionStore.getState().loadSessions(failingClient);
+  it('shows calm fixed wording with the raw error only in title when the daemon is unreachable', async () => {
+    useSessionStore.getState().reset();
+    try {
+      const failingClient = {
+        ...createSpec003ApiClient('http://127.0.0.1:4310'),
+        listSessions: vi
+          .fn<() => Promise<Session[]>>()
+          .mockRejectedValue(new TypeError('Failed to fetch')),
+      };
+      await useSessionStore.getState().loadSessions(failingClient);
 
-    const { rerender } = render(
-      <HomeOverviewPage
-        sessions={[]}
-        agents={[]}
-        projects={[]}
-        onOpenSession={vi.fn()}
-        onOpenProject={vi.fn()}
-        onCreateProject={vi.fn().mockResolvedValue(null)}
-        onDeleteProject={vi.fn().mockResolvedValue(true)}
-      />,
-    );
+      render(
+        <HomeOverviewPage
+          sessions={[]}
+          agents={[]}
+          projects={[]}
+          onOpenSession={vi.fn()}
+          onOpenProject={vi.fn()}
+          onCreateProject={vi.fn().mockResolvedValue(null)}
+          onDeleteProject={vi.fn().mockResolvedValue(true)}
+        />,
+      );
 
-    expect(screen.getByTestId('home-continue-error').textContent).toBe(
-      'Daemon unreachable on 127.0.0.1:4310',
-    );
-    expect(screen.queryByTestId('home-continue-empty')).toBeNull();
-    expect(
-      screen.getByTestId('home-section-continue').textContent,
-    ).not.toContain('No sessions yet');
+      const errorLine = screen.getByTestId('home-continue-error');
+      expect(errorLine.textContent).toBe(
+        "Can't reach the daemon. Your sessions will show here when it's back.",
+      );
+      expect(errorLine.getAttribute('title')).toBe('Failed to fetch');
+      expect(errorLine.textContent).not.toContain('Failed to fetch');
+      expect(screen.queryByTestId('home-continue-empty')).toBeNull();
+      expect(
+        screen.getByTestId('home-section-continue').textContent,
+      ).not.toContain('No sessions yet');
 
-    rerender(
-      <HomeOverviewPage
-        sessions={[]}
-        agents={[]}
-        projects={[]}
-        sessionErrorMessage={null}
-        onOpenSession={vi.fn()}
-        onOpenProject={vi.fn()}
-        onCreateProject={vi.fn().mockResolvedValue(null)}
-        onDeleteProject={vi.fn().mockResolvedValue(true)}
-      />,
-    );
-    expect(screen.queryByTestId('home-continue-error')).toBeNull();
-    expect(screen.getByTestId('home-continue-empty').textContent).toBe(
-      'No sessions yet. Start one to put an agent or a team to work.',
-    );
+      act(() => {
+        useSessionStore.setState({ errorMessage: null });
+      });
+
+      expect(screen.queryByTestId('home-continue-error')).toBeNull();
+      expect(screen.getByTestId('home-continue-empty').textContent).toBe(
+        'No sessions yet. Start one to put an agent or a team to work.',
+      );
+    } finally {
+      useSessionStore.getState().reset();
+    }
   });
 
   it('renders all 4 Home sections (Needs you, Continue, The last 30 days, Projects), resolves attention, and opens sessions via Continue & turn dots', async () => {
