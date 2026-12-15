@@ -2555,13 +2555,14 @@ Planner questions (answered in §5 where they needed a decision): Should agent-b
 - **HC8 (user, 2026-12-15):** Prometheon manages no code, assets or outputs; work and its record live in `<workspace>/.prometheon/` (§1.2, §2.8, D-032 to D-035). The epic tasks were planned before it: apply D-035 in every brief.
 - **Phase 2:** in progress. Main checkout is on `epic/E00-foundation`.
 - **Merged into `feature/E00-FND-CONTRACTS` (tip `60b0535`), each reviewed by Opus with ponytail-review, verdict Ship:** FND-01 (harness contracts), FND-02 (session runtime, delivery, tools, event store).
-- **In progress: FND-03** on `task/FND-03`, worktree `.worktrees/FND-03`, one WIP commit (`2c3081e`): `catalog.rs`, `overrides.rs`, `flow_schema.rs`, additive optional fields on `FlowTurnDef` (`gate`, `requires`, `tools`), `FlowAgentBindingDef` (`task`, `overrides`), `FlowConfigFile` (`settings`, `sort_index`), `AgentConfigFile` (`context_mode`, `env_names`, `extra_args`, `sort_index`), `SessionTemplateConfigFile` (`sort_index`); `HarnessDescriptor.models` becomes `Vec<HarnessModelDef>`. Still to add: `workspace.rs` with `WorkspacePaths` (§2.8), the project settings path under the workspace, and the wording of two FND-02 doc comments that still say "asset store" / "per data directory".
+- **In review (Opus, ponytail-review):** FND-03 on `task/FND-03` (`.worktrees/FND-03`, tip `f789f48`: config schemas plus `workspace.rs` with `WorkspacePaths`) and FND-04 on `task/FND-04` (`.worktrees/FND-04`, tip `c94950c`, stacked on FND-03: plugin interfaces in `packages/contracts/src/plugins.ts`). Both pass the gate.
+- **Dispatched to Antigravity (results in `.worktrees/_orchestration/logs/_runs.log`):** FND-50 (`task/FND-50`, feature `feature/E00-FND-BOUNDARY`) and FND-23 (`task/FND-23`, feature `feature/E00-FND-DEFINITIONS`).
+- **Tooling:** `scripts/orchestration/dispatch.sh <task id> [--note "..."]` creates the feature branch if needed, the task worktree, the brief (`brief.py` reads the task's row in §6) and runs the sub-agent. Run one call per task in the background.
 - **Exact next step:**
-  1. In `.worktrees/FND-03`: `git merge feature/E00-FND-CONTRACTS`. Expect one conflict in `crates/flow-contracts/src/export.rs`: keep the imports and `.register::<…>()` lines of both sides without duplicating `FlowSettings` / `StepGateDef`. If `flow_schema.rs` conflicts, take the feature branch's copy.
-  2. Add `workspace.rs`, then `cargo fmt -p flow-contracts`, regenerate bindings (`cargo run --manifest-path crates/flow-contracts/Cargo.toml --bin export-types -- packages/contracts/src/bindings.ts`), `scripts/orchestration/gate.sh "$PWD" --rust`, commit, Opus review, merge `--no-ff` into the feature branch, remove worktree and task branch.
-  3. FND-04 (TypeScript plugin interfaces), then merge the feature into `epic/E00-foundation` (Opus review of the feature diff).
-  4. Write `scripts/orchestration/brief.py <task id>`: builds a self-contained brief from the task's row in §6 plus §1.2, §1.3, D-035, D-038, §5.1 and the return format of §1.7.
-  5. Dispatch to Antigravity, in parallel worktrees: FND-80 first (then FND-81, FND-82, FND-83, FND-40), and independently FND-10, FND-12, FND-20, FND-23, FND-30, FND-50, FND-51.
+  1. Apply the review findings on `task/FND-03` and `task/FND-04`, re-review only the fixes, merge each `--no-ff` into `feature/E00-FND-CONTRACTS` (FND-03 first; FND-04 is stacked on it), remove the worktrees and task branches.
+  2. Opus review of the whole feature diff (`git diff epic/E00-foundation...feature/E00-FND-CONTRACTS`), then merge the feature `--no-ff` into `epic/E00-foundation`. Check `agy usage`.
+  3. When FND-50 and FND-23 report: run `gate.sh <worktree> [--rust]` yourself, Opus review of `git diff <feature>..task/<id>`, findings back to Antigravity with a new brief note, merge. FND-51 follows FND-50 (both touch `crates/flow-daemon/src/lib.rs`); give it the note "write the lock as a reusable function over any folder, because workspace stores take the same lock on `<workspace>/.prometheon/`".
+  4. After the contracts are on the epic branch, dispatch in parallel: FND-80 (then FND-81, FND-82, FND-83, FND-40 in that order), FND-10, FND-12, FND-20, FND-30. Feature branches created before the contracts merge must first merge `epic/E00-foundation` in.
 - **Do not** run `render_plan.py` again: the plan is now edited directly (the renderer would overwrite §5.1, FND-WORKSPACE and the tracker marks). Chain a Python edit script to the next command with `&&`, so a failed edit stops the chain.
 - **Waiting for review:** nothing. **Open decisions:** none.
 
@@ -2596,13 +2597,13 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 | EPC-022 Assisted oversight | `epic/EPC-022-assisted-oversight` | not started |
 
 **E00**
-- FND-CONTRACTS: [x]FND-01 [x]FND-02 [~]FND-03 [ ]FND-04
+- FND-CONTRACTS: [x]FND-01 [x]FND-02 [r]FND-03 [r]FND-04
 - FND-HARNESS: [ ]FND-10 [ ]FND-11 [ ]FND-12 [ ]FND-13 [ ]FND-14 [ ]FND-15
-- FND-DEFINITIONS: [ ]FND-20 [ ]FND-21 [ ]FND-22 [ ]FND-23 [ ]FND-24
+- FND-DEFINITIONS: [ ]FND-20 [ ]FND-21 [ ]FND-22 [~]FND-23 [ ]FND-24
 - FND-WORKSPACE: [ ]FND-80 [ ]FND-81 [ ]FND-82 [ ]FND-83
 - FND-EXECUTORS: [ ]FND-30
 - FND-EVENTS: [ ]FND-40
-- FND-BOUNDARY: [ ]FND-50 [ ]FND-51
+- FND-BOUNDARY: [~]FND-50 [ ]FND-51
 - FND-SCREENS: [ ]FND-60 [ ]FND-61 [ ]FND-62 [ ]FND-63 [ ]FND-64 [ ]FND-65 [ ]FND-66
 - FND-DOCS: [ ]FND-70
 
