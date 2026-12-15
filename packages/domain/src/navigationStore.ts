@@ -223,22 +223,14 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
     activeProjectId: initialActiveProjectId,
     beforeLeaveGuard: null,
 
-    setBeforeLeaveGuard(
-      guard: ((proceed: () => void) => boolean) | null,
-    ): void {
+    setBeforeLeaveGuard(guard: ((proceed: () => void) => boolean) | null): void {
       set({ beforeLeaveGuard: guard });
     },
 
     setActivePage(page: AppPage): void {
       const { beforeLeaveGuard, activePage } = get();
-      if (beforeLeaveGuard !== null && page !== activePage) {
-        const allowed = beforeLeaveGuard(() => {
-          set({ beforeLeaveGuard: null });
-          get().setActivePage(page);
-        });
-        if (!allowed) {
-          return;
-        }
+      if (beforeLeaveGuard !== null && page !== activePage && !beforeLeaveGuard(() => { set({ beforeLeaveGuard: null }); get().setActivePage(page); })) {
+        return;
       }
       if (page === 'home') {
         set({ activePage: 'home', activeSessionId: null });
@@ -253,14 +245,8 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
 
     openSession(sessionId: string, tab?: SessionViewTab): void {
       const { beforeLeaveGuard, activePage } = get();
-      if (beforeLeaveGuard !== null && activePage !== 'home') {
-        const allowed = beforeLeaveGuard(() => {
-          set({ beforeLeaveGuard: null });
-          get().openSession(sessionId, tab);
-        });
-        if (!allowed) {
-          return;
-        }
+      if (beforeLeaveGuard !== null && activePage !== 'home' && !beforeLeaveGuard(() => { set({ beforeLeaveGuard: null }); get().openSession(sessionId, tab); })) {
+        return;
       }
       set({
         activePage: 'home',
@@ -279,14 +265,8 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
 
     openHarness(harnessId: HarnessId): void {
       const { beforeLeaveGuard, activePage } = get();
-      if (beforeLeaveGuard !== null && activePage !== 'agents') {
-        const allowed = beforeLeaveGuard(() => {
-          set({ beforeLeaveGuard: null });
-          get().openHarness(harnessId);
-        });
-        if (!allowed) {
-          return;
-        }
+      if (beforeLeaveGuard !== null && activePage !== 'agents' && !beforeLeaveGuard(() => { set({ beforeLeaveGuard: null }); get().openHarness(harnessId); })) {
+        return;
       }
       set({
         activePage: 'agents',

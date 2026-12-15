@@ -7,7 +7,7 @@ import { joinClassNames } from '../classNames';
 
 export const MAX_AVATAR_UPLOAD_BYTES: number = 256 * 1024;
 const ALLOWED_MIMES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/webp']);
-const MENU_ITEM_CLASS =
+const MENU_ITEM =
   'flex w-full cursor-pointer items-center rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-45';
 
 export interface AvatarFieldProps {
@@ -48,17 +48,14 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
 
   useEffect((): (() => void) | undefined => {
     if (!open) return undefined;
-    function onKeyDown(event: KeyboardEvent): void {
-      if (event.key === 'Escape') closedByEscapeRef.current = true;
-    }
+    const onKeyDown = (e: KeyboardEvent): void => { if (e.key === 'Escape') closedByEscapeRef.current = true; };
     window.addEventListener('keydown', onKeyDown, true);
     return (): void => { window.removeEventListener('keydown', onKeyDown, true); };
   }, [open]);
 
   useEffect((): void => {
     if (open) {
-      const selector = panel === 'icon' ? '[data-testid="agent-picture-back-btn"]' : 'button:not(:disabled)';
-      popoverBodyRef.current?.querySelector<HTMLElement>(selector)?.focus();
+      popoverBodyRef.current?.querySelector<HTMLElement>(panel === 'icon' ? '[data-testid="agent-picture-back-btn"]' : 'button:not(:disabled)')?.focus();
     } else if (closedByEscapeRef.current) {
       closedByEscapeRef.current = false;
       wrapperRef.current?.querySelector<HTMLElement>('[data-testid="agent-picture-trigger"]')?.focus();
@@ -74,14 +71,8 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = '';
     if (file === undefined) return;
-    if (file.type.length > 0 && !ALLOWED_MIMES.has(file.type)) {
-      setClientError('Choose a PNG, JPEG, or WebP image.');
-      return;
-    }
-    if (file.size > MAX_AVATAR_UPLOAD_BYTES) {
-      setClientError('Picture must be 256 KiB or smaller.');
-      return;
-    }
+    if (file.type.length > 0 && !ALLOWED_MIMES.has(file.type)) { setClientError('Choose a PNG, JPEG, or WebP image.'); return; }
+    if (file.size > MAX_AVATAR_UPLOAD_BYTES) { setClientError('Picture must be 256 KiB or smaller.'); return; }
     setClientError(null);
     setFailedSrc(null);
     onUploadFile(file);
@@ -90,16 +81,9 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
   return (
     <div ref={wrapperRef} className="flex flex-col items-start gap-1.5">
       <Popover open={open} onOpenChange={handleOpenChange}>
-        <PopoverTrigger
-          variant="ghost" ariaLabel="Picture" testId="agent-picture-trigger"
-          className="h-14 w-14 cursor-pointer overflow-hidden rounded-lg p-0 hover:bg-transparent focus-visible:ring-2 focus-visible:ring-ring/45"
-        >
+        <PopoverTrigger variant="ghost" ariaLabel="Picture" testId="agent-picture-trigger" className="h-14 w-14 cursor-pointer overflow-hidden rounded-lg p-0 hover:bg-transparent focus-visible:ring-2 focus-visible:ring-ring/45">
           {hasImage ? (
-            <img
-              src={avatarUrl} alt={agentName || 'Agent picture'} data-testid="agent-identity-icon-preview"
-              onError={(): void => { setFailedSrc(avatarUrl); }}
-              className="h-14 w-14 rounded-lg object-cover select-none"
-            />
+            <img src={avatarUrl} alt={agentName || 'Agent picture'} data-testid="agent-identity-icon-preview" onError={(): void => { setFailedSrc(avatarUrl); }} className="h-14 w-14 rounded-lg object-cover select-none" />
           ) : iconGlyph.trim().length > 0 ? (
             <div data-testid="agent-identity-icon-preview" className={joinClassNames('flex h-14 w-14 items-center justify-center rounded-lg font-mono text-xl font-semibold select-none', iconColorMeta.boxClassName)}>
               <span>{iconGlyph}</span>
@@ -108,23 +92,19 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
             <IdenticonAvatar seed={agentId ?? (agentName || 'agent')} name={agentName || 'Agent'} size={56} testId="agent-identity-icon-preview" />
           )}
         </PopoverTrigger>
-
         <PopoverContent align="start" testId="agent-picture-picker" className="w-56 p-1.5">
           <div ref={popoverBodyRef}>
             {panel === 'menu' ? (
               <div className="flex flex-col gap-0.5">
                 <button
-                  type="button" data-testid="agent-avatar-upload-btn"
-                  disabled={submitting || uploadingAvatar || !canUpload}
+                  type="button" data-testid="agent-avatar-upload-btn" disabled={submitting || uploadingAvatar || !canUpload}
                   title={!canUpload ? 'Save the agent first to upload an image.' : undefined}
                   onClick={(): void => { handleOpenChange(false); fileInputRef.current?.click(); }}
-                  className={MENU_ITEM_CLASS}
+                  className={MENU_ITEM}
                 >
                   {uploadingAvatar ? 'Uploading…' : 'Upload image…'}
                 </button>
-                <button type="button" data-testid="agent-avatar-icon-color-btn" disabled={submitting} onClick={(): void => { setPanel('icon'); }} className={MENU_ITEM_CLASS}>
-                  Icon and colour
-                </button>
+                <button type="button" data-testid="agent-avatar-icon-color-btn" disabled={submitting} onClick={(): void => { setPanel('icon'); }} className={MENU_ITEM}>Icon and colour</button>
                 {hasFile && canUpload ? (
                   <button
                     type="button" data-testid="agent-avatar-remove-btn" disabled={submitting || uploadingAvatar}
@@ -138,9 +118,7 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
             ) : (
               <div className="space-y-2.5 p-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <button type="button" data-testid="agent-picture-back-btn" onClick={(): void => { setPanel('menu'); }} className="cursor-pointer rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
-                    Back
-                  </button>
+                  <button type="button" data-testid="agent-picture-back-btn" onClick={(): void => { setPanel('menu'); }} className="cursor-pointer rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">Back</button>
                   <span className="text-xs font-medium text-popover-foreground">Icon and colour</span>
                 </div>
                 <div>
@@ -148,12 +126,9 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
                   <div className="grid grid-cols-4 gap-1">
                     {AGENT_ICON_GLYPHS.map((glyph) => (
                       <button
-                        key={glyph} type="button" data-testid={`agent-glyph-${glyph}`}
-                        onClick={(): void => { onChangeIconGlyph(glyph); }}
+                        key={glyph} type="button" data-testid={`agent-glyph-${glyph}`} onClick={(): void => { onChangeIconGlyph(glyph); }}
                         className={joinClassNames('flex h-8 cursor-pointer items-center justify-center rounded-md font-mono text-xs transition-colors', iconGlyph === glyph ? 'bg-primary/14 text-primary' : 'bg-secondary text-muted-foreground hover:bg-accent hover:text-foreground')}
-                      >
-                        {glyph}
-                      </button>
+                      >{glyph}</button>
                     ))}
                   </div>
                 </div>
@@ -174,12 +149,7 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
           </div>
         </PopoverContent>
       </Popover>
-
-      <input
-        ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp"
-        data-testid="agent-avatar-file-input" disabled={submitting || uploadingAvatar || !canUpload}
-        onChange={handleFileChange} className="sr-only"
-      />
+      <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp" data-testid="agent-avatar-file-input" disabled={submitting || uploadingAvatar || !canUpload} onChange={handleFileChange} className="sr-only" />
       <FieldErrorText id="agent-avatar-error" message={clientError ?? avatarError} className="max-w-44" />
     </div>
   );

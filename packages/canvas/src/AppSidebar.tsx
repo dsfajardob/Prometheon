@@ -927,29 +927,16 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
       {/* Sidebar Footer: Theme & Settings */}
       <div
         data-testid="sidebar-theme-footer"
-        className={
-          sidebarCollapsed
-            ? 'flex shrink-0 flex-col items-center justify-center gap-1 p-2'
-            : 'flex shrink-0 items-center gap-1 px-2 py-2'
-        }
+        className={sidebarCollapsed ? 'flex shrink-0 flex-col items-center justify-center gap-1 p-2' : 'flex shrink-0 items-center gap-1 px-2 py-2'}
       >
         <ThemeToggle compact />
         <button
-          type="button"
-          data-testid="nav-item-settings"
-          aria-label="Settings"
-          title="Settings"
-          {...(activePage === 'settings'
-            ? { 'aria-current': 'page' as const }
-            : {})}
-          onClick={(): void => {
-            useNavigationStore.getState().setActivePage('settings');
-          }}
-          className={
-            activePage === 'settings'
-              ? 'inline-flex size-8 cursor-pointer items-center justify-center rounded-md bg-primary/14 text-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40'
-              : 'inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40'
-          }
+          type="button" data-testid="nav-item-settings" aria-label="Settings" title="Settings"
+          {...(activePage === 'settings' ? { 'aria-current': 'page' as const } : {})}
+          onClick={(): void => { useNavigationStore.getState().setActivePage('settings'); }}
+          className={activePage === 'settings'
+            ? 'inline-flex size-8 cursor-pointer items-center justify-center rounded-md bg-primary/14 text-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40'
+            : 'inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40'}
         >
           <Settings className="h-4 w-4" aria-hidden="true" />
         </button>

@@ -28,11 +28,7 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
   const { harnesses, workerClient, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = props;
   const storeHarnesses = useAgentRosterStore((s) => s.harnesses);
   const resolvedHarnesses = harnesses ?? storeHarnesses;
-  const resolvedWorkerClient = useMemo<WorkerApiClient>(
-    () => workerClient ?? createWorkerApiClient(resolveApiBaseUrl()),
-    [workerClient],
-  );
-
+  const resolvedWorkerClient = useMemo<WorkerApiClient>(() => workerClient ?? createWorkerApiClient(resolveApiBaseUrl()), [workerClient]);
   const [dirtySections, setDirtySections] = useState<ReadonlySet<string>>(() => new Set<string>());
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
 
@@ -46,44 +42,26 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
   }, []);
 
   const hasUnsaved = dirtySections.size > 0;
-
   useEffect((): (() => void) => {
     const nav = useNavigationStore.getState();
-    if (!hasUnsaved) {
-      nav.setBeforeLeaveGuard(null);
-      return (): void => {};
-    }
-    nav.setBeforeLeaveGuard((proceed: () => void): boolean => {
-      setPendingLeave(() => proceed);
-      return false;
-    });
-    function onBeforeUnload(event: BeforeUnloadEvent): void {
-      event.preventDefault();
-      event.returnValue = '';
-    }
+    if (!hasUnsaved) { nav.setBeforeLeaveGuard(null); return (): void => {}; }
+    nav.setBeforeLeaveGuard((proceed: () => void): boolean => { setPendingLeave(() => proceed); return false; });
+    const onBeforeUnload = (e: BeforeUnloadEvent): void => { e.preventDefault(); e.returnValue = ''; };
     window.addEventListener('beforeunload', onBeforeUnload);
-    return (): void => {
-      useNavigationStore.getState().setBeforeLeaveGuard(null);
-      window.removeEventListener('beforeunload', onBeforeUnload);
-    };
+    return (): void => { useNavigationStore.getState().setBeforeLeaveGuard(null); window.removeEventListener('beforeunload', onBeforeUnload); };
   }, [hasUnsaved]);
 
-  const sections: readonly SettingsSectionDefinition[] = [
-    {
-      id: 'runtime',
-      title: 'Runtime',
-      render: (): ReactElement => (
-        <RuntimeSection
-          harnesses={resolvedHarnesses}
-          workerClient={resolvedWorkerClient}
-          onBrowseDirectory={onBrowseDirectory}
-          onCheckDirectory={onCheckDirectory}
-          onCreateDirectory={onCreateDirectory}
-          onDirtyChange={handleRuntimeDirty}
-        />
-      ),
-    },
-  ];
+  const sections: readonly SettingsSectionDefinition[] = [{
+    id: 'runtime',
+    title: 'Runtime',
+    render: (): ReactElement => (
+      <RuntimeSection
+        harnesses={resolvedHarnesses} workerClient={resolvedWorkerClient}
+        onBrowseDirectory={onBrowseDirectory} onCheckDirectory={onCheckDirectory}
+        onCreateDirectory={onCreateDirectory} onDirtyChange={handleRuntimeDirty}
+      />
+    ),
+  }];
 
   return (
     <main data-testid="page-settings" className="min-h-0 flex-1 overflow-y-auto text-foreground">
@@ -97,7 +75,6 @@ export function SettingsPage(props: SettingsPageProps): ReactElement {
           ))}
         </div>
       </PageContainer>
-
       <AlertDialog open={pendingLeave !== null} onOpenChange={(open): void => { if (!open) setPendingLeave(null); }}>
         <AlertDialogContent testId="settings-leave-dialog">
           <AlertDialogHeader>
