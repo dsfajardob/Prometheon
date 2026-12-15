@@ -208,7 +208,7 @@ export const useAgentRosterStore: UseBoundStore<
     });
     try {
       const harnesses =
-        refresh === true && client.refreshHarnesses !== undefined
+        refresh === true
           ? await client.refreshHarnesses()
           : await client.listHarnesses();
       set({

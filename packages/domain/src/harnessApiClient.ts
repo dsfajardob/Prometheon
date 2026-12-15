@@ -71,7 +71,7 @@ import {
 
 export interface HarnessConfigApiClient {
   listHarnesses(): Promise<HarnessOverview[]>;
-  readonly refreshHarnesses?: () => Promise<HarnessOverview[]>;
+  refreshHarnesses(): Promise<HarnessOverview[]>;
   seedDefaultAgents(): Promise<AgentProfile[]>;
   getAgentConfigFile(agentId: AgentId): Promise<AgentConfigFileDocument>;
   runHarnessCommand(
@@ -106,7 +106,6 @@ export interface HarnessConfigApiClient {
 }
 
 export interface FullHarnessConfigApiClient extends HarnessConfigApiClient {
-  refreshHarnesses(): Promise<HarnessOverview[]>;
   previewHarnessInvocation(
     harnessId: HarnessId,
     req: InvocationPreviewRequest,

@@ -905,7 +905,10 @@ async fn list_project_flows(
         .map(|binding| (binding.flow_template_id.clone(), binding))
         .collect();
 
-    let detections = state.detection_cache.get().await;
+    let harnesses = build_harness_overviews(
+        state.harness_registry.descriptors(),
+        state.detection_cache.get().await,
+    );
 
     let mut views = Vec::with_capacity(templates.len());
     for template in templates {
@@ -922,7 +925,7 @@ async fn list_project_flows(
             &template,
             &binding.slot_assignments,
             &agents_map,
-            &detections,
+            &harnesses,
             false,
         );
 
@@ -967,13 +970,16 @@ async fn update_project_flow_binding(
             .collect();
     let template = flow_template_from_config(&config, &agents_map);
 
-    let detections = state.detection_cache.get().await;
+    let harnesses = build_harness_overviews(
+        state.harness_registry.descriptors(),
+        state.detection_cache.get().await,
+    );
 
     let evaluation = evaluate_flow_binding(
         &template,
         &req.slot_assignments,
         &agents_map,
-        &detections,
+        &harnesses,
         true,
     );
 

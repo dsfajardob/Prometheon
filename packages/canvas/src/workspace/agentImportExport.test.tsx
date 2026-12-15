@@ -143,6 +143,8 @@ function makeMockHarnessClient(
   return {
     listHarnesses: (): Promise<HarnessOverview[]> =>
       Promise.resolve([...makeHarnesses()]),
+    refreshHarnesses: (): Promise<HarnessOverview[]> =>
+      Promise.resolve([...makeHarnesses()]),
     seedDefaultAgents: (): Promise<AgentProfile[]> => Promise.resolve([]),
     getAgentConfigFile: (agentId: AgentId): Promise<AgentConfigFileDocument> =>
       Promise.resolve({

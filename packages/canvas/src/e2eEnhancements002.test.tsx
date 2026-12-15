@@ -657,6 +657,8 @@ function createE2EClientsBundle(): E2EClientsBundle {
   const harnessClient: HarnessConfigApiClient = {
     listHarnesses: async (): Promise<HarnessOverview[]> =>
       makeHarnessOverviewsFromDefinitions(),
+    refreshHarnesses: async (): Promise<HarnessOverview[]> =>
+      makeHarnessOverviewsFromDefinitions(),
     seedDefaultAgents: async (): Promise<AgentProfile[]> => [...agents],
     getAgentConfigFile: async (
       agentId: AgentId,

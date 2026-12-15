@@ -1051,10 +1051,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           });
         }
       } else if (harnessClient !== undefined) {
-        const refreshed =
-          harnessClient.refreshHarnesses !== undefined
-            ? await harnessClient.refreshHarnesses()
-            : await harnessClient.listHarnesses();
+        const refreshed = await harnessClient.refreshHarnesses();
         setLoadedHarnessesState({
           client: harnessClient,
           harnesses: refreshed,

@@ -30,6 +30,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    agent_configs::build_harness_overviews,
     db::{DaemonDb, WorkspaceDb, now_unix_ms},
     error::{DaemonError, Spec002ApiError},
     event_store::WorkspaceEventStore,
@@ -977,11 +978,15 @@ impl RunManager {
                     });
                 let agents_hash: HashMap<AgentId, AgentProfile> =
                     agents_list.iter().map(|a| (a.id.clone(), a.clone())).collect();
+                let harnesses = build_harness_overviews(
+                    self.harness_registry.descriptors(),
+                    detections,
+                );
                 let mut bound = bind_flow_config(
                     &config,
                     &binding,
                     &agents_hash,
-                    &detections,
+                    &harnesses,
                     self.harness_registry.as_ref(),
                     project,
                     &brief,

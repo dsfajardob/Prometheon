@@ -940,6 +940,8 @@ describe('AgentsTab', () => {
     const harnessClient: HarnessConfigApiClient = {
       listHarnesses: (): Promise<HarnessOverview[]> =>
         Promise.resolve([...harnesses]),
+      refreshHarnesses: (): Promise<HarnessOverview[]> =>
+        Promise.resolve([...harnesses]),
       seedDefaultAgents: (): Promise<AgentProfile[]> => Promise.resolve([]),
       getAgentConfigFile: (agentId: AgentId): Promise<AgentConfigFileDocument> =>
         Promise.resolve({

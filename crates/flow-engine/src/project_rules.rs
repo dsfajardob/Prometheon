@@ -250,6 +250,30 @@ pub fn validate_asset_output_subdir(raw: &str) -> Result<String, FieldValidation
 
 // ─── 5. AGENT PROFILE FIELD VALIDATOR ───────────────────────────────────────
 
+fn provider_not_installed_message(
+    agent_name: Option<&str>,
+    provider: &HarnessId,
+    harnesses: &[HarnessOverview],
+) -> String {
+    let (display_name, binary_name) = harnesses
+        .iter()
+        .find(|h| h.descriptor.harness_id == *provider)
+        .map_or((provider.as_str(), provider.as_str()), |h| {
+            (
+                h.descriptor.display_name.as_str(),
+                h.descriptor.binary_name.as_str(),
+            )
+        });
+    match agent_name {
+        Some(name) => format!(
+            "Agent '{name}' requires CLI provider '{display_name}' ({binary_name}) which is not installed"
+        ),
+        None => format!(
+            "CLI provider '{display_name}' ({binary_name}) is not installed on this host"
+        ),
+    }
+}
+
 /// Pure field-level validator for creating or updating an [`AgentProfile`].
 ///
 /// Collects all validation failures deterministically in a single pass.
@@ -309,10 +333,7 @@ pub fn validate_agent_profile_fields(
                     errors.push(FieldValidationError {
                         field: "runtime.provider".to_owned(),
                         code: "provider_not_installed".to_owned(),
-                        message: format!(
-                            "CLI harness '{}' ({}) is not installed on this host",
-                            h.descriptor.display_name, h.descriptor.binary_name
-                        ),
+                        message: provider_not_installed_message(None, provider, harnesses),
                     });
                 }
                 Some(_) => {}
@@ -421,7 +442,7 @@ pub fn evaluate_flow_binding(
     template: &FlowTemplate,
     slot_assignments: &HashMap<String, AgentId>,
     agents: &HashMap<AgentId, AgentProfile>,
-    detections: &[HarnessDetection],
+    harnesses: &[HarnessOverview],
     strict_provider_installed: bool,
 ) -> FlowBindingEvaluation {
     let mut validation_errors = Vec::new();
@@ -508,16 +529,17 @@ pub fn evaluate_flow_binding(
 
         match &agent.runtime {
             AgentRuntimeConfig::CliHarness { provider, .. } => {
-                let installed = detections
+                let matched = harnesses
                     .iter()
-                    .any(|d| d.harness_id == *provider && d.installed);
-                if !installed {
+                    .find(|h| h.descriptor.harness_id == *provider);
+                if matched.is_none_or(|h| !h.detection.installed) {
                     let err = FieldValidationError {
                         field,
                         code: "provider_not_installed".to_owned(),
-                        message: format!(
-                            "Agent '{}' requires CLI harness '{provider}' which is not installed",
-                            agent.name,
+                        message: provider_not_installed_message(
+                            Some(&agent.name),
+                            provider,
+                            harnesses,
                         ),
                     };
                     if strict_provider_installed {
@@ -822,7 +844,7 @@ pub fn bind_flow_config(
     config: &FlowConfigFile,
     binding: &ProjectFlowBinding,
     agents: &HashMap<AgentId, AgentProfile>,
-    detections: &[HarnessDetection],
+    harnesses: &[HarnessOverview],
     registry: &dyn HarnessRegistry,
     project: &Project,
     brief: &str,
@@ -832,7 +854,7 @@ pub fn bind_flow_config(
         &template,
         &binding.slot_assignments,
         agents,
-        detections,
+        harnesses,
         true,
     );
     if !evaluation.ready_to_run {
@@ -889,13 +911,15 @@ pub fn bind_flow_config(
     let agents_btree: BTreeMap<AgentId, AgentProfile> =
         agents.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
 
+    let detections: Vec<HarnessDetection> =
+        harnesses.iter().map(|h| h.detection.clone()).collect();
     bind_flow_graph(
         authored,
         &project.root_path,
         Some(project),
         Some(binding),
         &agents_btree,
-        detections,
+        &detections,
         registry,
         Some(brief),
     )
@@ -924,12 +948,15 @@ pub fn bind_flow_config(
                                 "Agent '{agent_id}' references unknown CLI harness '{harness_id}'"
                             ),
                         ),
-                        AgentNotRunnableReason::HarnessNotInstalled { harness_id } => (
-                            "provider_not_installed",
-                            format!(
-                                "Agent '{agent_id}' requires CLI harness '{harness_id}' which is not installed"
-                            ),
-                        ),
+                        AgentNotRunnableReason::HarnessNotInstalled { harness_id } => {
+                            let subject = agents
+                                .get(&agent_id)
+                                .map_or(agent_id.as_str(), |agent| agent.name.as_str());
+                            (
+                                "provider_not_installed",
+                                provider_not_installed_message(Some(subject), &harness_id, harnesses),
+                            )
+                        }
                         AgentNotRunnableReason::CustomProgram => (
                             "unsupported_runtime_kind",
                             "CustomProgram execution arrives in SPEC-003".to_owned(),
@@ -1094,14 +1121,10 @@ mod tests {
         }
     }
 
-    fn harness_detection(provider: &str, installed: bool) -> HarnessDetection {
-        harness_overview(provider, installed).detection
-    }
-
-    fn all_installed_detections() -> Vec<HarnessDetection> {
+    fn all_installed_overviews() -> Vec<HarnessOverview> {
         ["ClaudeCode", "Codex", "Antigravity", "Pi", "Hermes", "OpenCode"]
             .into_iter()
-            .map(|p| harness_detection(p, true))
+            .map(|p| harness_overview(p, true))
             .collect()
     }
 
@@ -1447,9 +1470,11 @@ mod tests {
                 .any(|e| e.field == "role" && e.code == "required")
         );
         assert!(
-            uninstalled
-                .iter()
-                .any(|e| e.field == "runtime.provider" && e.code == "provider_not_installed")
+            uninstalled.iter().any(|e| {
+                e.field == "runtime.provider"
+                    && e.code == "provider_not_installed"
+                    && e.message == "CLI provider 'Codex' (codex) is not installed on this host"
+            })
         );
         assert!(
             uninstalled
@@ -1621,7 +1646,7 @@ mod tests {
             team_tpl,
             &bad_team,
             &agents,
-            &all_installed_detections(),
+            &all_installed_overviews(),
             true,
         );
         assert!(!eval_bad.ready_to_run);
@@ -1655,7 +1680,7 @@ mod tests {
             team_tpl,
             &missing_agent_map,
             &agents,
-            &all_installed_detections(),
+            &all_installed_overviews(),
             true,
         );
         assert!(eval_missing.validation_errors.iter().any(|e| {
@@ -1671,7 +1696,7 @@ mod tests {
             team_tpl,
             &good_team,
             &agents,
-            &all_installed_detections(),
+            &all_installed_overviews(),
             true,
         );
         assert!(eval_good_team.validation_errors.is_empty());
@@ -1685,7 +1710,7 @@ mod tests {
             single_tpl,
             &single_assign,
             &agents,
-            &all_installed_detections(),
+            &all_installed_overviews(),
             true,
         );
         assert!(eval_single_ok.validation_errors.is_empty());
@@ -1693,14 +1718,18 @@ mod tests {
 
         // 4. Missing CLI provider: strict=true rejects save (validation_errors), strict=false only marks readiness invalid.
         let codex_missing = vec![
-            harness_detection("ClaudeCode", true),
-            harness_detection("Codex", false),
+            harness_overview("ClaudeCode", true),
+            harness_overview("Codex", false),
         ];
+        let expected_missing_msg =
+            "Agent 'Developer' requires CLI provider 'Codex' (codex) which is not installed";
         let eval_strict =
             evaluate_flow_binding(single_tpl, &single_assign, &agents, &codex_missing, true);
         assert!(!eval_strict.ready_to_run);
         assert!(eval_strict.validation_errors.iter().any(|e| {
-            e.field == "slot_assignments.worker" && e.code == "provider_not_installed"
+            e.field == "slot_assignments.worker"
+                && e.code == "provider_not_installed"
+                && e.message == expected_missing_msg
         }));
         assert!(!eval_strict.slot_readiness[0].valid);
 
@@ -1713,7 +1742,7 @@ mod tests {
             eval_lenient.slot_readiness[0]
                 .issues
                 .iter()
-                .any(|i| i.code == "provider_not_installed")
+                .any(|i| i.code == "provider_not_installed" && i.message == expected_missing_msg)
         );
 
         // 5. Optional unassigned slot remains valid and ready_to_run stays true.
@@ -1731,7 +1760,7 @@ mod tests {
             &optional_tpl,
             &single_assign,
             &agents,
-            &all_installed_detections(),
+            &all_installed_overviews(),
             true,
         );
         assert!(eval_optional.validation_errors.is_empty());
@@ -1756,7 +1785,7 @@ mod tests {
             single_tpl,
             &custom_assign,
             &agents,
-            &all_installed_detections(),
+            &all_installed_overviews(),
             false,
         );
         assert!(!eval_custom.ready_to_run);
@@ -1903,7 +1932,7 @@ mod tests {
             &config,
             &binding,
             &agents,
-            &all_installed_detections(),
+            &all_installed_overviews(),
             &StubRegistry,
             &git_project,
             "Ship clean flow engine",
@@ -1944,7 +1973,7 @@ mod tests {
             &config,
             &binding,
             &agents,
-            &all_installed_detections(),
+            &all_installed_overviews(),
             &StubRegistry,
             &plain_project,
             "Ship clean flow engine",

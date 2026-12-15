@@ -248,6 +248,9 @@ function createMockHarnessClient(
     listHarnesses: vi
       .fn<() => Promise<HarnessOverview[]>>()
       .mockResolvedValue(makeHarnessOverviewsFromDefinitions()),
+    refreshHarnesses: vi
+      .fn<() => Promise<HarnessOverview[]>>()
+      .mockResolvedValue(makeHarnessOverviewsFromDefinitions()),
     seedDefaultAgents: seedDefaultAgentsMock,
     getAgentConfigFile: vi
       .fn<(agentId: AgentId) => Promise<AgentConfigFileDocument>>()
