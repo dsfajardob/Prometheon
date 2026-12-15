@@ -94,24 +94,24 @@ impl_cli_harness_backend! {
 }
 
 fn parse_antigravity_usage(stdout: &str) -> Vec<HarnessReportSection> {
-    let mut meters = Vec::new();
+    let mut families: Vec<(String, Vec<ReportMeter>)> = Vec::new();
     for line in stdout.lines() {
         if line.trim().is_empty() {
             continue;
         }
-        let Some(meter) = parse_usage_meter_line(line) else {
+        let Some((family, meter)) = parse_usage_meter_line(line) else {
             return Vec::new();
         };
-        meters.push(meter);
+        if let Some((_, meters)) = families.iter_mut().find(|(title, _)| title == &family) {
+            meters.push(meter);
+        } else {
+            families.push((family, vec![meter]));
+        }
     }
-    if meters.is_empty() {
-        Vec::new()
-    } else {
-        vec![HarnessReportSection::Meters {
-            title: "Usage".to_owned(),
-            meters,
-        }]
-    }
+    families
+        .into_iter()
+        .map(|(title, meters)| HarnessReportSection::Meters { title, meters })
+        .collect()
 }
 
 fn strip_ascii_case_suffix<'a>(value: &'a str, suffix: &str) -> Option<&'a str> {
@@ -120,14 +120,14 @@ fn strip_ascii_case_suffix<'a>(value: &'a str, suffix: &str) -> Option<&'a str> 
     tail.eq_ignore_ascii_case(suffix).then_some(head)
 }
 
-fn parse_usage_meter_line(line: &str) -> Option<ReportMeter> {
+fn parse_usage_meter_line(line: &str) -> Option<(String, ReportMeter)> {
     let cols: Vec<&str> = line.split('\t').collect();
     if cols.len() != 3 && cols.len() != 4 {
         return None;
     }
-    let group = cols.first()?.trim();
+    let family = cols.first()?.trim();
     let window = cols.get(1)?.trim();
-    if group.is_empty() || window.is_empty() {
+    if family.is_empty() || window.is_empty() {
         return None;
     }
     let pct_num: u8 = cols.get(2)?.trim().strip_suffix('%')?.parse().ok()?;
@@ -135,28 +135,20 @@ fn parse_usage_meter_line(line: &str) -> Option<ReportMeter> {
         return None;
     }
 
-    let (label, used_percent, base_note) =
+    let (label, used_percent) =
         if let Some(window_base) = strip_ascii_case_suffix(window, " Remaining") {
-            (
-                format!("{group} · {}", window_base.trim()),
-                100_u8.saturating_sub(pct_num),
-                Some(format!("{pct_num}% remaining")),
-            )
+            (window_base.trim(), 100_u8.saturating_sub(pct_num))
         } else {
-            (format!("{group} · {window}"), pct_num, None)
+            (window, pct_num)
         };
 
-    let reset_raw = cols.get(3).map(|s| s.trim()).unwrap_or("");
+    let reset_raw = cols.get(3).map_or("", |s| s.trim());
     let (resets_at_utc_ms, note) = if reset_raw.is_empty() {
-        (None, base_note)
+        (None, None)
     } else if let Some(ms) = parse_rfc3339_utc_ms(reset_raw) {
-        (Some(ms), base_note)
+        (Some(ms), None)
     } else {
-        let combined = match base_note {
-            Some(prefix) => format!("{prefix} · {reset_raw}"),
-            None => reset_raw.to_owned(),
-        };
-        (None, Some(combined))
+        (None, Some(reset_raw.to_owned()))
     };
 
     let tone = if used_percent >= 95 {
@@ -167,13 +159,16 @@ fn parse_usage_meter_line(line: &str) -> Option<ReportMeter> {
         ReportTone::Good
     };
 
-    Some(ReportMeter {
-        label,
-        used_percent,
-        resets_at_utc_ms,
-        note,
-        tone,
-    })
+    Some((
+        family.to_owned(),
+        ReportMeter {
+            label: label.to_owned(),
+            used_percent,
+            resets_at_utc_ms,
+            note,
+            tone,
+        },
+    ))
 }
 
 fn is_leap_year(year: i64) -> bool {

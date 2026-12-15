@@ -96,6 +96,27 @@ describe('useNavigationStore', () => {
     expect(useNavigationStore.getState().activeSessionId).toBeNull();
   });
 
+  it('opens and closes harness screens under Agents and clears activeHarnessId on Agents or reset', () => {
+    expect(useNavigationStore.getState().activeHarnessId).toBeNull();
+
+    useNavigationStore.getState().openHarness('Antigravity');
+    expect(useNavigationStore.getState().activePage).toBe('agents');
+    expect(useNavigationStore.getState().activeHarnessId).toBe('Antigravity');
+
+    useNavigationStore.getState().setActivePage('agents');
+    expect(useNavigationStore.getState().activePage).toBe('agents');
+    expect(useNavigationStore.getState().activeHarnessId).toBeNull();
+
+    useNavigationStore.getState().openHarness('ClaudeCode');
+    expect(useNavigationStore.getState().activeHarnessId).toBe('ClaudeCode');
+    useNavigationStore.getState().closeHarness();
+    expect(useNavigationStore.getState().activeHarnessId).toBeNull();
+
+    useNavigationStore.getState().openHarness('Codex');
+    useNavigationStore.getState().resetNavigation();
+    expect(useNavigationStore.getState().activeHarnessId).toBeNull();
+  });
+
   it('adds, selects, and removes projects with localStorage persistence and default deletion guard', () => {
     const added = useNavigationStore.getState().addProject({
       name: '  Prometheon Core  ',

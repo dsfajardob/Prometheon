@@ -21,6 +21,7 @@ export interface ButtonProps {
   readonly onClick?: ((event: MouseEvent<HTMLButtonElement>) => void) | undefined;
   readonly ariaLabel?: string | undefined;
   readonly ariaPressed?: boolean | undefined;
+  readonly ariaBusy?: boolean | undefined;
   readonly title?: string | undefined;
   readonly className?: string | undefined;
   readonly children: ReactNode;
@@ -74,6 +75,7 @@ export function Button(props: ButtonProps): ReactElement {
     onClick,
     ariaLabel,
     ariaPressed,
+    ariaBusy,
     title,
     className,
     children,
@@ -88,6 +90,7 @@ export function Button(props: ButtonProps): ReactElement {
       {...(onClick !== undefined ? { onClick } : {})}
       {...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {})}
       {...(ariaPressed !== undefined ? { 'aria-pressed': ariaPressed } : {})}
+      {...(ariaBusy !== undefined ? { 'aria-busy': ariaBusy } : {})}
       {...(title !== undefined ? { title } : {})}
       className={cn(
         'inline-flex items-center justify-center gap-1.5 border font-medium whitespace-nowrap select-none transition-[background-color,border-color,color,box-shadow,filter,opacity] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none [&_svg]:size-3.5 [&_svg]:shrink-0',
