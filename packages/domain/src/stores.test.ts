@@ -11,6 +11,7 @@ import type {
   NodeId,
   NodeKind,
   RunEvent,
+  StoredEvent,
 } from '@prometheon/contracts';
 import { createFlowApiClient, FlowApiError, parseRunEvent } from './apiClient';
 import { useFlowGraphStore } from './flowGraphStore';
@@ -361,6 +362,7 @@ describe('useRunTelemetryStore', () => {
 
 describe('FlowApiClient', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -431,5 +433,167 @@ describe('FlowApiClient', () => {
         quota_status: 'Healthy',
       },
     });
+  });
+
+  it('reconnects with since_seq after a forced socket drop and deduplicates applied seqs', () => {
+    vi.useFakeTimers();
+    useRunTelemetryStore.getState().reset();
+
+    type Listener = (ev?: unknown) => void;
+    class FakeWebSocket {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+      static readonly instances: FakeWebSocket[] = [];
+
+      readonly url: string;
+      readyState: number = FakeWebSocket.CONNECTING;
+      private readonly listeners = new Map<string, Listener[]>();
+
+      constructor(url: string) {
+        this.url = url;
+        FakeWebSocket.instances.push(this);
+      }
+
+      addEventListener(type: string, listener: Listener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(listener);
+        this.listeners.set(type, list);
+      }
+
+      close(): void {
+        this.readyState = FakeWebSocket.CLOSED;
+        this.emit('close');
+      }
+
+      emitOpen(): void {
+        this.readyState = FakeWebSocket.OPEN;
+        this.emit('open');
+      }
+
+      emitStored(frame: StoredEvent): void {
+        this.emit('message', { data: JSON.stringify(frame) });
+      }
+
+      private emit(type: string, payload?: unknown): void {
+        for (const fn of this.listeners.get(type) ?? []) {
+          fn(payload);
+        }
+      }
+    }
+
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+
+    const runId = 'run-reconnect';
+    const nodeId = 'worker-1';
+    const mkStored = (seq: number, event: RunEvent): StoredEvent => ({
+      seq,
+      ts_utc_ms: 1_700_000_000_000 + seq,
+      run_id: runId,
+      payload: { stream: 'run', event },
+    });
+
+    useRunTelemetryStore.getState().beginRun(runId);
+    const client = createFlowApiClient('http://127.0.0.1:4321');
+    const seenSeqs: number[] = [];
+
+    const unsubscribe = client.connectRunEvents(runId, {
+      onEvent: (event, seq): void => {
+        if (seq !== undefined) {
+          seenSeqs.push(seq);
+        }
+        useRunTelemetryStore.getState().applyRunEvent(event, seq);
+      },
+    });
+
+    expect(FakeWebSocket.instances.map((s) => s.url)).toEqual([
+      'ws://127.0.0.1:4321/api/runs/run-reconnect/ws',
+    ]);
+    const first = FakeWebSocket.instances[0];
+    expect(first).toBeDefined();
+    first?.emitOpen();
+    first?.emitStored(
+      mkStored(1, {
+        RunStateChanged: {
+          run_id: runId,
+          status: 'Running',
+          timestamp_unix_ms: 1_700_000_000_001,
+          error: null,
+        },
+      }),
+    );
+    first?.emitStored(
+      mkStored(2, {
+        NodeLogChunk: {
+          run_id: runId,
+          node_id: nodeId,
+          stream: 'Stdout',
+          text: 'before-gap\n',
+          timestamp_unix_ms: 1_700_000_000_002,
+        },
+      }),
+    );
+
+    // Force an unexpected disconnect mid-run.
+    first?.close();
+    vi.advanceTimersByTime(30);
+
+    expect(FakeWebSocket.instances.map((s) => s.url)).toEqual([
+      'ws://127.0.0.1:4321/api/runs/run-reconnect/ws',
+      'ws://127.0.0.1:4321/api/runs/run-reconnect/ws?since_seq=2',
+    ]);
+
+    const second = FakeWebSocket.instances[1];
+    expect(second).toBeDefined();
+    second?.emitOpen();
+    // Duplicate seq 2 is ignored; seq 3 (emitted during gap) and seq 4 (after reconnect) arrive once.
+    second?.emitStored(
+      mkStored(2, {
+        NodeLogChunk: {
+          run_id: runId,
+          node_id: nodeId,
+          stream: 'Stdout',
+          text: 'duplicate-before-gap\n',
+          timestamp_unix_ms: 1_700_000_000_002,
+        },
+      }),
+    );
+    const duringGapEvent: RunEvent = {
+      NodeLogChunk: {
+        run_id: runId,
+        node_id: nodeId,
+        stream: 'Stdout',
+        text: 'during-gap\n',
+        timestamp_unix_ms: 1_700_000_000_003,
+      },
+    };
+    second?.emitStored(mkStored(3, duringGapEvent));
+    // Direct duplicate seq application against telemetry store is also ignored.
+    useRunTelemetryStore.getState().applyRunEvent(duringGapEvent, 3);
+    second?.emitStored(
+      mkStored(4, {
+        RunStateChanged: {
+          run_id: runId,
+          status: 'Succeeded',
+          timestamp_unix_ms: 1_700_000_000_004,
+          error: null,
+        },
+      }),
+    );
+    second?.close();
+    vi.advanceTimersByTime(100);
+
+    expect(FakeWebSocket.instances.length).toBe(2);
+    expect(seenSeqs).toEqual([1, 2, 3, 4]);
+    const state = useRunTelemetryStore.getState();
+    expect(state.lastSeq).toBe(4);
+    expect(state.runStatus).toBe('Succeeded');
+    expect(selectNodeLogs(nodeId)(state).map((l) => l.text)).toEqual([
+      'before-gap\n',
+      'during-gap\n',
+    ]);
+
+    unsubscribe();
   });
 });

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -10,11 +10,11 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AgentId, AgentProfile, AssetStore, CancelRunResponse, ContractResult, FlowGraph, FlowValue,
-    HarnessAdapter, HarnessId, HarnessOutcome, HarnessRegistry, HarnessRequest, LogStream,
-    NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, QuotaStatus, RawLogChunk,
-    RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, StartRunResponse, TokenUsage,
-    WorkspacePaths, WorktreeDriver,
+    AgentId, AgentProfile, AssetStore, CancelRunResponse, ContractResult, EventPayload, EventStore,
+    FlowGraph, FlowValue, HarnessAdapter, HarnessId, HarnessOutcome, HarnessRegistry,
+    HarnessRequest, LogStream, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
+    QuotaStatus, RawLogChunk, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus,
+    StartRunResponse, StoredEvent, TokenUsage, WorkspacePaths, WorktreeDriver,
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, authored_graph,
@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     db::{DaemonDb, WorkspaceDb, now_unix_ms},
     error::DaemonError,
+    event_store::WorkspaceEventStore,
     folder_probe::inspect_folder,
     routes::ProviderCache,
     workspace_stores::{
@@ -39,17 +40,7 @@ use crate::{
     },
 };
 
-const BROADCAST_CAPACITY: usize = 2048;
-const MAX_RETAINED_COMPLETED_RUNS: usize = 64;
 const CANCEL_WAIT_TIMEOUT_MS: u64 = 1_900;
-
-/// A [`RunEvent`] paired with a monotonically increasing per-run sequence number so WebSocket
-/// subscribers can replay history and switch to live broadcast with zero gaps and zero duplicates.
-#[derive(Clone, Debug)]
-pub struct SequencedRunEvent {
-    pub seq: u64,
-    pub event: RunEvent,
-}
 
 /// Pure predicate returning `true` when `status` is a terminal run lifecycle state.
 #[must_use]
@@ -74,83 +65,13 @@ pub const fn is_terminal_run_event(event: &RunEvent) -> bool {
     }
 }
 
-/// Pure helper synthesizing replay events from a persisted [`RunDetailsResponse`] for runs loaded
-/// from SQLite after in-memory history eviction or daemon restart.
+/// Pure predicate returning `true` when `stored` carries a terminal [`RunEvent`].
 #[must_use]
-pub fn synthesize_replay_events(details: &RunDetailsResponse) -> Vec<RunEvent> {
-    let run_id = details.summary.run_id.clone();
-    let base_ts = details
-        .summary
-        .finished_at_ms
-        .unwrap_or(details.summary.started_at_ms);
-
-    let mut events = Vec::new();
-    events.push(RunEvent::RunStateChanged {
-        run_id: run_id.clone(),
-        status: RunStatus::Running,
-        timestamp_unix_ms: details.summary.started_at_ms,
-        error: None,
-    });
-
-    for node in &details.nodes {
-        if node.token_usage.total() > 0 || node.quota_status != QuotaStatus::Healthy {
-            events.push(RunEvent::NodeTelemetry {
-                run_id: run_id.clone(),
-                node_id: node.node_id.clone(),
-                iteration: node.iteration,
-                token_usage: node.token_usage,
-                run_tokens: details.summary.total_tokens,
-                quota_status: node.quota_status.clone(),
-            });
-        }
-
-        for (port_id, value) in &node.outputs {
-            events.push(RunEvent::NodeOutputProduced {
-                run_id: run_id.clone(),
-                node_id: node.node_id.clone(),
-                port_id: port_id.clone(),
-                value: value.clone(),
-            });
-        }
-
-        if let Some(reason) = &node.break_reason {
-            events.push(RunEvent::LoopBreakTriggered {
-                run_id: run_id.clone(),
-                node_id: node.node_id.clone(),
-                iteration: node.iteration,
-                reason: reason.clone(),
-                rolled_back_to_ref: None,
-            });
-        }
-
-        if let Some(log_asset) = &node.log_asset {
-            events.push(RunEvent::NodeLogSealed {
-                run_id: run_id.clone(),
-                node_id: node.node_id.clone(),
-                log_asset: log_asset.clone(),
-            });
-        }
-
-        events.push(RunEvent::NodeStateChanged {
-            run_id: run_id.clone(),
-            node_id: node.node_id.clone(),
-            status: node.status,
-            iteration: node.iteration,
-            timestamp_unix_ms: base_ts,
-            error: node.error.clone(),
-        });
+pub const fn is_terminal_stored_run_event(stored: &StoredEvent) -> bool {
+    match &stored.payload {
+        EventPayload::Run(event) => is_terminal_run_event(event),
+        EventPayload::Session(_) => false,
     }
-
-    if is_terminal_run_status(details.summary.status) {
-        events.push(RunEvent::RunStateChanged {
-            run_id,
-            status: details.summary.status,
-            timestamp_unix_ms: base_ts,
-            error: None,
-        });
-    }
-
-    events
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -242,32 +163,18 @@ impl LogCoalesceBuffer {
     }
 }
 
-struct PublisherInner {
-    buffer: LogCoalesceBuffer,
-    next_seq: u64,
-}
-
 struct EventPublisher {
     run_id: RunId,
-    broadcast_tx: broadcast::Sender<SequencedRunEvent>,
-    history: Arc<RwLock<Vec<SequencedRunEvent>>>,
-    inner: Mutex<PublisherInner>,
+    event_store: Arc<WorkspaceEventStore>,
+    buffer: Mutex<LogCoalesceBuffer>,
 }
 
 impl EventPublisher {
-    fn new(
-        run_id: RunId,
-        broadcast_tx: broadcast::Sender<SequencedRunEvent>,
-        history: Arc<RwLock<Vec<SequencedRunEvent>>>,
-    ) -> Self {
+    fn new(run_id: RunId, event_store: Arc<WorkspaceEventStore>) -> Self {
         Self {
             run_id,
-            broadcast_tx,
-            history,
-            inner: Mutex::new(PublisherInner {
-                buffer: LogCoalesceBuffer::default(),
-                next_seq: 1,
-            }),
+            event_store,
+            buffer: Mutex::new(LogCoalesceBuffer::default()),
         }
     }
 
@@ -278,94 +185,121 @@ impl EventPublisher {
         text: &str,
         timestamp_unix_ms: u64,
     ) {
-        let mut guard = self.inner.lock().await;
-        guard.buffer.push(node_id, stream, text, timestamp_unix_ms);
+        let mut guard = self.buffer.lock().await;
+        guard.push(node_id, stream, text, timestamp_unix_ms);
     }
 
     async fn flush_logs(&self) {
-        let mut guard = self.inner.lock().await;
-        let frames = guard.buffer.drain_events(&self.run_id);
+        let mut guard = self.buffer.lock().await;
+        let frames = guard.drain_events(&self.run_id);
         if frames.is_empty() {
             return;
         }
-        self.publish_locked(&mut guard, frames).await;
+        self.append_events(frames).await;
     }
 
     async fn flush_and_publish(&self, event: RunEvent) {
-        let mut guard = self.inner.lock().await;
-        let mut to_send = guard.buffer.drain_events(&self.run_id);
+        let mut guard = self.buffer.lock().await;
+        let mut to_send = guard.drain_events(&self.run_id);
         to_send.push(event);
-        self.publish_locked(&mut guard, to_send).await;
+        self.append_events(to_send).await;
     }
 
-    async fn publish_locked(&self, guard: &mut PublisherInner, events: Vec<RunEvent>) {
-        let mut history = self.history.write().await;
+    async fn append_events(&self, events: Vec<RunEvent>) {
         for event in events {
-            let sequenced = SequencedRunEvent {
-                seq: guard.next_seq,
-                event,
-            };
-            guard.next_seq = guard.next_seq.saturating_add(1);
-            history.push(sequenced.clone());
-            let _ = self.broadcast_tx.send(sequenced);
+            if let Err(err) = self
+                .event_store
+                .append(NewEvent::run(self.run_id.clone(), None, event))
+                .await
+            {
+                tracing::warn!(run_id = %self.run_id, error = %err, "failed to persist run event");
+            }
         }
+    }
+}
+
+fn default_node_snapshot(node_id: &NodeId, iteration: u32) -> NodeExecutionSnapshot {
+    NodeExecutionSnapshot {
+        node_id: node_id.clone(),
+        status: NodeRunStatus::Pending,
+        iteration,
+        token_usage: TokenUsage::default(),
+        quota_status: QuotaStatus::Healthy,
+        break_reason: None,
+        outputs: BTreeMap::new(),
+        log_asset: None,
+        error: None,
     }
 }
 
 struct RunProjection {
     total_tokens: TokenUsage,
     terminal_timestamp_ms: Option<u64>,
-    nodes: BTreeMap<NodeId, NodeExecutionSnapshot>,
+    current_iteration: BTreeMap<NodeId, u32>,
+    nodes: BTreeMap<(NodeId, u32), NodeExecutionSnapshot>,
 }
 
 impl RunProjection {
     fn from_flow(flow: &FlowGraph) -> Self {
+        let mut current_iteration = BTreeMap::new();
         let mut nodes = BTreeMap::new();
         for node in &flow.nodes {
             if is_visual_only_kind(&node.kind) {
                 continue;
             }
+            current_iteration.insert(node.id.clone(), 0);
             nodes.insert(
-                node.id.clone(),
-                NodeExecutionSnapshot {
-                    node_id: node.id.clone(),
-                    status: NodeRunStatus::Pending,
-                    iteration: 0,
-                    token_usage: TokenUsage::default(),
-                    quota_status: QuotaStatus::Healthy,
-                    break_reason: None,
-                    outputs: BTreeMap::new(),
-                    log_asset: None,
-                    error: None,
-                },
+                (node.id.clone(), 0),
+                default_node_snapshot(&node.id, 0),
             );
         }
         Self {
             total_tokens: TokenUsage::default(),
             terminal_timestamp_ms: None,
+            current_iteration,
             nodes,
         }
     }
 
-    fn entry_mut(&mut self, node_id: &NodeId) -> &mut NodeExecutionSnapshot {
+    fn entry_for_iteration_mut(
+        &mut self,
+        node_id: &NodeId,
+        iteration: u32,
+    ) -> &mut NodeExecutionSnapshot {
+        self.current_iteration.insert(node_id.clone(), iteration);
         self.nodes
-            .entry(node_id.clone())
-            .or_insert_with(|| NodeExecutionSnapshot {
-                node_id: node_id.clone(),
-                status: NodeRunStatus::Pending,
-                iteration: 0,
-                token_usage: TokenUsage::default(),
-                quota_status: QuotaStatus::Healthy,
-                break_reason: None,
-                outputs: BTreeMap::new(),
-                log_asset: None,
-                error: None,
-            })
+            .entry((node_id.clone(), iteration))
+            .or_insert_with(|| default_node_snapshot(node_id, iteration))
+    }
+
+    fn entry_current_mut(&mut self, node_id: &NodeId) -> &mut NodeExecutionSnapshot {
+        let iteration = self.current_iteration.get(node_id).copied().unwrap_or(0);
+        self.entry_for_iteration_mut(node_id, iteration)
+    }
+
+    fn reconcile_final_node(&mut self, snapshot: &NodeExecutionSnapshot) -> NodeExecutionSnapshot {
+        let entry = self.entry_for_iteration_mut(&snapshot.node_id, snapshot.iteration);
+        entry.status = snapshot.status;
+        if entry.token_usage.total() == 0 {
+            entry.token_usage = snapshot.token_usage;
+        }
+        entry.quota_status = snapshot.quota_status.clone();
+        if snapshot.break_reason.is_some() {
+            entry.break_reason = snapshot.break_reason.clone();
+        }
+        if !snapshot.outputs.is_empty() {
+            entry.outputs = snapshot.outputs.clone();
+        }
+        if snapshot.log_asset.is_some() {
+            entry.log_asset = snapshot.log_asset.clone();
+        }
+        entry.error = snapshot.error.clone();
+        entry.clone()
     }
 }
 
-/// [`RunEventSink`] implementation combining 30 Hz log coalescing, SQLite state persistence,
-/// in-memory replay history, and live broadcast fan-out.
+/// [`RunEventSink`] implementation combining 30 Hz log coalescing, SQLite projection updates,
+/// and commit-before-broadcast durable event publishing via [`WorkspaceEventStore`].
 pub struct DaemonEventSink {
     db: WorkspaceDb,
     projection: Mutex<RunProjection>,
@@ -373,17 +307,12 @@ pub struct DaemonEventSink {
 }
 
 impl DaemonEventSink {
-    fn new(
-        run_id: RunId,
-        flow: &FlowGraph,
-        db: WorkspaceDb,
-        broadcast_tx: broadcast::Sender<SequencedRunEvent>,
-        history: Arc<RwLock<Vec<SequencedRunEvent>>>,
-    ) -> Self {
+    fn new(run_id: RunId, flow: &FlowGraph, db: WorkspaceDb) -> Self {
+        let event_store = Arc::clone(db.event_store());
         Self {
             db,
             projection: Mutex::new(RunProjection::from_flow(flow)),
-            publisher: Arc::new(EventPublisher::new(run_id, broadcast_tx, history)),
+            publisher: Arc::new(EventPublisher::new(run_id, event_store)),
         }
     }
 
@@ -415,9 +344,23 @@ impl DaemonEventSink {
         })
     }
 
-    async fn snapshot_terminal_state(&self) -> (TokenUsage, Option<u64>) {
-        let guard = self.projection.lock().await;
-        (guard.total_tokens, guard.terminal_timestamp_ms)
+    async fn recorded_terminal_timestamp(&self) -> Option<u64> {
+        self.projection.lock().await.terminal_timestamp_ms
+    }
+
+    async fn reconcile_final_node(&self, run_id: &RunId, snapshot: &NodeExecutionSnapshot) {
+        let reconciled = {
+            let mut proj = self.projection.lock().await;
+            proj.reconcile_final_node(snapshot)
+        };
+        if let Err(err) = self.db.upsert_node_run(run_id, &reconciled).await {
+            tracing::warn!(
+                %run_id,
+                node_id = %reconciled.node_id,
+                error = %err,
+                "failed to reconcile final node snapshot"
+            );
+        }
     }
 
     async fn persist_event(&self, event: &RunEvent) {
@@ -465,9 +408,8 @@ impl DaemonEventSink {
             } => {
                 let snapshot = {
                     let mut proj = self.projection.lock().await;
-                    let entry = proj.entry_mut(node_id);
+                    let entry = proj.entry_for_iteration_mut(node_id, *iteration);
                     entry.status = *status;
-                    entry.iteration = *iteration;
                     entry.error = match status {
                         NodeRunStatus::Running => None,
                         NodeRunStatus::Pending
@@ -494,8 +436,7 @@ impl DaemonEventSink {
                 let snapshot = {
                     let mut proj = self.projection.lock().await;
                     proj.total_tokens = *run_tokens;
-                    let entry = proj.entry_mut(node_id);
-                    entry.iteration = *iteration;
+                    let entry = proj.entry_for_iteration_mut(node_id, *iteration);
                     entry.token_usage = entry.token_usage.saturating_add(token_usage);
                     entry.quota_status = quota_status.clone();
                     entry.clone()
@@ -515,7 +456,7 @@ impl DaemonEventSink {
             } => {
                 let snapshot = {
                     let mut proj = self.projection.lock().await;
-                    let entry = proj.entry_mut(node_id);
+                    let entry = proj.entry_current_mut(node_id);
                     entry.outputs.insert(port_id.clone(), value.clone());
                     entry.clone()
                 };
@@ -532,8 +473,7 @@ impl DaemonEventSink {
             } => {
                 let snapshot = {
                     let mut proj = self.projection.lock().await;
-                    let entry = proj.entry_mut(node_id);
-                    entry.iteration = *iteration;
+                    let entry = proj.entry_for_iteration_mut(node_id, *iteration);
                     entry.break_reason = Some(reason.clone());
                     entry.clone()
                 };
@@ -548,7 +488,7 @@ impl DaemonEventSink {
             } => {
                 let snapshot = {
                     let mut proj = self.projection.lock().await;
-                    let entry = proj.entry_mut(node_id);
+                    let entry = proj.entry_current_mut(node_id);
                     entry.log_asset = Some(log_asset.clone());
                     entry.clone()
                 };
@@ -583,11 +523,9 @@ impl RunEventSink for DaemonEventSink {
     }
 }
 
-/// Active or recently completed run handle tracked by [`RunManager`].
+/// Active run handle tracked by [`RunManager`].
 pub struct ActiveRunHandle {
     pub cancel: CancellationToken,
-    pub broadcast_tx: broadcast::Sender<SequencedRunEvent>,
-    pub history: Arc<RwLock<Vec<SequencedRunEvent>>>,
     done_rx: watch::Receiver<bool>,
     active: Arc<AtomicBool>,
     workspace_root: PathBuf,
@@ -595,13 +533,11 @@ pub struct ActiveRunHandle {
     worktree_driver: Arc<dyn WorktreeDriver>,
 }
 
-/// Subscription returned to WebSocket handlers connecting to a run's event stream.
-pub enum RunSubscription {
-    Live {
-        broadcast_rx: broadcast::Receiver<SequencedRunEvent>,
-        history: Arc<RwLock<Vec<SequencedRunEvent>>>,
-    },
-    Historical(Vec<RunEvent>),
+/// Subscription returned to WebSocket handlers connecting to a run's durable event stream.
+pub struct RunSubscription {
+    pub event_store: Arc<WorkspaceEventStore>,
+    pub broadcast_rx: broadcast::Receiver<StoredEvent>,
+    pub done_rx: Option<watch::Receiver<bool>>,
 }
 
 struct DoneGuard {
@@ -640,7 +576,6 @@ impl HarnessAdapter for ProjectWorkdirHarnessAdapter {
 #[derive(Default)]
 struct RunRegistry {
     handles: HashMap<RunId, ActiveRunHandle>,
-    completed_order: VecDeque<RunId>,
 }
 
 /// Manages active flow runs, per-workspace store resolution, event replay buffers, 30 Hz
@@ -918,18 +853,10 @@ impl RunManager {
         let started_at_ms = now_unix_ms();
 
         let cancel = CancellationToken::new();
-        let (broadcast_tx, _) = broadcast::channel::<SequencedRunEvent>(BROADCAST_CAPACITY);
-        let history = Arc::new(RwLock::new(Vec::new()));
         let (done_tx, done_rx) = watch::channel(false);
         let active = Arc::new(AtomicBool::new(true));
 
-        let sink = Arc::new(DaemonEventSink::new(
-            run_id.clone(),
-            &flow,
-            db.clone(),
-            broadcast_tx.clone(),
-            Arc::clone(&history),
-        ));
+        let sink = Arc::new(DaemonEventSink::new(run_id.clone(), &flow, db.clone()));
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
@@ -969,8 +896,6 @@ impl RunManager {
                 run_id.clone(),
                 ActiveRunHandle {
                     cancel: cancel.clone(),
-                    broadcast_tx,
-                    history,
                     done_rx,
                     active: Arc::clone(&active),
                     workspace_root: store.paths().workspace_root.clone(),
@@ -1001,20 +926,13 @@ impl RunManager {
             let _ = flusher_handle.await;
             sink.flush_logs().await;
 
-            let (proj_tokens, recorded_terminal_ts) = sink.snapshot_terminal_state().await;
+            let recorded_terminal_ts = sink.recorded_terminal_timestamp().await;
             let finished_at_ms = recorded_terminal_ts.unwrap_or_else(now_unix_ms);
 
             match outcome {
                 Ok(report) => {
                     for snapshot in report.nodes.values() {
-                        if let Err(err) = db.upsert_node_run(&run_id, snapshot).await {
-                            tracing::warn!(
-                                %run_id,
-                                node_id = %snapshot.node_id,
-                                error = %err,
-                                "failed to reconcile final node snapshot"
-                            );
-                        }
+                        sink.reconcile_final_node(&run_id, snapshot).await;
                     }
                     if let Err(err) = db
                         .update_run_terminal(
@@ -1030,52 +948,32 @@ impl RunManager {
                     }
                 }
                 Err(EngineError::Cancelled) => {
-                    if recorded_terminal_ts.is_none()
-                        && let Err(err) = db
-                            .update_run_terminal(
-                                &run_id,
-                                RunStatus::Cancelled,
-                                finished_at_ms,
-                                proj_tokens,
-                                None,
-                            )
-                            .await
-                    {
-                        tracing::warn!(%run_id, error = %err, "failed to persist cancelled terminal status");
+                    if recorded_terminal_ts.is_none() {
+                        sink.emit(RunEvent::RunStateChanged {
+                            run_id: run_id.clone(),
+                            status: RunStatus::Cancelled,
+                            timestamp_unix_ms: finished_at_ms,
+                            error: None,
+                        })
+                        .await;
                     }
                 }
                 Err(err) => {
-                    if recorded_terminal_ts.is_none()
-                        && let Err(db_err) = db
-                            .update_run_terminal(
-                                &run_id,
-                                RunStatus::Failed,
-                                finished_at_ms,
-                                proj_tokens,
-                                Some(&err.to_string()),
-                            )
-                            .await
-                    {
-                        tracing::warn!(%run_id, error = %db_err, "failed to persist failed terminal status");
+                    if recorded_terminal_ts.is_none() {
+                        sink.emit(RunEvent::RunStateChanged {
+                            run_id: run_id.clone(),
+                            status: RunStatus::Failed,
+                            timestamp_unix_ms: finished_at_ms,
+                            error: Some(err.to_string()),
+                        })
+                        .await;
                     }
                 }
             }
 
             sweep_leases_for_run(&db, worktree_driver.as_ref(), &run_id).await;
 
-            let mut reg = registry.write().await;
-            reg.completed_order.push_back(run_id);
-            while reg.completed_order.len() > MAX_RETAINED_COMPLETED_RUNS {
-                if let Some(oldest) = reg.completed_order.pop_front() {
-                    let should_remove = reg
-                        .handles
-                        .get(&oldest)
-                        .is_some_and(|h| !h.active.load(Ordering::SeqCst));
-                    if should_remove {
-                        reg.handles.remove(&oldest);
-                    }
-                }
-            }
+            registry.write().await.handles.remove(&run_id);
         });
 
         Ok(response)
@@ -1134,8 +1032,8 @@ impl RunManager {
         })
     }
 
-    /// Subscribes to an active or recently completed run's replay buffer + live broadcast stream,
-    /// or synthesizes replay events from SQLite for older historical runs.
+    /// Subscribes to a run's workspace [`WorkspaceEventStore`] before any replay watermark is read,
+    /// supporting both active runs and finished runs across daemon restarts.
     pub async fn subscribe_run(
         &self,
         run_id: &RunId,
@@ -1143,19 +1041,30 @@ impl RunManager {
         {
             let reg = self.registry.read().await;
             if let Some(handle) = reg.handles.get(run_id) {
-                return Ok(Some(RunSubscription::Live {
-                    broadcast_rx: handle.broadcast_tx.subscribe(),
-                    history: Arc::clone(&handle.history),
+                let event_store = Arc::clone(handle.workspace_db.event_store());
+                let broadcast_rx = event_store.subscribe();
+                let done_rx = handle
+                    .active
+                    .load(Ordering::SeqCst)
+                    .then(|| handle.done_rx.clone());
+                return Ok(Some(RunSubscription {
+                    event_store,
+                    broadcast_rx,
+                    done_rx,
                 }));
             }
         }
 
-        match self.get_run_details(run_id).await? {
-            Some(details) => Ok(Some(RunSubscription::Historical(synthesize_replay_events(
-                &details,
-            )))),
-            None => Ok(None),
-        }
+        let Some(store) = self.find_store_with_run(run_id).await? else {
+            return Ok(None);
+        };
+        let event_store = Arc::clone(store.db().event_store());
+        let broadcast_rx = event_store.subscribe();
+        Ok(Some(RunSubscription {
+            event_store,
+            broadcast_rx,
+            done_rx: None,
+        }))
     }
 
     /// Evicts completed in-memory run handles belonging to `raw_root` so a removed workspace
@@ -1174,8 +1083,6 @@ impl RunManager {
         }
         reg.handles
             .retain(|_, h| h.workspace_root != raw_root && h.workspace_root != canonical);
-        let remaining: BTreeSet<RunId> = reg.handles.keys().cloned().collect();
-        reg.completed_order.retain(|id| remaining.contains(id));
         Ok(())
     }
 

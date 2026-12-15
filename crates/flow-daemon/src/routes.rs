@@ -9,7 +9,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{
-        Path as AxumPath, Request, State,
+        Path as AxumPath, Query, Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header, uri::Authority},
@@ -19,13 +19,13 @@ use axum::{
 };
 use flow_contracts::{
     ApiErrorResponse, Blake3Hash, CancelRunResponse, CliProviderDetector, DetectedProvider,
-    FlowGraph, FlowId, FlowSummary, HarnessRegistry, RunDetailsResponse, RunEvent, RunId,
-    StartRunRequest, StartRunResponse,
+    EventFilter, EventStore, FlowGraph, FlowId, FlowSummary, HarnessRegistry, RunDetailsResponse,
+    RunId, StartRunRequest, StartRunResponse, StoredEvent,
 };
 use flow_engine::validate_flow;
 use flow_git_cas::validate_blake3_hash;
 use futures_util::{SinkExt, StreamExt};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast::error::RecvError, watch};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
@@ -39,11 +39,12 @@ use crate::{
     agent_configs::harness_templates_router,
     db::DaemonDb,
     error::DaemonError,
+    event_store::{WorkspaceEventStore, event_matches_filter},
     flow_configs::{delete_flow_handler, flow_configs_router, sync_flow_config_file_on_disk},
     fs_browse::fs_browse_router,
     lock::DirectoryLock,
     projects_routes::spec002_router,
-    run_manager::{RunManager, RunSubscription, is_terminal_run_event},
+    run_manager::{RunManager, RunSubscription, is_terminal_stored_run_event},
     sessions_routes::sessions_router,
     workspace_stores::WorkspaceStores,
 };
@@ -669,9 +670,24 @@ async fn cancel_run(
     Ok(Json(response))
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+struct RunEventsQuery {
+    #[serde(default)]
+    since_seq: u64,
+}
+
+const REPLAY_PAGE_LIMIT: u32 = 512;
+
+enum ReplayStep {
+    Continue,
+    ReachedTerminal,
+    Abort,
+}
+
 async fn ws_run_events(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<RunEventsQuery>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, DaemonError> {
     let run_id = RunId::new(id);
@@ -679,118 +695,209 @@ async fn ws_run_events(
         return Err(DaemonError::NotFound(format!("run '{run_id}' not found")));
     };
 
-    Ok(ws.on_upgrade(move |socket| stream_run_events(socket, run_id, subscription)))
+    Ok(ws.on_upgrade(move |socket| {
+        stream_run_events(socket, run_id, query.since_seq, subscription)
+    }))
 }
 
-async fn stream_run_events(socket: WebSocket, run_id: RunId, subscription: RunSubscription) {
+async fn stream_run_events(
+    socket: WebSocket,
+    run_id: RunId,
+    since_seq: u64,
+    mut subscription: RunSubscription,
+) {
     let (mut ws_tx, mut ws_rx) = socket.split();
+    let filter = EventFilter {
+        session_id: None,
+        run_id: Some(run_id.clone()),
+    };
+    let mut last_sent_seq = since_seq;
 
-    match subscription {
-        RunSubscription::Historical(events) => {
-            for event in events {
-                if !send_event_frame(&mut ws_tx, &run_id, &event).await {
-                    return;
-                }
-            }
+    let watermark = match subscription.event_store.last_seq().await {
+        Ok(seq) => seq,
+        Err(err) => {
+            tracing::warn!(%run_id, error = %err, "failed to read event store watermark");
+            return;
+        }
+    };
+
+    match replay_stored_range(
+        &mut ws_tx,
+        &subscription.event_store,
+        &filter,
+        &mut last_sent_seq,
+        Some(watermark),
+    )
+    .await
+    {
+        ReplayStep::Abort => return,
+        ReplayStep::ReachedTerminal => {
+            let _ = ws_tx.send(Message::Close(None)).await;
+            return;
+        }
+        ReplayStep::Continue => {
+            last_sent_seq = last_sent_seq.max(watermark);
+        }
+    }
+
+    let Some(mut done_rx) = subscription.done_rx.filter(|rx| !*rx.borrow()) else {
+        if !matches!(
+            replay_stored_range(
+                &mut ws_tx,
+                &subscription.event_store,
+                &filter,
+                &mut last_sent_seq,
+                None,
+            )
+            .await,
+            ReplayStep::Abort
+        ) {
             let _ = ws_tx.send(Message::Close(None)).await;
         }
-        RunSubscription::Live {
-            mut broadcast_rx,
-            history,
-        } => {
-            let mut last_sent_seq: u64 = 0;
+        return;
+    };
 
-            let initial_replay = { history.read().await.clone() };
-            for item in initial_replay {
-                last_sent_seq = item.seq;
-                if !send_event_frame(&mut ws_tx, &run_id, &item.event).await {
-                    return;
-                }
-                if is_terminal_run_event(&item.event) {
-                    let _ = ws_tx.send(Message::Close(None)).await;
-                    return;
+    loop {
+        tokio::select! {
+            biased;
+            incoming = ws_rx.next() => {
+                match incoming {
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Text(_) | Message::Binary(_) | Message::Ping(_) | Message::Pong(_))) => {}
+                    Some(Err(err)) => {
+                        tracing::debug!(%run_id, error = %err, "websocket client read error");
+                        break;
+                    }
                 }
             }
-
-            loop {
-                tokio::select! {
-                    biased;
-                    incoming = ws_rx.next() => {
-                        match incoming {
-                            Some(Ok(Message::Close(_))) | None => break,
-                            Some(Ok(Message::Text(_) | Message::Binary(_) | Message::Ping(_) | Message::Pong(_))) => {}
-                            Some(Err(err)) => {
-                                tracing::debug!(%run_id, error = %err, "websocket client read error");
-                                break;
-                            }
+            recv_res = subscription.broadcast_rx.recv() => {
+                match recv_res {
+                    Ok(stored) => {
+                        if stored.seq <= last_sent_seq || !event_matches_filter(&stored, &filter) {
+                            continue;
+                        }
+                        last_sent_seq = stored.seq;
+                        if !send_stored_event_frame(&mut ws_tx, &run_id, &stored).await {
+                            break;
+                        }
+                        if is_terminal_stored_run_event(&stored) {
+                            let _ = ws_tx.send(Message::Close(None)).await;
+                            break;
                         }
                     }
-                    recv_res = broadcast_rx.recv() => {
-                        match recv_res {
-                            Ok(item) => {
-                                if item.seq <= last_sent_seq {
-                                    continue;
-                                }
-                                last_sent_seq = item.seq;
-                                if !send_event_frame(&mut ws_tx, &run_id, &item.event).await {
-                                    break;
-                                }
-                                if is_terminal_run_event(&item.event) {
-                                    let _ = ws_tx.send(Message::Close(None)).await;
-                                    break;
-                                }
-                            }
-                            Err(RecvError::Lagged(skipped)) => {
-                                tracing::warn!(
-                                    %run_id,
-                                    skipped,
-                                    "websocket subscriber lagged; catching up from replay history"
-                                );
-                                let catchup: Vec<_> = {
-                                    history
-                                        .read()
-                                        .await
-                                        .iter()
-                                        .filter(|item| item.seq > last_sent_seq)
-                                        .cloned()
-                                        .collect()
-                                };
-                                let mut hit_terminal = false;
-                                for item in catchup {
-                                    last_sent_seq = item.seq;
-                                    if !send_event_frame(&mut ws_tx, &run_id, &item.event).await {
-                                        return;
-                                    }
-                                    if is_terminal_run_event(&item.event) {
-                                        hit_terminal = true;
-                                        break;
-                                    }
-                                }
-                                if hit_terminal {
-                                    let _ = ws_tx.send(Message::Close(None)).await;
-                                    break;
-                                }
-                            }
-                            Err(RecvError::Closed) => {
+                    Err(RecvError::Lagged(skipped)) => {
+                        tracing::warn!(
+                            %run_id,
+                            skipped,
+                            "websocket subscriber lagged; catching up from workspace event store"
+                        );
+                        match replay_stored_range(
+                            &mut ws_tx,
+                            &subscription.event_store,
+                            &filter,
+                            &mut last_sent_seq,
+                            None,
+                        )
+                        .await
+                        {
+                            ReplayStep::Abort => break,
+                            ReplayStep::ReachedTerminal => {
                                 let _ = ws_tx.send(Message::Close(None)).await;
                                 break;
                             }
+                            ReplayStep::Continue => {}
                         }
                     }
+                    Err(RecvError::Closed) => {
+                        let _ = ws_tx.send(Message::Close(None)).await;
+                        break;
+                    }
+                }
+            }
+            done_res = done_rx.changed() => {
+                if done_res.is_err() || *done_rx.borrow() {
+                    if !matches!(
+                        replay_stored_range(
+                            &mut ws_tx,
+                            &subscription.event_store,
+                            &filter,
+                            &mut last_sent_seq,
+                            None,
+                        )
+                        .await,
+                        ReplayStep::Abort
+                    ) {
+                        let _ = ws_tx.send(Message::Close(None)).await;
+                    }
+                    break;
                 }
             }
         }
     }
 }
 
-async fn send_event_frame<S>(ws_tx: &mut S, run_id: &RunId, event: &RunEvent) -> bool
+async fn replay_stored_range<S>(
+    ws_tx: &mut S,
+    event_store: &WorkspaceEventStore,
+    filter: &EventFilter,
+    last_sent_seq: &mut u64,
+    max_seq: Option<u64>,
+) -> ReplayStep
+where
+    S: SinkExt<Message, Error = axum::Error> + Unpin,
+{
+    let Some(run_id) = filter.run_id.as_ref() else {
+        return ReplayStep::Continue;
+    };
+
+    loop {
+        if let Some(cap) = max_seq
+            && *last_sent_seq >= cap
+        {
+            return ReplayStep::Continue;
+        }
+        let batch = match event_store
+            .replay(filter, *last_sent_seq, REPLAY_PAGE_LIMIT)
+            .await
+        {
+            Ok(events) => events,
+            Err(err) => {
+                tracing::warn!(%run_id, error = %err, "failed to replay stored run events");
+                return ReplayStep::Abort;
+            }
+        };
+        if batch.is_empty() {
+            return ReplayStep::Continue;
+        }
+        let batch_len = batch.len();
+        for stored in batch {
+            if let Some(cap) = max_seq
+                && stored.seq > cap
+            {
+                return ReplayStep::Continue;
+            }
+            *last_sent_seq = stored.seq;
+            if !send_stored_event_frame(ws_tx, run_id, &stored).await {
+                return ReplayStep::Abort;
+            }
+            if is_terminal_stored_run_event(&stored) {
+                return ReplayStep::ReachedTerminal;
+            }
+        }
+        if u32::try_from(batch_len).unwrap_or(u32::MAX) < REPLAY_PAGE_LIMIT {
+            return ReplayStep::Continue;
+        }
+    }
+}
+
+async fn send_stored_event_frame<S>(ws_tx: &mut S, run_id: &RunId, event: &StoredEvent) -> bool
 where
     S: SinkExt<Message, Error = axum::Error> + Unpin,
 {
     match serde_json::to_string(event) {
         Ok(json) => ws_tx.send(Message::Text(json.into())).await.is_ok(),
         Err(err) => {
-            tracing::error!(%run_id, error = %err, "failed to serialize RunEvent for websocket");
+            tracing::error!(%run_id, error = %err, "failed to serialize StoredEvent for websocket");
             false
         }
     }

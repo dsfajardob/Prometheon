@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS node_runs (
     outputs_json TEXT NOT NULL,
     log_asset_json TEXT,
     error TEXT,
-    PRIMARY KEY (run_id, node_id)
+    PRIMARY KEY (run_id, node_id, iteration)
 );
 
 CREATE TABLE IF NOT EXISTS assets (
@@ -111,3 +111,18 @@ CREATE TABLE IF NOT EXISTS assets (
     producer_node TEXT NOT NULL,
     created_at_ms INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts_utc_ms INTEGER NOT NULL,
+    session_id TEXT,
+    run_id TEXT,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_events_run_id
+    ON events(run_id, seq);
+
+CREATE INDEX IF NOT EXISTS idx_events_session_id
+    ON events(session_id, seq);
