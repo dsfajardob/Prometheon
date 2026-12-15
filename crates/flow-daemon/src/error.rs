@@ -9,7 +9,7 @@ use flow_contracts::{
 use flow_engine::EngineError;
 use thiserror::Error;
 
-use crate::projects_db::ProjectsDbError;
+use crate::{lock::DirLockError, projects_db::ProjectsDbError};
 
 /// Unified error type for `flow-daemon` persistence, orchestration, and HTTP/WS boundaries.
 #[derive(Debug, Error)]
@@ -28,6 +28,8 @@ pub enum DaemonError {
     Contract(#[from] ContractError),
     #[error(transparent)]
     Engine(#[from] EngineError),
+    #[error(transparent)]
+    Locked(#[from] DirLockError),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("serialization error: {0}")]
@@ -136,6 +138,14 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
                 },
             ),
         },
+        DaemonError::Locked(lock_err) => (
+            StatusCode::CONFLICT,
+            ApiErrorResponse {
+                code: "DIRECTORY_LOCKED".to_owned(),
+                message: lock_err.to_string(),
+                validation_errors: Vec::new(),
+            },
+        ),
         DaemonError::Database(_)
         | DaemonError::Io(_)
         | DaemonError::Serialization(_)
@@ -243,6 +253,7 @@ impl From<DaemonError> for Spec002ApiError {
                 Vec::new(),
             ),
             DaemonError::Unprocessable(message) => Self::unprocessable(message, Vec::new()),
+            DaemonError::Locked(lock_err) => Self::conflict(lock_err.to_string(), Vec::new()),
             DaemonError::Database(_)
             | DaemonError::Contract(_)
             | DaemonError::Engine(_)

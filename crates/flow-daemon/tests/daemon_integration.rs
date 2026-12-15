@@ -23,7 +23,10 @@ use flow_contracts::{
     NodeRunStatus, PortDataType, PortId, QuotaStatus, RunDetailsResponse, RunEvent, RunId,
     RunStatus, StartRunResponse, TokenUsage, ValidationError, default_ports_for_kind, ports,
 };
-use flow_daemon::{DaemonConfig, DaemonDb, RunningDaemon, start_daemon};
+use flow_daemon::{
+    DaemonConfig, DaemonDb, DaemonError, DirLockError, LOCK_FILE_NAME, LOCK_OWNER_FILE_NAME,
+    LockOwner, RunningDaemon, acquire_dir_lock, start_daemon,
+};
 use flow_git_cas::{WorktreeLease, list_all_leases, list_leases_for_run, upsert_lease};
 use flow_harnesses::is_process_alive;
 use serde::de::DeserializeOwned;
@@ -1792,5 +1795,112 @@ async fn origin_boundary_enforces_http_and_websocket_origins() -> TestResult {
     assert!(!ws_head.to_ascii_lowercase().contains("access-control-allow-origin"));
 
     daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn data_dir_lock_rejects_second_daemon_and_names_holder() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let expected_pid = std::process::id();
+    let expected_process = std::env::current_exe()?
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or("current_exe has no file name")?;
+
+    let daemon = start_test_daemon(&data_dir, None).await?;
+
+    let err = match start_test_daemon(&data_dir, None).await {
+        Ok(second) => {
+            second.shutdown().await;
+            daemon.shutdown().await;
+            return Err("second daemon must fail when data_dir is locked".into());
+        }
+        Err(err) => err,
+    };
+    let message = err.to_string();
+    let Some(DaemonError::Locked(DirLockError::AlreadyLocked {
+        holder: Some(holder),
+        ..
+    })) = err.downcast_ref::<DaemonError>()
+    else {
+        daemon.shutdown().await;
+        return Err(format!("expected DaemonError::Locked(AlreadyLocked), got: {err}").into());
+    };
+    assert_eq!(holder.pid, expected_pid);
+    assert_eq!(holder.process, expected_process);
+    assert!(holder.since_unix_secs > 0);
+    assert!(
+        message.contains(&expected_process)
+            && message.contains(&expected_pid.to_string())
+            && message.contains(&holder.since_unix_secs.to_string())
+            && message.ends_with("stop that process or start with a different --data-dir"),
+        "lock refusal must name holder, timestamp, and recovery hint; got: {message}"
+    );
+
+    // Direct acquire_dir_lock works on any folder and stops a daemon before it creates state.db.
+    let other_dir = tmp.path().join("workspace-meta");
+    let guard = acquire_dir_lock(&other_dir)?;
+    let blocked = start_test_daemon(&other_dir, None).await;
+    assert!(blocked.is_err());
+    assert!(
+        !other_dir.join("state.db").exists(),
+        "blocked daemon must stop before touching state.db"
+    );
+
+    drop(guard);
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn data_dir_lock_takes_over_stale_lock_from_dead_process() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    std::fs::create_dir_all(&data_dir)?;
+
+    std::fs::write(data_dir.join(LOCK_FILE_NAME), b"")?;
+    let stale_owner = LockOwner {
+        pid: 999_999,
+        process: "crashed-daemon".to_owned(),
+        since_unix_secs: 1,
+    };
+    std::fs::write(
+        data_dir.join(LOCK_OWNER_FILE_NAME),
+        serde_json::to_vec(&stale_owner)?,
+    )?;
+
+    let daemon = start_test_daemon(&data_dir, None).await?;
+    let current_owner: LockOwner =
+        serde_json::from_str(&std::fs::read_to_string(data_dir.join(LOCK_OWNER_FILE_NAME))?)?;
+    assert_eq!(current_owner.pid, std::process::id());
+    assert_ne!(current_owner.process, "crashed-daemon");
+    assert!(current_owner.since_unix_secs > stale_owner.since_unix_secs);
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn data_dir_lock_releases_on_clean_stop() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let owner_path = data_dir.join(LOCK_OWNER_FILE_NAME);
+
+    let first = start_test_daemon(&data_dir, None).await?;
+    assert!(
+        owner_path.is_file(),
+        "lock owner file must exist while daemon is running"
+    );
+
+    first.shutdown().await;
+    assert!(
+        !owner_path.exists(),
+        "lock owner file must be removed after clean shutdown"
+    );
+
+    let second = start_test_daemon(&data_dir, None).await?;
+    assert!(owner_path.is_file());
+    second.shutdown().await;
     Ok(())
 }

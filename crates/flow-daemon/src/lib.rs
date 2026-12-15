@@ -14,6 +14,7 @@ pub mod error;
 pub mod flow_configs;
 pub mod folder_probe;
 pub mod fs_browse;
+pub mod lock;
 pub mod projects_db;
 pub mod projects_routes;
 pub mod routes;
@@ -35,6 +36,9 @@ pub use error::{DaemonError, Spec002ApiError};
 pub use folder_probe::{
     FolderInspection, atomic_write_spec_to_project, detect_git_branch, inspect_folder,
     inspect_folder_for_field, probe_existing_folder_status,
+};
+pub use lock::{
+    DirLockError, DirectoryLock, LOCK_FILE_NAME, LOCK_OWNER_FILE_NAME, LockOwner, acquire_dir_lock,
 };
 pub use projects_db::ProjectsDbError;
 pub use routes::{
@@ -102,7 +106,7 @@ impl RunningDaemon {
     }
 
     /// Gracefully cancels active runs, stops the HTTP/WS listener, awaits server task exit,
-    /// and closes the SQLite connection pool.
+    /// closes the SQLite connection pool, and releases the data-directory lock.
     pub async fn shutdown(self) {
         self.state.run_manager.cancel_all_active().await;
         self.shutdown_token.cancel();
@@ -145,6 +149,13 @@ async fn start_daemon_inner(
     seed_default_agents: bool,
 ) -> Result<RunningDaemon, DaemonError> {
     tokio::fs::create_dir_all(&config.data_dir).await?;
+
+    let lock_dir = config.data_dir.clone();
+    let dir_lock = Arc::new(
+        tokio::task::spawn_blocking(move || lock::acquire_dir_lock(&lock_dir))
+            .await
+            .map_err(|err| DaemonError::Internal(format!("directory lock task failed: {err}")))??,
+    );
 
     let db = DaemonDb::connect(&config.data_dir).await?;
     let asset_store = Arc::new(PersistingAssetStore::new(&config.data_dir, db.clone()));
@@ -192,6 +203,7 @@ async fn start_daemon_inner(
     let state = AppState {
         data_dir: config.data_dir.clone(),
         db,
+        dir_lock,
         asset_store,
         run_manager,
         provider_detector,
