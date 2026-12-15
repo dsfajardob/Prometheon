@@ -20,7 +20,7 @@ use flow_contracts::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ContractError, ExecuteHarnessCommandRequest,
     ExecuteHarnessCommandResponse, FieldValidationError, FlowConfigFile, FlowEngineBackend,
-    FlowGraph, FlowId, HarnessClassDescriptor, OutputContract, now_utc_ms,
+    FlowGraph, HarnessClassDescriptor, OutputContract, now_utc_ms,
 };
 use flow_engine::TurnRoundFlowEngine;
 use flow_harnesses::{all_harness_descriptors, harness_backend_for};
@@ -29,20 +29,14 @@ use tokio::io::AsyncWriteExt;
 use crate::{
     db::DaemonDb,
     definitions::{
-        detect_secret_pattern, load_agent_definition_entries_from, load_flow_definition_entries_from,
+        definition_sort_key, detect_secret_pattern, load_agent_definition_entries_from,
+        load_flow_definition_entries_from, parse_json_defs, scan_json_defs,
     },
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
 };
 
 const AGENTS_SUBDIR: &str = "agents";
-
-const CANONICAL_FLOW_TEMPLATE_ORDER: [&str; 4] = [
-    "tpl_software_factory",
-    "tpl_nano_banana_studio",
-    "tpl_code_qa_loop",
-    "tpl_direct_cli_harness",
-];
 
 // ─── AGENT CONFIG FILE STORE ────────────────────────────────────────────────
 
@@ -497,57 +491,32 @@ pub async fn load_agent_config_document(
 
 // ─── EXTERNAL DEFINITION LOADERS (AGENTS & FLOW TEMPLATES) ─────────────────
 
-fn agent_sort_key(agent_id: &AgentId) -> (u8, &str) {
-    let raw = agent_id.as_str();
-    let group = if raw.starts_with("agt_cli_") {
-        0
-    } else if raw.starts_with("agt_starter_") {
-        1
-    } else {
-        2
-    };
-    (group, raw)
-}
-
 /// Loads all pre-configured global agents from an explicit `custom_definitions_root`
-/// (or resolved definitions root / embedded fallback), placing `agt_cli_*` raw CLI harness
-/// agents before `agt_starter_*` role presets.
+/// (or resolved definitions root / embedded fallback), ordered by optional `sort_index`
+/// then ascending `agent_id`.
 #[must_use]
 pub fn preconfigured_agent_profiles_from(custom_definitions_root: Option<&Path>) -> Vec<AgentProfile> {
     let ts_ms = now_utc_ms();
-    let entries = load_agent_definition_entries_from(custom_definitions_root);
-    let mut profiles = Vec::with_capacity(entries.len());
+    let mut loaded: Vec<(Option<u32>, AgentProfile)> = parse_json_defs(
+        load_agent_definition_entries_from(custom_definitions_root),
+        |_file_name, cfg: AgentConfigFile| {
+            let sort_index = cfg.sort_index;
+            agent_profile_from_config_file(&cfg, ts_ms).map(|profile| (sort_index, profile))
+        },
+    )
+    .into_iter()
+    .map(|(_, item, _)| item)
+    .collect();
 
-    for (file_name, raw_json) in entries {
-        if let Some(pattern) = detect_secret_pattern(&raw_json) {
-            tracing::warn!(
-                file = %file_name,
-                pattern,
-                "skipping agent definition with forbidden secret pattern"
-            );
-            continue;
-        }
-        let cfg: AgentConfigFile = match serde_json::from_str(&raw_json) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                tracing::warn!(file = %file_name, error = %err, "failed to parse agent definition json");
-                continue;
-            }
-        };
-        match agent_profile_from_config_file(&cfg, ts_ms) {
-            Ok(profile) => profiles.push(profile),
-            Err(err) => {
-                tracing::warn!(file = %file_name, error = %err, "invalid agent definition json");
-            }
-        }
-    }
-
-    profiles.sort_by(|a, b| agent_sort_key(&a.id).cmp(&agent_sort_key(&b.id)));
-    profiles
+    loaded.sort_by(|(sort_a, prof_a), (sort_b, prof_b)| {
+        definition_sort_key(*sort_a, prof_a.id.as_str())
+            .cmp(&definition_sort_key(*sort_b, prof_b.id.as_str()))
+    });
+    loaded.into_iter().map(|(_, profile)| profile).collect()
 }
 
 /// Loads all pre-configured global agents from `definitions/agents/*.json` (or embedded fallback),
-/// placing `agt_cli_*` raw CLI harness agents before `agt_starter_*` role presets.
+/// ordered by optional `sort_index` then ascending `agent_id`.
 #[must_use]
 pub fn preconfigured_agent_profiles() -> Vec<AgentProfile> {
     preconfigured_agent_profiles_from(None)
@@ -572,41 +541,14 @@ pub async fn sync_disk_agents_into_db(db: &DaemonDb, data_dir: &Path) -> Result<
         existing_names_lower.insert(agent.name.to_lowercase());
     }
 
-    let mut entries = tokio::fs::read_dir(&agents_dir).await?;
-    let mut paths = Vec::new();
-    while let Some(entry) = entries.next_entry().await? {
-        let path = entry.path();
-        let file_name = entry.file_name();
-        let name_str = file_name.to_string_lossy();
-        if name_str.starts_with('.') {
-            continue;
-        }
-        if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
-            paths.push(path);
-        }
-    }
-    paths.sort();
-
     let ts_ms = now_utc_ms();
-    for path in paths {
-        let Ok(raw_json) = tokio::fs::read_to_string(&path).await else {
-            continue;
-        };
-        if detect_secret_pattern(&raw_json).is_some() {
-            tracing::warn!(
-                path = %path.display(),
-                "ignoring user-dropped agent json containing forbidden secret pattern"
-            );
-            continue;
-        }
-        let Ok(cfg) = serde_json::from_str::<AgentConfigFile>(&raw_json) else {
-            tracing::warn!(path = %path.display(), "ignoring malformed agent json");
-            continue;
-        };
-        let Ok(profile) = agent_profile_from_config_file(&cfg, ts_ms) else {
-            tracing::warn!(path = %path.display(), "ignoring invalid agent config file");
-            continue;
-        };
+    let parsed_profiles = scan_json_defs(
+        &agents_dir,
+        |cfg: &AgentConfigFile| cfg.agent_id.as_str(),
+        |cfg| agent_profile_from_config_file(&cfg, ts_ms),
+    );
+
+    for (_path, profile, _raw) in parsed_profiles {
         let id_str = profile.id.as_str().to_owned();
         let name_lower = profile.name.to_lowercase();
         if !existing_ids.contains(&id_str) && !existing_names_lower.contains(&name_lower) {
@@ -677,12 +619,38 @@ pub async fn seed_preconfigured_agents(db: &DaemonDb, data_dir: &Path) -> Result
     seed_preconfigured_agents_from_dir(db, data_dir, None).await
 }
 
-fn canonical_flow_template_rank(flow_id: &FlowId) -> (usize, &str) {
-    let rank = CANONICAL_FLOW_TEMPLATE_ORDER
-        .iter()
-        .position(|candidate| *candidate == flow_id.as_str())
-        .unwrap_or(CANONICAL_FLOW_TEMPLATE_ORDER.len());
-    (rank, flow_id.as_str())
+/// Loads and compiles all pre-configured flow templates from an explicit `custom_definitions_root`
+/// (or default definitions root / embedded fallback) via [`TurnRoundFlowEngine`], returning
+/// `(normalized_config, compiled_graph)` pairs ordered by optional `sort_index` then `flow_id`.
+#[must_use]
+pub fn preconfigured_flow_template_configs_from(
+    custom_definitions_root: Option<&Path>,
+) -> Vec<(FlowConfigFile, FlowGraph)> {
+    let engine = TurnRoundFlowEngine;
+    let mut templates: Vec<(FlowConfigFile, FlowGraph)> = parse_json_defs(
+        load_flow_definition_entries_from(custom_definitions_root),
+        |_file_name, mut config: FlowConfigFile| {
+            config.is_template = true;
+            engine
+                .compile_config_to_graph(&config)
+                .map(|graph| {
+                    let mut normalized = engine.extract_config_file(&graph, true);
+                    normalized.sort_index = config.sort_index;
+                    normalized.settings = config.settings;
+                    (normalized, graph)
+                })
+                .map_err(|err| err.to_string())
+        },
+    )
+    .into_iter()
+    .map(|(_, item, _)| item)
+    .collect();
+
+    templates.sort_by(|(cfg_a, graph_a), (cfg_b, graph_b)| {
+        definition_sort_key(cfg_a.sort_index, graph_a.id.as_str())
+            .cmp(&definition_sort_key(cfg_b.sort_index, graph_b.id.as_str()))
+    });
+    templates
 }
 
 /// Loads all pre-configured flow graph templates from an explicit `custom_definitions_root`
@@ -691,37 +659,10 @@ fn canonical_flow_template_rank(flow_id: &FlowId) -> (usize, &str) {
 pub fn preconfigured_flow_graph_templates_from(
     custom_definitions_root: Option<&Path>,
 ) -> Vec<FlowGraph> {
-    let engine = TurnRoundFlowEngine;
-    let entries = load_flow_definition_entries_from(custom_definitions_root);
-    let mut templates = Vec::with_capacity(entries.len());
-
-    for (file_name, raw_json) in entries {
-        if let Some(pattern) = detect_secret_pattern(&raw_json) {
-            tracing::warn!(
-                file = %file_name,
-                pattern,
-                "skipping flow template definition with forbidden secret pattern"
-            );
-            continue;
-        }
-        let mut config: FlowConfigFile = match serde_json::from_str(&raw_json) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                tracing::warn!(file = %file_name, error = %err, "failed to parse flow template json");
-                continue;
-            }
-        };
-        config.is_template = true;
-        match engine.compile_config_to_graph(&config) {
-            Ok(graph) => templates.push(graph),
-            Err(err) => {
-                tracing::warn!(file = %file_name, error = %err, "failed to compile flow template json");
-            }
-        }
-    }
-
-    templates.sort_by(|a, b| canonical_flow_template_rank(&a.id).cmp(&canonical_flow_template_rank(&b.id)));
-    templates
+    preconfigured_flow_template_configs_from(custom_definitions_root)
+        .into_iter()
+        .map(|(_, graph)| graph)
+        .collect()
 }
 
 /// Loads all pre-configured flow graph templates from `definitions/flows/*.json` (or embedded

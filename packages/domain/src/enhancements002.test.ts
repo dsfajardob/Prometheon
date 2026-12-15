@@ -156,9 +156,9 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
 
     const sessionTemplates = listBuiltInSessionTemplates();
     expect(sessionTemplates.map((t) => t.template_id)).toEqual([
+      'tpl_session_software_factory',
       'tpl_session_code_verification',
       'tpl_session_direct_harness',
-      'tpl_session_software_factory',
     ]);
     expect(
       sessionTemplates.find((t) => t.template_id === 'tpl_session_software_factory')

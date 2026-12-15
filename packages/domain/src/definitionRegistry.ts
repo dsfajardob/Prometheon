@@ -95,13 +95,6 @@ const SECRET_PATTERNS: readonly string[] = [
 const GENERIC_SK_KEY_REGEX = /(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{8,}/;
 const SAFE_DEFINITION_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
-const BUILT_IN_FLOW_ORDER: readonly string[] = [
-  'tpl_software_factory',
-  'tpl_nano_banana_studio',
-  'tpl_code_qa_loop',
-  'tpl_direct_cli_harness',
-];
-
 function findSecretPatternMatches(rawText: string): readonly string[] {
   const hits: string[] = [];
   for (const pattern of SECRET_PATTERNS) {
@@ -898,8 +891,7 @@ function applyWorkspaceRepoPathOverride(
 export function loadBuiltInFlowConfigDefinitions(
   repoPath?: string,
 ): readonly FlowConfigFile[] {
-  const byId = new Map<string, FlowConfigFile>();
-  const extras: FlowConfigFile[] = [];
+  const configs: FlowConfigFile[] = [];
 
   for (const entry of BUNDLED_FLOW_DEFINITION_FILES) {
     const result = parseAndValidateFlowConfigJson(entry.rawJson);
@@ -908,25 +900,10 @@ export function loadBuiltInFlowConfigDefinitions(
         `Invalid bundled flow definition "${entry.fileName}": ${result.errors.join('; ')}`,
       );
     }
-    const resolvedConfig = applyWorkspaceRepoPathOverride(
-      result.config,
-      repoPath,
-    );
-    if (BUILT_IN_FLOW_ORDER.includes(resolvedConfig.flow_id)) {
-      byId.set(resolvedConfig.flow_id, resolvedConfig);
-    } else {
-      extras.push(resolvedConfig);
-    }
+    configs.push(applyWorkspaceRepoPathOverride(result.config, repoPath));
   }
 
-  const ordered: FlowConfigFile[] = [];
-  for (const flowId of BUILT_IN_FLOW_ORDER) {
-    const config = byId.get(flowId);
-    if (config !== undefined) {
-      ordered.push(config);
-    }
-  }
-  return [...ordered, ...extras];
+  return configs;
 }
 
 export function loadBuiltInFlowGraphTemplates(
