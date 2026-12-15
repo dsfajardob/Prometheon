@@ -1,12 +1,12 @@
 # STATUS
 
-Updated 2026-12-15 17:05. The only live status file (keep under 5 KB). Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges).
+Updated 2026-12-15 17:30. The only live status file (keep under 5 KB). Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges).
 
 ## Resume here
 Checkout: `epic/EPC-001-workers`. E00 is closed. The pilot (Phase 1) has started.
-1. **WORKER-02** (daemon: settings file and avatar routes; `neon:high`; dispatched 17:00; notes `briefs/WORKER-02.notes.txt`; worktree `.worktrees/WORKER-02` from `feature/EPC-001-WORKER`): when it returns, `gate.sh .worktrees/WORKER-02 --fast --task WORKER-02`, look at the diff, one Opus review (it adds a wire field and decides where a picture is stored), a fix round only for must-fixes and only with `--fresh`, merge into the feature branch, remove the worktree.
-2. WORKER-01 is merged into `feature/EPC-001-WORKER` (Opus: Ship). Its "later" notes went into WORKER-02's brief.
-3. Before WORKER-03 (UI): split `packages/nodes/src/AgentProfileForm.tsx` (3308 lines) and `packages/canvas/src/workspace/AgentsTab.tsx` (1994) or mount new section components.
+1. WORKER-01 and WORKER-02 are merged into `feature/EPC-001-WORKER` (each: one round, Opus review; WORKER-02's one must-fix was a 10-line direct edit). No worktree is open.
+2. **WORKER-04** (new row): split `packages/nodes/src/AgentProfileForm.tsx` (3308 lines) into `agentForm/` sections, no behavior change. Dispatch: `dispatch.sh WORKER-04`. Review by the full UI test run staying green with no test edited, plus a look at the diff stat.
+3. **WORKER-03** (UI) after it: new files for what it adds (`packages/domain/src/settingsApiClient.ts`, section components, `RuntimeSettingsDrawer.tsx`); only targeted edits in `AgentsTab.tsx` (2005 lines) and `spec002ApiClient.ts` (969). Then the feature closes: one cleanup task (list below), full gate, one Opus pass with screenshots, merge into the epic.
 4. After three `neon:high` tasks and their fix rounds: write the projection (points per task by tier against points available per week) and decide whether to scale. Stop and write why if a task costs more than 0.5 weekly points.
 
 ## Tracker
@@ -28,11 +28,14 @@ Checkout: `epic/EPC-001-workers`. E00 is closed. The pilot (Phase 1) has started
 | 12-15 16:14 | 24% / 72% | 3 exploration runs (`neon:low`, 74 k to 354 k tokens each), 2 fix rounds (`neon:medium`), a probe: about 1 point in all. |
 
 - Fix rounds: fresh = 108 k tokens (FND-97); resumed = 1.27 M tokens and 29 M cached (FND-96). **Always `dispatch.sh <task> --fresh --note …`.**
-- E00 baseline: about 1.25 weekly points per task. **Pilot so far:** WORKER-01 (`neon:high`, contract): 144 k tokens plus 1.65 M cached, 462 s, one round, weekly meter unchanged at 24% (below its 1-point resolution); its Opus review took 70 k tokens.
+- E00 baseline: about 1.25 weekly points per task. **Pilot so far:** WORKER-01 (`neon:high`, contract): 144 k tokens plus 1.65 M cached, 462 s, one round, weekly meter unchanged at 24% (below its 1-point resolution); its Opus review took 70 k tokens. WORKER-02 (`neon:high`, daemon): 236 k tokens plus 3.8 M cached, 651 s, one round, meter at 24-25%; Opus review 87 k. Two tasks, two fix rounds and three explorations together: at most 1 weekly point, so a task costs at most about 0.25 points (baseline 1.25).
 
 ## For the user (nothing here blocks the next step)
 - The flash-tier stand-in (`gemini-4-neon:low`) and the EPC-001 storage rulings above are my decisions; overturn any of them and I rework the rows.
 - E00 awaits your merge to `main`. Nothing has been pushed.
 
 ## Overrides used
-None.
+- `[size-ok]` for WORKER-04 only: the split moves about 2,700 lines verbatim, which the fast gate's 650-line cap would refuse. Written here before the dispatch, as the rules require.
+
+## Cleanup list for feature WORKER (one task at its end)
+One byte writer instead of `atomic_write_bytes` beside `atomic_write_file` (and remove the `.tmp` on failure); `settings.rs` builds `AppSettings` from the struct instead of `KNOWN_KEYS` and `parse_opt`; a test for a secret in an existing unknown settings key; `preserve_agent_app_state` lets `brain_write` come from the file; deleting an agent does not answer 500 when only its picture could not be removed.
