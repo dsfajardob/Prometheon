@@ -1,6 +1,6 @@
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, HarnessCommandLine, HarnessId, HarnessStreamEvent,
-    StreamSource,
+    AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine, HarnessId,
+    HarnessStreamEvent, StreamSource,
 };
 
 use super::{impl_cli_harness_backend, push_optional_flags};
@@ -32,6 +32,13 @@ impl_cli_harness_backend! {
             vec!["raw-cli".to_owned(), "slash-commands".to_owned()]
         }
 
+        fn harness_capabilities(&self) -> HarnessCapabilities {
+            HarnessCapabilities {
+                system_prompt: true,
+                ..HarnessCapabilities::default()
+            }
+        }
+
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["chat".to_owned()];
             push_optional_flags(&mut args, invocation, "--effort", "--system-prompt");
@@ -48,5 +55,20 @@ impl_cli_harness_backend! {
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
             parse_generic_stream_line(line, source)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HermesHarness;
+    use crate::classes::tests::assert_caps_match;
+
+    #[test]
+    fn hermes_capabilities_match_behavior() {
+        assert_caps_match(
+            &HermesHarness,
+            include_str!("../../../../tests/fixtures/streams/hermes.txt"),
+            &[],
+        );
     }
 }

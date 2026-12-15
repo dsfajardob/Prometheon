@@ -1,6 +1,6 @@
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, HarnessCommandLine, HarnessId, HarnessStreamEvent,
-    StreamSource, UsageScope,
+    AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine, HarnessId,
+    HarnessStreamEvent, StreamSource, UsageScope,
 };
 use serde_json::{Map, Value};
 
@@ -36,6 +36,14 @@ impl_cli_harness_backend! {
                 "mcp".to_owned(),
                 "worktree-aware".to_owned(),
             ]
+        }
+
+        fn harness_capabilities(&self) -> HarnessCapabilities {
+            HarnessCapabilities {
+                structured_stream: true,
+                system_prompt: true,
+                ..HarnessCapabilities::default()
+            }
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
@@ -89,5 +97,20 @@ fn parse_claude_json(
             result_events(map, trimmed, source, usage_event)
         }
         Some(_) | None => parse_generic_json_events(map, trimmed, source),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ClaudeCodeHarness;
+    use crate::classes::tests::assert_caps_match;
+
+    #[test]
+    fn claude_capabilities_match_behavior() {
+        assert_caps_match(
+            &ClaudeCodeHarness,
+            include_str!("../../../../tests/fixtures/streams/claude.jsonl"),
+            &[],
+        );
     }
 }

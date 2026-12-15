@@ -1,7 +1,7 @@
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, HarnessCommandLine, HarnessCommandOutput,
-    HarnessCommandSpec, HarnessId, HarnessReportSection, HarnessStreamEvent, ReportMeter,
-    ReportTone, StreamSource, UsageScope,
+    AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessReportSection, HarnessStreamEvent,
+    ReportMeter, ReportTone, StreamSource, UsageScope,
 };
 use serde_json::{Map, Value};
 
@@ -42,6 +42,15 @@ impl_cli_harness_backend! {
                 "worktree-aware".to_owned(),
                 "subagents".to_owned(),
             ]
+        }
+
+        fn harness_capabilities(&self) -> HarnessCapabilities {
+            HarnessCapabilities {
+                structured_stream: true,
+                system_prompt: true,
+                plan_windows: true,
+                ..HarnessCapabilities::default()
+            }
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
@@ -275,4 +284,22 @@ fn parse_antigravity_json(
         });
     }
     events
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AntigravityHarness;
+    use crate::classes::tests::assert_caps_match;
+
+    #[test]
+    fn antigravity_capabilities_match_behavior() {
+        assert_caps_match(
+            &AntigravityHarness,
+            include_str!("../../../../tests/fixtures/streams/agy.jsonl"),
+            &[(
+                "usage",
+                include_str!("../../../../tests/fixtures/command-output/agy-usage.txt"),
+            )],
+        );
+    }
 }
