@@ -8,19 +8,15 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS } from '@prometheon/contracts';
-import type { Project, Session, SessionViewTab } from '@prometheon/contracts';
-import {
-  createStarterAgents,
-  useSessionStore,
-} from '@prometheon/domain';
-import {
-  makeCard,
-  makeExec,
-  makeSession,
-  makeTurn,
-} from '@prometheon/domain/testing';
+import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
+import type { FlowGraph, Project, Session, SessionViewContext, SessionViewPlugin, SessionViewProps, SessionViewTab } from '@prometheon/contracts';
+import { createStarterAgents, useSessionStore } from '@prometheon/domain';
+import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
+import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
+import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
+import { createDefaultPluginRegistry } from '../registry';
 import { NewSessionModal, SessionWorkspace } from './index';
+import { STARTER_SESSION_VIEW_PLUGINS, boardSessionViewPlugin, replaySessionViewPlugin, summarySessionViewPlugin } from './sessionViews';
 import { UsageView } from './UsageView';
 
 function makeStarterProject(): Project {
@@ -475,5 +471,121 @@ describe('SessionWorkspace & 9 Views', () => {
     const unmeasuredRow = screen.getByText('Timeline Only Agent').closest('tr');
     expect(measuredRow?.querySelectorAll('td')[9]?.textContent).toBe('100%');
     expect(unmeasuredRow?.querySelectorAll('td')[9]?.textContent).toBe('—');
+  });
+
+  it('builds the tab bar from registered SessionViewPlugins in the fixed SESSION_VIEW_TABS order', async () => {
+    const defaultViews = createDefaultPluginRegistry().listSessionViews();
+    expect(defaultViews.map((v) => v.id)).toEqual([...SESSION_VIEW_TABS]);
+    expect(defaultViews.map((v) => v.label)).toEqual([
+      'Summary', 'Turn', 'Board', 'Plan', 'Graph', 'Usage', 'Assets', 'Timeline', 'Replay',
+    ]);
+
+    function CustomTurnView({ session }: SessionViewProps): ReactElement {
+      return <div data-testid="custom-plugin-turn">{session.title}</div>;
+    }
+    const customTurnPlugin: SessionViewPlugin = {
+      id: 'turn',
+      label: 'Custom Turn',
+      isAvailable: () => true,
+      loadComponent: () => Promise.resolve({ default: CustomTurnView }),
+    };
+    const customRegistry = createPluginRegistry(STARTER_NODE_PLUGINS, STARTER_INSPECTOR_PLUGINS, {
+      sessionViews: [replaySessionViewPlugin, customTurnPlugin, summarySessionViewPlugin],
+    });
+    const session = makeSession({ id: 'ses_plugin_order', title: 'Ordered Session' });
+
+    function CustomRegistryHarness(): ReactElement {
+      const [tab, setTab] = useState<SessionViewTab>('summary');
+      return (
+        <SessionWorkspace
+          session={session}
+          activeTab={tab}
+          agents={[]}
+          flows={[]}
+          registry={customRegistry}
+          onChangeTab={setTab}
+          onBackToHome={() => {}}
+        />
+      );
+    }
+
+    render(<CustomRegistryHarness />);
+    const labels = Array.from(screen.getByTestId('session-menu-tabs').querySelectorAll('button')).map((b) => b.textContent);
+    expect(labels).toEqual(['Summary', 'Custom Turn', 'Replay']);
+
+    fireEvent.click(screen.getByTestId('session-tab-turn'));
+    expect((await screen.findByTestId('custom-plugin-turn')).textContent).toBe('Ordered Session');
+  });
+
+  it('decides Board availability through the registered board plugin from output contracts', () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const cardsAgent = starterAgents.find((a) => a.output_contract.kind === 'cards');
+    const textAgent = starterAgents.find((a) => a.output_contract.kind === 'text');
+    expect(cardsAgent).toBeDefined();
+    expect(textAgent).toBeDefined();
+
+    const cardsFlow: FlowGraph = {
+      id: 'flw_cards_contract',
+      name: 'Cards Flow',
+      description: '',
+      nodes: [],
+      edges: [],
+      ui_meta: {
+        is_template: false,
+        turns: [{ id: 'turn_1', order_index: 1, title: 'Plan', description: '', output_kind: 'Cards' }],
+      },
+    };
+    const cases: readonly { readonly name: string; readonly context: SessionViewContext; readonly expected: boolean }[] = [
+      {
+        name: 'text-only session has no cards contract',
+        context: {
+          session: makeSession({ turns: [makeTurn({ agents: textAgent ? [makeExec({ agent_id: textAgent.id, agent_name: textAgent.name })] : [] })] }),
+          agents: textAgent ? [textAgent] : [],
+          flows: [],
+        },
+        expected: false,
+      },
+      { name: 'existing cards enable board', context: { session: makeSession({ cards: [makeCard()] }), agents: [], flows: [] }, expected: true },
+      {
+        name: 'turn expecting Cards enables board',
+        context: {
+          session: makeSession({ turns: [makeTurn({ output_spec: { requirement: 'Required', expected_kind: 'Cards', description: 'Cards' } })] }),
+          agents: [],
+          flows: [],
+        },
+        expected: true,
+      },
+      {
+        name: 'agent cards output contract enables board',
+        context: {
+          session: makeSession({ turns: [makeTurn({ agents: cardsAgent ? [makeExec({ agent_id: cardsAgent.id, agent_name: cardsAgent.name })] : [] })] }),
+          agents: cardsAgent ? [cardsAgent] : [],
+          flows: [],
+        },
+        expected: true,
+      },
+      { name: 'linked flow cards output enables board', context: { session: makeSession({ flow_id: cardsFlow.id }), agents: [], flows: [cardsFlow] }, expected: true },
+    ];
+    for (const entry of cases) {
+      expect(boardSessionViewPlugin.isAvailable(entry.context), entry.name).toBe(entry.expected);
+    }
+
+    const boardDisabledRegistry = createPluginRegistry(STARTER_NODE_PLUGINS, STARTER_INSPECTOR_PLUGINS, {
+      sessionViews: STARTER_SESSION_VIEW_PLUGINS.map((p) => (p.id === 'board' ? { ...p, isAvailable: () => false } : p)),
+    });
+    const onChangeTab = vi.fn<(tab: SessionViewTab) => void>();
+    render(
+      <SessionWorkspace
+        session={makeSession({ cards: [makeCard()] })}
+        activeTab="board"
+        agents={[]}
+        flows={[]}
+        registry={boardDisabledRegistry}
+        onChangeTab={onChangeTab}
+        onBackToHome={() => {}}
+      />,
+    );
+    expect(screen.queryByTestId('session-tab-board')).toBeNull();
+    expect(onChangeTab).toHaveBeenCalledWith('summary');
   });
 });

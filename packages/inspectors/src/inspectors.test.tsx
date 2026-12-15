@@ -836,4 +836,33 @@ describe('output renderer plugins', () => {
       unmount();
     }
   });
+
+  it('renders Asset, Workspace, and Text fallback values across Text, Verdict, and Data renderers', async () => {
+    const assetValue: FlowValue = {
+      Asset: { hash: 'aabbccdd11223344', kind: 'Image', mime: 'image/png', size_bytes: 2048, filename: 'report.png', producer_node: 'node_1' },
+    };
+    const workspaceValue: FlowValue = {
+      Workspace: { repo_root: '/workspace/app', commit_sha: 'abcdef1234567890abcdef1234567890abcdef12', hidden_ref: 'refs/flows/run_1/node_1/iter_1' },
+    };
+    const cases: readonly { readonly kind: OutputKind; readonly value: FlowValue; readonly testId: string; readonly expected: string }[] = [
+      { kind: 'Text', value: assetValue, testId: 'output-renderer-text', expected: 'report.png' },
+      { kind: 'Text', value: workspaceValue, testId: 'output-renderer-text', expected: '/workspace/app · abcdef123456' },
+      { kind: 'Verdict', value: assetValue, testId: 'output-renderer-verdict', expected: 'report.png' },
+      { kind: 'Verdict', value: workspaceValue, testId: 'output-renderer-verdict', expected: '/workspace/app · abcdef123456' },
+      { kind: 'Data', value: assetValue, testId: 'output-renderer-data', expected: 'report.png' },
+      { kind: 'Data', value: workspaceValue, testId: 'output-renderer-data', expected: '/workspace/app · abcdef123456' },
+      { kind: 'Data', value: { Text: 'Plain fallback summary' }, testId: 'output-renderer-data', expected: 'Plain fallback summary' },
+    ];
+    for (const entry of cases) {
+      const plugin = STARTER_OUTPUT_RENDERER_PLUGINS.find((p) => p.kind === entry.kind);
+      expect(plugin).toBeDefined();
+      if (plugin === undefined) continue;
+      const { default: Renderer } = await plugin.loadComponent();
+      const { unmount } = render(
+        <Renderer kind={entry.kind} name={entry.kind.toLowerCase()} value={entry.value} check={null} apiBaseUrl="http://127.0.0.1:4310" />,
+      );
+      expect(screen.getByTestId(entry.testId).textContent).toContain(entry.expected);
+      unmount();
+    }
+  });
 });

@@ -1,31 +1,27 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Suspense, createElement, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
-import { SESSION_VIEW_TABS } from '@prometheon/contracts';
-import type { SessionViewTab } from '@prometheon/contracts';
+import type {
+  AgentProfile,
+  CommitAuthorMode,
+  CreateSessionTurnInput,
+  DeliveryPolicy,
+  FlowGraph,
+  PluginRegistry,
+  Session,
+  SessionStatus,
+  SessionTurn,
+  SessionViewContext,
+  SessionViewPlugin,
+  SessionViewProps,
+  SessionViewTab,
+  TurnId,
+} from '@prometheon/contracts';
 import {
   defaultDefinitionRegistry,
-  isKanbanBoardAvailable,
   useFlowGraphStore,
   useSessionStore,
 } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
-import type {
-  AgentProfile,
-  CardId,
-  CommitAuthorMode,
-  CreateSessionCardRequest,
-  CreateSessionTurnInput,
-  DeliveryPolicy,
-  FlowGraph,
-  Session,
-  SessionStatus,
-  SessionTurn,
-  SyncTurnCardsRequest,
-  TurnId,
-  TurnOutputRecord,
-  UpdateSessionCardRequest,
-  UpdateSessionTurnRequest,
-} from '@prometheon/contracts';
 import {
   Button,
   Popover,
@@ -45,23 +41,17 @@ import {
   Undo2,
   Zap,
 } from 'lucide-react';
-import { AssetsView } from './AssetsView';
-import { BoardView } from './BoardView';
+import { createDefaultPluginRegistry } from '../registry';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
-import { PlanView } from './PlanView';
-import { ReplayView } from './ReplayView';
-import { SessionGraphView } from './SessionGraphView';
 import { SessionTurnLine } from './SessionTurnLine';
-import { SummaryView } from './SummaryView';
-import { TimelineView } from './TimelineView';
-import { TurnView } from './TurnView';
-import { UsageView } from './UsageView';
+import { resolveSessionView } from './sessionViews';
 
 export interface SessionWorkspaceProps {
   readonly session: Session;
   readonly activeTab: SessionViewTab;
   readonly agents: readonly AgentProfile[];
   readonly flows?: readonly FlowGraph[] | undefined;
+  readonly registry?: PluginRegistry | undefined;
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly onChangeTab: (tab: SessionViewTab) => void;
   readonly onBackToHome: () => void;
@@ -110,45 +100,35 @@ function getSessionStatusDotClass(status: SessionStatus): string {
   }
 }
 
-function formatTabLabel(tab: SessionViewTab): string {
-  switch (tab) {
-    case 'summary':
-      return 'Summary';
-    case 'turn':
-      return 'Turn';
-    case 'board':
-      return 'Board';
-    case 'plan':
-      return 'Plan';
-    case 'graph':
-      return 'Graph';
-    case 'usage':
-      return 'Usage';
-    case 'assets':
-      return 'Assets';
-    case 'timeline':
-      return 'Timeline';
-    case 'replay':
-      return 'Replay';
-    default: {
-      const unreachable: never = tab;
-      return unreachable;
-    }
-  }
-}
-
 export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const {
     session,
     activeTab,
     agents,
     flows,
+    registry,
     spec003Client,
     onChangeTab,
     onBackToHome,
-    onOpenGlobalDashboard,
     onCopyToProject,
   } = props;
+
+  useEffect(() => {
+    if (spec003Client === undefined) {
+      return undefined;
+    }
+    useSessionStore.getState().setClient(spec003Client);
+    return (): void => {
+      if (useSessionStore.getState().client === spec003Client) {
+        useSessionStore.getState().setClient(null);
+      }
+    };
+  }, [spec003Client]);
+
+  const resolvedRegistry = useMemo<PluginRegistry>(
+    () => registry ?? createDefaultPluginRegistry(),
+    [registry],
+  );
 
   const activeFlowId = useFlowGraphStore((state) => state.flowId);
   const activeFlowName = useFlowGraphStore((state) => state.name);
@@ -187,42 +167,37 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     ];
   }, [flows, activeStoreFlow]);
 
-  const kanbanAvailable = useMemo<boolean>(
-    () => isKanbanBoardAvailable({ session, agents, flows: resolvedFlows }),
+  const viewContext = useMemo<SessionViewContext>(
+    () => ({ session, agents, flows: resolvedFlows }),
     [session, agents, resolvedFlows],
   );
 
-  const visibleTabs = useMemo<readonly SessionViewTab[]>(
+  const visibleViews = useMemo<readonly SessionViewPlugin[]>(
     () =>
-      kanbanAvailable
-        ? SESSION_VIEW_TABS
-        : SESSION_VIEW_TABS.filter((tab) => tab !== 'board'),
-    [kanbanAvailable],
+      resolvedRegistry
+        .listSessionViews()
+        .filter((view) => view.isAvailable(viewContext)),
+    [resolvedRegistry, viewContext],
+  );
+
+  const activeView = useMemo<SessionViewPlugin | undefined>(
+    () =>
+      visibleViews.find((view) => view.id === activeTab) ?? visibleViews[0],
+    [visibleViews, activeTab],
   );
 
   useEffect(() => {
-    if (!kanbanAvailable && activeTab === 'board') {
-      onChangeTab('summary');
+    if (activeView !== undefined && activeView.id !== activeTab) {
+      onChangeTab(activeView.id);
     }
-  }, [kanbanAvailable, activeTab, onChangeTab]);
-
-  const effectiveTab: SessionViewTab =
-    !kanbanAvailable && activeTab === 'board' ? 'summary' : activeTab;
+  }, [activeView, activeTab, onChangeTab]);
 
   const [selectedTurnId, setSelectedTurnId] = useState<TurnId | null>(
     session.active_turn_id ?? session.turns[0]?.id ?? null,
   );
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(session.title);
-  const [turnDialogState, setTurnDialogState] = useState<
-    | { readonly open: false }
-    | { readonly open: true; readonly mode: 'create'; readonly turn: null }
-    | {
-        readonly open: true;
-        readonly mode: 'edit';
-        readonly turn: SessionTurn;
-      }
-  >({ open: false });
+  const [addTurnOpen, setAddTurnOpen] = useState<boolean>(false);
   const [deliveryNotice, setDeliveryNotice] = useState<string | null>(null);
 
   const resolvedSelectedTurn = useMemo<SessionTurn | null>(() => {
@@ -263,28 +238,23 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     }
     void useSessionStore
       .getState()
-      .updateSession(session.id, { title: trimmed }, spec003Client);
+      .updateSession(session.id, { title: trimmed });
   };
 
   const handleToggleYolo = (): void => {
     void useSessionStore
       .getState()
-      .updateSession(
-        session.id,
-        { yolo_enabled: !session.yolo_enabled },
-        spec003Client,
-      );
+      .updateSession(session.id, { yolo_enabled: !session.yolo_enabled });
   };
 
   const handleDeliverNow = (): void => {
-    const nextRound = Math.max(session.delivered_round + 1, session.current_round);
+    const nextRound = Math.max(
+      session.delivered_round + 1,
+      session.current_round,
+    );
     void useSessionStore
       .getState()
-      .updateSession(
-        session.id,
-        { delivered_round: nextRound },
-        spec003Client,
-      );
+      .updateSession(session.id, { delivered_round: nextRound });
     setDeliveryNotice(`Delivered round ${String(nextRound)}.`);
   };
 
@@ -292,11 +262,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     const nextRound = Math.max(0, session.delivered_round - 1);
     void useSessionStore
       .getState()
-      .updateSession(
-        session.id,
-        { delivered_round: nextRound },
-        spec003Client,
-      );
+      .updateSession(session.id, { delivered_round: nextRound });
     setDeliveryNotice(
       nextRound === 0
         ? `Took back delivery of ${session.project_name}.`
@@ -309,7 +275,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   ): Promise<void> => {
     const updated = await useSessionStore
       .getState()
-      .addTurn(session.id, input, spec003Client);
+      .addTurn(session.id, input);
     if (updated !== null) {
       const added = updated.turns[updated.turns.length - 1];
       if (added !== undefined) {
@@ -318,61 +284,22 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     }
   };
 
-  const handleUpdateTurn = async (
-    turnId: TurnId,
-    req: UpdateSessionTurnRequest,
-  ): Promise<void> => {
-    await useSessionStore
-      .getState()
-      .updateTurn(session.id, turnId, req, spec003Client);
-  };
-
-  const handleCompleteTurn = async (
-    turnId: TurnId,
-    optionalOutput?: TurnOutputRecord | null,
-  ): Promise<void> => {
-    await useSessionStore
-      .getState()
-      .executeOrAdvanceTurn(session.id, turnId, optionalOutput, spec003Client);
-  };
-
-  const handleAddCard = async (
-    req: CreateSessionCardRequest,
-  ): Promise<void> => {
-    await useSessionStore
-      .getState()
-      .addCard(session.id, req, spec003Client);
-  };
-
-  const handleUpdateCard = async (
-    cardId: CardId,
-    req: UpdateSessionCardRequest,
-  ): Promise<void> => {
-    await useSessionStore
-      .getState()
-      .updateCard(session.id, cardId, req, spec003Client);
-  };
-
-  const handleRemoveCard = async (cardId: CardId): Promise<void> => {
-    await useSessionStore
-      .getState()
-      .removeCard(session.id, cardId, spec003Client);
-  };
-
-  const handleSyncTurnCards = async (
-    turnId: TurnId,
-    req: SyncTurnCardsRequest,
-  ): Promise<Session | null> => {
-    return useSessionStore
-      .getState()
-      .syncTurnCards(session.id, turnId, req, spec003Client);
-  };
-
   const handleTogglePauseResume = (): void => {
     const nextStatus = session.status === 'Paused' ? 'Running' : 'Paused';
     void useSessionStore
       .getState()
-      .updateSession(session.id, { status: nextStatus }, spec003Client);
+      .updateSession(session.id, { status: nextStatus });
+  };
+
+  const resolvedView =
+    activeView !== undefined ? resolveSessionView(activeView) : null;
+  const viewProps: SessionViewProps = {
+    session,
+    agents,
+    flows: resolvedFlows,
+    selectedTurnId: resolvedSelectedTurn?.id ?? null,
+    onSelectTurn: setSelectedTurnId,
+    onOpenView: onChangeTab,
   };
 
   const deliveryStateLabel =
@@ -543,11 +470,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                       ) {
                         void useSessionStore
                           .getState()
-                          .updateSession(
-                            session.id,
-                            { delivery_policy: val },
-                            spec003Client,
-                          );
+                          .updateSession(session.id, { delivery_policy: val });
                       }
                     }}
                     className={quietFieldClass}
@@ -572,11 +495,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                       if (val === 'KeepAgentName' || val === 'UseGitConfig') {
                         void useSessionStore
                           .getState()
-                          .updateSession(
-                            session.id,
-                            { commit_author_mode: val },
-                            spec003Client,
-                          );
+                          .updateSession(session.id, {
+                            commit_author_mode: val,
+                          });
                       }
                     }}
                     className={quietFieldClass}
@@ -634,7 +555,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             size="sm"
             testId="session-add-turn-button"
             onClick={() => {
-              setTurnDialogState({ open: true, mode: 'create', turn: null });
+              setAddTurnOpen(true);
             }}
           >
             <Plus />
@@ -673,22 +594,22 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         }}
       />
 
-      {/* Row 3: Contract-driven view tabs (NEVER includes Retrospective) */}
+      {/* Row 3: Plugin-driven view tabs (NEVER includes Retrospective) */}
       <nav
         aria-label="Session views"
         data-testid="session-menu-tabs"
         className="flex shrink-0 items-center gap-0.5 overflow-x-auto px-4 pb-2"
       >
-        {visibleTabs.map((tab) => {
-          const isActive = effectiveTab === tab;
+        {visibleViews.map((view) => {
+          const isActive = activeView?.id === view.id;
           return (
             <button
-              key={tab}
+              key={view.id}
               type="button"
-              data-testid={`session-tab-${tab}`}
+              data-testid={`session-tab-${view.id}`}
               aria-current={isActive ? 'page' : undefined}
               onClick={() => {
-                onChangeTab(tab);
+                onChangeTab(view.id);
               }}
               className={
                 isActive
@@ -696,7 +617,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   : 'inline-flex h-7 shrink-0 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
               }
             >
-              {formatTabLabel(tab)}
+              {view.label}
             </button>
           );
         })}
@@ -704,85 +625,37 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
       {/* Active View Panel */}
       <main className="flex-1 bg-background">
-        {effectiveTab === 'summary' ? (
-          <SummaryView session={session} onRemoveCard={handleRemoveCard} />
-        ) : effectiveTab === 'turn' ? (
-          <TurnView
-            session={session}
-            turn={resolvedSelectedTurn}
-            agents={agents}
-            kanbanAvailable={kanbanAvailable}
-            onOpenBoard={() => {
-              onChangeTab('board');
-            }}
-            onSyncTurnCards={handleSyncTurnCards}
-            onEditTurn={(turn) => {
-              setTurnDialogState({ open: true, mode: 'edit', turn });
-            }}
-            onUpdateTurn={handleUpdateTurn}
-            onCompleteTurn={handleCompleteTurn}
-          />
-        ) : effectiveTab === 'board' ? (
-          <BoardView
-            session={session}
-            agents={agents}
-            onAddCard={handleAddCard}
-            onUpdateCard={handleUpdateCard}
-            onSelectTurn={(turnId) => {
-              setSelectedTurnId(turnId);
-              onChangeTab('turn');
-            }}
-          />
-        ) : effectiveTab === 'plan' ? (
-          <PlanView session={session} onUpdateCard={handleUpdateCard} />
-        ) : effectiveTab === 'graph' ? (
-          <SessionGraphView
-            session={session}
-            selectedTurnId={resolvedSelectedTurn?.id ?? null}
-            onSelectTurn={(turnId) => {
-              setSelectedTurnId(turnId);
-            }}
-            onOpenTurnTab={(turnId) => {
-              setSelectedTurnId(turnId);
-              onChangeTab('turn');
-            }}
-            onOpenAddTurn={() => {
-              setTurnDialogState({ open: true, mode: 'create', turn: null });
-            }}
-          />
-        ) : effectiveTab === 'usage' ? (
-          <UsageView
-            session={session}
-            onOpenGlobalDashboard={onOpenGlobalDashboard}
-          />
-        ) : effectiveTab === 'assets' ? (
-          <AssetsView session={session} />
-        ) : effectiveTab === 'timeline' ? (
-          <TimelineView
-            session={session}
-            onSelectTurn={(turnId) => {
-              setSelectedTurnId(turnId);
-              onChangeTab('turn');
-            }}
-          />
-        ) : effectiveTab === 'replay' ? (
-          <ReplayView session={session} />
+        {activeView === undefined || resolvedView === null ? null : resolvedView.lazy ? (
+          <Suspense
+            fallback={
+              <div className="px-6 py-8 text-xs text-muted-foreground">
+                Loading {activeView.label}...
+              </div>
+            }
+          >
+            {createElement(resolvedView.Component, {
+              key: activeView.id,
+              ...viewProps,
+            })}
+          </Suspense>
         ) : (
-          (effectiveTab satisfies never)
+          createElement(resolvedView.Component, {
+            key: activeView.id,
+            ...viewProps,
+          })
         )}
       </main>
 
       <PersonalizedTurnDialog
-        isOpen={turnDialogState.open}
-        mode={turnDialogState.open ? turnDialogState.mode : 'create'}
-        initialTurn={turnDialogState.open ? turnDialogState.turn : null}
+        isOpen={addTurnOpen}
+        mode="create"
+        initialTurn={null}
         defaultRound={Math.max(1, session.current_round)}
         agents={agents}
         onClose={() => {
-          setTurnDialogState({ open: false });
+          setAddTurnOpen(false);
         }}
         onCreateTurn={handleCreateTurn}
-        onUpdateTurn={handleUpdateTurn}
       />
     </div>
   );
