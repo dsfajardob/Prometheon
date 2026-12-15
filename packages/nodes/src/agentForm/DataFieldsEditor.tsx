@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
+import { ALL_DATA_FIELD_TYPES } from '@prometheon/contracts';
 import type { DataFieldDef, DataFieldType } from '@prometheon/contracts';
-import { ALL_DATA_FIELD_TYPES } from '@prometheon/domain';
 import { Button, FieldErrorText } from '@prometheon/ui';
 import { Plus, Trash2 } from 'lucide-react';
 import { joinClassNames } from '../classNames';

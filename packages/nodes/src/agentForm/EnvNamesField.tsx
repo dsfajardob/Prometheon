@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
-import { validateEnvNames } from '@prometheon/domain';
+import { validateEnvNames } from '@prometheon/contracts';
 import { Button, FieldErrorText } from '@prometheon/ui';
 import { X } from 'lucide-react';
 import { joinClassNames } from '../classNames';

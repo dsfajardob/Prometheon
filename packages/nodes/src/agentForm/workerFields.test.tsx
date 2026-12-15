@@ -8,7 +8,6 @@ import type {
   HarnessOverview,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
-import { parseAgentProfile } from '@prometheon/domain';
 import { AgentCard } from '../AgentCard';
 import { AgentProfileForm } from '../AgentProfileForm';
 
@@ -213,20 +212,22 @@ describe('WORKER-03 agent profile v2 fields & avatar (1440x900)', () => {
     });
   });
 
-  it('reopening a daemon-parsed agent preserves saved env_names, context_mode, and data fields', () => {
-    const parsed = parseAgentProfile({
-      ...makeAgent(),
+  it('reopening a saved agent preserves env_names, context_mode, and data fields', () => {
+    const base = makeAgent();
+    if (base.ui_meta == null) throw new Error('Expected ui_meta');
+    const saved = makeAgent({
       output_contract: {
-        kind: 'data', json_schema: null,
+        kind: 'data',
+        json_schema: null,
         fields: [
           { name: 'score', field_type: 'number', required: true, description: 'Quality score' },
           { name: 'summary', field_type: 'text', required: false, description: 'Short summary' },
         ],
       },
-      ui_meta: { ...makeAgent().ui_meta, context_mode: 'resume', env_names: ['NODE_ENV', 'RUST_LOG'] },
-    }, 'agent');
+      ui_meta: { ...base.ui_meta, context_mode: 'resume', env_names: ['NODE_ENV', 'RUST_LOG'] },
+    });
 
-    render(<AgentProfileForm initialAgent={parsed} harnesses={HARNESSES} existingAgents={[parsed]} onSubmit={vi.fn()} onCancel={vi.fn()} />);
+    render(<AgentProfileForm initialAgent={saved} harnesses={HARNESSES} existingAgents={[saved]} onSubmit={vi.fn()} onCancel={vi.fn()} />);
     expect(screen.getByTestId('env-name-chip-NODE_ENV')).toBeDefined();
     expect(screen.getByTestId('env-name-chip-RUST_LOG')).toBeDefined();
     expect(screen.getByTestId('data-field-name-0').getAttribute('value')).toBe('score');

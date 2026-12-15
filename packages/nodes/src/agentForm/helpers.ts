@@ -1,8 +1,9 @@
 import {
   buildAgentOutputContract,
   validateAgentFields,
+  validateDataFields,
+  validateEnvNames,
 } from '@prometheon/contracts';
-import { validateDataFields, validateEnvNames } from '@prometheon/domain';
 import type {
   AgentId,
   AgentProfile,
