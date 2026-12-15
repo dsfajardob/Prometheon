@@ -165,7 +165,8 @@ pub struct AgentInvocation {
 
 /// Changes to the environment a subprocess inherits from the user. The values are run facts
 /// (ids, paths, switches that silence colors or pagers), never the user's credentials: the CLI
-/// finds those in the inherited environment itself.
+/// finds those in the inherited environment itself. `remove` applies before `set`, so a name in
+/// both ends up set.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct EnvChanges {
     #[serde(default)]
