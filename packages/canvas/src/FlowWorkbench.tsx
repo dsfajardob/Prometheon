@@ -1179,6 +1179,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 activePage={activePage}
                 activeProject={activeProject}
                 savedFlows={savedFlows}
+                apiClient={resolvedApiClient}
                 spec002Client={resolvedSpec002Client}
                 spec003Client={resolvedSpec003Client}
                 harnessClient={resolvedHarnessClient}

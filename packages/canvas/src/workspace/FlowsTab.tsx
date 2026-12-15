@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type {
   AgentId,
@@ -11,9 +11,11 @@ import type {
   ProjectSpecSummary,
   RunId,
   RunProjectFlowRequest,
+  RunStatus,
   StartRunResponse,
 } from '@prometheon/contracts';
-import { Spec002ApiError } from '@prometheon/domain';
+import { Spec002ApiError, useRunTelemetryStore } from '@prometheon/domain';
+import type { FlowApiClient } from '@prometheon/domain';
 import {
   Badge,
   Button,
@@ -50,6 +52,7 @@ export interface FlowsTabProps {
   ) => Promise<StartRunResponse | null | void>;
   readonly onOpenRun?: ((runId: RunId) => void) | undefined;
   readonly onClearErrors?: (() => void) | undefined;
+  readonly apiClient?: Pick<FlowApiClient, 'getRun'> | undefined;
 }
 
 interface FlowBadgeMeta {
@@ -151,6 +154,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
     onRunSingleAgentFlow,
     onOpenRun,
     onClearErrors,
+    apiClient,
   } = props;
 
   const [selectedFlowId, setSelectedFlowId] =
@@ -161,9 +165,15 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
   const [launching, setLaunching] = useState<boolean>(false);
   const [launchedRunState, setLaunchedRunState] =
     useState<LaunchedRunState | null>(null);
+  const [fetchedBranches, setFetchedBranches] = useState<{
+    readonly runId: RunId;
+    readonly names: readonly string[];
+  } | null>(null);
   const [localErrorMessages, setLocalErrorMessages] = useState<
     readonly string[]
   >([]);
+  const telemetryRunId = useRunTelemetryStore((state) => state.activeRunId);
+  const telemetryStatus = useRunTelemetryStore((state) => state.runStatus);
 
   const activeFlowView = useMemo<ProjectFlowView | null>(() => {
     if (projectFlows.length === 0) {
@@ -216,6 +226,49 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
     launchedRunState !== null && launchedRunState.projectId === project.id
       ? launchedRunState.response
       : null;
+  const liveLaunchedStatus: RunStatus | null =
+    launchedRun !== null
+      ? telemetryRunId === launchedRun.run_id && telemetryStatus !== null
+        ? telemetryStatus
+        : launchedRun.status
+      : null;
+  const displayedRun =
+    launchedRun !== null && liveLaunchedStatus !== null
+      ? { ...launchedRun, status: liveLaunchedStatus }
+      : null;
+  const displayedRunId: RunId | null = displayedRun?.run_id ?? null;
+  const isFinishedRun =
+    liveLaunchedStatus === 'Succeeded' ||
+    liveLaunchedStatus === 'Failed' ||
+    liveLaunchedStatus === 'Cancelled';
+
+  useEffect((): (() => void) | undefined => {
+    if (apiClient === undefined || displayedRunId === null || !isFinishedRun) {
+      return undefined;
+    }
+    let cancelled = false;
+    void apiClient
+      .getRun(displayedRunId)
+      .then((details): void => {
+        if (!cancelled) {
+          setFetchedBranches({
+            runId: displayedRunId,
+            names: details.result_branches?.map((b) => b.branch) ?? [],
+          });
+        }
+      })
+      .catch((): void => {});
+    return (): void => {
+      cancelled = true;
+    };
+  }, [apiClient, displayedRunId, isFinishedRun]);
+
+  const resultBranchNames: readonly string[] =
+    isFinishedRun &&
+    displayedRunId !== null &&
+    fetchedBranches?.runId === displayedRunId
+      ? fetchedBranches.names
+      : [];
 
   const handleDismissError = useCallback((): void => {
     setLocalErrorMessages([]);
@@ -328,7 +381,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
             countTestId="flows-count-badge"
           />
           <p className="truncate text-xs text-muted-foreground">
-            {'Bind saved agents on each flow. Deliverables land in '}
+            {'Bind saved agents on each flow. Git workspaces publish results on a new branch without changing your checkout; non-Git folders write directly to '}
             <span title={project.root_path} className="font-mono text-[11px]">
               {project.root_path}
             </span>
@@ -512,46 +565,69 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                       </div>
                     </div>
 
-                    {launchedRun !== null ? (
+                    {displayedRun !== null ? (
                       <div
                         role="status"
                         data-testid="single-agent-launched-run"
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-status-success/10 px-3.5 py-2.5 text-xs text-foreground"
+                        className="flex flex-col gap-2 rounded-md bg-status-success/10 px-3.5 py-2.5 text-xs text-foreground"
                       >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <CheckCircle2
-                            className="h-4 w-4 shrink-0 text-status-success"
-                            aria-hidden="true"
-                          />
-                          <span className="font-semibold text-status-success">
-                            Run launched
-                          </span>
-                          <Badge tone="info" testId="launched-run-status">
-                            {launchedRun.status}
-                          </Badge>
-                          <code
-                            data-testid="launched-run-id"
-                            className="font-mono text-[11px] tabular-nums text-muted-foreground"
-                          >
-                            {launchedRun.run_id}
-                          </code>
-                        </div>
-
-                        {onOpenRun !== undefined ? (
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            onClick={(): void => {
-                              onOpenRun(launchedRun.run_id);
-                            }}
-                            testId="watch-launched-run-button"
-                          >
-                            <span>Watch Telemetry</span>
-                            <ExternalLink
-                              className="h-3 w-3"
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <CheckCircle2
+                              className="h-4 w-4 shrink-0 text-status-success"
                               aria-hidden="true"
                             />
-                          </Button>
+                            <span className="font-semibold text-status-success">
+                              Run launched
+                            </span>
+                            <Badge tone="info" testId="launched-run-status">
+                              {displayedRun.status}
+                            </Badge>
+                            <code
+                              data-testid="launched-run-id"
+                              className="font-mono text-[11px] tabular-nums text-muted-foreground"
+                            >
+                              {displayedRun.run_id}
+                            </code>
+                          </div>
+
+                          {onOpenRun !== undefined ? (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={(): void => {
+                                onOpenRun(displayedRun.run_id);
+                              }}
+                              testId="watch-launched-run-button"
+                            >
+                              <span>Watch Telemetry</span>
+                              <ExternalLink
+                                className="h-3 w-3"
+                                aria-hidden="true"
+                              />
+                            </Button>
+                          ) : null}
+                        </div>
+
+                        {resultBranchNames.length > 0 ? (
+                          <div
+                            data-testid="launched-run-result-branches"
+                            className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+                          >
+                            <span>
+                              {resultBranchNames.length === 1
+                                ? 'Result branch:'
+                                : 'Result branches:'}
+                            </span>
+                            {resultBranchNames.map((branch) => (
+                              <code
+                                key={branch}
+                                className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                              >
+                                {branch}
+                              </code>
+                            ))}
+                          </div>
                         ) : null}
                       </div>
                     ) : null}

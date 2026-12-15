@@ -41,7 +41,8 @@ use crate::{
     ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
     ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus, ReportFact,
     ReportMeter, ReportTone, ResolvedAgent, RunDetailsResponse, RunEvent,
-    RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunStatus, RunSummary, ScratchFile,
+    RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary,
+    ScratchFile,
     Session, SessionAssetRecord,
     SessionBranch, SessionCard, SessionCommand, SessionEvent, SessionId, SessionStatus,
     SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
@@ -94,6 +95,7 @@ pub fn collect_types() -> Types {
         .register::<StartRunRequest>()
         .register::<StartRunResponse>()
         .register::<CancelRunResponse>()
+        .register::<RunResultBranch>()
         .register::<RunDetailsResponse>()
         .register::<RunEvent>()
         .register::<ApiErrorResponse>()

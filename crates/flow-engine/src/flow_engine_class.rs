@@ -951,7 +951,10 @@ mod tests {
         };
 
         let coordinator = FlowCoordinator::new(
-            CoordinatorConfig { max_concurrency: 2 },
+            CoordinatorConfig {
+                max_concurrency: 2,
+                ..CoordinatorConfig::default()
+            },
             CoordinatorServices {
                 worktree_driver: Arc::new(StubWorktreeDriver {
                     root: tmp.path().to_path_buf(),

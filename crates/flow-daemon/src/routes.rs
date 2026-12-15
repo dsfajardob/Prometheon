@@ -44,7 +44,7 @@ use crate::{
     fs_browse::fs_browse_router,
     lock::DirectoryLock,
     projects_routes::spec002_router,
-    run_manager::{RunManager, RunSubscription, is_terminal_stored_run_event},
+    run_manager::{RunLaunch, RunManager, RunSubscription, is_terminal_stored_run_event},
     sessions_routes::sessions_router,
     workspace_stores::WorkspaceStores,
 };
@@ -645,7 +645,10 @@ async fn start_flow_run(
     let workspace_root = body.and_then(|Json(req)| req.workspace_root);
     let response = state
         .run_manager
-        .start_run_in_workspace(flow, workspace_root)
+        .start_run(RunLaunch::Graph {
+            flow,
+            workspace_root,
+        })
         .await?;
     Ok((StatusCode::ACCEPTED, Json(response)))
 }

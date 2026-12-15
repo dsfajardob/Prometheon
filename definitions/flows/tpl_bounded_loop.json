@@ -212,6 +212,15 @@
       "to_port": "feedback",
       "kind": "Forward",
       "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-loop-body-exit-ws",
+      "from_node": "harness-loop-body",
+      "from_port": "workspace",
+      "to_node": "harness-exit",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
     }
   ]
 }

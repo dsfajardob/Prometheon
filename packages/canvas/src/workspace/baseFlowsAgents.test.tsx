@@ -25,6 +25,7 @@ import type {
   Project,
   ProjectFlowView,
   ProjectSpecSummary,
+  RunDetailsResponse,
   RunHarnessCommandRequest,
   RunId,
   RunProjectFlowRequest,
@@ -819,6 +820,74 @@ describe('FlowsTab & BaseFlowCanvas', () => {
       'terminal-input->slot-branch_b',
       'slot-branch_b->terminal-output',
     ]);
+  });
+
+  it('shows workspace output copy for Git/non-Git folders and fetches finished run result_branches through the given apiClient', async () => {
+    const gitProject = makeProject();
+    const providers = makeProviders();
+    const flows = makeFlowsFixture(gitProject.id, { singleReady: true });
+    const getRunMock = vi
+      .fn<(runId: RunId) => Promise<RunDetailsResponse>>()
+      .mockResolvedValue({
+        summary: {
+          run_id: 'run_89abcdef0123',
+          flow_id: TEST_SINGLE_FLOW_ID,
+          status: 'Succeeded',
+          started_at_ms: 1_760_000_000_000,
+          finished_at_ms: 1_760_000_001_000,
+          total_tokens: { input_tokens: 10, output_tokens: 5 },
+        },
+        nodes: [],
+        result_branches: [
+          {
+            node_id: 'worker',
+            branch: 'prometheon/run-run_89ab',
+            commit: 'abc1234',
+          },
+        ],
+      });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    try {
+      render(
+        <FlowsTab
+          project={gitProject}
+          projectFlows={flows}
+          agents={[makeAgent()]}
+          providers={providers}
+          specs={[]}
+          apiClient={{ getRun: getRunMock }}
+          onAssignSlot={vi.fn()}
+          onRunSingleAgentFlow={vi.fn().mockResolvedValue({
+            run_id: 'run_89abcdef0123',
+            flow_id: TEST_SINGLE_FLOW_ID,
+            status: 'Succeeded',
+          })}
+        />,
+      );
+
+      expect(screen.getByTestId('flows-tab').textContent).toContain(
+        'Git workspaces publish results on a new branch without changing your checkout; non-Git folders write directly to',
+      );
+      expect(screen.getByTestId('flows-tab').textContent).toContain(
+        gitProject.root_path,
+      );
+
+      fireEvent.change(screen.getByTestId('single-agent-brief-input'), {
+        target: { value: 'Ship feature' },
+      });
+      fireEvent.click(screen.getByTestId('run-single-agent-button'));
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId('launched-run-result-branches').textContent,
+        ).toContain('prometheon/run-run_89ab');
+      });
+      expect(getRunMock).toHaveBeenCalledWith('run_89abcdef0123');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
 

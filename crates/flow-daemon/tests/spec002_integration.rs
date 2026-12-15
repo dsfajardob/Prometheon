@@ -166,7 +166,7 @@ async fn send_json<T: DeserializeOwned>(
     Ok((status, parsed))
 }
 
-async fn run_git(cwd: &Path, args: &[&str]) -> TestResult {
+async fn run_git_stdout(cwd: &Path, args: &[&str]) -> TestResult<String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(cwd)
@@ -186,7 +186,11 @@ async fn run_git(cwd: &Path, args: &[&str]) -> TestResult {
         )
         .into());
     }
-    Ok(())
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+async fn run_git(cwd: &Path, args: &[&str]) -> TestResult {
+    run_git_stdout(cwd, args).await.map(|_| ())
 }
 
 async fn init_git_repo(dir: &Path, branch: &str) -> TestResult {
@@ -2264,8 +2268,12 @@ async fn project_run_of_tpl_code_qa_loop_delivers_brief_to_qa_step_without_unren
         .ok_or("missing agent-qa execution snapshot")?;
     assert_eq!(qa_snap.status, NodeRunStatus::Succeeded);
 
-    let qa_deliverable =
-        tokio::fs::read_to_string(project.root_path.join("qa-deliverable.md")).await?;
+    assert!(
+        !project.root_path.join("qa-deliverable.md").exists(),
+        "Git project run must work in its node worktree, never writing into the user's checkout"
+    );
+    let qa_ref = format!("refs/flows/{}/agent-qa/iter_1:qa-deliverable.md", started.run_id);
+    let qa_deliverable = run_git_stdout(&project.root_path, &["show", &qa_ref]).await?;
     assert!(
         qa_deliverable.contains(brief),
         "expected QA step fake CLI to receive run brief, got:\n{qa_deliverable}"
@@ -2288,14 +2296,46 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
         "{\"type\":\"result\",\"result\":\"ok\",\"tests_passed\":true,\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}\n",
     )
     .await?;
+    let bin_dir = tmp.path().join("fake-bin");
+    tokio::fs::create_dir_all(&bin_dir).await?;
+    install_fake_cli_shim(
+        &bin_dir,
+        "codex",
+        &[
+            "--deliverable",
+            "frontend-output.md",
+            "--stream-fixture",
+            &stream_fixture.to_string_lossy(),
+        ],
+    )?;
     let (daemon, project, universal_agent) =
         setup_binding_fixture_daemon(&tmp, "Factory Worker").await?;
     init_git_repo(&project.root_path, "main").await?;
     install_fake_cli_shim(
-        &tmp.path().join("fake-bin"),
+        &bin_dir,
         "claude",
         &["--stream-fixture", &stream_fixture.to_string_lossy()],
     )?;
+    let (_, frontend_agent): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: "Frontend Factory Worker",
+                role: "Frontend Engineer",
+                provider: "Codex",
+                model: "gpt-5.4",
+                effort: None,
+                system_prompt: "Work UI.",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Any,
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
 
     let slot_keys = [
         "agent-architect",
@@ -2309,7 +2349,14 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
     ];
     let slots = slot_keys
         .into_iter()
-        .map(|slot| (slot.to_owned(), universal_agent.id.clone()))
+        .map(|slot| {
+            let chosen = if slot == "agent-frontend-dev" {
+                frontend_agent.id.clone()
+            } else {
+                universal_agent.id.clone()
+            };
+            (slot.to_owned(), chosen)
+        })
         .collect();
     let (bind_status, view): (StatusCode, ProjectFlowView) = send_json(
         &daemon,
@@ -2344,6 +2391,277 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
             .ok_or_else(|| format!("missing execution snapshot for '{slot}'"))?;
         assert_eq!(snap.status, NodeRunStatus::Succeeded, "slot '{slot}'");
     }
+    let published = details
+        .result_branches
+        .as_ref()
+        .ok_or("expected published result branch on software factory run")?;
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].node_id.as_str(), "agent-writer");
+    let writer_output = run_git_stdout(
+        &project.root_path,
+        &["show", &format!("{}:agent-output.md", published[0].branch)],
+    )
+    .await?;
+    let expected_writer_wt = flow_contracts::WorkspacePaths::of(
+        &tokio::fs::canonicalize(&project.root_path).await?,
+    )
+    .run_worktree(&started.run_id, &flow_contracts::NodeId::from("agent-writer"))
+    .ok_or("writer wt")?;
+    assert!(
+        writer_output.contains(&format!("Root path: `{}`", expected_writer_wt.display())),
+        "system prompt Root path must name the node's worktree rather than checkout:\n{writer_output}"
+    );
+    let frontend_merged = run_git_stdout(
+        &project.root_path,
+        &["show", &format!("{}:frontend-output.md", published[0].branch)],
+    )
+    .await?;
+    assert!(frontend_merged.contains("Fake CLI Deliverable (codex)"));
+    assert!(!project.root_path.join("agent-output.md").exists());
+    assert!(!project.root_path.join("frontend-output.md").exists());
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project_system_prompt()
+-> TestResult {
+    use flow_contracts::{
+        EdgeKind, FlowEdge, FlowGraph, FlowId, FlowNode, FlowValue, GitSnapshot, NodeId, NodeKind,
+        NodePosition, PortId, StartRunRequest, default_ports_for_kind, ports,
+    };
+
+    let tmp = TempDir::new()?;
+    let (data_dir, bin_dir, project_dir) = (
+        tmp.path().join("flow-data"),
+        tmp.path().join("fake-bin"),
+        tmp.path().join("direct-proj-ws"),
+    );
+    for dir in [&bin_dir, &project_dir] {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    install_fake_cli_shim(&bin_dir, "claude", &["--deliverable", "agent-output.md"])?;
+    let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
+
+    let (_, project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Direct Run Project".to_owned(),
+            description: String::new(),
+            root_path: project_dir.clone(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+    let (_, project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/projects/{}", project.id),
+        Some(serde_json::to_value(UpdateProjectRequest {
+            name: None,
+            description: None,
+            asset_output_subdir: None,
+            core_instruction: Some("## Global rules\nDIRECT_RUN_PROJECT_RULE\n".to_owned()),
+            linked_folders: None,
+        })?),
+    )
+    .await?;
+
+    let (_, scoped_agent): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: Some(project.id.clone()),
+                name: "Scoped Direct Worker",
+                role: "Engineer",
+                provider: "ClaudeCode",
+                model: "claude-sonnet-4-6",
+                effort: Some("medium"),
+                system_prompt: "SCOPED_AGENT_SYSTEM_PROMPT",
+                main_prompt: "proj={{project.name}} brief={{brief}}",
+                output_contract: OutputContract::Code { check_command: None },
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+
+    let mk_node = |id: &str, kind: NodeKind| {
+        let (inputs, outputs) = default_ports_for_kind(&kind);
+        FlowNode {
+            id: NodeId::from(id),
+            label: id.to_owned(),
+            position: NodePosition { x: 0.0, y: 0.0 },
+            kind,
+            inputs,
+            outputs,
+            ui_meta: None,
+        }
+    };
+    let flow = FlowGraph {
+        id: FlowId::from("flw_direct_proj"),
+        name: "Direct Project Flow".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            mk_node("node_start", NodeKind::Start {}),
+            mk_node(
+                "in_ws",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(GitSnapshot {
+                        repo_root: project.root_path.clone(),
+                        commit_sha: String::new(),
+                        hidden_ref: String::new(),
+                        diff_asset: None,
+                    }),
+                },
+            ),
+            mk_node("in_brief", NodeKind::Input { value: FlowValue::Text("DIRECT_BRIEF_PAYLOAD".to_owned()) }),
+            mk_node(
+                "slot_worker",
+                NodeKind::Agent {
+                    agent_id: None,
+                    overrides: None,
+                    output_globs: Vec::new(),
+                    required_output: None,
+                },
+            ),
+            mk_node("node_end", NodeKind::End {}),
+        ],
+        edges: vec![FlowEdge {
+            id: "e1".to_owned(),
+            source_node: NodeId::from("node_start"),
+            source_port: PortId::from(ports::START_OUT),
+            target_node: NodeId::from("slot_worker"),
+            target_port: PortId::from(ports::HARNESS_IN_PROMPT),
+            kind: EdgeKind::Forward,
+            interaction: None,
+        }],
+        ui_meta: None,
+    };
+    let (put_st, _): (StatusCode, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw_direct_proj",
+        Some(serde_json::to_value(&flow)?),
+    )
+    .await?;
+    assert_eq!(put_st, StatusCode::OK);
+
+    // Assign the project-scoped agent to `slot_worker` on the project, and add an uncached CLI binary
+    // to confirm run start reads `provider_cache` rather than re-probing host CLIs.
+    let (bind_st, _): (StatusCode, ProjectFlowView) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/projects/{}/flows/flw_direct_proj", project.id),
+        Some(serde_json::to_value(UpdateFlowBindingRequest {
+            slot_assignments: HashMap::from([(
+                "slot_worker".to_owned(),
+                scoped_agent.id.clone(),
+            )]),
+        })?),
+    )
+    .await?;
+    assert_eq!(bind_st, StatusCode::OK);
+
+    // Clear provider cache entry for Codex after install by resetting cache to ClaudeCode-only snapshot,
+    // then install codex on disk: starting runs on either route must NOT re-probe codex into cache.
+    let (_, before_providers): (StatusCode, Vec<DetectedProvider>) =
+        send_json(&daemon, Method::GET, "/api/providers", None).await?;
+    assert!(before_providers.iter().any(|p| p.id.as_str() == "Codex" && !p.installed));
+    install_fake_cli_shim(&bin_dir, "codex", &[])?;
+
+    let (run_st, started): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw_direct_proj/runs",
+        Some(serde_json::to_value(StartRunRequest {
+            workspace_root: Some(project.root_path.clone()),
+        })?),
+    )
+    .await?;
+    assert_eq!(run_st, StatusCode::ACCEPTED);
+    let details =
+        poll_run_until_terminal(&daemon, started.run_id.as_str(), Duration::from_secs(15)).await?;
+    assert_eq!(details.summary.status, RunStatus::Succeeded);
+
+    let (_, after_providers): (StatusCode, Vec<DetectedProvider>) =
+        send_json(&daemon, Method::GET, "/api/providers", None).await?;
+    assert!(
+        after_providers.iter().any(|p| p.id.as_str() == "Codex" && !p.installed),
+        "starting a run must use provider_cache without re-probing CLIs"
+    );
+
+    let deliverable = tokio::fs::read_to_string(project.root_path.join("agent-output.md")).await?;
+    assert!(deliverable.contains("SCOPED_AGENT_SYSTEM_PROMPT"), "{deliverable}");
+    assert!(deliverable.contains("DIRECT_RUN_PROJECT_RULE"), "{deliverable}");
+    assert!(deliverable.contains("## Project Folders"), "{deliverable}");
+    assert!(deliverable.contains("proj=Direct Run Project brief=DIRECT_BRIEF_PAYLOAD"), "{deliverable}");
+
+    // Project run route restores `root_path` field errors (`folder_not_writable`, `invalid_directory`).
+    let _: (StatusCode, ProjectFlowView) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/projects/{}/flows/flw_single_agent", project.id),
+        Some(serde_json::to_value(UpdateFlowBindingRequest {
+            slot_assignments: HashMap::from([(
+                "worker".to_owned(),
+                scoped_agent.id,
+            )]),
+        })?),
+    )
+    .await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&project.root_path, std::fs::Permissions::from_mode(0o555))?;
+        let (ro_st, ro_err): (StatusCode, ApiErrorEnvelope) = send_json(
+            &daemon,
+            Method::POST,
+            &format!("/api/projects/{}/flows/flw_single_agent/runs", project.id),
+            Some(serde_json::to_value(RunProjectFlowRequest {
+                brief: "readonly test".to_owned(),
+                spec_id: None,
+            })?),
+        )
+        .await?;
+        std::fs::set_permissions(&project.root_path, std::fs::Permissions::from_mode(0o755))?;
+        assert_eq!(ro_st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            ro_err
+                .fields
+                .iter()
+                .any(|f| f.field == "root_path" && f.code == "folder_not_writable"),
+            "expected folder_not_writable on root_path, got: {ro_err:?}"
+        );
+    }
+
+    sqlx::query("UPDATE workspaces SET root_path = 'relative/not-abs' WHERE id = ?1")
+        .bind(project.id.as_str())
+        .execute(daemon.state().db.pool())
+        .await?;
+    let (rel_st, rel_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/flows/flw_single_agent/runs", project.id),
+        Some(serde_json::to_value(RunProjectFlowRequest {
+            brief: "relative root test".to_owned(),
+            spec_id: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(rel_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        rel_err
+            .fields
+            .iter()
+            .any(|f| f.field == "root_path" && f.code == "invalid_directory"),
+        "expected invalid_directory on root_path, got: {rel_err:?}"
+    );
 
     daemon.shutdown().await;
     Ok(())

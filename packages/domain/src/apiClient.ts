@@ -38,6 +38,7 @@ import type {
   RunDetailsResponse,
   RunEvent,
   RunId,
+  RunResultBranch,
   RunStatus,
   RunSummary,
   StartRunRequest,
@@ -1224,8 +1225,28 @@ function parseNodeExecutionSnapshot(
   };
 }
 
+function parseRunResultBranch(value: unknown, field: string): RunResultBranch {
+  const rec = expectRecord(value, field);
+  return {
+    node_id: expectString(rec.node_id, `${field}.node_id`),
+    branch: expectString(rec.branch, `${field}.branch`),
+    commit: expectString(rec.commit, `${field}.commit`),
+  };
+}
+
 function parseRunDetailsResponse(value: unknown): RunDetailsResponse {
   const rec = expectRecord(value, 'RunDetailsResponse');
+  const rawBranches = rec.result_branches;
+  const resultBranches =
+    rawBranches === undefined || rawBranches === null
+      ? null
+      : expectArray(rawBranches, 'RunDetailsResponse.result_branches').map(
+          (item, idx) =>
+            parseRunResultBranch(
+              item,
+              `RunDetailsResponse.result_branches[${String(idx)}]`,
+            ),
+        );
   return {
     summary: parseRunSummary(rec.summary, 'RunDetailsResponse.summary'),
     nodes: expectArray(rec.nodes, 'RunDetailsResponse.nodes').map((item, idx) =>
@@ -1234,6 +1255,7 @@ function parseRunDetailsResponse(value: unknown): RunDetailsResponse {
         `RunDetailsResponse.nodes[${String(idx)}]`,
       ),
     ),
+    ...(resultBranches !== null ? { result_branches: resultBranches } : {}),
   };
 }
 

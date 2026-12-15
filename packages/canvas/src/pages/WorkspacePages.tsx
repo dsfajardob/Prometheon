@@ -46,6 +46,7 @@ import { getOfflineBundledAgents } from '../offlineDefinitions';
 import type {
   AppPage,
   AttentionResolutionDecision,
+  FlowApiClient,
   HarnessConfigApiClient,
   ProjectEntry,
   ProjectWorkspaceTab,
@@ -81,6 +82,7 @@ export interface WorkspacePagesProps {
   readonly activePage: Exclude<AppPage, 'flows'>;
   readonly activeProject: ProjectEntry | undefined;
   readonly savedFlows: readonly FlowSummary[];
+  readonly apiClient?: FlowApiClient | undefined;
   readonly spec002Client: Spec002ApiClient;
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
@@ -113,6 +115,7 @@ export interface WorkspacePagesProps {
 }
 
 function HomePage(props: {
+  readonly apiClient?: FlowApiClient | undefined;
   readonly spec002Client: Spec002ApiClient;
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
@@ -141,6 +144,7 @@ function HomePage(props: {
   readonly onOpenNewSessionModal?: (() => void) | undefined;
 }): ReactElement {
   const {
+    apiClient,
     spec002Client,
     spec003Client,
     harnessClient,
@@ -378,6 +382,7 @@ function HomePage(props: {
           onBrowseDirectory={onBrowseDirectory}
           onCheckDirectory={onCheckDirectory}
           onCreateDirectory={onCreateDirectory}
+          apiClient={apiClient}
           harnessClient={harnessClient}
         />
       </div>
@@ -1166,6 +1171,7 @@ function LibraryPage(props: {
 export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
   const {
     activePage,
+    apiClient,
     spec002Client,
     spec003Client,
     harnessClient,
@@ -1185,6 +1191,7 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
     case 'home':
       return (
         <HomePage
+          apiClient={apiClient}
           spec002Client={spec002Client}
           spec003Client={spec003Client}
           harnessClient={harnessClient}

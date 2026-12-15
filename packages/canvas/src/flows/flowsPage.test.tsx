@@ -1776,7 +1776,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     ).toBe('In 2 steps');
 
     // Step-Output-Aware Wireless Data Portals:
-    // - Entry Inputs frame contains Workspace ("Feeds 4") and Product Brief
+    // - Entry Inputs frame contains Workspace ("Feeds 1") and Product Brief
     // - Cards with both Data inputs & Can talk show compact "⇥ N" counts; cards with only Data inputs (PM) show names directly
     expect(
       within(canvas).getByTestId('flow-entry-inputs-container').textContent,
@@ -1784,11 +1784,11 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     const workspaceFeedsBar = within(canvas).getByTestId(
       'node-data-feeds-bar-input-workspace',
     );
-    expect(workspaceFeedsBar.textContent).toContain('Feeds 4');
+    expect(workspaceFeedsBar.textContent).toContain('Feeds 1');
+    expect(workspaceFeedsBar.textContent).toContain('Architect');
     expect(
-      within(canvas).getByTestId('node-data-feeds-trigger-input-workspace')
-        .textContent,
-    ).toBe('+3');
+      within(canvas).getByTestId('node-data-feeds-trigger-input-workspace'),
+    ).toBeTruthy();
 
     expect(
       within(canvas).getByTestId('node-data-in-trigger-agent-architect')
@@ -1797,11 +1797,11 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(
       within(canvas).getByTestId('node-data-in-trigger-agent-backend-dev')
         .textContent,
-    ).toBe('⇥ 2');
+    ).toBe('⇥ 1');
     expect(
       within(canvas).getByTestId('node-data-in-trigger-agent-frontend-dev')
         .textContent,
-    ).toBe('⇥ 2');
+    ).toBe('⇥ 1');
     expect(
       within(canvas).getByTestId('node-data-in-trigger-agent-writer')
         .textContent,
@@ -1860,7 +1860,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(
       within(canvas).getByTestId('node-data-feeds-bar-input-workspace')
         .textContent,
-    ).toContain('Feeds 5');
+    ).toContain('Feeds 2');
     fireEvent.click(screen.getByTestId('flow-canvas-undo'));
     expect(
       within(canvas).getByTestId('node-data-in-source-agent-pm-agent-architect')
@@ -1869,7 +1869,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(
       within(canvas).getByTestId('node-data-feeds-bar-input-workspace')
         .textContent,
-    ).toContain('Feeds 4');
+    ).toContain('Feeds 1');
 
     // 5. Obsolete "Data wires" HUD toggle button is removed
     expect(
@@ -1933,7 +1933,10 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     ).toBe(false);
     // Inner-loop edges remain visible inside dev-loop
     expect(
-      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-backend-qa'),
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-ws-frontend'),
+    ).toBe(true);
+    expect(
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-frontend-qa'),
     ).toBe(true);
     expect(
       readableTopology.rfEdges.some((e) => e.id === 'edge-sf-qa-loopback'),
@@ -2017,10 +2020,10 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       heatMode: 'none',
       registry: createDefaultPluginRegistry(),
     });
-    const qaEdge = executingTopology.rfEdges.find(
-      (e) => e.id === 'edge-sf-backend-qa',
+    const wsEdge = executingTopology.rfEdges.find(
+      (e) => e.id === 'edge-sf-ws-frontend',
     );
-    expect(qaEdge?.className).toContain('prometheon-edge-executing');
+    expect(wsEdge?.className).toContain('prometheon-edge-executing');
   });
 
   it('10) supports HUD zoom/undo/theme controls, Quick Add core nodes & keyboard nav, node duplication, focus-guarded shortcuts, empty onboarding, and safe multi-node deletion confirmation', async () => {
