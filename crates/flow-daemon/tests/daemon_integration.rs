@@ -757,12 +757,17 @@ async fn flow_crud_roundtrip_sqlite_wal_health_and_spa_fallback() -> TestResult 
 #[tokio::test]
 async fn asset_endpoint_serves_immutable_cache_and_http_range_206() -> TestResult {
     let tmp = TempDir::new()?;
-    let daemon = start_test_daemon(tmp.path(), None).await?;
+    let data_dir = tmp.path().join("data");
+    let workspace_dir = tmp.path().join("workspace");
+    tokio::fs::create_dir_all(&workspace_dir).await?;
+    let daemon = start_test_daemon(&data_dir, None).await?;
 
     let payload = b"0123456789abcdef";
     let handle: AssetHandle = daemon
         .state()
-        .asset_store
+        .run_manager
+        .asset_store_for_workspace(&workspace_dir)
+        .await?
         .put_bytes(
             payload,
             "sample.txt",
@@ -771,6 +776,16 @@ async fn asset_endpoint_serves_immutable_cache_and_http_range_206() -> TestResul
             &NodeId::from("producer_node"),
         )
         .await?;
+
+    let hash_str = handle.hash.as_str();
+    let expected_blob = flow_contracts::WorkspacePaths::of(&workspace_dir)
+        .assets
+        .join("blobs")
+        .join(&hash_str[0..2])
+        .join(&hash_str[2..4])
+        .join(hash_str);
+    assert!(expected_blob.is_file(), "blob must live in <workspace>/.prometheon/assets/blobs");
+    assert!(!data_dir.join("cas").exists(), "no cas folder may be created in data_dir");
 
     // Full GET over oneshot
     let (full_status, full_headers, full_body) = send_request(
@@ -1043,11 +1058,13 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
     assert!(!repo_dir.join("branch_a.txt").exists());
     assert!(!repo_dir.join("branch_b.txt").exists());
 
-    // Verify zero lingering worktree leases and no run/worktree folders under data_dir
+    // Verify zero lingering worktree leases and no run/worktree/cas folders under data_dir
     assert!(list_leases_for_run(daemon.state().db.pool(), &run_id).await?.is_empty());
     assert!(
-        !data_dir.join("runs").exists() && !data_dir.join("worktrees").exists(),
-        "run scratch, logs, and worktrees must live in the workspace, never under data_dir"
+        !data_dir.join("runs").exists()
+            && !data_dir.join("worktrees").exists()
+            && !data_dir.join("cas").exists(),
+        "run scratch, logs, worktrees, and assets must live in the workspace, never under data_dir"
     );
 
     // Fetch diff patch & sealed log asset over GET /api/assets/{hash}
@@ -1165,6 +1182,20 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
             ..
         })
     ));
+
+    // Asset routes still resolve workspace blobs after daemon restart without creating data_dir/cas
+    let (restarted_art_status, _, restarted_art_bytes) = send_request(
+        &restarted,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/assets/{}", captured_asset_a.hash))
+            .header(header::HOST, restarted.addr().to_string())
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(restarted_art_status, StatusCode::OK);
+    assert_eq!(restarted_art_bytes, b"artifact payload A");
+    assert!(!data_dir.join("cas").exists());
 
     restarted.shutdown().await;
     Ok(())
@@ -1763,8 +1794,10 @@ async fn run_places_worktrees_scratch_and_logs_in_workspace_and_writes_nothing_t
         })
     ));
     assert!(
-        !data_dir.join("runs").exists() && !data_dir.join("worktrees").exists(),
-        "no run scratch, logs, or worktrees may be written under data_dir"
+        !data_dir.join("runs").exists()
+            && !data_dir.join("worktrees").exists()
+            && !data_dir.join("cas").exists(),
+        "no run scratch, logs, worktrees, or cas blobs may be written under data_dir"
     );
 
     let worker_id = NodeId::from("worker");
@@ -1773,12 +1806,121 @@ async fn run_places_worktrees_scratch_and_logs_in_workspace_and_writes_nothing_t
     assert!(scratch_dir.is_dir());
     assert!(tokio::fs::read_to_string(&log_file).await?.contains("[fake-harness] prompt: check-ws"));
 
+    let (details_st, details): (StatusCode, RunDetailsResponse) =
+        send_json(&daemon, Method::GET, &format!("/api/runs/{}", started.run_id), None).await?;
+    assert_eq!(details_st, StatusCode::OK);
+    let worker_snap = find_node(&details, "worker")?;
+    let log_asset = worker_snap.log_asset.as_ref().ok_or("missing sealed log asset")?;
+    let Some(FlowValue::Workspace(ws_out)) = worker_snap.outputs.get(&PortId::from(ports::HARNESS_OUT_WORKSPACE)) else {
+        return Err("missing worker workspace output".into());
+    };
+    let diff_asset = ws_out.diff_asset.as_ref().ok_or("missing diff asset")?;
+    for hash in [&log_asset.hash, &diff_asset.hash] {
+        let h = hash.as_str();
+        assert!(ws_paths.assets.join("blobs").join(&h[0..2]).join(&h[2..4]).join(h).is_file());
+        let (st, _, _) = send_request(
+            &daemon,
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/assets/{h}"))
+                .header(header::HOST, daemon.addr().to_string())
+                .body(Body::empty())?,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+    }
+
     let ref_name = format!("refs/flows/{}/worker/iter_1", started.run_id);
     assert_eq!(run_git(&snap.repo_root, &["show", &format!("{ref_name}:touched.txt")]).await?, "workspace-ok\n");
     assert!(!snap.repo_root.join(".gitignore").exists());
     let exclude = tokio::fs::read_to_string(snap.repo_root.join(".git/info/exclude")).await?;
     assert_eq!(exclude.lines().filter(|l| *l == WORKSPACE_GIT_EXCLUDE_LINE).count(), 1);
     assert!(run_git(&snap.repo_root, &["status", "--porcelain"]).await?.trim().is_empty());
+    assert!(!data_dir.join("cas").exists());
+    daemon.shutdown().await;
+    Ok(())
+}
+
+fn encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(*byte));
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn asset_routes_resolve_blobs_by_workspace_and_hash() -> TestResult {
+    use flow_contracts::WorkspacePaths;
+
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let ws_a = tmp.path().join("ws-a");
+    let ws_b = tmp.path().join("ws-b");
+    let unknown_ws = tmp.path().join("unknown-ws");
+    for dir in [&ws_a, &ws_b, &unknown_ws] {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+
+    let daemon = start_test_daemon(&data_dir, None).await?;
+    let blob_a = daemon
+        .state()
+        .run_manager
+        .asset_store_for_workspace(&ws_a)
+        .await?
+        .put_bytes(b"blob-from-a", "a.txt", AssetKind::Text, "text/plain", &NodeId::from("n_a"))
+        .await?;
+    let blob_b = daemon
+        .state()
+        .run_manager
+        .asset_store_for_workspace(&ws_b)
+        .await?
+        .put_bytes(b"blob-from-b", "b.txt", AssetKind::Text, "text/plain", &NodeId::from("n_b"))
+        .await?;
+
+    for (ws, hash) in [(&ws_a, &blob_a.hash), (&ws_b, &blob_b.hash)] {
+        let h = hash.as_str();
+        assert!(WorkspacePaths::of(ws).assets.join("blobs").join(&h[0..2]).join(&h[2..4]).join(h).is_file());
+    }
+    assert!(!data_dir.join("cas").exists());
+
+    let qa = encode_query_component(&ws_a.to_string_lossy());
+    let qb = encode_query_component(&ws_b.to_string_lossy());
+    let qu = encode_query_component(&unknown_ws.to_string_lossy());
+
+    let cases: [(&str, String, StatusCode, Option<&[u8]>); 8] = [
+        ("hash_a default", format!("/api/assets/{}", blob_a.hash), StatusCode::OK, Some(b"blob-from-a")),
+        ("hash_b default", format!("/api/assets/{}", blob_b.hash), StatusCode::OK, Some(b"blob-from-b")),
+        ("hash_a in ws_a", format!("/api/assets/{}?workspace={qa}", blob_a.hash), StatusCode::OK, Some(b"blob-from-a")),
+        ("hash_a in ws_b", format!("/api/assets/{}?workspace={qb}", blob_a.hash), StatusCode::NOT_FOUND, None),
+        ("hash_b in ws_b", format!("/api/assets/{}?workspace={qb}", blob_b.hash), StatusCode::OK, Some(b"blob-from-b")),
+        ("hash_b in ws_a", format!("/api/assets/{}?workspace={qa}", blob_b.hash), StatusCode::NOT_FOUND, None),
+        ("unknown workspace", format!("/api/assets/{}?workspace={qu}", blob_a.hash), StatusCode::NOT_FOUND, None),
+        ("relative workspace", format!("/api/assets/{}?workspace=relative%2Fdir", blob_a.hash), StatusCode::BAD_REQUEST, None),
+    ];
+
+    for (label, uri, expected_status, expected_body) in cases {
+        let (status, _, body) = send_request(
+            &daemon,
+            Request::builder()
+                .method(Method::GET)
+                .uri(&uri)
+                .header(header::HOST, daemon.addr().to_string())
+                .body(Body::empty())?,
+        )
+        .await?;
+        assert_eq!(status, expected_status, "case '{label}' ({uri})");
+        if let Some(expected) = expected_body {
+            assert_eq!(body.as_slice(), expected, "case '{label}' body");
+        }
+    }
+
+    assert!(!data_dir.join("cas").exists());
     daemon.shutdown().await;
     Ok(())
 }

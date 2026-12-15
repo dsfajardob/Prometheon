@@ -101,8 +101,9 @@ async fn create_wal_sqlite_pool(db_path: &Path) -> TestResult<SqlitePool> {
 
 #[tokio::test]
 async fn cas_put_dedup_readonly_open_materialize_and_validation() -> TestResult {
-    let data_dir = TempDir::new()?;
-    let store = FsAssetStore::new(data_dir.path());
+    let workspace_dir = TempDir::new()?;
+    let assets_root = WorkspacePaths::of(workspace_dir.path()).assets;
+    let store = FsAssetStore::new(&assets_root);
     let producer = NodeId::from("producer_node");
 
     let payload = b"immutable content-addressed payload\nline two\n";
@@ -132,21 +133,21 @@ async fn cas_put_dedup_readonly_open_materialize_and_validation() -> TestResult 
     assert_eq!(c2?.hash, handle_file.hash);
     assert_eq!(c3?.hash, handle_file.hash);
 
-    // Verify sharded blob path layout: {data_dir}/cas/blobs/{h[0..2]}/{h[2..4]}/{hash}
+    // Verify sharded blob path layout: <workspace>/.prometheon/assets/blobs/{h[0..2]}/{h[2..4]}/{hash}
     let blob_path = store.blob_path(&handle_file.hash)?;
     let hash_str = handle_file.hash.as_str();
-    let expected_path = data_dir
-        .path()
-        .join("cas")
+    let expected_path = assets_root
         .join("blobs")
         .join(&hash_str[0..2])
         .join(&hash_str[2..4])
         .join(hash_str);
     assert_eq!(blob_path, expected_path);
     assert!(blob_path.is_file());
+    assert!(!assets_root.join("cas").exists());
+    assert!(!workspace_dir.path().join("cas").exists());
 
     // Staging tmp directory should contain zero leftover temp files.
-    let tmp_dir = data_dir.path().join("cas").join("tmp");
+    let tmp_dir = assets_root.join("tmp");
     if tokio::fs::try_exists(&tmp_dir).await? {
         let mut entries = tokio::fs::read_dir(&tmp_dir).await?;
         assert!(entries.next_entry().await?.is_none());
@@ -272,7 +273,8 @@ async fn parallel_worktree_isolation_and_hidden_ref_checkpoints() -> TestResult 
     let base_snapshot = init_temp_git_repo(repo_dir.path()).await?;
 
     let pool = create_wal_sqlite_pool(&data_dir.path().join("flow.db")).await?;
-    let store = Arc::new(FsAssetStore::new(data_dir.path()));
+    let ws_paths = WorkspacePaths::of(repo_dir.path());
+    let store = Arc::new(FsAssetStore::new(&ws_paths.assets));
     let driver = Arc::new(GitWorktreeDriver::new(
         pool.clone(),
         Arc::clone(&store) as Arc<dyn AssetStore>,
@@ -282,7 +284,6 @@ async fn parallel_worktree_isolation_and_hidden_ref_checkpoints() -> TestResult 
     let node_a = NodeId::from("branch_a");
     let node_b = NodeId::from("branch_b");
 
-    let ws_paths = WorkspacePaths::of(repo_dir.path());
     let dest_a = ws_paths
         .run_worktree(&run_id, &node_a)
         .ok_or("invalid worktree path for branch_a")?;
@@ -370,6 +371,7 @@ async fn parallel_worktree_isolation_and_hidden_ref_checkpoints() -> TestResult 
     let diff_b_text = tokio::fs::read_to_string(store.blob_path(&diff_b.hash)?).await?;
     assert!(diff_a_text.contains("+    101"));
     assert!(diff_b_text.contains("+    202"));
+    assert!(!data_dir.path().join("cas").exists());
 
     // Source repository branches and working tree MUST remain completely untouched.
     let branches =
@@ -413,7 +415,8 @@ async fn checkpoint_and_rollback_restores_exact_iteration_state() -> TestResult 
     let base_snapshot = init_temp_git_repo(repo_dir.path()).await?;
 
     let pool = create_wal_sqlite_pool(&data_dir.path().join("flow.db")).await?;
-    let store: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(data_dir.path()));
+    let ws_paths = WorkspacePaths::of(repo_dir.path());
+    let store: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(&ws_paths.assets));
     let driver = GitWorktreeDriver::new(pool, store);
 
     let run_id = RunId::from("run_rollback");
@@ -425,7 +428,7 @@ async fn checkpoint_and_rollback_restores_exact_iteration_state() -> TestResult 
         hidden_ref: String::new(),
         diff_asset: None,
     };
-    let dest = WorkspacePaths::of(repo_dir.path())
+    let dest = ws_paths
         .run_worktree(&run_id, &node_id)
         .ok_or("invalid worktree path")?;
     let wt = driver
@@ -481,7 +484,8 @@ async fn lease_persistence_release_and_prune_expired_leases() -> TestResult {
     // Schema initialization must be idempotent.
     init_worktree_leases_schema(&pool).await?;
 
-    let store: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(data_dir.path()));
+    let ws_paths = WorkspacePaths::of(repo_dir.path());
+    let store: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(&ws_paths.assets));
     let driver = GitWorktreeDriver::new(pool.clone(), store).with_lease_ttl_ms(60_000);
 
     let run_id = RunId::from("run_leases");
@@ -490,7 +494,6 @@ async fn lease_persistence_release_and_prune_expired_leases() -> TestResult {
     let node_c = NodeId::from("node_c");
     let node_keep = NodeId::from("node_keep");
 
-    let ws_paths = WorkspacePaths::of(repo_dir.path());
     let dest_for = |node: &NodeId| -> TestResult<PathBuf> {
         Ok(ws_paths
             .run_worktree(&run_id, node)

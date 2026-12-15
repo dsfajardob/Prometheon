@@ -9,7 +9,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{
-        Path as AxumPath, Request, State,
+        Path as AxumPath, Query, Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{
@@ -21,14 +21,13 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    ApiErrorResponse, AssetStore, Blake3Hash, CancelRunResponse, CliProviderDetector,
-    DetectedProvider, FlowGraph, FlowId, FlowSummary, RunDetailsResponse, RunEvent, RunId,
-    StartRunResponse,
+    ApiErrorResponse, Blake3Hash, CancelRunResponse, CliProviderDetector, DetectedProvider,
+    FlowGraph, FlowId, FlowSummary, RunDetailsResponse, RunEvent, RunId, StartRunResponse,
 };
 use flow_engine::validate_flow;
 use flow_git_cas::validate_blake3_hash;
 use futures_util::{SinkExt, StreamExt};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast::error::RecvError, watch};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
@@ -40,7 +39,7 @@ use tower_http::{
 
 use crate::{
     agent_configs::harness_templates_router,
-    db::{DaemonDb, PersistingAssetStore},
+    db::DaemonDb,
     error::DaemonError,
     flow_configs::{delete_flow_handler, flow_configs_router, sync_flow_config_file_on_disk},
     fs_browse::fs_browse_router,
@@ -496,7 +495,6 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub db: DaemonDb,
     pub dir_lock: Arc<DirectoryLock>,
-    pub asset_store: Arc<PersistingAssetStore>,
     pub run_manager: Arc<RunManager>,
     pub provider_detector: Arc<dyn CliProviderDetector>,
     pub provider_cache: ProviderCache,
@@ -793,15 +791,25 @@ where
     }
 }
 
+#[derive(Deserialize)]
+struct AssetQuery {
+    workspace: Option<String>,
+}
+
 async fn get_asset(
     State(state): State<AppState>,
     AxumPath(hash): AxumPath<String>,
+    Query(query): Query<AssetQuery>,
     req: Request<Body>,
 ) -> Result<Response, DaemonError> {
     let blake3_hash = Blake3Hash::new(hash);
     validate_blake3_hash(&blake3_hash)?;
 
-    let blob_path = state.asset_store.blob_path(&blake3_hash)?;
+    let workspace_filter = query.workspace.as_deref().map(Path::new);
+    let blob_path = state
+        .run_manager
+        .resolve_asset_blob_path(&blake3_hash, workspace_filter)
+        .await?;
     let metadata = state.db.get_asset_metadata(&blake3_hash).await?;
 
     let serve_result = ServeFile::new(&blob_path).oneshot(req).await;
