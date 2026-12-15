@@ -370,6 +370,9 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         harness_class: None,
         config_file_path: None,
         capabilities: None,
+        context_mode: None,
+        env_names: None,
+        sort_index: None,
     };
 
     let create_req = CreateAgentProfileRequest {
@@ -435,6 +438,9 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         harness_class: None,
         config_file_path: None,
         capabilities: None,
+        context_mode: None,
+        env_names: None,
+        sort_index: None,
     };
 
     let update_req = UpdateAgentProfileRequest {

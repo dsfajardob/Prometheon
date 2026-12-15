@@ -45,6 +45,8 @@ export type AgentConfigFile = {
 	env_names?: string[] | null,
 	/**  Position in lists. Files without it follow, ordered by id. */
 	sort_index?: number | null,
+	/**  Whether the agent may write notes to the project brain. Defaults to false when omitted. */
+	brain_write?: boolean | null,
 };
 
 export type AgentConfigFileDocument = {
@@ -186,6 +188,9 @@ export type AgentUiMetadata = {
 	harness_class?: string | null,
 	config_file_path?: string | null,
 	capabilities?: string[] | null,
+	context_mode?: ContextMode | null,
+	env_names?: string[] | null,
+	sort_index?: number | null,
 };
 
 export type AgentUsageReference = {
@@ -206,6 +211,22 @@ export type ApiErrorResponse = {
 	message: string,
 	validation_errors: ValidationError[],
 	fields?: FieldValidationError[] | null,
+};
+
+export type AppSettings = {
+	/**  The harness that plans and coordinates when a flow does not name one. */
+	default_orchestrator_harness?: HarnessId | null,
+	/**
+	 *  The folder under which the folder picker proposes new workspaces. The user's own folder:
+	 *  the app writes nothing there by itself.
+	 */
+	workspace_root?: string | null,
+	/**  How many cards run at once when a flow does not say. At least 1. */
+	default_max_parallel_cards?: number | null,
+	/**  A folder of skills the user keeps on this computer, read in place. */
+	skill_library_path?: string | null,
+	/**  The check command for code outputs kept from older settings files. Empty by default. */
+	legacy_code_check_command?: string | null,
 };
 
 export type AssetHandle = {
@@ -391,6 +412,15 @@ export type CreateSessionTurnInput = {
 export type CutRunReason = "user_stop" | "pause" | "timeout" | "token_budget" | "quota" | 
 /**  Its result is no longer wanted (the work was sent back or restarted). */
 "superseded" | "shutdown";
+
+export type DataFieldDef = {
+	name: string,
+	field_type: DataFieldType,
+	required?: boolean,
+	description?: string | null,
+};
+
+export type DataFieldType = "number" | "text" | "yes_no" | "list" | "object" | "date_time";
 
 export type DataPredicate = ({ Equals: {
 	port: PortId,
@@ -1176,7 +1206,7 @@ export type OutputCheckResult = {
 	findings: OutputFinding[],
 };
 
-export type OutputContract = { kind: "any" } | { kind: "text"; expected_files: string[] } | { kind: "code"; check_command?: string | null } | { kind: "data"; json_schema?: Value | null } | { kind: "verdict" } | { kind: "asset"; accepted_mimes: string[] } | { kind: "cards"; placeholder_note?: string | null };
+export type OutputContract = { kind: "any" } | { kind: "text"; expected_files: string[] } | { kind: "code"; check_command?: string | null } | { kind: "data"; json_schema?: Value | null; fields?: DataFieldDef[] | null } | { kind: "verdict" } | { kind: "asset"; accepted_mimes: string[] } | { kind: "cards"; placeholder_note?: string | null };
 
 /**
  *  Facts about a submitted output that only I/O can gather. The daemon collects them; the

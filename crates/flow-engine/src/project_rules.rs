@@ -422,6 +422,10 @@ pub fn validate_agent_profile_fields(
         | OutputContract::Cards { .. } => {}
     }
 
+    errors.extend(crate::agent_profile_rules::validate_output_contract(
+        output_contract,
+    ));
+
     errors
 }
 
@@ -1446,7 +1450,10 @@ mod tests {
                 main_prompt: String::new(),
                 tools: default_tools(),
             },
-            &OutputContract::Data { json_schema: None },
+            &OutputContract::Data {
+                json_schema: None,
+                fields: None,
+            },
             &providers,
         );
         assert!(custom_model_ok.is_empty());
