@@ -635,6 +635,7 @@ Kept 1 of 6. Epic page: `product-decomposition/epics/EPC-022 Assisted oversight/
 | D-037 | The contracts feature of E00 defines the cross-cutting schema only. Schema that belongs to one feature (program agents, data-output fields, code / gate / router / sub-flow nodes, talk rules, custom-flow rules, step checks) is added by the contract task of that feature, additively. | Avoids speculative types; HC7. |
 | D-038 | Who may change contracts: a sub-agent may add wire types, optional fields (`serde(default, skip_serializing_if)`) and trait methods that have a default. Changing or removing an existing trait method or required field is an orchestrator decision: the sub-agent reports it as an open question and does not do it. | Keeps the interfaces stable while 500 tasks build on them. |
 | D-039 | The planners' questions are answered in §5.1. A task that repeats something already built (checked against its acceptance items before dispatch) is skipped and marked done. | Phase 1, stage 2. |
+| D-040 | Every brief carries a size budget (about 400 changed lines of code and 150 of tests) and a build-less rule: the smallest thing that meets the acceptance items, existing helpers and dependencies first, one test per acceptance item. A task that passes the budget must say why. | In the first six sub-agent tasks the main review finding was over-building: 1,640 lines for an Origin check, a second test-only execution path, 2,300 lines for three output renderers. Each cost a fix round. |
 
 ### 5.1 Answers to the planners' questions
 
