@@ -27,7 +27,6 @@ import type {
 } from '@prometheon/contracts';
 import {
   Spec002ApiError,
-  buildAgentConfigFileDocument,
   createStarterAgents,
   defaultDefinitionRegistry,
   deriveEndTerminationTurnId,
@@ -35,7 +34,6 @@ import {
   findBuiltInFlowGraphTemplate,
   getLoopParentMap,
   listBuiltInFlowGraphTemplates,
-  listCliHarnessClasses,
   parseFlowConfigFile,
   turnRoundFlowEngine,
   useAgentRosterStore,
@@ -44,6 +42,10 @@ import {
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
+import {
+  makeHarnessOverviewsFromDefinitions,
+  makeMockAgentConfigDocument,
+} from '@prometheon/domain/testing';
 import type {
   FlowApiClient,
   HarnessConfigApiClient,
@@ -233,7 +235,7 @@ function createMockHarnessClient(
       if (target === undefined) {
         throw new Error(`Unknown agent ${agentId}`);
       }
-      const doc = buildAgentConfigFileDocument(target);
+      const doc = makeMockAgentConfigDocument(target);
       if (doc.config === null || doc.config === undefined) {
         throw new Error(`Agent ${agentId} has no exportable config`);
       }
@@ -241,18 +243,9 @@ function createMockHarnessClient(
     });
 
   const client: HarnessConfigApiClient = {
-    listHarnesses: vi.fn<() => Promise<HarnessOverview[]>>().mockResolvedValue(
-      listCliHarnessClasses().map((harness) => ({
-        descriptor: harness.toDescriptor(),
-        detection: {
-          harness_id: harness.provider,
-          installed: true,
-          version: '1.0.0',
-          resolved_path: `/usr/local/bin/${harness.binaryName}`,
-          login: 'unknown',
-        },
-      })),
-    ),
+    listHarnesses: vi
+      .fn<() => Promise<HarnessOverview[]>>()
+      .mockResolvedValue(makeHarnessOverviewsFromDefinitions()),
     seedDefaultAgents: seedDefaultAgentsMock,
     getAgentConfigFile: vi
       .fn<(agentId: AgentId) => Promise<AgentConfigFileDocument>>()
@@ -261,7 +254,7 @@ function createMockHarnessClient(
         if (target === undefined) {
           throw new Error(`Unknown agent ${agentId}`);
         }
-        return buildAgentConfigFileDocument(target);
+        return makeMockAgentConfigDocument(target);
       }),
     runHarnessCommand: runHarnessCommandMock,
     listFlowGraphTemplates: vi
@@ -832,11 +825,16 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       within(agentsPage).getByTestId('agent-card-agt_starter_systems').textContent,
     ).toContain('Systems Dev');
 
-    // Nano Banana Artist with Nano Banana badge
+    // Artist renders with Asset output badge and no asset_generation pill when no harness declares it
     expect(
-      within(agentsPage).getByTestId('agent-nano-banana-badge-agt_starter_artist')
+      within(agentsPage).getByTestId('agent-output-badge-agt_starter_artist')
         .textContent,
-    ).toBe('Nano Banana');
+    ).toBe('Asset');
+    expect(
+      within(agentsPage).queryByTestId(
+        'agent-asset-generation-badge-agt_starter_artist',
+      ),
+    ).toBeNull();
 
     // PM with Cards badge
     expect(

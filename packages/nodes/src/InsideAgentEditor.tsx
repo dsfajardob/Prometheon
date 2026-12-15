@@ -6,6 +6,8 @@ import type {
   HarnessCommandReport,
   HarnessId,
   HarnessOverview,
+  InvocationPreview,
+  InvocationPreviewRequest,
   ProjectId,
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
@@ -36,6 +38,12 @@ export interface InsideAgentEditorProps {
         req: RunHarnessCommandRequest,
       ) => Promise<HarnessCommandReport>)
     | undefined;
+  readonly onPreviewHarnessInvocation?:
+    | ((
+        harnessId: HarnessId,
+        req: InvocationPreviewRequest,
+      ) => Promise<InvocationPreview>)
+    | undefined;
   readonly configDocument?: AgentConfigFileDocument | null | undefined;
   readonly availableFallbackModels?: readonly string[] | undefined;
   readonly librarySkills?: readonly AgentNamedItem[] | undefined;
@@ -60,6 +68,7 @@ export function InsideAgentEditor(
     onCancel,
     onDelete,
     onExecuteHarnessCommand,
+    onPreviewHarnessInvocation,
     configDocument,
     availableFallbackModels,
     librarySkills,
@@ -91,6 +100,7 @@ export function InsideAgentEditor(
           onCancel={onCancel}
           onDelete={onDelete}
           onExecuteHarnessCommand={onExecuteHarnessCommand}
+          onPreviewHarnessInvocation={onPreviewHarnessInvocation}
           configDocument={configDocument}
           availableFallbackModels={availableFallbackModels}
           librarySkills={librarySkills}

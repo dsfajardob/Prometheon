@@ -62,14 +62,12 @@ import type {
   UpdateSessionTurnRequest,
 } from '@prometheon/contracts';
 import {
-  buildAgentConfigFileDocument,
   createStarterAgents,
   defaultDefinitionRegistry,
   deriveEndTerminationTurnId,
   findBuiltInFlowGraphTemplate,
   listBuiltInFlowGraphTemplates,
   listBuiltInSessionTemplates,
-  listCliHarnessClasses,
   synchronizeSessionTurnCards,
   turnRoundFlowEngine,
   useAgentRosterStore,
@@ -79,6 +77,10 @@ import {
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
+import {
+  makeHarnessOverviewsFromDefinitions,
+  makeMockAgentConfigDocument,
+} from '@prometheon/domain/testing';
 import type {
   FlowApiClient,
   HarnessConfigApiClient,
@@ -717,16 +719,7 @@ function createE2EClientsBundle(): E2EClientsBundle {
 
   const harnessClient: HarnessConfigApiClient = {
     listHarnesses: async (): Promise<HarnessOverview[]> =>
-      listCliHarnessClasses().map((h) => ({
-        descriptor: h.toDescriptor(),
-        detection: {
-          harness_id: h.provider,
-          installed: true,
-          version: '1.0.0',
-          resolved_path: `/usr/local/bin/${h.binaryName}`,
-          login: 'unknown',
-        },
-      })),
+      makeHarnessOverviewsFromDefinitions(),
     seedDefaultAgents: async (): Promise<AgentProfile[]> => [...agents],
     getAgentConfigFile: async (
       agentId: AgentId,
@@ -735,7 +728,7 @@ function createE2EClientsBundle(): E2EClientsBundle {
       if (target === undefined) {
         throw new Error(`Agent "${agentId}" not found`);
       }
-      return buildAgentConfigFileDocument(target);
+      return makeMockAgentConfigDocument(target);
     },
     runHarnessCommand: async (
       harnessId: HarnessId,

@@ -21,8 +21,8 @@ use flow_contracts::{
     AgentRuntimeConfig, AgentUiMetadata, ApiErrorEnvelope, CliProviderDetector,
     CreateAgentProfileRequest, DetectedProvider, EffortId, FlowGraph, HarnessCommandReport,
     HarnessId, HarnessOverview, HarnessRegistry, HarnessReportSection, InvocationBudgets,
-    LoginState, OutputContract, OutputKind, RunHarnessCommandRequest, ToolPermissions,
-    UpdateAgentProfileRequest,
+    InvocationPreview, InvocationPreviewRequest, LoginState, OutputContract, OutputKind,
+    RunHarnessCommandRequest, ToolPermissions, UpdateAgentProfileRequest,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, agent_configs::agent_config_path, start_daemon,
@@ -678,6 +678,50 @@ async fn flow_graph_templates_returns_4_templates_that_all_pass_put_flows_valida
         assert_eq!(put_status, StatusCode::OK);
         assert_eq!(saved.id, template.id);
     }
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn invocation_preview_builds_command_line_and_rejects_unknown_harness() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let daemon = start_spec004_daemon(data_dir.path(), None).await?;
+
+    let (status, preview): (_, InvocationPreview) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/harnesses/ClaudeCode/invocation-preview",
+        Some(serde_json::to_value(InvocationPreviewRequest {
+            model: Some("claude-opus-4-6".to_owned()),
+            effort: Some(EffortId::new("high")),
+            system_prompt: "Keep types strict.".to_owned(),
+            prompt: "Run checks".to_owned(),
+        })?),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview.program, "claude");
+    assert!(
+        preview.args.iter().any(|arg| arg.contains("Run checks")),
+        "expected prompt in preview args: {:?}",
+        preview.args
+    );
+
+    let (missing_status, err): (_, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/harnesses/MysteryCli/invocation-preview",
+        Some(serde_json::to_value(InvocationPreviewRequest {
+            model: None,
+            effort: None,
+            system_prompt: String::new(),
+            prompt: "Hi".to_owned(),
+        })?),
+    )
+    .await?;
+    assert_eq!(missing_status, StatusCode::NOT_FOUND);
+    assert!(err.detail.contains("MysteryCli"));
 
     daemon.shutdown().await;
     Ok(())

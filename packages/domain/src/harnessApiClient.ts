@@ -20,6 +20,8 @@ import type {
   HarnessId,
   HarnessOverview,
   HarnessReportSection,
+  InvocationPreview,
+  InvocationPreviewRequest,
   LoginState,
   ReportFact,
   ReportMeter,
@@ -75,6 +77,10 @@ export interface HarnessConfigApiClient {
     harnessId: HarnessId,
     req: RunHarnessCommandRequest,
   ): Promise<HarnessCommandReport>;
+  readonly previewHarnessInvocation?: (
+    harnessId: HarnessId,
+    req: InvocationPreviewRequest,
+  ) => Promise<InvocationPreview>;
   listFlowGraphTemplates(): Promise<FlowGraph[]>;
   readonly getFlowConfigFile?: (
     flowId: FlowId,
@@ -99,6 +105,10 @@ export interface HarnessConfigApiClient {
 }
 
 export interface FullHarnessConfigApiClient extends HarnessConfigApiClient {
+  previewHarnessInvocation(
+    harnessId: HarnessId,
+    req: InvocationPreviewRequest,
+  ): Promise<InvocationPreview>;
   getFlowConfigFile(flowId: FlowId): Promise<FlowConfigFileDocument>;
   deleteFlow(flowId: FlowId): Promise<void>;
   duplicateFlow(flowId: FlowId): Promise<FlowGraph>;
@@ -429,6 +439,17 @@ function parseHarnessReportSection(
   }
 }
 
+export function parseInvocationPreview(
+  value: unknown,
+  field: string = 'InvocationPreview',
+): InvocationPreview {
+  const rec = expectRecord(value, field);
+  return {
+    program: expectString(rec['program'], `${field}.program`),
+    args: expectStringArray(rec['args'], `${field}.args`),
+  };
+}
+
 export function parseHarnessCommandReport(
   value: unknown,
   field: string = 'HarnessCommandReport',
@@ -680,6 +701,21 @@ export function createHarnessConfigApiClient(
           body: JSON.stringify({ command: req.command }),
         },
         (raw) => parseHarnessCommandReport(raw, 'HarnessCommandReport'),
+      );
+    },
+
+    previewHarnessInvocation(
+      harnessId: HarnessId,
+      req: InvocationPreviewRequest,
+    ): Promise<InvocationPreview> {
+      return fetchJson(
+        `${normalizedBase}/api/harnesses/${encodeURIComponent(harnessId)}/invocation-preview`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        (raw) => parseInvocationPreview(raw, 'InvocationPreview'),
       );
     },
 
