@@ -148,7 +148,11 @@ async fn put_settings(
     {
         merged.extend(known);
     }
-    let pretty = serde_json::to_string_pretty(&Value::Object(merged)).map_err(|err| {
+    // The keys kept from the existing file are written again: a secret someone put there by hand
+    // must not be stored a second time by the app (hard constraint 2).
+    let merged = Value::Object(merged);
+    ensure_no_secret(&merged)?;
+    let pretty = serde_json::to_string_pretty(&merged).map_err(|err| {
         Spec002ApiError::internal(format!("Failed to format settings JSON: {err}"))
     })?;
     atomic_write_file(&path, &format!("{pretty}\n"))

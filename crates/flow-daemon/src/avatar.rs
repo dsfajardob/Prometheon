@@ -12,9 +12,7 @@ use axum::{
     response::IntoResponse,
     routing::get,
 };
-use flow_contracts::{
-    AgentId, AgentProfile, FieldValidationError, WorkspacePaths, now_utc_ms,
-};
+use flow_contracts::{AgentId, AgentProfile, FieldValidationError, WorkspacePaths, now_utc_ms};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
@@ -282,7 +280,10 @@ async fn get_agent_avatar(
             Ok(bytes) => {
                 return Ok((
                     StatusCode::OK,
-                    [(header::CONTENT_TYPE, fmt.content_type())],
+                    [
+                        (header::CONTENT_TYPE, fmt.content_type()),
+                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                    ],
                     bytes,
                 ));
             }
