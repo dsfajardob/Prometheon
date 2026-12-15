@@ -218,6 +218,11 @@ impl EventPublisher {
     }
 
     async fn append_events(&self, events: Vec<RunEvent>) {
+        // Once the record could not be written the run is being cancelled: more attempts would
+        // only block the engine for the store's busy timeout on every remaining event.
+        if self.record_failure.get().is_some() {
+            return;
+        }
         for event in events {
             let Err(first_err) = self
                 .event_store
