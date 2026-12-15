@@ -20,8 +20,10 @@ pub struct StepGateDef {
     pub prompt: Option<String>,
 }
 
-/// How a flow runs as a session. Every field is optional; a session may change them for
-/// itself without touching the flow.
+/// How a flow runs as a session. In a flow file every field is optional and a missing field
+/// means "not set here". In a session's events the settings are resolved: every field is
+/// present except `max_rounds`, where a missing value means there is no limit, and an empty
+/// `auto_resolve_gates` means no gate resolves by itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowSettings {
     /// Gates that resolve as approved without the user.

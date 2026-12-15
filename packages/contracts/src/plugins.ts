@@ -144,7 +144,7 @@ export interface HarnessScreenModule {
 }
 
 export interface HarnessScreenPlugin {
-  /** The `class_name` of the harness descriptor this screen is for. */
+  /** The `harness_class` of the harness descriptor this screen is for. */
   readonly harnessClass: string;
   /**
    * Loads the screen and its command displays together, which is why it is not a plain

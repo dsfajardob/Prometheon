@@ -60,8 +60,9 @@ pub struct AgentOverride {
     pub fallback_models: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_mode: Option<ContextMode>,
-    /// Names of environment variables the agent's process may see. Names only: the values
-    /// come from the user's own environment when the run starts and are never stored.
+    /// Names of environment variables the agent's process keeps even when the app's
+    /// environment filter would hide them from agents. Names only: the values come from the
+    /// user's own environment when the run starts and are never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_names: Option<Vec<String>>,
 }
@@ -143,8 +144,8 @@ pub struct ProjectSettingsFile {
     /// Folder inside the repository for those documents, when they are kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub documents_folder: Option<String>,
-    /// Names of environment variables every agent of this project may see, added to each
-    /// agent's own list. Names only.
+    /// Names of environment variables every agent of this project keeps (see
+    /// `AgentOverride::env_names`), added to each agent's own list. Names only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_names: Option<Vec<String>>,
 }
