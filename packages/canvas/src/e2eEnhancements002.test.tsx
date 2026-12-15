@@ -63,7 +63,6 @@ import {
   buildAgentConfigFileDocument,
   createParallelFanOutFlow,
   createStarterAgents,
-  createStarterSessions,
   defaultDefinitionRegistry,
   deriveEndTerminationTurnId,
   getHarnessClass,
@@ -197,7 +196,7 @@ function createE2EClientsBundle(): E2EClientsBundle {
   const projects: Project[] = [makeStarterProject()];
   const savedFlowsById = new Map<FlowId, FlowGraph>();
   const flowTemplates: FlowGraph[] = [...listBuiltInFlowGraphTemplates()];
-  const sessions: Session[] = [...createStarterSessions(NOW_MS)];
+  const sessions: Session[] = [];
   const sessionTemplates: SessionTemplateDocument[] = [
     ...listBuiltInSessionTemplates(agents, flowTemplates),
   ];

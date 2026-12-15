@@ -954,12 +954,13 @@ export function runFallbackHarnessCommand(
     detailLine =
       windows.length > 0
         ? windows
-            .map(
-              (win) =>
-                `${win.label}: ${String(Math.round(win.used_percent))}% (${win.reset_note || 'healthy'})`,
-            )
+            .map((win) => {
+              const resetNote = win.reset_note.trim();
+              const base = `${win.label}: ${String(Math.round(win.used_percent))}%`;
+              return resetNote.length > 0 ? `${base} (${resetNote})` : base;
+            })
             .join(' | ')
-        : `Quota healthy · host subscription inherited via ${binaryName}`;
+        : 'No plan usage reported yet.';
   } else if (command === '/nano-banana') {
     detailLine =
       'Nano Banana pipeline ready via AntigravityHarness (agy) — emits Asset deliverables (PNG/WebP/GLB).';

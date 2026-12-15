@@ -1342,13 +1342,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       ? resolveProviderDisplayName(providers, values.provider)
       : 'Selected Provider';
 
-  const quotaWindowsToRender: readonly PlanQuotaWindow[] =
-    values.quotaWindows.length > 0
-      ? values.quotaWindows
-      : [
-          { label: '5 hours', used_percent: 0, reset_note: 'Healthy' },
-          { label: 'Week', used_percent: 0, reset_note: 'Healthy' },
-        ];
+  const quotaWindowsToRender: readonly PlanQuotaWindow[] = values.quotaWindows;
 
   const fallbackSuggestions: readonly string[] = Array.from(
     new Set([
@@ -2179,55 +2173,73 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           {/* Plan Quota Window Card */}
           <div
             data-testid="agent-plan-quota-card"
-            className="space-y-3 rounded-md bg-muted/50 p-3.5"
+            className={
+              quotaWindowsToRender.length > 0
+                ? 'space-y-3 rounded-md bg-muted/50 p-3.5'
+                : 'space-y-1.5'
+            }
           >
             <p className="text-xs font-medium text-foreground">
               {`Plan of ${providerDisplayName}`}
             </p>
-            <div className="space-y-2.5">
-              {quotaWindowsToRender.map((win, idx) => {
-                const clamped = Math.max(0, Math.min(100, win.used_percent));
-                const rounded = Math.round(clamped);
-                const isCritical = clamped >= 95;
-                return (
-                  <div key={`${win.label}-${String(idx)}`} className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="text-muted-foreground">{win.label}</span>
-                      <span
-                        className={joinClassNames(
-                          'inline-flex items-center gap-1 tabular-nums',
-                          isCritical
-                            ? 'font-medium text-status-error'
-                            : 'text-muted-foreground',
-                        )}
-                      >
-                        <span>{`${String(rounded)}%`}</span>
-                        {isCritical ? (
-                          <TriangleAlert
-                            className="h-3.5 w-3.5 shrink-0 text-status-error"
-                            aria-hidden="true"
-                          />
-                        ) : null}
-                      </span>
+            {quotaWindowsToRender.length === 0 ? (
+              <p
+                data-testid="agent-plan-quota-empty"
+                className="text-xs text-muted-foreground"
+              >
+                No plan usage reported yet.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {quotaWindowsToRender.map((win, idx) => {
+                  const clamped = Math.max(0, Math.min(100, win.used_percent));
+                  const rounded = Math.round(clamped);
+                  const isCritical = clamped >= 95;
+                  return (
+                    <div
+                      key={`${win.label}-${String(idx)}`}
+                      className="space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="text-muted-foreground">
+                          {win.label}
+                        </span>
+                        <span
+                          className={joinClassNames(
+                            'inline-flex items-center gap-1 tabular-nums',
+                            isCritical
+                              ? 'font-medium text-status-error'
+                              : 'text-muted-foreground',
+                          )}
+                        >
+                          <span>{`${String(rounded)}%`}</span>
+                          {isCritical ? (
+                            <TriangleAlert
+                              className="h-3.5 w-3.5 shrink-0 text-status-error"
+                              aria-hidden="true"
+                            />
+                          ) : null}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                        <div
+                          style={{ width: `${String(clamped)}%` }}
+                          className={joinClassNames(
+                            'h-full rounded-full transition-[width] duration-200',
+                            isCritical ? 'bg-status-error' : 'bg-primary/70',
+                          )}
+                        />
+                      </div>
+                      {win.reset_note.trim().length > 0 ? (
+                        <p className="text-[11px] text-muted-foreground">
+                          {win.reset_note}
+                        </p>
+                      ) : null}
                     </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
-                      <div
-                        style={{ width: `${String(clamped)}%` }}
-                        className={joinClassNames(
-                          'h-full rounded-full transition-[width] duration-200',
-                          isCritical ? 'bg-status-error' : 'bg-primary/70',
-                        )}
-                      />
-                    </div>
-                    {win.reset_note.trim().length > 0 ? (
-                      <p className="text-[11px] text-muted-foreground">
-                        {win.reset_note}
-                      </p>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* If it runs out fallback selector */}
