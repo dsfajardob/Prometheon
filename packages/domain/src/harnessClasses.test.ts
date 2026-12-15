@@ -6,7 +6,6 @@ import type {
   FlowGraph,
   HarnessClassDescriptor,
 } from '@prometheon/contracts';
-import { createDefinitionRegistry } from './definitionRegistry';
 import { useFlowGraphStore } from './flowGraphStore';
 import {
   createBlankTurnAwareFlow,
@@ -85,16 +84,21 @@ describe('OOP CLI harness classes & config serializer', () => {
     }
 
     const agy = getHarnessClass('Antigravity');
-    const agyCommands = new Set(
-      agy.getPersonalizedCommands().map((c) => c.command),
-    );
+    const agyCommandList = agy.getPersonalizedCommands();
+    const agyCommands = new Set(agyCommandList.map((c) => c.command));
     expect(agyCommands.has('/nano-banana')).toBe(true);
+    const agyUsage = agyCommandList.find((c) => c.command === '/usage');
+    expect(agyUsage?.args).toEqual(['usage']);
+    expect(agyUsage?.supports_inline_run).toBe(true);
+    const agyNano = agyCommandList.find((c) => c.command === '/nano-banana');
+    expect(agyNano?.args).toBeUndefined();
+    expect(agyNano?.supports_inline_run).toBe(false);
     const nanoRes = agy.executeOfflineCommand('agt_starter_artist', {
       command: '/nano-banana',
       extra_args: '--asset-kind sprite',
     });
     expect(nanoRes.exit_code).toBe(0);
-    expect(nanoRes.invoked_cli).toContain('--skill image-generator');
+    expect(nanoRes.invoked_cli).toBe('agy /nano-banana --asset-kind sprite');
     expect(nanoRes.stdout).toContain('Nano Banana');
   });
 
@@ -190,71 +194,6 @@ describe('OOP CLI harness classes & config serializer', () => {
       },
     };
     expect(buildAgentConfigFile(customProgramAgent)).toBeNull();
-  });
-
-  it('loads all six harness definitions, merges key-by-key overrides preserving unknown keys, and adds a model via JSON edit', () => {
-    const registry = createDefinitionRegistry();
-    const harnesses = registry.listHarnesses();
-    expect(harnesses.map((h) => h.harness_id)).toEqual([
-      'ClaudeCode',
-      'Codex',
-      'Antigravity',
-      'Pi',
-      'Hermes',
-      'OpenCode',
-    ]);
-    for (const h of harnesses) {
-      expect(h.models.length).toBeGreaterThan(0);
-      expect(h.commands.length).toBeGreaterThan(0);
-      const exported = registry.exportHarnessJson(h.harness_id);
-      expect(exported).not.toBeNull();
-      expect(exported).not.toContain('"capabilities"');
-    }
-
-    const overlay = JSON.stringify({
-      default_model: 'claude-next-json-only',
-      billing_mode: 'plan',
-      models: [
-        {
-          id: 'claude-opus-4-6',
-          price_per_mtok: { input: 4.5 },
-          context_window: 1_000_000,
-        },
-        {
-          id: 'claude-next-json-only',
-          label: 'Claude Next',
-          efforts: ['low', 'xhigh'],
-          default_effort: 'xhigh',
-        },
-      ],
-      commands: [{ command: '/usage', label: 'My Quota', x_cmd_flag: true }],
-    });
-    const merged = registry.registerHarnessJson(overlay, 'ClaudeCode');
-    expect(merged.ok).toBe(true);
-    if (!merged.ok) return;
-
-    expect(merged.definition.default_model).toBe('claude-next-json-only');
-    expect(merged.definition.models.some((m) => m.id === 'claude-next-json-only')).toBe(true);
-    const opus = merged.definition.models.find((m) => m.id === 'claude-opus-4-6');
-    expect(opus?.price_per_mtok).toEqual({ input: 4.5, output: 25, cached_input: 0.5 });
-    const usageCmd = merged.definition.commands.find((c) => c.command === '/usage');
-    expect(usageCmd?.label).toBe('My Quota');
-    expect(usageCmd?.args).toEqual(['usage']);
-
-    const exported = registry.exportHarnessJson('ClaudeCode');
-    expect(exported).not.toBeNull();
-    registry.reset();
-    const roundTripped = registry.registerHarnessJson(exported ?? '', 'ClaudeCode');
-    expect(roundTripped.ok).toBe(true);
-    if (roundTripped.ok) {
-      const parsed: unknown = JSON.parse(roundTripped.rawJson);
-      expect(parsed).toMatchObject({
-        billing_mode: 'plan',
-        default_model: 'claude-next-json-only',
-      });
-      expect(roundTripped.rawJson).toContain('"context_window": 1000000');
-      expect(roundTripped.rawJson).toContain('"x_cmd_flag": true');
-    }
   });
 });
 

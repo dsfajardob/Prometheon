@@ -245,7 +245,8 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     // Change category pill to Dev
     fireEvent.click(screen.getByTestId('agent-category-pill-Dev'));
 
-    // Add fallback chip + custom fallback + Also when it judges
+    // Add fallback chip (active provider only, adds model id) + custom fallback + Also when it judges
+    expect(screen.queryByRole('button', { name: /Gemini 3\.1 Pro/ })).toBeNull();
     fireEvent.click(
       screen.getByRole('button', { name: /Claude Haiku 4\.5/ }),
     );
@@ -300,7 +301,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
         icon_color: 'emerald',
         brain_write: true,
         stop_on_repeat: false,
-        fallback_models: ['Claude Haiku 4.5', 'local-coder-7b'],
+        fallback_models: ['claude-haiku-4-5', 'local-coder-7b'],
         fallback_when_judging: true,
         quota_windows: agent.ui_meta?.quota_windows ?? [],
       });
@@ -753,33 +754,41 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     expect(reportedCard.textContent).toContain('Week');
     expect(reportedCard.textContent).toContain('96%');
 
-    // Fallback /usage preview never invents "Quota healthy" or a fake reset note
-    const emptyUsagePreview = runFallbackHarnessCommand(
-      emptyQuotaAgent,
-      '/usage',
-    );
-    expect(emptyUsagePreview.stdout).toContain('No plan usage reported yet.');
-    expect(emptyUsagePreview.stdout.toLowerCase()).not.toContain('healthy');
-
-    const blankResetAgent = makeRichAgentFixture({
-      ui_meta: {
-        ...emptyQuotaAgent.ui_meta!,
-        quota_windows: [{ label: '5 hours', used_percent: 42, reset_note: '' }],
+    // Fallback preview renders matched label/description for /status and /usage without inventing status text
+    const sampleCommands = [
+      {
+        command: '/status',
+        label: 'Session & Auth Status',
+        description: 'Inspect active Claude Code session.',
+        cli_args_preview: '/status',
+        supports_inline_run: false,
       },
-    });
-    const blankResetPreview = runFallbackHarnessCommand(
-      blankResetAgent,
-      '/usage',
+      {
+        command: '/usage',
+        label: 'Usage & Rate Windows',
+        description: 'Show subscription usage and limits.',
+        cli_args_preview: '/usage',
+        supports_inline_run: false,
+      },
+    ];
+    const statusPreview = runFallbackHarnessCommand(
+      emptyQuotaAgent,
+      '/status',
+      sampleCommands,
     );
-    expect(blankResetPreview.stdout).toContain('5 hours: 42%');
-    expect(blankResetPreview.stdout.toLowerCase()).not.toContain('healthy');
+    expect(statusPreview.stdout).toContain(
+      'Session & Auth Status: Inspect active Claude Code session.',
+    );
+    expect(statusPreview.stdout.toLowerCase()).not.toContain('healthy');
 
-    const reportedUsagePreview = runFallbackHarnessCommand(
+    const usagePreview = runFallbackHarnessCommand(
       reportedQuotaAgent,
       '/usage',
+      sampleCommands,
     );
-    expect(reportedUsagePreview.stdout).toContain(
-      'Week: 96% (resets in 1 d 11 h · read 1 d 13 h ago)',
+    expect(usagePreview.stdout).toContain(
+      'Usage & Rate Windows: Show subscription usage and limits.',
     );
+    expect(usagePreview.stdout.toLowerCase()).not.toContain('healthy');
   });
 });

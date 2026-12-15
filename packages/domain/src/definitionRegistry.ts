@@ -40,7 +40,6 @@ import {
   expectRecord,
   expectString,
   expectStringArray,
-  isRecord,
   parseNullableOutputKind,
 } from './wireHelpers';
 
@@ -64,14 +63,6 @@ export type ParseSessionTemplateResult =
   | { readonly ok: true; readonly document: SessionTemplateDocument }
   | { readonly ok: false; readonly errors: readonly string[] };
 
-export type ParseHarnessDefinitionResult =
-  | {
-      readonly ok: true;
-      readonly definition: HarnessDefinitionFile;
-      readonly rawJson: string;
-    }
-  | { readonly ok: false; readonly errors: readonly string[] };
-
 export interface ParseFlowConfigOptions {
   readonly knownAgents?: readonly AgentProfile[] | undefined;
 }
@@ -85,24 +76,18 @@ export interface ExportFlowOptions {
 }
 
 export interface DefinitionRegistry {
-  listHarnesses(): readonly HarnessDefinitionFile[];
   getHarness(harnessId: HarnessId): HarnessDefinitionFile | undefined;
   listHarnessCommands(harnessId: HarnessId): readonly HarnessCommandSpec[];
   listAgents(nowUtcMs?: number): readonly AgentProfile[];
   listFlowTemplates(repoPath?: string): readonly FlowGraph[];
   listCreatedFlows(repoPath?: string): readonly FlowGraph[];
   listSessionTemplates(): readonly SessionTemplateDocument[];
-  registerHarnessJson(
-    rawJson: string,
-    harnessId?: HarnessId,
-  ): ParseHarnessDefinitionResult;
   registerAgentJson(rawJson: string, tsMs?: number): ParseAgentConfigResult;
   registerFlowJson(
     rawJson: string,
     options?: RegisterFlowOptions,
   ): ParseFlowConfigResult;
   registerSessionTemplateJson(rawJson: string): ParseSessionTemplateResult;
-  exportHarnessJson(harnessId: HarnessId): string | null;
   exportAgentJson(agent: AgentProfile): string | null;
   exportFlowJson(graph: FlowGraph, options?: ExportFlowOptions): string;
   exportSessionTemplateJson(templateId: string): string | null;
@@ -964,53 +949,6 @@ export function listBuiltInSessionTemplates(
   return docs;
 }
 
-function mergeArrayByKey(
-  baseItems: readonly unknown[],
-  overlayItems: readonly unknown[],
-  keyField: string,
-): unknown[] {
-  const result: unknown[] = structuredClone([...baseItems]);
-  for (const ovItem of overlayItems) {
-    if (isRecord(ovItem) && typeof ovItem[keyField] === 'string') {
-      const idx = result.findIndex(
-        (item) => isRecord(item) && item[keyField] === ovItem[keyField],
-      );
-      const existing = idx >= 0 ? result[idx] : undefined;
-      if (isRecord(existing)) {
-        result[idx] = mergeHarnessObjects(existing, ovItem, false);
-        continue;
-      }
-    }
-    result.push(structuredClone(ovItem));
-  }
-  return result;
-}
-
-function mergeHarnessObjects(
-  base: Readonly<Record<string, unknown>>,
-  overlay: Readonly<Record<string, unknown>>,
-  rootLevel: boolean,
-): Record<string, unknown> {
-  const merged: Record<string, unknown> = structuredClone({ ...base });
-  for (const [key, ovVal] of Object.entries(overlay)) {
-    if (ovVal === undefined) continue;
-    const baseVal = merged[key];
-    if (
-      rootLevel &&
-      (key === 'models' || key === 'commands') &&
-      Array.isArray(baseVal) &&
-      Array.isArray(ovVal)
-    ) {
-      merged[key] = mergeArrayByKey(baseVal, ovVal, key === 'models' ? 'id' : 'command');
-    } else if (isRecord(baseVal) && isRecord(ovVal)) {
-      merged[key] = mergeHarnessObjects(baseVal, ovVal, false);
-    } else {
-      merged[key] = structuredClone(ovVal);
-    }
-  }
-  return merged;
-}
-
 function parseHarnessDefinitionObject(
   rec: Readonly<Record<string, unknown>>,
 ): HarnessDefinitionFile {
@@ -1081,44 +1019,6 @@ function parseHarnessDefinitionObject(
   };
 }
 
-function validateHarnessDefinition(def: HarnessDefinitionFile): readonly string[] {
-  const errors: string[] = [];
-  if (def.schema_version !== 1) errors.push(`Unsupported harness schema_version ${String(def.schema_version)}.`);
-  if (!isSafeDefinitionId(def.harness_id)) errors.push(`Invalid harness_id "${def.harness_id}".`);
-  if (
-    def.harness_class.trim().length === 0 ||
-    def.display_name.trim().length === 0 ||
-    def.binary_name.trim().length === 0 ||
-    (def.default_model !== undefined && def.default_model !== null && def.default_model.trim().length === 0)
-  ) {
-    errors.push('Harness class, display_name, binary_name, and default_model must be non-empty.');
-  }
-  const seenCmds = new Set<string>();
-  for (const cmd of def.commands) {
-    const name = cmd.command.trim();
-    if (!name.startsWith('/') || name.length < 2 || seenCmds.has(name) || cmd.label.trim().length === 0 || cmd.description.trim().length === 0) {
-      errors.push(`Invalid or duplicate harness command "${cmd.command}".`);
-    }
-    seenCmds.add(name);
-  }
-  const seenModels = new Set<string>();
-  for (const m of def.models) {
-    const id = m.id.trim();
-    if (id.length === 0 || seenModels.has(id) || m.label.trim().length === 0) {
-      errors.push(`Invalid or duplicate model "${m.id}".`);
-    }
-    seenModels.add(id);
-    if (m.default_effort !== undefined && m.default_effort !== null && !m.efforts.includes(m.default_effort)) {
-      errors.push(`Model "${id}" default_effort "${m.default_effort}" is not in efforts.`);
-    }
-    const p = m.price_per_mtok;
-    if (p !== undefined && p !== null && (p.input < 0 || p.output < 0 || (p.cached_input !== undefined && p.cached_input !== null && p.cached_input < 0))) {
-      errors.push(`Model "${id}" price_per_mtok values must be non-negative.`);
-    }
-  }
-  return errors;
-}
-
 function harnessCommandDefToSpec(
   binaryName: string,
   cmd: HarnessCommandDef,
@@ -1138,20 +1038,6 @@ function harnessCommandDefToSpec(
     ...(cmd.args !== undefined ? { args: cmdArgs !== null ? [...cmdArgs] : null } : {}),
     ...(cmd.output_parser !== undefined ? { output_parser: cmd.output_parser } : {}),
   };
-}
-
-function compareHarnessEntries(a: HarnessDefinitionFile, b: HarnessDefinitionFile): number {
-  const sortA = a.sort_index ?? null;
-  const sortB = b.sort_index ?? null;
-  if (sortA !== null && sortB === null) return -1;
-  if (sortA === null && sortB !== null) return 1;
-  if (sortA !== null && sortB !== null && sortA !== sortB) return sortA - sortB;
-  return a.harness_id < b.harness_id ? -1 : a.harness_id > b.harness_id ? 1 : 0;
-}
-
-interface RegisteredHarnessEntry {
-  readonly definition: HarnessDefinitionFile;
-  readonly rawObject: Record<string, unknown>;
 }
 
 interface RegisteredAgentEntry {
@@ -1221,41 +1107,11 @@ export function createDefinitionRegistry(): DefinitionRegistry {
   let flowsInitialized = false;
   let sessionsInitialized = false;
 
-  const harnessesById = new Map<string, RegisteredHarnessEntry>();
+  const harnessesById = new Map<string, HarnessDefinitionFile>();
   const agentsById = new Map<string, RegisteredAgentEntry>();
   const flowTemplatesById = new Map<string, FlowConfigFile>();
   const createdFlowsById = new Map<string, FlowConfigFile>();
   const sessionTemplatesById = new Map<string, SessionTemplateDocument>();
-
-  const validateAndBuildHarnessEntry = (
-    rawObject: Record<string, unknown>,
-  ): ParseHarnessDefinitionResult & {
-    readonly rawObject?: Record<string, unknown>;
-  } => {
-    let definition: HarnessDefinitionFile;
-    try {
-      definition = parseHarnessDefinitionObject(rawObject);
-    } catch (err: unknown) {
-      return {
-        ok: false,
-        errors: [
-          err instanceof Error
-            ? err.message
-            : 'Invalid HarnessDefinitionFile schema.',
-        ],
-      };
-    }
-    const validationErrors = validateHarnessDefinition(definition);
-    if (validationErrors.length > 0) {
-      return { ok: false, errors: validationErrors };
-    }
-    return {
-      ok: true,
-      definition,
-      rawJson: JSON.stringify(rawObject, null, 2),
-      rawObject,
-    };
-  };
 
   const ensureHarnessesLoaded = (): void => {
     if (harnessesInitialized) {
@@ -1263,26 +1119,12 @@ export function createDefinitionRegistry(): DefinitionRegistry {
     }
     harnessesInitialized = true;
     for (const entry of BUNDLED_HARNESS_DEFINITION_FILES) {
-      const secretHits = findSecretPatternMatches(entry.rawJson);
-      if (secretHits.length > 0) {
-        throw new Error(
-          `Bundled harness definition "${entry.fileName}" contains forbidden secret pattern (${secretHits.join(', ')}).`,
-        );
-      }
       const parsed = expectRecord(
         parseJsonUnknown(entry.rawJson),
         entry.fileName,
       );
-      const result = validateAndBuildHarnessEntry(parsed);
-      if (!result.ok || result.rawObject === undefined) {
-        throw new Error(
-          `Invalid bundled harness definition "${entry.fileName}": ${result.ok ? 'missing object' : result.errors.join('; ')}`,
-        );
-      }
-      harnessesById.set(result.definition.harness_id, {
-        definition: result.definition,
-        rawObject: result.rawObject,
-      });
+      const definition = parseHarnessDefinitionObject(parsed);
+      harnessesById.set(definition.harness_id, definition);
     }
   };
 
@@ -1389,21 +1231,14 @@ export function createDefinitionRegistry(): DefinitionRegistry {
   };
 
   return {
-    listHarnesses(): readonly HarnessDefinitionFile[] {
-      ensureHarnessesLoaded();
-      return Array.from(harnessesById.values(), (entry) => entry.definition).sort(
-        compareHarnessEntries,
-      );
-    },
-
     getHarness(harnessId: HarnessId): HarnessDefinitionFile | undefined {
       ensureHarnessesLoaded();
-      return harnessesById.get(harnessId)?.definition;
+      return harnessesById.get(harnessId);
     },
 
     listHarnessCommands(harnessId: HarnessId): readonly HarnessCommandSpec[] {
       ensureHarnessesLoaded();
-      const def = harnessesById.get(harnessId)?.definition;
+      const def = harnessesById.get(harnessId);
       return def !== undefined
         ? def.commands.map((cmd) => harnessCommandDefToSpec(def.binary_name, cmd))
         : [];
@@ -1429,78 +1264,6 @@ export function createDefinitionRegistry(): DefinitionRegistry {
         });
       }
       return docs;
-    },
-
-    registerHarnessJson(
-      rawJson: string,
-      harnessId?: HarnessId,
-    ): ParseHarnessDefinitionResult {
-      ensureHarnessesLoaded();
-      const secretHits = findSecretPatternMatches(rawJson);
-      if (secretHits.length > 0) {
-        return {
-          ok: false,
-          errors: [
-            `Harness definition must not contain credentials or API key patterns (${secretHits.join(', ')}).`,
-          ],
-        };
-      }
-      let parsedUnknown: unknown;
-      try {
-        parsedUnknown = parseJsonUnknown(rawJson);
-      } catch (err: unknown) {
-        return {
-          ok: false,
-          errors: [
-            err instanceof Error
-              ? `Invalid JSON in harness definition: ${err.message}`
-              : 'Invalid JSON in harness definition.',
-          ],
-        };
-      }
-      if (!isRecord(parsedUnknown)) {
-        return {
-          ok: false,
-          errors: ['Harness definition root must be a JSON object.'],
-        };
-      }
-      const explicitId = parsedUnknown['harness_id'];
-      const targetId =
-        harnessId ?? (typeof explicitId === 'string' ? explicitId : undefined);
-      if (
-        harnessId !== undefined &&
-        typeof explicitId === 'string' &&
-        explicitId !== harnessId
-      ) {
-        return {
-          ok: false,
-          errors: [
-            `Harness harness_id "${explicitId}" does not match target "${harnessId}".`,
-          ],
-        };
-      }
-      const existing =
-        targetId !== undefined ? harnessesById.get(targetId) : undefined;
-      const mergedObject =
-        existing !== undefined
-          ? mergeHarnessObjects(existing.rawObject, parsedUnknown, true)
-          : mergeHarnessObjects({}, parsedUnknown, true);
-
-      const validated = validateAndBuildHarnessEntry(mergedObject);
-      if (!validated.ok || validated.rawObject === undefined) {
-        return validated.ok
-          ? { ok: false, errors: ['Failed to build harness entry.'] }
-          : validated;
-      }
-      harnessesById.set(validated.definition.harness_id, {
-        definition: validated.definition,
-        rawObject: validated.rawObject,
-      });
-      return {
-        ok: true,
-        definition: validated.definition,
-        rawJson: validated.rawJson,
-      };
     },
 
     registerAgentJson(rawJson: string, tsMs?: number): ParseAgentConfigResult {
@@ -1566,15 +1329,6 @@ export function createDefinitionRegistry(): DefinitionRegistry {
       }
       sessionTemplatesById.set(result.document.template_id, result.document);
       return result;
-    },
-
-    exportHarnessJson(harnessId: HarnessId): string | null {
-      ensureHarnessesLoaded();
-      const entry = harnessesById.get(harnessId);
-      if (entry === undefined) {
-        return null;
-      }
-      return JSON.stringify(entry.rawObject, null, 2);
     },
 
     exportAgentJson(agent: AgentProfile): string | null {

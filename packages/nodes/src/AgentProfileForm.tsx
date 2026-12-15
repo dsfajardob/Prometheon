@@ -1339,15 +1339,20 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
   const quotaWindowsToRender: readonly PlanQuotaWindow[] = values.quotaWindows;
 
-  const fallbackSuggestions: readonly string[] = Array.from(
-    new Set(
-      availableFallbackModels !== undefined
-        ? availableFallbackModels
-        : providers.flatMap((provider) =>
-            provider.catalog_models.map((model) => model.label),
-          ),
-    ),
-  ).filter((candidate) => !values.fallbackModels.includes(candidate));
+  const fallbackSuggestions: readonly {
+    readonly id: string;
+    readonly label: string;
+  }[] = (
+    availableFallbackModels !== undefined
+      ? Array.from(new Set(availableFallbackModels)).map((id) => ({
+          id,
+          label: id,
+        }))
+      : catalogModels.map((model) => ({
+          id: model.id,
+          label: model.label,
+        }))
+  ).filter((candidate) => !values.fallbackModels.includes(candidate.id));
 
   const promptsAreEmpty =
     values.systemPrompt.trim() === '' && values.mainPrompt.trim() === '';
@@ -2279,16 +2284,16 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
             <div className="flex flex-wrap items-center gap-1.5">
               {fallbackSuggestions.map((candidate) => (
                 <button
-                  key={candidate}
+                  key={candidate.id}
                   type="button"
                   disabled={submitting}
                   onClick={(): void => {
-                    handleAddFallbackModel(candidate);
+                    handleAddFallbackModel(candidate.id);
                   }}
                   className="inline-flex cursor-pointer items-center gap-1 rounded-sm px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                 >
                   <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>{candidate}</span>
+                  <span>{candidate.label}</span>
                 </button>
               ))}
 

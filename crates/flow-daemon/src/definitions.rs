@@ -298,6 +298,13 @@ fn validate_harness_definition(def: &HarnessDefinitionFile) -> Result<(), String
             return Err(format!("model '{id}' has invalid price_per_mtok"));
         }
     }
+    if let Some(default_model) = &def.default_model
+        && !def.models.iter().any(|m| m.id == *default_model)
+    {
+        return Err(format!(
+            "default_model '{default_model}' must match a model id"
+        ));
+    }
     Ok(())
 }
 
@@ -634,13 +641,26 @@ mod tests {
             assert_eq!(entry.definition.commands.len(), cmd_count);
             let raw_val: serde_json::Value = serde_json::from_str(&entry.raw_json)?;
             assert!(raw_val.get("capabilities").is_none(), "{id} must not declare capabilities");
+            assert!(entry.definition.install_hint.is_none(), "{id} must not ship install_hint");
+            assert_eq!(
+                entry.definition.checked_versions.as_deref(),
+                (id == "Antigravity").then_some("1.5.30"),
+            );
+            for model in &entry.definition.models {
+                assert!(model.default_effort.is_none(), "{id}/{} must not ship default_effort", model.id);
+                assert!(model.price_per_mtok.is_none(), "{id}/{} must not ship price_per_mtok", model.id);
+            }
+            for cmd in &entry.definition.commands {
+                assert!(cmd.output_parser.is_none(), "{id}/{} must not ship output_parser", cmd.command);
+                let expected_args = (id == "Antigravity" && cmd.command == "/usage")
+                    .then(|| vec!["usage".to_owned()]);
+                assert_eq!(cmd.args, expected_args, "{id}/{} unexpected args", cmd.command);
+            }
         }
 
-        let claude = &loaded[0].definition;
-        let opus = claude.models.iter().find(|m| m.id == "claude-opus-4-6").ok_or("missing opus")?;
-        assert!(opus.price_per_mtok.is_some());
-        let haiku55 = claude.models.iter().find(|m| m.id == "claude-haiku-5-5").ok_or("missing haiku 5.5")?;
-        assert!(haiku55.price_per_mtok.is_none());
+        let mut bad_default = loaded[0].definition.clone();
+        bad_default.default_model = Some("nonexistent-model".to_owned());
+        assert!(validate_harness_definition(&bad_default).is_err());
         Ok(())
     }
 
@@ -659,7 +679,7 @@ mod tests {
               "models": [
                 {
                   "id": "claude-opus-4-6",
-                  "price_per_mtok": { "input": 4.5 },
+                  "price_per_mtok": { "input": 4.5, "output": 25.0, "cached_input": 0.5 },
                   "context_window": 1000000
                 }
               ],
@@ -678,13 +698,15 @@ mod tests {
         assert_eq!(claude.definition.default_model.as_deref(), Some("claude-sonnet-4-6"));
         assert_eq!(claude.definition.models.len(), 4);
         let opus = claude.definition.models.iter().find(|m| m.id == "claude-opus-4-6").ok_or("missing opus")?;
+        assert_eq!(opus.label, "Claude Opus 4.6");
         let price = opus.price_per_mtok.ok_or("missing price")?;
         assert!((price.input - 4.5).abs() < f64::EPSILON);
         assert!((price.output - 25.0).abs() < f64::EPSILON);
         assert_eq!(price.cached_input, Some(0.5));
         let usage = claude.definition.commands.iter().find(|c| c.command == "/usage").ok_or("missing /usage")?;
         assert_eq!(usage.label, "Custom Quota");
-        assert_eq!(usage.args, Some(vec!["usage".to_owned()]));
+        assert_eq!(usage.description, "Show current Claude subscription usage and rolling limits");
+        assert!(usage.args.is_none());
 
         // Write merged JSON back to disk and reload (round trip).
         std::fs::write(user_dir.join("ClaudeCode.json"), &claude.raw_json)?;

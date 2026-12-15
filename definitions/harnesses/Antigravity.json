@@ -4,14 +4,14 @@
   "harness_class": "AntigravityHarness",
   "display_name": "Antigravity",
   "binary_name": "agy",
+  "checked_versions": "1.5.30",
   "default_model": "gemini-4-carbon",
   "sort_index": 30,
   "commands": [
     {
       "command": "/status",
       "label": "Session & Quota Status",
-      "description": "Inspect active Antigravity workspace, model, and subscription status",
-      "args": ["status"]
+      "description": "Inspect active Antigravity workspace, model, and subscription status"
     },
     {
       "command": "/usage",
@@ -22,52 +22,44 @@
     {
       "command": "/nano-banana",
       "label": "Nano Banana Asset Gen",
-      "description": "Generate or edit visual assets via Nano Banana",
-      "args": ["--skill", "image-generator"]
+      "description": "Generate or edit visual assets via Nano Banana"
     },
     {
       "command": "/compact",
       "label": "Compact Context",
-      "description": "Summarize and compact active conversation context",
-      "args": ["compact"]
+      "description": "Summarize and compact active conversation context"
     },
     {
       "command": "/plan",
       "label": "Step-by-Step Plan",
-      "description": "Draft an execution plan before modifying files",
-      "args": ["plan"]
+      "description": "Draft an execution plan before modifying files"
     },
     {
       "command": "/boost",
       "label": "Deep Review Boost",
-      "description": "Multi-perspective architectural analysis and verification",
-      "args": ["boost"]
+      "description": "Multi-perspective architectural analysis and verification"
     }
   ],
   "models": [
     {
       "id": "gemini-4-carbon",
       "label": "Gemini 4 Carbon (High)",
-      "efforts": ["low", "medium", "high", "max"],
-      "default_effort": "high"
+      "efforts": ["low", "medium", "high", "max"]
     },
     {
       "id": "gemini-4-neon",
       "label": "Gemini 4 Neon (Medium)",
-      "efforts": ["low", "medium", "high"],
-      "default_effort": "medium"
+      "efforts": ["low", "medium", "high"]
     },
     {
       "id": "gemini-3.1-pro",
       "label": "Gemini 3.1 Pro",
-      "efforts": ["low", "medium", "high", "max"],
-      "default_effort": "high"
+      "efforts": ["low", "medium", "high", "max"]
     },
     {
       "id": "gemini-3-flash",
       "label": "Gemini 3 Flash",
-      "efforts": ["low", "medium", "high"],
-      "default_effort": "medium"
+      "efforts": ["low", "medium", "high"]
     },
     {
       "id": "gemini-3-flash-lite",

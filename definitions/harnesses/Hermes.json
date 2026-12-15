@@ -10,28 +10,24 @@
     {
       "command": "/status",
       "label": "Hermes Status",
-      "description": "Inspect active Hermes session and model configuration",
-      "args": ["status"]
+      "description": "Inspect active Hermes session and model configuration"
     },
     {
       "command": "/usage",
       "label": "Usage & Quota",
-      "description": "Show Hermes token usage and rate limits",
-      "args": ["usage"]
+      "description": "Show Hermes token usage and rate limits"
     },
     {
       "command": "/doctor",
       "label": "Hermes Doctor",
-      "description": "Check Hermes host binary and workspace prerequisites",
-      "args": ["doctor"]
+      "description": "Check Hermes host binary and workspace prerequisites"
     }
   ],
   "models": [
     {
       "id": "hermes-default",
       "label": "Hermes Default",
-      "efforts": ["low", "medium", "high"],
-      "default_effort": "medium"
+      "efforts": ["low", "medium", "high"]
     },
     {
       "id": "hermes-fast",

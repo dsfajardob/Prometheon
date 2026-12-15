@@ -4,59 +4,50 @@
   "harness_class": "CodexHarness",
   "display_name": "Codex",
   "binary_name": "codex",
-  "install_hint": "npm install -g @openai/codex",
   "default_model": "gpt-5.4",
   "sort_index": 20,
   "commands": [
     {
       "command": "/status",
       "label": "Codex Status",
-      "description": "Inspect active Codex model, reasoning effort, and session state",
-      "args": ["status"]
+      "description": "Inspect active Codex model, reasoning effort, and session state"
     },
     {
       "command": "/usage",
       "label": "Usage & Quota",
-      "description": "Show Codex CLI usage and subscription quota status",
-      "args": ["usage"]
+      "description": "Show Codex CLI usage and subscription quota status"
     },
     {
       "command": "/diff",
       "label": "Worktree Diff",
-      "description": "Inspect pending git worktree diff produced by Codex",
-      "args": ["diff"]
+      "description": "Inspect pending git worktree diff produced by Codex"
     },
     {
       "command": "/approvals",
       "label": "Approval Policy",
-      "description": "Inspect Codex sandbox execution and approval posture",
-      "args": ["approvals"]
+      "description": "Inspect Codex sandbox execution and approval posture"
     },
     {
       "command": "/compact",
       "label": "Compact Context",
-      "description": "Summarize active Codex thread history",
-      "args": ["compact"]
+      "description": "Summarize active Codex thread history"
     }
   ],
   "models": [
     {
       "id": "gpt-6.2-sol",
       "label": "GPT-6.2-Sol",
-      "efforts": ["low", "medium", "high", "max"],
-      "default_effort": "high"
+      "efforts": ["low", "medium", "high", "max"]
     },
     {
       "id": "gpt-5.4",
       "label": "GPT-5.4",
-      "efforts": ["low", "medium", "high", "max"],
-      "default_effort": "high"
+      "efforts": ["low", "medium", "high", "max"]
     },
     {
       "id": "gpt-5.3-codex",
       "label": "GPT-5.3 Codex",
-      "efforts": ["low", "medium", "high"],
-      "default_effort": "high"
+      "efforts": ["low", "medium", "high"]
     },
     {
       "id": "gpt-5.3-codex-mini",

@@ -12,6 +12,7 @@ import type {
   EffortLevel,
   ExecuteHarnessCommandRequest,
   ExecuteHarnessCommandResponse,
+  HarnessClassDescriptor,
   OutputContract,
   ProjectId,
   UpdateAgentProfileRequest,
@@ -536,6 +537,10 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     readonly agentId: AgentId;
     readonly doc: AgentConfigFileDocument;
   } | null>(null);
+  const [loadedHarnessesState, setLoadedHarnessesState] = useState<{
+    readonly client: HarnessConfigApiClient;
+    readonly descriptors: readonly HarnessClassDescriptor[];
+  } | null>(null);
 
   if (lastAgentsProp !== agents) {
     setLastAgentsProp(agents);
@@ -606,6 +611,37 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     }
     return [...byId.values()];
   }, [agents, sessionImportedAgents]);
+
+  const isEditorOpen = editorState !== null;
+
+  useEffect(() => {
+    if (!isEditorOpen || harnessClient === undefined) {
+      return undefined;
+    }
+    let cancelled = false;
+    void harnessClient
+      .listHarnesses()
+      .then((descriptors) => {
+        if (!cancelled && descriptors.length > 0) {
+          setLoadedHarnessesState({ client: harnessClient, descriptors });
+        }
+      })
+      .catch((): void => {
+        // Offline fallback uses shipped harness descriptors below.
+      });
+    return (): void => {
+      cancelled = true;
+    };
+  }, [isEditorOpen, harnessClient]);
+
+  const resolvedHarnessDescriptors = useMemo<readonly HarnessClassDescriptor[]>(
+    () =>
+      loadedHarnessesState !== null &&
+      loadedHarnessesState.client === harnessClient
+        ? loadedHarnessesState.descriptors
+        : listCliHarnessClasses().map((harness) => harness.toDescriptor()),
+    [loadedHarnessesState, harnessClient],
+  );
 
   const editingAgentId: AgentId | null =
     editorState !== null && editorState.mode === 'edit'
@@ -1259,9 +1295,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             serverErrors={editorServerErrors}
             submitting={submittingForm}
             configDocument={resolvedConfigDocument}
-            harnessDescriptors={listCliHarnessClasses().map((harness) =>
-              harness.toDescriptor(),
-            )}
+            harnessDescriptors={resolvedHarnessDescriptors}
             onExecuteHarnessCommand={handleExecuteHarnessCommand}
             onSubmit={handleFormSubmit}
             onCancel={handleCloseEditor}

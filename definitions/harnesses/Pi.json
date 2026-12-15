@@ -10,40 +10,34 @@
     {
       "command": "/status",
       "label": "Pi Session Status",
-      "description": "Inspect active Pi minimal-agent session and model",
-      "args": ["status"]
+      "description": "Inspect active Pi minimal-agent session and model"
     },
     {
       "command": "/usage",
       "label": "Usage & Tokens",
-      "description": "Show Pi token usage and quota state",
-      "args": ["usage"]
+      "description": "Show Pi token usage and quota state"
     },
     {
       "command": "/model",
       "label": "Select Model",
-      "description": "Inspect or switch the active Pi model configuration",
-      "args": ["model"]
+      "description": "Inspect or switch the active Pi model configuration"
     },
     {
       "command": "/session",
       "label": "Session Info",
-      "description": "Show active Pi session metadata and checkpoint status",
-      "args": ["session"]
+      "description": "Show active Pi session metadata and checkpoint status"
     },
     {
       "command": "/tree",
       "label": "Session Tree",
-      "description": "Inspect Pi conversation branching tree",
-      "args": ["tree"]
+      "description": "Inspect Pi conversation branching tree"
     }
   ],
   "models": [
     {
       "id": "pi-default",
       "label": "Pi Default",
-      "efforts": ["low", "medium", "high"],
-      "default_effort": "medium"
+      "efforts": ["low", "medium", "high"]
     },
     {
       "id": "pi-fast",

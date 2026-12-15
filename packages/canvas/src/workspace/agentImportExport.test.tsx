@@ -507,4 +507,62 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
     expect(screen.getAllByTestId('agent-card-agt_custom_sprint_planner')).toHaveLength(1);
     expect(screen.getByTestId('agents-count-badge').textContent).toBe('1 agent');
   });
+
+  it('loads personalized commands from harnessClient.listHarnesses() so user harness overrides appear in the agent editor', async () => {
+    const planner = agentConfigFileToProfile(
+      makeSprintPlannerConfig(),
+      1_765_000_000_000,
+    );
+    const harnessClient: HarnessConfigApiClient = {
+      ...makeMockHarnessClient(() => Promise.resolve(planner)),
+      listHarnesses: (): Promise<HarnessClassDescriptor[]> =>
+        Promise.resolve([
+          {
+            provider: 'ClaudeCode',
+            class_name: 'ClaudeCodeHarness',
+            display_name: 'Claude Code',
+            binary_name: 'claude',
+            capabilities: ['raw-cli', 'slash-commands'],
+            commands: [
+              {
+                command: '/usage',
+                label: 'Team Quota Override',
+                description: 'Relabeled by user harness file',
+                cli_args_preview: '/usage',
+                supports_inline_run: false,
+              },
+              {
+                command: '/team-check',
+                label: 'Team Check',
+                description: 'Added in user harness file',
+                cli_args_preview: '/team-check',
+                supports_inline_run: false,
+              },
+            ],
+          },
+        ]),
+    };
+
+    render(
+      <AgentsTab
+        projectId={null}
+        agents={[planner]}
+        providers={makeProviders()}
+        onRefreshProviders={vi.fn()}
+        onCreateAgent={vi.fn()}
+        onUpdateAgent={vi.fn()}
+        onDuplicateAgent={vi.fn()}
+        onDeleteAgent={vi.fn()}
+        harnessClient={harnessClient}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('agent-edit-agt_custom_sprint_planner'));
+    await waitFor(() => {
+      expect(screen.getByTestId('harness-cmd-/team-check')).toBeTruthy();
+      expect(screen.getByTestId('harness-cmd-/usage').textContent).toContain(
+        'Team Quota Override',
+      );
+    });
+  });
 });

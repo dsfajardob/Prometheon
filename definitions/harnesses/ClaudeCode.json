@@ -4,85 +4,60 @@
   "harness_class": "ClaudeCodeHarness",
   "display_name": "Claude Code",
   "binary_name": "claude",
-  "install_hint": "npm install -g @anthropic-ai/claude-code",
   "default_model": "claude-opus-4-6",
   "sort_index": 10,
   "commands": [
     {
       "command": "/status",
       "label": "Session & Auth Status",
-      "description": "Inspect active Claude Code session, model, and subscription status",
-      "args": ["status"]
+      "description": "Inspect active Claude Code session, model, and subscription status"
     },
     {
       "command": "/usage",
       "label": "Usage & Rate Windows",
-      "description": "Show current Claude subscription usage and rolling limits",
-      "args": ["usage"]
+      "description": "Show current Claude subscription usage and rolling limits"
     },
     {
       "command": "/cost",
       "label": "Session Token Cost",
-      "description": "Display token usage breakdown for the active session",
-      "args": ["cost"]
+      "description": "Display token usage breakdown for the active session"
     },
     {
       "command": "/doctor",
       "label": "Environment Doctor",
-      "description": "Run Claude Code host environment and CLI health diagnostics",
-      "args": ["doctor"]
+      "description": "Run Claude Code host environment and CLI health diagnostics"
     },
     {
       "command": "/compact",
       "label": "Compact Context",
-      "description": "Summarize and compact the active conversation window",
-      "args": ["compact"]
+      "description": "Summarize and compact the active conversation window"
     },
     {
       "command": "/mcp",
       "label": "MCP Servers",
-      "description": "Inspect connected Model Context Protocol servers",
-      "args": ["mcp", "list"]
+      "description": "Inspect connected Model Context Protocol servers"
     }
   ],
   "models": [
     {
       "id": "claude-opus-4-6",
       "label": "Claude Opus 4.6",
-      "efforts": ["low", "medium", "high", "max"],
-      "default_effort": "high",
-      "price_per_mtok": {
-        "input": 5.0,
-        "output": 25.0,
-        "cached_input": 0.5
-      }
+      "efforts": ["low", "medium", "high", "max"]
     },
     {
       "id": "claude-sonnet-4-6",
       "label": "Claude Sonnet 4.6",
-      "efforts": ["low", "medium", "high"],
-      "default_effort": "high",
-      "price_per_mtok": {
-        "input": 3.0,
-        "output": 15.0,
-        "cached_input": 0.3
-      }
+      "efforts": ["low", "medium", "high"]
     },
     {
       "id": "claude-haiku-5-5",
       "label": "Claude Haiku 5.5",
-      "efforts": ["low", "medium", "high"],
-      "default_effort": "medium"
+      "efforts": ["low", "medium", "high"]
     },
     {
       "id": "claude-haiku-4-5",
       "label": "Claude Haiku 4.5",
-      "efforts": [],
-      "price_per_mtok": {
-        "input": 1.0,
-        "output": 5.0,
-        "cached_input": 0.1
-      }
+      "efforts": []
     }
   ]
 }

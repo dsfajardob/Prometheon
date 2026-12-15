@@ -10,46 +10,39 @@
     {
       "command": "/status",
       "label": "OpenCode Status",
-      "description": "Inspect active OpenCode session and local model runtime",
-      "args": ["status"]
+      "description": "Inspect active OpenCode session and local model runtime"
     },
     {
       "command": "/usage",
       "label": "Usage & Tokens",
-      "description": "Show OpenCode token consumption and quota windows",
-      "args": ["usage"]
+      "description": "Show OpenCode token consumption and quota windows"
     },
     {
       "command": "/models",
       "label": "Available Models",
-      "description": "List OpenCode local and host-configured models",
-      "args": ["models"]
+      "description": "List OpenCode local and host-configured models"
     },
     {
       "command": "/sessions",
       "label": "List Sessions",
-      "description": "Inspect stored OpenCode sessions",
-      "args": ["sessions"]
+      "description": "Inspect stored OpenCode sessions"
     },
     {
       "command": "/share",
       "label": "Export Session",
-      "description": "Preview or export local OpenCode session summary",
-      "args": ["share"]
+      "description": "Preview or export local OpenCode session summary"
     }
   ],
   "models": [
     {
       "id": "qwen3.5-4b-agentic-coder-v4-mlx",
       "label": "qwen3.5-4b-agentic-coder-v4-mlx",
-      "efforts": ["low", "medium", "high"],
-      "default_effort": "medium"
+      "efforts": ["low", "medium", "high"]
     },
     {
       "id": "opencode-default",
       "label": "OpenCode Default",
-      "efforts": ["low", "medium", "high"],
-      "default_effort": "medium"
+      "efforts": ["low", "medium", "high"]
     },
     {
       "id": "opencode-fast",

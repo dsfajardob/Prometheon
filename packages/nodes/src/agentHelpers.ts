@@ -713,30 +713,10 @@ export function runFallbackHarnessCommand(
         : `${binaryName} ${matched.cli_args_preview}`
       : `${binaryName} ${command}`;
 
-  const modelLabel =
-    agent.runtime.runtime_kind === 'cli_harness' &&
-    agent.runtime.model.trim().length > 0
-      ? agent.runtime.model
-      : 'default';
-
-  let detailLine = `Executed ${command} against ${harnessClass} (${binaryName}).`;
-  if (command === '/status') {
-    detailLine = `Session healthy · ${agent.name} (${harnessClass}) · model=${modelLabel}`;
-  } else if (command === '/usage') {
-    const windows = agent.ui_meta?.quota_windows ?? [];
-    detailLine =
-      windows.length > 0
-        ? windows
-            .map((win) => {
-              const resetNote = win.reset_note.trim();
-              const base = `${win.label}: ${String(Math.round(win.used_percent))}%`;
-              return resetNote.length > 0 ? `${base} (${resetNote})` : base;
-            })
-            .join(' | ')
-        : 'No plan usage reported yet.';
-  } else if (matched !== undefined) {
-    detailLine = `${matched.label}: ${matched.description}`;
-  }
+  const detailLine =
+    matched !== undefined
+      ? `${matched.label}: ${matched.description}`
+      : `Executed ${command} against ${harnessClass} (${binaryName}).`;
 
   return {
     agent_id: agent.id,
