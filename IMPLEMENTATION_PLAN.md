@@ -2555,9 +2555,9 @@ Planner questions (answered in §5 where they needed a decision): Should agent-b
 - **HC8 (user, 2026-12-15):** Prometheon manages no code, assets or outputs; work and its record live in `<workspace>/.prometheon/` (§1.2, §2.8, D-032 to D-035). The epic tasks were planned before it: apply D-035 in every brief.
 - **Phase 2:** in progress. Main checkout is on `epic/E00-foundation`.
 - **Merged into `feature/E00-FND-CONTRACTS` (tip `60b0535`), each reviewed by Opus with ponytail-review, verdict Ship:** FND-01 (harness contracts), FND-02 (session runtime, delivery, tools, event store).
-- **Merged since:** FND-03 (config schemas, `EffortId`, `HarnessCommandDef`, `SettingOrigins`, `ProjectSettingsFile`, `WorkspacePaths`) into `feature/E00-FND-CONTRACTS` (tip `c655d05`), reviewed, verdict Ship.
-- **In review (Opus, ponytail-review):** FND-04 on `task/FND-04` (`.worktrees/FND-04`): plugin interfaces in `packages/contracts/src/plugins.ts` plus the `HarnessDetection` wire type. First review asked for must-fixes; they are applied but not yet committed while the gate runs (`.worktrees/_orchestration/logs/gate-FND-04.txt`). Next: commit, send the reviewer the fix diff (`git diff c94950c..HEAD -- packages/contracts/src/plugins.ts packages/contracts/src/plugins.test.ts crates/flow-contracts/src/harness.rs`), merge `--no-ff` into the feature branch.
-- **Dispatched to Antigravity (results in `.worktrees/_orchestration/logs/_runs.log`, one line per finished run):** FND-50 (`feature/E00-FND-BOUNDARY`), FND-23 (`feature/E00-FND-DEFINITIONS`), FND-30 (`feature/E00-FND-EXECUTORS`), FND-10 (`feature/E00-FND-HARNESS`). The last two feature branches start at `feature/E00-FND-CONTRACTS` @ `60b0535` (FND-01 and FND-02 only), so merge the feature branch's newer tip into them before merging the task.
+- **Merged since:** FND-03 and FND-04 into `feature/E00-FND-CONTRACTS` (tip `f5c8674`), each reviewed, verdict Ship. All four contract tasks are done.
+- **In review (Opus, ponytail-review):** (1) the whole contracts feature before its merge into `epic/E00-foundation` (cross-task consistency; diff `epic/E00-foundation...feature/E00-FND-CONTRACTS`); (2) FND-23 on `task/FND-23` (`.worktrees/FND-23`, tip `4552c71`, gate green, also checked against the frontend design skill and `DESIGN.md`); (3) FND-70 on `task/FND-70` (`.worktrees/FND-70`, tip `45d6945`: `AGENTS.md` §3 and §8, README note; feature branch `feature/E00-FND-DOCS`).
+- **Dispatched to Antigravity (results in `.worktrees/_orchestration/logs/_runs.log`, one line per finished run):** FND-50 (`feature/E00-FND-BOUNDARY`), FND-30 (`feature/E00-FND-EXECUTORS`), FND-10 (`feature/E00-FND-HARNESS`). The last two feature branches start at `feature/E00-FND-CONTRACTS` @ `60b0535` (FND-01 and FND-02 only), so merge the feature branch's newer tip into them before merging the task.
 - **Tooling:** `scripts/orchestration/dispatch.sh <task id> [--note "..."]` creates the feature branch if needed, the task worktree, the brief (`brief.py` reads the task's row in §6) and runs the sub-agent. Run one call per task in the background. `gate.sh <worktree> --rust` builds into `target/wt-<worktree name>` (8 GB each): delete that folder when the worktree is removed.
 - **Gate rule:** act on the exit status of `gate.sh`, never on filtered output: `gate.sh … > log 2>&1 && git commit …`. (FND-03 was merged once with a red Rust test line because the gate was piped through `grep`; the rerun was green, exit 0, so nothing had to be reverted.)
 - **Exact next step:**
@@ -2599,15 +2599,15 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 | EPC-022 Assisted oversight | `epic/EPC-022-assisted-oversight` | not started |
 
 **E00**
-- FND-CONTRACTS: [x]FND-01 [x]FND-02 [x]FND-03 [r]FND-04
+- FND-CONTRACTS: [x]FND-01 [x]FND-02 [x]FND-03 [x]FND-04 (feature in review before the epic merge)
 - FND-HARNESS: [~]FND-10 [ ]FND-11 [ ]FND-12 [ ]FND-13 [ ]FND-14 [ ]FND-15
-- FND-DEFINITIONS: [ ]FND-20 [ ]FND-21 [ ]FND-22 [~]FND-23 [ ]FND-24
+- FND-DEFINITIONS: [ ]FND-20 [ ]FND-21 [ ]FND-22 [r]FND-23 [ ]FND-24
 - FND-WORKSPACE: [ ]FND-80 [ ]FND-81 [ ]FND-82 [ ]FND-83
 - FND-EXECUTORS: [~]FND-30
 - FND-EVENTS: [ ]FND-40
 - FND-BOUNDARY: [~]FND-50 [ ]FND-51
 - FND-SCREENS: [ ]FND-60 [ ]FND-61 [ ]FND-62 [ ]FND-63 [ ]FND-64 [ ]FND-65 [ ]FND-66
-- FND-DOCS: [ ]FND-70
+- FND-DOCS: [r]FND-70
 
 **EPC-001**
 - WORKER: [ ]WORKER-01 [ ]WORKER-02 [ ]WORKER-03
