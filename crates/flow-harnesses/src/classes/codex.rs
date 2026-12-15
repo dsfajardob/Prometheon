@@ -5,8 +5,8 @@ use flow_contracts::{
 use serde_json::{Map, Value};
 
 use super::{
-    command_spec, effort_cli_value, ev_conversation, ev_reasoning, ev_text,
-    impl_cli_harness_backend, parse_structured_or_text_line, trimmed_model,
+    effort_cli_value, ev_conversation, ev_reasoning, ev_text, impl_cli_harness_backend,
+    parse_structured_or_text_line, trimmed_model,
 };
 use crate::parser::{
     error_events, first_non_empty_str, map_usage_fields, parse_generic_json_events, value_summary,
@@ -44,43 +44,7 @@ impl_cli_harness_backend! {
         }
 
         fn supported_commands(&self) -> Vec<HarnessCommandSpec> {
-            vec![
-                command_spec(
-                    "/status",
-                    "Codex Status",
-                    "Inspect active Codex model, reasoning effort, and session state",
-                    "codex status",
-                    true,
-                ),
-                command_spec(
-                    "/usage",
-                    "Usage & Quota",
-                    "Show Codex CLI usage and subscription quota status",
-                    "codex usage",
-                    true,
-                ),
-                command_spec(
-                    "/diff",
-                    "Worktree Diff",
-                    "Inspect pending git worktree diff produced by Codex",
-                    "codex diff",
-                    true,
-                ),
-                command_spec(
-                    "/approvals",
-                    "Approval Policy",
-                    "Inspect Codex sandbox execution and approval posture",
-                    "codex approvals",
-                    true,
-                ),
-                command_spec(
-                    "/compact",
-                    "Compact Context",
-                    "Summarize active Codex thread history",
-                    "codex compact",
-                    true,
-                ),
-            ]
+            Vec::new()
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {

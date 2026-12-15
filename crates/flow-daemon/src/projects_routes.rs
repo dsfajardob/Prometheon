@@ -18,7 +18,8 @@ use flow_contracts::{
     CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
     CreateProjectRequest, CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider,
     FLOW_TEMPLATE_SINGLE_AGENT, FLOW_TEMPLATE_SOFTWARE_TEAM, FieldValidationError, FlowTemplate,
-    FlowTemplateId, FolderAccessMode, LinkedFolder, OutputKind, Project, ProjectFlowBinding,
+    FlowTemplateId, FolderAccessMode, HarnessId, LinkedFolder, OutputKind, Project,
+    ProjectFlowBinding,
     ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
     ProjectSpecVersion, RunSingleAgentFlowRequest, SpecId, StartRunResponse,
     UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
@@ -34,6 +35,7 @@ use serde::Deserialize;
 
 use crate::{
     agent_configs::{delete_agent_config_file_on_disk, sync_agent_config_file_on_disk},
+    definitions::{harness_model_to_catalog_model, load_harness_definitions},
     error::Spec002ApiError,
     folder_probe::{
         atomic_write_spec_to_project, inspect_folder, inspect_folder_for_field,
@@ -136,12 +138,31 @@ fn normalize_author_label(raw: Option<&str>) -> String {
 
 // ─── PROVIDERS ──────────────────────────────────────────────────────────────
 
+async fn detect_providers_with_catalog(state: &AppState, refresh: bool) -> Vec<DetectedProvider> {
+    let mut detected = state.provider_detector.detect_providers(refresh).await;
+    let harnesses = load_harness_definitions(Some(&state.data_dir));
+    for provider in &mut detected {
+        let target_id = HarnessId::from(provider.id);
+        if let Some(loaded) = harnesses
+            .iter()
+            .find(|entry| entry.definition.harness_id == target_id)
+        {
+            provider.catalog_models = loaded
+                .definition
+                .models
+                .iter()
+                .map(harness_model_to_catalog_model)
+                .collect();
+        }
+    }
+    detected
+}
+
 async fn get_providers(
     State(state): State<AppState>,
     Query(query): Query<ProvidersQuery>,
 ) -> Json<Vec<DetectedProvider>> {
-    let detected = state.provider_detector.detect_providers(query.refresh).await;
-    Json(detected)
+    Json(detect_providers_with_catalog(&state, query.refresh).await)
 }
 
 // ─── PROJECTS ───────────────────────────────────────────────────────────────
@@ -639,7 +660,7 @@ async fn list_project_flows(
         .map(|agent| (agent.id.clone(), agent))
         .collect();
 
-    let detected_providers = state.provider_detector.detect_providers(false).await;
+    let detected_providers = detect_providers_with_catalog(&state, false).await;
 
     let mut views = Vec::with_capacity(templates.len());
     for template in templates {
@@ -700,7 +721,7 @@ async fn update_project_flow_binding(
         .map(|agent| (agent.id.clone(), agent))
         .collect();
 
-    let detected_providers = state.provider_detector.detect_providers(false).await;
+    let detected_providers = detect_providers_with_catalog(&state, false).await;
 
     let evaluation = evaluate_flow_binding(
         &template,
@@ -796,7 +817,7 @@ async fn run_project_flow(
         .map(|agent| (agent.id.clone(), agent))
         .collect();
 
-    let detected_providers = state.provider_detector.detect_providers(false).await;
+    let detected_providers = detect_providers_with_catalog(&state, false).await;
     let evaluation = evaluate_flow_binding(
         &template,
         &binding.slot_assignments,
@@ -1121,7 +1142,7 @@ async fn create_agent(
         )));
     }
 
-    let detected_providers = state.provider_detector.detect_providers(false).await;
+    let detected_providers = detect_providers_with_catalog(&state, false).await;
     let validation_errors = validate_agent_profile_fields(
         &req.name,
         &req.role,
@@ -1186,7 +1207,7 @@ async fn update_agent(
         )));
     };
 
-    let detected_providers = state.provider_detector.detect_providers(false).await;
+    let detected_providers = detect_providers_with_catalog(&state, false).await;
     let validation_errors = validate_agent_profile_fields(
         &req.name,
         &req.role,

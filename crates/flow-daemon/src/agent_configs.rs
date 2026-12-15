@@ -20,17 +20,18 @@ use flow_contracts::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ContractError, ExecuteHarnessCommandRequest,
     ExecuteHarnessCommandResponse, FieldValidationError, FlowConfigFile, FlowEngineBackend,
-    FlowGraph, HarnessClassDescriptor, OutputContract, now_utc_ms,
+    FlowGraph, HarnessClassDescriptor, HarnessCommandSpec, HarnessId, OutputContract, now_utc_ms,
 };
 use flow_engine::TurnRoundFlowEngine;
-use flow_harnesses::{all_harness_descriptors, harness_backend_for};
+use flow_harnesses::{all_harness_backends, execute_harness_command, harness_backend_for};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
     db::DaemonDb,
     definitions::{
-        definition_sort_key, detect_secret_pattern, load_agent_definition_entries_from,
-        load_flow_definition_entries_from, parse_json_defs, scan_json_defs,
+        definition_sort_key, detect_secret_pattern, harness_commands_to_specs,
+        load_agent_definition_entries_from, load_flow_definition_entries_from,
+        load_harness_definitions, parse_json_defs, scan_json_defs,
     },
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
@@ -405,6 +406,7 @@ pub async fn load_agent_config_document(
             let harness_class = provider.harness_class_name().to_owned();
             if backing_kind_for_profile(profile) == AgentBackingKind::CliHarnessClass {
                 let backend = harness_backend_for(*provider);
+                let commands = harness_commands_for_provider(data_dir, *provider);
                 let capabilities = profile
                     .ui_meta
                     .as_ref()
@@ -421,7 +423,7 @@ pub async fn load_agent_config_document(
                     "model": model,
                     "effort": effort,
                     "capabilities": capabilities,
-                    "commands": backend.supported_commands(),
+                    "commands": commands,
                 });
                 let raw_json = serde_json::to_string_pretty(&class_binding)
                     .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
@@ -686,8 +688,35 @@ pub fn harness_templates_router() -> Router<AppState> {
         .route("/agents/{id}/commands", post(execute_agent_command))
 }
 
-async fn list_harnesses() -> Json<Vec<HarnessClassDescriptor>> {
-    Json(all_harness_descriptors())
+fn harness_commands_for_provider(
+    data_dir: &Path,
+    provider: flow_contracts::CliProviderId,
+) -> Vec<HarnessCommandSpec> {
+    let target_id = HarnessId::from(provider);
+    load_harness_definitions(Some(data_dir))
+        .into_iter()
+        .find(|entry| entry.definition.harness_id == target_id)
+        .map(|entry| harness_commands_to_specs(&entry.definition))
+        .unwrap_or_default()
+}
+
+async fn list_harnesses(State(state): State<AppState>) -> Json<Vec<HarnessClassDescriptor>> {
+    let defs = load_harness_definitions(Some(&state.data_dir));
+    let descriptors = all_harness_backends()
+        .into_iter()
+        .map(|backend| {
+            let mut desc = backend.descriptor();
+            let harness_id = backend.harness_id();
+            if let Some(loaded) = defs
+                .iter()
+                .find(|entry| entry.definition.harness_id == harness_id)
+            {
+                desc.commands = harness_commands_to_specs(&loaded.definition);
+            }
+            desc
+        })
+        .collect();
+    Json(descriptors)
 }
 
 async fn seed_default_agents(
@@ -840,20 +869,22 @@ async fn execute_agent_command(
     };
 
     let backend = harness_backend_for(provider);
+    let commands = harness_commands_for_provider(&state.data_dir, provider);
     let detected = state.provider_detector.detect_providers(false).await;
     let resolved_path = detected
         .into_iter()
         .find(|item| item.id == provider && item.installed)
         .and_then(|item| item.resolved_path);
 
-    let response = backend
-        .execute_personalized_command(
-            &agent.id,
-            &req.command,
-            req.extra_args.as_deref(),
-            resolved_path.as_deref(),
-        )
-        .await
+    let response = execute_harness_command(
+        backend.as_ref(),
+        &commands,
+        &agent.id,
+        &req.command,
+        req.extra_args.as_deref(),
+        resolved_path.as_deref(),
+    )
+    .await
         .map_err(|err| match err {
             ContractError::InvalidInput(message) => Spec002ApiError::unprocessable(
                 message.clone(),

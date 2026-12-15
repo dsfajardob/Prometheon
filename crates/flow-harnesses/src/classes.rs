@@ -182,7 +182,8 @@ where
     parse_object(&map, trimmed, source)
 }
 
-pub(crate) fn command_spec(
+#[cfg(test)]
+fn command_spec(
     command: &str,
     label: &str,
     description: &str,
@@ -308,70 +309,7 @@ fn format_command_report(
         .filter(|value| !value.is_empty())
         .unwrap_or("(none)");
 
-    let detail = match spec.command.as_str() {
-        "/status" => format!(
-            "Harness '{}' ({}) is ready for host-native TTY/headless runs.\nCapabilities: {}",
-            backend.class_name(),
-            backend.display_name(),
-            backend.capabilities().join(", ")
-        ),
-        "/usage" => {
-            "Rolling quota windows are tracked from live CLI telemetry during flow runs (zero stored credentials)."
-                .to_owned()
-        }
-        "/nano-banana" => {
-            "Nano Banana visual asset generator skill ready (`agy --skill image-generator`). Outputs PNG/WebP/GLB assets directly to project asset_output_subdir."
-                .to_owned()
-        }
-        "/compact" => {
-            "Context compaction requested; summarizes active session history to reclaim context window."
-                .to_owned()
-        }
-        "/plan" => {
-            "Execution planning mode ready; drafts step-by-step plan prior to workspace mutations."
-                .to_owned()
-        }
-        "/boost" => {
-            "Deep architectural review boost ready; enables multi-perspective verification pass."
-                .to_owned()
-        }
-        "/cost" => {
-            "Session token & cost summary is derived from local CLI JSON telemetry without API billing proxies."
-                .to_owned()
-        }
-        "/doctor" => {
-            "Host environment diagnostics: zero-credential local CLI inheritance enabled; Docker disabled."
-                .to_owned()
-        }
-        "/mcp" => {
-            "MCP tool registry check: configured MCP servers inherit host user environment."
-                .to_owned()
-        }
-        "/diff" => {
-            "Workspace diff inspection targets isolated git worktree branch & hidden iteration refs."
-                .to_owned()
-        }
-        "/approvals" => {
-            "Sandbox & approval policy preview: host-native worktree isolation active.".to_owned()
-        }
-        "/model" | "/models" => {
-            "Model catalog selection uses host subscription models declared in the agent config."
-                .to_owned()
-        }
-        "/session" | "/sessions" => {
-            "Session inspection lists local CLI harness session state bound to the project worktree."
-                .to_owned()
-        }
-        "/tree" => {
-            "Conversation/branch tree inspection ready for current minimal-agent session."
-                .to_owned()
-        }
-        "/share" => {
-            "Local session export preview ready (writes local transcript without external credential upload)."
-                .to_owned()
-        }
-        _ => spec.description.clone(),
-    };
+    let detail = &spec.description;
 
     format!(
         "[{class_name}] {command} — {label}\nAgent: {agent_id}\nBinary: {binary_line}\nCommand Preview: {preview}\nExtra Args: {extra_display}\n\n{detail}",
@@ -382,16 +320,17 @@ fn format_command_report(
     )
 }
 
-pub(crate) async fn execute_backend_command(
+/// Executes a personalized slash command defined in `commands` against `backend`.
+pub async fn execute_harness_command(
     backend: &dyn CliHarnessBackend,
+    commands: &[HarnessCommandSpec],
     agent_id: &AgentId,
     command: &str,
     extra_args: Option<&str>,
     resolved_binary: Option<&Path>,
 ) -> ContractResult<ExecuteHarnessCommandResponse> {
     let normalized = normalize_slash_command(command);
-    let commands = backend.supported_commands();
-    let Some(spec) = commands.into_iter().find(|item| item.command == normalized) else {
+    let Some(spec) = commands.iter().find(|item| item.command == normalized) else {
         return Err(ContractError::InvalidInput(format!(
             "Command '{normalized}' is not supported by {}",
             backend.class_name()
@@ -421,7 +360,7 @@ pub(crate) async fn execute_backend_command(
     let stdout = format_command_report(
         backend,
         agent_id,
-        &spec,
+        spec,
         trimmed_extra,
         active_binary,
         detected_version.as_deref(),
@@ -431,13 +370,32 @@ pub(crate) async fn execute_backend_command(
         agent_id: agent_id.clone(),
         provider: backend.provider_id(),
         harness_class: backend.class_name().to_owned(),
-        command: spec.command,
+        command: spec.command.clone(),
         invoked_cli,
         live_host_output,
         exit_code: 0,
         stdout,
         executed_at_utc_ms: now_utc_ms(),
     })
+}
+
+pub(crate) async fn execute_backend_command(
+    backend: &dyn CliHarnessBackend,
+    agent_id: &AgentId,
+    command: &str,
+    extra_args: Option<&str>,
+    resolved_binary: Option<&Path>,
+) -> ContractResult<ExecuteHarnessCommandResponse> {
+    let commands = backend.supported_commands();
+    execute_harness_command(
+        backend,
+        &commands,
+        agent_id,
+        command,
+        extra_args,
+        resolved_binary,
+    )
+    .await
 }
 
 /// Returns the concrete [`CliHarnessBackend`] implementation for `provider`.
@@ -515,18 +473,7 @@ mod tests {
             assert_eq!(backend.class_name(), provider.harness_class_name());
             assert_eq!(backend.binary_name(), provider.binary_name());
             assert_eq!(backend.display_name(), provider.display_name());
-            assert!(
-                backend
-                    .supported_commands()
-                    .iter()
-                    .any(|cmd| cmd.command == "/status")
-            );
-            assert!(
-                backend
-                    .supported_commands()
-                    .iter()
-                    .any(|cmd| cmd.command == "/usage")
-            );
+            assert!(backend.supported_commands().is_empty());
         }
     }
 
@@ -808,10 +755,23 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let backend = harness_backend_for(CliProviderId::Antigravity);
         let agent_id = AgentId::new("agt_cli_antigravity");
+        let commands = vec![command_spec(
+            "/nano-banana",
+            "Nano Banana Asset Gen",
+            "Generate or edit visual assets via Nano Banana",
+            "agy --skill image-generator",
+            true,
+        )];
 
-        let ok_res = backend
-            .execute_personalized_command(&agent_id, "nano-banana", Some("--aspect 16:9"), None)
-            .await?;
+        let ok_res = execute_harness_command(
+            backend.as_ref(),
+            &commands,
+            &agent_id,
+            "nano-banana",
+            Some("--aspect 16:9"),
+            None,
+        )
+        .await?;
         assert_eq!(ok_res.command, "/nano-banana");
         assert_eq!(ok_res.harness_class, "AntigravityHarness");
         assert!(!ok_res.live_host_output);
@@ -819,9 +779,15 @@ mod tests {
         assert!(ok_res.invoked_cli.contains("--aspect 16:9"));
         assert!(ok_res.stdout.contains("Nano Banana"));
 
-        let err_res = backend
-            .execute_personalized_command(&agent_id, "/nonexistent", None, None)
-            .await;
+        let err_res = execute_harness_command(
+            backend.as_ref(),
+            &commands,
+            &agent_id,
+            "/nonexistent",
+            None,
+            None,
+        )
+        .await;
         assert!(matches!(err_res, Err(ContractError::InvalidInput(_))));
 
         Ok(())
@@ -840,14 +806,22 @@ mod tests {
         std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755))?;
 
         let backend = harness_backend_for(CliProviderId::Antigravity);
-        let res = backend
-            .execute_personalized_command(
-                &AgentId::new("agt_cli_antigravity"),
-                "/status",
-                None,
-                Some(&bin_path),
-            )
-            .await?;
+        let commands = vec![command_spec(
+            "/status",
+            "Session & Quota Status",
+            "Inspect active Antigravity workspace, model, and subscription status",
+            "agy status",
+            true,
+        )];
+        let res = execute_harness_command(
+            backend.as_ref(),
+            &commands,
+            &AgentId::new("agt_cli_antigravity"),
+            "/status",
+            None,
+            Some(&bin_path),
+        )
+        .await?;
 
         assert!(res.live_host_output);
         assert_eq!(res.exit_code, 0);

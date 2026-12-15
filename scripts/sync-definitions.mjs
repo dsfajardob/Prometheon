@@ -456,11 +456,89 @@ function toBundledEntries(entries, idField) {
     .map(({ fileName, rawJson }) => ({ fileName, rawJson }));
 }
 
+const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+function validateHarnesses(harnessEntries, errors) {
+  const seenHarnesses = new Set();
+  const validNum = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  for (const { fileName, data } of harnessEntries) {
+    const stem = path.basename(fileName, '.json');
+    if (data.schema_version !== 1) errors.push(`${fileName}: schema_version must be 1`);
+    if (typeof data.harness_id !== 'string' || !SAFE_ID_RE.test(data.harness_id) || data.harness_id !== stem) {
+      errors.push(`${fileName}: harness_id must match file stem '${stem}'`);
+    } else if (seenHarnesses.has(data.harness_id)) {
+      errors.push(`${fileName}: duplicate harness_id '${data.harness_id}'`);
+    } else {
+      seenHarnesses.add(data.harness_id);
+    }
+    for (const field of ['harness_class', 'display_name', 'binary_name']) {
+      if (typeof data[field] !== 'string' || data[field].trim().length === 0) {
+        errors.push(`${fileName}: ${field} must be a non-empty string`);
+      }
+    }
+    for (const codeOnly of ['capabilities', 'login_probe', 'clean_run_env']) {
+      if (codeOnly in data) errors.push(`${fileName}: '${codeOnly}' belongs in the harness class (D-036)`);
+    }
+    validateOptionalSortIndex(fileName, data, errors);
+
+    const seenCmds = new Set();
+    if (!Array.isArray(data.commands)) {
+      errors.push(`${fileName}: commands must be an array`);
+    } else {
+      for (const cmd of data.commands) {
+        if (!isNonNullObject(cmd) || typeof cmd.command !== 'string' || !cmd.command.startsWith('/') || cmd.command.trim().length < 2 || seenCmds.has(cmd.command)) {
+          errors.push(`${fileName}: invalid or duplicate command '${String(cmd?.command)}'`);
+        } else {
+          seenCmds.add(cmd.command);
+        }
+        if (!isNonNullObject(cmd) || typeof cmd.label !== 'string' || cmd.label.trim().length === 0 || typeof cmd.description !== 'string' || cmd.description.trim().length === 0) {
+          errors.push(`${fileName}: command '${String(cmd?.command)}' must have non-empty label and description`);
+        }
+        if (isNonNullObject(cmd) && cmd.args !== undefined && cmd.args !== null && (!Array.isArray(cmd.args) || !cmd.args.every((a) => typeof a === 'string'))) {
+          errors.push(`${fileName}: command '${String(cmd.command)}' args must be a string array`);
+        }
+      }
+    }
+
+    const modelIds = new Set();
+    if (!Array.isArray(data.models)) {
+      errors.push(`${fileName}: models must be an array`);
+    } else {
+      for (const m of data.models) {
+        if (!isNonNullObject(m) || typeof m.id !== 'string' || m.id.trim().length === 0 || modelIds.has(m.id)) {
+          errors.push(`${fileName}: invalid or duplicate model id '${String(m?.id)}'`);
+        } else {
+          modelIds.add(m.id);
+        }
+        if (!isNonNullObject(m) || typeof m.label !== 'string' || m.label.trim().length === 0) {
+          errors.push(`${fileName}: model '${String(m?.id)}' must have non-empty label`);
+        }
+        if (!isNonNullObject(m) || !Array.isArray(m.efforts) || !m.efforts.every((e) => typeof e === 'string' && e.trim().length > 0)) {
+          errors.push(`${fileName}: model '${String(m?.id)}' efforts must be non-empty strings`);
+        } else if (m.default_effort !== undefined && m.default_effort !== null && !m.efforts.includes(m.default_effort)) {
+          errors.push(`${fileName}: model '${m.id}' default_effort must be in efforts`);
+        }
+        if (isNonNullObject(m) && m.price_per_mtok !== undefined && m.price_per_mtok !== null) {
+          const p = m.price_per_mtok;
+          if (!isNonNullObject(p) || !validNum(p.input) || !validNum(p.output) || (p.cached_input !== undefined && p.cached_input !== null && !validNum(p.cached_input))) {
+            errors.push(`${fileName}: model '${String(m.id)}' has invalid price_per_mtok`);
+          }
+        }
+      }
+    }
+    if (data.default_model !== undefined && data.default_model !== null && !modelIds.has(data.default_model)) {
+      errors.push(`${fileName}: default_model '${String(data.default_model)}' must match a model id`);
+    }
+  }
+}
+
 const errors = [];
+const harnessEntries = readDirJsonEntries('harnesses', errors);
 const agentEntries = readDirJsonEntries('agents', errors);
 const flowEntries = readDirJsonEntries('flows', errors);
 const sessionEntries = readDirJsonEntries('sessions', errors);
 
+validateHarnesses(harnessEntries, errors);
 const knownAgentIds = validateAgents(agentEntries, errors);
 const knownFlowById = validateFlows(flowEntries, knownAgentIds, errors);
 validateSessions(sessionEntries, knownAgentIds, knownFlowById, errors);
@@ -473,18 +551,21 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
+const harnessDefs = toBundledEntries(harnessEntries, 'harness_id');
 const agentDefs = toBundledEntries(agentEntries, 'agent_id');
 const flowDefs = toBundledEntries(flowEntries, 'flow_id');
 const sessionDefs = toBundledEntries(sessionEntries, 'template_id');
 
 const lines = [
-  '// Auto-synced from definitions/{agents,flows,sessions}/*.json via scripts/sync-definitions.mjs.',
+  '// Auto-synced from definitions/{agents,flows,harnesses,sessions}/*.json via scripts/sync-definitions.mjs.',
   '// Do not edit hardcoded definitions here — edit or add JSON files under definitions/ instead.',
   '',
   'export interface BundledDefinitionEntry {',
   '  readonly fileName: string;',
   '  readonly rawJson: string;',
   '}',
+  '',
+  `export const BUNDLED_HARNESS_DEFINITION_FILES: readonly BundledDefinitionEntry[] = ${JSON.stringify(harnessDefs, null, 2)};`,
   '',
   `export const BUNDLED_AGENT_DEFINITION_FILES: readonly BundledDefinitionEntry[] = ${JSON.stringify(agentDefs, null, 2)};`,
   '',

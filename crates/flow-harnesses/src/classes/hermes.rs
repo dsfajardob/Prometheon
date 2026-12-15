@@ -3,7 +3,7 @@ use flow_contracts::{
     HarnessStreamEvent, StreamSource,
 };
 
-use super::{command_spec, impl_cli_harness_backend, push_optional_flags};
+use super::{impl_cli_harness_backend, push_optional_flags};
 use crate::parser::parse_generic_stream_line;
 
 /// Concrete `CliHarnessBackend` implementation for Hermes (`hermes`).
@@ -33,29 +33,7 @@ impl_cli_harness_backend! {
         }
 
         fn supported_commands(&self) -> Vec<HarnessCommandSpec> {
-            vec![
-                command_spec(
-                    "/status",
-                    "Hermes Status",
-                    "Inspect active Hermes session and model configuration",
-                    "hermes status",
-                    true,
-                ),
-                command_spec(
-                    "/usage",
-                    "Usage & Quota",
-                    "Show Hermes token usage and rate limits",
-                    "hermes usage",
-                    true,
-                ),
-                command_spec(
-                    "/doctor",
-                    "Hermes Doctor",
-                    "Check Hermes host binary and workspace prerequisites",
-                    "hermes doctor",
-                    true,
-                ),
-            ]
+            Vec::new()
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {

@@ -5,10 +5,11 @@ use flow_contracts::{
 use serde_json::{Map, Value};
 
 use super::{
-    command_spec, ev_conversation, impl_cli_harness_backend, parse_structured_or_text_line,
-    push_optional_flags,
+    ev_conversation, impl_cli_harness_backend, parse_structured_or_text_line, push_optional_flags,
 };
-use crate::parser::{error_events, first_non_empty_str, map_usage_fields, parse_generic_json_events};
+use crate::parser::{
+    error_events, first_non_empty_str, map_usage_fields, parse_generic_json_events,
+};
 
 /// Concrete `CliHarnessBackend` implementation for Antigravity (`agy`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,50 +44,7 @@ impl_cli_harness_backend! {
         }
 
         fn supported_commands(&self) -> Vec<HarnessCommandSpec> {
-            vec![
-                command_spec(
-                    "/status",
-                    "Session & Quota Status",
-                    "Inspect active Antigravity workspace, model, and subscription status",
-                    "agy status",
-                    true,
-                ),
-                command_spec(
-                    "/usage",
-                    "Usage & Rolling Windows",
-                    "Show 5h and weekly token/quota usage windows",
-                    "agy usage",
-                    true,
-                ),
-                command_spec(
-                    "/nano-banana",
-                    "Nano Banana Asset Gen",
-                    "Generate or edit visual assets via Nano Banana",
-                    "agy --skill image-generator",
-                    true,
-                ),
-                command_spec(
-                    "/compact",
-                    "Compact Context",
-                    "Summarize and compact active conversation context",
-                    "agy compact",
-                    true,
-                ),
-                command_spec(
-                    "/plan",
-                    "Step-by-Step Plan",
-                    "Draft an execution plan before modifying files",
-                    "agy plan",
-                    true,
-                ),
-                command_spec(
-                    "/boost",
-                    "Deep Review Boost",
-                    "Multi-perspective architectural analysis and verification",
-                    "agy boost",
-                    true,
-                ),
-            ]
+            Vec::new()
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {

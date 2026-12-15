@@ -176,7 +176,7 @@ fn missing_provider(provider: CliProviderId) -> DetectedProvider {
         installed: false,
         version: None,
         resolved_path: None,
-        catalog_models: provider.catalog_models(),
+        catalog_models: Vec::new(),
     }
 }
 
@@ -198,7 +198,7 @@ async fn probe_single_provider(
             installed: true,
             version,
             resolved_path: Some(resolved_path),
-            catalog_models: provider.catalog_models(),
+            catalog_models: Vec::new(),
         },
         None => missing_provider(provider),
     }
