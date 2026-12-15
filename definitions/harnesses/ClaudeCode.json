@@ -4,6 +4,7 @@
   "harness_class": "ClaudeCodeHarness",
   "display_name": "Claude Code",
   "binary_name": "claude",
+  "checked_versions": "2.1.332",
   "default_model": "claude-opus-4-6",
   "sort_index": 10,
   "commands": [

@@ -4,6 +4,7 @@
   "harness_class": "OpenCodeHarness",
   "display_name": "OpenCode",
   "binary_name": "opencode",
+  "checked_versions": "2.5.1",
   "default_model": "qwen3.5-4b-agentic-coder-v4-mlx",
   "sort_index": 60,
   "commands": [

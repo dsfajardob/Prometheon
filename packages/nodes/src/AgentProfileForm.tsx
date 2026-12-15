@@ -12,14 +12,14 @@ import type {
   CreateAgentProfileRequest,
   DetectedProvider,
   EffortId,
-  ExecuteHarnessCommandRequest,
-  ExecuteHarnessCommandResponse,
   HarnessClassDescriptor,
+  HarnessCommandReport,
   HarnessId,
   OutputContract,
   OutputKind,
   PlanQuotaWindow,
   ProjectId,
+  RunHarnessCommandRequest,
   ToolPermissions,
   UpdateAgentProfileRequest,
   Value,
@@ -64,13 +64,13 @@ import {
   getDefaultProviderBinaryName,
   getHarnessClassNameForProvider,
   getSupportedEffortsForModel,
+  isRunnableHarnessCommand,
   isSafeRelativePath,
   matchSupportedEffort,
   parseDelimitedList,
   parseEffortId,
   parseHarnessId,
   resolveProviderDisplayName,
-  runFallbackHarnessCommand,
 } from './agentHelpers';
 import { joinClassNames } from './classNames';
 
@@ -195,9 +195,9 @@ export interface AgentProfileFormProps {
   readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
   readonly onExecuteHarnessCommand?:
     | ((
-        agentId: AgentId,
-        req: ExecuteHarnessCommandRequest,
-      ) => Promise<ExecuteHarnessCommandResponse>)
+        harnessId: HarnessId,
+        req: RunHarnessCommandRequest,
+      ) => Promise<HarnessCommandReport>)
     | undefined;
   readonly configDocument?: AgentConfigFileDocument | null | undefined;
   readonly harnessDescriptors?: readonly HarnessClassDescriptor[] | undefined;
@@ -866,7 +866,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     null,
   );
   const [harnessCommandOutput, setHarnessCommandOutput] =
-    useState<ExecuteHarnessCommandResponse | null>(null);
+    useState<HarnessCommandReport | null>(null);
   const [harnessCommandError, setHarnessCommandError] = useState<string | null>(
     null,
   );
@@ -1112,6 +1112,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         effort: nextEffort,
       };
     });
+    setHarnessCommandOutput(null);
+    setHarnessCommandError(null);
     clearLocalErrors(['runtime.provider', 'runtime.model', 'runtime.effort']);
   }
 
@@ -1405,47 +1407,28 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       : [];
 
   async function handleRunPersonalizedCommand(command: string): Promise<void> {
-    if (activeProvider === null || runningHarnessCmd !== null) {
+    if (
+      activeProvider === null ||
+      runningHarnessCmd !== null ||
+      onExecuteHarnessCommand === undefined
+    ) {
       return;
     }
-    const snapshot = buildPreviewProfileSnapshot(
-      {
-        ...values,
-        effort: resolvedEffortValue,
-      },
-      initialAgent,
-      effectiveProjectId,
-      resolvedEffortValue,
-    );
-
-    if (onExecuteHarnessCommand !== undefined && isEditing) {
-      setRunningHarnessCmd(command);
-      setHarnessCommandError(null);
-      try {
-        const result = await onExecuteHarnessCommand(initialAgent.id, {
-          command,
-        });
-        setHarnessCommandOutput(result);
-      } catch (err: unknown) {
-        const message =
-          err instanceof Error ? err.message : 'Failed to execute harness command.';
-        setHarnessCommandError(message);
-      } finally {
-        setRunningHarnessCmd(null);
-      }
-      return;
-    }
-
+    setRunningHarnessCmd(command);
     setHarnessCommandError(null);
-    setHarnessCommandOutput(
-      runFallbackHarnessCommand(
-        snapshot,
+    try {
+      const result = await onExecuteHarnessCommand(activeProvider, {
         command,
-        personalizedCommands,
-        providers,
-        harnessDescriptors,
-      ),
-    );
+      });
+      setHarnessCommandOutput(result);
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to execute harness command.';
+      setHarnessCommandOutput(null);
+      setHarnessCommandError(message);
+    } finally {
+      setRunningHarnessCmd(null);
+    }
   }
 
   const previewConfigJson: string =
@@ -2469,28 +2452,54 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                 <p className="text-xs font-medium text-muted-foreground">
                   Personalized commands
                 </p>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="space-y-1.5">
                   {personalizedCommands.map((cmd) => {
+                    const runnable = isRunnableHarnessCommand(cmd);
                     const isRunningThis = runningHarnessCmd === cmd.command;
                     return (
-                      <button
+                      <div
                         key={cmd.command}
-                        type="button"
-                        title={cmd.description}
-                        disabled={runningHarnessCmd !== null}
-                        data-testid={`harness-cmd-${cmd.command}`}
-                        onClick={(): void => {
-                          void handleRunPersonalizedCommand(cmd.command);
-                        }}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm bg-secondary px-2 py-1 text-xs text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:cursor-wait disabled:opacity-60"
+                        data-testid={
+                          runnable ? undefined : `harness-cmd-info-${cmd.command}`
+                        }
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs"
                       >
-                        <span className="font-mono text-foreground">
-                          {cmd.command}
-                        </span>
-                        <span className="text-[11px] text-muted-foreground">
-                          {isRunningThis ? 'Running...' : cmd.label}
-                        </span>
-                      </button>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-foreground">
+                              {cmd.command}
+                            </span>
+                            <span className="font-medium text-foreground">
+                              {cmd.label}
+                            </span>
+                            {!runnable ? (
+                              <span className="text-[11px] text-muted-foreground">
+                                Interactive session only
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">
+                            {cmd.description}
+                          </p>
+                        </div>
+                        {runnable ? (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            testId={`harness-cmd-${cmd.command}`}
+                            disabled={
+                              runningHarnessCmd !== null ||
+                              onExecuteHarnessCommand === undefined
+                            }
+                            onClick={(): void => {
+                              void handleRunPersonalizedCommand(cmd.command);
+                            }}
+                          >
+                            {isRunningThis ? 'Running...' : 'Run'}
+                          </Button>
+                        ) : null}
+                      </div>
                     );
                   })}
                 </div>
@@ -2510,16 +2519,34 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                     <span className="font-mono text-foreground">
-                      {`${harnessCommandOutput.harness_class} · ${harnessCommandOutput.invoked_cli}`}
+                      {harnessCommandOutput.invoked}
                     </span>
-                    <span className="text-muted-foreground">
-                      {harnessCommandOutput.live_host_output
-                        ? 'Live host CLI'
-                        : 'Local preview'}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2 tabular-nums text-muted-foreground">
+                      {harnessCommandOutput.exit_code !== undefined &&
+                      harnessCommandOutput.exit_code !== null ? (
+                        <span
+                          className={
+                            harnessCommandOutput.exit_code === 0
+                              ? 'text-muted-foreground'
+                              : 'text-status-error'
+                          }
+                        >
+                          {`exit ${String(harnessCommandOutput.exit_code)}`}
+                        </span>
+                      ) : !harnessCommandOutput.timed_out ? (
+                        <span className="text-status-error">
+                          ended by signal
+                        </span>
+                      ) : null}
+                      {harnessCommandOutput.timed_out ? (
+                        <span className="text-status-warning">timed out</span>
+                      ) : null}
+                    </div>
                   </div>
                   <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-foreground">
-                    {harnessCommandOutput.stdout}
+                    {harnessCommandOutput.raw.length > 0
+                      ? harnessCommandOutput.raw
+                      : '(no output)'}
                   </pre>
                 </div>
               ) : null}

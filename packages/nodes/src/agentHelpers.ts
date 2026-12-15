@@ -5,7 +5,6 @@ import type {
   CatalogModel,
   DetectedProvider,
   EffortId,
-  ExecuteHarnessCommandResponse,
   HarnessClassDescriptor,
   HarnessCommandSpec,
   HarnessId,
@@ -588,48 +587,6 @@ export function buildPreviewAgentConfigJson(
   );
 }
 
-export function runFallbackHarnessCommand(
-  agent: AgentProfile,
-  command: string,
-  commands: readonly HarnessCommandSpec[] = [],
-  providers?: readonly DetectedProvider[],
-  descriptors?: readonly HarnessClassDescriptor[],
-): ExecuteHarnessCommandResponse {
-  const provider: HarnessId =
-    agent.runtime.runtime_kind === 'cli_harness'
-      ? agent.runtime.provider
-      : (descriptors?.[0]?.provider ?? providers?.[0]?.id ?? 'custom');
-  const harnessClass =
-    agent.ui_meta?.harness_class?.trim() ||
-    getHarnessClassNameForProvider(provider, descriptors);
-  const binaryName = getDefaultProviderBinaryName(
-    provider,
-    providers,
-    descriptors,
-  );
-  const matched = commands.find((item) => item.command === command);
-  const invokedCli =
-    matched !== undefined
-      ? matched.cli_args_preview === binaryName ||
-        matched.cli_args_preview.startsWith(`${binaryName} `)
-        ? matched.cli_args_preview
-        : `${binaryName} ${matched.cli_args_preview}`
-      : `${binaryName} ${command}`;
-
-  const detailLine =
-    matched !== undefined
-      ? `${matched.label}: ${matched.description}`
-      : `Executed ${command} against ${harnessClass} (${binaryName}).`;
-
-  return {
-    agent_id: agent.id,
-    provider,
-    harness_class: harnessClass,
-    command,
-    invoked_cli: invokedCli,
-    live_host_output: false,
-    exit_code: 0,
-    stdout: `[local preview] ${invokedCli}\n${detailLine}`,
-    executed_at_utc_ms: agent.updated_at_utc_ms,
-  };
+export function isRunnableHarnessCommand(spec: HarnessCommandSpec): boolean {
+  return spec.args !== undefined && spec.args !== null;
 }

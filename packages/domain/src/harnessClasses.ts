@@ -2,11 +2,8 @@ import type {
   AgentBackingKind,
   AgentConfigFile,
   AgentConfigFileDocument,
-  AgentId,
   AgentProfile,
   EffortId,
-  ExecuteHarnessCommandRequest,
-  ExecuteHarnessCommandResponse,
   HarnessClassDescriptor,
   HarnessCommandSpec,
   HarnessId,
@@ -31,10 +28,6 @@ export interface CliHarnessBackendInterface {
   getPersonalizedCommands(): readonly HarnessCommandSpec[];
   toDescriptor(): HarnessClassDescriptor;
   buildInvocationArgs(options: CliHarnessInvocationOptions): string[];
-  executeOfflineCommand(
-    agentId: AgentId,
-    req: ExecuteHarnessCommandRequest,
-  ): ExecuteHarnessCommandResponse;
 }
 
 function formatEffortFlag(effort: EffortId | null): string | null {
@@ -72,60 +65,6 @@ export abstract class BaseCliHarness implements CliHarnessBackendInterface {
       capabilities: [...this.capabilities],
       commands: this.getPersonalizedCommands().map((spec) => ({ ...spec })),
     };
-  }
-
-  executeOfflineCommand(
-    agentId: AgentId,
-    req: ExecuteHarnessCommandRequest,
-  ): ExecuteHarnessCommandResponse {
-    const trimmedCommand = req.command.trim();
-    const trimmedExtra = req.extra_args?.trim() ?? '';
-    const extraSuffix = trimmedExtra.length > 0 ? ` ${trimmedExtra}` : '';
-    const commands = this.getPersonalizedCommands();
-    const matched = commands.find((spec) => spec.command === trimmedCommand);
-    const executedAt = Date.now();
-
-    if (matched === undefined) {
-      const available = commands.map((spec) => spec.command).join(', ');
-      return {
-        agent_id: agentId,
-        provider: this.provider,
-        harness_class: this.className,
-        command: trimmedCommand,
-        invoked_cli: `${this.binaryName} ${trimmedCommand}${extraSuffix}`.trim(),
-        live_host_output: false,
-        exit_code: 1,
-        stdout: `Unknown command "${trimmedCommand}" for ${this.displayName} (${this.className}). Available commands: ${available}`,
-        executed_at_utc_ms: executedAt,
-      };
-    }
-
-    const baseCli =
-      matched.cli_args_preview === this.binaryName ||
-      matched.cli_args_preview.startsWith(`${this.binaryName} `)
-        ? matched.cli_args_preview
-        : `${this.binaryName} ${matched.cli_args_preview}`;
-    const invokedCli = `${baseCli}${extraSuffix}`.trim();
-
-    return {
-      agent_id: agentId,
-      provider: this.provider,
-      harness_class: this.className,
-      command: matched.command,
-      invoked_cli: invokedCli,
-      live_host_output: false,
-      exit_code: 0,
-      stdout: this.renderOfflineCommandOutput(matched, trimmedExtra),
-      executed_at_utc_ms: executedAt,
-    };
-  }
-
-  protected renderOfflineCommandOutput(
-    spec: HarnessCommandSpec,
-    extraArgs: string,
-  ): string {
-    const argsSuffix = extraArgs.length > 0 ? ` (args: ${extraArgs})` : '';
-    return `[${this.displayName} (${this.binaryName})] ${spec.command} (${spec.label}): ${spec.description}${argsSuffix}`;
   }
 }
 

@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const COMMAND_OUTPUT_DIR = path.join(SCRIPT_DIR, 'command-output');
 
 const DEFAULT_VERSIONS = {
   claude: 'claude 2.1.0-fake',
@@ -66,6 +70,7 @@ function parseArgs(argv) {
     quotaExhausted: boolean;
     streamFixture: string | null;
     unknownEvents: string[];
+    isPrintMode: boolean;
   }} */
   const opts = {
     provider: process.env.FAKE_CLI_PROVIDER || inferProviderFromArgv1() || 'claude',
@@ -90,6 +95,7 @@ function parseArgs(argv) {
     unknownEvents: process.env.FAKE_CLI_UNKNOWN_EVENTS
       ? process.env.FAKE_CLI_UNKNOWN_EVENTS.split(',').filter(Boolean)
       : [],
+    isPrintMode: false,
   };
 
   let i = 0;
@@ -226,7 +232,10 @@ function parseArgs(argv) {
         break;
       }
       case '--print':
-      case '-p':
+      case '-p': {
+        opts.isPrintMode = true;
+        break;
+      }
       case '--json': {
         break;
       }
@@ -267,6 +276,26 @@ async function main() {
       process.stderr.write(`${versionLine}\n`);
     } else {
       process.stdout.write(`${versionLine}\n`);
+    }
+    process.exitCode = opts.exitCode ?? 0;
+    return;
+  }
+
+  if (
+    !opts.isPrintMode &&
+    opts.subcommand === null &&
+    opts.positionals.length > 0 &&
+    /^[a-z0-9-]+$/.test(opts.positionals[0])
+  ) {
+    const cmdName = opts.positionals[0];
+    const fixtureFile = path.join(
+      COMMAND_OUTPUT_DIR,
+      `${opts.provider}-${cmdName}.txt`,
+    );
+    if (fs.existsSync(fixtureFile)) {
+      process.stdout.write(fs.readFileSync(fixtureFile, 'utf8'));
+    } else {
+      process.stdout.write(`${opts.provider} ${opts.positionals.join(' ')}\n`);
     }
     process.exitCode = opts.exitCode ?? 0;
     return;

@@ -7,21 +7,20 @@ import {
 } from '@testing-library/react';
 import type {
   AgentConfigFileDocument,
-  AgentId,
   AgentProfile,
   CreateAgentProfileRequest,
   DetectedProvider,
   EffortId,
-  ExecuteHarnessCommandRequest,
-  ExecuteHarnessCommandResponse,
   HarnessClassDescriptor,
+  HarnessCommandReport,
+  HarnessId,
+  RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AgentCard,
   InsideAgentEditor,
-  runFallbackHarnessCommand,
 } from './index';
 
 afterEach(() => {
@@ -423,22 +422,38 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
       ),
     };
 
+    let doctorSignaled = false;
     const onExecuteHarnessCommand = vi.fn<
       (
-        agentId: AgentId,
-        req: ExecuteHarnessCommandRequest,
-      ) => Promise<ExecuteHarnessCommandResponse>
-    >(async (agentId, req) => ({
-      agent_id: agentId,
-      provider: 'Antigravity',
-      harness_class: 'AntigravityHarness',
-      command: req.command,
-      invoked_cli: `agy ${req.command}`,
-      live_host_output: true,
-      exit_code: 0,
-      stdout: `Live output for ${req.command}`,
-      executed_at_utc_ms: 1735689600000,
-    }));
+        harnessId: HarnessId,
+        req: RunHarnessCommandRequest,
+      ) => Promise<HarnessCommandReport>
+    >(async (harnessId, req) => {
+      if (req.command === '/doctor') {
+        const signaled = doctorSignaled;
+        doctorSignaled = true;
+        return {
+          harness_id: harnessId,
+          command: req.command,
+          invoked: 'agy doctor',
+          exit_code: null,
+          timed_out: !signaled,
+          executed_at_utc_ms: 1735689600000,
+          sections: [],
+          raw: `Live output for ${req.command}`,
+        };
+      }
+      return {
+        harness_id: harnessId,
+        command: req.command,
+        invoked: 'agy usage',
+        exit_code: 0,
+        timed_out: false,
+        executed_at_utc_ms: 1735689600000,
+        sections: [],
+        raw: `Live output for ${req.command}`,
+      };
+    });
 
     const harnessDescriptors: readonly HarnessClassDescriptor[] = [
       {
@@ -452,22 +467,27 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
             command: '/status',
             label: 'Session & Quota Status',
             description: 'Inspect active Antigravity workspace status.',
-            cli_args_preview: 'agy status',
-            supports_inline_run: true,
+            cli_args_preview: '/status',
           },
           {
             command: '/usage',
             label: 'Usage & Rolling Windows',
             description: 'Show Antigravity usage windows.',
             cli_args_preview: 'agy usage',
-            supports_inline_run: true,
+            args: ['usage'],
+          },
+          {
+            command: '/doctor',
+            label: 'Hanging Check',
+            description: 'Simulates a timed-out subcommand.',
+            cli_args_preview: 'agy doctor',
+            args: ['doctor'],
           },
           {
             command: '/nano-banana',
             label: 'Nano Banana Asset Gen',
             description: 'Generate visual assets via Nano Banana.',
-            cli_args_preview: 'agy --skill image-generator',
-            supports_inline_run: true,
+            cli_args_preview: '/nano-banana',
           },
         ],
       },
@@ -502,19 +522,45 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     expect(jsonPreview.textContent).toContain('"AntigravityHarness"');
     expect(jsonPreview.textContent).toContain('"nano-banana"');
 
-    // Execute /status, /usage, and /nano-banana
-    expect(screen.getByTestId('harness-cmd-/status')).toBeDefined();
-    expect(screen.getByTestId('harness-cmd-/usage')).toBeDefined();
-    expect(screen.getByTestId('harness-cmd-/nano-banana')).toBeDefined();
+    // Commands without args show as descriptions with no Run button
+    expect(panel.textContent).not.toContain('Live host CLI');
+    expect(screen.queryByTestId('harness-cmd-/status')).toBeNull();
+    expect(screen.queryByTestId('harness-cmd-/nano-banana')).toBeNull();
+    expect(screen.getByTestId('harness-cmd-info-/status').textContent).toContain(
+      'Inspect active Antigravity workspace status.',
+    );
+    expect(
+      screen.getByTestId('harness-cmd-info-/nano-banana').textContent,
+    ).toContain('Interactive session only');
 
-    fireEvent.click(screen.getByTestId('harness-cmd-/nano-banana'));
+    expect(screen.getByTestId('harness-cmd-/usage')).toBeDefined();
+    fireEvent.click(screen.getByTestId('harness-cmd-/usage'));
     await waitFor(() => {
-      expect(screen.getByTestId('harness-command-output').textContent).toContain(
-        'Live output for /nano-banana',
-      );
+      const outputText =
+        screen.getByTestId('harness-command-output').textContent ?? '';
+      expect(outputText).not.toContain('Live host CLI');
+      expect(outputText).toContain('agy usage');
+      expect(outputText).toContain('exit 0');
+      expect(outputText).toContain('Live output for /usage');
     });
-    expect(onExecuteHarnessCommand).toHaveBeenCalledWith(nanoArtist.id, {
-      command: '/nano-banana',
+    expect(onExecuteHarnessCommand).toHaveBeenCalledWith('Antigravity', {
+      command: '/usage',
+    });
+
+    fireEvent.click(screen.getByTestId('harness-cmd-/doctor'));
+    await waitFor(() => {
+      const outputText =
+        screen.getByTestId('harness-command-output').textContent ?? '';
+      expect(outputText).toContain('timed out');
+      expect(outputText).not.toContain('ended by signal');
+    });
+
+    fireEvent.click(screen.getByTestId('harness-cmd-/doctor'));
+    await waitFor(() => {
+      const outputText =
+        screen.getByTestId('harness-command-output').textContent ?? '';
+      expect(outputText).toContain('ended by signal');
+      expect(outputText).not.toContain('timed out');
     });
 
     // Switch Output type to Cards -> displays structured Kanban Cards notice
@@ -578,11 +624,9 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
       screen.getByTestId('agent-personalized-commands').textContent,
     ).toContain('Direct CLI Harness Class');
     expect(screen.queryByTestId('agent-toggle-config-json')).toBeNull();
-
-    fireEvent.click(screen.getByTestId('harness-cmd-/status'));
-    expect(screen.getByTestId('harness-command-output').textContent).toContain(
-      'AntigravityHarness',
-    );
+    expect(
+      screen.getByTestId('harness-cmd-/usage').hasAttribute('disabled'),
+    ).toBe(true);
   });
 
   it('AgentCard renders Nano Banana pill, Cards badge, and Class indicator', () => {
@@ -761,42 +805,5 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     expect(reportedCard.textContent).toContain('5 hours');
     expect(reportedCard.textContent).toContain('Week');
     expect(reportedCard.textContent).toContain('96%');
-
-    // Fallback preview renders matched label/description for /status and /usage without inventing status text
-    const sampleCommands = [
-      {
-        command: '/status',
-        label: 'Session & Auth Status',
-        description: 'Inspect active Claude Code session.',
-        cli_args_preview: '/status',
-        supports_inline_run: false,
-      },
-      {
-        command: '/usage',
-        label: 'Usage & Rate Windows',
-        description: 'Show subscription usage and limits.',
-        cli_args_preview: '/usage',
-        supports_inline_run: false,
-      },
-    ];
-    const statusPreview = runFallbackHarnessCommand(
-      emptyQuotaAgent,
-      '/status',
-      sampleCommands,
-    );
-    expect(statusPreview.stdout).toContain(
-      'Session & Auth Status: Inspect active Claude Code session.',
-    );
-    expect(statusPreview.stdout.toLowerCase()).not.toContain('healthy');
-
-    const usagePreview = runFallbackHarnessCommand(
-      reportedQuotaAgent,
-      '/usage',
-      sampleCommands,
-    );
-    expect(usagePreview.stdout).toContain(
-      'Usage & Rate Windows: Show subscription usage and limits.',
-    );
-    expect(usagePreview.stdout.toLowerCase()).not.toContain('healthy');
   });
 });
