@@ -1,0 +1,80 @@
+#!/bin/bash
+# Take screenshots of the UI of one checkout in an isolated copy of the app.
+#
+# usage: capture.sh <checkout dir> <out dir> <driver.mjs>
+#
+# Starts, on scratch ports, a daemon built from <checkout dir> (fake CLIs only, its own data
+# folder, a scratch Git repository as its working directory), a Vite dev server for that
+# checkout's UI and a headless Brave with the DevTools protocol; runs the driver (a Node script
+# that talks to http://127.0.0.1:9317 and saves PNGs into <out dir>); then stops what it
+# started. Never touches ports 3000 / 5173 or /tmp/prometheon-data (the user's own instance),
+# and never runs a real CLI of an AI vendor.
+set -u
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+case "$ROOT" in */.worktrees/*) ROOT="${ROOT%%/.worktrees/*}";; esac
+SRC="$(cd "${1:?checkout dir}" && pwd)"
+OUT="${2:?out dir}"
+DRIVER="${3:?driver script}"
+DAEMON_PORT=3917; VITE_PORT=5917; CDP_PORT=9317
+W="$OUT/work"
+NODE="$(command -v node)"
+mkdir -p "$W/bin" "$W/ws"
+
+# Stop by port, and only what this script starts (matched by command line).
+stop_all() {
+  for p in $DAEMON_PORT $VITE_PORT $CDP_PORT; do
+    for pid in $(lsof -nP -iTCP:$p -sTCP:LISTEN -t 2>/dev/null); do
+      cmd="$(ps -p "$pid" -o command= 2>/dev/null)"
+      case "$cmd" in
+        *flow-daemon*"--port $DAEMON_PORT"*|*vite*"--port $VITE_PORT"*|*"remote-debugging-port=$CDP_PORT"*) kill "$pid" 2>/dev/null;;
+      esac
+    done
+  done
+  sleep 2
+  pkill -f "user-data-dir=$W/brave" 2>/dev/null
+  sleep 1
+}
+ports_free() {
+  for p in $DAEMON_PORT $VITE_PORT $CDP_PORT; do
+    lsof -nP -iTCP:$p -sTCP:LISTEN >/dev/null 2>&1 && return 1
+  done
+  return 0
+}
+
+ports_free || { echo "capture: a scratch port is busy; stopping leftovers of an earlier capture"; stop_all; }
+ports_free || { echo "capture: ports still busy, giving up"; exit 1; }
+trap stop_all EXIT
+
+TARGET="$ROOT/target/wt-$(basename "$SRC")"
+( cd "$SRC" && CARGO_TARGET_DIR="$TARGET" "$HOME/.cargo/bin/cargo" build -p flow-daemon > "$W/build.log" 2>&1 ) \
+  || { echo "capture: daemon build failed"; tail -5 "$W/build.log"; exit 1; }
+
+for c in claude codex agy pi opencode; do
+  printf '#!/bin/sh\nexport FAKE_CLI_PROVIDER="%s"\nexec %s %s/tests/fixtures/fake-cli-provider.mjs "$@"\n' "$c" "$NODE" "$SRC" > "$W/bin/$c"
+  chmod +x "$W/bin/$c"
+done
+( cd "$W/ws" && { [ -d .git ] || { git init -q . && git -c user.name=capture -c user.email=capture@example.com commit -q --allow-empty -m init; }; } )
+rm -rf "$W/data" "$W/brave"; mkdir -p "$W/data"
+
+( cd "$W/ws" && PATH="$W/bin:$(dirname "$NODE"):/usr/bin:/bin" FLOW_ALLOWED_ORIGINS="http://127.0.0.1:$VITE_PORT" \
+    exec "$TARGET/debug/flow-daemon" --data-dir "$W/data" --port $DAEMON_PORT > "$W/daemon.log" 2>&1 ) &
+for _ in $(seq 1 80); do curl -s -o /dev/null "http://127.0.0.1:$DAEMON_PORT/api/harnesses" && break; sleep 0.5; done
+( cd "$SRC/packages/canvas" && FLOW_DAEMON_ORIGIN="http://127.0.0.1:$DAEMON_PORT" \
+    exec "$ROOT/node_modules/.bin/vite" --port $VITE_PORT --strictPort > "$W/vite.log" 2>&1 ) &
+for _ in $(seq 1 80); do curl -s -o /dev/null "http://127.0.0.1:$VITE_PORT/" && break; sleep 0.5; done
+"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" --headless=new --remote-debugging-port=$CDP_PORT \
+  --user-data-dir="$W/brave" --window-size=1440,900 --no-first-run about:blank > "$W/brave.log" 2>&1 &
+sleep 3
+echo "capture: app up (vite $(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$VITE_PORT/"))"
+
+"$NODE" "$DRIVER" > "$W/drive.log" 2>&1 &
+DP=$!; n=0
+while kill -0 $DP 2>/dev/null && [ $n -lt 150 ]; do sleep 2; n=$((n+1)); done
+kill $DP 2>/dev/null
+tail -5 "$W/drive.log" | cut -c1-200
+
+trap - EXIT
+stop_all
+ls -la "$OUT" | grep "png" | awk '{print $5, $9}'
+head -6 "$OUT/console.txt" 2>/dev/null | cut -c1-200
+ports_free && echo "capture: scratch ports are free" || echo "capture: WARNING a scratch port is still busy"
