@@ -139,6 +139,11 @@ pub struct NodeExecutionRequest {
     pub prev_clean_snapshot: Option<GitSnapshot>,
 }
 
+/// Why a node failed after its executor had results worth keeping (the tokens it spent, its
+/// quota status, its log). An executor reports such a failure inside an `Ok` result, so the
+/// coordinator can record the usage first and then fail the node. `Contract` keeps the
+/// original error of an adapter, Git or the asset store; `Execution` is a failure of the
+/// node's own work, such as a non-zero exit.
 #[derive(Debug)]
 pub enum NodeExecutionFailure {
     Contract(ContractError),
