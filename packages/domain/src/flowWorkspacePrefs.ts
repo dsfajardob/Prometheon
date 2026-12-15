@@ -1,33 +1,8 @@
 import type { FlowId, FlowNode } from '@prometheon/contracts';
+import { getStorage } from './navigationStore';
 
 export const FLOW_WORKSPACES_STORAGE_KEY: string =
   'prometheon.flowWorkspaces.v1';
-
-const listeners = new Set<() => void>();
-
-function notifyListeners(): void {
-  for (const listener of listeners) {
-    listener();
-  }
-}
-
-function getStorage(): Storage | null {
-  try {
-    const storage = globalThis.localStorage;
-    if (
-      typeof storage === 'object' &&
-      storage !== null &&
-      typeof storage.getItem === 'function' &&
-      typeof storage.setItem === 'function' &&
-      typeof storage.removeItem === 'function'
-    ) {
-      return storage;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
 
 function isExplicitAbsolutePath(rawPath: string): boolean {
   const trimmed = rawPath.trim();
@@ -119,7 +94,6 @@ export function rememberFlowWorkspace(
   const map = readFlowWorkspaceMap();
   map[flowId] = trimmed;
   writeFlowWorkspaceMap(map);
-  notifyListeners();
 }
 
 export function forgetFlowWorkspace(flowId: FlowId): void {
@@ -127,15 +101,5 @@ export function forgetFlowWorkspace(flowId: FlowId): void {
   if (flowId in map) {
     delete map[flowId];
     writeFlowWorkspaceMap(map);
-    notifyListeners();
   }
-}
-
-export function subscribeFlowWorkspacePrefs(
-  listener: () => void,
-): () => void {
-  listeners.add(listener);
-  return (): void => {
-    listeners.delete(listener);
-  };
 }
