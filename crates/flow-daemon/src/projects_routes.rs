@@ -918,7 +918,8 @@ async fn run_project_flow(
         system_prompt: composed_system.rendered,
         prompt: task_prompt.to_owned(),
         conversation: ConversationMode::Fresh,
-        // A later task fills `permissions`, `working_dir`, and `scratch_dir`.
+        // Only `args` is used today; FND-16 wires `permissions`, `working_dir` and
+        // `scratch_dir` into the run.
         permissions: tools.clone(),
         working_dir: project.root_path.clone(),
         extra_dirs: Vec::new(),

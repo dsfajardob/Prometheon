@@ -424,10 +424,7 @@ mod tests {
     #[test]
     fn expands_prompt_and_args_templates_with_text_inputs() {
         let mut inputs = BTreeMap::new();
-        inputs.insert(
-            PortId::from("prompt"),
-            FlowValue::Text("Fix auth".to_owned()),
-        );
+        inputs.insert(PortId::from("prompt"), FlowValue::Text("Fix auth".to_owned()));
         inputs.insert(PortId::from("topic"), FlowValue::Text("JWT".to_owned()));
 
         let req = HarnessRequest {
