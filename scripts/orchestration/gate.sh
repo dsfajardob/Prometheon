@@ -100,7 +100,20 @@ import os, subprocess, sys
 task_id = os.environ["GATE_TASK_ID"]
 base = os.environ["GATE_MERGE_BASE"]
 max_lines = int(os.environ["GATE_MAX_LINES"])
-allow_large = os.environ["GATE_ALLOW_LARGE"] == "1" or "[size-ok]" in os.environ.get("GATE_LAST_MSG", "")
+# The size-ok mark counts only when the orchestrator wrote it into the row of the task in the plan:
+# a sub-agent cannot approve its own oversized change by putting the mark in a commit message.
+# (No apostrophes in this block: bash 3.2 misreads them in a heredoc inside a command substitution.)
+def _row_allows_large():
+    plan = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(brief_py_path))), "IMPLEMENTATION_PLAN.md")
+    try:
+        with open(plan, encoding="utf-8") as fh:
+            return any(line.startswith(f"| **{task_id}** |") and "[size-ok]" in line for line in fh)
+    except OSError:
+        return False
+brief_py_path = os.environ["GATE_BRIEF_PY"]
+allow_large = os.environ["GATE_ALLOW_LARGE"] == "1" or (
+    "[size-ok]" in os.environ.get("GATE_LAST_MSG", "") and _row_allows_large()
+)
 strict_scope = os.environ["GATE_STRICT_SCOPE"] == "1"
 mode = os.environ["GATE_MODE"]
 brief_py = os.environ["GATE_BRIEF_PY"]
@@ -179,7 +192,7 @@ if mode == "fast" and nontest_added > max_lines and not allow_large:
     fail = True
     msgs.append(
         f"== size budget FAILED: +{nontest_added} non-test lines exceeds cap ({max_lines}; target ~400). "
-        "Cut unrequested helpers/options (D-040), or add '[size-ok]' in commit message if genuinely required."
+        "Cut unrequested helpers/options (D-040). Only the orchestrator can allow a larger change."
     )
 elif nontest_added > 450:
     msgs.append(f"== size NOTE: +{nontest_added} non-test lines exceeds ~400-line target (D-040); trim anything unrequested")
