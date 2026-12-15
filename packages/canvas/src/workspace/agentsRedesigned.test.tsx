@@ -8,13 +8,19 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
+  AgentConfigFileDocument,
   AgentId,
   AgentProfile,
   CreateAgentProfileRequest,
+  FlowGraph,
+  HarnessCommandReport,
+  HarnessId,
   HarnessOverview,
+  RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import { createStarterAgents, useNavigationStore } from '@prometheon/domain';
+import type { HarnessConfigApiClient } from '@prometheon/domain';
 import {
   AgentsTab,
   resolveProviderFromDescription,
@@ -58,12 +64,12 @@ function makeHarnesses(): readonly HarnessOverview[] {
         {
           id: 'claude-sonnet-4-6',
           label: 'Claude Sonnet 4.6',
-          efforts: ['Low', 'Medium', 'High'],
+          efforts: ['low', 'medium', 'high'],
         },
         {
           id: 'claude-opus-4-6',
           label: 'Claude Opus 4.6',
-          efforts: ['Low', 'Medium', 'High', 'Max'],
+          efforts: ['low', 'medium', 'high', 'max'],
         },
       ],
     },
@@ -78,7 +84,7 @@ function makeHarnesses(): readonly HarnessOverview[] {
         {
           id: 'gpt-5.4',
           label: 'GPT-5.4',
-          efforts: ['Low', 'Medium', 'High', 'Max'],
+          efforts: ['low', 'medium', 'high', 'max'],
         },
       ],
     },
@@ -93,7 +99,7 @@ function makeHarnesses(): readonly HarnessOverview[] {
         {
           id: 'gemini-3-pro',
           label: 'Gemini 3 Pro',
-          efforts: ['Low', 'Medium', 'High'],
+          efforts: ['low', 'medium', 'high'],
         },
       ],
     },
@@ -117,7 +123,7 @@ function makeHarnesses(): readonly HarnessOverview[] {
         {
           id: 'claude-sonnet-4-6',
           label: 'Claude Sonnet 4.6',
-          efforts: ['Low', 'Medium', 'High'],
+          efforts: ['low', 'medium', 'high'],
         },
       ],
     },
@@ -191,20 +197,55 @@ describe('Redesigned Agents Page & InsideAgentEditor', () => {
       .fn<(req: CreateAgentProfileRequest) => Promise<AgentProfile | null>>()
       .mockResolvedValue(starterAgents[0] ?? null);
     const onOpenLibrary = vi.fn<() => void>();
+    const harnessClient: HarnessConfigApiClient = {
+      listHarnesses: (): Promise<HarnessOverview[]> =>
+        Promise.resolve([...harnesses]),
+      seedDefaultAgents: (): Promise<AgentProfile[]> => Promise.resolve([]),
+      getAgentConfigFile: (agentId: AgentId): Promise<AgentConfigFileDocument> =>
+        Promise.resolve({
+          agent_id: agentId,
+          backing_kind: 'ConfigFile',
+          harness_class: 'ClaudeCodeHarness',
+          file_path: `agents/${agentId}.json`,
+          config: null,
+          raw_json: '{}',
+        }),
+      runHarnessCommand: (
+        harnessId: HarnessId,
+        req: RunHarnessCommandRequest,
+      ): Promise<HarnessCommandReport> =>
+        Promise.resolve({
+          harness_id: harnessId,
+          command: req.command,
+          invoked: `${harnessId} ${req.command}`,
+          exit_code: 0,
+          timed_out: false,
+          executed_at_utc_ms: 1_765_000_000_000,
+          sections: [],
+          raw: '',
+        }),
+      listFlowGraphTemplates: (): Promise<FlowGraph[]> => Promise.resolve([]),
+    };
 
     render(
       <AgentsTab
         projectId={null}
         agents={agents}
-        harnesses={harnesses}
         onRefreshProviders={vi.fn()}
         onCreateAgent={onCreateAgent}
         onUpdateAgent={onUpdateAgent}
         onDuplicateAgent={vi.fn()}
         onDeleteAgent={vi.fn()}
         onOpenLibrary={onOpenLibrary}
+        harnessClient={harnessClient}
       />,
     );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('provider-pill-ClaudeCode').textContent,
+      ).toContain('2.1.0');
+    });
 
     // Archived agent hidden initially; visible when Show archived checked
     expect(screen.queryByTestId('agent-card-agt_archived_test')).toBeNull();

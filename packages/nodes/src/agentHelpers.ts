@@ -194,12 +194,7 @@ export function matchSupportedEffort(
   if (effort === undefined || effort === null || effort.trim().length === 0) {
     return null;
   }
-  const lower = effort.trim().toLowerCase();
-  return (
-    supported.find((item) => item === effort) ??
-    supported.find((item) => item.toLowerCase() === lower) ??
-    null
-  );
+  return supported.find((item) => item === effort) ?? null;
 }
 
 export function getOutputKindBadgeStyle(

@@ -1395,15 +1395,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       ? findHarnessOverview(harnesses, activeProvider)
       : undefined;
 
-  const selectedInstallHint: string | null =
-    selectedHarness !== undefined &&
-    !selectedHarness.detection.installed &&
-    selectedHarness.descriptor.install_hint !== undefined &&
-    selectedHarness.descriptor.install_hint !== null &&
-    selectedHarness.descriptor.install_hint.trim().length > 0
-      ? selectedHarness.descriptor.install_hint.trim()
-      : null;
-
   const resolvedHarnessClass: string | null =
     activeProvider !== null
       ? (configDocument?.harness_class ??
@@ -2143,11 +2134,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
               value={values.provider}
               placeholder="Select an installed CLI provider"
               options={providerOptions}
-              hint={
-                selectedInstallHint !== null
-                  ? `Inherits active host CLI login — no API keys stored. Install: ${selectedInstallHint}`
-                  : 'Inherits active host CLI login — no API keys stored.'
-              }
+              hint="Inherits active host CLI login — no API keys stored."
               error={providerError}
               onChange={handleProviderChange}
             />

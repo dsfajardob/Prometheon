@@ -57,7 +57,7 @@ function makeHarnesses(): readonly HarnessOverview[] {
           {
             id: 'claude-sonnet-4-6',
             label: 'Claude Sonnet 4.6',
-            efforts: ['Low', 'Medium', 'High'],
+            efforts: ['low', 'medium', 'high'],
           },
         ],
       },
@@ -81,7 +81,7 @@ function makeHarnesses(): readonly HarnessOverview[] {
           {
             id: 'gpt-5.4',
             label: 'GPT-5.4',
-            efforts: ['Low', 'Medium', 'High', 'Max'],
+            efforts: ['low', 'medium', 'high', 'max'],
           },
         ],
       },
@@ -109,7 +109,7 @@ function makeSprintPlannerConfig(
     harness_class: 'ClaudeCodeHarness',
     provider: 'ClaudeCode',
     model: 'claude-sonnet-4-6',
-    effort: 'High',
+    effort: 'high',
     system_prompt:
       'You are an Agile sprint planner emitting typed structured Kanban cards JSON.',
     main_prompt: 'Plan deliverables for {{brief}} in {{project.name}}.',
@@ -139,7 +139,8 @@ function makeMockHarnessClient(
   importImpl: (config: AgentConfigFile) => Promise<AgentProfile>,
 ): HarnessConfigApiClient {
   return {
-    listHarnesses: (): Promise<HarnessOverview[]> => Promise.resolve([]),
+    listHarnesses: (): Promise<HarnessOverview[]> =>
+      Promise.resolve([...makeHarnesses()]),
     seedDefaultAgents: (): Promise<AgentProfile[]> => Promise.resolve([]),
     getAgentConfigFile: (agentId: AgentId): Promise<AgentConfigFileDocument> =>
       Promise.resolve({
@@ -197,7 +198,6 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       <AgentsTab
         projectId={null}
         agents={[]}
-        harnesses={makeHarnesses()}
         onRefreshProviders={vi.fn()}
         onCreateAgent={onCreateAgent}
         onUpdateAgent={vi.fn()}
@@ -338,7 +338,6 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       <AgentsTab
         projectId={null}
         agents={[]}
-        harnesses={makeHarnesses()}
         onRefreshProviders={vi.fn()}
         onCreateAgent={onCreateAgent}
         onUpdateAgent={vi.fn()}
@@ -395,7 +394,6 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       <AgentsTab
         projectId={null}
         agents={[]}
-        harnesses={makeHarnesses()}
         onRefreshProviders={vi.fn()}
         onCreateAgent={onCreateAgent}
         onUpdateAgent={vi.fn()}
@@ -495,7 +493,6 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
         <AgentsTab
           projectId={null}
           agents={agents}
-          harnesses={makeHarnesses()}
           onRefreshProviders={vi.fn()}
           onCreateAgent={vi.fn()}
           onUpdateAgent={vi.fn()}
@@ -538,7 +535,7 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
     expect(screen.getByTestId('agents-count-badge').textContent).toBe('1 agent');
   });
 
-  it('loads provider strip, models, efforts, commands and uninstalled install hint from one harnessClient.listHarnesses() call', async () => {
+  it('loads provider strip, models, efforts, and commands from one harnessClient.listHarnesses() call', async () => {
     const planner = agentConfigFileToProfile(
       makeSprintPlannerConfig(),
       1_765_000_000_000,
@@ -632,7 +629,6 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       );
       const hermesPill = screen.getByTestId('provider-pill-Hermes');
       expect(hermesPill.textContent).toContain('Uninstalled');
-      expect(hermesPill.getAttribute('title')).toContain('brew install hermes');
     });
     expect(listHarnessesSpy).toHaveBeenCalledTimes(1);
 
@@ -661,5 +657,49 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
     expect(hermesOpt instanceof HTMLOptionElement && hermesOpt.disabled).toBe(
       true,
     );
+  });
+
+  it('shows no CLI Missing badge while harnessClient.listHarnesses() is pending and surfaces errors if it fails', async () => {
+    const planner = agentConfigFileToProfile(
+      makeSprintPlannerConfig(),
+      1_765_000_000_000,
+    );
+    let rejectListHarnesses: ((reason: Error) => void) | undefined;
+    const pendingHarnesses = new Promise<HarnessOverview[]>((_resolve, reject) => {
+      rejectListHarnesses = reject;
+    });
+    const harnessClient: HarnessConfigApiClient = {
+      ...makeMockHarnessClient(() => Promise.resolve(planner)),
+      listHarnesses: (): Promise<HarnessOverview[]> => pendingHarnesses,
+    };
+
+    render(
+      <AgentsTab
+        projectId={null}
+        agents={[planner]}
+        onRefreshProviders={vi.fn()}
+        onCreateAgent={vi.fn()}
+        onUpdateAgent={vi.fn()}
+        onDuplicateAgent={vi.fn()}
+        onDeleteAgent={vi.fn()}
+        harnessClient={harnessClient}
+      />,
+    );
+
+    expect(
+      screen.getByTestId('agent-card-agt_custom_sprint_planner'),
+    ).toBeTruthy();
+    expect(screen.queryByTestId('cli-missing-badge')).toBeNull();
+    expect(screen.getByTestId('refresh-clis-button').textContent).toContain(
+      'Refreshing...',
+    );
+
+    rejectListHarnesses?.(new Error('Daemon offline'));
+    await waitFor(() => {
+      expect(screen.getByTestId('agents-error-banner').textContent).toContain(
+        'Daemon offline',
+      );
+    });
+    expect(screen.queryByTestId('cli-missing-badge')).toBeNull();
   });
 });

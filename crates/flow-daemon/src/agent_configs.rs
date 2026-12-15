@@ -776,21 +776,17 @@ fn build_harness_overviews(
     descriptors
         .into_iter()
         .map(|descriptor| {
-            let detection = match cached_by_id.get(&descriptor.harness_id) {
-                Some(found) => HarnessDetection {
-                    harness_id: descriptor.harness_id.clone(),
-                    installed: found.installed,
-                    version: found.version.clone(),
-                    resolved_path: found.resolved_path.clone(),
-                    login: LoginState::Unknown,
-                },
-                None => HarnessDetection {
-                    harness_id: descriptor.harness_id.clone(),
-                    installed: false,
-                    version: None,
-                    resolved_path: None,
-                    login: LoginState::Unknown,
-                },
+            let (installed, version, resolved_path) = cached_by_id
+                .get(&descriptor.harness_id)
+                .map_or((false, None, None), |found| {
+                    (found.installed, found.version.clone(), found.resolved_path.clone())
+                });
+            let detection = HarnessDetection {
+                harness_id: descriptor.harness_id.clone(),
+                installed,
+                version,
+                resolved_path,
+                login: LoginState::Unknown,
             };
             HarnessOverview {
                 descriptor,

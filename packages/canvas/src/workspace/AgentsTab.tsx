@@ -62,7 +62,6 @@ export interface AgentsTabProps {
   readonly projectId: ProjectId | null;
   readonly projectName?: string | undefined;
   readonly agents: readonly AgentProfile[];
-  readonly harnesses?: readonly HarnessOverview[] | undefined;
   readonly loadingProviders?: boolean | undefined;
   readonly loadingAgents?: boolean | undefined;
   readonly errorMessage?: string | null | undefined;
@@ -94,7 +93,6 @@ interface ProviderStripEntry {
   readonly displayName: string;
   readonly installed: boolean;
   readonly version: string | null;
-  readonly installHint: string | null;
 }
 
 const SCOPE_FILTER_OPTIONS: readonly {
@@ -156,12 +154,6 @@ function buildProviderStripEntries(
       entry.detection.version !== null &&
       entry.detection.version.trim().length > 0
         ? entry.detection.version.trim()
-        : null,
-    installHint:
-      entry.descriptor.install_hint !== undefined &&
-      entry.descriptor.install_hint !== null &&
-      entry.descriptor.install_hint.trim().length > 0
-        ? entry.descriptor.install_hint.trim()
         : null,
   }));
 }
@@ -456,7 +448,6 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const {
     projectId,
     agents,
-    harnesses,
     loadingProviders = false,
     loadingAgents = false,
     errorMessage,
@@ -609,30 +600,34 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     void harnessClient
       .listHarnesses()
       .then((overviews) => {
-        if (!cancelled && overviews.length > 0) {
+        if (!cancelled) {
           setLoadedHarnessesState({ client: harnessClient, harnesses: overviews });
         }
       })
-      .catch((): void => {
-        // Offline fallback uses props.harnesses or bundled harness definitions below.
+      .catch((err: unknown): void => {
+        if (!cancelled) {
+          setLoadedHarnessesState({ client: harnessClient, harnesses: [] });
+          setRosterErrors(collectRosterErrorMessages(err));
+        }
       });
     return (): void => {
       cancelled = true;
     };
   }, [harnessClient]);
 
+  const loadedHarnesses =
+    harnessClient !== undefined &&
+    loadedHarnessesState !== null &&
+    loadedHarnessesState.client === harnessClient
+      ? loadedHarnessesState.harnesses
+      : null;
+
   const resolvedHarnesses = useMemo<readonly HarnessOverview[]>(() => {
-    if (
-      loadedHarnessesState !== null &&
-      loadedHarnessesState.client === harnessClient
-    ) {
-      return loadedHarnessesState.harnesses;
+    if (harnessClient === undefined) {
+      return buildOfflineHarnessOverviews();
     }
-    if (harnesses !== undefined && harnesses.length > 0) {
-      return harnesses;
-    }
-    return buildOfflineHarnessOverviews();
-  }, [loadedHarnessesState, harnessClient, harnesses]);
+    return loadedHarnesses ?? [];
+  }, [harnessClient, loadedHarnesses]);
 
   const editingAgentId: AgentId | null =
     editorState !== null && editorState.mode === 'edit'
@@ -1036,12 +1031,10 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       }
       if (harnessClient !== undefined) {
         const refreshed = await harnessClient.listHarnesses();
-        if (refreshed.length > 0) {
-          setLoadedHarnessesState({
-            client: harnessClient,
-            harnesses: refreshed,
-          });
-        }
+        setLoadedHarnessesState({
+          client: harnessClient,
+          harnesses: refreshed,
+        });
       }
     } catch (err: unknown) {
       setRosterErrors(collectRosterErrorMessages(err));
@@ -1216,7 +1209,10 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     useNavigationStore.getState().setActivePage('library');
   };
 
-  const isRefreshing = loadingProviders || refreshingProviders;
+  const isRefreshing =
+    loadingProviders ||
+    refreshingProviders ||
+    (harnessClient !== undefined && loadedHarnesses === null);
 
   if (editorState !== null) {
     return (
@@ -1506,9 +1502,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   title={
                     entry.installed
                       ? `${entry.displayName} is installed${entry.version !== null ? ` (${entry.version})` : ''}`
-                      : entry.installHint !== null
-                        ? `${entry.displayName} is not installed — ${entry.installHint}`
-                        : `${entry.displayName} is not installed`
+                      : `${entry.displayName} is not installed`
                   }
                   className={
                     entry.installed

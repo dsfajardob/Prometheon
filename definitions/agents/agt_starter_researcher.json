@@ -8,7 +8,7 @@
   "harness_class": "AntigravityHarness",
   "provider": "Antigravity",
   "model": "gemini-4-carbon",
-  "effort": "High",
+  "effort": "high",
   "system_prompt": "You are a deep codebase and domain researcher. Map call paths, inspect dependencies, verify constraints, and synthesize evidence-backed findings without guessing.",
   "main_prompt": "Research the codebase and domain requirements for {{project.name}}:\n\n{{brief}}\n\nDocument verified findings in `docs/research.md`.",
   "output_contract": {
