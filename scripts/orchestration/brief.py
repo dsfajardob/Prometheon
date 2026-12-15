@@ -96,6 +96,7 @@ Paths marked "(new)" do not exist yet. Stay within these files plus their tests;
 ## Before you finish
 1. Run `{ROOT}/{gate}` from the worktree root and fix what it reports until it passes.
 2. Commit everything on `task/{task['id']}` with a message like `feat(<area>): <what> ({task['id']})`.
+3. You are not finished until `git status --short` shows no modified files and `git log -1` shows your commit. Never end with a note about what you will do next: do it, then send the final reply. If you run out of room, commit what passes the gate and say what is missing.
 
 ## Your final reply (short, no long report)
 STATUS: DONE | DONE-ALREADY | BLOCKED
