@@ -84,7 +84,9 @@ pub fn agent_config_path(data_dir: &Path, agent_id: &AgentId) -> PathBuf {
             }
         }
     };
-    data_dir.join(AGENTS_SUBDIR).join(format!("{safe_stem}.json"))
+    data_dir
+        .join(AGENTS_SUBDIR)
+        .join(format!("{safe_stem}.json"))
 }
 
 fn backing_kind_for_profile(profile: &AgentProfile) -> AgentBackingKind {
@@ -227,7 +229,11 @@ fn check_agent_config_secrets(cfg: &AgentConfigFile) -> Result<(), String> {
         }
     }
 
-    for list in [&cfg.fallback_models, &cfg.capabilities, &cfg.tools.library_item_ids] {
+    for list in [
+        &cfg.fallback_models,
+        &cfg.capabilities,
+        &cfg.tools.library_item_ids,
+    ] {
         for item in list {
             if let Some(pattern) = detect_secret_pattern(item) {
                 return Err(format!(
@@ -561,7 +567,9 @@ pub async fn load_agent_config_document(
 /// (or resolved definitions root / embedded fallback), ordered by optional `sort_index`
 /// then ascending `agent_id`.
 #[must_use]
-pub fn preconfigured_agent_profiles_from(custom_definitions_root: Option<&Path>) -> Vec<AgentProfile> {
+pub fn preconfigured_agent_profiles_from(
+    custom_definitions_root: Option<&Path>,
+) -> Vec<AgentProfile> {
     let registry = build_harness_registry(None);
     preconfigured_agent_profiles_with_registry(custom_definitions_root, registry.as_ref())
 }
@@ -782,12 +790,14 @@ async fn list_harnesses(State(state): State<AppState>) -> Json<Vec<HarnessClassD
             HarnessClassDescriptor {
                 provider: id,
                 class_name: backend.class_name().to_owned(),
-                display_name: merged
-                    .as_ref()
-                    .map_or_else(|| backend.display_name().to_owned(), |d| d.display_name.clone()),
-                binary_name: merged
-                    .as_ref()
-                    .map_or_else(|| backend.binary_name().to_owned(), |d| d.binary_name.clone()),
+                display_name: merged.as_ref().map_or_else(
+                    || backend.display_name().to_owned(),
+                    |d| d.display_name.clone(),
+                ),
+                binary_name: merged.as_ref().map_or_else(
+                    || backend.binary_name().to_owned(),
+                    |d| d.binary_name.clone(),
+                ),
                 capabilities: backend.capabilities(),
                 commands: merged.map(|d| d.commands).unwrap_or_default(),
             }
@@ -811,9 +821,8 @@ async fn import_agent_config(
     let raw_text = serde_json::to_string(&raw_value)
         .map_err(|err| Spec002ApiError::unprocessable(err.to_string(), Vec::new()))?;
     if let Some(pattern) = detect_secret_pattern(&raw_text) {
-        let message = format!(
-            "Agent import rejected: forbidden secret/API-key pattern ({pattern}) detected"
-        );
+        let message =
+            format!("Agent import rejected: forbidden secret/API-key pattern ({pattern}) detected");
         return Err(Spec002ApiError::unprocessable(
             message.clone(),
             vec![FieldValidationError {
@@ -836,28 +845,23 @@ async fn import_agent_config(
         )
     })?;
 
-    let profile = agent_profile_from_config_file(
-        &cfg,
-        state.harness_registry.as_ref(),
-        now_utc_ms(),
-    )
-    .map_err(|message| {
-        Spec002ApiError::unprocessable(
-            message.clone(),
-            vec![FieldValidationError {
-                field: "config".to_owned(),
-                code: "invalid_agent_config".to_owned(),
-                message,
-            }],
-        )
-    })?;
+    let profile =
+        agent_profile_from_config_file(&cfg, state.harness_registry.as_ref(), now_utc_ms())
+            .map_err(|message| {
+                Spec002ApiError::unprocessable(
+                    message.clone(),
+                    vec![FieldValidationError {
+                        field: "config".to_owned(),
+                        code: "invalid_agent_config".to_owned(),
+                        message,
+                    }],
+                )
+            })?;
 
     let saved = if state.db.get_agent(&profile.id).await?.is_some() {
-        state
-            .db
-            .update_agent(&profile)
-            .await?
-            .ok_or_else(|| Spec002ApiError::not_found(format!("Agent '{}' not found", profile.id)))?
+        state.db.update_agent(&profile).await?.ok_or_else(|| {
+            Spec002ApiError::not_found(format!("Agent '{}' not found", profile.id))
+        })?
     } else {
         state.db.create_agent(&profile).await?
     };
@@ -986,27 +990,27 @@ async fn execute_agent_command(
         resolved_path.as_deref(),
     )
     .await
-        .map_err(|err| match err {
-            ContractError::InvalidInput(message) => Spec002ApiError::unprocessable(
-                message.clone(),
-                vec![FieldValidationError {
-                    field: "command".to_owned(),
-                    code: "unsupported_command".to_owned(),
-                    message,
-                }],
-            ),
-            ContractError::Io(io_err) => {
-                Spec002ApiError::internal(format!("Harness command I/O failure: {io_err}"))
-            }
-            ContractError::Git(msg)
-            | ContractError::Cas(msg)
-            | ContractError::Harness(msg)
-            | ContractError::Database(msg)
-            | ContractError::Other(msg) => Spec002ApiError::internal(msg),
-            ContractError::Cancelled => {
-                Spec002ApiError::internal("Harness command execution was cancelled")
-            }
-        })?;
+    .map_err(|err| match err {
+        ContractError::InvalidInput(message) => Spec002ApiError::unprocessable(
+            message.clone(),
+            vec![FieldValidationError {
+                field: "command".to_owned(),
+                code: "unsupported_command".to_owned(),
+                message,
+            }],
+        ),
+        ContractError::Io(io_err) => {
+            Spec002ApiError::internal(format!("Harness command I/O failure: {io_err}"))
+        }
+        ContractError::Git(msg)
+        | ContractError::Cas(msg)
+        | ContractError::Harness(msg)
+        | ContractError::Database(msg)
+        | ContractError::Other(msg) => Spec002ApiError::internal(msg),
+        ContractError::Cancelled => {
+            Spec002ApiError::internal("Harness command execution was cancelled")
+        }
+    })?;
 
     Ok(Json(response))
 }
@@ -1119,9 +1123,7 @@ mod tests {
                     for turn in &ui_meta.turns {
                         assert!(
                             template.nodes.iter().any(|n| {
-                                n.ui_meta
-                                    .as_ref()
-                                    .and_then(|m| m.turn_id.as_deref())
+                                n.ui_meta.as_ref().and_then(|m| m.turn_id.as_deref())
                                     == Some(turn.id.as_str())
                             }),
                             "tpl_software_factory turn '{}' must have at least one node",
@@ -1290,10 +1292,9 @@ mod tests {
 
         let mut unknown_harness = base_cfg.clone();
         unknown_harness.provider = flow_contracts::HarnessId::new("MysteryCli");
-        let err_harness =
-            agent_profile_from_config_file(&unknown_harness, registry.as_ref(), 0)
-                .err()
-                .ok_or("expected unknown harness error")?;
+        let err_harness = agent_profile_from_config_file(&unknown_harness, registry.as_ref(), 0)
+            .err()
+            .ok_or("expected unknown harness error")?;
         assert!(err_harness.contains("MysteryCli"));
         for known in known_harness_ids(registry.as_ref()) {
             assert!(

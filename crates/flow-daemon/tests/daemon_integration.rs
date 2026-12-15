@@ -18,10 +18,10 @@ use axum::{
 };
 use flow_contracts::{
     ApiErrorResponse, AssetHandle, AssetKind, AssetStore, Blake3Hash, BreakReason,
-    CancelRunResponse, DataPredicate, EdgeKind, FlowEdge, FlowGraph, FlowId, FlowNode,
-    FlowSummary, FlowValue, GitSnapshot, LogStream, LoopPolicy, NodeId, NodeKind, NodePosition,
-    NodeRunStatus, PortDataType, PortId, QuotaStatus, RunDetailsResponse, RunEvent, RunId,
-    RunStatus, StartRunResponse, TokenUsage, ValidationError, default_ports_for_kind, ports,
+    CancelRunResponse, DataPredicate, EdgeKind, FlowEdge, FlowGraph, FlowId, FlowNode, FlowSummary,
+    FlowValue, GitSnapshot, LogStream, LoopPolicy, NodeId, NodeKind, NodePosition, NodeRunStatus,
+    PortDataType, PortId, QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunStatus,
+    StartRunResponse, TokenUsage, ValidationError, default_ports_for_kind, ports,
 };
 use flow_daemon::{
     DaemonConfig, DaemonDb, DaemonError, DirLockError, LOCK_FILE_NAME, LOCK_OWNER_FILE_NAME,
@@ -109,7 +109,10 @@ async fn init_temp_git_repo(dir: &Path) -> TestResult<GitSnapshot> {
     )
     .await?;
 
-    let commit_sha = run_git(dir, &["rev-parse", "HEAD"]).await?.trim().to_owned();
+    let commit_sha = run_git(dir, &["rev-parse", "HEAD"])
+        .await?
+        .trim()
+        .to_owned();
     let repo_root = tokio::fs::canonicalize(dir).await?;
 
     Ok(GitSnapshot {
@@ -120,7 +123,10 @@ async fn init_temp_git_repo(dir: &Path) -> TestResult<GitSnapshot> {
     })
 }
 
-async fn start_test_daemon(data_dir: &Path, static_dir: Option<PathBuf>) -> TestResult<RunningDaemon> {
+async fn start_test_daemon(
+    data_dir: &Path,
+    static_dir: Option<PathBuf>,
+) -> TestResult<RunningDaemon> {
     let daemon = start_daemon(DaemonConfig {
         data_dir: data_dir.to_path_buf(),
         host: "127.0.0.1".to_owned(),
@@ -467,7 +473,10 @@ fn make_edge(
     }
 }
 
-fn find_node<'a>(details: &'a RunDetailsResponse, id: &str) -> TestResult<&'a flow_contracts::NodeExecutionSnapshot> {
+fn find_node<'a>(
+    details: &'a RunDetailsResponse,
+    id: &str,
+) -> TestResult<&'a flow_contracts::NodeExecutionSnapshot> {
     details
         .nodes
         .iter()
@@ -618,8 +627,12 @@ async fn flow_crud_roundtrip_sqlite_wal_health_and_spa_fallback() -> TestResult 
 
     // Wire-level HTTP health check + exact Origin boundary check (wildcard CORS removed)
     let daemon_origin = daemon.origin();
-    let (health_code, health_head, health_body) =
-        send_raw_http_get(&daemon, "/api/health", &[("Origin", daemon_origin.as_str())]).await?;
+    let (health_code, health_head, health_body) = send_raw_http_get(
+        &daemon,
+        "/api/health",
+        &[("Origin", daemon_origin.as_str())],
+    )
+    .await?;
     assert_eq!(health_code, 200);
     let lower_health_head = health_head.to_lowercase();
     assert!(
@@ -639,11 +652,10 @@ async fn flow_crud_roundtrip_sqlite_wal_health_and_spa_fallback() -> TestResult 
         .await?;
     assert_eq!(journal_mode.to_lowercase(), "wal");
 
-    let table_names: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name ASC",
-    )
-    .fetch_all(daemon.state().db.pool())
-    .await?;
+    let table_names: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name ASC")
+            .fetch_all(daemon.state().db.pool())
+            .await?;
     for expected in ["assets", "flows", "node_runs", "runs", "worktree_leases"] {
         assert!(
             table_names.iter().any(|t| t == expected),
@@ -757,12 +769,17 @@ async fn flow_crud_roundtrip_sqlite_wal_health_and_spa_fallback() -> TestResult 
 #[tokio::test]
 async fn asset_endpoint_serves_immutable_cache_and_http_range_206() -> TestResult {
     let tmp = TempDir::new()?;
-    let daemon = start_test_daemon(tmp.path(), None).await?;
+    let data_dir = tmp.path().join("data");
+    let workspace_dir = tmp.path().join("workspace");
+    tokio::fs::create_dir_all(&workspace_dir).await?;
+    let daemon = start_test_daemon(&data_dir, None).await?;
 
     let payload = b"0123456789abcdef";
     let handle: AssetHandle = daemon
         .state()
-        .asset_store
+        .run_manager
+        .asset_store_for_workspace(&workspace_dir)
+        .await?
         .put_bytes(
             payload,
             "sample.txt",
@@ -771,6 +788,22 @@ async fn asset_endpoint_serves_immutable_cache_and_http_range_206() -> TestResul
             &NodeId::from("producer_node"),
         )
         .await?;
+
+    let hash_str = handle.hash.as_str();
+    let expected_blob = flow_contracts::WorkspacePaths::of(&workspace_dir)
+        .assets
+        .join("blobs")
+        .join(&hash_str[0..2])
+        .join(&hash_str[2..4])
+        .join(hash_str);
+    assert!(
+        expected_blob.is_file(),
+        "blob must live in <workspace>/.prometheon/assets/blobs"
+    );
+    assert!(
+        !data_dir.join("cas").exists(),
+        "no cas folder may be created in data_dir"
+    );
 
     // Full GET over oneshot
     let (full_status, full_headers, full_body) = send_request(
@@ -1043,11 +1076,17 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
     assert!(!repo_dir.join("branch_a.txt").exists());
     assert!(!repo_dir.join("branch_b.txt").exists());
 
-    // Verify zero lingering worktree leases and no run/worktree folders under data_dir
-    assert!(list_leases_for_run(daemon.state().db.pool(), &run_id).await?.is_empty());
+    // Verify zero lingering worktree leases and no run/worktree/cas folders under data_dir
     assert!(
-        !data_dir.join("runs").exists() && !data_dir.join("worktrees").exists(),
-        "run scratch, logs, and worktrees must live in the workspace, never under data_dir"
+        list_leases_for_run(daemon.state().db.pool(), &run_id)
+            .await?
+            .is_empty()
+    );
+    assert!(
+        !data_dir.join("runs").exists()
+            && !data_dir.join("worktrees").exists()
+            && !data_dir.join("cas").exists(),
+        "run scratch, logs, worktrees, and assets must live in the workspace, never under data_dir"
     );
 
     // Fetch diff patch & sealed log asset over GET /api/assets/{hash}
@@ -1099,9 +1138,8 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
     assert!(log_text.contains("[burst] stdout line 0"));
 
     // Verify captured output artifact and PersistingAssetStore SQLite `assets` rows
-    let Some(FlowValue::Asset(captured_asset_a)) = snap_a
-        .outputs
-        .get(&PortId::from(ports::HARNESS_OUT_ASSET))
+    let Some(FlowValue::Asset(captured_asset_a)) =
+        snap_a.outputs.get(&PortId::from(ports::HARNESS_OUT_ASSET))
     else {
         return Err("missing branch_a captured output asset".into());
     };
@@ -1147,8 +1185,13 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
 
     // Verify persistence across daemon restart + historical WS replay from SQLite
     let restarted = start_test_daemon(&data_dir, None).await?;
-    let (persisted_status, persisted_details): (StatusCode, RunDetailsResponse) =
-        send_json(&restarted, Method::GET, &format!("/api/runs/{run_id}"), None).await?;
+    let (persisted_status, persisted_details): (StatusCode, RunDetailsResponse) = send_json(
+        &restarted,
+        Method::GET,
+        &format!("/api/runs/{run_id}"),
+        None,
+    )
+    .await?;
     assert_eq!(persisted_status, StatusCode::OK);
     assert_eq!(persisted_details.summary.status, RunStatus::Succeeded);
 
@@ -1165,6 +1208,20 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
             ..
         })
     ));
+
+    // Asset routes still resolve workspace blobs after daemon restart without creating data_dir/cas
+    let (restarted_art_status, _, restarted_art_bytes) = send_request(
+        &restarted,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/assets/{}", captured_asset_a.hash))
+            .header(header::HOST, restarted.addr().to_string())
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(restarted_art_status, StatusCode::OK);
+    assert_eq!(restarted_art_bytes, b"artifact payload A");
+    assert!(!data_dir.join("cas").exists());
 
     restarted.shutdown().await;
     Ok(())
@@ -1476,8 +1533,11 @@ async fn bounded_cycle_breaks_on_data_predicate_and_rolls_back_on_quota_exhausti
     };
     assert_eq!(exit_ws.hidden_ref, expected_iter_2_ref);
 
-    let clean_iter_2_body =
-        run_git(&repo_b, &["show", &format!("{expected_iter_2_ref}:iter.txt")]).await?;
+    let clean_iter_2_body = run_git(
+        &repo_b,
+        &["show", &format!("{expected_iter_2_ref}:iter.txt")],
+    )
+    .await?;
     assert_eq!(clean_iter_2_body, "quota-iter=2\n");
 
     let iter_3_absent = run_git(
@@ -1619,7 +1679,8 @@ async fn cancel_active_run_kills_grandchild_within_2s_and_clears_leases() -> Tes
     assert!(cancel_resp.cancelled);
 
     // Wait briefly if OS is still reaping the grandchild, enforcing strict < 2000 ms budget
-    while is_process_alive(grandchild_pid) && cancel_started.elapsed() < Duration::from_millis(2_000)
+    while is_process_alive(grandchild_pid)
+        && cancel_started.elapsed() < Duration::from_millis(2_000)
     {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -1710,24 +1771,46 @@ async fn run_places_worktrees_scratch_and_logs_in_workspace_and_writes_nothing_t
     let ws_paths = WorkspacePaths::of(&snap.repo_root);
     let daemon = start_test_daemon(&data_dir, None).await?;
 
-    let args = ["--prompt", "check-ws", "--edit", "touched.txt", "--content", "workspace-ok\n"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    let args = [
+        "--prompt",
+        "check-ws",
+        "--edit",
+        "touched.txt",
+        "--content",
+        "workspace-ok\n",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
     let flow = FlowGraph {
         id: FlowId::from("workspace-isolated-run"),
         name: "Workspace Isolated Run".to_owned(),
         description: String::new(),
         nodes: vec![
-            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(snap.clone()) }),
-            make_node("worker", NodeKind::Harness {
-                cli_bin: fake_harness_bin()?,
-                args_template: args,
-                prompt_template: "check-ws".to_owned(),
-                output_globs: Vec::new(),
-            }),
+            make_node(
+                "ws_in",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(snap.clone()),
+                },
+            ),
+            make_node(
+                "worker",
+                NodeKind::Harness {
+                    cli_bin: fake_harness_bin()?,
+                    args_template: args,
+                    prompt_template: "check-ws".to_owned(),
+                    output_globs: Vec::new(),
+                },
+            ),
         ],
-        edges: vec![make_edge("e_ws", "ws_in", ports::INPUT_OUT, "worker", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward)],
+        edges: vec![make_edge(
+            "e_ws",
+            "ws_in",
+            ports::INPUT_OUT,
+            "worker",
+            ports::HARNESS_IN_WORKSPACE,
+            EdgeKind::Forward,
+        )],
         ui_meta: None,
     };
 
@@ -1763,22 +1846,239 @@ async fn run_places_worktrees_scratch_and_logs_in_workspace_and_writes_nothing_t
         })
     ));
     assert!(
-        !data_dir.join("runs").exists() && !data_dir.join("worktrees").exists(),
-        "no run scratch, logs, or worktrees may be written under data_dir"
+        !data_dir.join("runs").exists()
+            && !data_dir.join("worktrees").exists()
+            && !data_dir.join("cas").exists(),
+        "no run scratch, logs, worktrees, or cas blobs may be written under data_dir"
     );
 
     let worker_id = NodeId::from("worker");
-    let scratch_dir = ws_paths.run_scratch_dir(&started.run_id, &worker_id).ok_or("missing scratch")?;
-    let log_file = ws_paths.run_logs_dir(&started.run_id).ok_or("missing logs")?.join("worker.log");
+    let scratch_dir = ws_paths
+        .run_scratch_dir(&started.run_id, &worker_id)
+        .ok_or("missing scratch")?;
+    let log_file = ws_paths
+        .run_logs_dir(&started.run_id)
+        .ok_or("missing logs")?
+        .join("worker.log");
     assert!(scratch_dir.is_dir());
-    assert!(tokio::fs::read_to_string(&log_file).await?.contains("[fake-harness] prompt: check-ws"));
+    assert!(
+        tokio::fs::read_to_string(&log_file)
+            .await?
+            .contains("[fake-harness] prompt: check-ws")
+    );
+
+    let (details_st, details): (StatusCode, RunDetailsResponse) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/runs/{}", started.run_id),
+        None,
+    )
+    .await?;
+    assert_eq!(details_st, StatusCode::OK);
+    let worker_snap = find_node(&details, "worker")?;
+    let log_asset = worker_snap
+        .log_asset
+        .as_ref()
+        .ok_or("missing sealed log asset")?;
+    let Some(FlowValue::Workspace(ws_out)) = worker_snap
+        .outputs
+        .get(&PortId::from(ports::HARNESS_OUT_WORKSPACE))
+    else {
+        return Err("missing worker workspace output".into());
+    };
+    let diff_asset = ws_out.diff_asset.as_ref().ok_or("missing diff asset")?;
+    for hash in [&log_asset.hash, &diff_asset.hash] {
+        let h = hash.as_str();
+        assert!(
+            ws_paths
+                .assets
+                .join("blobs")
+                .join(&h[0..2])
+                .join(&h[2..4])
+                .join(h)
+                .is_file()
+        );
+        let (st, _, _) = send_request(
+            &daemon,
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/assets/{h}"))
+                .header(header::HOST, daemon.addr().to_string())
+                .body(Body::empty())?,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+    }
 
     let ref_name = format!("refs/flows/{}/worker/iter_1", started.run_id);
-    assert_eq!(run_git(&snap.repo_root, &["show", &format!("{ref_name}:touched.txt")]).await?, "workspace-ok\n");
+    assert_eq!(
+        run_git(
+            &snap.repo_root,
+            &["show", &format!("{ref_name}:touched.txt")]
+        )
+        .await?,
+        "workspace-ok\n"
+    );
     assert!(!snap.repo_root.join(".gitignore").exists());
     let exclude = tokio::fs::read_to_string(snap.repo_root.join(".git/info/exclude")).await?;
-    assert_eq!(exclude.lines().filter(|l| *l == WORKSPACE_GIT_EXCLUDE_LINE).count(), 1);
-    assert!(run_git(&snap.repo_root, &["status", "--porcelain"]).await?.trim().is_empty());
+    assert_eq!(
+        exclude
+            .lines()
+            .filter(|l| *l == WORKSPACE_GIT_EXCLUDE_LINE)
+            .count(),
+        1
+    );
+    assert!(
+        run_git(&snap.repo_root, &["status", "--porcelain"])
+            .await?
+            .trim()
+            .is_empty()
+    );
+    assert!(!data_dir.join("cas").exists());
+    daemon.shutdown().await;
+    Ok(())
+}
+
+fn encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(*byte));
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn asset_routes_resolve_blobs_by_workspace_and_hash() -> TestResult {
+    use flow_contracts::WorkspacePaths;
+
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let ws_a = tmp.path().join("ws-a");
+    let ws_b = tmp.path().join("ws-b");
+    let unknown_ws = tmp.path().join("unknown-ws");
+    for dir in [&ws_a, &ws_b, &unknown_ws] {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+
+    let daemon = start_test_daemon(&data_dir, None).await?;
+    let blob_a = daemon
+        .state()
+        .run_manager
+        .asset_store_for_workspace(&ws_a)
+        .await?
+        .put_bytes(
+            b"blob-from-a",
+            "a.txt",
+            AssetKind::Text,
+            "text/plain",
+            &NodeId::from("n_a"),
+        )
+        .await?;
+    let blob_b = daemon
+        .state()
+        .run_manager
+        .asset_store_for_workspace(&ws_b)
+        .await?
+        .put_bytes(
+            b"blob-from-b",
+            "b.txt",
+            AssetKind::Text,
+            "text/plain",
+            &NodeId::from("n_b"),
+        )
+        .await?;
+
+    for (ws, hash) in [(&ws_a, &blob_a.hash), (&ws_b, &blob_b.hash)] {
+        let h = hash.as_str();
+        assert!(
+            WorkspacePaths::of(ws)
+                .assets
+                .join("blobs")
+                .join(&h[0..2])
+                .join(&h[2..4])
+                .join(h)
+                .is_file()
+        );
+    }
+    assert!(!data_dir.join("cas").exists());
+
+    let qa = encode_query_component(&ws_a.to_string_lossy());
+    let qb = encode_query_component(&ws_b.to_string_lossy());
+    let qu = encode_query_component(&unknown_ws.to_string_lossy());
+
+    let cases: [(&str, String, StatusCode, Option<&[u8]>); 8] = [
+        (
+            "hash_a default",
+            format!("/api/assets/{}", blob_a.hash),
+            StatusCode::OK,
+            Some(b"blob-from-a"),
+        ),
+        (
+            "hash_b default",
+            format!("/api/assets/{}", blob_b.hash),
+            StatusCode::OK,
+            Some(b"blob-from-b"),
+        ),
+        (
+            "hash_a in ws_a",
+            format!("/api/assets/{}?workspace={qa}", blob_a.hash),
+            StatusCode::OK,
+            Some(b"blob-from-a"),
+        ),
+        (
+            "hash_a in ws_b",
+            format!("/api/assets/{}?workspace={qb}", blob_a.hash),
+            StatusCode::NOT_FOUND,
+            None,
+        ),
+        (
+            "hash_b in ws_b",
+            format!("/api/assets/{}?workspace={qb}", blob_b.hash),
+            StatusCode::OK,
+            Some(b"blob-from-b"),
+        ),
+        (
+            "hash_b in ws_a",
+            format!("/api/assets/{}?workspace={qa}", blob_b.hash),
+            StatusCode::NOT_FOUND,
+            None,
+        ),
+        (
+            "unknown workspace",
+            format!("/api/assets/{}?workspace={qu}", blob_a.hash),
+            StatusCode::NOT_FOUND,
+            None,
+        ),
+        (
+            "relative workspace",
+            format!("/api/assets/{}?workspace=relative%2Fdir", blob_a.hash),
+            StatusCode::BAD_REQUEST,
+            None,
+        ),
+    ];
+
+    for (label, uri, expected_status, expected_body) in cases {
+        let (status, _, body) = send_request(
+            &daemon,
+            Request::builder()
+                .method(Method::GET)
+                .uri(&uri)
+                .header(header::HOST, daemon.addr().to_string())
+                .body(Body::empty())?,
+        )
+        .await?;
+        assert_eq!(status, expected_status, "case '{label}' ({uri})");
+        if let Some(expected) = expected_body {
+            assert_eq!(body.as_slice(), expected, "case '{label}' body");
+        }
+    }
+
+    assert!(!data_dir.join("cas").exists());
     daemon.shutdown().await;
     Ok(())
 }
@@ -1803,15 +2103,30 @@ async fn run_with_symlinked_prometheon_dir_is_refused() -> TestResult {
         name: "Symlink Prometheon".to_owned(),
         description: String::new(),
         nodes: vec![
-            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(snap) }),
-            make_node("worker", NodeKind::Harness {
-                cli_bin: fake_harness_bin()?,
-                args_template: Vec::new(),
-                prompt_template: "noop".to_owned(),
-                output_globs: Vec::new(),
-            }),
+            make_node(
+                "ws_in",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(snap),
+                },
+            ),
+            make_node(
+                "worker",
+                NodeKind::Harness {
+                    cli_bin: fake_harness_bin()?,
+                    args_template: Vec::new(),
+                    prompt_template: "noop".to_owned(),
+                    output_globs: Vec::new(),
+                },
+            ),
         ],
-        edges: vec![make_edge("e_ws", "ws_in", ports::INPUT_OUT, "worker", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward)],
+        edges: vec![make_edge(
+            "e_ws",
+            "ws_in",
+            ports::INPUT_OUT,
+            "worker",
+            ports::HARNESS_IN_WORKSPACE,
+            EdgeKind::Forward,
+        )],
         ui_meta: None,
     };
     let (put_st, _): (StatusCode, FlowGraph) = send_json(
@@ -1823,8 +2138,13 @@ async fn run_with_symlinked_prometheon_dir_is_refused() -> TestResult {
     .await?;
     assert_eq!(put_st, StatusCode::OK);
 
-    let (run_st, err_resp): (StatusCode, ApiErrorResponse) =
-        send_json(&daemon, Method::POST, "/api/flows/symlink-prometheon/runs", None).await?;
+    let (run_st, err_resp): (StatusCode, ApiErrorResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/symlink-prometheon/runs",
+        None,
+    )
+    .await?;
     assert_eq!(run_st, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
         err_resp.message.to_lowercase().contains("symlink"),
@@ -1850,7 +2170,17 @@ async fn git_exclude_is_idempotent_across_repo_subfolder_and_linked_worktree() -
     let sub_dir = snap.repo_root.join("packages/app");
     tokio::fs::create_dir_all(&sub_dir).await?;
     let linked_wt = tmp.path().join("linked-wt");
-    run_git(&snap.repo_root, &["worktree", "add", "--detach", linked_wt.to_str().ok_or("utf8")?, "HEAD"]).await?;
+    run_git(
+        &snap.repo_root,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            linked_wt.to_str().ok_or("utf8")?,
+            "HEAD",
+        ],
+    )
+    .await?;
 
     for target in [&snap.repo_root, &sub_dir, &linked_wt] {
         ensure_workspace_git_exclude(target).await?;
@@ -1859,10 +2189,21 @@ async fn git_exclude_is_idempotent_across_repo_subfolder_and_linked_worktree() -
         tokio::fs::create_dir_all(&probe_dir).await?;
         tokio::fs::write(probe_dir.join("probe.log"), "ok\n").await?;
         assert!(!target.join(".gitignore").exists());
-        assert!(run_git(target, &["status", "--porcelain"]).await?.trim().is_empty());
+        assert!(
+            run_git(target, &["status", "--porcelain"])
+                .await?
+                .trim()
+                .is_empty()
+        );
     }
     let exclude = tokio::fs::read_to_string(snap.repo_root.join(".git/info/exclude")).await?;
-    assert_eq!(exclude.lines().filter(|l| *l == WORKSPACE_GIT_EXCLUDE_LINE).count(), 1);
+    assert_eq!(
+        exclude
+            .lines()
+            .filter(|l| *l == WORKSPACE_GIT_EXCLUDE_LINE)
+            .count(),
+        1
+    );
     Ok(())
 }
 
@@ -1880,39 +2221,66 @@ async fn run_without_workspace_or_with_relative_path_is_refused() -> TestResult 
     ] {
         let mut nodes = vec![
             make_node("start", NodeKind::Start {}),
-            make_node("worker", NodeKind::Harness {
-                cli_bin: fake_bin.clone(),
-                args_template: Vec::new(),
-                prompt_template: "noop".to_owned(),
-                output_globs: Vec::new(),
-            }),
+            make_node(
+                "worker",
+                NodeKind::Harness {
+                    cli_bin: fake_bin.clone(),
+                    args_template: Vec::new(),
+                    prompt_template: "noop".to_owned(),
+                    output_globs: Vec::new(),
+                },
+            ),
         ];
         if let Some(repo_root) = maybe_root {
-            nodes.push(make_node("ws_in", NodeKind::Input {
-                value: FlowValue::Workspace(GitSnapshot {
-                    repo_root,
-                    commit_sha: String::new(),
-                    hidden_ref: String::new(),
-                    diff_asset: None,
-                }),
-            }));
+            nodes.push(make_node(
+                "ws_in",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(GitSnapshot {
+                        repo_root,
+                        commit_sha: String::new(),
+                        hidden_ref: String::new(),
+                        diff_asset: None,
+                    }),
+                },
+            ));
         }
         let flow = FlowGraph {
             id: FlowId::from(slug),
             name: slug.to_owned(),
             description: String::new(),
             nodes,
-            edges: vec![make_edge("e1", "start", ports::START_OUT, "worker", ports::HARNESS_IN_PROMPT, EdgeKind::Forward)],
+            edges: vec![make_edge(
+                "e1",
+                "start",
+                ports::START_OUT,
+                "worker",
+                ports::HARNESS_IN_PROMPT,
+                EdgeKind::Forward,
+            )],
             ui_meta: None,
         };
-        let (put_st, _): (StatusCode, FlowGraph) =
-            send_json(&daemon, Method::PUT, &format!("/api/flows/{slug}"), Some(serde_json::to_value(&flow)?)).await?;
+        let (put_st, _): (StatusCode, FlowGraph) = send_json(
+            &daemon,
+            Method::PUT,
+            &format!("/api/flows/{slug}"),
+            Some(serde_json::to_value(&flow)?),
+        )
+        .await?;
         assert_eq!(put_st, StatusCode::OK);
 
-        let (run_st, err_resp): (StatusCode, ApiErrorResponse) =
-            send_json(&daemon, Method::POST, &format!("/api/flows/{slug}/runs"), None).await?;
+        let (run_st, err_resp): (StatusCode, ApiErrorResponse) = send_json(
+            &daemon,
+            Method::POST,
+            &format!("/api/flows/{slug}/runs"),
+            None,
+        )
+        .await?;
         assert_eq!(run_st, StatusCode::UNPROCESSABLE_ENTITY, "case {slug}");
-        assert!(err_resp.message.to_lowercase().contains("workspace"), "{slug}: {}", err_resp.message);
+        assert!(
+            err_resp.message.to_lowercase().contains("workspace"),
+            "{slug}: {}",
+            err_resp.message
+        );
     }
 
     assert!(!data_dir.join("runs").exists() && !data_dir.join("worktrees").exists());
@@ -1936,7 +2304,11 @@ async fn origin_boundary_enforces_http_and_websocket_origins() -> TestResult {
     .await?;
 
     let host = daemon.addr().to_string();
-    let foreign_port = if daemon.addr().port() == 9999 { 9998 } else { 9999 };
+    let foreign_port = if daemon.addr().port() == 9999 {
+        9998
+    } else {
+        9999
+    };
     let foreign_origin = format!("http://127.0.0.1:{foreign_port}");
 
     let flow = FlowGraph {
@@ -1993,7 +2365,11 @@ async fn origin_boundary_enforces_http_and_websocket_origins() -> TestResult {
     )
     .await?;
     assert_eq!(foreign_status, StatusCode::FORBIDDEN);
-    assert!(foreign_headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+    assert!(
+        foreign_headers
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none()
+    );
 
     // 3. POST without Origin -> 403 without Access-Control-Allow-Origin
     let (missing_status, missing_headers, _) = send_request(
@@ -2006,7 +2382,11 @@ async fn origin_boundary_enforces_http_and_websocket_origins() -> TestResult {
     )
     .await?;
     assert_eq!(missing_status, StatusCode::FORBIDDEN);
-    assert!(missing_headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+    assert!(
+        missing_headers
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none()
+    );
 
     // 4. Cross-origin WebSocket -> 403 before 101 Switching Protocols
     let (ws_code, ws_head, _) = send_raw_http_get(
@@ -2022,7 +2402,11 @@ async fn origin_boundary_enforces_http_and_websocket_origins() -> TestResult {
     )
     .await?;
     assert_eq!(ws_code, 403, "expected 403 before 101; got:\n{ws_head}");
-    assert!(!ws_head.to_ascii_lowercase().contains("access-control-allow-origin"));
+    assert!(
+        !ws_head
+            .to_ascii_lowercase()
+            .contains("access-control-allow-origin")
+    );
 
     daemon.shutdown().await;
     Ok(())
@@ -2101,8 +2485,9 @@ async fn data_dir_lock_takes_over_stale_lock_from_dead_process() -> TestResult {
     )?;
 
     let daemon = start_test_daemon(&data_dir, None).await?;
-    let current_owner: LockOwner =
-        serde_json::from_str(&std::fs::read_to_string(data_dir.join(LOCK_OWNER_FILE_NAME))?)?;
+    let current_owner: LockOwner = serde_json::from_str(&std::fs::read_to_string(
+        data_dir.join(LOCK_OWNER_FILE_NAME),
+    )?)?;
     assert_eq!(current_owner.pid, std::process::id());
     assert_ne!(current_owner.process, "crashed-daemon");
     assert!(current_owner.since_unix_secs > stale_owner.since_unix_secs);

@@ -63,7 +63,9 @@ pub fn spec002_router() -> Router<AppState> {
         .route("/projects", get(list_projects).post(create_project))
         .route(
             "/projects/{id}",
-            get(get_project).patch(update_project).delete(delete_project),
+            get(get_project)
+                .patch(update_project)
+                .delete(delete_project),
         )
         .route(
             "/projects/{id}/specs",
@@ -77,7 +79,10 @@ pub fn spec002_router() -> Router<AppState> {
             "/projects/{id}/flows/{flow_id}",
             put(update_project_flow_binding),
         )
-        .route("/projects/{id}/flows/{flow_id}/runs", post(run_project_flow))
+        .route(
+            "/projects/{id}/flows/{flow_id}/runs",
+            post(run_project_flow),
+        )
         .route("/agents", get(list_agents).post(create_agent))
         .route(
             "/agents/{id}",
@@ -168,7 +173,10 @@ fn apply_harness_catalog(
 }
 
 async fn get_providers(State(state): State<AppState>) -> Json<Vec<DetectedProvider>> {
-    Json(apply_harness_catalog(&state, state.provider_cache.get().await))
+    Json(apply_harness_catalog(
+        &state,
+        state.provider_cache.get().await,
+    ))
 }
 
 async fn refresh_providers(State(state): State<AppState>) -> Json<Vec<DetectedProvider>> {
@@ -737,7 +745,9 @@ async fn update_project_flow_binding(
 
     ensure_flow_templates_seeded(&state.data_dir)
         .await
-        .map_err(|err| Spec002ApiError::internal(format!("Failed to seed flow templates: {err}")))?;
+        .map_err(|err| {
+            Spec002ApiError::internal(format!("Failed to seed flow templates: {err}"))
+        })?;
     let Some(config) = load_flow_definition_configs(&state)
         .await?
         .into_iter()
@@ -806,7 +816,9 @@ async fn run_project_flow(
 
     ensure_flow_templates_seeded(&state.data_dir)
         .await
-        .map_err(|err| Spec002ApiError::internal(format!("Failed to seed flow templates: {err}")))?;
+        .map_err(|err| {
+            Spec002ApiError::internal(format!("Failed to seed flow templates: {err}"))
+        })?;
     let Some(config) = load_flow_definition_configs(&state)
         .await?
         .into_iter()
@@ -859,7 +871,10 @@ async fn run_project_flow(
         },
     )
     .map_err(|fields| {
-        Spec002ApiError::unprocessable(format!("Flow '{}' is not ready to run", config.name), fields)
+        Spec002ApiError::unprocessable(
+            format!("Flow '{}' is not ready to run", config.name),
+            fields,
+        )
     })?;
 
     let mut flow_graph = TurnRoundFlowEngine
@@ -1064,9 +1079,7 @@ async fn resolve_target_workdir(
         | OutputKind::Text
         | OutputKind::Data
         | OutputKind::Verdict
-        | OutputKind::Cards => {
-            Ok(project.root_path.clone())
-        }
+        | OutputKind::Cards => Ok(project.root_path.clone()),
     }
 }
 

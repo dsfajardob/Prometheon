@@ -235,7 +235,9 @@ impl From<ProjectsDbError> for Spec002ApiError {
                 }],
             ),
             ProjectsDbError::NotFound(message) => Self::not_found(message),
-            ProjectsDbError::Database(db_err) => Self::internal(format!("database error: {db_err}")),
+            ProjectsDbError::Database(db_err) => {
+                Self::internal(format!("database error: {db_err}"))
+            }
             ProjectsDbError::Serialization(ser_err) => {
                 Self::internal(format!("serialization error: {ser_err}"))
             }

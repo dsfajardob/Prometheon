@@ -49,10 +49,16 @@ impl CliProviderDetector for ConfigurableProviderDetector {
             .map(|desc| {
                 let resolved_path = if desc.harness_id.as_str() == "Antigravity" {
                     self.agy_path.clone().or_else(|| {
-                        Some(PathBuf::from(format!("/usr/local/bin/{}", desc.binary_name)))
+                        Some(PathBuf::from(format!(
+                            "/usr/local/bin/{}",
+                            desc.binary_name
+                        )))
                     })
                 } else {
-                    Some(PathBuf::from(format!("/usr/local/bin/{}", desc.binary_name)))
+                    Some(PathBuf::from(format!(
+                        "/usr/local/bin/{}",
+                        desc.binary_name
+                    )))
                 };
                 DetectedProvider {
                     id: desc.harness_id,
@@ -191,9 +197,7 @@ async fn seed_defaults_creates_14_agents_is_idempotent_and_writes_config_files_o
     let raw_agents: Vec<&AgentProfile> = seeded
         .iter()
         .filter(|a| {
-            a.ui_meta
-                .as_ref()
-                .and_then(|m| m.backing_kind)
+            a.ui_meta.as_ref().and_then(|m| m.backing_kind)
                 == Some(AgentBackingKind::CliHarnessClass)
         })
         .collect();
@@ -223,10 +227,7 @@ async fn seed_defaults_creates_14_agents_is_idempotent_and_writes_config_files_o
     let config_agents: Vec<&AgentProfile> = seeded
         .iter()
         .filter(|a| {
-            a.ui_meta
-                .as_ref()
-                .and_then(|m| m.backing_kind)
-                == Some(AgentBackingKind::ConfigFile)
+            a.ui_meta.as_ref().and_then(|m| m.backing_kind) == Some(AgentBackingKind::ConfigFile)
         })
         .collect();
     assert_eq!(config_agents.len(), 9);
@@ -512,8 +513,8 @@ async fn executes_personalized_slash_commands_and_rejects_unknown_command_with_4
 }
 
 #[tokio::test]
-async fn flow_graph_templates_returns_4_templates_that_all_pass_put_flows_validation()
--> TestResult {
+async fn flow_graph_templates_returns_4_templates_that_all_pass_put_flows_validation() -> TestResult
+{
     let data_dir = TempDir::new()?;
     let daemon = start_spec004_daemon(data_dir.path(), None).await?;
 

@@ -9,26 +9,23 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{
-        Path as AxumPath, Request, State,
+        Path as AxumPath, Query, Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::{
-        HeaderMap, HeaderValue, Method, StatusCode, Uri, header,
-        uri::Authority,
-    },
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header, uri::Authority},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use flow_contracts::{
-    ApiErrorResponse, AssetStore, Blake3Hash, CancelRunResponse, CliProviderDetector,
-    DetectedProvider, FlowGraph, FlowId, FlowSummary, HarnessRegistry, RunDetailsResponse,
-    RunEvent, RunId, StartRunResponse,
+    ApiErrorResponse, Blake3Hash, CancelRunResponse, CliProviderDetector, DetectedProvider,
+    FlowGraph, FlowId, FlowSummary, HarnessRegistry, RunDetailsResponse, RunEvent, RunId,
+    StartRunResponse,
 };
 use flow_engine::validate_flow;
 use flow_git_cas::validate_blake3_hash;
 use futures_util::{SinkExt, StreamExt};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast::error::RecvError, watch};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
@@ -40,7 +37,7 @@ use tower_http::{
 
 use crate::{
     agent_configs::harness_templates_router,
-    db::{DaemonDb, PersistingAssetStore},
+    db::DaemonDb,
     error::DaemonError,
     flow_configs::{delete_flow_handler, flow_configs_router, sync_flow_config_file_on_disk},
     fs_browse::fs_browse_router,
@@ -126,10 +123,7 @@ fn parse_authority(auth: &Authority, default_port: u16) -> Option<HostAuthority>
         return None;
     };
 
-    let host = if let Some(inner) = raw_host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-    {
+    let host = if let Some(inner) = raw_host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         format!("[{}]", inner.parse::<Ipv6Addr>().ok()?)
     } else {
         raw_host.to_ascii_lowercase()
@@ -496,7 +490,6 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub db: DaemonDb,
     pub dir_lock: Arc<DirectoryLock>,
-    pub asset_store: Arc<PersistingAssetStore>,
     pub run_manager: Arc<RunManager>,
     pub harness_registry: Arc<dyn HarnessRegistry>,
     pub provider_detector: Arc<dyn CliProviderDetector>,
@@ -794,15 +787,25 @@ where
     }
 }
 
+#[derive(Deserialize)]
+struct AssetQuery {
+    workspace: Option<String>,
+}
+
 async fn get_asset(
     State(state): State<AppState>,
     AxumPath(hash): AxumPath<String>,
+    Query(query): Query<AssetQuery>,
     req: Request<Body>,
 ) -> Result<Response, DaemonError> {
     let blake3_hash = Blake3Hash::new(hash);
     validate_blake3_hash(&blake3_hash)?;
 
-    let blob_path = state.asset_store.blob_path(&blake3_hash)?;
+    let workspace_filter = query.workspace.as_deref().map(Path::new);
+    let blob_path = state
+        .run_manager
+        .resolve_asset_blob_path(&blake3_hash, workspace_filter)
+        .await?;
     let metadata = state.db.get_asset_metadata(&blake3_hash).await?;
 
     let serve_result = ServeFile::new(&blob_path).oneshot(req).await;
@@ -880,30 +883,208 @@ mod tests {
             "/api/assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
         let cases = [
-            ("bound address POST", Method::POST, "/api/flows", Some("127.0.0.1:8421"), Some("http://127.0.0.1:8421"), Some("same-origin"), false, true),
-            ("localhost loopback POST", Method::POST, "/api/flows", Some("localhost:8421"), Some("http://localhost:8421"), None, false, true),
-            ("platform Tauri POST", Method::POST, "/api/flows", Some("127.0.0.1:8421"), Some(allowed_tauri), Some("cross-site"), false, true),
-            ("configured dev server POST", Method::POST, "/api/flows", Some("127.0.0.1:8421"), Some("http://127.0.0.1:5173"), Some("same-site"), false, true),
-            ("GET without Origin (no Fetch-Site)", Method::GET, "/api/flows", Some("127.0.0.1:8421"), None, None, false, true),
-            ("GET without Origin (same-origin)", Method::GET, "/api/flows", Some("127.0.0.1:8421"), None, Some("same-origin"), false, true),
-            ("GET without Origin (none)", Method::GET, "/api/flows", Some("127.0.0.1:8421"), None, Some("none"), false, true),
-            ("cross-site GET asset link without Origin", Method::GET, ASSET_PATH, Some("127.0.0.1:8421"), None, Some("cross-site"), false, true),
-            ("same-site HEAD asset link without Origin", Method::HEAD, ASSET_PATH, Some("127.0.0.1:8421"), None, Some("same-site"), false, true),
-            ("DNS rebinding Host on GET asset link", Method::GET, ASSET_PATH, Some("evil.example:8421"), None, Some("cross-site"), false, false),
-            ("cross-site GET non-hash assets path without Origin", Method::GET, "/api/assets/not-a-hash", Some("127.0.0.1:8421"), None, Some("cross-site"), false, false),
-            ("DNS rebinding Host on GET without Origin", Method::GET, "/api/flows", Some("evil.example:8421"), None, None, false, false),
-            ("cross-site GET without Origin", Method::GET, "/api/flows", Some("127.0.0.1:8421"), None, Some("cross-site"), false, false),
-            ("same-site GET without Origin", Method::GET, "/api/flows", Some("127.0.0.1:8421"), None, Some("same-site"), false, false),
-            ("missing Origin on POST", Method::POST, "/api/flows", Some("127.0.0.1:8421"), None, None, false, false),
-            ("missing Origin on WebSocket", Method::GET, "/api/runs/r1/ws", Some("127.0.0.1:8421"), None, None, true, false),
-            ("foreign local port Origin", Method::POST, "/api/flows", Some("127.0.0.1:8421"), Some("http://127.0.0.1:9999"), Some("same-site"), false, false),
-            ("wrong-OS Tauri origin", Method::POST, "/api/flows", Some("127.0.0.1:8421"), Some(wrong_os_tauri), Some("cross-site"), false, false),
-            ("userinfo origin rejected", Method::GET, "/api/flows", Some("127.0.0.1:8421"), Some("http://user@127.0.0.1:8421"), None, false, false),
+            (
+                "bound address POST",
+                Method::POST,
+                "/api/flows",
+                Some("127.0.0.1:8421"),
+                Some("http://127.0.0.1:8421"),
+                Some("same-origin"),
+                false,
+                true,
+            ),
+            (
+                "localhost loopback POST",
+                Method::POST,
+                "/api/flows",
+                Some("localhost:8421"),
+                Some("http://localhost:8421"),
+                None,
+                false,
+                true,
+            ),
+            (
+                "platform Tauri POST",
+                Method::POST,
+                "/api/flows",
+                Some("127.0.0.1:8421"),
+                Some(allowed_tauri),
+                Some("cross-site"),
+                false,
+                true,
+            ),
+            (
+                "configured dev server POST",
+                Method::POST,
+                "/api/flows",
+                Some("127.0.0.1:8421"),
+                Some("http://127.0.0.1:5173"),
+                Some("same-site"),
+                false,
+                true,
+            ),
+            (
+                "GET without Origin (no Fetch-Site)",
+                Method::GET,
+                "/api/flows",
+                Some("127.0.0.1:8421"),
+                None,
+                None,
+                false,
+                true,
+            ),
+            (
+                "GET without Origin (same-origin)",
+                Method::GET,
+                "/api/flows",
+                Some("127.0.0.1:8421"),
+                None,
+                Some("same-origin"),
+                false,
+                true,
+            ),
+            (
+                "GET without Origin (none)",
+                Method::GET,
+                "/api/flows",
+                Some("127.0.0.1:8421"),
+                None,
+                Some("none"),
+                false,
+                true,
+            ),
+            (
+                "cross-site GET asset link without Origin",
+                Method::GET,
+                ASSET_PATH,
+                Some("127.0.0.1:8421"),
+                None,
+                Some("cross-site"),
+                false,
+                true,
+            ),
+            (
+                "same-site HEAD asset link without Origin",
+                Method::HEAD,
+                ASSET_PATH,
+                Some("127.0.0.1:8421"),
+                None,
+                Some("same-site"),
+                false,
+                true,
+            ),
+            (
+                "DNS rebinding Host on GET asset link",
+                Method::GET,
+                ASSET_PATH,
+                Some("evil.example:8421"),
+                None,
+                Some("cross-site"),
+                false,
+                false,
+            ),
+            (
+                "cross-site GET non-hash assets path without Origin",
+                Method::GET,
+                "/api/assets/not-a-hash",
+                Some("127.0.0.1:8421"),
+                None,
+                Some("cross-site"),
+                false,
+                false,
+            ),
+            (
+                "DNS rebinding Host on GET without Origin",
+                Method::GET,
+                "/api/flows",
+                Some("evil.example:8421"),
+                None,
+                None,
+                false,
+                false,
+            ),
+            (
+                "cross-site GET without Origin",
+                Method::GET,
+                "/api/flows",
+                Some("127.0.0.1:8421"),
+                None,
+                Some("cross-site"),
+                false,
+                false,
+            ),
+            (
+                "same-site GET without Origin",
+                Method::GET,
+                "/api/flows",
+                Some("127.0.0.1:8421"),
+                None,
+                Some("same-site"),
+                false,
+                false,
+            ),
+            (
+                "missing Origin on POST",
+                Method::POST,
+                "/api/flows",
+                Some("127.0.0.1:8421"),
+                None,
+                None,
+                false,
+                false,
+            ),
+            (
+                "missing Origin on WebSocket",
+                Method::GET,
+                "/api/runs/r1/ws",
+                Some("127.0.0.1:8421"),
+                None,
+                None,
+                true,
+                false,
+            ),
+            (
+                "foreign local port Origin",
+                Method::POST,
+                "/api/flows",
+                Some("127.0.0.1:8421"),
+                Some("http://127.0.0.1:9999"),
+                Some("same-site"),
+                false,
+                false,
+            ),
+            (
+                "wrong-OS Tauri origin",
+                Method::POST,
+                "/api/flows",
+                Some("127.0.0.1:8421"),
+                Some(wrong_os_tauri),
+                Some("cross-site"),
+                false,
+                false,
+            ),
+            (
+                "userinfo origin rejected",
+                Method::GET,
+                "/api/flows",
+                Some("127.0.0.1:8421"),
+                Some("http://user@127.0.0.1:8421"),
+                None,
+                false,
+                false,
+            ),
         ];
 
         for (label, method, path, host, origin, sec_fetch_site, is_ws, expect_allow) in cases {
-            let decision =
-                evaluate_origin_request(&method, path, host, origin, sec_fetch_site, is_ws, &policy);
+            let decision = evaluate_origin_request(
+                &method,
+                path,
+                host,
+                origin,
+                sec_fetch_site,
+                is_ws,
+                &policy,
+            );
             assert_eq!(
                 decision == OriginDecision::Allow,
                 expect_allow,

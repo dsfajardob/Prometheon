@@ -63,7 +63,10 @@ impl CliProviderDetector for StubDetector {
                 binary_name: desc.binary_name.clone(),
                 installed: true,
                 version: Some("1.0.0-fake".to_owned()),
-                resolved_path: Some(PathBuf::from(format!("/usr/local/bin/{}", desc.binary_name))),
+                resolved_path: Some(PathBuf::from(format!(
+                    "/usr/local/bin/{}",
+                    desc.binary_name
+                ))),
                 catalog_models: Vec::new(),
             })
             .collect()
@@ -359,7 +362,9 @@ fn make_custom_agent_config(agent_id: &str, name: &str) -> AgentConfigFile {
         },
         icon_glyph: Some("kanban".to_owned()),
         icon_color: Some("#8b5cf6".to_owned()),
-        context_mode: None, env_names: None, sort_index: None,
+        context_mode: None,
+        env_names: None,
+        sort_index: None,
     }
 }
 
@@ -448,8 +453,7 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
 
     // 3. Also verify POST /api/flows/import accepts a declarative FlowConfigFile and round-trips losslessly.
     let imported_flow_id = FlowId::from("flw_imported_factory");
-    let imported_flow_val =
-        make_custom_flow_json(imported_flow_id.as_str(), &repo_dir, &fake_bin);
+    let imported_flow_val = make_custom_flow_json(imported_flow_id.as_str(), &repo_dir, &fake_bin);
     let imported_flow_expected: FlowConfigFile = serde_json::from_value(imported_flow_val.clone())?;
     let (import_status, imported_graph): (_, FlowGraph) = send_json(
         &daemon,
@@ -508,7 +512,12 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
     assert_eq!(final_details.summary.total_tokens.input_tokens, 50);
     assert_eq!(final_details.summary.total_tokens.output_tokens, 25);
 
-    for expected_node in ["node-start", "input-workspace", "node-planner", "node-builder"] {
+    for expected_node in [
+        "node-start",
+        "input-workspace",
+        "node-planner",
+        "node-builder",
+    ] {
         let snap = final_details
             .nodes
             .iter()
@@ -529,7 +538,8 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
 }
 
 #[tokio::test]
-async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with_422() -> TestResult {
+async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with_422() -> TestResult
+{
     let tmp = TempDir::new()?;
     let data_dir = tmp.path().join("flow-data");
     let repo_dir = tmp.path().join("repo");
@@ -574,10 +584,10 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
     let end_body = String::from_utf8_lossy(&end_bytes);
     assert!(
         end_body.contains("InvalidEndConnection")
-            || end_err
-                .validation_errors
-                .iter()
-                .any(|e| matches!(e, flow_contracts::ValidationError::InvalidEndConnection { .. })),
+            || end_err.validation_errors.iter().any(|e| matches!(
+                e,
+                flow_contracts::ValidationError::InvalidEndConnection { .. }
+            )),
         "expected InvalidEndConnection in 422 response, got: {end_body}"
     );
 
@@ -665,7 +675,12 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
         )
         .await?;
         assert_eq!(secret_status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(secret_err.fields.iter().any(|f| f.code == "forbidden_secret"));
+        assert!(
+            secret_err
+                .fields
+                .iter()
+                .any(|f| f.code == "forbidden_secret")
+        );
     }
 
     // 7. Session template import with empty turns, duplicate turn id, round 0, or secret -> 422.
@@ -747,12 +762,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
             .iter()
             .any(|f| f.code == "duplicate_turn_id")
     );
-    assert!(
-        dup_tpl_err
-            .fields
-            .iter()
-            .any(|f| f.code == "invalid_round")
-    );
+    assert!(dup_tpl_err.fields.iter().any(|f| f.code == "invalid_round"));
 
     let secret_tpl = SessionTemplateConfigFile {
         schema_version: 1,
@@ -946,7 +956,10 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
     )
     .await?;
     assert_eq!(status_a, StatusCode::CREATED);
-    assert_eq!(session_a.flow_id, Some(FlowId::from("tpl_software_factory")));
+    assert_eq!(
+        session_a.flow_id,
+        Some(FlowId::from("tpl_software_factory"))
+    );
     assert!(session_a.cards.is_empty());
 
     let create_b_req = CreateSessionRequest {
@@ -1058,7 +1071,10 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
     )
     .await?;
     assert_eq!(reload_status, StatusCode::OK);
-    assert_eq!(reloaded_a.flow_id, Some(FlowId::from("tpl_software_factory")));
+    assert_eq!(
+        reloaded_a.flow_id,
+        Some(FlowId::from("tpl_software_factory"))
+    );
     assert_eq!(
         reloaded_a.cards[1].acceptance_criteria.as_deref(),
         Some("Board shows wave dependency badge")

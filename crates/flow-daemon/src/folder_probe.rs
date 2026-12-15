@@ -381,12 +381,18 @@ mod tests {
             .await
             .map_err(|err| err.message)?;
 
-        assert_eq!(inspected.canonical_path, tokio::fs::canonicalize(tmp.path()).await?);
+        assert_eq!(
+            inspected.canonical_path,
+            tokio::fs::canonicalize(tmp.path()).await?
+        );
         assert!(inspected.is_writable_on_disk);
         assert_eq!(inspected.git_branch, None);
 
         let entries: Vec<_> = std::fs::read_dir(tmp.path())?.collect();
-        assert!(entries.is_empty(), "write probe must leave zero files behind");
+        assert!(
+            entries.is_empty(),
+            "write probe must leave zero files behind"
+        );
         Ok(())
     }
 
@@ -484,9 +490,13 @@ mod tests {
             "# Spec v2\nUpdated body.\n"
         );
 
-        let docs_entries: Vec<_> = std::fs::read_dir(tmp.path().join("docs"))?
-            .collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(docs_entries.len(), 1, "no temporary files should remain in docs/");
+        let docs_entries: Vec<_> =
+            std::fs::read_dir(tmp.path().join("docs"))?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(
+            docs_entries.len(),
+            1,
+            "no temporary files should remain in docs/"
+        );
         Ok(())
     }
 }

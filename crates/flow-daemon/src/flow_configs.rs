@@ -17,8 +17,8 @@ use axum::{
     routing::{delete, get, post},
 };
 use flow_contracts::{
-    FlowConfigFile, FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowId,
-    ValidationError, generate_prefixed_ulid,
+    FlowConfigFile, FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowId, ValidationError,
+    generate_prefixed_ulid,
 };
 use flow_engine::{TurnRoundFlowEngine, validate_flow};
 use tokio::io::AsyncWriteExt;
@@ -83,7 +83,9 @@ fn safe_stem_or_sanitized(flow_id: &FlowId) -> String {
 #[must_use]
 pub fn flow_config_path(data_dir: &Path, flow_id: &FlowId) -> PathBuf {
     let safe_stem = safe_stem_or_sanitized(flow_id);
-    data_dir.join(FLOWS_SUBDIR).join(format!("{safe_stem}.json"))
+    data_dir
+        .join(FLOWS_SUBDIR)
+        .join(format!("{safe_stem}.json"))
 }
 
 /// Returns `{data_dir}/flow-templates/{template_id}.json`, neutralizing unsafe characters.
@@ -405,11 +407,7 @@ fn validate_flow_config_structure(
         .iter()
         .map(|agent| agent.node_id.as_str())
         .collect();
-    let loop_node_ids: HashSet<&str> = config
-        .loops
-        .iter()
-        .map(|lp| lp.node_id.as_str())
-        .collect();
+    let loop_node_ids: HashSet<&str> = config.loops.iter().map(|lp| lp.node_id.as_str()).collect();
 
     for input in &config.inputs {
         if let Some(ref tid) = input.turn_id
@@ -682,10 +680,7 @@ pub fn flow_configs_router() -> Router<AppState> {
         .route("/flows/{id}/config-file", get(get_flow_config_file))
         .route("/flows/{id}/duplicate", post(duplicate_flow))
         .route("/flow-graph-templates", get(list_flow_graph_templates))
-        .route(
-            "/flow-graph-templates/import",
-            post(import_flow_template),
-        )
+        .route("/flow-graph-templates/import", post(import_flow_template))
         .route(
             "/flow-graph-templates/{id}/export",
             get(export_flow_template),
@@ -884,7 +879,9 @@ mod tests {
         assert!(validate_safe_flow_id(&FlowId::from("")).is_err());
 
         let base = Path::new("/tmp/prometheon-data");
-        assert!(flow_config_path(base, &FlowId::from("../escape")).starts_with(base.join(FLOWS_SUBDIR)));
+        assert!(
+            flow_config_path(base, &FlowId::from("../escape")).starts_with(base.join(FLOWS_SUBDIR))
+        );
         assert!(
             flow_template_config_path(base, &FlowId::from("../escape"))
                 .starts_with(base.join(FLOW_TEMPLATES_SUBDIR))
@@ -898,8 +895,18 @@ mod tests {
         ensure_flow_templates_seeded(tmp.path()).await?;
         let templates = list_flow_template_graphs(tmp.path()).await?;
         assert_eq!(templates.len(), 7);
-        assert!(tmp.path().join(FLOW_TEMPLATES_SUBDIR).join(FLOW_TEMPLATES_SEEDED_MARKER).exists());
-        assert!(tmp.path().join(FLOW_TEMPLATES_SUBDIR).join(FLOW_TEMPLATES_LAYOUT_V5_MARKER).exists());
+        assert!(
+            tmp.path()
+                .join(FLOW_TEMPLATES_SUBDIR)
+                .join(FLOW_TEMPLATES_SEEDED_MARKER)
+                .exists()
+        );
+        assert!(
+            tmp.path()
+                .join(FLOW_TEMPLATES_SUBDIR)
+                .join(FLOW_TEMPLATES_LAYOUT_V5_MARKER)
+                .exists()
+        );
 
         delete_flow_template_on_disk(tmp.path(), &FlowId::from("tpl_direct_cli_harness")).await?;
         ensure_flow_templates_seeded(tmp.path()).await?;
@@ -973,8 +980,7 @@ mod tests {
     ) -> Result<String, Box<dyn std::error::Error>> {
         let base_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../definitions/flows/tpl_direct_cli_harness.json");
-        let mut cfg: FlowConfigFile =
-            serde_json::from_str(&std::fs::read_to_string(base_path)?)?;
+        let mut cfg: FlowConfigFile = serde_json::from_str(&std::fs::read_to_string(base_path)?)?;
         cfg.flow_id = FlowId::from(flow_id);
         cfg.name = name.to_owned();
         cfg.sort_index = sort_index;

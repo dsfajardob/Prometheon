@@ -56,18 +56,19 @@ pub struct FsAssetStore {
 }
 
 impl FsAssetStore {
-    /// Creates a new `FsAssetStore` rooted at `{data_dir}/cas`.
+    /// Creates a new `FsAssetStore` rooted directly at `assets_dir` (for example,
+    /// `WorkspacePaths::of(workspace_root).assets`, i.e. `<workspace>/.prometheon/assets`).
     ///
-    /// Blobs are stored under `{data_dir}/cas/blobs/{h[0..2]}/{h[2..4]}/{hash}` and temporary
-    /// staging files under `{data_dir}/cas/tmp/`.
+    /// Blobs are stored under `{assets_dir}/blobs/{h[0..2]}/{h[2..4]}/{hash}` and temporary
+    /// staging files under `{assets_dir}/tmp/`.
     #[must_use]
-    pub fn new(data_dir: impl AsRef<Path>) -> Self {
+    pub fn new(assets_dir: impl AsRef<Path>) -> Self {
         Self {
-            root_dir: data_dir.as_ref().join("cas"),
+            root_dir: assets_dir.as_ref().to_path_buf(),
         }
     }
 
-    /// Returns the CAS root directory (`{data_dir}/cas`).
+    /// Returns the asset store root directory (e.g., `<workspace>/.prometheon/assets`).
     #[must_use]
     pub fn root_dir(&self) -> &Path {
         &self.root_dir

@@ -61,7 +61,10 @@ impl CliProviderDetector for StubCliProviderDetector {
                 binary_name: desc.binary_name.clone(),
                 installed: true,
                 version: Some("1.0.0-stub".to_owned()),
-                resolved_path: Some(PathBuf::from(format!("/usr/local/bin/{}", desc.binary_name))),
+                resolved_path: Some(PathBuf::from(format!(
+                    "/usr/local/bin/{}",
+                    desc.binary_name
+                ))),
                 catalog_models: Vec::new(),
             })
             .collect()
@@ -256,7 +259,8 @@ async fn fs_browse_and_mkdir_detects_git_hidden_folders_and_validates() -> TestR
     );
 
     // 3. Browse invalid directory returns 422 with field "path" / code "invalid_directory".
-    let missing_encoded = encode_query_component(&browse_root.path().join("nope").to_string_lossy());
+    let missing_encoded =
+        encode_query_component(&browse_root.path().join("nope").to_string_lossy());
     let (status_err, err_env): (_, ApiErrorEnvelope) = send_json(
         &daemon,
         Method::GET,
