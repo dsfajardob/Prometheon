@@ -315,11 +315,17 @@ fn single_header<'a>(
         .map_err(|_| "Request header is not valid UTF-8")
 }
 
+fn is_immutable_asset_path(path: &str) -> bool {
+    path.strip_prefix("/api/assets/")
+        .is_some_and(|hash| validate_blake3_hash(&Blake3Hash::new(hash)).is_ok())
+}
+
 /// Pure decision function enforcing the local Host, Origin, and `Sec-Fetch-Site` boundary across
 /// HTTP and WebSocket requests.
 #[must_use]
 pub fn evaluate_origin_request(
     method: &Method,
+    path: &str,
     host: Option<&str>,
     origin: Option<&str>,
     sec_fetch_site: Option<&str>,
@@ -342,7 +348,8 @@ pub fn evaluate_origin_request(
                 "State-changing requests require an allowed Origin header",
             );
         }
-        if let Some(site) = sec_fetch_site
+        if !is_immutable_asset_path(path)
+            && let Some(site) = sec_fetch_site
             && !site.trim().eq_ignore_ascii_case("same-origin")
             && !site.trim().eq_ignore_ascii_case("none")
         {
@@ -362,13 +369,13 @@ pub fn evaluate_origin_request(
 
 fn evaluate_request_headers(
     method: &Method,
+    uri: &Uri,
     headers: &HeaderMap,
-    uri_authority: Option<&str>,
     policy: &OriginPolicy,
 ) -> OriginDecision {
     let host = match single_header(headers, &header::HOST) {
         Ok(Some(value)) => Some(value),
-        Ok(None) => uri_authority,
+        Ok(None) => uri.authority().map(Authority::as_str),
         Err(reason) => return OriginDecision::Reject(reason),
     };
     let origin = match single_header(headers, &header::ORIGIN) {
@@ -382,6 +389,7 @@ fn evaluate_request_headers(
 
     evaluate_origin_request(
         method,
+        uri.path(),
         host,
         origin,
         sec_fetch_site,
@@ -395,12 +403,7 @@ async fn enforce_origin_boundary(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    match evaluate_request_headers(
-        req.method(),
-        req.headers(),
-        req.uri().authority().map(Authority::as_str),
-        &policy,
-    ) {
+    match evaluate_request_headers(req.method(), req.uri(), req.headers(), &policy) {
         OriginDecision::Allow => next.run(req).await,
         OriginDecision::Reject(reason) => {
             tracing::warn!(
@@ -472,16 +475,8 @@ pub fn build_router(
         router = router.fallback_service(spa_service);
     }
 
-    let cors_policy = origin_policy.clone();
     let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::predicate(move |_origin, parts| {
-            evaluate_request_headers(
-                &parts.method,
-                &parts.headers,
-                parts.uri.authority().map(Authority::as_str),
-                &cors_policy,
-            ) == OriginDecision::Allow
-        }))
+        .allow_origin(AllowOrigin::mirror_request())
         .allow_methods([
             Method::GET,
             Method::HEAD,
@@ -801,27 +796,34 @@ mod tests {
             "http://tauri.localhost"
         };
 
+        const ASSET_PATH: &str =
+            "/api/assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
         let cases = [
-            ("bound address POST", Method::POST, Some("127.0.0.1:8421"), Some("http://127.0.0.1:8421"), Some("same-origin"), false, true),
-            ("localhost loopback POST", Method::POST, Some("localhost:8421"), Some("http://localhost:8421"), None, false, true),
-            ("platform Tauri POST", Method::POST, Some("127.0.0.1:8421"), Some(allowed_tauri), Some("cross-site"), false, true),
-            ("configured dev server POST", Method::POST, Some("127.0.0.1:8421"), Some("http://127.0.0.1:5173"), Some("same-site"), false, true),
-            ("GET without Origin (no Fetch-Site)", Method::GET, Some("127.0.0.1:8421"), None, None, false, true),
-            ("GET without Origin (same-origin)", Method::GET, Some("127.0.0.1:8421"), None, Some("same-origin"), false, true),
-            ("GET without Origin (none)", Method::GET, Some("127.0.0.1:8421"), None, Some("none"), false, true),
-            ("DNS rebinding Host on GET without Origin", Method::GET, Some("evil.example:8421"), None, None, false, false),
-            ("cross-site GET without Origin", Method::GET, Some("127.0.0.1:8421"), None, Some("cross-site"), false, false),
-            ("same-site GET without Origin", Method::GET, Some("127.0.0.1:8421"), None, Some("same-site"), false, false),
-            ("missing Origin on POST", Method::POST, Some("127.0.0.1:8421"), None, None, false, false),
-            ("missing Origin on WebSocket", Method::GET, Some("127.0.0.1:8421"), None, None, true, false),
-            ("foreign local port Origin", Method::POST, Some("127.0.0.1:8421"), Some("http://127.0.0.1:9999"), Some("same-site"), false, false),
-            ("wrong-OS Tauri origin", Method::POST, Some("127.0.0.1:8421"), Some(wrong_os_tauri), Some("cross-site"), false, false),
-            ("userinfo origin rejected", Method::GET, Some("127.0.0.1:8421"), Some("http://user@127.0.0.1:8421"), None, false, false),
+            ("bound address POST", Method::POST, "/api/flows", Some("127.0.0.1:8421"), Some("http://127.0.0.1:8421"), Some("same-origin"), false, true),
+            ("localhost loopback POST", Method::POST, "/api/flows", Some("localhost:8421"), Some("http://localhost:8421"), None, false, true),
+            ("platform Tauri POST", Method::POST, "/api/flows", Some("127.0.0.1:8421"), Some(allowed_tauri), Some("cross-site"), false, true),
+            ("configured dev server POST", Method::POST, "/api/flows", Some("127.0.0.1:8421"), Some("http://127.0.0.1:5173"), Some("same-site"), false, true),
+            ("GET without Origin (no Fetch-Site)", Method::GET, "/api/flows", Some("127.0.0.1:8421"), None, None, false, true),
+            ("GET without Origin (same-origin)", Method::GET, "/api/flows", Some("127.0.0.1:8421"), None, Some("same-origin"), false, true),
+            ("GET without Origin (none)", Method::GET, "/api/flows", Some("127.0.0.1:8421"), None, Some("none"), false, true),
+            ("cross-site GET asset link without Origin", Method::GET, ASSET_PATH, Some("127.0.0.1:8421"), None, Some("cross-site"), false, true),
+            ("same-site HEAD asset link without Origin", Method::HEAD, ASSET_PATH, Some("127.0.0.1:8421"), None, Some("same-site"), false, true),
+            ("DNS rebinding Host on GET asset link", Method::GET, ASSET_PATH, Some("evil.example:8421"), None, Some("cross-site"), false, false),
+            ("cross-site GET non-hash assets path without Origin", Method::GET, "/api/assets/not-a-hash", Some("127.0.0.1:8421"), None, Some("cross-site"), false, false),
+            ("DNS rebinding Host on GET without Origin", Method::GET, "/api/flows", Some("evil.example:8421"), None, None, false, false),
+            ("cross-site GET without Origin", Method::GET, "/api/flows", Some("127.0.0.1:8421"), None, Some("cross-site"), false, false),
+            ("same-site GET without Origin", Method::GET, "/api/flows", Some("127.0.0.1:8421"), None, Some("same-site"), false, false),
+            ("missing Origin on POST", Method::POST, "/api/flows", Some("127.0.0.1:8421"), None, None, false, false),
+            ("missing Origin on WebSocket", Method::GET, "/api/runs/r1/ws", Some("127.0.0.1:8421"), None, None, true, false),
+            ("foreign local port Origin", Method::POST, "/api/flows", Some("127.0.0.1:8421"), Some("http://127.0.0.1:9999"), Some("same-site"), false, false),
+            ("wrong-OS Tauri origin", Method::POST, "/api/flows", Some("127.0.0.1:8421"), Some(wrong_os_tauri), Some("cross-site"), false, false),
+            ("userinfo origin rejected", Method::GET, "/api/flows", Some("127.0.0.1:8421"), Some("http://user@127.0.0.1:8421"), None, false, false),
         ];
 
-        for (label, method, host, origin, sec_fetch_site, is_ws, expect_allow) in cases {
+        for (label, method, path, host, origin, sec_fetch_site, is_ws, expect_allow) in cases {
             let decision =
-                evaluate_origin_request(&method, host, origin, sec_fetch_site, is_ws, &policy);
+                evaluate_origin_request(&method, path, host, origin, sec_fetch_site, is_ws, &policy);
             assert_eq!(
                 decision == OriginDecision::Allow,
                 expect_allow,
