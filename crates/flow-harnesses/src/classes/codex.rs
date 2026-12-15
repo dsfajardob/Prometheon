@@ -1,6 +1,6 @@
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, HarnessCommandLine, HarnessId, HarnessStreamEvent,
-    StreamSource, UsageScope,
+    AgentInvocation, CliHarnessBackend, HarnessCapabilities, HarnessCommandLine, HarnessId,
+    HarnessStreamEvent, StreamSource, UsageScope,
 };
 use serde_json::{Map, Value};
 
@@ -41,6 +41,16 @@ impl_cli_harness_backend! {
                 "sandbox-exec".to_owned(),
                 "worktree-aware".to_owned(),
             ]
+        }
+
+        fn harness_capabilities(&self) -> HarnessCapabilities {
+            // `system_prompt` stays false: `build_invocation` folds it into the task prompt
+            // rather than passing a system prompt separately.
+            HarnessCapabilities {
+                structured_stream: true,
+                reasoning_stream: true,
+                ..HarnessCapabilities::default()
+            }
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
@@ -157,5 +167,20 @@ fn parse_codex_item(
             ),
         }],
         None => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CodexHarness;
+    use crate::classes::tests::assert_caps_match;
+
+    #[test]
+    fn codex_capabilities_match_behavior() {
+        assert_caps_match(
+            &CodexHarness,
+            include_str!("../../../../tests/fixtures/streams/codex.jsonl"),
+            &[],
+        );
     }
 }

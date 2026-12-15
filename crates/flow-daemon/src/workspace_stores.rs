@@ -103,17 +103,14 @@ pub async fn validate_workspace_dir(
             canonical.display()
         )));
     }
-    if let Some(app_data_dir) = data_dir {
-        let canonical_data_dir = tokio::fs::canonicalize(app_data_dir)
-            .await
-            .unwrap_or_else(|_| app_data_dir.to_path_buf());
-        if canonical.starts_with(&canonical_data_dir) {
-            return Err(DaemonError::Unprocessable(format!(
-                "workspace folder '{}' must not be or lie inside Prometheon's data folder '{}'",
-                canonical.display(),
-                canonical_data_dir.display()
-            )));
-        }
+    if let Some(app_data_dir) = data_dir
+        && canonical.starts_with(app_data_dir)
+    {
+        return Err(DaemonError::Unprocessable(format!(
+            "workspace folder '{}' must not be or lie inside Prometheon's data folder '{}'",
+            canonical.display(),
+            app_data_dir.display()
+        )));
     }
     let workspace = WorkspacePaths::of(&canonical);
     validate_workspace_subdir(&workspace.root, "workspace store").await?;
@@ -356,10 +353,8 @@ impl WorkspaceStores {
     #[must_use]
     pub fn with_data_dir(data_dir: PathBuf) -> Self {
         Self {
-            stores: RwLock::new(BTreeMap::new()),
-            open_gate: Mutex::new(()),
-            repo_locks: Arc::new(Mutex::new(HashMap::new())),
             data_dir: Some(data_dir),
+            ..Self::new()
         }
     }
 
