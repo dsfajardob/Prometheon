@@ -9,6 +9,7 @@
 //! cyclic execution engine.
 
 pub mod coordinator;
+pub mod executors;
 pub mod flow_engine_class;
 pub mod loop_eval;
 pub mod project_rules;
@@ -17,6 +18,11 @@ pub mod validator;
 pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
     RunExecutionReport,
+};
+pub use executors::{
+    AgentExecutor, DefaultNodeExecutorRegistry, InputExecutor, LeaseTrackingWorktreeDriver,
+    LoopControllerExecutor, NodeKindKey, StartExecutor, UnregisteredNodeKindError,
+    format_unregistered_executor_errors, validate_registered_executors,
 };
 pub use flow_engine_class::{TurnRoundFlowEngine, default_flow_engine};
 pub use loop_eval::evaluate_loop_break;
