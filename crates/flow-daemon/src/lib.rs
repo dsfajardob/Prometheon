@@ -8,6 +8,7 @@
 //! Axum HTTP/WS orchestration daemon and SQLite WAL persistence (Phase C1).
 
 pub mod agent_configs;
+pub mod avatar;
 pub mod db;
 pub mod definitions;
 pub mod error;
@@ -23,6 +24,7 @@ pub mod run_manager;
 pub mod secret_scan;
 pub mod sessions_db;
 pub mod sessions_routes;
+pub mod settings;
 pub mod workspace_stores;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};

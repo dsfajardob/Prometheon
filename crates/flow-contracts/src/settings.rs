@@ -4,7 +4,7 @@
 //! produced. Every field is optional, so an older file and a file with keys this version does not
 //! know both load.
 
-use std::path::PathBuf;
+use std::{num::NonZeroU32, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -20,9 +20,9 @@ pub struct AppSettings {
     /// the app writes nothing there by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<PathBuf>,
-    /// How many cards run at once when a flow does not say. At least 1.
+    /// How many cards run at once when a flow does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_max_parallel_cards: Option<u32>,
+    pub default_max_parallel_cards: Option<NonZeroU32>,
     /// A folder of skills the user keeps on this computer, read in place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_library_path: Option<PathBuf>,

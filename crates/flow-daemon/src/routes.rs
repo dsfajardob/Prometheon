@@ -36,6 +36,7 @@ use tower_http::{
 
 use crate::{
     agent_configs::harness_templates_router,
+    avatar::avatar_router,
     db::DaemonDb,
     error::DaemonError,
     event_store::{WorkspaceEventStore, event_matches_filter},
@@ -47,6 +48,7 @@ use crate::{
     projects_routes::spec002_router,
     run_manager::{RunLaunch, RunManager, RunSubscription, is_terminal_stored_run_event},
     sessions_routes::sessions_router,
+    settings::settings_router,
     workspace_stores::WorkspaceStores,
 };
 
@@ -531,6 +533,8 @@ pub fn build_router(
         .merge(flow_configs_router())
         .merge(fs_browse_router())
         .merge(sessions_router())
+        .merge(settings_router())
+        .merge(avatar_router())
         .fallback(api_not_found)
         .with_state(state);
 
