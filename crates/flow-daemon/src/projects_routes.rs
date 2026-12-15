@@ -34,7 +34,10 @@ use flow_engine::{
 use serde::Deserialize;
 
 use crate::{
-    agent_configs::{delete_agent_config_file_on_disk, sync_agent_config_file_on_disk},
+    agent_configs::{
+        delete_agent_config_file_on_disk, preconfigured_agent_profiles_with_registry,
+        sync_agent_config_file_on_disk,
+    },
     definitions::harness_model_to_catalog_model,
     error::{DaemonError, Spec002ApiError},
     flow_configs::list_valid_flow_configs,
@@ -887,6 +890,21 @@ async fn load_flow_definition_configs(
         .map_err(|err| Spec002ApiError::internal(format!("Failed to load flow definitions: {err}")))
 }
 
+fn template_agents_map(
+    state: &AppState,
+    live_agents: &HashMap<AgentId, AgentProfile>,
+) -> HashMap<AgentId, AgentProfile> {
+    let mut map: HashMap<AgentId, AgentProfile> =
+        preconfigured_agent_profiles_with_registry(None, state.harness_registry.as_ref())
+            .into_iter()
+            .map(|agent| (agent.id.clone(), agent))
+            .collect();
+    for (id, agent) in live_agents {
+        map.insert(id.clone(), agent.clone());
+    }
+    map
+}
+
 async fn list_flow_templates(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<FlowTemplate>>, Spec002ApiError> {
@@ -895,10 +913,11 @@ async fn list_flow_templates(
         .into_iter()
         .map(|agent| (agent.id.clone(), agent))
         .collect();
+    let template_agents = template_agents_map(&state, &agents_map);
     let templates = load_flow_definition_configs(&state)
         .await?
         .iter()
-        .map(|config| flow_template_from_config(config, &agents_map))
+        .map(|config| flow_template_from_config(config, &template_agents))
         .collect();
     Ok(Json(templates))
 }
@@ -920,11 +939,12 @@ async fn list_project_flows(
             .into_iter()
             .map(|agent| (agent.id.clone(), agent))
             .collect();
+    let template_agents = template_agents_map(&state, &agents_map);
 
     let templates: Vec<FlowTemplate> = load_flow_definition_configs(&state)
         .await?
         .iter()
-        .map(|config| flow_template_from_config(config, &agents_map))
+        .map(|config| flow_template_from_config(config, &template_agents))
         .collect();
     let bindings = match state.workspaces.lookup(&entry.root_path).await? {
         WorkspaceLookup::Open(store) => {
@@ -996,7 +1016,8 @@ async fn update_project_flow_binding(
             .into_iter()
             .map(|agent| (agent.id.clone(), agent))
             .collect();
-    let template = flow_template_from_config(&config, &agents_map);
+    let template_agents = template_agents_map(&state, &agents_map);
+    let template = flow_template_from_config(&config, &template_agents);
 
     let store = open_project_store_for_write(&state, &entry.root_path).await?;
 

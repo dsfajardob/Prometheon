@@ -563,19 +563,10 @@ pub fn flow_template_from_config(
     config: &FlowConfigFile,
     agents: &HashMap<AgentId, AgentProfile>,
 ) -> FlowTemplate {
-    let turn_meta: HashMap<&str, (&str, &str, Option<OutputKind>)> = config
+    let turn_meta: HashMap<&str, (&str, &str)> = config
         .turns
         .iter()
-        .map(|turn| {
-            (
-                turn.id.as_str(),
-                (
-                    turn.title.as_str(),
-                    turn.description.as_str(),
-                    turn.output_kind,
-                ),
-            )
-        })
+        .map(|turn| (turn.id.as_str(), (turn.title.as_str(), turn.description.as_str())))
         .collect();
     let loop_members: HashSet<&str> = config
         .loops
@@ -604,14 +595,13 @@ pub fn flow_template_from_config(
                 .turn_id
                 .as_ref()
                 .and_then(|tid| turn_meta.get(tid.as_str()).copied());
-            let turn_title = turn_entry.map(|(title, _, _)| title.to_owned());
+            let turn_title = turn_entry.map(|(title, _)| title.to_owned());
             let description = turn_entry
-                .map(|(_, desc, _)| desc.trim())
+                .map(|(_, desc)| desc.trim())
                 .filter(|desc| !desc.is_empty())
                 .map_or_else(|| label.clone(), str::to_owned);
             let required_output = profile
                 .map(|found| found.output_contract.kind())
-                .or_else(|| turn_entry.and_then(|(_, _, kind)| kind))
                 .filter(|kind| *kind != OutputKind::Any);
             let in_loop =
                 agent.parent_loop_id.is_some() || loop_members.contains(agent.node_id.as_str());
