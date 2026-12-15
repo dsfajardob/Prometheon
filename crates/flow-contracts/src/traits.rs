@@ -11,15 +11,15 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentId, AgentInvocation, AgentToolCall, AgentToolName, AgentToolResult, AssetHandle,
-    AssetKind, Blake3Hash, CardId, CardWorktree, CliProviderId, DeliverRequest, DeliveryOutcome,
-    DeliveryRecord, DetectedProvider, DiffSummary, EffortLevel, EnvChanges, EventFilter,
+    AssetKind, Blake3Hash, CardId, CardWorktree, DeliverRequest, DeliveryOutcome, DeliveryRecord,
+    DetectedProvider, DiffSummary, EffortId, EnvChanges, EventFilter,
     ExecuteHarnessCommandResponse, FlowConfigFile, FlowGraph, FlowNode, FlowValue, GitIdentity,
-    GitSnapshot, HarnessCapabilities, HarnessClassDescriptor, HarnessCommandLine,
-    HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessId, HarnessReportSection,
-    HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
-    OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent,
-    RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource,
-    TakeBackOutcome, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring, WorkspacePaths,
+    GitSnapshot, HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec,
+    HarnessDescriptor, HarnessId, HarnessReportSection, HarnessStreamEvent, LoginState,
+    MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind, OutputCheckContext,
+    OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent, RunId, RunTicket,
+    SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource, TakeBackOutcome,
+    TokenUsage, ToolCaller, ToolEndpoint, ToolWiring, WorkspacePaths,
 };
 
 #[derive(Debug, Error)]
@@ -392,7 +392,8 @@ pub trait CliProviderDetector: Send + Sync {
 /// `OpenCodeHarness`, `HermesHarness`) and referenced by declarative agent config files.
 #[async_trait]
 pub trait CliHarnessBackend: Send + Sync {
-    fn provider_id(&self) -> CliProviderId;
+    /// The open id of this harness. Agent definitions name it and the registry is keyed by it.
+    fn harness_id(&self) -> HarnessId;
 
     fn class_name(&self) -> &'static str;
 
@@ -402,23 +403,10 @@ pub trait CliHarnessBackend: Send + Sync {
 
     fn capabilities(&self) -> Vec<String>;
 
-    fn supported_commands(&self) -> Vec<HarnessCommandSpec>;
-
-    fn descriptor(&self) -> HarnessClassDescriptor {
-        HarnessClassDescriptor {
-            provider: self.provider_id(),
-            class_name: self.class_name().to_owned(),
-            display_name: self.display_name().to_owned(),
-            binary_name: self.binary_name().to_owned(),
-            capabilities: self.capabilities(),
-            commands: self.supported_commands(),
-        }
-    }
-
     fn build_agent_invocation_args(
         &self,
         model: &str,
-        effort: Option<EffortLevel>,
+        effort: Option<EffortId>,
         system_prompt: &str,
         rendered_main_prompt: &str,
         capabilities: &[String],
@@ -433,14 +421,7 @@ pub trait CliHarnessBackend: Send + Sync {
     ) -> ContractResult<ExecuteHarnessCommandResponse>;
 
     // ── The harness contract of IMPLEMENTATION_PLAN.md §2.3 ──────────────────────────────
-    // Each method has a default so a harness class can adopt them one at a time. The methods
-    // above this line are the earlier surface; tasks FND-10 to FND-14 move every caller to the
-    // ones below and then delete it.
-
-    /// The open id of this harness. Agent definitions name it and the registry is keyed by it.
-    fn harness_id(&self) -> HarnessId {
-        HarnessId::from(self.provider_id())
-    }
+    // Each method has a default so a harness class can adopt them one at a time.
 
     /// What this class implements. Callers branch on these flags, never on the harness id.
     fn harness_capabilities(&self) -> HarnessCapabilities {
@@ -454,7 +435,7 @@ pub trait CliHarnessBackend: Send + Sync {
             program: self.binary_name().to_owned(),
             args: self.build_agent_invocation_args(
                 invocation.model.as_deref().unwrap_or_default(),
-                invocation.effort,
+                invocation.effort.clone(),
                 &invocation.system_prompt,
                 &invocation.prompt,
                 &[],

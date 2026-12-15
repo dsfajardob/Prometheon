@@ -10,10 +10,10 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AssetStore, Blake3Hash, CancelRunResponse, ContractError, ContractResult, FlowGraph,
-    FlowValue, HarnessAdapter, HarnessOutcome, HarnessRequest, LogStream, NodeExecutionSnapshot,
-    NodeId, NodeKind, NodeRunStatus, QuotaStatus, RawLogChunk, RunDetailsResponse, RunEvent,
-    RunEventSink, RunId, RunStatus, StartRunResponse, TokenUsage, WorkspacePaths, WorktreeDriver,
+    AssetStore, Blake3Hash, CancelRunResponse, ContractError, ContractResult, FlowGraph, FlowValue,
+    HarnessAdapter, HarnessOutcome, HarnessRequest, LogStream, NodeExecutionSnapshot, NodeId,
+    NodeKind, NodeRunStatus, QuotaStatus, RawLogChunk, RunDetailsResponse, RunEvent, RunEventSink,
+    RunId, RunStatus, StartRunResponse, TokenUsage, WorkspacePaths, WorktreeDriver,
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator,
@@ -188,13 +188,7 @@ pub struct LogCoalesceBuffer {
 
 impl LogCoalesceBuffer {
     /// Buffers a log chunk text slice for `(node_id, stream)`. Empty chunks are ignored.
-    pub fn push(
-        &mut self,
-        node_id: NodeId,
-        stream: LogStream,
-        text: &str,
-        timestamp_unix_ms: u64,
-    ) {
+    pub fn push(&mut self, node_id: NodeId, stream: LogStream, text: &str, timestamp_unix_ms: u64) {
         if text.is_empty() {
             return;
         }
@@ -273,7 +267,13 @@ impl EventPublisher {
         }
     }
 
-    async fn buffer_log(&self, node_id: NodeId, stream: LogStream, text: &str, timestamp_unix_ms: u64) {
+    async fn buffer_log(
+        &self,
+        node_id: NodeId,
+        stream: LogStream,
+        text: &str,
+        timestamp_unix_ms: u64,
+    ) {
         let mut guard = self.inner.lock().await;
         guard.buffer.push(node_id, stream, text, timestamp_unix_ms);
     }
@@ -864,7 +864,11 @@ impl RunManager {
             let Ok(canonical) = tokio::fs::canonicalize(raw_workspace).await else {
                 return Err(not_found());
             };
-            let is_cached = self.workspace_services.read().await.contains_key(&canonical);
+            let is_cached = self
+                .workspace_services
+                .read()
+                .await
+                .contains_key(&canonical);
             let is_known = is_cached
                 || self
                     .persisted_workspace_roots()
@@ -954,8 +958,7 @@ impl RunManager {
             inner: Arc::clone(&self.harness_adapter),
             target_workdir,
         });
-        self.start_run_with_options(flow, workspace, adapter)
-            .await
+        self.start_run_with_options(flow, workspace, adapter).await
     }
 
     async fn start_run_with_options(
@@ -999,7 +1002,11 @@ impl RunManager {
         match coordinator.validate_graph(&flow) {
             Ok(()) => {}
             Err(EngineError::Validation(errors)) => return Err(DaemonError::Validation(errors)),
-            Err(err @ (EngineError::Contract(_) | EngineError::Cancelled | EngineError::Execution(_))) => {
+            Err(
+                err @ (EngineError::Contract(_)
+                | EngineError::Cancelled
+                | EngineError::Execution(_)),
+            ) => {
                 return Err(DaemonError::Unprocessable(err.to_string()));
             }
         }
@@ -1194,9 +1201,9 @@ impl RunManager {
         }
 
         match self.db.get_run_details(run_id).await? {
-            Some(details) => Ok(Some(RunSubscription::Historical(
-                synthesize_replay_events(&details),
-            ))),
+            Some(details) => Ok(Some(RunSubscription::Historical(synthesize_replay_events(
+                &details,
+            )))),
             None => Ok(None),
         }
     }
@@ -1239,11 +1246,7 @@ impl RunManager {
     }
 }
 
-async fn sweep_leases_for_run(
-    db: &DaemonDb,
-    worktree_driver: &dyn WorktreeDriver,
-    run_id: &RunId,
-) {
+async fn sweep_leases_for_run(db: &DaemonDb, worktree_driver: &dyn WorktreeDriver, run_id: &RunId) {
     match list_leases_for_run(db.pool(), run_id).await {
         Ok(leases) => {
             for lease in leases {

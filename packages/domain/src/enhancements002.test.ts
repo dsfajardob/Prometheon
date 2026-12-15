@@ -203,6 +203,18 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       expect(validAgent.profile.id).toBe('agt_custom_reviewer');
       expect(validAgent.profile.created_at_utc_ms).toBe(12345);
       expect(validAgent.profile.output_contract.kind).toBe('verdict');
+      expect(validAgent.config.effort).toBe('high');
+    }
+
+    const unknownHarness = parseAndValidateAgentConfigJson(
+      JSON.stringify({
+        ...JSON.parse(customAgentJson),
+        provider: 'MysteryCli',
+      }),
+    );
+    expect(unknownHarness.ok).toBe(false);
+    if (!unknownHarness.ok) {
+      expect(unknownHarness.errors.some((e) => e.includes('MysteryCli') && e.includes('Codex'))).toBe(true);
     }
 
     const badAgent = parseAndValidateAgentConfigJson(
@@ -1555,5 +1567,56 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
     expect(replacedNode?.ui_meta?.agent_id).toBe('agt_starter_systems');
     expect(replacedNode?.ui_meta?.turn_id).toBe('turn_3_impl');
     expect(useFlowGraphStore.getState().validationErrors).toEqual([]);
+  });
+
+  it('leaves cli_bin empty when adding or replacing with an agent whose harness id is unknown', () => {
+    const registry = createTestPluginRegistry();
+    const agents = createStarterAgents(1_700_000_000_000);
+    const systems = agents.find((a) => a.id === 'agt_starter_systems');
+    if (
+      systems === undefined ||
+      systems.runtime.runtime_kind !== 'cli_harness'
+    ) {
+      throw new Error('expected CLI-backed agt_starter_systems');
+    }
+
+    const unknownHarnessAgent: AgentProfile = {
+      ...systems,
+      id: 'agt_unknown_harness',
+      name: 'Mystery Agent',
+      runtime: {
+        ...systems.runtime,
+        provider: 'MysteryCli',
+      },
+    };
+
+    const addedNode = useFlowGraphStore
+      .getState()
+      .addAgentProfileNode(unknownHarnessAgent, { x: 420, y: 200 }, 'turn_3_impl');
+    expect('Harness' in addedNode.kind).toBe(true);
+    if ('Harness' in addedNode.kind) {
+      expect(addedNode.kind.Harness.cli_bin).toBe('');
+      expect(addedNode.kind.Harness.args_template).toEqual([]);
+    }
+
+    const swap = useFlowGraphStore
+      .getState()
+      .replaceNode(
+        'agent-backend-dev',
+        'agent:agt_unknown_harness',
+        [...agents, unknownHarnessAgent],
+        registry,
+      );
+    expect(swap.ok).toBe(true);
+    const replacedNode = useFlowGraphStore
+      .getState()
+      .nodes.find((n) => n.id === 'agent-backend-dev');
+    expect(replacedNode !== undefined && 'Harness' in replacedNode.kind).toBe(
+      true,
+    );
+    if (replacedNode !== undefined && 'Harness' in replacedNode.kind) {
+      expect(replacedNode.kind.Harness.cli_bin).toBe('');
+      expect(replacedNode.kind.Harness.args_template).toEqual([]);
+    }
   });
 });

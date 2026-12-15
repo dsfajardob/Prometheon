@@ -924,10 +924,7 @@ fn validate_acyclic_card_dependencies(
     Ok(())
 }
 
-async fn resolve_flow_graph_for_lookup(
-    state: &AppState,
-    flow_id: &FlowId,
-) -> Option<FlowGraph> {
+async fn resolve_flow_graph_for_lookup(state: &AppState, flow_id: &FlowId) -> Option<FlowGraph> {
     if let Ok(Some(graph)) = state.db.get_flow(flow_id).await {
         return Some(graph);
     }
@@ -1328,10 +1325,7 @@ fn validate_session_template_config(
             errors.push(FieldValidationError {
                 field: format!("turns.{idx}.round"),
                 code: "invalid_round".to_owned(),
-                message: format!(
-                    "Turn '{}' round must be >= 1 (got {})",
-                    turn.id, turn.round
-                ),
+                message: format!("Turn '{}' round must be >= 1 (got {})", turn.id, turn.round),
             });
         }
         if turn.title.trim().is_empty() {
@@ -1379,7 +1373,9 @@ fn compute_session_template_has_cards_contract(
                     .agent_id
                     .as_ref()
                     .and_then(|id| agents_by_id.get(id.as_str()))
-                    .is_some_and(|agent| matches!(agent.output_contract, OutputContract::Cards { .. }))
+                    .is_some_and(|agent| {
+                        matches!(agent.output_contract, OutputContract::Cards { .. })
+                    })
         })
     {
         return true;
@@ -1432,7 +1428,11 @@ async fn list_session_templates(
     ) {
         by_id.insert(
             config.template_id.clone(),
-            (format!("definitions/sessions/{file_name}"), config, raw_json),
+            (
+                format!("definitions/sessions/{file_name}"),
+                config,
+                raw_json,
+            ),
         );
     }
 
@@ -1453,11 +1453,8 @@ async fn list_session_templates(
     let mut docs: Vec<SessionTemplateDocument> = by_id
         .into_values()
         .map(|(file_path, config, raw_json)| {
-            let has_cards_contract = compute_session_template_has_cards_contract(
-                &config,
-                &agents_by_id,
-                &flows_by_id,
-            );
+            let has_cards_contract =
+                compute_session_template_has_cards_contract(&config, &agents_by_id, &flows_by_id);
             SessionTemplateDocument {
                 template_id: config.template_id.clone(),
                 file_path,

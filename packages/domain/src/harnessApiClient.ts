@@ -33,10 +33,10 @@ import {
   parseAgentBackingKind,
   parseAgentCategory,
   parseAgentProfile,
-  parseCliProviderId,
+  parseHarnessId,
   parseInvocationBudgets,
   parseNullableAgentBackingKind,
-  parseNullableEffortLevel,
+  parseNullableEffortId,
   parseOutputContract,
   parseToolPermissions,
 } from './spec002ApiClient';
@@ -133,7 +133,7 @@ function parseHarnessClassDescriptor(
 ): HarnessClassDescriptor {
   const rec = expectRecord(value, field);
   return {
-    provider: parseCliProviderId(rec['provider'], `${field}.provider`),
+    provider: parseHarnessId(rec['provider'], `${field}.provider`),
     class_name: expectString(rec['class_name'], `${field}.class_name`),
     display_name: expectString(rec['display_name'], `${field}.display_name`),
     binary_name: expectString(rec['binary_name'], `${field}.binary_name`),
@@ -163,9 +163,9 @@ export function parseAgentConfigFile(
     role: expectString(rec['role'], `${field}.role`),
     category: parseAgentCategory(rec['category'], `${field}.category`),
     harness_class: expectString(rec['harness_class'], `${field}.harness_class`),
-    provider: parseCliProviderId(rec['provider'], `${field}.provider`),
+    provider: parseHarnessId(rec['provider'], `${field}.provider`),
     model: expectString(rec['model'], `${field}.model`),
-    effort: parseNullableEffortLevel(rec['effort'], `${field}.effort`),
+    effort: parseNullableEffortId(rec['effort'], `${field}.effort`),
     system_prompt: expectString(rec['system_prompt'], `${field}.system_prompt`),
     main_prompt: expectString(rec['main_prompt'], `${field}.main_prompt`),
     output_contract: parseOutputContract(
@@ -246,7 +246,7 @@ function parseExecuteHarnessCommandResponse(
   const rec = expectRecord(value, field);
   return {
     agent_id: expectString(rec['agent_id'], `${field}.agent_id`),
-    provider: parseCliProviderId(rec['provider'], `${field}.provider`),
+    provider: parseHarnessId(rec['provider'], `${field}.provider`),
     harness_class: expectString(rec['harness_class'], `${field}.harness_class`),
     command: expectString(rec['command'], `${field}.command`),
     invoked_cli: expectString(rec['invoked_cli'], `${field}.invoked_cli`),

@@ -4,9 +4,9 @@ import type {
   AgentId,
   AgentProfile,
   AgentRuntimeConfig,
-  CliProviderId,
   CreateAgentProfileRequest,
   DetectedProvider,
+  HarnessId,
   OutputContract,
   ProjectId,
   UpdateAgentProfileRequest,
@@ -363,7 +363,7 @@ const agentsScopeCache = new WeakMap<
 >();
 
 export function selectProviderById(
-  providerId: CliProviderId,
+  providerId: HarnessId,
 ): (state: AgentRosterStoreState) => DetectedProvider | undefined {
   return (state: AgentRosterStoreState): DetectedProvider | undefined =>
     state.providers.find((provider) => provider.id === providerId);
@@ -382,7 +382,7 @@ export function selectInstalledProviders(
 }
 
 export function selectIsProviderInstalled(
-  providerId: CliProviderId,
+  providerId: HarnessId,
 ): (state: AgentRosterStoreState) => boolean {
   return (state: AgentRosterStoreState): boolean =>
     state.providers.some(

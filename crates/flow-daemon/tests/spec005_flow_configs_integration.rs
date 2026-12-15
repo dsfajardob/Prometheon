@@ -167,10 +167,7 @@ async fn flow_graph_templates_seed_json_files_with_start_end_rounds_and_turns() 
                 turn.id
             );
         }
-        assert_eq!(
-            ui_meta.engine_class.as_deref(),
-            Some("TurnRoundFlowEngine")
-        );
+        assert_eq!(ui_meta.engine_class.as_deref(), Some("TurnRoundFlowEngine"));
     }
 
     let (doc_status, doc): (_, FlowConfigFileDocument) = send_json(
@@ -367,7 +364,9 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
                 output_name: Some("worker_output".to_owned()),
                 output_kind: Some(OutputKind::Text),
                 conversation_turns: None,
-                gate: None, requires: None, app_tools: None,
+                gate: None,
+                requires: None,
+                app_tools: None,
             }],
             is_template: false,
             template_badge: None,

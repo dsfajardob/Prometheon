@@ -3,11 +3,11 @@ import type {
   AgentProfile,
   ApiErrorEnvelope,
   CatalogModel,
-  CliProviderId,
   CreateAgentProfileRequest,
   DetectedProvider,
-  EffortLevel,
+  EffortId,
   FieldValidationError,
+  HarnessId,
   OutputContract,
   OutputKind,
   ProjectId,
@@ -41,9 +41,9 @@ export interface AgentDraft {
   projectId: ProjectId | null;
   name: string;
   role: string;
-  provider: CliProviderId | '';
+  provider: HarnessId;
   model: string;
-  effort: EffortLevel | null;
+  effort: EffortId | null;
   systemPrompt: string;
   mainPrompt: string;
   tools: ToolPermissions;
@@ -107,7 +107,7 @@ export function isSafeRelativePath(raw: string): boolean {
 
 export function getModelsForProvider(
   providers: readonly DetectedProvider[],
-  providerId: CliProviderId,
+  providerId: HarnessId,
 ): readonly CatalogModel[] {
   const provider = providers.find((item) => item.id === providerId);
   return provider !== undefined ? provider.catalog_models : [];
@@ -115,9 +115,9 @@ export function getModelsForProvider(
 
 export function getSupportedEfforts(
   providers: readonly DetectedProvider[],
-  providerId: CliProviderId,
+  providerId: HarnessId,
   modelId: string,
-): readonly EffortLevel[] | null {
+): readonly EffortId[] | null {
   const trimmedModel = modelId.trim();
   if (trimmedModel.length === 0) {
     return null;
@@ -176,9 +176,9 @@ export function createEmptyAgentDraft(
 }
 
 export function agentProfileToDraft(profile: AgentProfile): AgentDraft {
-  let provider: CliProviderId | '' = '';
+  let provider: HarnessId = '';
   let model = '';
-  let effort: EffortLevel | null = null;
+  let effort: EffortId | null = null;
   let systemPrompt = '';
   let mainPrompt = '';
   let tools: ToolPermissions = createDefaultTools();

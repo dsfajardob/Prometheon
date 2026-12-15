@@ -993,8 +993,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use flow_contracts::{
-        CliProviderId, DEFAULT_CORE_INSTRUCTION, EffortLevel, ToolPermissions,
-        generate_linked_folder_id,
+        DEFAULT_CORE_INSTRUCTION, EffortId, HarnessId, ToolPermissions, generate_linked_folder_id,
     };
     use tempfile::TempDir;
 
@@ -1051,9 +1050,9 @@ mod tests {
             role: "Backend Engineer".to_owned(),
             avatar_cas_hash: None,
             runtime: AgentRuntimeConfig::CliHarness {
-                provider: CliProviderId::ClaudeCode,
+                provider: HarnessId::new("ClaudeCode"),
                 model: "claude-sonnet-4-6".to_owned(),
-                effort: Some(EffortLevel::High),
+                effort: Some(EffortId::new("high")),
                 system_prompt: "Write strictly typed Rust.".to_owned(),
                 main_prompt: "Implement {{brief}}".to_owned(),
                 tools: ToolPermissions {

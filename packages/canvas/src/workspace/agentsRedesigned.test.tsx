@@ -15,7 +15,10 @@ import type {
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import { createStarterAgents, useNavigationStore } from '@prometheon/domain';
-import { AgentsTab } from './AgentsTab';
+import {
+  AgentsTab,
+  resolveProviderFromDescription,
+} from './AgentsTab';
 
 function makeProviders(): readonly DetectedProvider[] {
   return [
@@ -238,5 +241,25 @@ describe('Redesigned Agents Page & InsideAgentEditor', () => {
         }),
       );
     });
+  });
+
+  it('matches whole harness id, binary_name, or display_name as whole words without model-token false positives', () => {
+    const providers = makeProviders();
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ['a codex backend agent', 'Codex'],
+      ['use opencode', 'OpenCode'],
+      ['Claude Code reviewer', 'ClaudeCode'],
+      ['build an agy artist', 'Antigravity'],
+      ['use pi for quick edits', 'Pi'],
+      ['a pro agent using default settings', 'ClaudeCode'],
+      ['spin up an api helper', 'ClaudeCode'],
+      ['use hermes uninstalled fallback', 'ClaudeCode'],
+    ];
+
+    for (const [description, expectedHarness] of cases) {
+      expect(resolveProviderFromDescription(description, providers)).toBe(
+        expectedHarness,
+      );
+    }
   });
 });

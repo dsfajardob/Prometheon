@@ -14,7 +14,9 @@ use flow_contracts::{
 use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
 use sqlx::{
     Row, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous},
+    sqlite::{
+        SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
+    },
 };
 
 use crate::error::DaemonError;
@@ -812,7 +814,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wal_schema_and_persisting_asset_store_work() -> Result<(), Box<dyn std::error::Error>> {
+    async fn wal_schema_and_persisting_asset_store_work() -> Result<(), Box<dyn std::error::Error>>
+    {
         let tmp = TempDir::new()?;
         let db = DaemonDb::connect(tmp.path()).await?;
 
