@@ -1774,7 +1774,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     ).toBe('In 2 steps');
 
     // Step-Output-Aware Wireless Data Portals:
-    // - Entry Inputs frame contains Workspace ("Feeds 4") and Product Brief
+    // - Entry Inputs frame contains Workspace ("Feeds 1") and Product Brief
     // - Cards with both Data inputs & Can talk show compact "⇥ N" counts; cards with only Data inputs (PM) show names directly
     expect(
       within(canvas).getByTestId('flow-entry-inputs-container').textContent,
@@ -1795,11 +1795,11 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(
       within(canvas).getByTestId('node-data-in-trigger-agent-backend-dev')
         .textContent,
-    ).toBe('⇥ 2');
+    ).toBe('⇥ 1');
     expect(
       within(canvas).getByTestId('node-data-in-trigger-agent-frontend-dev')
         .textContent,
-    ).toBe('⇥ 2');
+    ).toBe('⇥ 1');
     expect(
       within(canvas).getByTestId('node-data-in-trigger-agent-writer')
         .textContent,
