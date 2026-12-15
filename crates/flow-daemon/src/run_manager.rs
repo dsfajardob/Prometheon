@@ -705,7 +705,7 @@ impl RunManager {
             let reg = self.registry.read().await;
             reg.handles
                 .get(run_id)
-                .filter(|h| !h.workspace_db.pool().is_closed())
+                .filter(|h| h.active.load(Ordering::SeqCst))
                 .map(|h| h.workspace_db.clone())
         };
         if let Some(db) = active_db {
@@ -1030,45 +1030,25 @@ impl RunManager {
         }
     }
 
-    /// Evicts in-memory run handles belonging to `raw_root` (cancelling any active run first) so
-    /// removed workspaces stop resolving runs immediately.
-    pub async fn evict_workspace(&self, raw_root: &std::path::Path) {
+    /// Evicts completed in-memory run handles belonging to `raw_root` so a removed workspace
+    /// stops resolving runs immediately. Returns `Err(run_id)` without changing anything when a
+    /// run for `raw_root` is currently active.
+    pub async fn evict_workspace(&self, raw_root: &std::path::Path) -> Result<(), RunId> {
         let canonical = tokio::fs::canonicalize(raw_root)
             .await
             .unwrap_or_else(|_| raw_root.to_path_buf());
-        let matching_active: Vec<_> = {
-            let reg = self.registry.read().await;
-            reg.handles
-                .iter()
-                .filter(|(_, h)| h.workspace_root == raw_root || h.workspace_root == canonical)
-                .filter(|(_, h)| h.active.load(Ordering::SeqCst))
-                .map(|(id, h)| {
-                    (
-                        id.clone(),
-                        h.cancel.clone(),
-                        h.done_rx.clone(),
-                        h.workspace_db.clone(),
-                        Arc::clone(&h.worktree_driver),
-                    )
-                })
-                .collect()
-        };
-        for (_, cancel, _, _, _) in &matching_active {
-            cancel.cancel();
-        }
-        for (run_id, _, mut done_rx, workspace_db, worktree_driver) in matching_active {
-            let _ = tokio::time::timeout(
-                Duration::from_millis(CANCEL_WAIT_TIMEOUT_MS),
-                done_rx.wait_for(|finished| *finished),
-            )
-            .await;
-            sweep_leases_for_run(&workspace_db, worktree_driver.as_ref(), &run_id).await;
-        }
         let mut reg = self.registry.write().await;
+        if let Some((active_id, _)) = reg.handles.iter().find(|(_, h)| {
+            (h.workspace_root == raw_root || h.workspace_root == canonical)
+                && h.active.load(Ordering::SeqCst)
+        }) {
+            return Err(active_id.clone());
+        }
         reg.handles
             .retain(|_, h| h.workspace_root != raw_root && h.workspace_root != canonical);
         let remaining: BTreeSet<RunId> = reg.handles.keys().cloned().collect();
         reg.completed_order.retain(|id| remaining.contains(id));
+        Ok(())
     }
 
     /// Cancels every currently active run and waits briefly for cleanup during daemon shutdown.

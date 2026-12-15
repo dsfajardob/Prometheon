@@ -8,7 +8,8 @@ use std::{
 };
 
 use flow_contracts::{
-    AssetHandle, AssetStore, Blake3Hash, ContractError, WorkspacePaths, WorktreeDriver,
+    AssetHandle, AssetStore, Blake3Hash, ContractError, FieldValidationError, WorkspacePaths,
+    WorktreeDriver,
 };
 use flow_git_cas::{
     FsAssetStore, GitWorktreeDriver, SharedRepoLocks, validate_blake3_hash,
@@ -18,8 +19,8 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::{
     db::{DaemonDb, PersistingAssetStore, WorkspaceDb},
-    error::DaemonError,
-    lock::{DirectoryLock, acquire_dir_lock},
+    error::{DaemonError, Spec002ApiError},
+    lock::{DirLockError, DirectoryLock, acquire_dir_lock},
 };
 
 pub(crate) fn is_blank_or_relative_path(path: &Path) -> bool {
@@ -57,8 +58,15 @@ pub async fn validate_workspace_dir(raw: &Path) -> Result<WorkspacePaths, Daemon
         )));
     }
     let canonical = tokio::fs::canonicalize(raw).await.map_err(|err| {
+        let reason = if err.kind() == std::io::ErrorKind::NotFound {
+            "is missing"
+        } else if err.kind() == std::io::ErrorKind::PermissionDenied {
+            "is not writable or cannot be accessed"
+        } else {
+            "does not exist or cannot be accessed"
+        };
         DaemonError::Unprocessable(format!(
-            "workspace folder '{}' does not exist or cannot be accessed: {err}",
+            "workspace folder '{}' {reason}: {err}",
             raw.display()
         ))
     })?;
@@ -151,10 +159,141 @@ impl WorkspaceStore {
     }
 }
 
+fn classify_io_reason(err: &std::io::Error) -> String {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        "folder is missing".to_owned()
+    } else if err.kind() == std::io::ErrorKind::PermissionDenied
+        || err.kind() == std::io::ErrorKind::ReadOnlyFilesystem
+    {
+        format!("folder is not writable ({err})")
+    } else {
+        err.to_string()
+    }
+}
+
+fn unavailable_reason_on_open(err: &DaemonError) -> Option<String> {
+    match err {
+        DaemonError::Locked(DirLockError::AlreadyLocked { holder, .. }) => Some(match holder {
+            Some(owner) => format!("in use by another Prometheon instance ({owner})"),
+            None => "in use by another Prometheon instance".to_owned(),
+        }),
+        DaemonError::Locked(DirLockError::Io { source, .. }) => Some(classify_io_reason(source)),
+        DaemonError::Io(io_err) | DaemonError::Contract(ContractError::Io(io_err)) => {
+            Some(classify_io_reason(io_err))
+        }
+        DaemonError::Unprocessable(msg) => Some(msg.clone()),
+        DaemonError::Validation(_)
+        | DaemonError::NotFound(_)
+        | DaemonError::BadRequest(_)
+        | DaemonError::Database(_)
+        | DaemonError::Contract(
+            ContractError::InvalidInput(_)
+            | ContractError::Git(_)
+            | ContractError::Cas(_)
+            | ContractError::Harness(_)
+            | ContractError::Database(_)
+            | ContractError::Cancelled
+            | ContractError::Other(_),
+        )
+        | DaemonError::Engine(_)
+        | DaemonError::Serialization(_)
+        | DaemonError::Internal(_) => None,
+    }
+}
+
+/// Explains why a known workspace folder's store could not be opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceUnavailable {
+    pub root_path: PathBuf,
+    pub reason: String,
+}
+
+impl WorkspaceUnavailable {
+    /// Classifies a workspace open/validation error into a folder + reason pair naming whether
+    /// the folder is in use by another Prometheon instance, not writable, or missing.
+    #[must_use]
+    pub fn from_error(root_path: &Path, err: &DaemonError) -> Self {
+        Self {
+            root_path: root_path.to_path_buf(),
+            reason: unavailable_reason_on_open(err).unwrap_or_else(|| err.to_string()),
+        }
+    }
+
+    /// Formats a human-readable message naming the workspace folder and the reason it could not
+    /// be opened.
+    #[must_use]
+    pub fn message(&self) -> String {
+        format!(
+            "Workspace folder '{}' is unavailable: {}",
+            self.root_path.display(),
+            self.reason
+        )
+    }
+
+    /// Maps this unavailable workspace into a 409 Conflict [`Spec002ApiError`] with code
+    /// `workspace_unavailable`.
+    #[must_use]
+    pub fn into_api_error(self) -> Spec002ApiError {
+        Self::many_into_api_error(&[self])
+    }
+
+    /// Maps one or more unavailable workspaces into a single 409 Conflict [`Spec002ApiError`]
+    /// with code `workspace_unavailable`.
+    #[must_use]
+    pub fn many_into_api_error(items: &[Self]) -> Spec002ApiError {
+        let message = items
+            .iter()
+            .map(Self::message)
+            .collect::<Vec<_>>()
+            .join("; ");
+        Spec002ApiError::conflict(
+            message.clone(),
+            vec![FieldValidationError {
+                field: "root_path".to_owned(),
+                code: "workspace_unavailable".to_owned(),
+                message,
+            }],
+        )
+    }
+}
+
+/// Maps workspace-open availability failures (lock contention, I/O errors, or folder validation
+/// failures on open) to 409 Conflict (`workspace_unavailable`), passing all other errors through
+/// unchanged.
+#[must_use]
+pub(crate) fn workspace_open_error(root_path: &Path, err: DaemonError) -> Spec002ApiError {
+    match unavailable_reason_on_open(&err) {
+        Some(reason) => WorkspaceUnavailable {
+            root_path: root_path.to_path_buf(),
+            reason,
+        }
+        .into_api_error(),
+        None => err.into(),
+    }
+}
+
+/// Outcome of scanning known workspaces for a record by ID, distinguishing genuine absence from
+/// workspaces whose stores could not be opened.
+pub(crate) enum WorkspaceSearch<T> {
+    Found(T),
+    NotFound,
+    Unavailable(Vec<WorkspaceUnavailable>),
+}
+
+impl<T> WorkspaceSearch<T> {
+    pub(crate) fn into_write_result(self, not_found_detail: String) -> Result<T, Spec002ApiError> {
+        match self {
+            Self::Found(value) => Ok(value),
+            Self::Unavailable(items) => Err(WorkspaceUnavailable::many_into_api_error(&items)),
+            Self::NotFound => Err(Spec002ApiError::not_found(not_found_detail)),
+        }
+    }
+}
+
 /// Read-path status of a known workspace folder without creating `.prometheon/` on uninitialized
 /// or missing folders.
 pub enum WorkspaceLookup {
-    Unavailable,
+    Unavailable(WorkspaceUnavailable),
     Uninitialized(WorkspacePaths),
     Open(Arc<WorkspaceStore>),
 }
@@ -200,7 +339,13 @@ impl WorkspaceStores {
     /// `raw_root`, acquiring the directory lock on `<workspace>/.prometheon/` and pruning any
     /// expired worktree leases once per store.
     pub async fn open(&self, raw_root: &Path) -> Result<Arc<WorkspaceStore>, DaemonError> {
-        let workspace = validate_workspace_dir(raw_root).await?;
+        let workspace = match validate_workspace_dir(raw_root).await {
+            Ok(workspace) => workspace,
+            Err(err) => {
+                self.evict_key(raw_root).await;
+                return Err(err);
+            }
+        };
         self.open_validated(workspace, true).await
     }
 
@@ -212,9 +357,14 @@ impl WorkspaceStores {
     ///   exist yet.
     /// - Lazily opens and caches the existing `store.db` otherwise without pruning leases.
     pub async fn lookup(&self, raw_root: &Path) -> Result<WorkspaceLookup, DaemonError> {
-        let Ok(workspace) = validate_workspace_dir(raw_root).await else {
-            self.evict_key(raw_root).await;
-            return Ok(WorkspaceLookup::Unavailable);
+        let workspace = match validate_workspace_dir(raw_root).await {
+            Ok(workspace) => workspace,
+            Err(err) => {
+                self.evict_key(raw_root).await;
+                return Ok(WorkspaceLookup::Unavailable(
+                    WorkspaceUnavailable::from_error(raw_root, &err),
+                ));
+            }
         };
 
         if !store_db_is_regular_file(&workspace).await {
@@ -231,7 +381,9 @@ impl WorkspaceStores {
                     error = %err,
                     "failed to open workspace store; marking workspace unavailable"
                 );
-                Ok(WorkspaceLookup::Unavailable)
+                Ok(WorkspaceLookup::Unavailable(
+                    WorkspaceUnavailable::from_error(&root, &err),
+                ))
             }
         }
     }
@@ -378,7 +530,7 @@ impl WorkspaceStores {
             {
                 let metadata = match self.lookup(&workspace.workspace_root).await? {
                     WorkspaceLookup::Open(store) => store.db.get_asset_metadata(hash).await?,
-                    WorkspaceLookup::Unavailable | WorkspaceLookup::Uninitialized(_) => None,
+                    WorkspaceLookup::Unavailable(_) | WorkspaceLookup::Uninitialized(_) => None,
                 };
                 return Ok((blob_path, metadata));
             }
@@ -395,6 +547,33 @@ impl WorkspaceStores {
         };
         for store in drained {
             store.close().await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+
+    #[test]
+    fn workspace_open_error_maps_only_availability_errors_to_409() {
+        let root = Path::new("/tmp/ws");
+        let cases = [
+            (DaemonError::Locked(DirLockError::AlreadyLocked { dir: root.join(".prometheon"), holder: None }), StatusCode::CONFLICT),
+            (DaemonError::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied")), StatusCode::CONFLICT),
+            (DaemonError::Unprocessable("workspace folder '/tmp/ws' is missing".to_owned()), StatusCode::CONFLICT),
+            (DaemonError::Database("migration failed".to_owned()), StatusCode::INTERNAL_SERVER_ERROR),
+            (DaemonError::Contract(ContractError::Git("git error".to_owned())), StatusCode::INTERNAL_SERVER_ERROR),
+            (DaemonError::Internal("bug".to_owned()), StatusCode::INTERNAL_SERVER_ERROR),
+        ];
+        for (err, expected) in cases {
+            let api = workspace_open_error(root, err);
+            assert_eq!(api.0.status, expected.as_u16());
+            assert_eq!(
+                api.0.fields.iter().any(|f| f.code == "workspace_unavailable"),
+                expected == StatusCode::CONFLICT
+            );
         }
     }
 }

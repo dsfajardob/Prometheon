@@ -14,14 +14,15 @@ import type {
   AgentId,
   AgentProfile,
   CancelRunResponse,
-  ExecuteHarnessCommandRequest,
-  ExecuteHarnessCommandResponse,
   FlowConfigFile,
   FlowGraph,
   FlowId,
   FlowSummary,
   HarnessClassDescriptor,
+  HarnessCommandReport,
+  HarnessId,
   RunDetailsResponse,
+  RunHarnessCommandRequest,
   StartRunResponse,
 } from '@prometheon/contracts';
 import {
@@ -32,7 +33,6 @@ import {
   deriveEndTerminationTurnId,
   detectLoopExecutionGroups,
   findBuiltInFlowGraphTemplate,
-  getHarnessClass,
   getLoopParentMap,
   listBuiltInFlowGraphTemplates,
   listCliHarnessClasses,
@@ -136,12 +136,12 @@ interface MockHarnessClientResult {
   readonly seedDefaultAgentsMock: ReturnType<
     typeof vi.fn<() => Promise<AgentProfile[]>>
   >;
-  readonly executeAgentCommandMock: ReturnType<
+  readonly runHarnessCommandMock: ReturnType<
     typeof vi.fn<
       (
-        agentId: AgentId,
-        req: ExecuteHarnessCommandRequest,
-      ) => Promise<ExecuteHarnessCommandResponse>
+        harnessId: HarnessId,
+        req: RunHarnessCommandRequest,
+      ) => Promise<HarnessCommandReport>
     >
   >;
   readonly importFlowConfigMock: ReturnType<
@@ -169,25 +169,23 @@ function createMockHarnessClient(
     .fn<() => Promise<AgentProfile[]>>()
     .mockResolvedValue([...starterAgents]);
 
-  const executeAgentCommandMock = vi
+  const runHarnessCommandMock = vi
     .fn<
       (
-        agentId: AgentId,
-        req: ExecuteHarnessCommandRequest,
-      ) => Promise<ExecuteHarnessCommandResponse>
+        harnessId: HarnessId,
+        req: RunHarnessCommandRequest,
+      ) => Promise<HarnessCommandReport>
     >()
-    .mockImplementation(async (agentId, req) => {
-      const target = starterAgents.find((agent) => agent.id === agentId);
-      const provider =
-        target !== undefined && target.runtime.runtime_kind === 'cli_harness'
-          ? target.runtime.provider
-          : 'ClaudeCode';
-      const harness = getHarnessClass(provider);
-      if (harness === undefined) {
-        throw new Error(`Unknown harness (${provider})`);
-      }
-      return harness.executeOfflineCommand(agentId, req);
-    });
+    .mockImplementation(async (harnessId, req) => ({
+      harness_id: harnessId,
+      command: req.command,
+      invoked: `${harnessId} ${req.command}`,
+      exit_code: 0,
+      timed_out: false,
+      executed_at_utc_ms: 1_765_000_000_000,
+      sections: [],
+      raw: `${harnessId} ${req.command} report`,
+    }));
 
   const importFlowConfigMock = vi
     .fn<
@@ -258,7 +256,7 @@ function createMockHarnessClient(
         }
         return buildAgentConfigFileDocument(target);
       }),
-    executeAgentCommand: executeAgentCommandMock,
+    runHarnessCommand: runHarnessCommandMock,
     listFlowGraphTemplates: vi
       .fn<() => Promise<FlowGraph[]>>()
       .mockResolvedValue([...listBuiltInFlowGraphTemplates()]),
@@ -271,7 +269,7 @@ function createMockHarnessClient(
   return {
     client,
     seedDefaultAgentsMock,
-    executeAgentCommandMock,
+    runHarnessCommandMock,
     importFlowConfigMock,
     exportFlowConfigMock,
     importAgentConfigMock,
@@ -846,21 +844,15 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     );
     expect(screen.getByTestId('inside-agent-editor')).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId('harness-cmd-/status'));
-    await waitFor(() => {
-      expect(mockHarness.executeAgentCommandMock).toHaveBeenCalledWith(
-        'agt_starter_artist',
-        { command: '/status' },
-      );
-      expect(screen.getByTestId('harness-command-output').textContent).toContain(
-        'Antigravity',
-      );
-    });
+    expect(screen.queryByTestId('harness-cmd-/status')).toBeNull();
+    expect(screen.getByTestId('harness-cmd-info-/status').textContent).toContain(
+      'Inspect active Antigravity workspace',
+    );
 
     fireEvent.click(screen.getByTestId('harness-cmd-/usage'));
     await waitFor(() => {
-      expect(mockHarness.executeAgentCommandMock).toHaveBeenCalledWith(
-        'agt_starter_artist',
+      expect(mockHarness.runHarnessCommandMock).toHaveBeenCalledWith(
+        'Antigravity',
         { command: '/usage' },
       );
       expect(screen.getByTestId('harness-command-output').textContent).toContain(

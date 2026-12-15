@@ -94,7 +94,7 @@ Paths marked "(new)" do not exist yet. Stay within these files plus their tests;
 - `{ROOT}/.worktrees/_orchestration/phase1/ARCH-digest.md`: a map of the current code with path:line.
 
 ## Before you finish
-1. Run `{ROOT}/{gate}` from the worktree root and fix what it reports until it passes.
+1. Run `{ROOT}/{gate}` from the worktree root and fix what it reports until it passes. Run it in the foreground and wait for it to end (with Rust it takes up to 20 minutes: give the command a timeout of at least 30 minutes). Never start it in the background, and never send your final reply while a command is still running: a reply that says you are waiting for the gate ends your run with nothing committed.
 2. Commit everything on `task/{task['id']}` with a message like `feat(<area>): <what> ({task['id']})`.
 3. You are not finished until `git status --short` shows no modified files and `git log -1` shows your commit. Never end with a note about what you will do next: do it, then send the final reply. If you run out of room, commit what passes the gate and say what is missing.
 

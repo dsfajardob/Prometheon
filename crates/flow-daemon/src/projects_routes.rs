@@ -44,7 +44,10 @@ use crate::{
     },
     projects_db::{WorkspaceListEntry, WorkspaceProjectRecord},
     routes::AppState,
-    workspace_stores::{WorkspaceLookup, WorkspaceStore},
+    workspace_stores::{
+        WorkspaceLookup, WorkspaceSearch, WorkspaceStore, validate_workspace_dir,
+        workspace_open_error,
+    },
 };
 
 #[derive(Debug, Deserialize)]
@@ -140,29 +143,15 @@ fn build_project_from_parts(
     }
 }
 
-fn workspace_unavailable_error(root_path: &Path) -> Spec002ApiError {
-    Spec002ApiError::unprocessable(
-        "Project workspace folder is unavailable",
-        vec![FieldValidationError {
-            field: "root_path".to_owned(),
-            code: "workspace_unavailable".to_owned(),
-            message: format!(
-                "Project workspace directory '{}' does not exist or cannot be accessed",
-                root_path.display()
-            ),
-        }],
-    )
-}
-
 pub(crate) async fn open_project_store_for_write(
     state: &AppState,
     root_path: &Path,
 ) -> Result<Arc<WorkspaceStore>, Spec002ApiError> {
-    match state.workspaces.open(root_path).await {
-        Ok(store) => Ok(store),
-        Err(DaemonError::Unprocessable(_)) => Err(workspace_unavailable_error(root_path)),
-        Err(other) => Err(other.into()),
-    }
+    state
+        .workspaces
+        .open(root_path)
+        .await
+        .map_err(|err| workspace_open_error(root_path, err))
 }
 
 async fn hydrate_project_readonly(
@@ -170,7 +159,7 @@ async fn hydrate_project_readonly(
     entry: WorkspaceListEntry,
 ) -> Result<Project, Spec002ApiError> {
     match state.workspaces.lookup(&entry.root_path).await? {
-        WorkspaceLookup::Unavailable => {
+        WorkspaceLookup::Unavailable(_) => {
             let record = default_workspace_record(&entry.root_path, entry.updated_at_utc_ms, &entry.id);
             Ok(build_project_from_parts(entry, record, false))
         }
@@ -282,15 +271,25 @@ pub(crate) async fn list_agents_for_scope(
 async fn find_spec_across_workspaces(
     state: &AppState,
     spec_id: &SpecId,
-) -> Result<Option<(WorkspaceListEntry, Arc<WorkspaceStore>, ProjectSpecDetail)>, Spec002ApiError> {
+) -> Result<WorkspaceSearch<(WorkspaceListEntry, ProjectSpecDetail)>, Spec002ApiError> {
+    let mut unavailable = Vec::new();
     for entry in state.db.list_workspaces().await? {
-        if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await?
-            && let Some(detail) = store.db().get_project_spec_detail(spec_id, &entry.id).await?
-        {
-            return Ok(Some((entry, store, detail)));
+        match state.workspaces.lookup(&entry.root_path).await? {
+            WorkspaceLookup::Open(store) => {
+                if let Some(detail) = store.db().get_project_spec_detail(spec_id, &entry.id).await?
+                {
+                    return Ok(WorkspaceSearch::Found((entry, detail)));
+                }
+            }
+            WorkspaceLookup::Unavailable(reason) => unavailable.push(reason),
+            WorkspaceLookup::Uninitialized(_) => {}
         }
     }
-    Ok(None)
+    if unavailable.is_empty() {
+        Ok(WorkspaceSearch::NotFound)
+    } else {
+        Ok(WorkspaceSearch::Unavailable(unavailable))
+    }
 }
 
 // ─── PROVIDERS ──────────────────────────────────────────────────────────────
@@ -373,6 +372,17 @@ async fn create_project(
                         "Project root folder '{}' is not writable on disk",
                         inspection.canonical_path.display()
                     ),
+                });
+            } else if let Err(err) = validate_workspace_dir(&inspection.canonical_path).await {
+                let message = if let DaemonError::Unprocessable(msg) = err {
+                    msg
+                } else {
+                    err.to_string()
+                };
+                errors.push(FieldValidationError {
+                    field: "root_path".to_owned(),
+                    code: "invalid_directory".to_owned(),
+                    message,
                 });
             }
             Some(inspection)
@@ -482,7 +492,7 @@ async fn update_project(
 
     let existing_record = match state.workspaces.lookup(&entry.root_path).await? {
         WorkspaceLookup::Open(store) => store.db().get_workspace_project().await?,
-        WorkspaceLookup::Unavailable | WorkspaceLookup::Uninitialized(_) => None,
+        WorkspaceLookup::Unavailable(_) | WorkspaceLookup::Uninitialized(_) => None,
     }
     .unwrap_or_else(|| default_workspace_record(&entry.root_path, entry.updated_at_utc_ms, &entry.id));
 
@@ -636,13 +646,26 @@ async fn delete_project(
             "Project '{project_id}' not found"
         )));
     };
+    if let Err(active_run_id) = state.run_manager.evict_workspace(&entry.root_path).await {
+        let message = format!(
+            "Project '{}' has an active run ('{active_run_id}') and cannot be deleted until the run finishes or is cancelled",
+            entry.name
+        );
+        return Err(Spec002ApiError::conflict(
+            message.clone(),
+            vec![FieldValidationError {
+                field: "id".to_owned(),
+                code: "project_has_active_run".to_owned(),
+                message,
+            }],
+        ));
+    }
     let deleted = state.db.delete_workspace(&project_id).await?;
     if !deleted {
         return Err(Spec002ApiError::not_found(format!(
             "Project '{project_id}' not found"
         )));
     }
-    state.run_manager.evict_workspace(&entry.root_path).await;
     state.workspaces.evict(&entry.root_path).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -662,7 +685,7 @@ async fn list_project_specs(
     };
 
     let specs = match state.workspaces.lookup(&entry.root_path).await? {
-        WorkspaceLookup::Unavailable => return Err(workspace_unavailable_error(&entry.root_path)),
+        WorkspaceLookup::Unavailable(reason) => return Err(reason.into_api_error()),
         WorkspaceLookup::Uninitialized(_) => Vec::new(),
         WorkspaceLookup::Open(store) => {
             store
@@ -730,7 +753,8 @@ async fn get_spec(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<ProjectSpecDetail>, Spec002ApiError> {
     let spec_id = SpecId::new(id);
-    let Some((_, _, detail)) = find_spec_across_workspaces(&state, &spec_id).await? else {
+    let WorkspaceSearch::Found((_, detail)) = find_spec_across_workspaces(&state, &spec_id).await?
+    else {
         return Err(Spec002ApiError::not_found(format!(
             "Spec '{spec_id}' not found"
         )));
@@ -763,11 +787,10 @@ async fn update_spec(
         None => None,
     };
 
-    let Some((entry, store, _)) = find_spec_across_workspaces(&state, &spec_id).await? else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Spec '{spec_id}' not found"
-        )));
-    };
+    let (entry, _) = find_spec_across_workspaces(&state, &spec_id)
+        .await?
+        .into_write_result(format!("Spec '{spec_id}' not found"))?;
+    let store = open_project_store_for_write(&state, &entry.root_path).await?;
 
     let new_markdown = req
         .markdown_body
@@ -799,11 +822,9 @@ async fn copy_spec_to_project(
     body: Option<Json<CopySpecToProjectRequest>>,
 ) -> Result<Json<CopySpecToProjectResponse>, Spec002ApiError> {
     let spec_id = SpecId::new(id);
-    let Some((entry, _, detail)) = find_spec_across_workspaces(&state, &spec_id).await? else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Spec '{spec_id}' not found"
-        )));
-    };
+    let (entry, detail) = find_spec_across_workspaces(&state, &spec_id)
+        .await?
+        .into_write_result(format!("Spec '{spec_id}' not found"))?;
 
     let target_version = body
         .and_then(|Json(req)| req.version)
@@ -894,7 +915,7 @@ async fn list_project_flows(
         WorkspaceLookup::Open(store) => {
             store.db().get_project_flow_bindings(&project_id).await?
         }
-        WorkspaceLookup::Unavailable | WorkspaceLookup::Uninitialized(_) => Vec::new(),
+        WorkspaceLookup::Unavailable(_) | WorkspaceLookup::Uninitialized(_) => Vec::new(),
     };
     let mut bindings_by_id: HashMap<FlowTemplateId, ProjectFlowBinding> = bindings
         .into_iter()
@@ -1041,7 +1062,7 @@ async fn run_project_flow(
 
     let store_opt = match state.workspaces.lookup(&entry.root_path).await? {
         WorkspaceLookup::Open(store) => Some(store),
-        WorkspaceLookup::Unavailable | WorkspaceLookup::Uninitialized(_) => None,
+        WorkspaceLookup::Unavailable(_) | WorkspaceLookup::Uninitialized(_) => None,
     };
     let record = match &store_opt {
         Some(store) => store.db().get_workspace_project().await?,
@@ -1170,11 +1191,13 @@ async fn run_project_flow(
         inspected
     };
 
+    let workspace_root = inspected_root.canonical_path;
+    let _ = open_project_store_for_write(&state, &workspace_root).await?;
     let response = state
         .run_manager
         .start_run_with_workdir(
             flow_graph,
-            inspected_root.canonical_path,
+            workspace_root,
             inspected_workdir.canonical_path,
         )
         .await?;
@@ -1203,11 +1226,9 @@ async fn resolve_effective_brief(
         return Ok(trimmed_brief.to_owned());
     };
 
-    let Some((_, _, detail)) = find_spec_across_workspaces(state, spec_id).await? else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Spec '{spec_id}' not found"
-        )));
-    };
+    let (_, detail) = find_spec_across_workspaces(state, spec_id)
+        .await?
+        .into_write_result(format!("Spec '{spec_id}' not found"))?;
 
     if &detail.spec.project_id != project_id {
         return Err(Spec002ApiError::unprocessable(
@@ -1313,18 +1334,27 @@ async fn resolve_target_workdir(
 async fn find_agent_location(
     state: &AppState,
     agent_id: &AgentId,
-) -> Result<Option<(Option<Arc<WorkspaceStore>>, AgentProfile)>, Spec002ApiError> {
+) -> Result<WorkspaceSearch<(Option<WorkspaceListEntry>, AgentProfile)>, Spec002ApiError> {
     if let Some(global) = state.db.get_agent(agent_id).await? {
-        return Ok(Some((None, global)));
+        return Ok(WorkspaceSearch::Found((None, global)));
     }
+    let mut unavailable = Vec::new();
     for entry in state.db.list_workspaces().await? {
-        if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await?
-            && let Some(scoped) = store.db().get_agent(agent_id, &entry.id).await?
-        {
-            return Ok(Some((Some(store), scoped)));
+        match state.workspaces.lookup(&entry.root_path).await? {
+            WorkspaceLookup::Open(store) => {
+                if let Some(scoped) = store.db().get_agent(agent_id, &entry.id).await? {
+                    return Ok(WorkspaceSearch::Found((Some(entry), scoped)));
+                }
+            }
+            WorkspaceLookup::Unavailable(reason) => unavailable.push(reason),
+            WorkspaceLookup::Uninitialized(_) => {}
         }
     }
-    Ok(None)
+    if unavailable.is_empty() {
+        Ok(WorkspaceSearch::NotFound)
+    } else {
+        Ok(WorkspaceSearch::Unavailable(unavailable))
+    }
 }
 
 async fn list_agents(
@@ -1409,7 +1439,7 @@ async fn get_agent(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<AgentProfile>, Spec002ApiError> {
     let agent_id = AgentId::new(id);
-    let Some((_, agent)) = find_agent_location(&state, &agent_id).await? else {
+    let WorkspaceSearch::Found((_, agent)) = find_agent_location(&state, &agent_id).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Agent '{agent_id}' not found"
         )));
@@ -1423,10 +1453,12 @@ async fn update_agent(
     Json(req): Json<UpdateAgentProfileRequest>,
 ) -> Result<Json<AgentProfile>, Spec002ApiError> {
     let agent_id = AgentId::new(id);
-    let Some((store_opt, existing)) = find_agent_location(&state, &agent_id).await? else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Agent '{agent_id}' not found"
-        )));
+    let (entry_opt, existing) = find_agent_location(&state, &agent_id)
+        .await?
+        .into_write_result(format!("Agent '{agent_id}' not found"))?;
+    let store_opt = match entry_opt {
+        Some(entry) => Some(open_project_store_for_write(&state, &entry.root_path).await?),
+        None => None,
     };
 
     let detected_providers =
@@ -1486,10 +1518,12 @@ async fn delete_agent(
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, Spec002ApiError> {
     let agent_id = AgentId::new(id);
-    let Some((store_opt, existing)) = find_agent_location(&state, &agent_id).await? else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Agent '{agent_id}' not found"
-        )));
+    let (entry_opt, existing) = find_agent_location(&state, &agent_id)
+        .await?
+        .into_write_result(format!("Agent '{agent_id}' not found"))?;
+    let store_opt = match entry_opt {
+        Some(entry) => Some(open_project_store_for_write(&state, &entry.root_path).await?),
+        None => None,
     };
 
     let loaded_flow_ids: HashSet<String> = load_flow_definition_configs(&state)

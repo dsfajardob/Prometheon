@@ -392,6 +392,12 @@ pub enum HarnessReportSection {
     },
 }
 
+/// Request body to run one personalized command of a harness for real.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RunHarnessCommandRequest {
+    pub command: String,
+}
+
 /// The outcome of running one personalized command of a harness for real.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct HarnessCommandReport {
@@ -410,6 +416,7 @@ pub struct HarnessCommandReport {
     /// Parsed blocks. Empty when the harness class could not read the output; the screen then
     /// shows `raw`.
     pub sections: Vec<HarnessReportSection>,
-    /// The output as printed, always present so nothing is hidden by parsing.
+    /// The output as printed (stdout followed by stderr), always present so nothing is hidden by
+    /// parsing.
     pub raw: String,
 }

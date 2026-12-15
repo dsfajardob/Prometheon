@@ -1,22 +1,11 @@
-use std::{
-    path::{Path, PathBuf},
-    process::Stdio,
-    time::Duration,
-};
+use std::path::PathBuf;
 
 use flow_contracts::{
-    AgentId, AgentInvocation, CliHarnessBackend, ContractError, ContractResult, ConversationMode,
-    EffortId, ExecuteHarnessCommandResponse, HarnessCommandSpec, HarnessStreamEvent, StreamSource,
-    ToolPermissions, now_utc_ms,
+    AgentInvocation, ConversationMode, EffortId, HarnessStreamEvent, StreamSource, ToolPermissions,
 };
 use serde_json::{Map, Value};
-use tokio::{io::AsyncReadExt, process::Command};
 
-use crate::{
-    parser::parse_non_json_stream_line,
-    platform::{ProcessTreeGuard, configure_process_group},
-    provider_detect::extract_version_line,
-};
+use crate::parser::parse_non_json_stream_line;
 
 pub mod antigravity;
 pub mod claude;
@@ -31,10 +20,6 @@ pub use codex::CodexHarness;
 pub use hermes::HermesHarness;
 pub use opencode::OpenCodeHarness;
 pub use pi::PiHarness;
-
-const COMMAND_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
-const MAX_PROBE_OUTPUT_BYTES: usize = 8 * 1024;
-const POST_KILL_REAP_TIMEOUT: Duration = Duration::from_millis(100);
 
 pub(crate) fn trimmed_model(invocation: &AgentInvocation) -> Option<&str> {
     invocation
@@ -73,7 +58,6 @@ macro_rules! impl_cli_harness_backend {
             $($body:tt)*
         }
     ) => {
-        #[async_trait::async_trait]
         impl CliHarnessBackend for $ty {
             $($body)*
 
@@ -92,23 +76,6 @@ macro_rules! impl_cli_harness_backend {
                     rendered_main_prompt,
                 ))
                 .args
-            }
-
-            async fn execute_personalized_command(
-                &self,
-                agent_id: &flow_contracts::AgentId,
-                command: &str,
-                extra_args: Option<&str>,
-                resolved_binary: Option<&std::path::Path>,
-            ) -> flow_contracts::ContractResult<flow_contracts::ExecuteHarnessCommandResponse> {
-                $crate::classes::execute_backend_command(
-                    self,
-                    agent_id,
-                    command,
-                    extra_args,
-                    resolved_binary,
-                )
-                .await
             }
         }
     };
@@ -175,218 +142,12 @@ where
 }
 
 #[cfg(test)]
-fn command_spec(
-    command: &str,
-    label: &str,
-    description: &str,
-    cli_args_preview: &str,
-    supports_inline_run: bool,
-) -> HarnessCommandSpec {
-    HarnessCommandSpec {
-        command: command.to_owned(),
-        label: label.to_owned(),
-        description: description.to_owned(),
-        cli_args_preview: cli_args_preview.to_owned(),
-        supports_inline_run,
-        args: None,
-        output_parser: None,
-    }
-}
-
-fn normalize_slash_command(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.starts_with('/') {
-        trimmed.to_ascii_lowercase()
-    } else {
-        format!("/{}", trimmed.to_ascii_lowercase())
-    }
-}
-
-async fn read_bounded<R>(reader: Option<R>, max_bytes: usize) -> Vec<u8>
-where
-    R: tokio::io::AsyncRead + Unpin,
-{
-    let Some(mut reader) = reader else {
-        return Vec::new();
-    };
-    let mut collected = Vec::new();
-    let mut chunk = [0_u8; 1024];
-
-    loop {
-        match reader.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(bytes_read) => {
-                let remaining = max_bytes.saturating_sub(collected.len());
-                if remaining > 0 {
-                    let to_copy = bytes_read.min(remaining);
-                    if let Some(slice) = chunk.get(..to_copy) {
-                        collected.extend_from_slice(slice);
-                    }
-                }
-            }
-        }
-    }
-
-    collected
-}
-
-async fn probe_host_binary_version(bin_path: &Path) -> Option<String> {
-    let mut cmd = Command::new(bin_path);
-    cmd.arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    configure_process_group(&mut cmd);
-
-    let mut child = cmd.spawn().ok()?;
-    let mut guard = ProcessTreeGuard::attach(&child).ok();
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
-    let probe_future = async {
-        tokio::join!(
-            child.wait(),
-            read_bounded(stdout_pipe, MAX_PROBE_OUTPUT_BYTES),
-            read_bounded(stderr_pipe, MAX_PROBE_OUTPUT_BYTES),
-        )
-    };
-
-    match tokio::time::timeout(COMMAND_PROBE_TIMEOUT, probe_future).await {
-        Ok((Ok(status), stdout_bytes, stderr_bytes)) => {
-            if let Some(ref mut process_guard) = guard {
-                process_guard.disarm();
-            }
-            if status.success() {
-                extract_version_line(&stdout_bytes, &stderr_bytes)
-                    .or_else(|| Some("detected (no version string)".to_owned()))
-            } else {
-                None
-            }
-        }
-        Ok((Err(_), _, _)) => {
-            if let Some(ref mut process_guard) = guard {
-                process_guard.disarm();
-            }
-            None
-        }
-        Err(_) => {
-            let _ = child.kill().await;
-            drop(guard);
-            let _ = tokio::time::timeout(POST_KILL_REAP_TIMEOUT, child.wait()).await;
-            None
-        }
-    }
-}
-
-fn format_command_report(
-    backend: &dyn CliHarnessBackend,
-    agent_id: &AgentId,
-    spec: &HarnessCommandSpec,
-    extra_args: Option<&str>,
-    resolved_binary: Option<&Path>,
-    detected_version: Option<&str>,
-) -> String {
-    let binary_line = match (resolved_binary, detected_version) {
-        (Some(path), Some(ver)) => format!("{} (version: {ver})", path.display()),
-        (Some(path), None) => format!("{} (offline probe fallback)", path.display()),
-        (None, _) => format!(
-            "{} (not installed on PATH — preview mode)",
-            backend.binary_name()
-        ),
-    };
-
-    let extra_display = extra_args
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("(none)");
-
-    let detail = &spec.description;
-
-    format!(
-        "[{class_name}] {command} — {label}\nAgent: {agent_id}\nBinary: {binary_line}\nCommand Preview: {preview}\nExtra Args: {extra_display}\n\n{detail}",
-        class_name = backend.class_name(),
-        command = spec.command,
-        label = spec.label,
-        preview = spec.cli_args_preview,
-    )
-}
-
-/// Executes a personalized slash command defined in `commands` against `backend`.
-pub async fn execute_harness_command(
-    backend: &dyn CliHarnessBackend,
-    commands: &[HarnessCommandSpec],
-    agent_id: &AgentId,
-    command: &str,
-    extra_args: Option<&str>,
-    resolved_binary: Option<&Path>,
-) -> ContractResult<ExecuteHarnessCommandResponse> {
-    let normalized = normalize_slash_command(command);
-    let Some(spec) = commands.iter().find(|item| item.command == normalized) else {
-        return Err(ContractError::InvalidInput(format!(
-            "Command '{normalized}' is not supported by {}",
-            backend.class_name()
-        )));
-    };
-
-    let trimmed_extra = extra_args.map(str::trim).filter(|value| !value.is_empty());
-    let invoked_cli = match trimmed_extra {
-        Some(extra) => format!("{} {extra}", spec.cli_args_preview),
-        None => spec.cli_args_preview.clone(),
-    };
-
-    let mut live_host_output = false;
-    let mut detected_version = None;
-    let mut active_binary = None;
-
-    if let Some(bin_path) = resolved_binary
-        && bin_path.exists()
-    {
-        active_binary = Some(bin_path);
-        if let Some(ver) = probe_host_binary_version(bin_path).await {
-            live_host_output = true;
-            detected_version = Some(ver);
-        }
-    }
-
-    let stdout = format_command_report(
-        backend,
-        agent_id,
-        spec,
-        trimmed_extra,
-        active_binary,
-        detected_version.as_deref(),
-    );
-
-    Ok(ExecuteHarnessCommandResponse {
-        agent_id: agent_id.clone(),
-        provider: backend.harness_id(),
-        harness_class: backend.class_name().to_owned(),
-        command: spec.command.clone(),
-        invoked_cli,
-        live_host_output,
-        exit_code: 0,
-        stdout,
-        executed_at_utc_ms: now_utc_ms(),
-    })
-}
-
-pub(crate) async fn execute_backend_command(
-    backend: &dyn CliHarnessBackend,
-    agent_id: &AgentId,
-    command: &str,
-    extra_args: Option<&str>,
-    resolved_binary: Option<&Path>,
-) -> ContractResult<ExecuteHarnessCommandResponse> {
-    execute_harness_command(backend, &[], agent_id, command, extra_args, resolved_binary).await
-}
-
-#[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{path::Path, sync::Arc};
 
     use flow_contracts::{
-        EnvChanges, HarnessCommandLine, HarnessId, HarnessRegistry, QuotaStatus, TokenUsage,
+        CliHarnessBackend, EnvChanges, HarnessCommandLine, HarnessId, HarnessRegistry, QuotaStatus,
+        TokenUsage,
     };
 
     use super::*;
@@ -693,92 +454,6 @@ mod tests {
                 case.backend.class_name()
             );
         }
-    }
-
-    #[tokio::test]
-    async fn antigravity_executes_nano_banana_offline_and_rejects_unknown_command()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let registry = DefaultHarnessRegistry::default();
-        let backend = registry
-            .get(&HarnessId::new("Antigravity"))
-            .ok_or("Antigravity missing")?;
-        let agent_id = AgentId::new("agt_cli_antigravity");
-        let commands = vec![command_spec(
-            "/nano-banana",
-            "Nano Banana Asset Gen",
-            "Generate or edit visual assets via Nano Banana",
-            "agy --skill image-generator",
-            true,
-        )];
-
-        let ok_res = execute_harness_command(
-            backend.as_ref(),
-            &commands,
-            &agent_id,
-            "nano-banana",
-            Some("--aspect 16:9"),
-            None,
-        )
-        .await?;
-        assert_eq!(ok_res.command, "/nano-banana");
-        assert_eq!(ok_res.harness_class, "AntigravityHarness");
-        assert!(!ok_res.live_host_output);
-        assert_eq!(ok_res.exit_code, 0);
-        assert!(ok_res.invoked_cli.contains("--aspect 16:9"));
-        assert!(ok_res.stdout.contains("Nano Banana"));
-
-        let err_res = execute_harness_command(
-            backend.as_ref(),
-            &commands,
-            &agent_id,
-            "/nonexistent",
-            None,
-            None,
-        )
-        .await;
-        assert!(matches!(err_res, Err(ContractError::InvalidInput(_))));
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    #[cfg(unix)]
-    async fn probes_live_binary_version_without_hanging() -> Result<(), Box<dyn std::error::Error>>
-    {
-        use std::os::unix::fs::PermissionsExt;
-        use tempfile::TempDir;
-
-        let dir = TempDir::new()?;
-        let bin_path = dir.path().join("agy");
-        std::fs::write(&bin_path, "#!/bin/sh\necho 'agy 2.4.0-test'\n")?;
-        std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755))?;
-
-        let registry = DefaultHarnessRegistry::default();
-        let backend = registry
-            .get(&HarnessId::new("Antigravity"))
-            .ok_or("Antigravity missing")?;
-        let commands = vec![command_spec(
-            "/status",
-            "Session & Quota Status",
-            "Inspect active Antigravity workspace, model, and subscription status",
-            "agy status",
-            true,
-        )];
-        let res = execute_harness_command(
-            backend.as_ref(),
-            &commands,
-            &AgentId::new("agt_cli_antigravity"),
-            "/status",
-            None,
-            Some(&bin_path),
-        )
-        .await?;
-
-        assert!(res.live_host_output);
-        assert_eq!(res.exit_code, 0);
-        assert!(res.stdout.contains("agy 2.4.0-test"));
-
-        Ok(())
     }
 
     #[test]

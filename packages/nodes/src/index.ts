@@ -76,7 +76,7 @@ export {
   getHarnessClassNameForProvider,
   getOutputKindBadgeStyle,
   isAgentCliMissing,
-  runFallbackHarnessCommand,
+  isRunnableHarnessCommand,
 } from './agentHelpers';
 export type {
   AgentCategoryMeta,

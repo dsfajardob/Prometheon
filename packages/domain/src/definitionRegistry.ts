@@ -1043,7 +1043,6 @@ function harnessCommandDefToSpec(
           ? `${binaryName} ${cmdArgs.join(' ')}`
           : binaryName
         : cmd.command,
-    supports_inline_run: cmdArgs !== null,
     ...(cmd.args !== undefined ? { args: cmdArgs !== null ? [...cmdArgs] : null } : {}),
     ...(cmd.output_parser !== undefined ? { output_parser: cmd.output_parser } : {}),
   };

@@ -11,6 +11,8 @@ pub mod classes;
 #[forbid(unsafe_code)]
 pub mod coalescer;
 #[forbid(unsafe_code)]
+pub mod command_runner;
+#[forbid(unsafe_code)]
 pub mod parser;
 pub mod platform;
 pub mod provider_detect;
@@ -21,7 +23,10 @@ pub mod runner;
 
 pub use classes::{
     AntigravityHarness, ClaudeCodeHarness, CodexHarness, HermesHarness, OpenCodeHarness, PiHarness,
-    execute_harness_command,
+};
+pub use command_runner::{
+    DEFAULT_COMMAND_TIMEOUT, MAX_COMMAND_STREAM_BYTES, RunHarnessCommandError,
+    build_command_report, run_harness_command,
 };
 pub use registry::{
     DefaultHarnessRegistry, find_harness_by_binary, harness_commands_to_specs, known_harness_ids,

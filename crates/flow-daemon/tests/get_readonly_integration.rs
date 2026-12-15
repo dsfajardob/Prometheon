@@ -28,7 +28,7 @@ use flow_contracts::{
     default_ports_for_kind,
 };
 use flow_daemon::{
-    DaemonConfig, PersistingAssetStore, RunningDaemon, WorkspaceDb,
+    DaemonConfig, PersistingAssetStore, RunningDaemon, WorkspaceDb, WorkspaceLookup,
     agent_configs::agent_config_path, flow_configs::flow_config_path, start_daemon_with_detector,
 };
 use flow_harnesses::HostCliProviderDetector;
@@ -357,9 +357,22 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     )
     .await?;
 
-    // Close all cached workspace stores before the GET audit, then seed an asset and an expired
-    // worktree lease offline so the first GET must open an uncached existing store via `lookup()`
-    // and would fail if `lookup()` pruned leases or spawned `git worktree remove`.
+    // Wait for the setup run's background cleanup to finish and close all cached workspace stores
+    // before the GET audit, then seed an asset and an expired worktree lease offline so the first
+    // GET must open an uncached existing store via `lookup()` and would fail if `lookup()` pruned
+    // leases or spawned `git worktree remove`.
+    for _ in 0..50 {
+        if daemon
+            .state()
+            .run_manager
+            .evict_workspace(&project.root_path)
+            .await
+            .is_ok()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     daemon.state().workspaces.close_all().await;
     let project_paths = WorkspacePaths::of(&project.root_path);
     let seed_db = WorkspaceDb::connect(&project_paths.store_db).await?;
@@ -615,6 +628,20 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             std::fs::read_to_string(spy_log)
         );
     }
+
+    let WorkspaceLookup::Open(project_store) =
+        daemon.state().workspaces.lookup(&project.root_path).await?
+    else {
+        return Err("expected project workspace store to be open after GET audit".into());
+    };
+    let stale_lease_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM worktree_leases WHERE id = 'lease_stale'")
+            .fetch_one(project_store.db().pool())
+            .await?;
+    assert_eq!(
+        stale_lease_count, 1,
+        "GET routes must not prune expired worktree leases"
+    );
 
     // POST counterparts check writability and refresh providers explicitly.
     let (st, checked): (_, CheckDirectoryResponse) = send_json(

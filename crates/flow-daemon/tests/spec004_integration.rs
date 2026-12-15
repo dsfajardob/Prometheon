@@ -19,9 +19,10 @@ use axum::{
 use flow_contracts::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentProfile,
     AgentRuntimeConfig, AgentUiMetadata, ApiErrorEnvelope, CliProviderDetector,
-    CreateAgentProfileRequest, DetectedProvider, EffortId, ExecuteHarnessCommandRequest,
-    ExecuteHarnessCommandResponse, FlowGraph, HarnessClassDescriptor, HarnessId, HarnessRegistry,
-    InvocationBudgets, OutputContract, OutputKind, ToolPermissions, UpdateAgentProfileRequest,
+    CreateAgentProfileRequest, DetectedProvider, EffortId, FlowGraph, HarnessClassDescriptor,
+    HarnessCommandReport, HarnessId, HarnessRegistry, HarnessReportSection, InvocationBudgets,
+    OutputContract, OutputKind, RunHarnessCommandRequest, ToolPermissions,
+    UpdateAgentProfileRequest,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, agent_configs::agent_config_path, start_daemon,
@@ -37,7 +38,7 @@ const MAX_TEST_BODY_BYTES: usize = 16 * 1024 * 1024;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 struct ConfigurableProviderDetector {
-    agy_path: Option<PathBuf>,
+    bin_dir: Option<PathBuf>,
 }
 
 #[async_trait]
@@ -47,25 +48,26 @@ impl CliProviderDetector for ConfigurableProviderDetector {
             .descriptors()
             .into_iter()
             .map(|desc| {
-                let resolved_path = if desc.harness_id.as_str() == "Antigravity" {
-                    self.agy_path.clone().or_else(|| {
+                let (installed, resolved_path) = match &self.bin_dir {
+                    Some(dir) => {
+                        let candidate = dir.join(&desc.binary_name);
+                        let exists = candidate.is_file();
+                        (exists, exists.then_some(candidate))
+                    }
+                    None => (
+                        true,
                         Some(PathBuf::from(format!(
                             "/usr/local/bin/{}",
                             desc.binary_name
-                        )))
-                    })
-                } else {
-                    Some(PathBuf::from(format!(
-                        "/usr/local/bin/{}",
-                        desc.binary_name
-                    )))
+                        ))),
+                    ),
                 };
                 DetectedProvider {
                     id: desc.harness_id,
                     display_name: desc.display_name,
                     binary_name: desc.binary_name,
-                    installed: true,
-                    version: Some("1.0.0-stub".to_owned()),
+                    installed,
+                    version: installed.then(|| "1.0.0-stub".to_owned()),
                     resolved_path,
                     catalog_models: Vec::new(),
                 }
@@ -80,7 +82,7 @@ fn nz(value: u32) -> NonZeroU32 {
 
 async fn start_spec004_daemon(
     data_dir: &Path,
-    agy_path: Option<PathBuf>,
+    bin_dir: Option<PathBuf>,
 ) -> TestResult<RunningDaemon> {
     let daemon = start_daemon_with_detector(
         DaemonConfig {
@@ -91,7 +93,7 @@ async fn start_spec004_daemon(
             static_dir: None,
             allowed_origins: Vec::new(),
         },
-        Arc::new(ConfigurableProviderDetector { agy_path }),
+        Arc::new(ConfigurableProviderDetector { bin_dir }),
     )
     .await?;
     Ok(daemon)
@@ -484,65 +486,99 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
 
 #[tokio::test]
 #[cfg(unix)]
-async fn executes_personalized_slash_commands_and_rejects_unknown_command_with_422() -> TestResult {
+async fn harness_commands_route_runs_fake_cli_and_refuses_unlisted_or_interactive_commands()
+-> TestResult {
     use std::os::unix::fs::PermissionsExt;
 
     let data_dir = TempDir::new()?;
     let bin_dir = TempDir::new()?;
-    let fake_agy = bin_dir.path().join("agy");
-    std::fs::write(&fake_agy, "#!/bin/sh\necho 'agy 2.5.0-fake'\n")?;
-    std::fs::set_permissions(&fake_agy, std::fs::Permissions::from_mode(0o755))?;
+    let fake_script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-cli-provider.mjs");
+    let expected_agy_raw = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/command-output/agy-usage.txt"),
+    )?;
 
-    let daemon = start_spec004_daemon(data_dir.path(), Some(fake_agy)).await?;
+    let shim = bin_dir.path().join("agy");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/usr/bin/env sh\nexec node '{}' --provider 'agy' \"$@\"\n",
+            fake_script.display()
+        ),
+    )?;
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))?;
 
-    let (seed_status, _): (_, Vec<AgentProfile>) =
-        send_json(&daemon, Method::POST, "/api/agents/seed-defaults", None).await?;
-    assert_eq!(seed_status, StatusCode::OK);
+    let daemon = start_spec004_daemon(data_dir.path(), Some(bin_dir.path().to_path_buf())).await?;
 
-    for cmd in ["/status", "/usage", "/nano-banana"] {
-        let (cmd_status, resp): (_, ExecuteHarnessCommandResponse) = send_json(
+    // 1. Listed runnable command -> structured meters + raw fixture output.
+    let (usage_status, usage_report): (_, HarnessCommandReport) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/harnesses/Antigravity/commands",
+        Some(serde_json::to_value(RunHarnessCommandRequest {
+            command: "/usage".to_owned(),
+        })?),
+    )
+    .await?;
+    assert_eq!(usage_status, StatusCode::OK);
+    assert_eq!(usage_report.harness_id, HarnessId::new("Antigravity"));
+    assert_eq!(usage_report.command, "/usage");
+    assert_eq!(usage_report.invoked, "agy usage");
+    assert_eq!(usage_report.exit_code, Some(0));
+    assert!(!usage_report.timed_out);
+    assert_eq!(usage_report.raw, expected_agy_raw);
+    assert!(matches!(
+        usage_report.sections.as_slice(),
+        [HarnessReportSection::Meters { meters, .. }] if meters.len() == 4
+    ));
+
+    // 2. Refused cases: unlisted command, commands without args (interactive only), unknown harness.
+    let refused_cases = [
+        (
+            "/api/harnesses/Antigravity/commands",
+            "/nonexistent",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("unlisted_command"),
+        ),
+        (
+            "/api/harnesses/Antigravity/commands",
+            "/status",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("interactive_only"),
+        ),
+        (
+            "/api/harnesses/ClaudeCode/commands",
+            "/mcp",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("interactive_only"),
+        ),
+        (
+            "/api/harnesses/MysteryCli/commands",
+            "/usage",
+            StatusCode::NOT_FOUND,
+            None,
+        ),
+    ];
+    for (uri, command, expected_status, expected_code) in refused_cases {
+        let (status, err): (_, ApiErrorEnvelope) = send_json(
             &daemon,
             Method::POST,
-            "/api/agents/agt_cli_antigravity/commands",
-            Some(serde_json::to_value(ExecuteHarnessCommandRequest {
-                command: cmd.to_owned(),
-                extra_args: None,
+            uri,
+            Some(serde_json::to_value(RunHarnessCommandRequest {
+                command: command.to_owned(),
             })?),
         )
         .await?;
-        assert_eq!(cmd_status, StatusCode::OK);
-        assert_eq!(resp.command, cmd);
-        assert_eq!(resp.harness_class, "AntigravityHarness");
-        assert!(resp.live_host_output);
-        assert!(resp.stdout.contains("agy 2.5.0-fake"));
+        assert_eq!(status, expected_status, "unexpected status for {uri} {command}");
+        if let Some(code) = expected_code {
+            assert!(
+                err.fields.iter().any(|f| f.code == code),
+                "expected code '{code}' in {:?}",
+                err.fields
+            );
+        }
     }
-
-    // Unknown command returns 422.
-    let (bad_status, bad_err): (_, ApiErrorEnvelope) = send_json(
-        &daemon,
-        Method::POST,
-        "/api/agents/agt_cli_antigravity/commands",
-        Some(serde_json::to_value(ExecuteHarnessCommandRequest {
-            command: "/nonexistent".to_owned(),
-            extra_args: None,
-        })?),
-    )
-    .await?;
-    assert_eq!(bad_status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(bad_err.fields.iter().any(|f| f.field == "command"));
-
-    // Missing agent returns 404.
-    let (missing_status, _): (_, ApiErrorEnvelope) = send_json(
-        &daemon,
-        Method::POST,
-        "/api/agents/agt_missing/commands",
-        Some(serde_json::to_value(ExecuteHarnessCommandRequest {
-            command: "/status".to_owned(),
-            extra_args: None,
-        })?),
-    )
-    .await?;
-    assert_eq!(missing_status, StatusCode::NOT_FOUND);
 
     daemon.shutdown().await;
     Ok(())
