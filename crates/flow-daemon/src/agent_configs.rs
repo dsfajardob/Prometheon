@@ -21,7 +21,7 @@ use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, DetectedProvider, FieldValidationError,
     FlowConfigFile, FlowEngineBackend, FlowGraph, HarnessCommandReport, HarnessDescriptor,
     HarnessDetection, HarnessId, HarnessOverview, HarnessRegistry, InvocationPreview,
-    InvocationPreviewRequest, LoginState, OutputContract, RunHarnessCommandRequest, now_utc_ms,
+    InvocationPreviewRequest, LoginState, RunHarnessCommandRequest, now_utc_ms,
 };
 use flow_engine::TurnRoundFlowEngine;
 use flow_harnesses::{
@@ -33,9 +33,10 @@ use tokio::io::AsyncWriteExt;
 use crate::{
     db::DaemonDb,
     definitions::{
-        build_harness_registry, definition_sort_key, detect_secret_pattern,
-        load_agent_definition_entries_from, load_flow_definition_entries_from, parse_json_defs,
-        scan_json_defs,
+        build_harness_registry, definition_sort_key, find_secret_in_json, find_secret_in_value,
+        format_secret_rejection, load_agent_definition_entries_from,
+        load_flow_definition_entries_from, parse_json_defs, scan_json_defs,
+        validate_cli_flag_safe_id, validate_flow_config_override_cli_ids,
     },
     error::{DaemonError, Spec002ApiError},
     flow_configs::detect_raw_command_nodes_in_json,
@@ -172,82 +173,24 @@ pub fn build_agent_config_file(
 }
 
 fn check_agent_config_secrets(cfg: &AgentConfigFile) -> Result<(), String> {
-    let mut fields: Vec<(&str, &str)> = vec![
-        ("agent_id", cfg.agent_id.as_str()),
-        ("name", cfg.name.as_str()),
-        ("role", cfg.role.as_str()),
-        ("harness_class", cfg.harness_class.as_str()),
-        ("model", cfg.model.as_str()),
-        ("system_prompt", cfg.system_prompt.as_str()),
-        ("main_prompt", cfg.main_prompt.as_str()),
-    ];
-
-    if let Some(ref glyph) = cfg.icon_glyph {
-        fields.push(("icon_glyph", glyph.as_str()));
+    if let Some((field, pattern)) = find_secret_in_value(cfg) {
+        return Err(format_secret_rejection(&field, pattern));
     }
-    if let Some(ref color) = cfg.icon_color {
-        fields.push(("icon_color", color.as_str()));
-    }
+    Ok(())
+}
 
-    match &cfg.output_contract {
-        OutputContract::Any | OutputContract::Verdict => {}
-        OutputContract::Code { check_command } => {
-            if let Some(cmd) = check_command {
-                fields.push(("output_contract.check_command", cmd.as_str()));
-            }
-        }
-        OutputContract::Text { expected_files } => {
-            for f in expected_files {
-                fields.push(("output_contract.expected_files", f.as_str()));
-            }
-        }
-        OutputContract::Asset { accepted_mimes } => {
-            for m in accepted_mimes {
-                fields.push(("output_contract.accepted_mimes", m.as_str()));
-            }
-        }
-        OutputContract::Cards { placeholder_note } => {
-            if let Some(note) = placeholder_note {
-                fields.push(("output_contract.placeholder_note", note.as_str()));
-            }
-        }
-        OutputContract::Data { json_schema } => {
-            if let Some(schema) = json_schema {
-                let schema_text = schema.to_string();
-                if let Some(pattern) = detect_secret_pattern(&schema_text) {
-                    return Err(format!(
-                        "Agent config '{}' contains forbidden secret/API-key pattern ({pattern}) in 'output_contract.json_schema'; Prometheon enforces a zero-credential policy",
-                        cfg.agent_id
-                    ));
-                }
-            }
+fn check_agent_profile_cli_ids(profile: &AgentProfile) -> Result<(), String> {
+    if let AgentRuntimeConfig::CliHarness { model, effort, .. } = &profile.runtime {
+        validate_cli_flag_safe_id("runtime.model", model)?;
+        if let Some(eff) = effort {
+            validate_cli_flag_safe_id("runtime.effort", eff.as_str())?;
         }
     }
-
-    for (field, value) in fields {
-        if let Some(pattern) = detect_secret_pattern(value) {
-            return Err(format!(
-                "Agent config '{}' contains forbidden secret/API-key pattern ({pattern}) in '{field}'; Prometheon enforces a zero-credential policy",
-                cfg.agent_id
-            ));
+    if let Some(meta) = &profile.ui_meta {
+        for (idx, fb) in meta.fallback_models.iter().enumerate() {
+            validate_cli_flag_safe_id(&format!("ui_meta.fallback_models[{idx}]"), fb)?;
         }
     }
-
-    for list in [
-        &cfg.fallback_models,
-        &cfg.capabilities,
-        &cfg.tools.library_item_ids,
-    ] {
-        for item in list {
-            if let Some(pattern) = detect_secret_pattern(item) {
-                return Err(format!(
-                    "Agent config '{}' contains forbidden secret/API-key pattern ({pattern}); Prometheon enforces a zero-credential policy",
-                    cfg.agent_id
-                ));
-            }
-        }
-    }
-
     Ok(())
 }
 
@@ -276,9 +219,16 @@ pub fn agent_profile_from_config_file(
         return Err("agent config 'role' must not be empty".to_owned());
     }
 
+    validate_cli_flag_safe_id("model", &cfg.model)?;
     let trimmed_model = cfg.model.trim();
     if trimmed_model.is_empty() {
         return Err("agent config 'model' must not be empty".to_owned());
+    }
+    if let Some(ref effort) = cfg.effort {
+        validate_cli_flag_safe_id("effort", effort.as_str())?;
+    }
+    for (idx, fb) in cfg.fallback_models.iter().enumerate() {
+        validate_cli_flag_safe_id(&format!("fallback_models[{idx}]"), fb)?;
     }
 
     let Some(backend) = registry.get(&cfg.provider) else {
@@ -387,6 +337,14 @@ pub async fn sync_agent_config_file_on_disk(
     registry: &dyn HarnessRegistry,
 ) -> std::io::Result<Option<PathBuf>> {
     let _ = validate_safe_agent_id(&profile.id)?;
+    if let Some((field, pattern)) = find_secret_in_value(profile) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format_secret_rejection(&field, pattern),
+        ));
+    }
+    check_agent_profile_cli_ids(profile)
+        .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
     let path = agent_config_path(data_dir, &profile.id);
 
     let Some(config) = build_agent_config_file(profile, registry) else {
@@ -397,6 +355,9 @@ pub async fn sync_agent_config_file_on_disk(
         }
         return Ok(None);
     };
+
+    check_agent_config_secrets(&config)
+        .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
 
     let pretty = serde_json::to_string_pretty(&config)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
@@ -713,6 +674,7 @@ pub fn preconfigured_flow_template_configs_from(
             }
             let mut config: FlowConfigFile =
                 serde_json::from_value(raw_value).map_err(|err| err.to_string())?;
+            validate_flow_config_override_cli_ids(&config)?;
             config.is_template = true;
             engine
                 .compile_config_to_graph(&config)
@@ -826,15 +788,16 @@ async fn import_agent_config(
     State(state): State<AppState>,
     Json(raw_value): Json<serde_json::Value>,
 ) -> Result<(StatusCode, Json<AgentProfile>), Spec002ApiError> {
-    let raw_text = serde_json::to_string(&raw_value)
-        .map_err(|err| Spec002ApiError::unprocessable(err.to_string(), Vec::new()))?;
-    if let Some(pattern) = detect_secret_pattern(&raw_text) {
-        let message =
-            format!("Agent import rejected: forbidden secret/API-key pattern ({pattern}) detected");
+    if let Some((field, pattern)) = find_secret_in_json(&raw_value) {
+        let message = format_secret_rejection(&field, pattern);
         return Err(Spec002ApiError::unprocessable(
             message.clone(),
             vec![FieldValidationError {
-                field: "config".to_owned(),
+                field: if field.is_empty() {
+                    "config".to_owned()
+                } else {
+                    field
+                },
                 code: "forbidden_secret".to_owned(),
                 message,
             }],
@@ -1018,7 +981,7 @@ async fn run_harness_command_handler(
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::{EffortId, FlowGateRole, FlowNode, NodeKind};
+    use flow_contracts::{EffortId, FlowGateRole, FlowNode, NodeKind, OutputContract};
     use flow_engine::validate_flow;
     use tempfile::TempDir;
 

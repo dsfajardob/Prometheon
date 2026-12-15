@@ -21,15 +21,16 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, AssetKind, AssetStore, CatalogModel, CheckDirectoryRequest,
+    AgentProfile, ApiErrorEnvelope, AssetKind, AssetStore, CatalogModel, CheckDirectoryRequest,
     CheckDirectoryResponse, CliProviderDetector, DetectedProvider, FlowGraph, FlowId, FlowNode,
     FlowValue, GitSnapshot, HarnessDefinitionFile, NodeId, NodeKind, NodePosition, Project,
     ProjectSpecDetail, RunDetailsResponse, RunStatus, Session, StartRunResponse, WorkspacePaths,
     default_ports_for_kind,
 };
 use flow_daemon::{
-    DaemonConfig, PersistingAssetStore, RunningDaemon, WorkspaceDb, WorkspaceLookup,
-    agent_configs::agent_config_path, flow_configs::flow_config_path, start_daemon_with_detector,
+    DaemonConfig, LOCK_OWNER_FILE_NAME, PersistingAssetStore, RunningDaemon, WorkspaceDb,
+    WorkspaceLookup, acquire_dir_lock, agent_configs::agent_config_path,
+    flow_configs::flow_config_path, start_daemon_with_detector,
 };
 use flow_harnesses::HostCliProviderDetector;
 use serde::de::DeserializeOwned;
@@ -642,6 +643,15 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         stale_lease_count, 1,
         "GET routes must not prune expired worktree leases"
     );
+    assert!(
+        !project_store.is_writable(),
+        "GET routes must open existing workspace stores read-only"
+    );
+    assert!(
+        !project_paths.root.join(LOCK_OWNER_FILE_NAME).exists(),
+        "GET routes must not create a workspace lock owner file"
+    );
+    drop(acquire_dir_lock(&project_paths.root)?);
 
     // POST counterparts check writability and refresh providers explicitly.
     let (st, checked): (_, CheckDirectoryResponse) = send_json(
@@ -675,5 +685,74 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     );
 
     daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_schema_store_is_unavailable_and_byte_identical_on_get_until_write_upgrades()
+-> TestResult {
+    use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
+
+    let tmp = TempDir::new()?;
+    let (data_dir, legacy_ws) = (tmp.path().join("data"), tmp.path().join("legacy-ws"));
+    tokio::fs::create_dir_all(&legacy_ws).await?;
+    let detector = Arc::new(CountingDetector {
+        inner: HostCliProviderDetector::new(),
+        calls: Arc::new(AtomicUsize::new(0)),
+    });
+    let cfg = DaemonConfig { data_dir: data_dir.clone(), port: 0, max_concurrency: 2, ..DaemonConfig::default() };
+
+    let daemon = start_daemon_with_detector(cfg.clone(), detector.clone()).await?;
+    let (st, proj): (_, Project) = send_json(
+        &daemon, Method::POST, "/api/projects",
+        Some(json!({ "name": "Legacy", "description": "", "root_path": legacy_ws })),
+    ).await?;
+    assert_eq!(st, StatusCode::CREATED);
+    daemon.shutdown().await;
+
+    // Replace store.db with an older schema (missing `events`, `result_branches_json`, and old node_runs PK).
+    let paths = WorkspacePaths::of(&proj.root_path);
+    for file in [&paths.store_db, &paths.root.join("store.db-wal"), &paths.root.join("store.db-shm"), &paths.root.join(LOCK_OWNER_FILE_NAME)] {
+        let _ = tokio::fs::remove_file(file).await;
+    }
+    let legacy_pool = SqlitePool::connect_with(
+        SqliteConnectOptions::new().filename(&paths.store_db).create_if_missing(true),
+    ).await?;
+    sqlx::raw_sql(
+        "CREATE TABLE runs (id TEXT PRIMARY KEY, flow_id TEXT NOT NULL, flow_snapshot_json TEXT NOT NULL, \
+         status TEXT NOT NULL, started_at_ms INTEGER NOT NULL, finished_at_ms INTEGER, \
+         input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, error TEXT); \
+         CREATE TABLE node_runs (run_id TEXT NOT NULL, node_id TEXT NOT NULL, status TEXT NOT NULL, \
+         iteration INTEGER NOT NULL, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, \
+         quota_json TEXT NOT NULL, break_reason_json TEXT, outputs_json TEXT NOT NULL, log_asset_json TEXT, \
+         error TEXT, PRIMARY KEY (run_id, node_id));",
+    ).execute(&legacy_pool).await?;
+    legacy_pool.close().await;
+    let before_bytes = std::fs::read(&paths.store_db)?;
+
+    let restarted = start_daemon_with_detector(cfg, detector).await?;
+    let (p_st, fetched): (_, Project) =
+        send_json(&restarted, Method::GET, &format!("/api/projects/{}", proj.id), None).await?;
+    assert_eq!((p_st, fetched.available), (StatusCode::OK, Some(false)));
+    let (sp_st, sp_err): (_, ApiErrorEnvelope) =
+        send_json(&restarted, Method::GET, &format!("/api/projects/{}/specs", proj.id), None).await?;
+    assert_eq!(sp_st, StatusCode::CONFLICT);
+    assert!(sp_err.fields.iter().any(|f| f.code == "workspace_unavailable"));
+    assert_eq!(std::fs::read(&paths.store_db)?, before_bytes, "GET modified older-schema store.db");
+    assert!(!paths.root.join(LOCK_OWNER_FILE_NAME).exists());
+    drop(acquire_dir_lock(&paths.root)?);
+
+    // First write open acquires the lock and upgrades the schema in place.
+    let (create_st, _): (_, ProjectSpecDetail) = send_json(
+        &restarted, Method::POST, &format!("/api/projects/{}/specs", proj.id),
+        Some(json!({ "title": "Upgraded", "markdown_body": "# OK" })),
+    ).await?;
+    assert_eq!(create_st, StatusCode::CREATED);
+    assert!(paths.root.join(LOCK_OWNER_FILE_NAME).is_file());
+    let (_, after_upgrade): (_, Project) =
+        send_json(&restarted, Method::GET, &format!("/api/projects/{}", proj.id), None).await?;
+    assert_eq!(after_upgrade.available, Some(true));
+
+    restarted.shutdown().await;
     Ok(())
 }

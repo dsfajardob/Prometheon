@@ -1137,7 +1137,7 @@ async fn sync_turn_cards(
     let author_name = {
         let trimmed = req.author_name.trim();
         if trimmed.is_empty() {
-            "PM".to_owned()
+            "Agent".to_owned()
         } else {
             trimmed.to_owned()
         }

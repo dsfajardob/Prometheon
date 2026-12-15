@@ -854,6 +854,12 @@ impl RunManager {
 
         let store_opt = match self.workspaces.lookup(workspace_root).await? {
             WorkspaceLookup::Open(store) => Some(store),
+            WorkspaceLookup::Unavailable(u) if u.reason.contains("schema is older") => Some(
+                self.workspaces
+                    .open(workspace_root)
+                    .await
+                    .map_err(|err| StartRunError::WorkspaceOpen(workspace_root.to_path_buf(), err))?,
+            ),
             WorkspaceLookup::Unavailable(u) => return Err(StartRunError::Spec002(u.into_api_error())),
             WorkspaceLookup::Uninitialized(_) => None,
         };
@@ -1053,16 +1059,16 @@ impl RunManager {
 
         validate_flow(&flow).map_err(DaemonError::Validation)?;
 
-        let store = self
+        let run_id = RunId::new(uuid::Uuid::new_v4().to_string());
+        let (store, run_guard) = self
             .workspaces
-            .open(&workspace.workspace_root)
+            .open_for_run(&workspace.workspace_root, run_id.clone())
             .await
             .map_err(|err| StartRunError::WorkspaceOpen(workspace.workspace_root.clone(), err))?;
         let db = store.db().clone();
         let asset_store = Arc::clone(store.asset_store());
         let worktree_driver = Arc::clone(store.worktree_driver());
 
-        let run_id = RunId::new(uuid::Uuid::new_v4().to_string());
         let started_at_ms = now_unix_ms();
 
         let cancel = CancellationToken::new();
@@ -1142,6 +1148,7 @@ impl RunManager {
 
         tokio::spawn(async move {
             let _done_guard = DoneGuard { done_tx, active };
+            let _run_guard = run_guard;
             let flusher_stop = CancellationToken::new();
             let flusher_handle = sink.spawn_coalesce_flusher(flusher_stop.clone());
 
@@ -1255,7 +1262,17 @@ impl RunManager {
             let Some(store) = self.find_store_with_run(run_id).await? else {
                 return Err(DaemonError::NotFound(format!("run '{run_id}' not found")));
             };
-            sweep_leases_for_run(store.db(), store.worktree_driver().as_ref(), run_id).await;
+            let write_store = if store.is_writable() {
+                store
+            } else {
+                self.workspaces.open(&store.paths().workspace_root).await?
+            };
+            sweep_leases_for_run(
+                write_store.db(),
+                write_store.worktree_driver().as_ref(),
+                run_id,
+            )
+            .await;
             return Ok(CancelRunResponse {
                 run_id: run_id.clone(),
                 cancelled: false,

@@ -11,7 +11,10 @@ use std::{
     sync::Arc,
 };
 
-use flow_contracts::{CatalogModel, HarnessDefinitionFile, HarnessModelDef, HarnessRegistry};
+use flow_contracts::{
+    AgentOverride, CatalogModel, FlowConfigFile, FlowGraph, HarnessDefinitionFile, HarnessModelDef,
+    HarnessRegistry, NodeKind,
+};
 use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
 
@@ -284,23 +287,37 @@ fn validate_harness_definition(def: &HarnessDefinitionFile) -> Result<(), String
         }
     }
 
+    if let Some(ref default_model) = def.default_model {
+        validate_cli_flag_safe_id("default_model", default_model)?;
+    }
+
     let mut seen_models = HashSet::with_capacity(def.models.len());
-    for model in &def.models {
+    for (m_idx, model) in def.models.iter().enumerate() {
+        let model_field = format!("models[{m_idx}].id");
+        validate_cli_flag_safe_id(&model_field, &model.id)?;
         let id = model.id.trim();
         if id.is_empty() || !seen_models.insert(id) || model.label.trim().is_empty() {
             return Err(format!("invalid or duplicate model '{}'", model.id));
         }
         let mut seen_efforts = HashSet::with_capacity(model.efforts.len());
-        if model.efforts.iter().any(|e| {
-            let t = e.as_str().trim();
-            t.is_empty() || !seen_efforts.insert(t)
-        }) {
-            return Err(format!("model '{id}' has invalid or duplicate effort"));
+        for (e_idx, effort) in model.efforts.iter().enumerate() {
+            validate_cli_flag_safe_id(
+                &format!("models[{m_idx}].efforts[{e_idx}]"),
+                effort.as_str(),
+            )?;
+            let t = effort.as_str().trim();
+            if t.is_empty() || !seen_efforts.insert(t) {
+                return Err(format!("model '{id}' has invalid or duplicate effort"));
+            }
         }
-        if let Some(default_effort) = &model.default_effort
-            && !model.efforts.iter().any(|e| e == default_effort)
-        {
-            return Err(format!("model '{id}' default_effort is not in efforts"));
+        if let Some(default_effort) = &model.default_effort {
+            validate_cli_flag_safe_id(
+                &format!("models[{m_idx}].default_effort"),
+                default_effort.as_str(),
+            )?;
+            if !model.efforts.iter().any(|e| e == default_effort) {
+                return Err(format!("model '{id}' default_effort is not in efforts"));
+            }
         }
         if let Some(p) = &model.price_per_mtok
             && (!p.input.is_finite()
@@ -539,6 +556,89 @@ pub fn detect_secret_pattern(text: &str) -> Option<&'static str> {
     }
 
     None
+}
+
+/// Walks every object key and string leaf of `value`, returning the first dotted field path and
+/// matched secret pattern disallowed by the zero-credential policy.
+#[must_use]
+pub fn find_secret_in_json(value: &serde_json::Value) -> Option<(String, &'static str)> {
+    fn visit(value: &serde_json::Value, path: &str) -> Option<(String, &'static str)> {
+        match value {
+            serde_json::Value::String(text) => {
+                detect_secret_pattern(text).map(|pat| (path.to_owned(), pat))
+            }
+            serde_json::Value::Array(items) => items.iter().enumerate().find_map(|(idx, item)| {
+                let child = if path.is_empty() { format!("[{idx}]") } else { format!("{path}[{idx}]") };
+                visit(item, &child)
+            }),
+            serde_json::Value::Object(map) => map.iter().find_map(|(key, val)| {
+                let child = if path.is_empty() { key.clone() } else { format!("{path}.{key}") };
+                detect_secret_pattern(key)
+                    .map(|pat| (child.clone(), pat))
+                    .or_else(|| visit(val, &child))
+            }),
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+                None
+            }
+        }
+    }
+    visit(value, "")
+}
+
+/// Checks every serialized text field of `value` for forbidden secret/API-key patterns.
+pub fn find_secret_in_value<T: serde::Serialize>(value: &T) -> Option<(String, &'static str)> {
+    serde_json::to_value(value).ok().and_then(|v| find_secret_in_json(&v))
+}
+
+/// Formats a consistent zero-credential rejection message naming `field`.
+#[must_use]
+pub fn format_secret_rejection(field: &str, pattern: &str) -> String {
+    let label = if field.is_empty() { "payload" } else { field };
+    format!(
+        "Field '{label}' contains forbidden secret/API-key pattern ({pattern}); Prometheon enforces a zero-credential policy"
+    )
+}
+
+/// Refuses model or effort identifiers starting with `-` or containing whitespace (D-058).
+pub fn validate_cli_flag_safe_id(field: &str, raw: &str) -> Result<(), String> {
+    if raw.starts_with('-') || raw.chars().any(char::is_whitespace) {
+        return Err(format!("Field '{field}' must not start with '-' or contain whitespace"));
+    }
+    Ok(())
+}
+
+/// Validates model, effort, and fallback model IDs inside an [`AgentOverride`] (D-058).
+pub fn validate_agent_override_cli_ids(prefix: &str, ov: &AgentOverride) -> Result<(), String> {
+    if let Some(ref model) = ov.model {
+        validate_cli_flag_safe_id(&format!("{prefix}.model"), model)?;
+    }
+    if let Some(ref effort) = ov.effort {
+        validate_cli_flag_safe_id(&format!("{prefix}.effort"), effort.as_str())?;
+    }
+    for (idx, fb) in ov.fallback_models.iter().flatten().enumerate() {
+        validate_cli_flag_safe_id(&format!("{prefix}.fallback_models[{idx}]"), fb)?;
+    }
+    Ok(())
+}
+
+/// Validates every agent node override's model/effort IDs in a [`FlowConfigFile`] (D-058).
+pub fn validate_flow_config_override_cli_ids(config: &FlowConfigFile) -> Result<(), String> {
+    for (idx, agent) in config.agents.iter().enumerate() {
+        if let Some(ref ov) = agent.overrides {
+            validate_agent_override_cli_ids(&format!("agents[{idx}].overrides"), ov)?;
+        }
+    }
+    Ok(())
+}
+
+/// Validates every agent node override's model/effort IDs in a [`FlowGraph`] (D-058).
+pub fn validate_flow_graph_override_cli_ids(graph: &FlowGraph) -> Result<(), String> {
+    for (idx, node) in graph.nodes.iter().enumerate() {
+        if let NodeKind::Agent { overrides: Some(ref ov), .. } = node.kind {
+            validate_agent_override_cli_ids(&format!("nodes[{idx}].overrides"), ov)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

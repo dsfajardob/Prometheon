@@ -38,6 +38,9 @@ use tower_http::{
 use crate::{
     agent_configs::harness_templates_router,
     db::DaemonDb,
+    definitions::{
+        find_secret_in_value, format_secret_rejection, validate_flow_graph_override_cli_ids,
+    },
     error::DaemonError,
     event_store::{WorkspaceEventStore, event_matches_filter},
     flow_configs::{delete_flow_handler, flow_configs_router, sync_flow_config_file_on_disk},
@@ -619,6 +622,15 @@ async fn put_flow(
             "normalizing FlowGraph.id to match PUT path parameter"
         );
         graph.id = path_flow_id;
+    }
+
+    if let Some((field, pattern)) = find_secret_in_value(&graph) {
+        return Err(DaemonError::Unprocessable(format_secret_rejection(
+            &field, pattern,
+        )));
+    }
+    if let Err(message) = validate_flow_graph_override_cli_ids(&graph) {
+        return Err(DaemonError::Unprocessable(message));
     }
 
     if let Err(errors) = validate_authored_flow(&graph) {

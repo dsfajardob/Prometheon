@@ -18,14 +18,14 @@ use axum::{
     routing::{get, post, put},
 };
 use flow_contracts::{
-    AgentId, AgentProfile, AgentRuntimeConfig, CopySpecToProjectRequest, CopySpecToProjectResponse,
-    CreateAgentProfileRequest, CreateProjectRequest, CreateProjectSpecRequest,
-    DEFAULT_CORE_INSTRUCTION, DetectedProvider, FieldValidationError, FlowConfigFile, FlowTemplate,
-    FlowTemplateId, FolderAccessMode, LinkedFolder, Project, ProjectFlowBinding, ProjectFlowView,
-    ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion,
-    RunProjectFlowRequest, SpecId, StartRunResponse, UpdateAgentProfileRequest,
-    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
-    generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
+    AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, CopySpecToProjectRequest,
+    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
+    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider, FieldValidationError,
+    FlowConfigFile, FlowTemplate, FlowTemplateId, FolderAccessMode, LinkedFolder, Project,
+    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
+    ProjectSpecSummary, ProjectSpecVersion, RunProjectFlowRequest, SpecId, StartRunResponse,
+    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
+    UpdateProjectSpecRequest, generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
 };
 use flow_engine::{
     evaluate_flow_binding, flow_template_from_config, validate_agent_profile_fields,
@@ -35,7 +35,10 @@ use serde::Deserialize;
 
 use crate::{
     agent_configs::{delete_agent_config_file_on_disk, sync_agent_config_file_on_disk},
-    definitions::harness_model_to_catalog_model,
+    definitions::{
+        find_secret_in_value, format_secret_rejection, harness_model_to_catalog_model,
+        validate_cli_flag_safe_id,
+    },
     error::{DaemonError, Spec002ApiError},
     flow_configs::list_valid_flow_configs,
     folder_probe::{
@@ -1206,38 +1209,89 @@ async fn list_agents(
     Ok(Json(agents))
 }
 
+fn append_agent_security_errors<T: serde::Serialize>(
+    payload: &T,
+    runtime: &AgentRuntimeConfig,
+    ui_meta: Option<&AgentUiMetadata>,
+    errors: &mut Vec<FieldValidationError>,
+) {
+    if let Some((field, pattern)) = find_secret_in_value(payload) {
+        let message = format_secret_rejection(&field, pattern);
+        errors.push(FieldValidationError {
+            field: if field.is_empty() { "payload".to_owned() } else { field },
+            code: "forbidden_secret".to_owned(),
+            message,
+        });
+    }
+    let mut check_cli_id = |field: String, raw: &str| {
+        if let Err(message) = validate_cli_flag_safe_id(&field, raw) {
+            errors.push(FieldValidationError { field, code: "invalid_cli_id".to_owned(), message });
+        }
+    };
+    if let AgentRuntimeConfig::CliHarness { model, effort, .. } = runtime {
+        if !model.trim().is_empty() {
+            check_cli_id("runtime.model".to_owned(), model);
+        }
+        if let Some(eff) = effort {
+            check_cli_id("runtime.effort".to_owned(), eff.as_str());
+        }
+    }
+    if let Some(meta) = ui_meta {
+        for (idx, fb) in meta.fallback_models.iter().enumerate() {
+            check_cli_id(format!("ui_meta.fallback_models[{idx}]"), fb);
+        }
+    }
+}
+
+fn agent_validation_error(errors: Vec<FieldValidationError>) -> Spec002ApiError {
+    let detail = if errors.len() == 1 {
+        errors[0].message.clone()
+    } else {
+        "Agent profile validation failed".to_owned()
+    };
+    Spec002ApiError::unprocessable(detail, errors)
+}
+
 async fn create_agent(
     State(state): State<AppState>,
     Json(req): Json<CreateAgentProfileRequest>,
 ) -> Result<(StatusCode, Json<AgentProfile>), Spec002ApiError> {
-    let target_store = match &req.project_id {
+    let target_entry = match &req.project_id {
         Some(project_id) => {
             let Some(entry) = state.db.get_workspace(project_id).await? else {
                 return Err(Spec002ApiError::not_found(format!(
                     "Project '{project_id}' not found"
                 )));
             };
-            Some(open_project_store_for_write(&state, &entry.root_path).await?)
+            Some(entry)
         }
         None => None,
     };
 
     let detected_providers =
         apply_harness_catalog(&state, resolve_providers_for_mutation(&state).await);
-    let validation_errors = validate_agent_profile_fields(
+    let mut validation_errors = validate_agent_profile_fields(
         &req.name,
         &req.role,
         &req.runtime,
         &req.output_contract,
         &detected_providers,
     );
+    append_agent_security_errors(
+        &req,
+        &req.runtime,
+        req.ui_meta.as_ref(),
+        &mut validation_errors,
+    );
 
     if !validation_errors.is_empty() {
-        return Err(Spec002ApiError::unprocessable(
-            "Agent profile validation failed",
-            validation_errors,
-        ));
+        return Err(agent_validation_error(validation_errors));
     }
+
+    let target_store = match target_entry {
+        Some(entry) => Some(open_project_store_for_write(&state, &entry.root_path).await?),
+        None => None,
+    };
 
     let now = now_utc_ms();
     let profile = AgentProfile {
@@ -1290,27 +1344,30 @@ async fn update_agent(
     let (entry_opt, existing) = find_agent_location(&state, &agent_id)
         .await?
         .into_write_result(format!("Agent '{agent_id}' not found"))?;
-    let store_opt = match entry_opt {
-        Some(entry) => Some(open_project_store_for_write(&state, &entry.root_path).await?),
-        None => None,
-    };
-
     let detected_providers =
         apply_harness_catalog(&state, resolve_providers_for_mutation(&state).await);
-    let validation_errors = validate_agent_profile_fields(
+    let mut validation_errors = validate_agent_profile_fields(
         &req.name,
         &req.role,
         &req.runtime,
         &req.output_contract,
         &detected_providers,
     );
+    append_agent_security_errors(
+        &req,
+        &req.runtime,
+        req.ui_meta.as_ref(),
+        &mut validation_errors,
+    );
 
     if !validation_errors.is_empty() {
-        return Err(Spec002ApiError::unprocessable(
-            "Agent profile validation failed",
-            validation_errors,
-        ));
+        return Err(agent_validation_error(validation_errors));
     }
+
+    let store_opt = match entry_opt {
+        Some(entry) => Some(open_project_store_for_write(&state, &entry.root_path).await?),
+        None => None,
+    };
 
     let updated_profile = AgentProfile {
         id: existing.id,

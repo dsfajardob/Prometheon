@@ -26,7 +26,11 @@ use tokio::io::AsyncWriteExt;
 use crate::{
     agent_configs::preconfigured_flow_template_configs_from,
     db::DaemonDb,
-    definitions::{definition_sort_key, detect_secret_pattern, scan_json_defs},
+    definitions::{
+        definition_sort_key, find_secret_in_json, find_secret_in_value, format_secret_rejection,
+        scan_json_defs, validate_flow_config_override_cli_ids,
+        validate_flow_graph_override_cli_ids,
+    },
     error::DaemonError,
     routes::AppState,
 };
@@ -141,7 +145,18 @@ pub async fn sync_flow_config_file_on_disk(
     graph: &FlowGraph,
 ) -> Result<(), DaemonError> {
     let _ = validate_safe_flow_id(&graph.id).map_err(map_safe_id_err)?;
+    if let Some((field, pattern)) = find_secret_in_value(graph) {
+        return Err(DaemonError::Unprocessable(format_secret_rejection(
+            &field, pattern,
+        )));
+    }
+    validate_flow_graph_override_cli_ids(graph).map_err(DaemonError::Unprocessable)?;
     let config = TurnRoundFlowEngine.extract_config_file(graph, false)?;
+    if let Some((field, pattern)) = find_secret_in_value(&config) {
+        return Err(DaemonError::Unprocessable(format_secret_rejection(
+            &field, pattern,
+        )));
+    }
     let path = flow_config_path(data_dir, &graph.id);
     let pretty = serde_json::to_string_pretty(&config)?;
     atomic_write_text(&path, &format!("{pretty}\n")).await?;
@@ -474,6 +489,8 @@ fn validate_flow_config_structure(
         }
     }
 
+    validate_flow_config_override_cli_ids(config).map_err(DaemonError::Unprocessable)?;
+
     Ok(())
 }
 
@@ -686,6 +703,12 @@ pub async fn duplicate_flow_template_on_disk(
         return Err(DaemonError::Validation(raw_errors));
     }
     let mut config: FlowConfigFile = serde_json::from_value(raw_val)?;
+    if let Some((field, pattern)) = find_secret_in_value(&config) {
+        return Err(DaemonError::Unprocessable(format_secret_rejection(
+            &field, pattern,
+        )));
+    }
+    validate_flow_config_override_cli_ids(&config).map_err(DaemonError::Unprocessable)?;
     let copy_id = FlowId::new(generate_prefixed_ulid("tpl"));
     config.flow_id = copy_id.clone();
     config.name = format!("{} Copy", config.name);
@@ -747,11 +770,9 @@ fn validate_and_compile_imported_flow(
     raw_value: serde_json::Value,
     is_template: bool,
 ) -> Result<(FlowConfigFile, FlowGraph), DaemonError> {
-    let raw_text = serde_json::to_string(&raw_value)
-        .map_err(|err| DaemonError::Unprocessable(format!("Invalid JSON payload: {err}")))?;
-    if let Some(pattern) = detect_secret_pattern(&raw_text) {
-        return Err(DaemonError::Unprocessable(format!(
-            "Flow import rejected: forbidden secret/API-key pattern ({pattern}) detected"
+    if let Some((field, pattern)) = find_secret_in_json(&raw_value) {
+        return Err(DaemonError::Unprocessable(format_secret_rejection(
+            &field, pattern,
         )));
     }
 
@@ -869,6 +890,13 @@ async fn duplicate_flow(
         ui_meta.engine_class = Some(TurnRoundFlowEngine.class_name().to_owned());
         ui_meta.config_file_path = Some(format!("{FLOWS_SUBDIR}/{new_id}.json"));
     }
+
+    if let Some((field, pattern)) = find_secret_in_value(&graph) {
+        return Err(DaemonError::Unprocessable(format_secret_rejection(
+            &field, pattern,
+        )));
+    }
+    validate_flow_graph_override_cli_ids(&graph).map_err(DaemonError::Unprocessable)?;
 
     if let Err(errors) = validate_authored_flow(&graph) {
         return Err(DaemonError::Validation(errors));
