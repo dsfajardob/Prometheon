@@ -78,4 +78,8 @@ Read this and `STATUS.md` at the start of every session, then the current epic's
 - A secret is a value, never a variable's bare name; the patterns live in `definitions/secret-patterns.json` and are read by both languages (D-059).
 - User text is never a CLI option; every flag a harness class passes is confirmed against that CLI's help (D-058).
 - A run never touches the user's branches; it publishes `prometheon/run-<8 hex>[/<node>]` (D-057). A flow file names agents by id and never holds a command line (D-051, D-054).
+- Oversized files (over about 800 lines): a task may make a targeted edit there only when its brief names the function and says to read only that function. New routes go into a new module exposing `<name>_router()`, which the orchestrator merges into `routes::build_router` before the dispatch. Anything broader waits for a split task.
+- Branch flow: the orchestrator's contract and pre-wiring commits go on the epic branch and are merged into the feature branch before the next dispatch. A task merges into its feature branch after the fast gate, the orchestrator's look at the diff and, for core types, the engine or storage, one Opus pass. The feature merges into the epic once, after the full gate and one Opus pass.
+- Fix rounds go out with `dispatch.sh <task> --fresh --note …` (a resumed round cost twelve times a fresh one on 2026-12-15).
+- An agent or flow definition file gets no schema version bump and no migration while every new field is optional.
 - Workspace stores: reads open read-only and take no lock; only a write takes the folder lock and upgrades the schema. A GET never changes state and never starts a process.
