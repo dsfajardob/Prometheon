@@ -22,10 +22,18 @@ pub mod run_manager;
 pub mod sessions_db;
 pub mod sessions_routes;
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
+use async_trait::async_trait;
 use axum::Router;
-use flow_contracts::{AssetStore, CliProviderDetector, HarnessAdapter, WorktreeDriver};
+use flow_contracts::{
+    AssetHandle, AssetKind, AssetStore, Blake3Hash, CliProviderDetector, ContractError,
+    ContractResult, HarnessAdapter, NodeId, WorktreeDriver,
+};
 use flow_git_cas::GitWorktreeDriver;
 use flow_harnesses::{HeadlessHarnessAdapter, HostCliProviderDetector};
 use tokio::{net::TcpListener, task::JoinHandle};
@@ -99,7 +107,7 @@ impl RunningDaemon {
         self.router.clone()
     }
 
-    /// Returns a reference to the live [`AppState`] (SQLite DB, CAS, and [`RunManager`]).
+    /// Returns a reference to the live [`AppState`] (SQLite DB, directory lock, and [`RunManager`]).
     #[must_use]
     pub fn state(&self) -> &AppState {
         &self.state
@@ -126,7 +134,58 @@ impl RunningDaemon {
     }
 }
 
-/// Initializes isolated daemon state (`data_dir`, SQLite WAL, CAS, Git worktree lease pruning),
+/// Fail-closed [`AssetStore`] used only by the daemon's lease-maintenance [`GitWorktreeDriver`]
+/// (`prune_expired_leases` and historical `release`), guaranteeing no blob is ever written outside
+/// a workspace's `.prometheon/assets` folder.
+struct UnboundAssetStore;
+
+#[async_trait]
+impl AssetStore for UnboundAssetStore {
+    async fn put_file(
+        &self,
+        _path: &Path,
+        _kind: AssetKind,
+        _mime: &str,
+        _producer: &NodeId,
+    ) -> ContractResult<AssetHandle> {
+        Err(ContractError::Cas(
+            "no workspace asset store is bound for lease maintenance".to_owned(),
+        ))
+    }
+
+    async fn put_bytes(
+        &self,
+        _bytes: &[u8],
+        _filename: &str,
+        _kind: AssetKind,
+        _mime: &str,
+        _producer: &NodeId,
+    ) -> ContractResult<AssetHandle> {
+        Err(ContractError::Cas(
+            "no workspace asset store is bound for lease maintenance".to_owned(),
+        ))
+    }
+
+    async fn open_read(&self, _hash: &Blake3Hash) -> ContractResult<tokio::fs::File> {
+        Err(ContractError::Cas(
+            "no workspace asset store is bound for lease maintenance".to_owned(),
+        ))
+    }
+
+    fn blob_path(&self, _hash: &Blake3Hash) -> ContractResult<PathBuf> {
+        Err(ContractError::Cas(
+            "no workspace asset store is bound for lease maintenance".to_owned(),
+        ))
+    }
+
+    async fn materialize(&self, _hash: &Blake3Hash, _dest_path: &Path) -> ContractResult<()> {
+        Err(ContractError::Cas(
+            "no workspace asset store is bound for lease maintenance".to_owned(),
+        ))
+    }
+}
+
+/// Initializes isolated daemon state (`data_dir`, SQLite WAL, Git worktree lease pruning),
 /// seeds built-in agents and flow templates before binding the TCP listener (including
 /// `127.0.0.1:0`), warms the CLI provider cache in the background, and spawns the Axum HTTP/WS
 /// server using the default host-native [`HostCliProviderDetector`].
@@ -159,14 +218,12 @@ async fn start_daemon_inner(
     );
 
     let db = DaemonDb::connect(&config.data_dir).await?;
-    let asset_store = Arc::new(PersistingAssetStore::new(&config.data_dir, db.clone()));
-
-    let worktree_driver = Arc::new(GitWorktreeDriver::new(
+    let lease_driver: Arc<dyn WorktreeDriver> = Arc::new(GitWorktreeDriver::new(
         db.pool().clone(),
-        Arc::clone(&asset_store) as Arc<dyn AssetStore>,
+        Arc::new(UnboundAssetStore),
     ));
 
-    worktree_driver.prune_expired_leases().await?;
+    lease_driver.prune_expired_leases().await?;
 
     agent_configs::sync_disk_agents_into_db(&db, &config.data_dir).await?;
     if seed_default_agents {
@@ -180,8 +237,7 @@ async fn start_daemon_inner(
     let run_manager = Arc::new(RunManager::new(
         config.max_concurrency,
         db.clone(),
-        worktree_driver as Arc<dyn WorktreeDriver>,
-        Arc::clone(&asset_store) as Arc<dyn AssetStore>,
+        lease_driver,
         harness_adapter,
     ));
 
@@ -203,7 +259,6 @@ async fn start_daemon_inner(
         data_dir: config.data_dir.clone(),
         db,
         dir_lock,
-        asset_store,
         run_manager,
         provider_detector,
         provider_cache,

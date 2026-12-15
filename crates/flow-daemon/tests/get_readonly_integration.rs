@@ -331,15 +331,18 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     }
     let asset = daemon
         .state()
-        .asset_store
+        .run_manager
+        .asset_store_for_workspace(&project_dir)
+        .await?
         .put_bytes(
             b"ok",
-            "text/plain",
-            AssetKind::Text,
             "a.txt",
+            AssetKind::Text,
+            "text/plain",
             &NodeId::from("in_1"),
         )
         .await?;
+    assert!(!data_dir.join("cas").exists());
     let (_, session): (_, Session) = send_json(
         &daemon,
         Method::POST,
