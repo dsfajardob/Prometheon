@@ -488,6 +488,9 @@ pub struct SessionTemplateConfigFile {
     pub commit_author_mode: CommitAuthorMode,
     pub yolo_default: bool,
     pub turns: Vec<SessionTemplateTurnDef>,
+    /// Position in lists. Files without it follow, ordered by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_index: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

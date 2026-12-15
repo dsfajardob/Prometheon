@@ -89,6 +89,10 @@ pub trait AssetStore: Send + Sync {
     async fn materialize(&self, hash: &Blake3Hash, dest_path: &Path) -> ContractResult<()>;
 }
 
+/// The earlier shape of what an adapter runs: a binary, argument templates and a prompt
+/// template. Task FND-16 replaces those three fields with the `HarnessCommandLine` a harness
+/// class built and adds the run's tool access (`ToolWiring` and its `RunTicket`), which is
+/// the only typed path for a ticket into a process. Until then no ticket is issued.
 #[derive(Clone, Debug)]
 pub struct HarnessRequest {
     pub run_id: RunId,
@@ -205,12 +209,14 @@ pub trait RunEventSink: Send + Sync {
     async fn emit(&self, event: RunEvent);
 }
 
-/// The durable event log. An event is stored, and so has its `seq`, before any subscriber sees
-/// it; a client that reconnects replays from the last `seq` it saw.
+/// The durable event log of one workspace, kept in that workspace's store. An event is
+/// stored, and so has its `seq`, before any subscriber sees it; a client that reconnects
+/// replays from the last `seq` it saw.
 ///
 /// There is one writer, so subscribers receive events in `seq` order. To miss nothing, a
 /// client subscribes first, then replays from the last `seq` it saw, then ignores any live
-/// event whose `seq` it already has.
+/// event whose `seq` it already has. `seq` counts per workspace: a client that follows
+/// several workspaces subscribes to each and remembers the last `seq` of each.
 #[async_trait]
 pub trait EventStore: Send + Sync {
     async fn append(&self, event: NewEvent) -> ContractResult<StoredEvent>;
@@ -257,13 +263,15 @@ pub trait DeliveryDriver: Send + Sync {
         base_branch: &str,
     ) -> ContractResult<SessionBranch>;
 
-    /// The isolated checkout for one card, branched from the session branch. Returns the
-    /// existing one when the card already has it.
+    /// The isolated checkout for one card, branched from the session branch, created at
+    /// `dest`. The caller takes `dest` from `WorkspacePaths::card_worktree`, so the driver
+    /// never decides where work is kept. Returns the existing checkout when `dest` has one.
     async fn card_worktree(
         &self,
         repo: &Path,
         session_branch: &SessionBranch,
         card_id: &CardId,
+        dest: &Path,
     ) -> ContractResult<CardWorktree>;
 
     /// Removes a card's checkout once its work is merged or abandoned. Its branch stays.

@@ -13,10 +13,10 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, AssetHandle, AttentionKind, Blake3Hash, BoardColumn, CardId, FlowId, FlowSettings,
-    FlowValue, HarnessId, MergeOutcome, NodeId, OutputContract, OutputKind, ProjectId, QuotaStatus,
-    RunEvent, RunId, RunStatus, SessionId, SessionStatus, StructuredCardDraft, TokenUsage, TurnId,
-    TurnStatus,
+    AgentId, AgentOverride, AssetHandle, AttentionKind, Blake3Hash, BoardColumn, CardId, FlowId,
+    FlowSettings, FlowValue, HarnessId, MergeOutcome, NodeId, OutputContract, OutputKind,
+    ProjectId, QuotaStatus, RunEvent, RunId, RunStatus, SessionId, SessionStatus,
+    StructuredCardDraft, TokenUsage, TurnId, TurnStatus,
 };
 
 macro_rules! impl_runtime_id {
@@ -267,18 +267,24 @@ pub enum DeliveryOutcome {
 pub enum SessionEvent {
     SessionStarted {
         flow_id: FlowId,
-        /// The flow definition as it was when the session started, kept in the asset store.
-        /// The session runs this copy, so editing the flow later does not change it.
+        /// The flow definition as it was when the session started, kept among the
+        /// workspace's assets. The session runs this copy, so editing the flow later does not
+        /// change it.
         flow_hash: Blake3Hash,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_id: Option<ProjectId>,
-        /// The settings in force: the flow's, with the project's and the session's changes.
-        /// Every field is filled in, so a replay never depends on a default that code may
-        /// change later.
+        /// The project settings file as it was when the session started (agent overrides,
+        /// switched-off nodes), kept among the workspace's assets. `None` when the project
+        /// has no settings file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_settings_hash: Option<Blake3Hash>,
+        /// The settings in force: the flow's, with the project's and the session's changes,
+        /// resolved as `FlowSettings` describes, so a replay never depends on a default that
+        /// code may change later.
         settings: FlowSettings,
     },
     /// The user changed how the session runs (for example which gates resolve by themselves).
-    /// `settings` replaces the earlier ones in full and has every field filled in.
+    /// `settings` replaces the earlier ones in full and is resolved the same way.
     SettingsChanged {
         settings: FlowSettings,
         by: Actor,
@@ -426,6 +432,33 @@ pub enum SessionEvent {
         agent_id: Option<AgentId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(type = Option<specta_typescript::Number>)]
+        cached_input_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(type = Option<specta_typescript::Number>)]
+        reasoning_tokens: Option<u64>,
+        /// The cost the CLI itself reported, in US dollars.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(type = Option<specta_typescript::Number>)]
+        cost_usd: Option<f64>,
+    },
+    /// The harness named the conversation of an agent's run. An agent whose context mode is
+    /// resume continues it the next time it runs, also after a restart.
+    ConversationRecorded {
+        run_id: RunId,
+        node_id: NodeId,
+        harness_id: HarnessId,
+        conversation_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<AgentId>,
+    },
+    /// The user changed one agent for this session only (the session layer of the overrides).
+    /// `changes` replaces any earlier change of the same agent in this session.
+    AgentOverrideChanged {
+        agent_id: AgentId,
+        changes: AgentOverride,
+        by: Actor,
     },
 }
 
@@ -566,8 +599,8 @@ impl NewEvent {
     }
 }
 
-/// An event as stored and as sent to clients. `seq` grows by one per data directory, so a
-/// client that remembers the last `seq` it saw can ask for exactly what it missed.
+/// An event as stored and as sent to clients. `seq` grows by one per workspace store, so a
+/// client that remembers the last `seq` it saw there can ask for exactly what it missed.
 /// `session_id` and `run_id` are what the log is filtered by; a run event repeats its run id
 /// inside the payload.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

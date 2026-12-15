@@ -1,0 +1,148 @@
+//! Where a workspace keeps what Prometheon writes (IMPLEMENTATION_PLAN.md §2.8, hard
+//! constraint 8).
+//!
+//! Prometheon manages no code, assets or outputs. Agents work inside the target project
+//! folder, and everything that records their work lives in a `.prometheon` folder inside it,
+//! so a project's history moves with the project. The app's own data folder keeps only
+//! definitions, settings and the list of known workspaces.
+//!
+//! [`WorkspacePaths`] is the only definition of that layout. Nothing else joins these paths.
+//! Every path built from an id goes through one check, so an id can never point outside the
+//! workspace's own folder.
+
+use std::path::{Component, Path, PathBuf};
+
+use serde::Serialize;
+use specta::Type;
+
+use crate::{CardId, NodeId, RunId, SessionId};
+
+/// Name of the folder Prometheon owns inside a workspace.
+pub const WORKSPACE_DIR_NAME: &str = ".prometheon";
+
+/// The line that keeps that folder out of the user's Git status. It goes into
+/// `.git/info/exclude`, never into the user's `.gitignore`. It is not anchored, so it also
+/// works when the workspace is a subfolder of its repository.
+pub const WORKSPACE_GIT_EXCLUDE_LINE: &str = ".prometheon/";
+
+/// Every place Prometheon writes inside one workspace. Built only by [`WorkspacePaths::of`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
+pub struct WorkspacePaths {
+    /// The project folder itself: the user's files.
+    pub workspace_root: PathBuf,
+    /// `<workspace>/.prometheon`
+    pub root: PathBuf,
+    /// The workspace's SQLite store: sessions, turns, cards, runs and the event log.
+    pub store_db: PathBuf,
+    /// Project settings (`ProjectSettingsFile`).
+    pub settings_file: PathBuf,
+    /// Git worktrees agents work in.
+    pub worktrees: PathBuf,
+    /// One folder per run, holding its scratch folders and logs.
+    pub runs: PathBuf,
+    /// Content-addressed blobs: logs, pictures, artifacts, flow snapshots.
+    pub assets: PathBuf,
+    /// Specs and project instructions.
+    pub documents: PathBuf,
+}
+
+/// The id as a path segment, or `None` when it is not exactly one plain segment (empty, `..`,
+/// or containing a separator).
+fn segment(id: &str) -> Option<&str> {
+    let mut components = Path::new(id).components();
+    let single = matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    );
+    single.then_some(id)
+}
+
+impl WorkspacePaths {
+    #[must_use]
+    pub fn of(workspace_root: &Path) -> Self {
+        let root = workspace_root.join(WORKSPACE_DIR_NAME);
+        Self {
+            workspace_root: workspace_root.to_path_buf(),
+            store_db: root.join("store.db"),
+            settings_file: root.join("settings.json"),
+            worktrees: root.join("worktrees"),
+            runs: root.join("runs"),
+            assets: root.join("assets"),
+            documents: root.join("documents"),
+            root,
+        }
+    }
+
+    /// `runs/<run_id>`. `None` when the id is not a plain path segment.
+    #[must_use]
+    pub fn run_dir(&self, run_id: &RunId) -> Option<PathBuf> {
+        Some(self.runs.join(segment(run_id.as_str())?))
+    }
+
+    /// `runs/<run_id>/scratch/<node_id>`: the throwaway folder of one node of a run.
+    #[must_use]
+    pub fn run_scratch_dir(&self, run_id: &RunId, node_id: &NodeId) -> Option<PathBuf> {
+        Some(
+            self.run_dir(run_id)?
+                .join("scratch")
+                .join(segment(node_id.as_str())?),
+        )
+    }
+
+    /// `runs/<run_id>/logs`.
+    #[must_use]
+    pub fn run_logs_dir(&self, run_id: &RunId) -> Option<PathBuf> {
+        Some(self.run_dir(run_id)?.join("logs"))
+    }
+
+    /// `worktrees/runs/<run_id>/<node_id>`: the checkout one node of a flow run works in.
+    #[must_use]
+    pub fn run_worktree(&self, run_id: &RunId, node_id: &NodeId) -> Option<PathBuf> {
+        Some(
+            self.worktrees
+                .join("runs")
+                .join(segment(run_id.as_str())?)
+                .join(segment(node_id.as_str())?),
+        )
+    }
+
+    /// `worktrees/sessions/<session_id>/<folder_id>/<card_id>`: the checkout of one card in one
+    /// linked folder of the project.
+    #[must_use]
+    pub fn card_worktree(
+        &self,
+        session_id: &SessionId,
+        folder_id: &str,
+        card_id: &CardId,
+    ) -> Option<PathBuf> {
+        Some(
+            self.worktrees
+                .join("sessions")
+                .join(segment(session_id.as_str())?)
+                .join(segment(folder_id)?)
+                .join(segment(card_id.as_str())?),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_cannot_leave_the_workspace_folder() {
+        let paths = WorkspacePaths::of(Path::new("/work/shop"));
+        assert_eq!(
+            paths.run_dir(&RunId::new("run_1")),
+            Some(PathBuf::from("/work/shop/.prometheon/runs/run_1"))
+        );
+        for bad in ["", "..", "../x", "a/b", "/abs", "."] {
+            assert_eq!(paths.run_dir(&RunId::new(bad)), None, "{bad:?}");
+            assert_eq!(
+                paths.card_worktree(&SessionId::new("ses_1"), bad, &CardId::new("crd_1")),
+                None,
+                "{bad:?}"
+            );
+        }
+    }
+}

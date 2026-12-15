@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AssetKind, CatalogModel, CliProviderId, EffortLevel, HarnessCommandSpec, QuotaStatus,
+    AssetKind, CliProviderId, EffortLevel, HarnessCommandSpec, HarnessModelDef, QuotaStatus,
     TokenUsage, ToolPermissions,
 };
 
@@ -106,15 +106,16 @@ pub struct HarnessCapabilities {
 
 /// One harness as the rest of the system sees it: the class's identity and capabilities merged
 /// with the data of its definition file. Built by the `HarnessRegistry`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct HarnessDescriptor {
     pub harness_id: HarnessId,
-    pub class_name: String,
+    /// The harness class that implements this CLI, as agent and harness files name it.
+    pub harness_class: String,
     pub display_name: String,
     pub binary_name: String,
     pub capabilities: HarnessCapabilities,
     pub commands: Vec<HarnessCommandSpec>,
-    pub models: Vec<CatalogModel>,
+    pub models: Vec<HarnessModelDef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
     /// One line telling the user how to install the CLI.
@@ -200,8 +201,10 @@ pub struct ScratchFile {
 /// A command line ready to spawn. `program` is the binary name; the adapter resolves it to the
 /// detected path. Arguments are discrete and never pass through a shell.
 ///
-/// The adapter builds the environment in this order: the user's environment, then the
-/// harness's `clean_run_env()`, then `env` of this command line. Later steps win.
+/// The adapter builds the environment in this order: the user's environment (a CLI needs it
+/// to find the user's own login), without the variables the environment filter hides unless
+/// the agent's `env_names` keeps them; then the harness's `clean_run_env()`; then `env` of
+/// this command line. Later steps win.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct HarnessCommandLine {
     pub program: String,
@@ -276,6 +279,7 @@ pub enum HarnessStreamEvent {
         reasoning_tokens: Option<u64>,
         /// The cost the CLI itself reported, in US dollars.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(type = Option<specta_typescript::Number>)]
         cost_usd: Option<f64>,
     },
     /// The agent produced a file worth keeping (a picture, a document).
@@ -316,6 +320,18 @@ pub struct HarnessCommandOutput {
     pub timed_out: bool,
     pub stdout: String,
     pub stderr: String,
+}
+
+/// What the daemon found on this computer for one harness.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct HarnessDetection {
+    pub harness_id: HarnessId,
+    pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_path: Option<PathBuf>,
+    pub login: LoginState,
 }
 
 /// Result of a harness's sign-in probe.
