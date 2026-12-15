@@ -1,28 +1,32 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    ffi::OsStr,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AssetHandle, AssetKind, AssetStore, BreakReason, ContractError, EdgeKind, ExecutionContext,
-    FlowEdge, FlowGraph, FlowNode, FlowValue, GitSnapshot, HarnessAdapter, HarnessOutcome,
-    HarnessRequest, LoopPolicy, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, PortId,
-    QuotaStatus, RawLogChunk, RunEvent, RunEventSink, RunId, RunStatus, TokenUsage,
-    ValidationError, WorktreeDriver, ports,
+    AssetStore, BreakReason, ContractError, EdgeKind, ExecutionContext, FlowEdge, FlowGraph,
+    FlowNode, FlowValue, GitSnapshot, HarnessAdapter, LoopPolicy, NodeExecutionRequest,
+    NodeExecutionResult, NodeExecutionSnapshot, NodeExecutor, NodeExecutorRegistry, NodeId,
+    NodeRunStatus, PortId, QuotaStatus, RunEvent, RunEventSink, RunId, RunStatus, TokenUsage,
+    ValidationError, WorktreeDriver, default_ports_for_kind, ports, traits::NodeExecutionFailure,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::{
-    sync::{Mutex, Semaphore, mpsc},
-    task::JoinSet,
-};
+use tokio::{sync::Semaphore, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
-use crate::{loop_eval::evaluate_loop_break, validator::validate_flow};
+use crate::{
+    executors::{
+        DefaultNodeExecutorRegistry, LeaseTrackingWorktreeDriver,
+        format_unregistered_executor_errors, is_visual_only_kind, loop_policy,
+        validate_registered_executors,
+    },
+    loop_eval::evaluate_loop_break,
+    validator::validate_flow,
+};
 
 /// Runtime configuration for [`FlowCoordinator`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,15 +87,52 @@ impl RunEventSink for NoopEventSink {
 /// Actor-driven async execution engine for validated directed flow graphs with
 /// bounded cyclic loops, semaphore-bounded parallelism, worktree checkpointing,
 /// and deterministic quota/timeout rollback.
+///
+/// Dispatches every executable node uniformly through [`NodeExecutorRegistry`].
 pub struct FlowCoordinator {
     config: CoordinatorConfig,
-    services: CoordinatorServices,
+    lease_tracker: Arc<LeaseTrackingWorktreeDriver>,
+    event_sink: Arc<dyn RunEventSink>,
+    executor_registry: Arc<dyn NodeExecutorRegistry>,
 }
 
 impl FlowCoordinator {
     #[must_use]
     pub fn new(config: CoordinatorConfig, services: CoordinatorServices) -> Self {
-        Self { config, services }
+        let lease_tracker = Arc::new(LeaseTrackingWorktreeDriver::new(Arc::clone(
+            &services.worktree_driver,
+        )));
+        let executor_registry = Arc::new(DefaultNodeExecutorRegistry::with_defaults(
+            config.data_dir.clone(),
+            Arc::clone(&lease_tracker),
+            Arc::clone(&services.asset_store),
+            Arc::clone(&services.harness_adapter),
+            Arc::clone(&services.event_sink),
+        ));
+        Self {
+            config,
+            lease_tracker,
+            event_sink: services.event_sink,
+            executor_registry,
+        }
+    }
+
+    /// Validates structural graph rules and verifies that every executable node kind has a
+    /// registered [`NodeExecutor`] before the flow starts.
+    pub fn validate_graph(&self, graph: &FlowGraph) -> Result<(), EngineError> {
+        if let Err(errors) = validate_flow(graph) {
+            return Err(EngineError::Validation(errors));
+        }
+
+        if let Err(unregistered) =
+            validate_registered_executors(graph, self.executor_registry.as_ref())
+        {
+            return Err(EngineError::Contract(ContractError::InvalidInput(
+                format_unregistered_executor_errors(&unregistered),
+            )));
+        }
+
+        Ok(())
     }
 
     pub async fn execute_flow(
@@ -100,15 +141,13 @@ impl FlowCoordinator {
         graph: FlowGraph,
         cancel: CancellationToken,
     ) -> Result<RunExecutionReport, EngineError> {
-        if let Err(errors) = validate_flow(&graph) {
-            return Err(EngineError::Validation(errors));
-        }
+        self.validate_graph(&graph)?;
 
         let topology = GraphTopology::from_graph(&graph);
         let mut scheduler = SchedulerState::new(&topology);
+        let mut total_tokens = TokenUsage::default();
 
-        self.services
-            .event_sink
+        self.event_sink
             .emit(RunEvent::RunStateChanged {
                 run_id: run_id.clone(),
                 status: RunStatus::Running,
@@ -118,11 +157,8 @@ impl FlowCoordinator {
             .await;
 
         let semaphore = Arc::new(Semaphore::new(self.config.max_concurrency.max(1)));
-        let acquired_worktrees: Arc<Mutex<BTreeMap<NodeId, PathBuf>>> =
-            Arc::new(Mutex::new(BTreeMap::new()));
-        let shared_run_tokens: Arc<Mutex<TokenUsage>> = Arc::new(Mutex::new(TokenUsage::default()));
         let run_cancel = CancellationToken::new();
-        let mut join_set: JoinSet<HarnessTaskResult> = JoinSet::new();
+        let mut join_set: JoinSet<ExecutorTaskResult> = JoinSet::new();
 
         let mut cancelled = cancel.is_cancelled();
         if cancelled {
@@ -142,9 +178,8 @@ impl FlowCoordinator {
                         &run_id,
                         &topology,
                         &mut scheduler,
+                        total_tokens,
                         &semaphore,
-                        &acquired_worktrees,
-                        &shared_run_tokens,
                         &run_cancel,
                         &mut join_set,
                     )
@@ -176,10 +211,11 @@ impl FlowCoordinator {
                     if let Some(join_result) = maybe_joined {
                         match join_result {
                             Ok(task_result) => {
-                                self.handle_harness_completion(
+                                self.handle_executor_completion(
                                     &run_id,
                                     &topology,
                                     &mut scheduler,
+                                    &mut total_tokens,
                                     task_result,
                                     &mut cancelled,
                                     &mut fatal_error,
@@ -190,7 +226,7 @@ impl FlowCoordinator {
                             Err(join_err) => {
                                 if fatal_error.is_none() {
                                     fatal_error = Some(EngineError::Execution(format!(
-                                        "harness task panicked or aborted: {join_err}"
+                                        "executor task panicked or aborted: {join_err}"
                                     )));
                                 }
                                 run_cancel.cancel();
@@ -202,14 +238,10 @@ impl FlowCoordinator {
         }
 
         // Guaranteed worktree cleanup on completion, failure, or cancellation.
-        self.release_all_worktrees(&run_id, &acquired_worktrees)
-            .await;
-
-        let total_tokens = *shared_run_tokens.lock().await;
+        self.lease_tracker.release_run(&run_id).await;
 
         if cancelled {
-            self.services
-                .event_sink
+            self.event_sink
                 .emit(RunEvent::RunStateChanged {
                     run_id: run_id.clone(),
                     status: RunStatus::Cancelled,
@@ -221,8 +253,7 @@ impl FlowCoordinator {
         }
 
         if let Some(err) = fatal_error {
-            self.services
-                .event_sink
+            self.event_sink
                 .emit(RunEvent::RunStateChanged {
                     run_id: run_id.clone(),
                     status: RunStatus::Failed,
@@ -233,8 +264,7 @@ impl FlowCoordinator {
             return Err(err);
         }
 
-        self.services
-            .event_sink
+        self.event_sink
             .emit(RunEvent::RunStateChanged {
                 run_id: run_id.clone(),
                 status: RunStatus::Succeeded,
@@ -257,134 +287,99 @@ impl FlowCoordinator {
         run_id: &RunId,
         topology: &GraphTopology,
         scheduler: &mut SchedulerState,
+        run_tokens: TokenUsage,
         semaphore: &Arc<Semaphore>,
-        acquired_worktrees: &Arc<Mutex<BTreeMap<NodeId, PathBuf>>>,
-        shared_run_tokens: &Arc<Mutex<TokenUsage>>,
         run_cancel: &CancellationToken,
-        join_set: &mut JoinSet<HarnessTaskResult>,
+        join_set: &mut JoinSet<ExecutorTaskResult>,
     ) -> Result<(), EngineError> {
         loop {
             if run_cancel.is_cancelled() {
                 return Err(EngineError::Cancelled);
             }
 
-            let mut progressed = false;
+            let ready_steps = scheduler.plan_ready_steps(topology, run_tokens, Instant::now());
+            if ready_steps.is_empty() {
+                break;
+            }
 
-            let node_ids: Vec<NodeId> = topology.nodes.keys().cloned().collect();
-            for node_id in node_ids {
+            let mut broke_loop = false;
+            for step in ready_steps {
                 if run_cancel.is_cancelled() {
                     return Err(EngineError::Cancelled);
                 }
 
-                let Some(node) = topology.nodes.get(&node_id) else {
-                    continue;
-                };
-
-                match &node.kind {
-                    NodeKind::Start {} => {
-                        if scheduler.is_non_loop_node_ready(topology, &node_id) {
-                            let start_val = FlowValue::Text("start".to_owned());
-                            self.execute_input_node(run_id, topology, scheduler, node, &start_val)
-                                .await;
-                            progressed = true;
-                        }
-                    }
-                    NodeKind::End {} => {
-                        // Exclusively a non-executable visual representation of flow termination.
-                    }
-                    NodeKind::Input { value } => {
-                        if scheduler.is_non_loop_node_ready(topology, &node_id) {
-                            self.execute_input_node(run_id, topology, scheduler, node, value)
-                                .await;
-                            progressed = true;
-                        }
-                    }
-                    NodeKind::LoopController { policy } => {
-                        if scheduler.is_loop_ready_for_entry(topology, &node_id) {
-                            self.enter_loop_controller(run_id, topology, scheduler, node)
-                                .await;
-                            progressed = true;
-                        } else if scheduler.is_loop_ready_for_evaluation(topology, &node_id) {
-                            self.evaluate_loop_controller(
-                                run_id,
-                                topology,
-                                scheduler,
-                                node,
-                                policy,
-                                acquired_worktrees,
-                                shared_run_tokens,
-                            )
-                            .await?;
-                            progressed = true;
-                        }
-                    }
-                    NodeKind::Harness {
-                        cli_bin,
-                        args_template,
-                        prompt_template,
-                        output_globs,
+                match step {
+                    ScheduledStep::Skipped {
+                        node_id,
+                        iteration,
+                        outputs,
                     } => {
-                        if scheduler.is_non_loop_node_ready(topology, &node_id) {
-                            let (inputs, all_skipped) =
-                                scheduler.collect_forward_inputs(topology, &node_id);
-                            scheduler.mark_forward_inputs_consumed(topology, &node_id);
+                        self.emit_outputs(run_id, &node_id, &outputs).await;
+                        self.event_sink
+                            .emit(RunEvent::NodeStateChanged {
+                                run_id: run_id.clone(),
+                                node_id,
+                                status: NodeRunStatus::Skipped,
+                                iteration,
+                                timestamp_unix_ms: now_unix_ms(),
+                                error: None,
+                            })
+                            .await;
+                    }
+                    ScheduledStep::LoopContinued {
+                        node_id,
+                        completed_iteration,
+                        outputs,
+                    } => {
+                        tracing::debug!(
+                            %run_id,
+                            %node_id,
+                            completed_iteration,
+                            next_iteration = completed_iteration.saturating_add(1),
+                            "loop continuing to next iteration"
+                        );
+                        self.emit_outputs(run_id, &node_id, &outputs).await;
+                    }
+                    ScheduledStep::LoopBreak(break_step) => {
+                        self.complete_loop_break(run_id, topology, scheduler, *break_step)
+                            .await?;
+                        broke_loop = true;
+                    }
+                    ScheduledStep::Execute(exec_step) => {
+                        let Some(node) = topology.nodes.get(&exec_step.node_id) else {
+                            continue;
+                        };
 
-                            let next_iteration = scheduler.increment_node_iteration(&node_id);
+                        let Some(executor) = self.executor_registry.executor_for(&node.kind) else {
+                            debug_assert!(false, "validated node missing registered executor");
+                            return Err(EngineError::Execution(
+                                "missing executor after validation".to_owned(),
+                            ));
+                        };
 
-                            if all_skipped {
-                                self.skip_harness_node(
-                                    run_id,
-                                    topology,
-                                    scheduler,
-                                    node,
-                                    next_iteration,
-                                )
-                                .await;
-                                progressed = true;
-                            } else {
-                                scheduler.in_flight.insert(node_id.clone());
-                                if let Some(snap) = scheduler.snapshots.get_mut(&node_id) {
-                                    snap.status = NodeRunStatus::Running;
-                                    snap.iteration = next_iteration;
-                                    snap.error = None;
-                                }
+                        let req = NodeExecutionRequest {
+                            run_id: run_id.clone(),
+                            node: node.clone(),
+                            iteration: exec_step.iteration,
+                            inputs: exec_step.inputs,
+                            cancel: run_cancel.child_token(),
+                            prev_clean_snapshot: exec_step.prev_clean_snapshot,
+                        };
 
-                                let prev_clean_snapshot = scheduler
-                                    .node_runtime
-                                    .get(&node_id)
-                                    .and_then(|rt| rt.last_clean_snapshot.clone());
+                        let spawn_params = ExecutorSpawnParams {
+                            executor,
+                            req,
+                            step_kind: exec_step.step_kind,
+                            semaphore: Arc::clone(semaphore),
+                            event_sink: Arc::clone(&self.event_sink),
+                        };
 
-                                let already_acquired =
-                                    acquired_worktrees.lock().await.contains_key(&node_id);
-
-                                let params = HarnessSpawnParams {
-                                    run_id: run_id.clone(),
-                                    node: node.clone(),
-                                    iteration: next_iteration,
-                                    cli_bin: cli_bin.clone(),
-                                    args_template: args_template.clone(),
-                                    prompt_template: prompt_template.clone(),
-                                    output_globs: output_globs.clone(),
-                                    inputs,
-                                    prev_clean_snapshot,
-                                    already_acquired_worktree: already_acquired,
-                                    data_dir: self.config.data_dir.clone(),
-                                    services: self.services.clone(),
-                                    semaphore: Arc::clone(semaphore),
-                                    acquired_worktrees: Arc::clone(acquired_worktrees),
-                                    shared_run_tokens: Arc::clone(shared_run_tokens),
-                                    node_cancel: run_cancel.child_token(),
-                                };
-
-                                join_set.spawn(run_harness_task(params));
-                                progressed = true;
-                            }
-                        }
+                        join_set.spawn(run_executor_task(spawn_params));
                     }
                 }
             }
 
-            if !progressed {
+            if !broke_loop {
                 break;
             }
         }
@@ -392,513 +387,14 @@ impl FlowCoordinator {
         Ok(())
     }
 
-    async fn execute_input_node(
-        &self,
-        run_id: &RunId,
-        topology: &GraphTopology,
-        scheduler: &mut SchedulerState,
-        node: &FlowNode,
-        value: &FlowValue,
-    ) {
-        let iteration = scheduler.increment_node_iteration(&node.id);
-        scheduler.mark_forward_inputs_consumed(topology, &node.id);
-
-        self.services
-            .event_sink
-            .emit(RunEvent::NodeStateChanged {
-                run_id: run_id.clone(),
-                node_id: node.id.clone(),
-                status: NodeRunStatus::Running,
-                iteration,
-                timestamp_unix_ms: now_unix_ms(),
-                error: None,
-            })
-            .await;
-
-        let mut outputs = BTreeMap::new();
-        if node.outputs.is_empty() {
-            outputs.insert(PortId::from(ports::INPUT_OUT), value.clone());
-        } else {
-            for port in &node.outputs {
-                outputs.insert(port.id.clone(), value.clone());
-            }
-        }
-
-        for (port_id, out_val) in &outputs {
-            self.services
-                .event_sink
-                .emit(RunEvent::NodeOutputProduced {
-                    run_id: run_id.clone(),
-                    node_id: node.id.clone(),
-                    port_id: port_id.clone(),
-                    value: out_val.clone(),
-                })
-                .await;
-        }
-
-        if let Some(snap) = scheduler.snapshots.get_mut(&node.id) {
-            snap.status = NodeRunStatus::Succeeded;
-            snap.iteration = iteration;
-            snap.outputs = outputs.clone();
-        }
-
-        self.services
-            .event_sink
-            .emit(RunEvent::NodeStateChanged {
-                run_id: run_id.clone(),
-                node_id: node.id.clone(),
-                status: NodeRunStatus::Succeeded,
-                iteration,
-                timestamp_unix_ms: now_unix_ms(),
-                error: None,
-            })
-            .await;
-
-        scheduler.publish_node_outputs(topology, &node.id, &outputs);
-    }
-
-    async fn skip_harness_node(
-        &self,
-        run_id: &RunId,
-        topology: &GraphTopology,
-        scheduler: &mut SchedulerState,
-        node: &FlowNode,
-        iteration: u32,
-    ) {
-        let mut outputs = BTreeMap::new();
-        if node.outputs.is_empty() {
-            for port_name in [
-                ports::HARNESS_OUT_WORKSPACE,
-                ports::HARNESS_OUT_RESULT,
-                ports::HARNESS_OUT_TEXT,
-                ports::HARNESS_OUT_ASSET,
-            ] {
-                outputs.insert(PortId::from(port_name), FlowValue::Skip);
-            }
-        } else {
-            for port in &node.outputs {
-                outputs.insert(port.id.clone(), FlowValue::Skip);
-            }
-        }
-
-        for (port_id, out_val) in &outputs {
-            self.services
-                .event_sink
-                .emit(RunEvent::NodeOutputProduced {
-                    run_id: run_id.clone(),
-                    node_id: node.id.clone(),
-                    port_id: port_id.clone(),
-                    value: out_val.clone(),
-                })
-                .await;
-        }
-
-        if let Some(snap) = scheduler.snapshots.get_mut(&node.id) {
-            snap.status = NodeRunStatus::Skipped;
-            snap.iteration = iteration;
-            snap.outputs = outputs.clone();
-        }
-
-        self.services
-            .event_sink
-            .emit(RunEvent::NodeStateChanged {
-                run_id: run_id.clone(),
-                node_id: node.id.clone(),
-                status: NodeRunStatus::Skipped,
-                iteration,
-                timestamp_unix_ms: now_unix_ms(),
-                error: None,
-            })
-            .await;
-
-        scheduler.publish_node_outputs(topology, &node.id, &outputs);
-    }
-
-    async fn enter_loop_controller(
-        &self,
-        run_id: &RunId,
-        topology: &GraphTopology,
-        scheduler: &mut SchedulerState,
-        node: &FlowNode,
-    ) {
-        let (inputs, all_skipped) = scheduler.collect_forward_inputs(topology, &node.id);
-        scheduler.mark_forward_inputs_consumed(topology, &node.id);
-
-        if all_skipped {
-            let mut outputs = BTreeMap::new();
-            outputs.insert(PortId::from(ports::LOOP_CONTINUE), FlowValue::Skip);
-            outputs.insert(PortId::from(ports::LOOP_EXIT), FlowValue::Skip);
-            outputs.insert(PortId::from(ports::LOOP_BREAK_REASON), FlowValue::Skip);
-
-            for (port_id, out_val) in &outputs {
-                self.services
-                    .event_sink
-                    .emit(RunEvent::NodeOutputProduced {
-                        run_id: run_id.clone(),
-                        node_id: node.id.clone(),
-                        port_id: port_id.clone(),
-                        value: out_val.clone(),
-                    })
-                    .await;
-            }
-
-            if let Some(loop_state) = scheduler.loop_states.get_mut(&node.id) {
-                loop_state.phase = LoopPhase::Skipped;
-            }
-
-            if let Some(snap) = scheduler.snapshots.get_mut(&node.id) {
-                snap.status = NodeRunStatus::Skipped;
-                snap.iteration = 0;
-                snap.outputs = outputs.clone();
-            }
-
-            self.services
-                .event_sink
-                .emit(RunEvent::NodeStateChanged {
-                    run_id: run_id.clone(),
-                    node_id: node.id.clone(),
-                    status: NodeRunStatus::Skipped,
-                    iteration: 0,
-                    timestamp_unix_ms: now_unix_ms(),
-                    error: None,
-                })
-                .await;
-
-            scheduler.publish_node_outputs(topology, &node.id, &outputs);
-            return;
-        }
-
-        let entry_value = select_loop_entry_value(&inputs);
-
-        self.services
-            .event_sink
-            .emit(RunEvent::NodeStateChanged {
-                run_id: run_id.clone(),
-                node_id: node.id.clone(),
-                status: NodeRunStatus::Running,
-                iteration: 0,
-                timestamp_unix_ms: now_unix_ms(),
-                error: None,
-            })
-            .await;
-
-        let mut outputs = BTreeMap::new();
-        outputs.insert(PortId::from(ports::LOOP_CONTINUE), entry_value.clone());
-        outputs.insert(PortId::from(ports::LOOP_EXIT), FlowValue::Skip);
-        outputs.insert(PortId::from(ports::LOOP_BREAK_REASON), FlowValue::Skip);
-
-        for (port_id, out_val) in &outputs {
-            self.services
-                .event_sink
-                .emit(RunEvent::NodeOutputProduced {
-                    run_id: run_id.clone(),
-                    node_id: node.id.clone(),
-                    port_id: port_id.clone(),
-                    value: out_val.clone(),
-                })
-                .await;
-        }
-
-        if let Some(snap) = scheduler.snapshots.get_mut(&node.id) {
-            snap.status = NodeRunStatus::Running;
-            snap.iteration = 0;
-            snap.outputs = outputs;
-        }
-
-        if let Some(loop_state) = scheduler.loop_states.get_mut(&node.id) {
-            loop_state.phase = LoopPhase::RunningBody;
-            loop_state.current_iteration = 1;
-            loop_state.started_at = Some(Instant::now());
-            loop_state.loop_tokens = TokenUsage::default();
-            loop_state.entry_value = entry_value.clone();
-            loop_state.iteration_worst_quota = QuotaStatus::Healthy;
-            loop_state.iteration_body_outputs.clear();
-            loop_state.executed_in_current_iter.clear();
-        }
-
-        scheduler.publish_loop_continue_step(topology, &node.id, entry_value);
-    }
-
     #[allow(clippy::too_many_arguments)]
-    async fn evaluate_loop_controller(
+    async fn handle_executor_completion(
         &self,
         run_id: &RunId,
         topology: &GraphTopology,
         scheduler: &mut SchedulerState,
-        node: &FlowNode,
-        policy: &LoopPolicy,
-        acquired_worktrees: &Arc<Mutex<BTreeMap<NodeId, PathBuf>>>,
-        shared_run_tokens: &Arc<Mutex<TokenUsage>>,
-    ) -> Result<(), EngineError> {
-        let Some(loop_state) = scheduler.loop_states.get(&node.id).cloned() else {
-            return Err(EngineError::Execution(format!(
-                "missing loop state for controller {}",
-                node.id
-            )));
-        };
-
-        let current_iteration = loop_state.current_iteration;
-        let feedback_inputs = scheduler.collect_loopback_inputs(topology, &node.id);
-        scheduler.mark_loopback_inputs_consumed(topology, &node.id);
-
-        // Assemble outputs for `evaluate_loop_break`:
-        // 1. All outputs recorded from loop-body nodes during this iteration.
-        // 2. Outputs from the direct LoopBack source node(s) (taking priority).
-        // 3. Feedback edge target ports (e.g., `feedback`).
-        let mut eval_outputs = loop_state.iteration_body_outputs.clone();
-        if let Some(loopback_edges) = topology.loopback_in_edges.get(&node.id) {
-            for edge in loopback_edges {
-                if let Some(src_snap) = scheduler.snapshots.get(&edge.source_node) {
-                    for (port_id, val) in &src_snap.outputs {
-                        eval_outputs.insert(port_id.clone(), val.clone());
-                    }
-                }
-            }
-        }
-        for (port_id, val) in &feedback_inputs {
-            eval_outputs.insert(port_id.clone(), val.clone());
-        }
-
-        let elapsed_ms = loop_state.started_at.map_or(0, |started| {
-            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
-        });
-        let run_tokens = *shared_run_tokens.lock().await;
-
-        let ctx = ExecutionContext {
-            iteration: current_iteration,
-            elapsed_ms,
-            loop_tokens: loop_state.loop_tokens,
-            run_tokens,
-            quota: loop_state.iteration_worst_quota.clone(),
-        };
-
-        let feedback_value = select_loop_feedback_value(&feedback_inputs, &loop_state.entry_value);
-
-        match evaluate_loop_break(policy, &ctx, &eval_outputs) {
-            None => {
-                let next_iteration = current_iteration.saturating_add(1);
-                tracing::debug!(
-                    %run_id,
-                    node_id = %node.id,
-                    completed_iteration = current_iteration,
-                    next_iteration,
-                    "loop continuing to next iteration"
-                );
-
-                let mut outputs = BTreeMap::new();
-                outputs.insert(PortId::from(ports::LOOP_CONTINUE), feedback_value.clone());
-                outputs.insert(PortId::from(ports::LOOP_EXIT), FlowValue::Skip);
-                outputs.insert(PortId::from(ports::LOOP_BREAK_REASON), FlowValue::Skip);
-
-                for (port_id, out_val) in &outputs {
-                    self.services
-                        .event_sink
-                        .emit(RunEvent::NodeOutputProduced {
-                            run_id: run_id.clone(),
-                            node_id: node.id.clone(),
-                            port_id: port_id.clone(),
-                            value: out_val.clone(),
-                        })
-                        .await;
-                }
-
-                if let Some(snap) = scheduler.snapshots.get_mut(&node.id) {
-                    snap.iteration = current_iteration;
-                    snap.quota_status = ctx.quota.clone();
-                    snap.outputs = outputs;
-                }
-
-                if let Some(state) = scheduler.loop_states.get_mut(&node.id) {
-                    state.current_iteration = next_iteration;
-                    state.iteration_worst_quota = QuotaStatus::Healthy;
-                    state.iteration_body_outputs.clear();
-                    state.executed_in_current_iter.clear();
-                }
-
-                scheduler.reset_loop_body_for_next_iteration(topology, &node.id);
-                scheduler.publish_loop_continue_step(topology, &node.id, feedback_value);
-            }
-            Some(reason) => {
-                let needs_rollback = break_reason_requires_rollback(&reason);
-                let mut rolled_back_to_ref: Option<String> = None;
-                let mut rolled_back_snapshot: Option<GitSnapshot> = None;
-
-                if needs_rollback {
-                    // Prioritize LoopBack source nodes first, then any remaining body nodes.
-                    let mut candidate_nodes: Vec<NodeId> = Vec::new();
-                    if let Some(loopback_edges) = topology.loopback_in_edges.get(&node.id) {
-                        for edge in loopback_edges {
-                            if !candidate_nodes.contains(&edge.source_node) {
-                                candidate_nodes.push(edge.source_node.clone());
-                            }
-                        }
-                    }
-                    if let Some(body_nodes) = topology.loop_body_nodes.get(&node.id) {
-                        for body_node_id in body_nodes {
-                            if !candidate_nodes.contains(body_node_id) {
-                                candidate_nodes.push(body_node_id.clone());
-                            }
-                        }
-                    }
-
-                    let worktrees_guard = acquired_worktrees.lock().await;
-                    let worktrees_snapshot = worktrees_guard.clone();
-                    drop(worktrees_guard);
-
-                    for body_node_id in candidate_nodes {
-                        if !loop_state.executed_in_current_iter.contains(&body_node_id) {
-                            continue;
-                        }
-
-                        let already_rolled_back = scheduler
-                            .node_runtime
-                            .get(&body_node_id)
-                            .is_some_and(|rt| rt.rolled_back_at_iter == Some(current_iteration));
-
-                        if already_rolled_back {
-                            if let Some(rt) = scheduler.node_runtime.get(&body_node_id) {
-                                if rolled_back_to_ref.is_none() {
-                                    rolled_back_to_ref = rt.rolled_back_to_ref.clone();
-                                }
-                                if rolled_back_snapshot.is_none() {
-                                    rolled_back_snapshot = rt.last_clean_snapshot.clone();
-                                }
-                            }
-                            continue;
-                        }
-
-                        let prev_snap = scheduler
-                            .node_runtime
-                            .get(&body_node_id)
-                            .and_then(|rt| rt.prev_clean_snapshot.clone());
-
-                        if let (Some(wt_path), Some(prev_snap)) =
-                            (worktrees_snapshot.get(&body_node_id), prev_snap)
-                        {
-                            self.services
-                                .worktree_driver
-                                .rollback(wt_path, &prev_snap.hidden_ref)
-                                .await?;
-
-                            if let Some(rt) = scheduler.node_runtime.get_mut(&body_node_id) {
-                                rt.last_clean_snapshot = Some(prev_snap.clone());
-                                rt.rolled_back_at_iter = Some(current_iteration);
-                                rt.rolled_back_to_ref = Some(prev_snap.hidden_ref.clone());
-                            }
-
-                            if let Some(body_snap) = scheduler.snapshots.get_mut(&body_node_id) {
-                                body_snap.status = NodeRunStatus::RolledBack;
-                                body_snap.outputs.insert(
-                                    PortId::from(ports::HARNESS_OUT_WORKSPACE),
-                                    FlowValue::Workspace(prev_snap.clone()),
-                                );
-                            }
-
-                            self.services
-                                .event_sink
-                                .emit(RunEvent::NodeStateChanged {
-                                    run_id: run_id.clone(),
-                                    node_id: body_node_id.clone(),
-                                    status: NodeRunStatus::RolledBack,
-                                    iteration: current_iteration,
-                                    timestamp_unix_ms: now_unix_ms(),
-                                    error: None,
-                                })
-                                .await;
-
-                            if rolled_back_to_ref.is_none() {
-                                rolled_back_to_ref = Some(prev_snap.hidden_ref.clone());
-                            }
-                            if rolled_back_snapshot.is_none() {
-                                rolled_back_snapshot = Some(prev_snap);
-                            }
-                        }
-                    }
-                }
-
-                let exit_value = match rolled_back_snapshot {
-                    Some(clean_snap) => FlowValue::Workspace(clean_snap),
-                    None => feedback_value,
-                };
-
-                self.services
-                    .event_sink
-                    .emit(RunEvent::LoopBreakTriggered {
-                        run_id: run_id.clone(),
-                        node_id: node.id.clone(),
-                        iteration: current_iteration,
-                        reason: reason.clone(),
-                        rolled_back_to_ref,
-                    })
-                    .await;
-
-                let reason_json = serde_json::to_value(&reason).map_err(|err| {
-                    EngineError::Execution(format!("failed to serialize BreakReason: {err}"))
-                })?;
-
-                let mut outputs = BTreeMap::new();
-                outputs.insert(PortId::from(ports::LOOP_EXIT), exit_value.clone());
-                outputs.insert(
-                    PortId::from(ports::LOOP_BREAK_REASON),
-                    FlowValue::Json(reason_json.clone()),
-                );
-                outputs.insert(PortId::from(ports::LOOP_CONTINUE), FlowValue::Skip);
-
-                for (port_id, out_val) in &outputs {
-                    self.services
-                        .event_sink
-                        .emit(RunEvent::NodeOutputProduced {
-                            run_id: run_id.clone(),
-                            node_id: node.id.clone(),
-                            port_id: port_id.clone(),
-                            value: out_val.clone(),
-                        })
-                        .await;
-                }
-
-                if let Some(state) = scheduler.loop_states.get_mut(&node.id) {
-                    state.phase = LoopPhase::Exited;
-                }
-
-                if let Some(snap) = scheduler.snapshots.get_mut(&node.id) {
-                    snap.status = NodeRunStatus::Succeeded;
-                    snap.iteration = current_iteration;
-                    snap.quota_status = ctx.quota.clone();
-                    snap.break_reason = Some(reason);
-                    snap.outputs = outputs;
-                }
-
-                self.services
-                    .event_sink
-                    .emit(RunEvent::NodeStateChanged {
-                        run_id: run_id.clone(),
-                        node_id: node.id.clone(),
-                        status: NodeRunStatus::Succeeded,
-                        iteration: current_iteration,
-                        timestamp_unix_ms: now_unix_ms(),
-                        error: None,
-                    })
-                    .await;
-
-                scheduler.publish_loop_exit_step(
-                    topology,
-                    &node.id,
-                    exit_value,
-                    FlowValue::Json(reason_json),
-                );
-            }
-        }
-
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn handle_harness_completion(
-        &self,
-        _run_id: &RunId,
-        topology: &GraphTopology,
-        scheduler: &mut SchedulerState,
-        task_result: HarnessTaskResult,
+        total_tokens: &mut TokenUsage,
+        task_result: ExecutorTaskResult,
         cancelled: &mut bool,
         fatal_error: &mut Option<EngineError>,
         run_cancel: &CancellationToken,
@@ -907,93 +403,55 @@ impl FlowCoordinator {
         scheduler.in_flight.remove(&node_id);
 
         match task_result.outcome {
-            HarnessTaskOutcome::Completed(completed) => {
-                let runtime = scheduler.node_runtime.entry(node_id.clone()).or_default();
-                if completed.rolled_back {
-                    runtime.rolled_back_at_iter = Some(completed.iteration);
-                    runtime.rolled_back_to_ref = completed.rolled_back_to_ref.clone();
-                    if let Some(clean_snap) = completed.clean_snapshot {
-                        runtime.last_clean_snapshot = Some(clean_snap);
-                    }
-                } else if let Some(new_snap) = completed.clean_snapshot {
-                    runtime.prev_clean_snapshot = runtime.last_clean_snapshot.take();
-                    runtime.last_clean_snapshot = Some(new_snap);
-                    runtime.rolled_back_at_iter = None;
-                    runtime.rolled_back_to_ref = None;
-                }
-
-                if let Some(snap) = scheduler.snapshots.get_mut(&node_id) {
-                    snap.status = if completed.rolled_back {
-                        NodeRunStatus::RolledBack
-                    } else {
-                        NodeRunStatus::Succeeded
-                    };
-                    snap.iteration = completed.iteration;
-                    snap.token_usage = snap.token_usage.saturating_add(&completed.token_usage);
-                    snap.quota_status = completed.quota_status.clone();
-                    snap.outputs = completed.outputs.clone();
-                    if completed.log_asset.is_some() {
-                        snap.log_asset = completed.log_asset;
-                    }
-                    snap.error = None;
-                }
-
-                // Update enclosing active LoopControllers that own this body node.
-                for (loop_id, body_nodes) in &topology.loop_body_nodes {
-                    if body_nodes.contains(&node_id)
-                        && let Some(loop_state) = scheduler.loop_states.get_mut(loop_id)
-                        && loop_state.phase == LoopPhase::RunningBody
+            ExecutorTaskOutcome::Completed(result) => match task_result.step_kind {
+                StepExecutionKind::Standard => {
+                    if let Some(err) = self
+                        .complete_standard_node(
+                            run_id,
+                            topology,
+                            scheduler,
+                            total_tokens,
+                            &node_id,
+                            task_result.iteration,
+                            *result,
+                        )
+                        .await
                     {
-                        loop_state.loop_tokens = loop_state
-                            .loop_tokens
-                            .saturating_add(&completed.token_usage);
-                        loop_state.iteration_worst_quota = merge_quota_status(
-                            &loop_state.iteration_worst_quota,
-                            &completed.quota_status,
-                        );
-                        loop_state.executed_in_current_iter.insert(node_id.clone());
-                        for (port_id, val) in &completed.outputs {
-                            loop_state
-                                .iteration_body_outputs
-                                .insert(port_id.clone(), val.clone());
+                        if fatal_error.is_none() {
+                            *fatal_error = Some(err);
                         }
+                        run_cancel.cancel();
                     }
                 }
-
-                scheduler.publish_node_outputs(topology, &node_id, &completed.outputs);
-            }
-            HarnessTaskOutcome::Cancelled {
-                iteration,
-                log_asset,
-            } => {
+                StepExecutionKind::LoopEntry => {
+                    self.emit_outputs(run_id, &node_id, &result.outputs).await;
+                    scheduler.record_loop_entry_completion(
+                        topology,
+                        &node_id,
+                        result.outputs,
+                        Instant::now(),
+                    );
+                }
+            },
+            ExecutorTaskOutcome::Cancelled { iteration } => {
                 if let Some(snap) = scheduler.snapshots.get_mut(&node_id) {
                     snap.status = NodeRunStatus::Cancelled;
                     snap.iteration = iteration;
-                    if log_asset.is_some() {
-                        snap.log_asset = log_asset;
-                    }
                 }
                 *cancelled = true;
                 run_cancel.cancel();
             }
-            HarnessTaskOutcome::Failed {
-                iteration,
-                error,
-                rolled_back,
-                log_asset,
-            } => {
-                if let Some(snap) = scheduler.snapshots.get_mut(&node_id) {
-                    snap.status = if rolled_back {
-                        NodeRunStatus::RolledBack
-                    } else {
-                        NodeRunStatus::Failed
-                    };
-                    snap.iteration = iteration;
-                    snap.error = Some(error.to_string());
-                    if log_asset.is_some() {
-                        snap.log_asset = log_asset;
-                    }
-                }
+            ExecutorTaskOutcome::Failed { iteration, error } => {
+                self.record_node_failure(
+                    run_id,
+                    scheduler,
+                    &node_id,
+                    iteration,
+                    NodeRunStatus::Failed,
+                    &error,
+                    None,
+                )
+                .await;
                 if fatal_error.is_none() {
                     *fatal_error = Some(error);
                 }
@@ -1002,95 +460,303 @@ impl FlowCoordinator {
         }
     }
 
-    async fn release_all_worktrees(
+    #[allow(clippy::too_many_arguments)]
+    async fn complete_standard_node(
         &self,
         run_id: &RunId,
-        acquired_worktrees: &Arc<Mutex<BTreeMap<NodeId, PathBuf>>>,
-    ) {
-        let node_ids: Vec<NodeId> = {
-            let guard = acquired_worktrees.lock().await;
-            guard.keys().cloned().collect()
+        topology: &GraphTopology,
+        scheduler: &mut SchedulerState,
+        total_tokens: &mut TokenUsage,
+        node_id: &NodeId,
+        iteration: u32,
+        result: NodeExecutionResult,
+    ) -> Option<EngineError> {
+        let prev_quota = scheduler
+            .snapshots
+            .get(node_id)
+            .map_or(QuotaStatus::Healthy, |snap| snap.quota_status.clone());
+        *total_tokens = total_tokens.saturating_add(&result.token_usage);
+
+        if result.token_usage.total() > 0
+            || result.quota_status != QuotaStatus::Healthy
+            || (result.failure.is_none() && prev_quota != QuotaStatus::Healthy)
+        {
+            self.event_sink
+                .emit(RunEvent::NodeTelemetry {
+                    run_id: run_id.clone(),
+                    node_id: node_id.clone(),
+                    iteration,
+                    token_usage: result.token_usage,
+                    run_tokens: *total_tokens,
+                    quota_status: result.quota_status.clone(),
+                })
+                .await;
+        }
+
+        if let Some(failure) = result.failure {
+            if let Some(snap) = scheduler.snapshots.get_mut(node_id) {
+                snap.token_usage = snap.token_usage.saturating_add(&result.token_usage);
+                if result.token_usage.total() > 0 || result.quota_status != QuotaStatus::Healthy {
+                    snap.quota_status = result.quota_status;
+                }
+            }
+            let status = if result.rolled_back_to_ref.is_some() {
+                NodeRunStatus::RolledBack
+            } else {
+                NodeRunStatus::Failed
+            };
+            let err = match failure {
+                NodeExecutionFailure::Contract(contract_err) => {
+                    EngineError::Contract(contract_err)
+                }
+                NodeExecutionFailure::Execution(msg) => EngineError::Execution(msg),
+            };
+            self.record_node_failure(
+                run_id,
+                scheduler,
+                node_id,
+                iteration,
+                status,
+                &err,
+                result.log_asset,
+            )
+            .await;
+            return Some(err);
+        }
+
+        self.emit_outputs(run_id, node_id, &result.outputs).await;
+
+        let final_status = if result.rolled_back_to_ref.is_some() {
+            NodeRunStatus::RolledBack
+        } else {
+            NodeRunStatus::Succeeded
         };
 
-        for node_id in node_ids {
-            if let Err(err) = self
-                .services
-                .worktree_driver
-                .release(run_id, &node_id)
-                .await
-            {
-                tracing::warn!(
-                    %run_id,
-                    %node_id,
-                    error = %err,
-                    "failed to release worktree lease"
-                );
+        self.event_sink
+            .emit(RunEvent::NodeStateChanged {
+                run_id: run_id.clone(),
+                node_id: node_id.clone(),
+                status: final_status,
+                iteration,
+                timestamp_unix_ms: now_unix_ms(),
+                error: None,
+            })
+            .await;
+
+        scheduler.record_standard_completion(topology, node_id, iteration, result);
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_node_failure(
+        &self,
+        run_id: &RunId,
+        scheduler: &mut SchedulerState,
+        node_id: &NodeId,
+        iteration: u32,
+        status: NodeRunStatus,
+        error: &EngineError,
+        log_asset: Option<flow_contracts::AssetHandle>,
+    ) {
+        let err_msg = error.to_string();
+        self.event_sink
+            .emit(RunEvent::NodeStateChanged {
+                run_id: run_id.clone(),
+                node_id: node_id.clone(),
+                status,
+                iteration,
+                timestamp_unix_ms: now_unix_ms(),
+                error: Some(err_msg.clone()),
+            })
+            .await;
+
+        if let Some(snap) = scheduler.snapshots.get_mut(node_id) {
+            snap.status = status;
+            snap.iteration = iteration;
+            snap.error = Some(err_msg);
+            if log_asset.is_some() {
+                snap.log_asset = log_asset;
             }
+        }
+    }
+
+    async fn complete_loop_break(
+        &self,
+        run_id: &RunId,
+        topology: &GraphTopology,
+        scheduler: &mut SchedulerState,
+        step: LoopBreakStep,
+    ) -> Result<(), EngineError> {
+        let mut rolled_back_to_ref: Option<String> = None;
+        let mut rolled_back_snapshot: Option<GitSnapshot> = None;
+
+        if break_reason_requires_rollback(&step.reason) {
+            let candidate_nodes = scheduler.loop_rollback_candidates(topology, &step.node_id);
+            let worktrees_snapshot = self.lease_tracker.snapshot_for_run(run_id).await;
+
+            for body_node_id in candidate_nodes {
+                let already_rolled_back = scheduler
+                    .node_runtime
+                    .get(&body_node_id)
+                    .is_some_and(|rt| rt.rolled_back_at_iter == Some(step.iteration));
+
+                if already_rolled_back {
+                    if let Some(rt) = scheduler.node_runtime.get(&body_node_id) {
+                        if rolled_back_to_ref.is_none() {
+                            rolled_back_to_ref = rt.rolled_back_to_ref.clone();
+                        }
+                        if rolled_back_snapshot.is_none() {
+                            rolled_back_snapshot = rt.last_clean_snapshot.clone();
+                        }
+                    }
+                    continue;
+                }
+
+                let prev_snap = scheduler
+                    .node_runtime
+                    .get(&body_node_id)
+                    .and_then(|rt| rt.prev_clean_snapshot.clone());
+
+                if let (Some(wt_path), Some(prev_snap)) =
+                    (worktrees_snapshot.get(&body_node_id), prev_snap)
+                {
+                    self.lease_tracker
+                        .rollback(wt_path, &prev_snap.hidden_ref)
+                        .await?;
+
+                    scheduler.record_body_node_rollback(&body_node_id, step.iteration, &prev_snap);
+
+                    self.event_sink
+                        .emit(RunEvent::NodeStateChanged {
+                            run_id: run_id.clone(),
+                            node_id: body_node_id.clone(),
+                            status: NodeRunStatus::RolledBack,
+                            iteration: step.iteration,
+                            timestamp_unix_ms: now_unix_ms(),
+                            error: None,
+                        })
+                        .await;
+
+                    if rolled_back_to_ref.is_none() {
+                        rolled_back_to_ref = Some(prev_snap.hidden_ref.clone());
+                    }
+                    if rolled_back_snapshot.is_none() {
+                        rolled_back_snapshot = Some(prev_snap);
+                    }
+                }
+            }
+        }
+
+        let exit_value = match rolled_back_snapshot {
+            Some(clean_snap) => FlowValue::Workspace(clean_snap),
+            None => step.feedback_value,
+        };
+        let reason_json = serde_json::to_value(&step.reason).map_err(|err| {
+            EngineError::Execution(format!("failed to serialize BreakReason: {err}"))
+        })?;
+
+        let mut outputs = BTreeMap::new();
+        outputs.insert(PortId::from(ports::LOOP_EXIT), exit_value);
+        outputs.insert(
+            PortId::from(ports::LOOP_BREAK_REASON),
+            FlowValue::Json(reason_json),
+        );
+        outputs.insert(PortId::from(ports::LOOP_CONTINUE), FlowValue::Skip);
+
+        self.event_sink
+            .emit(RunEvent::LoopBreakTriggered {
+                run_id: run_id.clone(),
+                node_id: step.node_id.clone(),
+                iteration: step.iteration,
+                reason: step.reason.clone(),
+                rolled_back_to_ref,
+            })
+            .await;
+
+        self.emit_outputs(run_id, &step.node_id, &outputs).await;
+
+        scheduler.record_loop_exit_completion(
+            topology,
+            &step.node_id,
+            step.iteration,
+            step.quota_status,
+            step.reason,
+            outputs,
+        );
+
+        self.event_sink
+            .emit(RunEvent::NodeStateChanged {
+                run_id: run_id.clone(),
+                node_id: step.node_id,
+                status: NodeRunStatus::Succeeded,
+                iteration: step.iteration,
+                timestamp_unix_ms: now_unix_ms(),
+                error: None,
+            })
+            .await;
+
+        Ok(())
+    }
+
+    async fn emit_outputs(
+        &self,
+        run_id: &RunId,
+        node_id: &NodeId,
+        outputs: &BTreeMap<PortId, FlowValue>,
+    ) {
+        for (port_id, value) in outputs {
+            self.event_sink
+                .emit(RunEvent::NodeOutputProduced {
+                    run_id: run_id.clone(),
+                    node_id: node_id.clone(),
+                    port_id: port_id.clone(),
+                    value: value.clone(),
+                })
+                .await;
         }
     }
 }
 
-struct HarnessSpawnParams {
-    run_id: RunId,
-    node: FlowNode,
-    iteration: u32,
-    cli_bin: String,
-    args_template: Vec<String>,
-    prompt_template: String,
-    output_globs: Vec<String>,
-    inputs: BTreeMap<PortId, FlowValue>,
-    prev_clean_snapshot: Option<GitSnapshot>,
-    already_acquired_worktree: bool,
-    data_dir: PathBuf,
-    services: CoordinatorServices,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepExecutionKind {
+    Standard,
+    LoopEntry,
+}
+
+struct ExecutorSpawnParams {
+    executor: Arc<dyn NodeExecutor>,
+    req: NodeExecutionRequest,
+    step_kind: StepExecutionKind,
     semaphore: Arc<Semaphore>,
-    acquired_worktrees: Arc<Mutex<BTreeMap<NodeId, PathBuf>>>,
-    shared_run_tokens: Arc<Mutex<TokenUsage>>,
-    node_cancel: CancellationToken,
+    event_sink: Arc<dyn RunEventSink>,
 }
 
-struct HarnessCompletedData {
-    iteration: u32,
-    token_usage: TokenUsage,
-    quota_status: QuotaStatus,
-    outputs: BTreeMap<PortId, FlowValue>,
-    log_asset: Option<AssetHandle>,
-    clean_snapshot: Option<GitSnapshot>,
-    rolled_back: bool,
-    rolled_back_to_ref: Option<String>,
+enum ExecutorTaskOutcome {
+    Completed(Box<NodeExecutionResult>),
+    Cancelled { iteration: u32 },
+    Failed { iteration: u32, error: EngineError },
 }
 
-enum HarnessTaskOutcome {
-    Completed(Box<HarnessCompletedData>),
-    Cancelled {
-        iteration: u32,
-        log_asset: Option<AssetHandle>,
-    },
-    Failed {
-        iteration: u32,
-        error: EngineError,
-        rolled_back: bool,
-        log_asset: Option<AssetHandle>,
-    },
-}
-
-struct HarnessTaskResult {
+struct ExecutorTaskResult {
     node_id: NodeId,
-    outcome: HarnessTaskOutcome,
+    step_kind: StepExecutionKind,
+    iteration: u32,
+    outcome: ExecutorTaskOutcome,
 }
 
-async fn run_harness_task(params: HarnessSpawnParams) -> HarnessTaskResult {
-    let node_id = params.node.id.clone();
-    let iteration = params.iteration;
+async fn run_executor_task(params: ExecutorSpawnParams) -> ExecutorTaskResult {
+    let node_id = params.req.node.id.clone();
+    let run_id = params.req.run_id.clone();
+    let iteration = params.req.iteration;
+    let step_kind = params.step_kind;
 
     let _permit = tokio::select! {
         biased;
-        () = params.node_cancel.cancelled() => {
+        () = params.req.cancel.cancelled() => {
             params
-                .services
                 .event_sink
                 .emit(RunEvent::NodeStateChanged {
-                    run_id: params.run_id.clone(),
+                    run_id,
                     node_id: node_id.clone(),
                     status: NodeRunStatus::Cancelled,
                     iteration,
@@ -1098,25 +764,24 @@ async fn run_harness_task(params: HarnessSpawnParams) -> HarnessTaskResult {
                     error: None,
                 })
                 .await;
-            return HarnessTaskResult {
+            return ExecutorTaskResult {
                 node_id,
-                outcome: HarnessTaskOutcome::Cancelled {
-                    iteration,
-                    log_asset: None,
-                },
+                step_kind,
+                iteration,
+                outcome: ExecutorTaskOutcome::Cancelled { iteration },
             };
         }
         permit_res = Arc::clone(&params.semaphore).acquire_owned() => {
             match permit_res {
                 Ok(permit) => permit,
                 Err(_) => {
-                    return HarnessTaskResult {
+                    return ExecutorTaskResult {
                         node_id,
-                        outcome: HarnessTaskOutcome::Failed {
+                        step_kind,
+                        iteration,
+                        outcome: ExecutorTaskOutcome::Failed {
                             iteration,
                             error: EngineError::Execution("concurrency semaphore closed".to_owned()),
-                            rolled_back: false,
-                            log_asset: None,
                         },
                     };
                 }
@@ -1125,10 +790,9 @@ async fn run_harness_task(params: HarnessSpawnParams) -> HarnessTaskResult {
     };
 
     params
-        .services
         .event_sink
         .emit(RunEvent::NodeStateChanged {
-            run_id: params.run_id.clone(),
+            run_id: run_id.clone(),
             node_id: node_id.clone(),
             status: NodeRunStatus::Running,
             iteration,
@@ -1137,148 +801,18 @@ async fn run_harness_task(params: HarnessSpawnParams) -> HarnessTaskResult {
         })
         .await;
 
-    let run_root = params.data_dir.join("runs").join(params.run_id.as_str());
-    let scratch_dir = run_root.join("scratch").join(node_id.as_str());
-    let logs_dir = run_root.join("logs");
-    let log_file = logs_dir.join(format!("{}.log", node_id.as_str()));
-
-    if let Err(io_err) = tokio::fs::create_dir_all(&scratch_dir).await {
-        return emit_and_return_failure(
-            &params,
-            EngineError::Contract(ContractError::Io(io_err)),
-            false,
-            None,
-        )
-        .await;
-    }
-    if let Err(io_err) = tokio::fs::create_dir_all(&logs_dir).await {
-        return emit_and_return_failure(
-            &params,
-            EngineError::Contract(ContractError::Io(io_err)),
-            false,
-            None,
-        )
-        .await;
-    }
-
-    let base_workspace = extract_workspace_input(&params.inputs);
-    let mut worktree_path: Option<PathBuf> = None;
-
-    let workdir = if let Some(base_snap) = base_workspace {
-        let reuse_existing = iteration > 1 && params.already_acquired_worktree;
-        match params
-            .services
-            .worktree_driver
-            .acquire(&params.run_id, &node_id, &base_snap, reuse_existing)
-            .await
-        {
-            Ok(path) => {
-                params
-                    .acquired_worktrees
-                    .lock()
-                    .await
-                    .insert(node_id.clone(), path.clone());
-                worktree_path = Some(path.clone());
-                path
-            }
-            Err(err) => {
-                return emit_and_return_failure(&params, EngineError::Contract(err), false, None)
-                    .await;
-            }
-        }
-    } else {
-        scratch_dir.clone()
-    };
-
-    // Materialize any `FlowValue::Asset` inputs into `{workdir}/.flow-inputs/{port_id}/{filename}`.
-    for (port_id, value) in &params.inputs {
-        match value {
-            FlowValue::Asset(handle) => {
-                let dest_dir = workdir.join(".flow-inputs").join(port_id.as_str());
-                if let Err(io_err) = tokio::fs::create_dir_all(&dest_dir).await {
-                    return emit_and_return_failure(
-                        &params,
-                        EngineError::Contract(ContractError::Io(io_err)),
-                        false,
-                        None,
-                    )
-                    .await;
-                }
-                let safe_filename = Path::new(&handle.filename)
-                    .file_name()
-                    .unwrap_or_else(|| OsStr::new("asset.bin"));
-                let dest_path = dest_dir.join(safe_filename);
-                if let Err(err) = params
-                    .services
-                    .asset_store
-                    .materialize(&handle.hash, &dest_path)
-                    .await
-                {
-                    return emit_and_return_failure(
-                        &params,
-                        EngineError::Contract(err),
-                        false,
-                        None,
-                    )
-                    .await;
-                }
-            }
-            FlowValue::Text(_) | FlowValue::Json(_) | FlowValue::Workspace(_) | FlowValue::Skip => {
-            }
-        }
-    }
-
-    let (log_tx, mut log_rx) = mpsc::channel::<RawLogChunk>(256);
-    let log_sink = Arc::clone(&params.services.event_sink);
-    let log_run_id = params.run_id.clone();
-    let log_forwarder = tokio::spawn(async move {
-        while let Some(chunk) = log_rx.recv().await {
-            let text = String::from_utf8_lossy(&chunk.bytes).into_owned();
-            log_sink
-                .emit(RunEvent::NodeLogChunk {
-                    run_id: log_run_id.clone(),
-                    node_id: chunk.node_id,
-                    stream: chunk.stream,
-                    text,
-                    timestamp_unix_ms: chunk.timestamp_unix_ms,
-                })
-                .await;
-        }
-    });
-
-    let request = HarnessRequest {
-        run_id: params.run_id.clone(),
-        node_id: node_id.clone(),
-        iteration,
-        cli_bin: params.cli_bin.clone(),
-        args_template: params.args_template.clone(),
-        prompt_template: params.prompt_template.clone(),
-        output_globs: params.output_globs.clone(),
-        workdir: workdir.clone(),
-        scratch_dir,
-        log_file: log_file.clone(),
-        inputs: params.inputs.clone(),
-        env_overrides: BTreeMap::new(),
-    };
-
-    let exec_result = params
-        .services
-        .harness_adapter
-        .execute(request, log_tx, params.node_cancel.clone())
-        .await;
-
-    // Ensure all emitted log chunks are flushed before sealing or reporting state transitions.
-    let _ = log_forwarder.await;
-
-    let log_asset = seal_log_file_if_present(&params, &log_file).await;
-
-    match exec_result {
+    match params.executor.execute(params.req).await {
+        Ok(result) => ExecutorTaskResult {
+            node_id,
+            step_kind,
+            iteration,
+            outcome: ExecutorTaskOutcome::Completed(Box::new(result)),
+        },
         Err(ContractError::Cancelled) => {
             params
-                .services
                 .event_sink
                 .emit(RunEvent::NodeStateChanged {
-                    run_id: params.run_id.clone(),
+                    run_id,
                     node_id: node_id.clone(),
                     status: NodeRunStatus::Cancelled,
                     iteration,
@@ -1286,316 +820,21 @@ async fn run_harness_task(params: HarnessSpawnParams) -> HarnessTaskResult {
                     error: None,
                 })
                 .await;
-            HarnessTaskResult {
+            ExecutorTaskResult {
                 node_id,
-                outcome: HarnessTaskOutcome::Cancelled {
-                    iteration,
-                    log_asset,
-                },
+                step_kind,
+                iteration,
+                outcome: ExecutorTaskOutcome::Cancelled { iteration },
             }
         }
-        Err(err) => {
-            let rolled_back =
-                rollback_on_failure_if_possible(&params, worktree_path.as_deref()).await;
-            emit_and_return_failure(&params, EngineError::Contract(err), rolled_back, log_asset)
-                .await
-        }
-        Ok(outcome) => {
-            finalize_harness_outcome(&params, worktree_path.as_deref(), outcome, log_asset).await
-        }
-    }
-}
-
-async fn finalize_harness_outcome(
-    params: &HarnessSpawnParams,
-    worktree_path: Option<&Path>,
-    outcome: HarnessOutcome,
-    log_asset: Option<AssetHandle>,
-) -> HarnessTaskResult {
-    let node_id = params.node.id.clone();
-    let iteration = params.iteration;
-
-    let updated_run_tokens = {
-        let mut guard = params.shared_run_tokens.lock().await;
-        *guard = guard.saturating_add(&outcome.token_usage);
-        *guard
-    };
-
-    params
-        .services
-        .event_sink
-        .emit(RunEvent::NodeTelemetry {
-            run_id: params.run_id.clone(),
-            node_id: node_id.clone(),
+        Err(err) => ExecutorTaskResult {
+            node_id,
+            step_kind,
             iteration,
-            token_usage: outcome.token_usage,
-            run_tokens: updated_run_tokens,
-            quota_status: outcome.quota_status.clone(),
-        })
-        .await;
-
-    let is_quota_exhausted = is_quota_exhausted(&outcome.quota_status);
-
-    // Treat a non-zero exit code without quota exhaustion and without structured JSON as failure.
-    if outcome.exit_code != 0 && !is_quota_exhausted && outcome.stdout_json.is_none() {
-        let rolled_back = rollback_on_failure_if_possible(params, worktree_path).await;
-        return emit_and_return_failure(
-            params,
-            EngineError::Execution(format!(
-                "harness node {} exited with status {}",
-                node_id, outcome.exit_code
-            )),
-            rolled_back,
-            log_asset,
-        )
-        .await;
-    }
-
-    let mut outputs = BTreeMap::new();
-    let mut rolled_back = false;
-    let mut rolled_back_to_ref: Option<String> = None;
-    let mut clean_snapshot: Option<GitSnapshot> = None;
-
-    if let Some(wt_path) = worktree_path {
-        if is_quota_exhausted && let Some(prev_snap) = params.prev_clean_snapshot.clone() {
-            if let Err(err) = params
-                .services
-                .worktree_driver
-                .rollback(wt_path, &prev_snap.hidden_ref)
-                .await
-            {
-                return emit_and_return_failure(
-                    params,
-                    EngineError::Contract(err),
-                    false,
-                    log_asset,
-                )
-                .await;
-            }
-            rolled_back = true;
-            rolled_back_to_ref = Some(prev_snap.hidden_ref.clone());
-            outputs.insert(
-                PortId::from(ports::HARNESS_OUT_WORKSPACE),
-                FlowValue::Workspace(prev_snap.clone()),
-            );
-            clean_snapshot = Some(prev_snap);
-        } else {
-            let hidden_ref = format!(
-                "refs/flows/{}/{}/iter_{}",
-                params.run_id, node_id, iteration
-            );
-            match params
-                .services
-                .worktree_driver
-                .checkpoint(wt_path, &hidden_ref)
-                .await
-            {
-                Ok(snap) => {
-                    outputs.insert(
-                        PortId::from(ports::HARNESS_OUT_WORKSPACE),
-                        FlowValue::Workspace(snap.clone()),
-                    );
-                    clean_snapshot = Some(snap);
-                }
-                Err(err) => {
-                    return emit_and_return_failure(
-                        params,
-                        EngineError::Contract(err),
-                        false,
-                        log_asset,
-                    )
-                    .await;
-                }
-            }
-        }
-    }
-
-    let mut first_captured_asset: Option<AssetHandle> = None;
-    for captured_path in &outcome.captured_files {
-        let (kind, mime) = classify_captured_file(captured_path);
-        match params
-            .services
-            .asset_store
-            .put_file(captured_path, kind, mime, &node_id)
-            .await
-        {
-            Ok(handle) => {
-                if first_captured_asset.is_none() {
-                    first_captured_asset = Some(handle);
-                }
-            }
-            Err(err) => {
-                return emit_and_return_failure(
-                    params,
-                    EngineError::Contract(err),
-                    rolled_back,
-                    log_asset,
-                )
-                .await;
-            }
-        }
-    }
-    if let Some(asset_handle) = first_captured_asset {
-        outputs.insert(
-            PortId::from(ports::HARNESS_OUT_ASSET),
-            FlowValue::Asset(asset_handle),
-        );
-    }
-
-    if let Some(json_val) = outcome.stdout_json {
-        outputs.insert(
-            PortId::from(ports::HARNESS_OUT_RESULT),
-            FlowValue::Json(json_val),
-        );
-    }
-    outputs.insert(
-        PortId::from(ports::HARNESS_OUT_TEXT),
-        FlowValue::Text(outcome.stdout_text),
-    );
-
-    for (port_id, value) in &outputs {
-        params
-            .services
-            .event_sink
-            .emit(RunEvent::NodeOutputProduced {
-                run_id: params.run_id.clone(),
-                node_id: node_id.clone(),
-                port_id: port_id.clone(),
-                value: value.clone(),
-            })
-            .await;
-    }
-
-    let final_status = if rolled_back {
-        NodeRunStatus::RolledBack
-    } else {
-        NodeRunStatus::Succeeded
-    };
-
-    params
-        .services
-        .event_sink
-        .emit(RunEvent::NodeStateChanged {
-            run_id: params.run_id.clone(),
-            node_id: node_id.clone(),
-            status: final_status,
-            iteration,
-            timestamp_unix_ms: now_unix_ms(),
-            error: None,
-        })
-        .await;
-
-    HarnessTaskResult {
-        node_id,
-        outcome: HarnessTaskOutcome::Completed(Box::new(HarnessCompletedData {
-            iteration,
-            token_usage: outcome.token_usage,
-            quota_status: outcome.quota_status,
-            outputs,
-            log_asset,
-            clean_snapshot,
-            rolled_back,
-            rolled_back_to_ref,
-        })),
-    }
-}
-
-async fn seal_log_file_if_present(
-    params: &HarnessSpawnParams,
-    log_file: &Path,
-) -> Option<AssetHandle> {
-    if !tokio::fs::try_exists(log_file).await.unwrap_or(false) {
-        return None;
-    }
-    match params
-        .services
-        .asset_store
-        .put_file(log_file, AssetKind::Log, "text/plain", &params.node.id)
-        .await
-    {
-        Ok(log_asset) => {
-            params
-                .services
-                .event_sink
-                .emit(RunEvent::NodeLogSealed {
-                    run_id: params.run_id.clone(),
-                    node_id: params.node.id.clone(),
-                    log_asset: log_asset.clone(),
-                })
-                .await;
-            Some(log_asset)
-        }
-        Err(err) => {
-            tracing::warn!(
-                run_id = %params.run_id,
-                node_id = %params.node.id,
-                error = %err,
-                "failed to seal node log file into CAS"
-            );
-            None
-        }
-    }
-}
-
-async fn rollback_on_failure_if_possible(
-    params: &HarnessSpawnParams,
-    worktree_path: Option<&Path>,
-) -> bool {
-    let (Some(wt_path), Some(prev_snap)) = (worktree_path, &params.prev_clean_snapshot) else {
-        return false;
-    };
-
-    match params
-        .services
-        .worktree_driver
-        .rollback(wt_path, &prev_snap.hidden_ref)
-        .await
-    {
-        Ok(()) => true,
-        Err(err) => {
-            tracing::warn!(
-                run_id = %params.run_id,
-                node_id = %params.node.id,
-                hidden_ref = %prev_snap.hidden_ref,
-                error = %err,
-                "failed to rollback worktree after execution error"
-            );
-            false
-        }
-    }
-}
-
-async fn emit_and_return_failure(
-    params: &HarnessSpawnParams,
-    error: EngineError,
-    rolled_back: bool,
-    log_asset: Option<AssetHandle>,
-) -> HarnessTaskResult {
-    let status = if rolled_back {
-        NodeRunStatus::RolledBack
-    } else {
-        NodeRunStatus::Failed
-    };
-    params
-        .services
-        .event_sink
-        .emit(RunEvent::NodeStateChanged {
-            run_id: params.run_id.clone(),
-            node_id: params.node.id.clone(),
-            status,
-            iteration: params.iteration,
-            timestamp_unix_ms: now_unix_ms(),
-            error: Some(error.to_string()),
-        })
-        .await;
-
-    HarnessTaskResult {
-        node_id: params.node.id.clone(),
-        outcome: HarnessTaskOutcome::Failed {
-            iteration: params.iteration,
-            error,
-            rolled_back,
-            log_asset,
+            outcome: ExecutorTaskOutcome::Failed {
+                iteration,
+                error: EngineError::Contract(err),
+            },
         },
     }
 }
@@ -1604,13 +843,45 @@ async fn emit_and_return_failure(
 // Pure static topology & scheduling state machine (functional core)
 // ---------------------------------------------------------------------------
 
+struct ScheduledExecuteStep {
+    node_id: NodeId,
+    step_kind: StepExecutionKind,
+    iteration: u32,
+    inputs: BTreeMap<PortId, FlowValue>,
+    prev_clean_snapshot: Option<GitSnapshot>,
+}
+
+struct LoopBreakStep {
+    node_id: NodeId,
+    iteration: u32,
+    quota_status: QuotaStatus,
+    reason: BreakReason,
+    feedback_value: FlowValue,
+}
+
+enum ScheduledStep {
+    Skipped {
+        node_id: NodeId,
+        iteration: u32,
+        outputs: BTreeMap<PortId, FlowValue>,
+    },
+    LoopContinued {
+        node_id: NodeId,
+        completed_iteration: u32,
+        outputs: BTreeMap<PortId, FlowValue>,
+    },
+    LoopBreak(Box<LoopBreakStep>),
+    Execute(Box<ScheduledExecuteStep>),
+}
+
 struct GraphTopology {
     nodes: BTreeMap<NodeId, FlowNode>,
     forward_in_edges: BTreeMap<NodeId, Vec<FlowEdge>>,
     forward_out_edges: BTreeMap<NodeId, Vec<FlowEdge>>,
     loopback_in_edges: BTreeMap<NodeId, Vec<FlowEdge>>,
     loopback_out_edges: BTreeMap<NodeId, Vec<FlowEdge>>,
-    /// For each `LoopController`, the set of nodes reachable from its `continue` port via `Forward` edges.
+    loop_policies: BTreeMap<NodeId, LoopPolicy>,
+    /// For each loop controller node, the set of nodes reachable from its `continue` port via `Forward` edges.
     loop_body_nodes: BTreeMap<NodeId, BTreeSet<NodeId>>,
     all_edge_ids: Vec<String>,
 }
@@ -1624,10 +895,10 @@ impl GraphTopology {
         let mut loopback_out_edges: BTreeMap<NodeId, Vec<FlowEdge>> = BTreeMap::new();
         let mut all_edge_ids = Vec::with_capacity(graph.edges.len());
 
-        let mut end_node_ids = BTreeSet::new();
+        let mut visual_only_ids = BTreeSet::new();
         for node in &graph.nodes {
-            if matches!(node.kind, NodeKind::End {}) {
-                end_node_ids.insert(node.id.clone());
+            if is_visual_only_kind(&node.kind) {
+                visual_only_ids.insert(node.id.clone());
                 continue;
             }
             nodes.insert(node.id.clone(), node.clone());
@@ -1638,7 +909,9 @@ impl GraphTopology {
         }
 
         for edge in &graph.edges {
-            if end_node_ids.contains(&edge.source_node) || end_node_ids.contains(&edge.target_node) {
+            if visual_only_ids.contains(&edge.source_node)
+                || visual_only_ids.contains(&edge.target_node)
+            {
                 continue;
             }
             all_edge_ids.push(edge.id.clone());
@@ -1666,17 +939,13 @@ impl GraphTopology {
             }
         }
 
+        let mut loop_policies = BTreeMap::new();
         let mut loop_body_nodes = BTreeMap::new();
         for (node_id, node) in &nodes {
-            match node.kind {
-                NodeKind::LoopController { .. } => {
-                    let body = compute_loop_body_nodes(node_id, &forward_out_edges);
-                    loop_body_nodes.insert(node_id.clone(), body);
-                }
-                NodeKind::Start {}
-                | NodeKind::End {}
-                | NodeKind::Input { .. }
-                | NodeKind::Harness { .. } => {}
+            if let Some(policy) = loop_policy(&node.kind) {
+                let body = compute_loop_body_nodes(node_id, &forward_out_edges);
+                loop_policies.insert(node_id.clone(), policy.clone());
+                loop_body_nodes.insert(node_id.clone(), body);
             }
         }
 
@@ -1686,6 +955,7 @@ impl GraphTopology {
             forward_out_edges,
             loopback_in_edges,
             loopback_out_edges,
+            loop_policies,
             loop_body_nodes,
             all_edge_ids,
         }
@@ -1789,10 +1059,7 @@ impl SchedulerState {
         let mut node_runtime = BTreeMap::new();
         let mut loop_states = BTreeMap::new();
 
-        for (node_id, node) in &topology.nodes {
-            if matches!(node.kind, NodeKind::End {}) {
-                continue;
-            }
+        for node_id in topology.nodes.keys() {
             snapshots.insert(
                 node_id.clone(),
                 NodeExecutionSnapshot {
@@ -1808,16 +1075,10 @@ impl SchedulerState {
                 },
             );
             node_runtime.insert(node_id.clone(), NodeRuntimeState::default());
+        }
 
-            match node.kind {
-                NodeKind::LoopController { .. } => {
-                    loop_states.insert(node_id.clone(), LoopRuntimeState::default());
-                }
-                NodeKind::Start {}
-                | NodeKind::End {}
-                | NodeKind::Input { .. }
-                | NodeKind::Harness { .. } => {}
-            }
+        for loop_id in topology.loop_body_nodes.keys() {
+            loop_states.insert(loop_id.clone(), LoopRuntimeState::default());
         }
 
         let mut edge_deliveries = BTreeMap::new();
@@ -1841,10 +1102,448 @@ impl SchedulerState {
         }
     }
 
+    /// Pure scheduling step planner: advances skip propagation, evaluates end-of-round loop break
+    /// rules, and emits all ready node executions without branching on [`flow_contracts::NodeKind`].
+    fn plan_ready_steps(
+        &mut self,
+        topology: &GraphTopology,
+        run_tokens: TokenUsage,
+        now: Instant,
+    ) -> Vec<ScheduledStep> {
+        let mut steps = Vec::new();
+        let node_ids: Vec<NodeId> = topology.nodes.keys().cloned().collect();
+
+        loop {
+            let mut progressed = false;
+
+            for node_id in &node_ids {
+                let Some(node) = topology.nodes.get(node_id) else {
+                    continue;
+                };
+
+                if self.loop_states.contains_key(node_id) {
+                    if self.is_loop_ready_for_entry(topology, node_id) {
+                        let (inputs, all_skipped) = self.collect_forward_inputs(topology, node_id);
+                        self.mark_forward_inputs_consumed(topology, node_id);
+
+                        if all_skipped {
+                            if let Some(loop_state) = self.loop_states.get_mut(node_id) {
+                                loop_state.phase = LoopPhase::Skipped;
+                            }
+                            steps.push(self.record_skipped_node(topology, node, 0));
+                        } else {
+                            self.in_flight.insert(node_id.clone());
+                            if let Some(snap) = self.snapshots.get_mut(node_id) {
+                                snap.status = NodeRunStatus::Running;
+                                snap.iteration = 0;
+                                snap.error = None;
+                            }
+                            steps.push(ScheduledStep::Execute(Box::new(ScheduledExecuteStep {
+                                node_id: node_id.clone(),
+                                step_kind: StepExecutionKind::LoopEntry,
+                                iteration: 0,
+                                inputs,
+                                prev_clean_snapshot: None,
+                            })));
+                        }
+                        progressed = true;
+                    } else if self.is_loop_ready_for_evaluation(topology, node_id) {
+                        let Some(policy) = topology.loop_policies.get(node_id) else {
+                            continue;
+                        };
+                        steps.push(
+                            self.evaluate_ready_loop(topology, node_id, policy, run_tokens, now),
+                        );
+                        progressed = true;
+                    }
+                } else if self.is_non_loop_node_ready(topology, node_id) {
+                    let (inputs, all_skipped) = self.collect_forward_inputs(topology, node_id);
+                    self.mark_forward_inputs_consumed(topology, node_id);
+                    let next_iteration = self.increment_node_iteration(node_id);
+
+                    if all_skipped {
+                        steps.push(self.record_skipped_node(topology, node, next_iteration));
+                    } else {
+                        self.in_flight.insert(node_id.clone());
+                        if let Some(snap) = self.snapshots.get_mut(node_id) {
+                            snap.status = NodeRunStatus::Running;
+                            snap.iteration = next_iteration;
+                            snap.error = None;
+                        }
+                        let prev_clean_snapshot = self
+                            .node_runtime
+                            .get(node_id)
+                            .and_then(|rt| rt.last_clean_snapshot.clone());
+
+                        steps.push(ScheduledStep::Execute(Box::new(ScheduledExecuteStep {
+                            node_id: node_id.clone(),
+                            step_kind: StepExecutionKind::Standard,
+                            iteration: next_iteration,
+                            inputs,
+                            prev_clean_snapshot,
+                        })));
+                    }
+                    progressed = true;
+                }
+            }
+
+            if !progressed {
+                break;
+            }
+        }
+
+        steps
+    }
+
+    fn record_skipped_node(
+        &mut self,
+        topology: &GraphTopology,
+        node: &FlowNode,
+        iteration: u32,
+    ) -> ScheduledStep {
+        let outputs = build_skip_outputs(node);
+        if let Some(snap) = self.snapshots.get_mut(&node.id) {
+            snap.status = NodeRunStatus::Skipped;
+            snap.iteration = iteration;
+            snap.outputs = outputs.clone();
+        }
+        self.publish_node_outputs(topology, &node.id, &outputs);
+        ScheduledStep::Skipped {
+            node_id: node.id.clone(),
+            iteration,
+            outputs,
+        }
+    }
+
+    fn evaluate_ready_loop(
+        &mut self,
+        topology: &GraphTopology,
+        node_id: &NodeId,
+        policy: &LoopPolicy,
+        run_tokens: TokenUsage,
+        now: Instant,
+    ) -> ScheduledStep {
+        let feedback_inputs = self.collect_loopback_inputs(topology, node_id);
+        self.mark_loopback_inputs_consumed(topology, node_id);
+
+        let loop_state = self
+            .loop_states
+            .get(node_id)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut eval_outputs = loop_state.iteration_body_outputs;
+        if let Some(loopback_edges) = topology.loopback_in_edges.get(node_id) {
+            for edge in loopback_edges {
+                if let Some(src_snap) = self.snapshots.get(&edge.source_node) {
+                    for (port_id, val) in &src_snap.outputs {
+                        eval_outputs.insert(port_id.clone(), val.clone());
+                    }
+                }
+            }
+        }
+        for (port_id, val) in &feedback_inputs {
+            eval_outputs.insert(port_id.clone(), val.clone());
+        }
+
+        let elapsed_ms = loop_state.started_at.map_or(0, |started| {
+            u64::try_from(now.saturating_duration_since(started).as_millis()).unwrap_or(u64::MAX)
+        });
+        let ctx = ExecutionContext {
+            iteration: loop_state.current_iteration,
+            elapsed_ms,
+            loop_tokens: loop_state.loop_tokens,
+            run_tokens,
+            quota: loop_state.iteration_worst_quota,
+        };
+        let feedback_value = select_loop_feedback_value(&feedback_inputs, &loop_state.entry_value);
+
+        match evaluate_loop_break(policy, &ctx, &eval_outputs) {
+            None => {
+                let mut outputs = BTreeMap::new();
+                outputs.insert(PortId::from(ports::LOOP_CONTINUE), feedback_value);
+                outputs.insert(PortId::from(ports::LOOP_EXIT), FlowValue::Skip);
+                outputs.insert(PortId::from(ports::LOOP_BREAK_REASON), FlowValue::Skip);
+
+                self.record_loop_continue_completion(
+                    topology,
+                    node_id,
+                    loop_state.current_iteration,
+                    ctx.quota,
+                    outputs.clone(),
+                );
+                ScheduledStep::LoopContinued {
+                    node_id: node_id.clone(),
+                    completed_iteration: loop_state.current_iteration,
+                    outputs,
+                }
+            }
+            Some(reason) => {
+                if let Some(state) = self.loop_states.get_mut(node_id) {
+                    state.phase = LoopPhase::Exited;
+                }
+                ScheduledStep::LoopBreak(Box::new(LoopBreakStep {
+                    node_id: node_id.clone(),
+                    iteration: loop_state.current_iteration,
+                    quota_status: ctx.quota,
+                    reason,
+                    feedback_value,
+                }))
+            }
+        }
+    }
+
+    fn record_standard_completion(
+        &mut self,
+        topology: &GraphTopology,
+        node_id: &NodeId,
+        iteration: u32,
+        result: NodeExecutionResult,
+    ) {
+        let rolled_back = result.rolled_back_to_ref.is_some();
+        let clean_snapshot = if result.checkpoint_ref.is_some() || rolled_back {
+            match result.outputs.get(&PortId::from(ports::HARNESS_OUT_WORKSPACE)) {
+                Some(FlowValue::Workspace(snap)) => Some(snap.clone()),
+                Some(
+                    FlowValue::Text(_)
+                    | FlowValue::Json(_)
+                    | FlowValue::Asset(_)
+                    | FlowValue::Skip,
+                )
+                | None => None,
+            }
+        } else {
+            None
+        };
+
+        let runtime = self.node_runtime.entry(node_id.clone()).or_default();
+        if rolled_back {
+            runtime.rolled_back_at_iter = Some(iteration);
+            runtime.rolled_back_to_ref = result.rolled_back_to_ref;
+            if let Some(clean_snap) = clean_snapshot {
+                runtime.last_clean_snapshot = Some(clean_snap);
+            }
+        } else if let Some(new_snap) = clean_snapshot {
+            runtime.prev_clean_snapshot = runtime.last_clean_snapshot.take();
+            runtime.last_clean_snapshot = Some(new_snap);
+            runtime.rolled_back_at_iter = None;
+            runtime.rolled_back_to_ref = None;
+        }
+
+        if let Some(snap) = self.snapshots.get_mut(node_id) {
+            snap.status = if rolled_back {
+                NodeRunStatus::RolledBack
+            } else {
+                NodeRunStatus::Succeeded
+            };
+            snap.iteration = iteration;
+            snap.token_usage = snap.token_usage.saturating_add(&result.token_usage);
+            snap.quota_status = result.quota_status.clone();
+            snap.outputs = result.outputs.clone();
+            if result.log_asset.is_some() {
+                snap.log_asset = result.log_asset;
+            }
+            snap.error = None;
+        }
+
+        // Update enclosing active LoopControllers that own this body node.
+        for (loop_id, body_nodes) in &topology.loop_body_nodes {
+            if body_nodes.contains(node_id)
+                && let Some(loop_state) = self.loop_states.get_mut(loop_id)
+                && loop_state.phase == LoopPhase::RunningBody
+            {
+                loop_state.loop_tokens =
+                    loop_state.loop_tokens.saturating_add(&result.token_usage);
+                loop_state.iteration_worst_quota = merge_quota_status(
+                    &loop_state.iteration_worst_quota,
+                    &result.quota_status,
+                );
+                loop_state.executed_in_current_iter.insert(node_id.clone());
+                for (port_id, val) in &result.outputs {
+                    loop_state
+                        .iteration_body_outputs
+                        .insert(port_id.clone(), val.clone());
+                }
+            }
+        }
+
+        self.publish_node_outputs(topology, node_id, &result.outputs);
+    }
+
+    fn record_loop_entry_completion(
+        &mut self,
+        topology: &GraphTopology,
+        node_id: &NodeId,
+        outputs: BTreeMap<PortId, FlowValue>,
+        now: Instant,
+    ) {
+        let entry_value = outputs
+            .get(&PortId::from(ports::LOOP_CONTINUE))
+            .cloned()
+            .unwrap_or(FlowValue::Json(serde_json::Value::Null));
+
+        if let Some(snap) = self.snapshots.get_mut(node_id) {
+            snap.status = NodeRunStatus::Running;
+            snap.iteration = 0;
+            snap.outputs = outputs;
+        }
+
+        if let Some(loop_state) = self.loop_states.get_mut(node_id) {
+            loop_state.phase = LoopPhase::RunningBody;
+            loop_state.current_iteration = 1;
+            loop_state.started_at = Some(now);
+            loop_state.loop_tokens = TokenUsage::default();
+            loop_state.entry_value = entry_value.clone();
+            loop_state.iteration_worst_quota = QuotaStatus::Healthy;
+            loop_state.iteration_body_outputs.clear();
+            loop_state.executed_in_current_iter.clear();
+        }
+
+        self.publish_loop_continue_step(topology, node_id, entry_value);
+    }
+
+    fn record_loop_continue_completion(
+        &mut self,
+        topology: &GraphTopology,
+        node_id: &NodeId,
+        completed_iteration: u32,
+        quota_status: QuotaStatus,
+        outputs: BTreeMap<PortId, FlowValue>,
+    ) {
+        let continue_value = outputs
+            .get(&PortId::from(ports::LOOP_CONTINUE))
+            .cloned()
+            .unwrap_or(FlowValue::Skip);
+
+        if let Some(snap) = self.snapshots.get_mut(node_id) {
+            snap.iteration = completed_iteration;
+            snap.quota_status = quota_status;
+            snap.outputs = outputs;
+        }
+
+        if let Some(state) = self.loop_states.get_mut(node_id) {
+            state.current_iteration = completed_iteration.saturating_add(1);
+            state.iteration_worst_quota = QuotaStatus::Healthy;
+            state.iteration_body_outputs.clear();
+            state.executed_in_current_iter.clear();
+        }
+
+        self.reset_loop_body_for_next_iteration(topology, node_id);
+        self.publish_loop_continue_step(topology, node_id, continue_value);
+    }
+
+    fn loop_rollback_candidates(
+        &self,
+        topology: &GraphTopology,
+        node_id: &NodeId,
+    ) -> Vec<NodeId> {
+        let Some(loop_state) = self.loop_states.get(node_id) else {
+            return Vec::new();
+        };
+
+        // Prioritize LoopBack source nodes first, then any remaining body nodes.
+        let mut candidate_nodes: Vec<NodeId> = Vec::new();
+        if let Some(loopback_edges) = topology.loopback_in_edges.get(node_id) {
+            for edge in loopback_edges {
+                if !candidate_nodes.contains(&edge.source_node) {
+                    candidate_nodes.push(edge.source_node.clone());
+                }
+            }
+        }
+        if let Some(body_nodes) = topology.loop_body_nodes.get(node_id) {
+            for body_node_id in body_nodes {
+                if !candidate_nodes.contains(body_node_id) {
+                    candidate_nodes.push(body_node_id.clone());
+                }
+            }
+        }
+
+        candidate_nodes
+            .into_iter()
+            .filter(|body_node_id| loop_state.executed_in_current_iter.contains(body_node_id))
+            .collect()
+    }
+
+    fn record_body_node_rollback(
+        &mut self,
+        body_node_id: &NodeId,
+        current_iteration: u32,
+        prev_snap: &GitSnapshot,
+    ) {
+        if let Some(rt) = self.node_runtime.get_mut(body_node_id) {
+            rt.last_clean_snapshot = Some(prev_snap.clone());
+            rt.rolled_back_at_iter = Some(current_iteration);
+            rt.rolled_back_to_ref = Some(prev_snap.hidden_ref.clone());
+        }
+
+        if let Some(body_snap) = self.snapshots.get_mut(body_node_id) {
+            body_snap.status = NodeRunStatus::RolledBack;
+            body_snap.outputs.insert(
+                PortId::from(ports::HARNESS_OUT_WORKSPACE),
+                FlowValue::Workspace(prev_snap.clone()),
+            );
+        }
+    }
+
+    fn record_loop_exit_completion(
+        &mut self,
+        topology: &GraphTopology,
+        node_id: &NodeId,
+        current_iteration: u32,
+        quota_status: QuotaStatus,
+        reason: BreakReason,
+        outputs: BTreeMap<PortId, FlowValue>,
+    ) {
+        let exit_value = outputs
+            .get(&PortId::from(ports::LOOP_EXIT))
+            .cloned()
+            .unwrap_or(FlowValue::Skip);
+        let break_reason_value = outputs
+            .get(&PortId::from(ports::LOOP_BREAK_REASON))
+            .cloned()
+            .unwrap_or(FlowValue::Skip);
+
+        if let Some(state) = self.loop_states.get_mut(node_id) {
+            state.phase = LoopPhase::Exited;
+        }
+
+        if let Some(snap) = self.snapshots.get_mut(node_id) {
+            snap.status = NodeRunStatus::Succeeded;
+            snap.iteration = current_iteration;
+            snap.quota_status = quota_status;
+            snap.break_reason = Some(reason);
+            snap.outputs = outputs;
+        }
+
+        self.publish_loop_exit_step(topology, node_id, exit_value, break_reason_value);
+    }
+
     fn increment_node_iteration(&mut self, node_id: &NodeId) -> u32 {
         let rt = self.node_runtime.entry(node_id.clone()).or_default();
         rt.exec_count = rt.exec_count.saturating_add(1);
         rt.exec_count
+    }
+
+    fn has_fresh_forward_inputs(&self, in_edges: &[FlowEdge]) -> bool {
+        let mut has_fresh_input = false;
+        for edge in in_edges {
+            match self.edge_deliveries.get(&edge.id) {
+                Some(EdgeDelivery::Ready { generation, .. }) => {
+                    let consumed = self
+                        .last_consumed_generation
+                        .get(&edge.id)
+                        .copied()
+                        .unwrap_or(0);
+                    if *generation > consumed {
+                        has_fresh_input = true;
+                    }
+                }
+                Some(EdgeDelivery::Pending | EdgeDelivery::LoopDormantSkip) | None => {
+                    return false;
+                }
+            }
+        }
+        has_fresh_input
     }
 
     fn is_non_loop_node_ready(&self, topology: &GraphTopology, node_id: &NodeId) -> bool {
@@ -1862,69 +1561,32 @@ impl SchedulerState {
                 .get(node_id)
                 .is_none_or(|rt| rt.exec_count == 0);
         }
-
-        let mut has_fresh_input = false;
-        for edge in in_edges {
-            match self.edge_deliveries.get(&edge.id) {
-                Some(EdgeDelivery::Ready { generation, .. }) => {
-                    let consumed = self
-                        .last_consumed_generation
-                        .get(&edge.id)
-                        .copied()
-                        .unwrap_or(0);
-                    if *generation > consumed {
-                        has_fresh_input = true;
-                    }
-                }
-                Some(EdgeDelivery::Pending | EdgeDelivery::LoopDormantSkip) | None => {
-                    return false;
-                }
-            }
-        }
-
-        has_fresh_input
+        self.has_fresh_forward_inputs(in_edges)
     }
 
     fn is_loop_ready_for_entry(&self, topology: &GraphTopology, node_id: &NodeId) -> bool {
-        let Some(state) = self.loop_states.get(node_id) else {
-            return false;
-        };
-        if state.phase != LoopPhase::WaitingForEntry {
+        if self.in_flight.contains(node_id) {
             return false;
         }
-
+        if self
+            .loop_states
+            .get(node_id)
+            .is_none_or(|state| state.phase != LoopPhase::WaitingForEntry)
+        {
+            return false;
+        }
         let in_edges = topology
             .forward_in_edges
             .get(node_id)
             .map_or(&[][..], Vec::as_slice);
 
-        if in_edges.is_empty() {
-            return true;
-        }
-
-        let mut has_fresh_input = false;
-        for edge in in_edges {
-            match self.edge_deliveries.get(&edge.id) {
-                Some(EdgeDelivery::Ready { generation, .. }) => {
-                    let consumed = self
-                        .last_consumed_generation
-                        .get(&edge.id)
-                        .copied()
-                        .unwrap_or(0);
-                    if *generation > consumed {
-                        has_fresh_input = true;
-                    }
-                }
-                Some(EdgeDelivery::Pending | EdgeDelivery::LoopDormantSkip) | None => {
-                    return false;
-                }
-            }
-        }
-
-        has_fresh_input
+        in_edges.is_empty() || self.has_fresh_forward_inputs(in_edges)
     }
 
     fn is_loop_ready_for_evaluation(&self, topology: &GraphTopology, node_id: &NodeId) -> bool {
+        if self.in_flight.contains(node_id) {
+            return false;
+        }
         let Some(state) = self.loop_states.get(node_id) else {
             return false;
         };
@@ -2168,18 +1830,19 @@ impl SchedulerState {
 // Pure helper functions
 // ---------------------------------------------------------------------------
 
-fn select_loop_entry_value(inputs: &BTreeMap<PortId, FlowValue>) -> FlowValue {
-    if let Some(val) = inputs.get(&PortId::from(ports::LOOP_IN))
-        && !val.is_skip()
-    {
-        return val.clone();
-    }
-    for val in inputs.values() {
-        if !val.is_skip() {
-            return val.clone();
+fn build_skip_outputs(node: &FlowNode) -> BTreeMap<PortId, FlowValue> {
+    let mut outputs = BTreeMap::new();
+    if node.outputs.is_empty() {
+        let (_, default_outputs) = default_ports_for_kind(&node.kind);
+        for port in default_outputs {
+            outputs.insert(port.id, FlowValue::Skip);
+        }
+    } else {
+        for port in &node.outputs {
+            outputs.insert(port.id.clone(), FlowValue::Skip);
         }
     }
-    FlowValue::Json(serde_json::Value::Null)
+    outputs
 }
 
 fn select_loop_feedback_value(
@@ -2199,26 +1862,7 @@ fn select_loop_feedback_value(
     fallback.clone()
 }
 
-fn extract_workspace_input(inputs: &BTreeMap<PortId, FlowValue>) -> Option<GitSnapshot> {
-    if let Some(FlowValue::Workspace(snap)) = inputs.get(&PortId::from(ports::HARNESS_IN_WORKSPACE))
-    {
-        return Some(snap.clone());
-    }
-    if let Some(FlowValue::Workspace(snap)) = inputs.get(&PortId::from(ports::HARNESS_IN_FEEDBACK))
-    {
-        return Some(snap.clone());
-    }
-    None
-}
-
-fn is_quota_exhausted(status: &QuotaStatus) -> bool {
-    match status {
-        QuotaStatus::Exhausted { .. } => true,
-        QuotaStatus::Healthy | QuotaStatus::Warning { .. } => false,
-    }
-}
-
-fn break_reason_requires_rollback(reason: &BreakReason) -> bool {
+const fn break_reason_requires_rollback(reason: &BreakReason) -> bool {
     match reason {
         BreakReason::QuotaTriggered {
             status: QuotaStatus::Exhausted { .. },
@@ -2234,7 +1878,7 @@ fn break_reason_requires_rollback(reason: &BreakReason) -> bool {
     }
 }
 
-fn quota_severity(status: &QuotaStatus) -> u8 {
+const fn quota_severity(status: &QuotaStatus) -> u8 {
     match status {
         QuotaStatus::Healthy => 0,
         QuotaStatus::Warning { .. } => 1,
@@ -2250,31 +1894,6 @@ fn merge_quota_status(current: &QuotaStatus, candidate: &QuotaStatus) -> QuotaSt
     }
 }
 
-fn classify_captured_file(path: &Path) -> (AssetKind, &'static str) {
-    let ext = path
-        .extension()
-        .and_then(OsStr::to_str)
-        .map(str::to_ascii_lowercase);
-
-    match ext.as_deref() {
-        Some("png") => (AssetKind::Image, "image/png"),
-        Some("jpg" | "jpeg") => (AssetKind::Image, "image/jpeg"),
-        Some("webp") => (AssetKind::Image, "image/webp"),
-        Some("svg") => (AssetKind::Image, "image/svg+xml"),
-        Some("mp4") => (AssetKind::Video, "video/mp4"),
-        Some("webm") => (AssetKind::Video, "video/webm"),
-        Some("glb") => (AssetKind::Model3d, "model/gltf-binary"),
-        Some("gltf") => (AssetKind::Model3d, "model/gltf+json"),
-        Some("rs" | "ts" | "tsx" | "js" | "py" | "toml" | "yaml" | "yml" | "diff" | "patch") => {
-            (AssetKind::Code, "text/plain")
-        }
-        Some("json") => (AssetKind::Code, "application/json"),
-        Some("txt" | "md") => (AssetKind::Text, "text/plain"),
-        Some("log") => (AssetKind::Log, "text/plain"),
-        Some(_) | None => (AssetKind::Binary, "application/octet-stream"),
-    }
-}
-
 fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2284,15 +1903,19 @@ fn now_unix_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use std::{
+        ffi::OsStr,
         num::NonZeroU32,
+        path::Path,
         sync::atomic::{AtomicUsize, Ordering},
         time::Duration,
     };
 
     use flow_contracts::{
-        Blake3Hash, ContractResult, DataPredicate, FlowId, LogStream, NodePosition,
+        AssetHandle, AssetKind, Blake3Hash, ContractResult, DataPredicate, FlowId, HarnessOutcome,
+        HarnessRequest, LogStream, LoopPolicy, NodeKind, NodePosition, RawLogChunk,
         default_ports_for_kind,
     };
+    use tokio::sync::{Mutex, mpsc};
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -2320,6 +1943,7 @@ mod tests {
 
     struct MockWorktreeDriver {
         root: PathBuf,
+        fail_checkpoint_on_ref: Option<String>,
         acquires: Mutex<Vec<AcquireCall>>,
         checkpoints: Mutex<Vec<(PathBuf, String)>>,
         rollbacks: Mutex<Vec<RollbackCall>>,
@@ -2331,6 +1955,7 @@ mod tests {
         fn new(root: PathBuf) -> Self {
             Self {
                 root,
+                fail_checkpoint_on_ref: None,
                 acquires: Mutex::new(Vec::new()),
                 checkpoints: Mutex::new(Vec::new()),
                 rollbacks: Mutex::new(Vec::new()),
@@ -2373,6 +1998,11 @@ mod tests {
             worktree: &Path,
             hidden_ref: &str,
         ) -> ContractResult<GitSnapshot> {
+            if self.fail_checkpoint_on_ref.as_deref() == Some(hidden_ref) {
+                return Err(ContractError::Git(format!(
+                    "simulated checkpoint failure for {hidden_ref}"
+                )));
+            }
             self.checkpoints
                 .lock()
                 .await
@@ -3816,6 +3446,452 @@ mod tests {
             RunEvent::RunStateChanged { .. } => false,
         }));
 
+        Ok(())
+    }
+
+    struct CountingExecutor {
+        key: crate::executors::NodeKindKey,
+        counts: Arc<Mutex<BTreeMap<crate::executors::NodeKindKey, usize>>>,
+        inner: Arc<dyn NodeExecutor>,
+    }
+
+    #[async_trait]
+    impl NodeExecutor for CountingExecutor {
+        async fn execute(&self, req: NodeExecutionRequest) -> ContractResult<NodeExecutionResult> {
+            {
+                let mut guard = self.counts.lock().await;
+                let count = guard.entry(self.key).or_insert(0);
+                *count = count.saturating_add(1);
+            }
+            self.inner.execute(req).await
+        }
+    }
+
+    #[tokio::test]
+    async fn coordinator_dispatches_start_input_agent_and_loop_controller_through_registry()
+    -> TestResult {
+        use crate::executors::{
+            AgentExecutor, InputExecutor, LoopControllerExecutor, NodeKindKey, StartExecutor,
+        };
+
+        let tmp = TempDir::new()?;
+        let worktrees = Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf()));
+        let assets = Arc::new(MockAssetStore::new(tmp.path().join("cas")));
+        let sink = Arc::new(RecordingEventSink::new());
+
+        let harness = Arc::new(ScriptedHarnessAdapter::new(
+            move |req, _log_tx, _cancel| async move {
+                let done = req.iteration >= 2;
+                Ok(HarnessOutcome {
+                    exit_code: 0,
+                    token_usage: TokenUsage {
+                        input_tokens: 12,
+                        output_tokens: 8,
+                    },
+                    quota_status: QuotaStatus::Healthy,
+                    stdout_json: Some(json!({ "done": done })),
+                    stdout_text: format!("iter {}", req.iteration),
+                    captured_files: Vec::new(),
+                })
+            },
+        ));
+
+        let config = CoordinatorConfig {
+            data_dir: tmp.path().join("data"),
+            max_concurrency: 2,
+        };
+        let lease_tracker = Arc::new(LeaseTrackingWorktreeDriver::new(
+            Arc::clone(&worktrees) as Arc<dyn WorktreeDriver>
+        ));
+        let counts: Arc<Mutex<BTreeMap<NodeKindKey, usize>>> =
+            Arc::new(Mutex::new(BTreeMap::new()));
+
+        let wrap = |key: NodeKindKey, inner: Arc<dyn NodeExecutor>| -> Arc<dyn NodeExecutor> {
+            Arc::new(CountingExecutor {
+                key,
+                counts: Arc::clone(&counts),
+                inner,
+            })
+        };
+
+        let mut registry = DefaultNodeExecutorRegistry::empty();
+        registry.register(
+            NodeKindKey::Start,
+            wrap(NodeKindKey::Start, Arc::new(StartExecutor)),
+        );
+        registry.register(
+            NodeKindKey::Input,
+            wrap(NodeKindKey::Input, Arc::new(InputExecutor)),
+        );
+        registry.register(
+            NodeKindKey::Agent,
+            wrap(
+                NodeKindKey::Agent,
+                Arc::new(AgentExecutor::new(
+                    config.data_dir.clone(),
+                    Arc::clone(&lease_tracker),
+                    Arc::clone(&assets) as Arc<dyn AssetStore>,
+                    harness,
+                    Arc::clone(&sink) as Arc<dyn RunEventSink>,
+                )),
+            ),
+        );
+        registry.register(
+            NodeKindKey::LoopController,
+            wrap(
+                NodeKindKey::LoopController,
+                Arc::new(LoopControllerExecutor),
+            ),
+        );
+
+        let coordinator = FlowCoordinator {
+            config,
+            lease_tracker,
+            event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
+            executor_registry: Arc::new(registry),
+        };
+
+        let policy = LoopPolicy {
+            max_iterations: nz(4),
+            max_duration_ms: None,
+            max_loop_tokens: None,
+            max_run_tokens: None,
+            break_on_quota_warning: false,
+            until_data: vec![DataPredicate::JsonPointerTruthy {
+                port: PortId::from(ports::HARNESS_OUT_RESULT),
+                pointer: "/done".to_owned(),
+            }],
+        };
+
+        let graph = FlowGraph {
+            id: FlowId::from("registry-dispatch"),
+            name: "Registry Dispatch".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                make_node("node_start", NodeKind::Start {}),
+                make_node(
+                    "input_ws",
+                    NodeKind::Input {
+                        value: FlowValue::Workspace(base_workspace_snapshot(tmp.path())),
+                    },
+                ),
+                make_node("loop_ctrl", NodeKind::LoopController { policy }),
+                make_harness("worker"),
+                make_node("node_end", NodeKind::End {}),
+            ],
+            edges: vec![
+                make_edge(
+                    "e_start_worker",
+                    "node_start",
+                    ports::START_OUT,
+                    "worker",
+                    ports::HARNESS_IN_PROMPT,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_ws_loop",
+                    "input_ws",
+                    ports::INPUT_OUT,
+                    "loop_ctrl",
+                    ports::LOOP_IN,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_loop_cont",
+                    "loop_ctrl",
+                    ports::LOOP_CONTINUE,
+                    "worker",
+                    ports::HARNESS_IN_FEEDBACK,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_loop_back",
+                    "worker",
+                    ports::HARNESS_OUT_WORKSPACE,
+                    "loop_ctrl",
+                    ports::LOOP_FEEDBACK,
+                    EdgeKind::LoopBack,
+                ),
+            ],
+            ui_meta: None,
+        };
+
+        let report = coordinator
+            .execute_flow(
+                RunId::from("run-registry-dispatch"),
+                graph,
+                CancellationToken::new(),
+            )
+            .await?;
+
+        assert_eq!(report.status, RunStatus::Succeeded);
+
+        let recorded = counts.lock().await;
+        assert_eq!(recorded.get(&NodeKindKey::Start), Some(&1));
+        assert_eq!(recorded.get(&NodeKindKey::Input), Some(&1));
+        assert_eq!(recorded.get(&NodeKindKey::Agent), Some(&2));
+        // Loop entry pass-through runs once; round break evaluation is a pure planner decision.
+        assert_eq!(recorded.get(&NodeKindKey::LoopController), Some(&1));
+        drop(recorded);
+
+        assert!(worktrees.active_leases.lock().await.is_empty());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unregistered_node_kind_fails_validation_with_clear_error_before_running() -> TestResult
+    {
+        use crate::executors::{NodeKindKey, StartExecutor};
+
+        let tmp = TempDir::new()?;
+        let worktrees = Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf()));
+        let sink = Arc::new(RecordingEventSink::new());
+
+        let mut registry = DefaultNodeExecutorRegistry::empty();
+        registry.register(NodeKindKey::Start, Arc::new(StartExecutor));
+
+        let coordinator = FlowCoordinator {
+            config: CoordinatorConfig {
+                data_dir: tmp.path().join("data"),
+                max_concurrency: 2,
+            },
+            lease_tracker: Arc::new(LeaseTrackingWorktreeDriver::new(worktrees)),
+            event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
+            executor_registry: Arc::new(registry),
+        };
+
+        let graph = FlowGraph {
+            id: FlowId::from("missing-executor"),
+            name: "Missing Executor".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                make_node("node_start", NodeKind::Start {}),
+                make_harness("worker_unregistered"),
+                make_node("node_end", NodeKind::End {}),
+            ],
+            edges: vec![make_edge(
+                "e1",
+                "node_start",
+                ports::START_OUT,
+                "worker_unregistered",
+                ports::HARNESS_IN_PROMPT,
+                EdgeKind::Forward,
+            )],
+            ui_meta: None,
+        };
+
+        let result = coordinator
+            .execute_flow(
+                RunId::from("run-unregistered"),
+                graph,
+                CancellationToken::new(),
+            )
+            .await;
+
+        let message = match result {
+            Err(EngineError::Contract(ContractError::InvalidInput(msg))) => msg,
+            Ok(_)
+            | Err(
+                EngineError::Validation(_)
+                | EngineError::Contract(_)
+                | EngineError::Cancelled
+                | EngineError::Execution(_),
+            ) => panic!("expected ContractError::InvalidInput for unregistered node kind"),
+        };
+
+        assert!(message.contains("flow validation failed"));
+        assert!(message.contains("worker_unregistered"));
+        assert!(message.contains("Agent"));
+        assert!(sink.events.lock().await.is_empty());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn nonzero_exit_still_emits_node_telemetry_with_spent_tokens() -> TestResult {
+        let tmp = TempDir::new()?;
+        let sink = Arc::new(RecordingEventSink::new());
+        let spent = TokenUsage {
+            input_tokens: 40,
+            output_tokens: 15,
+        };
+        let harness = Arc::new(ScriptedHarnessAdapter::new(move |_, _, _| async move {
+            Ok(HarnessOutcome {
+                exit_code: 1,
+                token_usage: spent,
+                quota_status: QuotaStatus::Healthy,
+                stdout_json: None,
+                stdout_text: "compile error".to_owned(),
+                captured_files: Vec::new(),
+            })
+        }));
+
+        let coordinator = FlowCoordinator::new(
+            CoordinatorConfig {
+                data_dir: tmp.path().join("data"),
+                max_concurrency: 2,
+            },
+            CoordinatorServices {
+                worktree_driver: Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf())),
+                asset_store: Arc::new(MockAssetStore::new(tmp.path().join("cas"))),
+                harness_adapter: harness,
+                event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
+            },
+        );
+
+        let graph = FlowGraph {
+            id: FlowId::from("failed-usage"),
+            name: "Failed Usage".to_owned(),
+            description: String::new(),
+            nodes: vec![make_harness("worker")],
+            edges: Vec::new(),
+            ui_meta: None,
+        };
+
+        assert!(
+            coordinator
+                .execute_flow(RunId::from("run-failed-usage"), graph, CancellationToken::new())
+                .await
+                .is_err()
+        );
+
+        let events = sink.events.lock().await;
+        let mut telemetry_idx = None;
+        let mut failed_idx = None;
+        for (idx, ev) in events.iter().enumerate() {
+            if let RunEvent::NodeTelemetry {
+                node_id,
+                token_usage,
+                run_tokens,
+                ..
+            } = ev
+                && node_id.as_str() == "worker"
+                && *token_usage == spent
+                && *run_tokens == spent
+            {
+                telemetry_idx = Some(idx);
+            }
+            if let RunEvent::NodeStateChanged {
+                node_id,
+                status: NodeRunStatus::Failed,
+                ..
+            } = ev
+                && node_id.as_str() == "worker"
+            {
+                failed_idx = Some(idx);
+            }
+        }
+        let (Some(t_idx), Some(f_idx)) = (telemetry_idx, failed_idx) else {
+            panic!("expected both NodeTelemetry and Failed NodeStateChanged events");
+        };
+        assert!(t_idx < f_idx);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_checkpoint_reports_failed_status_without_rolling_back() -> TestResult {
+        let tmp = TempDir::new()?;
+        let mut driver = MockWorktreeDriver::new(tmp.path().to_path_buf());
+        driver.fail_checkpoint_on_ref = Some("refs/flows/run-ckpt-fail/body/iter_2".to_owned());
+        let worktrees = Arc::new(driver);
+        let sink = Arc::new(RecordingEventSink::new());
+
+        let harness = Arc::new(ScriptedHarnessAdapter::new(move |req, _, _| async move {
+            Ok(HarnessOutcome {
+                exit_code: 0,
+                token_usage: TokenUsage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                },
+                quota_status: QuotaStatus::Healthy,
+                stdout_json: Some(json!({ "done": false })),
+                stdout_text: format!("iter {}", req.iteration),
+                captured_files: Vec::new(),
+            })
+        }));
+
+        let coordinator = FlowCoordinator::new(
+            CoordinatorConfig {
+                data_dir: tmp.path().join("data"),
+                max_concurrency: 2,
+            },
+            CoordinatorServices {
+                worktree_driver: Arc::clone(&worktrees) as Arc<dyn WorktreeDriver>,
+                asset_store: Arc::new(MockAssetStore::new(tmp.path().join("cas"))),
+                harness_adapter: harness,
+                event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
+            },
+        );
+
+        let policy = LoopPolicy {
+            max_iterations: nz(4),
+            max_duration_ms: None,
+            max_loop_tokens: None,
+            max_run_tokens: None,
+            break_on_quota_warning: false,
+            until_data: Vec::new(),
+        };
+        let graph = FlowGraph {
+            id: FlowId::from("ckpt-fail"),
+            name: "Checkpoint Fail".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                make_node(
+                    "input_ws",
+                    NodeKind::Input {
+                        value: FlowValue::Workspace(base_workspace_snapshot(tmp.path())),
+                    },
+                ),
+                make_node("loop_ctrl", NodeKind::LoopController { policy }),
+                make_harness("body"),
+            ],
+            edges: vec![
+                make_edge("e1", "input_ws", ports::INPUT_OUT, "loop_ctrl", ports::LOOP_IN, EdgeKind::Forward),
+                make_edge("e2", "loop_ctrl", ports::LOOP_CONTINUE, "body", ports::HARNESS_IN_FEEDBACK, EdgeKind::Forward),
+                make_edge("e3", "body", ports::HARNESS_OUT_WORKSPACE, "loop_ctrl", ports::LOOP_FEEDBACK, EdgeKind::LoopBack),
+            ],
+            ui_meta: None,
+        };
+
+        assert!(
+            coordinator
+                .execute_flow(RunId::from("run-ckpt-fail"), graph, CancellationToken::new())
+                .await
+                .is_err()
+        );
+        assert_eq!(worktrees.checkpoints.lock().await.len(), 1);
+        assert!(worktrees.rollbacks.lock().await.is_empty());
+        assert!(worktrees.active_leases.lock().await.is_empty());
+
+        let events = sink.events.lock().await;
+        let mut last_body_status = None;
+        let mut iter2_telemetry_tokens = None;
+        for ev in events.iter() {
+            if let RunEvent::NodeStateChanged { node_id, status, .. } = ev
+                && node_id.as_str() == "body"
+            {
+                last_body_status = Some(*status);
+            }
+            if let RunEvent::NodeTelemetry {
+                node_id,
+                iteration: 2,
+                token_usage,
+                ..
+            } = ev
+                && node_id.as_str() == "body"
+            {
+                iter2_telemetry_tokens = Some(*token_usage);
+            }
+        }
+        assert_eq!(last_body_status, Some(NodeRunStatus::Failed));
+        assert_eq!(
+            iter2_telemetry_tokens,
+            Some(TokenUsage {
+                input_tokens: 10,
+                output_tokens: 5,
+            })
+        );
         Ok(())
     }
 }

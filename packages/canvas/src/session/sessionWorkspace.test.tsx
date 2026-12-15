@@ -8,19 +8,15 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS } from '@prometheon/contracts';
-import type { Project, Session, SessionViewTab } from '@prometheon/contracts';
-import {
-  createStarterAgents,
-  useSessionStore,
-} from '@prometheon/domain';
-import {
-  makeCard,
-  makeExec,
-  makeSession,
-  makeTurn,
-} from '@prometheon/domain/testing';
+import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
+import type { Project, Session, SessionViewPlugin, SessionViewProps, SessionViewTab } from '@prometheon/contracts';
+import { createStarterAgents, isKanbanBoardAvailable, useSessionStore } from '@prometheon/domain';
+import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
+import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
+import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
+import { createDefaultPluginRegistry } from '../registry';
 import { NewSessionModal, SessionWorkspace } from './index';
+import { STARTER_SESSION_VIEW_PLUGINS, boardSessionViewPlugin, replaySessionViewPlugin, summarySessionViewPlugin } from './sessionViews';
 import { UsageView } from './UsageView';
 
 function makeStarterProject(): Project {
@@ -41,13 +37,11 @@ function Harness(props: {
   readonly initialSessionId: string;
   readonly initialTab?: SessionViewTab;
   readonly onBackToHome?: () => void;
-  readonly onOpenGlobalDashboard?: () => void;
 }): ReactElement {
   const {
     initialSessionId,
     initialTab = 'summary',
     onBackToHome = () => {},
-    onOpenGlobalDashboard,
   } = props;
   const [activeTab, setActiveTab] = useState<SessionViewTab>(initialTab);
   const sessions = useSessionStore((state) => state.sessions);
@@ -66,7 +60,6 @@ function Harness(props: {
       agents={agents}
       onChangeTab={setActiveTab}
       onBackToHome={onBackToHome}
-      onOpenGlobalDashboard={onOpenGlobalDashboard}
     />
   );
 }
@@ -229,7 +222,7 @@ describe('SessionWorkspace & 9 Views', () => {
     useSessionStore.getState().reset();
   });
 
-  it('renders all 9 views cleanly at 1440x900 and NEVER renders Retrospective', () => {
+  it('renders all 9 views cleanly at 1440x900 and NEVER renders Retrospective', async () => {
     const onBackToHome = vi.fn();
     render(
       <Harness
@@ -244,7 +237,7 @@ describe('SessionWorkspace & 9 Views', () => {
 
     for (const tab of SESSION_VIEW_TABS) {
       fireEvent.click(screen.getByTestId(`session-tab-${tab}`));
-      expect(screen.getByTestId(`session-view-${tab}`)).toBeDefined();
+      expect(await screen.findByTestId(`session-view-${tab}`)).toBeDefined();
       expect(screen.queryByText(/retrospective/i)).toBeNull();
     }
 
@@ -392,12 +385,12 @@ describe('SessionWorkspace & 9 Views', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('renders Graph view controls, talk lines toggle, and List mode', () => {
+  it('renders Graph view controls, talk lines toggle, and List mode', async () => {
     render(
       <Harness initialSessionId="ses_01JCALC_ROUND3" initialTab="graph" />,
     );
 
-    expect(screen.getByTestId('session-graph-canvas')).toBeDefined();
+    expect(await screen.findByTestId('session-graph-canvas')).toBeDefined();
     fireEvent.click(screen.getByTestId('graph-filter-turn-trn_calc_4'));
     expect(screen.getByTestId('graph-inspector-strip').textContent).toContain(
       '4 Review',
@@ -413,13 +406,13 @@ describe('SessionWorkspace & 9 Views', () => {
     expect(screen.getByTestId('session-graph-list')).toBeDefined();
   });
 
-  it('updates Replay snapshot with scrubber and renders Assets empty & populated states', () => {
+  it('updates Replay snapshot with scrubber and renders Assets empty & populated states', async () => {
     // Session 1: Replay scrubber & Assets empty state when filtered to Video (or empty assets session)
     render(
       <Harness initialSessionId="ses_01JCALC_ROUND3" initialTab="replay" />,
     );
 
-    const clockBefore = screen.getByTestId('replay-clock').textContent;
+    const clockBefore = (await screen.findByTestId('replay-clock')).textContent;
     const scrubber = screen.getByTestId('replay-scrubber');
     fireEvent.change(scrubber, { target: { value: '25' } });
     const clockAfter = screen.getByTestId('replay-clock').textContent;
@@ -427,7 +420,7 @@ describe('SessionWorkspace & 9 Views', () => {
 
     // Filter Assets on session 1 to Video to verify empty state
     fireEvent.click(screen.getByTestId('session-tab-assets'));
-    fireEvent.change(screen.getByTestId('assets-kind-select'), {
+    fireEvent.change(await screen.findByTestId('assets-kind-select'), {
       target: { value: 'Video' },
     });
     expect(screen.getByTestId('assets-empty-state')).toBeDefined();
@@ -444,7 +437,7 @@ describe('SessionWorkspace & 9 Views', () => {
         initialTab="assets"
       />,
     );
-    expect(screen.getByText('sober-shell-concept.png')).toBeDefined();
+    expect(await screen.findByText('sober-shell-concept.png')).toBeDefined();
     expect(screen.getByText('viewport-gizmo.glb')).toBeDefined();
   });
 
@@ -475,5 +468,124 @@ describe('SessionWorkspace & 9 Views', () => {
     const unmeasuredRow = screen.getByText('Timeline Only Agent').closest('tr');
     expect(measuredRow?.querySelectorAll('td')[9]?.textContent).toBe('100%');
     expect(unmeasuredRow?.querySelectorAll('td')[9]?.textContent).toBe('—');
+  });
+
+  it('builds the tab bar from registered SessionViewPlugins in the fixed SESSION_VIEW_TABS order', async () => {
+    const defaultViews = createDefaultPluginRegistry().listSessionViews();
+    expect(defaultViews.map((v) => v.id)).toEqual([...SESSION_VIEW_TABS]);
+    expect(defaultViews.map((v) => v.label)).toEqual([
+      'Summary', 'Turn', 'Board', 'Plan', 'Graph', 'Usage', 'Assets', 'Timeline', 'Replay',
+    ]);
+
+    function CustomTurnView({ session, onOpenView }: SessionViewProps): ReactElement {
+      return (
+        <div>
+          <div data-testid="custom-plugin-turn">{session.title}</div>
+          <button
+            type="button"
+            data-testid="custom-try-hidden-board"
+            onClick={() => {
+              onOpenView('board');
+            }}
+          >
+            Try board
+          </button>
+        </div>
+      );
+    }
+    const customTurnPlugin: SessionViewPlugin = {
+      id: 'turn',
+      label: 'Custom Turn',
+      isAvailable: () => true,
+      loadComponent: () => Promise.resolve({ default: CustomTurnView }),
+    };
+    const customRegistry = createPluginRegistry(STARTER_NODE_PLUGINS, STARTER_INSPECTOR_PLUGINS, {
+      sessionViews: [replaySessionViewPlugin, customTurnPlugin, summarySessionViewPlugin],
+    });
+    const session = makeSession({ id: 'ses_plugin_order', title: 'Ordered Session' });
+
+    function CustomRegistryHarness(): ReactElement {
+      const [tab, setTab] = useState<SessionViewTab>('summary');
+      return (
+        <SessionWorkspace
+          session={session}
+          activeTab={tab}
+          agents={[]}
+          flows={[]}
+          registry={customRegistry}
+          onChangeTab={setTab}
+          onBackToHome={() => {}}
+        />
+      );
+    }
+
+    render(<CustomRegistryHarness />);
+    const labels = Array.from(screen.getByTestId('session-menu-tabs').querySelectorAll('button')).map((b) => b.textContent);
+    expect(labels).toEqual(['Summary', 'Custom Turn', 'Replay']);
+
+    fireEvent.click(screen.getByTestId('session-tab-turn'));
+    expect((await screen.findByTestId('custom-plugin-turn')).textContent).toBe('Ordered Session');
+
+    // Calling onOpenView with a hidden/unregistered view id is ignored (stays on Turn)
+    fireEvent.click(screen.getByTestId('custom-try-hidden-board'));
+    expect(screen.getByTestId('custom-plugin-turn')).toBeDefined();
+  });
+
+  it('decides Board availability through the registered board plugin and ignores hidden views', async () => {
+    expect(boardSessionViewPlugin.isAvailable).toBe(isKanbanBoardAvailable);
+
+    const boardDisabledRegistry = createPluginRegistry(STARTER_NODE_PLUGINS, STARTER_INSPECTOR_PLUGINS, {
+      sessionViews: STARTER_SESSION_VIEW_PLUGINS.map((p) => (p.id === 'board' ? { ...p, isAvailable: () => false } : p)),
+    });
+    const sessionWithCardsOutput = makeSession({
+      cards: [makeCard()],
+      active_turn_id: 'trn_cards',
+      turns: [
+        makeTurn({
+          id: 'trn_cards',
+          outputs: [
+            {
+              id: 'out_cards',
+              label: 'Kanban Cards',
+              kind: 'Cards',
+              summary: 'Synced cards',
+              card_code: null,
+              branch_or_path: null,
+              status_badge: 'Ready',
+              asset_hash: null,
+              created_at_utc_ms: 1_765_000_000_000,
+            },
+          ],
+        }),
+      ],
+    });
+    const onChangeTab = vi.fn<(tab: SessionViewTab) => void>();
+    const { rerender } = render(
+      <SessionWorkspace
+        session={sessionWithCardsOutput}
+        activeTab="board"
+        agents={[]}
+        flows={[]}
+        registry={boardDisabledRegistry}
+        onChangeTab={onChangeTab}
+        onBackToHome={() => {}}
+      />,
+    );
+    expect(screen.queryByTestId('session-tab-board')).toBeNull();
+    expect(onChangeTab).toHaveBeenCalledWith('summary');
+
+    rerender(
+      <SessionWorkspace
+        session={sessionWithCardsOutput}
+        activeTab="turn"
+        agents={[]}
+        flows={[]}
+        registry={boardDisabledRegistry}
+        onChangeTab={onChangeTab}
+        onBackToHome={() => {}}
+      />,
+    );
+    expect(await screen.findByTestId('session-view-turn')).toBeDefined();
+    expect(screen.queryByTestId('turn-output-open-board')).toBeNull();
   });
 });

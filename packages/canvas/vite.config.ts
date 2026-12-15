@@ -49,9 +49,6 @@ const config: UserConfig = defineConfig({
           if (id.includes('lucide-react')) {
             return 'icons';
           }
-          if (id.includes('/src/session/')) {
-            return 'session-views';
-          }
           return undefined;
         },
       },

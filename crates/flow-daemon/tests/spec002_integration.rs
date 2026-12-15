@@ -117,6 +117,7 @@ async fn start_spec002_daemon(data_dir: &Path, bin_dir: &Path) -> TestResult<Run
             port: 0,
             max_concurrency: 4,
             static_dir: None,
+            allowed_origins: Vec::new(),
         },
         detector,
     )
@@ -131,7 +132,11 @@ async fn send_raw(
     uri: &str,
     body: Option<serde_json::Value>,
 ) -> TestResult<(StatusCode, Vec<u8>)> {
-    let mut builder = Request::builder().method(method).uri(uri);
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, daemon.addr().to_string())
+        .header(header::ORIGIN, daemon.origin());
     let request = match body {
         Some(payload) => {
             builder = builder.header(header::CONTENT_TYPE, "application/json");
@@ -809,7 +814,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
 
     let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
 
-    // Verify GET /api/providers detects fake claude and honors ?refresh=true
+    // Verify GET /api/providers is populated from daemon boot warm-up without any POST
     let (prov_status, providers): (StatusCode, Vec<DetectedProvider>) =
         send_json(&daemon, Method::GET, "/api/providers", None).await?;
     assert_eq!(prov_status, StatusCode::OK);
@@ -1051,10 +1056,18 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
         "default empty headings must be omitted from composed system prompt:\n{asset_deliverable}"
     );
 
-    // Add fake codex binary on disk and verify ?refresh=true observes it immediately
+    // Add fake codex binary on disk: GET /api/providers?refresh=true returns cached list; POST /api/providers/refresh observes it
     install_fake_cli_shim(&bin_dir, "codex", &[])?;
-    let (_, refreshed): (StatusCode, Vec<DetectedProvider>) =
+    let (_, still_cached): (StatusCode, Vec<DetectedProvider>) =
         send_json(&daemon, Method::GET, "/api/providers?refresh=true", None).await?;
+    let codex_cached = still_cached
+        .iter()
+        .find(|p| p.id == CliProviderId::Codex)
+        .ok_or("missing Codex provider in cache")?;
+    assert!(!codex_cached.installed);
+
+    let (_, refreshed): (StatusCode, Vec<DetectedProvider>) =
+        send_json(&daemon, Method::POST, "/api/providers/refresh", None).await?;
     let codex = refreshed
         .iter()
         .find(|p| p.id == CliProviderId::Codex)
@@ -1664,7 +1677,7 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
     };
     tokio::fs::remove_file(&claude_bin).await?;
     let (_, refreshed_providers): (StatusCode, Vec<DetectedProvider>) =
-        send_json(&daemon, Method::GET, "/api/providers?refresh=true", None).await?;
+        send_json(&daemon, Method::POST, "/api/providers/refresh", None).await?;
     assert!(
         refreshed_providers
             .iter()

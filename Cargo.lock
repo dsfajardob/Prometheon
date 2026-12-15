@@ -1128,6 +1128,7 @@ dependencies = [
  "flow-git-cas",
  "flow-harnesses",
  "futures-util",
+ "rustix",
  "serde",
  "serde_json",
  "sqlx",

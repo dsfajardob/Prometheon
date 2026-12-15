@@ -10,7 +10,8 @@ use crate::{
     AgentToolResult, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope, ApiErrorResponse,
     AssetHandle, AssetKind, AttentionItem, AttentionKind, BaseFlowKind, Blake3Hash, BoardColumn,
     BreakReason, BrowseDirectoryResponse, CancelRunResponse, CardId, CardSize, CardWorktree,
-    CatalogModel, CheckCommandEvidence, CliProviderId, CommitAuthorMode, ComposedPromptPart,
+    CatalogModel, CheckCommandEvidence, CheckDirectoryRequest, CheckDirectoryResponse,
+    CliProviderId, CommitAuthorMode, ComposedPromptPart,
     ComposedSystemPrompt, ContextMode, ConversationMode, CopySpecToProjectRequest,
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
     CreateProjectRequest, CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
@@ -143,6 +144,8 @@ pub fn collect_types() -> Types {
         .register::<FsDirectoryEntry>()
         .register::<BrowseDirectoryResponse>()
         .register::<CreateDirectoryRequest>()
+        .register::<CheckDirectoryRequest>()
+        .register::<CheckDirectoryResponse>()
         .register::<SessionId>()
         .register::<TurnId>()
         .register::<CardId>()

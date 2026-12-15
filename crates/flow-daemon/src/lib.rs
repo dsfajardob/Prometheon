@@ -14,6 +14,7 @@ pub mod error;
 pub mod flow_configs;
 pub mod folder_probe;
 pub mod fs_browse;
+pub mod lock;
 pub mod projects_db;
 pub mod projects_routes;
 pub mod routes;
@@ -36,8 +37,14 @@ pub use folder_probe::{
     FolderInspection, atomic_write_spec_to_project, detect_git_branch, inspect_folder,
     inspect_folder_for_field, probe_existing_folder_status,
 };
+pub use lock::{
+    DirLockError, DirectoryLock, LOCK_FILE_NAME, LOCK_OWNER_FILE_NAME, LockOwner, acquire_dir_lock,
+};
 pub use projects_db::ProjectsDbError;
-pub use routes::{AppState, build_router};
+pub use routes::{
+    AppState, NormalizedOrigin, OriginDecision, OriginPolicy, ProviderCache, TAURI_APP_ORIGINS,
+    build_router, evaluate_origin_request,
+};
 pub use run_manager::{DaemonEventSink, LogCoalesceBuffer, RunManager, RunSubscription};
 
 /// Runtime configuration for booting `flow-daemon` (CLI, embedded Tauri, or tests).
@@ -48,6 +55,8 @@ pub struct DaemonConfig {
     pub port: u16,
     pub max_concurrency: usize,
     pub static_dir: Option<PathBuf>,
+    /// Additional allowed browser origins (e.g., Tauri app origins or a configured local dev server).
+    pub allowed_origins: Vec<String>,
 }
 
 impl Default for DaemonConfig {
@@ -58,6 +67,7 @@ impl Default for DaemonConfig {
             port: 3000,
             max_concurrency: 4,
             static_dir: None,
+            allowed_origins: Vec::new(),
         }
     }
 }
@@ -96,7 +106,7 @@ impl RunningDaemon {
     }
 
     /// Gracefully cancels active runs, stops the HTTP/WS listener, awaits server task exit,
-    /// and closes the SQLite connection pool.
+    /// closes the SQLite connection pool, and releases the data-directory lock.
     pub async fn shutdown(self) {
         self.state.run_manager.cancel_all_active().await;
         self.shutdown_token.cancel();
@@ -116,24 +126,36 @@ impl RunningDaemon {
 }
 
 /// Initializes isolated daemon state (`data_dir`, SQLite WAL, CAS, Git worktree lease pruning),
-/// binds the configured TCP listener (including `127.0.0.1:0`), and spawns the Axum HTTP/WS server
-/// using the default host-native [`HostCliProviderDetector`].
+/// seeds built-in agents and flow templates before binding the TCP listener (including
+/// `127.0.0.1:0`), warms the CLI provider cache in the background, and spawns the Axum HTTP/WS
+/// server using the default host-native [`HostCliProviderDetector`].
 pub async fn start_daemon(config: DaemonConfig) -> Result<RunningDaemon, DaemonError> {
-    let data_dir = config.data_dir.clone();
-    let daemon =
-        start_daemon_with_detector(config, Arc::new(HostCliProviderDetector::new())).await?;
-    agent_configs::seed_preconfigured_agents(&daemon.state().db, &data_dir).await?;
-    flow_configs::ensure_flow_templates_seeded(&data_dir).await?;
-    Ok(daemon)
+    start_daemon_inner(config, Arc::new(HostCliProviderDetector::new()), true).await
 }
 
 /// Same as [`start_daemon`], accepting a custom [`CliProviderDetector`] implementation (e.g.,
-/// deterministic fake-`PATH` detectors in automated tests).
+/// deterministic fake-`PATH` detectors in automated tests) without seeding the default agent
+/// roster into SQLite.
 pub async fn start_daemon_with_detector(
     config: DaemonConfig,
     provider_detector: Arc<dyn CliProviderDetector>,
 ) -> Result<RunningDaemon, DaemonError> {
+    start_daemon_inner(config, provider_detector, false).await
+}
+
+async fn start_daemon_inner(
+    config: DaemonConfig,
+    provider_detector: Arc<dyn CliProviderDetector>,
+    seed_default_agents: bool,
+) -> Result<RunningDaemon, DaemonError> {
     tokio::fs::create_dir_all(&config.data_dir).await?;
+
+    let lock_dir = config.data_dir.clone();
+    let dir_lock = Arc::new(
+        tokio::task::spawn_blocking(move || lock::acquire_dir_lock(&lock_dir))
+            .await
+            .map_err(|err| DaemonError::Internal(format!("directory lock task failed: {err}")))??,
+    );
 
     let db = DaemonDb::connect(&config.data_dir).await?;
     let asset_store = Arc::new(PersistingAssetStore::new(&config.data_dir, db.clone()));
@@ -147,6 +169,10 @@ pub async fn start_daemon_with_detector(
     worktree_driver.prune_expired_leases().await?;
 
     agent_configs::sync_disk_agents_into_db(&db, &config.data_dir).await?;
+    if seed_default_agents {
+        agent_configs::seed_preconfigured_agents(&db, &config.data_dir).await?;
+    }
+    flow_configs::ensure_flow_templates_seeded(&config.data_dir).await?;
     flow_configs::sync_disk_flows_into_db(&db, &config.data_dir).await?;
 
     let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(HeadlessHarnessAdapter::default());
@@ -160,19 +186,32 @@ pub async fn start_daemon_with_detector(
         harness_adapter,
     ));
 
+    let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
+    let addr = listener.local_addr()?;
+    if !addr.ip().is_loopback() {
+        tracing::warn!(
+            host = %config.host,
+            addr = %addr,
+            "flow-daemon is listening on a non-loopback address; an Origin check is not authentication"
+        );
+    }
+
+    let shutdown_token = CancellationToken::new();
+    let provider_cache =
+        ProviderCache::spawn_warmup(Arc::clone(&provider_detector), shutdown_token.clone());
+
     let state = AppState {
         data_dir: config.data_dir.clone(),
         db,
+        dir_lock,
         asset_store,
         run_manager,
         provider_detector,
+        provider_cache,
     };
 
-    let router = build_router(state.clone(), config.static_dir.as_deref());
-
-    let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
-    let addr = listener.local_addr()?;
-    let shutdown_token = CancellationToken::new();
+    let origin_policy = OriginPolicy::new(addr, &config.allowed_origins);
+    let router = build_router(state.clone(), config.static_dir.as_deref(), origin_policy);
     let server_shutdown = shutdown_token.clone();
     let serve_router = router.clone();
 

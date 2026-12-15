@@ -4,6 +4,7 @@ import type {
   AgentId,
   AgentProfile,
   BrowseDirectoryResponse,
+  CheckDirectoryResponse,
   CopySpecToProjectResponse,
   CreateAgentProfileRequest,
   CreateProjectRequest,
@@ -95,6 +96,9 @@ export interface WorkspacePagesProps {
         includeHidden?: boolean,
       ) => Promise<BrowseDirectoryResponse>)
     | undefined;
+  readonly onCheckDirectory?:
+    | ((path: string) => Promise<CheckDirectoryResponse>)
+    | undefined;
   readonly onCreateDirectory?:
     | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
     | undefined;
@@ -121,6 +125,9 @@ function HomePage(props: {
         includeHidden?: boolean,
       ) => Promise<BrowseDirectoryResponse>)
     | undefined;
+  readonly onCheckDirectory?:
+    | ((path: string) => Promise<CheckDirectoryResponse>)
+    | undefined;
   readonly onCreateDirectory?:
     | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
     | undefined;
@@ -137,6 +144,7 @@ function HomePage(props: {
     onSelectWorkspaceProject,
     onRunSingleAgentFlow,
     onBrowseDirectory,
+    onCheckDirectory,
     onCreateDirectory,
     renderSessionWorkspace,
     onOpenNewSessionModal,
@@ -364,6 +372,7 @@ function HomePage(props: {
           onSaveInstruction={handleSaveInstruction}
           onUpdateFolders={handleUpdateFolders}
           onBrowseDirectory={onBrowseDirectory}
+          onCheckDirectory={onCheckDirectory}
           onCreateDirectory={onCreateDirectory}
           harnessClient={harnessClient}
         />
@@ -407,6 +416,7 @@ function HomePage(props: {
         onDeleteProject={handleDeleteProject}
         onClearProjectErrors={handleClearProjectErrors}
         onBrowseDirectory={onBrowseDirectory}
+        onCheckDirectory={onCheckDirectory}
         onCreateDirectory={onCreateDirectory}
       />
     </div>
@@ -1139,6 +1149,7 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
     onSelectWorkspaceProject,
     onRunSingleAgentFlow,
     onBrowseDirectory,
+    onCheckDirectory,
     onCreateDirectory,
     renderSessionWorkspace,
     onOpenNewSessionModal,
@@ -1155,6 +1166,7 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
           onSelectWorkspaceProject={onSelectWorkspaceProject}
           onRunSingleAgentFlow={onRunSingleAgentFlow}
           onBrowseDirectory={onBrowseDirectory}
+          onCheckDirectory={onCheckDirectory}
           onCreateDirectory={onCreateDirectory}
           renderSessionWorkspace={renderSessionWorkspace}
           onOpenNewSessionModal={onOpenNewSessionModal}

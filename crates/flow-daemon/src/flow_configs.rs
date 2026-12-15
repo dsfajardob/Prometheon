@@ -160,8 +160,8 @@ pub async fn delete_flow_config_file_on_disk(
     }
 }
 
-/// Loads the [`FlowConfigFileDocument`] for a persisted created flow, generating
-/// `{data_dir}/flows/{id}.json` on demand if missing on disk.
+/// Loads the [`FlowConfigFileDocument`] for a persisted created flow, rendering in memory
+/// without writing to disk when `{data_dir}/flows/{id}.json` is absent.
 pub async fn load_flow_config_document(
     data_dir: &Path,
     graph: &FlowGraph,
@@ -174,8 +174,9 @@ pub async fn load_flow_config_document(
     let raw_json = match tokio::fs::read_to_string(&path).await {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let _ = sync_flow_config_file_on_disk(data_dir, graph).await?;
-            tokio::fs::read_to_string(&path).await?
+            let config = TurnRoundFlowEngine.extract_config_file(graph, false);
+            let pretty = serde_json::to_string_pretty(&config)?;
+            format!("{pretty}\n")
         }
         Err(err) => return Err(DaemonError::Io(err)),
     };
@@ -518,7 +519,12 @@ pub async fn list_flow_template_graphs_from(
     custom_definitions_root: Option<&Path>,
 ) -> Result<Vec<FlowGraph>, DaemonError> {
     ensure_flow_templates_seeded_from(data_dir, custom_definitions_root).await?;
+    list_flow_template_graphs(data_dir).await
+}
 
+/// Reads and compiles all `{data_dir}/flow-templates/*.json` files on disk via
+/// [`TurnRoundFlowEngine`], sorted deterministically without writing to disk.
+pub async fn list_flow_template_graphs(data_dir: &Path) -> Result<Vec<FlowGraph>, DaemonError> {
     let templates_dir = data_dir.join(FLOW_TEMPLATES_SUBDIR);
     let engine = TurnRoundFlowEngine;
     let mut graphs: Vec<(Option<u32>, FlowGraph)> = scan_json_defs(
@@ -544,23 +550,16 @@ pub async fn list_flow_template_graphs_from(
     Ok(graphs.into_iter().map(|(_, graph)| graph).collect())
 }
 
-/// Reads and compiles all `{data_dir}/flow-templates/*.json` files via [`TurnRoundFlowEngine`],
-/// ordered by optional `sort_index` then ascending `flow_id`.
-pub async fn list_flow_template_graphs(data_dir: &Path) -> Result<Vec<FlowGraph>, DaemonError> {
-    list_flow_template_graphs_from(data_dir, None).await
-}
-
-/// Loads the [`FlowConfigFileDocument`] for a template under `{data_dir}/flow-templates/{id}.json`.
+/// Loads the [`FlowConfigFileDocument`] for a template under `{data_dir}/flow-templates/{id}.json`
+/// directly from disk without writing.
 pub async fn load_flow_template_config_document(
     data_dir: &Path,
     template_id: &FlowId,
 ) -> Result<FlowConfigFileDocument, DaemonError> {
-    ensure_flow_templates_seeded(data_dir).await?;
     let safe_id = validate_safe_flow_id(template_id)
         .map_err(map_safe_id_err)?
         .to_owned();
     let path = flow_template_config_path(data_dir, template_id);
-
     let raw_json = match tokio::fs::read_to_string(&path).await {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -857,12 +856,14 @@ mod tests {
     async fn seeded_templates_persist_once_and_respect_deletion()
     -> Result<(), Box<dyn std::error::Error>> {
         let tmp = TempDir::new()?;
+        ensure_flow_templates_seeded(tmp.path()).await?;
         let templates = list_flow_template_graphs(tmp.path()).await?;
         assert_eq!(templates.len(), 7);
         assert!(tmp.path().join(FLOW_TEMPLATES_SUBDIR).join(FLOW_TEMPLATES_SEEDED_MARKER).exists());
         assert!(tmp.path().join(FLOW_TEMPLATES_SUBDIR).join(FLOW_TEMPLATES_LAYOUT_V5_MARKER).exists());
 
         delete_flow_template_on_disk(tmp.path(), &FlowId::from("tpl_direct_cli_harness")).await?;
+        ensure_flow_templates_seeded(tmp.path()).await?;
         let remaining = list_flow_template_graphs(tmp.path()).await?;
         assert_eq!(remaining.len(), 6);
         assert!(
@@ -907,6 +908,7 @@ mod tests {
         )
         .await?;
 
+        ensure_flow_templates_seeded(tmp.path()).await?;
         let migrated = list_flow_template_graphs(tmp.path()).await?;
         assert_eq!(migrated.len(), 6);
         assert!(

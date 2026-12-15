@@ -46,16 +46,10 @@ use crate::{
     flow_configs::{FLOW_TEMPLATES_SUBDIR, FLOWS_SUBDIR},
     folder_probe::{
         atomic_write_spec_to_project, inspect_folder, inspect_folder_for_field,
-        probe_existing_folder_status,
+        inspect_folder_readonly_for_field, probe_existing_folder_status,
     },
     routes::AppState,
 };
-
-#[derive(Debug, Deserialize)]
-struct ProvidersQuery {
-    #[serde(default)]
-    refresh: bool,
-}
 
 #[derive(Debug, Deserialize)]
 struct ListSpecsQuery {
@@ -72,6 +66,7 @@ struct ListAgentsQuery {
 pub fn spec002_router() -> Router<AppState> {
     Router::new()
         .route("/providers", get(get_providers))
+        .route("/providers/refresh", post(refresh_providers))
         .route("/projects", get(list_projects).post(create_project))
         .route(
             "/projects/{id}",
@@ -103,6 +98,24 @@ async fn refresh_project_folders_live(project: &mut Project) {
         folder.is_writable_on_disk = is_writable_on_disk;
         folder.git_branch = git_branch;
     }
+}
+
+async fn refresh_project_folders_readonly(project: &mut Project) {
+    for folder in &mut project.linked_folders {
+        let inspected = inspect_folder_readonly_for_field(&folder.path, "path")
+            .await
+            .ok();
+        folder.is_writable_on_disk = inspected
+            .as_ref()
+            .is_some_and(|info| info.is_writable_on_disk);
+        folder.git_branch = inspected.and_then(|info| info.git_branch);
+    }
+}
+
+async fn resolve_providers_for_mutation(state: &AppState) -> Vec<DetectedProvider> {
+    let detected = state.provider_detector.detect_providers(false).await;
+    state.provider_cache.set(detected.clone());
+    detected
 }
 
 fn normalize_runtime_config(runtime: AgentRuntimeConfig) -> AgentRuntimeConfig {
@@ -145,11 +158,13 @@ fn normalize_author_label(raw: Option<&str>) -> String {
 
 // ─── PROVIDERS ──────────────────────────────────────────────────────────────
 
-async fn get_providers(
-    State(state): State<AppState>,
-    Query(query): Query<ProvidersQuery>,
-) -> Json<Vec<DetectedProvider>> {
-    let detected = state.provider_detector.detect_providers(query.refresh).await;
+async fn get_providers(State(state): State<AppState>) -> Json<Vec<DetectedProvider>> {
+    Json(state.provider_cache.get().await)
+}
+
+async fn refresh_providers(State(state): State<AppState>) -> Json<Vec<DetectedProvider>> {
+    let detected = state.provider_detector.detect_providers(true).await;
+    state.provider_cache.set(detected.clone());
     Json(detected)
 }
 
@@ -160,7 +175,7 @@ async fn list_projects(
 ) -> Result<Json<Vec<Project>>, Spec002ApiError> {
     let mut projects = state.db.list_projects().await?;
     for project in &mut projects {
-        refresh_project_folders_live(project).await;
+        refresh_project_folders_readonly(project).await;
     }
     Ok(Json(projects))
 }
@@ -261,7 +276,7 @@ async fn get_project(
         )));
     };
 
-    refresh_project_folders_live(&mut project).await;
+    refresh_project_folders_readonly(&mut project).await;
     Ok(Json(project))
 }
 
@@ -800,7 +815,7 @@ async fn list_project_flows(
         .map(|agent| (agent.id.clone(), agent))
         .collect();
 
-    let detected_providers = state.provider_detector.detect_providers(false).await;
+    let detected_providers = state.provider_cache.get().await;
 
     let mut views = Vec::with_capacity(templates.len());
     for template in templates {
@@ -863,7 +878,7 @@ async fn update_project_flow_binding(
         .map(|agent| (agent.id.clone(), agent))
         .collect();
 
-    let detected_providers = state.provider_detector.detect_providers(false).await;
+    let detected_providers = resolve_providers_for_mutation(&state).await;
 
     let evaluation = evaluate_flow_binding(
         &template,
@@ -944,7 +959,7 @@ async fn run_project_flow(
         .map(|agent| (agent.id.clone(), agent))
         .collect();
 
-    let detected_providers = state.provider_detector.detect_providers(false).await;
+    let detected_providers = resolve_providers_for_mutation(&state).await;
     let evaluation = evaluate_flow_binding(
         &template,
         &binding.slot_assignments,
@@ -1331,7 +1346,7 @@ async fn create_agent(
         )));
     }
 
-    let detected_providers = state.provider_detector.detect_providers(false).await;
+    let detected_providers = resolve_providers_for_mutation(&state).await;
     let validation_errors = validate_agent_profile_fields(
         &req.name,
         &req.role,
@@ -1396,7 +1411,7 @@ async fn update_agent(
         )));
     };
 
-    let detected_providers = state.provider_detector.detect_providers(false).await;
+    let detected_providers = resolve_providers_for_mutation(&state).await;
     let validation_errors = validate_agent_profile_fields(
         &req.name,
         &req.role,

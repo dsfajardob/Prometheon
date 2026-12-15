@@ -37,6 +37,14 @@ struct Cli {
     /// Optional directory containing built frontend static assets (SPA fallback).
     #[arg(long)]
     static_dir: Option<PathBuf>,
+
+    /// Additional allowed browser origins (e.g., configured local dev server `http://127.0.0.1:5173`).
+    #[arg(
+        long = "allowed-origin",
+        env = "FLOW_ALLOWED_ORIGINS",
+        value_delimiter = ','
+    )]
+    allowed_origins: Vec<String>,
 }
 
 #[tokio::main]
@@ -57,6 +65,7 @@ async fn main() -> ExitCode {
         port: cli.port,
         max_concurrency: cli.max_concurrency.max(1),
         static_dir: cli.static_dir,
+        allowed_origins: cli.allowed_origins,
     };
 
     let daemon = match start_daemon(config).await {

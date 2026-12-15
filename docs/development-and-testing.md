@@ -95,7 +95,9 @@ pnpm run dev
 FLOW_DAEMON_ORIGIN=http://127.0.0.1:4100 pnpm run dev
 ```
 
-For direct cross-origin API calls without the Vite proxy (permitted by `CorsLayer::permissive()` on `flow-daemon`), set `VITE_API_BASE_URL` (evaluated by `resolveApiBaseUrl()` in `packages/canvas/src/origin.ts`):
+`flow-daemon` enforces a local Origin check, so when running Vite separately from `make dev`, pass `--allowed-origin http://127.0.0.1:5173,http://localhost:5173` (or `FLOW_ALLOWED_ORIGINS`) to `flow-daemon` so browser POST and WebSocket requests through the proxy are accepted.
+The same flag also allows direct cross-origin API calls via `VITE_API_BASE_URL` (evaluated by `resolveApiBaseUrl()` in `packages/canvas/src/origin.ts`):
+`FLOW_ALLOWED_ORIGINS=http://127.0.0.1:5173,http://localhost:5173 cargo run -p flow-daemon -- --port 4100`
 
 ```bash
 VITE_API_BASE_URL=http://127.0.0.1:4100 pnpm run dev
