@@ -9,7 +9,6 @@ import type {
   HarnessCommandReport,
   HarnessId,
   HarnessOverview,
-  ReportMeter,
   RunHarnessCommandRequest,
 } from '@prometheon/contracts';
 import {
@@ -20,42 +19,61 @@ import {
 } from '@prometheon/domain';
 import type { HarnessConfigApiClient } from '@prometheon/domain';
 import { WorkspacePages } from '../pages/WorkspacePages';
-import { antigravityHarnessScreenPlugin, defaultHarnessScreenPlugin } from '../registry';
+import {
+  antigravityHarnessScreenPlugin,
+  createDefaultPluginRegistry,
+  defaultHarnessScreenPlugin,
+} from '../registry';
+import { AgentsTab } from '../workspace/AgentsTab';
 import { DefaultHarnessCommandDisplay, formatResetTime } from './DefaultHarnessScreen';
 import { HarnessScreenShell } from './HarnessScreenShell';
 
-// Exact lines from tests/fixtures/command-output/agy-usage.txt
-const AGY_USAGE_LINES: readonly string[] = [
-  'Gemini Models\tWeekly Limit Remaining\t49%\t2026-12-20T01:32:29Z',
-  'Gemini Models\tFive Hour Limit Remaining\t73%\t2026-12-15T12:13:53Z',
-  'Claude and GPT models\tWeekly Limit Remaining\t100%\t',
-  'Claude and GPT models\tFive Hour Limit Remaining\t100%\t',
-];
+const AGY_USAGE_REPORT: HarnessCommandReport = {
+  harness_id: 'Antigravity',
+  command: '/usage',
+  invoked: 'agy usage',
+  exit_code: 0,
+  timed_out: false,
+  executed_at_utc_ms: 1_797_300_000_000,
+  sections: [
+    {
+      kind: 'meters',
+      title: 'Gemini Models',
+      meters: [
+        { label: 'Weekly Limit Remaining', used_percent: 51, resets_at_utc_ms: 1_797_730_349_000, note: null, tone: 'good' },
+        { label: 'Five Hour Limit Remaining', used_percent: 27, resets_at_utc_ms: 1_797_336_833_000, note: null, tone: 'good' },
+      ],
+    },
+    {
+      kind: 'meters',
+      title: 'Claude and GPT models',
+      meters: [
+        { label: 'Weekly Limit Remaining', used_percent: 0, resets_at_utc_ms: null, note: null, tone: 'good' },
+        { label: 'Five Hour Limit Remaining', used_percent: 0, resets_at_utc_ms: null, note: 'resets in 3h 12m', tone: 'good' },
+      ],
+    },
+    {
+      kind: 'facts',
+      title: 'Plan',
+      items: [{ label: 'Tier', value: 'Pro', tone: 'neutral' }],
+    },
+  ],
+  raw: 'Gemini Models\tWeekly Limit Remaining\t49%\t2026-12-20T01:32:29Z\n',
+};
 
-function buildUsageReport(lines: readonly string[]): HarnessCommandReport {
-  const meters: ReportMeter[] = lines.map((line) => {
-    const [group = '', rawWindow = '', rawPct = '0%', rawReset = ''] = line.split('\t');
-    const remaining = Number.parseInt(rawPct.replace('%', ''), 10);
-    const used = 100 - remaining;
-    return {
-      label: `${group.trim()} · ${rawWindow.replace(/\s+Remaining$/i, '').trim()}`,
-      used_percent: used,
-      resets_at_utc_ms: rawReset.trim().length > 0 ? Date.parse(rawReset.trim()) : null,
-      note: `${String(remaining)}% remaining`,
-      tone: used >= 95 ? 'critical' : used >= 85 ? 'warning' : 'good',
-    };
-  });
-  return {
-    harness_id: 'Antigravity',
-    command: '/usage',
-    invoked: 'agy usage',
-    exit_code: 0,
-    timed_out: false,
-    executed_at_utc_ms: 1_797_300_000_000,
-    sections: [{ kind: 'meters', title: 'Usage', meters }],
-    raw: lines.join('\n'),
-  };
-}
+const AGY_LOW_USAGE_REPORT: HarnessCommandReport = {
+  ...AGY_USAGE_REPORT,
+  sections: [
+    {
+      kind: 'meters',
+      title: 'Gemini Models',
+      meters: [
+        { label: 'Weekly Limit Remaining', used_percent: 85, resets_at_utc_ms: 1_797_730_349_000, note: null, tone: 'warning' },
+        { label: 'Five Hour Limit Remaining', used_percent: 20, resets_at_utc_ms: 1_797_336_833_000, note: null, tone: 'good' },
+      ],
+    },
+  ],
+};
 
 const BASE_CAPS: HarnessCapabilities = {
   structured_stream: true, system_prompt: true, resume: false, fork: false,
@@ -124,7 +142,7 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
     vi.restoreAllMocks();
   });
 
-  it('renders the shell for installed and not-installed harnesses with models and all capabilities at 1440x900', async () => {
+  it('renders the shell for installed and not-installed harnesses, replacing Run with an install hint when missing', async () => {
     expect(window.innerWidth).toBe(1440);
     expect(window.innerHeight).toBe(900);
 
@@ -135,50 +153,87 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
 
     expect(screen.getByTestId('harness-screen-title').textContent).toBe('Antigravity');
     expect(screen.getByTestId('harness-install-state').textContent).toContain('Installed');
-    expect(screen.getByTestId('harness-binary-name').textContent).toBe('agy');
     expect(screen.getByTestId('harness-detected-version').textContent).toBe('1.5.31');
+    expect(screen.queryByTestId('harness-binary-name')).toBeNull();
+    expect(screen.getByTestId('harness-resolved-path').textContent).toBe('/usr/local/bin/agy');
+    expect(screen.getByTestId('harness-resolved-path').getAttribute('title')).toBe('/usr/local/bin/agy');
     expect(screen.getByTestId('harness-checked-versions').textContent).toContain('1.5.31');
     expect(screen.getByTestId('harness-model-default-gemini-4-carbon').textContent).toBe('Default');
     expect(screen.getByTestId('harness-model-gemini-4-carbon').textContent).toContain('high (default)');
-    expect(screen.getByTestId('harness-capability-structured_stream').textContent).toContain('available');
+
+    const caps = within(screen.getByTestId('harness-section-capabilities')).getAllByTestId(/^harness-capability-/);
+    expect(caps).toHaveLength(10);
+    expect(caps.slice(0, 3).map((el) => el.getAttribute('data-testid'))).toEqual([
+      'harness-capability-structured_stream',
+      'harness-capability-system_prompt',
+      'harness-capability-plan_windows',
+    ]);
     expect(screen.getByTestId('harness-capability-fork').textContent).toContain('not available');
-    expect(screen.getByTestId('harness-capability-asset_generation').textContent).toContain('not available');
 
     rerender(<HarnessScreenShell overview={makeAntigravityOverview(false)} plugin={defaultHarnessScreenPlugin} runCommand={runCommand} />);
     await waitFor(() => {
       expect(screen.getByTestId('harness-install-state').textContent).toContain('Not installed');
     });
+    expect(screen.getByTestId('harness-binary-name').textContent).toBe('agy');
     expect(screen.queryByTestId('harness-detected-version')).toBeNull();
+    expect(screen.queryByTestId('harness-resolved-path')).toBeNull();
     expect(screen.getByTestId('harness-install-hint').textContent).toContain('Install the agy CLI');
+    expect(screen.queryByTestId('harness-command-run-/usage')).toBeNull();
+    expect(screen.getByTestId('harness-command-uninstalled-/usage').textContent).toBe('Needs agy installed');
   });
 
-  it('renders non-runnable commands without a Run button, executes runnable commands, surfaces daemon errors, and renders default display outcomes', async () => {
+  it('orders runnable commands first, disables Run with aria-busy while pending, surfaces daemon errors, and renders default display outcomes', async () => {
     const overview = makeDefaultOverview();
     const okReport: HarnessCommandReport = {
       harness_id: 'ClaudeCode', command: '/check', invoked: 'claude check', exit_code: 0, timed_out: false, executed_at_utc_ms: 1_797_300_000_000,
-      sections: [{ kind: 'facts', title: 'Environment', items: [{ label: 'Config', value: 'Valid', tone: 'good' }] }],
+      sections: [
+        { kind: 'meters', title: 'Quota', meters: [{ label: 'Weekly Limit', used_percent: 51, resets_at_utc_ms: null, note: null, tone: 'good' }] },
+        { kind: 'facts', title: 'Environment', items: [{ label: 'Config', value: 'Valid', tone: 'good' }] },
+      ],
       raw: 'ok',
     };
+    let resolveFirst: ((report: HarnessCommandReport) => void) | null = null;
+    const firstCall = new Promise<HarnessCommandReport>((resolve) => { resolveFirst = resolve; });
     const runCommand = vi
       .fn<(command: string) => Promise<HarnessCommandReport>>()
-      .mockResolvedValueOnce(okReport)
+      .mockReturnValueOnce(firstCall)
       .mockRejectedValueOnce(new Spec002ApiError(422, "Claude Code ('claude') is not installed on this host"));
 
     render(<HarnessScreenShell overview={overview} plugin={defaultHarnessScreenPlugin} runCommand={runCommand} />);
 
+    const commandRows = within(screen.getByTestId('harness-section-commands')).getAllByTestId(/^harness-command-\//);
+    expect(commandRows.map((el) => el.getAttribute('data-testid'))).toEqual([
+      'harness-command-/check',
+      'harness-command-/status',
+    ]);
+    expect(screen.getByTestId('harness-interactive-commands-hint').textContent).toBe(
+      "Commands without Run work only inside the CLI's interactive session.",
+    );
     const statusRow = screen.getByTestId('harness-command-/status');
-    expect(statusRow.textContent).toContain('Inspect active session status');
-    expect(statusRow.textContent).toContain('Interactive session only');
+    expect(statusRow.textContent).not.toContain('Interactive session only');
     expect(within(statusRow).queryByRole('button')).toBeNull();
 
-    fireEvent.click(screen.getByTestId('harness-command-run-/check'));
+    const runBtn = screen.getByTestId('harness-command-run-/check');
+    fireEvent.click(runBtn);
+    await waitFor(() => {
+      expect(runBtn.hasAttribute('disabled')).toBe(true);
+    });
+    expect(runBtn.textContent).toBe('Run');
+    expect(runBtn.getAttribute('aria-busy')).toBe('true');
+
+    resolveFirst!(okReport);
     await waitFor(() => {
       expect(screen.getByTestId('default-harness-command-display').textContent).toContain('Valid');
     });
+    expect(runBtn.hasAttribute('disabled')).toBe(false);
+    expect(runBtn.getAttribute('aria-busy')).toBe('false');
     expect(runCommand).toHaveBeenCalledWith('/check');
+    expect(screen.getByTestId('default-harness-command-display').textContent).toContain('49% remaining');
+    expect(screen.getByTestId('default-harness-command-display').textContent).not.toContain('51%');
+    expect(screen.getByTestId('harness-command-report-/check').className).toContain('bg-muted/50');
     expect(screen.getByTestId('harness-command-outcome').textContent).toContain('Exit code 0');
 
-    fireEvent.click(screen.getByTestId('harness-command-run-/check'));
+    fireEvent.click(runBtn);
     await waitFor(() => {
       expect(screen.getByTestId('harness-command-error-/check').textContent).toBe(
         "Claude Code ('claude') is not installed on this host",
@@ -204,19 +259,13 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
     }
   });
 
-  it('renders Antigravity usage meters from agy-usage.txt grouped by family with locale reset times and low-remaining warning fill', async () => {
+  it('renders Antigravity usage sections with locale reset times, fallback notes, trailing non-meter sections, and unified meter tone', async () => {
     const runCommand = vi
       .fn<(command: string) => Promise<HarnessCommandReport>>()
-      .mockResolvedValueOnce(buildUsageReport(AGY_USAGE_LINES))
-      .mockResolvedValueOnce(
-        buildUsageReport([
-          'Gemini Models\tWeekly Limit Remaining\t15%\t2026-12-20T01:32:29Z',
-          'Gemini Models\tFive Hour Limit Remaining\t80%\t2026-12-15T12:13:53Z',
-        ]),
-      );
+      .mockResolvedValueOnce(AGY_USAGE_REPORT)
+      .mockResolvedValueOnce(AGY_LOW_USAGE_REPORT);
 
     render(<HarnessScreenShell overview={makeAntigravityOverview(true)} plugin={antigravityHarnessScreenPlugin} runCommand={runCommand} />);
-    await waitFor(() => { expect(screen.getByTestId('antigravity-harness-screen')).toBeTruthy(); });
 
     fireEvent.click(screen.getByTestId('harness-command-run-/usage'));
     await waitFor(() => { expect(screen.getByTestId('antigravity-usage-display')).toBeTruthy(); });
@@ -224,11 +273,15 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
     const groups = screen.getAllByTestId('usage-family-group');
     expect(groups).toHaveLength(2);
     expect(groups[0]?.textContent).toContain('Gemini Models');
+    expect(groups[0]?.textContent).toContain('Weekly Limit Remaining');
     expect(groups[0]?.textContent).toContain('49% remaining');
     expect(groups[0]?.textContent).toContain('73% remaining');
-    expect(groups[0]?.textContent).toContain(formatResetTime(Date.parse('2026-12-20T01:32:29Z')));
+    expect(groups[0]?.textContent).toContain(formatResetTime(1_797_730_349_000));
     expect(groups[1]?.textContent).toContain('Claude and GPT models');
     expect(groups[1]?.textContent).toContain('100% remaining');
+    expect(groups[1]?.textContent).toContain('resets in 3h 12m');
+    expect(screen.getByTestId('antigravity-usage-display').textContent).toContain('Plan');
+    expect(screen.getByTestId('antigravity-usage-display').textContent).toContain('Pro');
 
     fireEvent.click(screen.getByTestId('harness-command-run-/usage'));
     await waitFor(() => {
@@ -237,13 +290,14 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
     const fills = screen.getAllByTestId('usage-meter-fill');
     expect(fills[0]?.className).toContain('bg-status-warning');
     expect(fills[1]?.className).toContain('bg-status-success');
+    expect(screen.getByText('15% remaining').className).toContain('text-status-warning');
   });
 
-  it('opens Antigravity and default harness screens from the Agents strip buttons and returns to Agents', async () => {
+  it('opens harness screens from global Agents strip buttons only, leaving project Agents pills non-interactive', async () => {
     const overviews: HarnessOverview[] = [makeAntigravityOverview(true), makeDefaultOverview()];
     const runHarnessCommandMock = vi
       .fn<(harnessId: HarnessId, req: RunHarnessCommandRequest) => Promise<HarnessCommandReport>>()
-      .mockResolvedValue(buildUsageReport(AGY_USAGE_LINES));
+      .mockResolvedValue(AGY_USAGE_REPORT);
     const harnessClient: HarnessConfigApiClient = {
       listHarnesses: (): Promise<HarnessOverview[]> => Promise.resolve(overviews),
       seedDefaultAgents: (): Promise<AgentProfile[]> => Promise.resolve([]),
@@ -253,13 +307,14 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
       listFlowGraphTemplates: (): Promise<FlowGraph[]> => Promise.resolve([]),
     };
 
-    render(
+    const { unmount } = render(
       <WorkspacePages
         activePage="agents"
         activeProject={undefined}
         savedFlows={[]}
         spec002Client={createSpec002ApiClient('http://127.0.0.1:1')}
         harnessClient={harnessClient}
+        registry={createDefaultPluginRegistry()}
         onOpenFlows={vi.fn()}
         onOpenWatch={vi.fn()}
         onSelectFlow={vi.fn()}
@@ -268,8 +323,10 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
       />,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: /Open Antigravity harness/i }));
-    await waitFor(() => { expect(screen.getByTestId('antigravity-harness-screen')).toBeTruthy(); });
+    const agyButton = await screen.findByRole('button', { name: /Open Antigravity harness/i });
+    expect(agyButton.getAttribute('title')).toBe('Open Antigravity');
+    fireEvent.click(agyButton);
+    await waitFor(() => { expect(screen.getByTestId('harness-screen-title').textContent).toBe('Antigravity'); });
     fireEvent.click(screen.getByTestId('harness-command-run-/usage'));
     await waitFor(() => { expect(screen.getByTestId('antigravity-usage-display')).toBeTruthy(); });
     expect(runHarnessCommandMock).toHaveBeenCalledWith('Antigravity', { command: '/usage' });
@@ -277,6 +334,25 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
     fireEvent.click(screen.getByTestId('harness-back-to-agents'));
     fireEvent.click(await screen.findByRole('button', { name: /Open Claude Code harness/i }));
     await waitFor(() => { expect(screen.getByTestId('harness-screen-title').textContent).toBe('Claude Code'); });
-    expect(screen.queryByTestId('antigravity-harness-screen')).toBeNull();
+    unmount();
+
+    useNavigationStore.getState().resetNavigation();
+    render(
+      <AgentsTab
+        projectId="proj_1"
+        projectName="Demo"
+        agents={[]}
+        onCreateAgent={vi.fn()}
+        onUpdateAgent={vi.fn()}
+        onDuplicateAgent={vi.fn()}
+        onDeleteAgent={vi.fn()}
+        harnessClient={harnessClient}
+      />,
+    );
+
+    const projectPill = await screen.findByTestId('provider-pill-Antigravity');
+    expect(projectPill.tagName).toBe('SPAN');
+    fireEvent.click(projectPill);
+    expect(useNavigationStore.getState().activeHarnessId).toBeNull();
   });
 });

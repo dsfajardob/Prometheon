@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import type {
   HarnessCapabilities,
   HarnessCommandReport,
+  HarnessCommandSpec,
   HarnessOverview,
   HarnessScreenModule,
   HarnessScreenPlugin,
@@ -43,17 +44,8 @@ const CAPABILITY_KEYS: readonly (keyof HarnessCapabilities)[] = [
   'mcp', 'sub_agents', 'plan_windows', 'list_models', 'asset_generation',
 ];
 
-const pluginModuleCache = new WeakMap<HarnessScreenPlugin, Promise<HarnessScreenModule>>();
-
-function loadPluginModule(plugin: HarnessScreenPlugin): Promise<HarnessScreenModule> {
-  const cached = pluginModuleCache.get(plugin);
-  if (cached !== undefined) return cached;
-  const pending = plugin.load().catch((err: unknown) => {
-    pluginModuleCache.delete(plugin);
-    throw err;
-  });
-  pluginModuleCache.set(plugin, pending);
-  return pending;
+function isRunnableCommand(spec: HarnessCommandSpec): boolean {
+  return spec.args !== undefined && spec.args !== null;
 }
 
 export function extractDaemonError(err: unknown): string {
@@ -71,23 +63,19 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
     readonly module: HarnessScreenModule | null;
     readonly error: string | null;
   } | null>(null);
-  const [commandStore, setCommandStore] = useState<{
-    readonly harnessId: string;
-    readonly byCommand: Readonly<Record<string, CommandRunState>>;
-  }>({ harnessId: descriptor.harness_id, byCommand: {} });
+  const [commandStates, setCommandStates] = useState<Readonly<Record<string, CommandRunState>>>({});
 
-  const activeHarnessRef = useRef<string | null>(descriptor.harness_id);
+  const mountedRef = useRef(true);
   useEffect(() => {
-    activeHarnessRef.current = descriptor.harness_id;
-    return (): void => {
-      activeHarnessRef.current = null;
-    };
-  }, [descriptor.harness_id]);
+    mountedRef.current = true;
+    return (): void => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
     if (plugin === undefined) return undefined;
     let cancelled = false;
-    void loadPluginModule(plugin)
+    void plugin
+      .load()
       .then((mod) => { if (!cancelled) setLoadedPlugin({ plugin, module: mod, error: null }); })
       .catch((err: unknown) => { if (!cancelled) setLoadedPlugin({ plugin, module: null, error: extractDaemonError(err) }); });
     return (): void => { cancelled = true; };
@@ -98,35 +86,39 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
       ? defaultHarnessScreenModule
       : loadedPlugin?.plugin === plugin ? loadedPlugin.module : null;
   const pluginError = plugin !== undefined && loadedPlugin?.plugin === plugin ? loadedPlugin.error : null;
-  const commandStates = commandStore.harnessId === descriptor.harness_id ? commandStore.byCommand : {};
 
   const handleRunCommand = useCallback(
     async (command: string): Promise<HarnessCommandReport> => {
-      const id = descriptor.harness_id;
       const patch = (fn: (prev: CommandRunState | undefined) => CommandRunState): void => {
-        setCommandStore((state) => {
-          const base = state.harnessId === id ? state.byCommand : {};
-          return { harnessId: id, byCommand: { ...base, [command]: fn(base[command]) } };
-        });
+        setCommandStates((prev) => ({ ...prev, [command]: fn(prev[command]) }));
       };
       patch((prev) => ({ pending: true, report: prev?.report ?? null, error: null }));
       try {
         const report = await runCommand(command);
-        if (activeHarnessRef.current === id) patch(() => ({ pending: false, report, error: null }));
+        if (mountedRef.current) patch(() => ({ pending: false, report, error: null }));
         return report;
       } catch (err: unknown) {
         const error = extractDaemonError(err);
-        if (activeHarnessRef.current === id) patch((prev) => ({ pending: false, report: prev?.report ?? null, error }));
+        if (mountedRef.current) patch((prev) => ({ pending: false, report: prev?.report ?? null, error }));
         throw err;
       }
     },
-    [descriptor.harness_id, runCommand],
+    [runCommand],
   );
 
   const version = detection.version?.trim() ?? '';
+  const resolvedPath = detection.resolved_path?.trim() ?? '';
   const checked = descriptor.checked_versions?.trim() ?? '';
   const installHint = descriptor.install_hint?.trim() ?? '';
   const ScreenComponent = activeModule?.Screen ?? null;
+
+  const runnableCommands = descriptor.commands.filter(isRunnableCommand);
+  const interactiveCommands = descriptor.commands.filter((spec) => !isRunnableCommand(spec));
+  const orderedCommands = [...runnableCommands, ...interactiveCommands];
+  const orderedCapabilities = [
+    ...CAPABILITY_KEYS.filter((key) => descriptor.capabilities[key]),
+    ...CAPABILITY_KEYS.filter((key) => !descriptor.capabilities[key]),
+  ];
 
   return (
     <main data-testid="harness-screen-shell" data-harness-id={descriptor.harness_id} className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background text-foreground">
@@ -154,13 +146,11 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
                   </span>
                 </span>
                 <span aria-hidden="true">·</span>
-                <span data-testid="harness-binary-name" className="font-mono text-foreground">{descriptor.binary_name}</span>
                 {detection.installed && version.length > 0 ? (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span data-testid="harness-detected-version" className="font-mono tabular-nums">{version}</span>
-                  </>
-                ) : null}
+                  <span data-testid="harness-detected-version" className="font-mono tabular-nums text-foreground">{version}</span>
+                ) : (
+                  <span data-testid="harness-binary-name" className="font-mono text-foreground">{descriptor.binary_name}</span>
+                )}
                 {checked.length > 0 ? (
                   <>
                     <span aria-hidden="true">·</span>
@@ -171,6 +161,11 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
                   </>
                 ) : null}
               </span>
+              {detection.installed && resolvedPath.length > 0 ? (
+                <span data-testid="harness-resolved-path" title={resolvedPath} className="mt-1 block truncate font-mono text-xs text-muted-foreground">
+                  {resolvedPath}
+                </span>
+              ) : null}
               {!detection.installed && installHint.length > 0 ? (
                 <span data-testid="harness-install-hint" className="mt-1 block text-xs text-muted-foreground">{installHint}</span>
               ) : null}
@@ -185,13 +180,20 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
         ) : null}
 
         <section aria-label="Commands" data-testid="harness-section-commands" className="space-y-4">
-          <SectionHeading title="Commands" count={descriptor.commands.length > 0 ? descriptor.commands.length : undefined} />
-          {descriptor.commands.length === 0 ? (
+          <div className="space-y-1">
+            <SectionHeading title="Commands" count={descriptor.commands.length > 0 ? descriptor.commands.length : undefined} />
+            {interactiveCommands.length > 0 ? (
+              <p data-testid="harness-interactive-commands-hint" className="text-xs text-muted-foreground">
+                Commands without Run work only inside the CLI&apos;s interactive session.
+              </p>
+            ) : null}
+          </div>
+          {orderedCommands.length === 0 ? (
             <p className="text-[13px] text-muted-foreground">No commands listed for this harness.</p>
           ) : (
             <ul className="space-y-5">
-              {descriptor.commands.map((spec) => {
-                const isRunnable = spec.args !== undefined && spec.args !== null;
+              {orderedCommands.map((spec) => {
+                const isRunnable = isRunnableCommand(spec);
                 const entry = commandStates[spec.command];
                 const isPending = entry?.pending ?? false;
                 const CustomDisplay = activeModule?.commandDisplays[spec.command];
@@ -206,27 +208,30 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
                         <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">{spec.description}</p>
                       </div>
                       {isRunnable ? (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={isPending}
-                          onClick={(): void => { void handleRunCommand(spec.command).catch((): void => undefined); }}
-                          ariaLabel={`Run ${spec.command}`}
-                          testId={`harness-command-run-${spec.command}`}
-                        >
-                          {isPending ? 'Running…' : 'Run'}
-                        </Button>
-                      ) : (
-                        <span data-testid={`harness-command-interactive-${spec.command}`} className="shrink-0 pt-0.5 text-xs text-muted-foreground">
-                          Interactive session only
-                        </span>
-                      )}
+                        detection.installed ? (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={isPending}
+                            ariaBusy={isPending}
+                            onClick={(): void => { void handleRunCommand(spec.command).catch((): void => undefined); }}
+                            ariaLabel={`Run ${spec.command}`}
+                            testId={`harness-command-run-${spec.command}`}
+                          >
+                            Run
+                          </Button>
+                        ) : (
+                          <span data-testid={`harness-command-uninstalled-${spec.command}`} className="shrink-0 pt-0.5 text-xs text-muted-foreground">
+                            {`Needs ${descriptor.binary_name} installed`}
+                          </span>
+                        )
+                      ) : null}
                     </div>
                     {entry?.error !== undefined && entry.error !== null ? (
                       <p role="alert" data-testid={`harness-command-error-${spec.command}`} className="text-xs text-status-error">{entry.error}</p>
                     ) : null}
                     {entry?.report !== undefined && entry.report !== null ? (
-                      <div data-testid={`harness-command-report-${spec.command}`}>
+                      <div data-testid={`harness-command-report-${spec.command}`} className="rounded-md bg-muted/50 p-3">
                         {CustomDisplay !== undefined ? (
                           <CustomDisplay descriptor={descriptor} spec={spec} report={entry.report} />
                         ) : (
@@ -253,15 +258,13 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
                     ? `Efforts: ${model.efforts.map((e) => (model.default_effort === e ? `${e} (default)` : e)).join(', ')}`
                     : 'No effort levels';
                 return (
-                  <li key={model.id} data-testid={`harness-model-${model.id}`} className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-                    <div className="flex min-w-0 flex-wrap items-baseline gap-2">
-                      <span className="text-[13px] font-medium text-foreground">{model.label}</span>
-                      {model.label !== model.id ? <span className="font-mono text-xs text-muted-foreground">{model.id}</span> : null}
-                      {descriptor.default_model === model.id ? (
-                        <span data-testid={`harness-model-default-${model.id}`} className="text-xs font-medium text-primary">Default</span>
-                      ) : null}
-                    </div>
-                    <span className="text-xs text-muted-foreground">{effortsText}</span>
+                  <li key={model.id} data-testid={`harness-model-${model.id}`} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <span className="text-[13px] font-medium text-foreground">{model.label}</span>
+                    {descriptor.default_model === model.id ? (
+                      <span data-testid={`harness-model-default-${model.id}`} className="text-xs font-medium text-primary">Default</span>
+                    ) : null}
+                    {model.label !== model.id ? <span className="font-mono text-xs text-muted-foreground">{model.id}</span> : null}
+                    <span className="text-xs text-muted-foreground">{`· ${effortsText}`}</span>
                   </li>
                 );
               })}
@@ -271,8 +274,8 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
 
         <section aria-label="Capabilities" data-testid="harness-section-capabilities" className="space-y-3">
           <SectionHeading title="Capabilities" />
-          <dl className="grid grid-cols-1 gap-x-10 gap-y-2 sm:grid-cols-2">
-            {CAPABILITY_KEYS.map((key) => {
+          <dl className="grid max-w-2xl grid-cols-1 gap-x-10 gap-y-2 sm:grid-cols-2">
+            {orderedCapabilities.map((key) => {
               const available = descriptor.capabilities[key];
               const tone = available ? 'text-foreground' : 'text-muted-foreground';
               return (

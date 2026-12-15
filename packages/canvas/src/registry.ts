@@ -10,6 +10,7 @@ import {
   defaultOutputRendererPlugin,
 } from '@prometheon/inspectors';
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
+import { defaultHarnessScreenModule } from './harness/DefaultHarnessScreen';
 import { STARTER_SESSION_VIEW_PLUGINS } from './session/sessionViews';
 
 export const antigravityHarnessScreenPlugin: HarnessScreenPlugin = {
@@ -23,9 +24,7 @@ export const antigravityHarnessScreenPlugin: HarnessScreenPlugin = {
 export const defaultHarnessScreenPlugin: HarnessScreenPlugin = {
   harnessClass: 'default',
   load: (): Promise<HarnessScreenModule> =>
-    import('./harness/DefaultHarnessScreen').then(
-      (mod) => mod.defaultHarnessScreenModule,
-    ),
+    Promise.resolve(defaultHarnessScreenModule),
 };
 
 export const STARTER_HARNESS_SCREEN_PLUGINS: readonly HarnessScreenPlugin[] = [

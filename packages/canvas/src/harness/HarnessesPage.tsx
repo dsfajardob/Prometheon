@@ -1,22 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { HarnessCommandReport, HarnessId, HarnessOverview, PluginRegistry } from '@prometheon/contracts';
 import type { HarnessConfigApiClient } from '@prometheon/domain';
 import { Button, ErrorBanner, PageContainer, PageHeader, Skeleton } from '@prometheon/ui';
 import { ArrowLeft } from 'lucide-react';
-import { createDefaultPluginRegistry } from '../registry';
 import { HarnessScreenShell, extractDaemonError } from './HarnessScreenShell';
 
 export interface HarnessesPageProps {
   readonly harnessId: HarnessId;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
-  readonly registry?: PluginRegistry | undefined;
+  readonly registry: PluginRegistry;
   readonly onBack: () => void;
 }
 
 export function HarnessesPage(props: HarnessesPageProps): ReactElement {
   const { harnessId, harnessClient, registry, onBack } = props;
-  const resolvedRegistry = useMemo<PluginRegistry>(() => registry ?? createDefaultPluginRegistry(), [registry]);
   const [loaded, setLoaded] = useState<{
     readonly client: HarnessConfigApiClient;
     readonly overviews: readonly HarnessOverview[];
@@ -49,8 +47,9 @@ export function HarnessesPage(props: HarnessesPageProps): ReactElement {
   if (overview !== null) {
     return (
       <HarnessScreenShell
+        key={overview.descriptor.harness_id}
         overview={overview}
-        plugin={resolvedRegistry.getHarnessScreen(overview.descriptor.harness_class)}
+        plugin={registry.getHarnessScreen(overview.descriptor.harness_class)}
         runCommand={runCommand}
         onBack={onBack}
       />
@@ -61,7 +60,7 @@ export function HarnessesPage(props: HarnessesPageProps): ReactElement {
     <main data-testid="harnesses-page-fallback" className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background text-foreground">
       <PageContainer>
         <PageHeader
-          title={harnessId}
+          title="Harness"
           eyebrow={
             <Button variant="ghost" size="sm" onClick={onBack} testId="harness-back-to-agents" className="-ml-2.5">
               <ArrowLeft aria-hidden="true" />

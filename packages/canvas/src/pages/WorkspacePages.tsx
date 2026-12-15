@@ -12,6 +12,7 @@ import type {
   FlowId,
   FlowSummary,
   FlowTemplateId,
+  HarnessId,
   PluginRegistry,
   Project,
   ProjectFlowView,
@@ -83,7 +84,7 @@ export interface WorkspacePagesProps {
   readonly spec002Client: Spec002ApiClient;
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
-  readonly registry?: PluginRegistry | undefined;
+  readonly registry: PluginRegistry;
   readonly onOpenFlows: () => void;
   readonly onOpenWatch: () => void;
   readonly onSelectFlow: (flowId: FlowId) => void;
@@ -872,7 +873,7 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
 function AgentsPage(props: {
   readonly spec002Client: Spec002ApiClient;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
-  readonly registry?: PluginRegistry | undefined;
+  readonly registry: PluginRegistry;
 }): ReactElement {
   const { spec002Client, harnessClient, registry } = props;
 
@@ -985,6 +986,9 @@ function AgentsPage(props: {
         }
         onClearErrors={(): void => {
           useAgentRosterStore.getState().clearErrors();
+        }}
+        onOpenHarness={(harnessId: HarnessId): void => {
+          useNavigationStore.getState().openHarness(harnessId);
         }}
         harnessClient={harnessClient}
       />
