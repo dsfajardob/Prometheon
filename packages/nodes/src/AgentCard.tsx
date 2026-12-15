@@ -296,8 +296,8 @@ export function AgentCard(props: AgentCardProps): ReactElement {
 
   const avatarFile = uiMeta?.avatar_file?.trim() ?? '';
   const resolvedAvatarUrl =
-    avatarFile.length > 0
-      ? (avatarUrl ?? `/api/agents/${encodeURIComponent(agent.id)}/avatar`)
+    avatarFile.length > 0 && avatarUrl != null && avatarUrl.trim().length > 0
+      ? avatarUrl
       : null;
 
   const avatarElement: ReactElement =

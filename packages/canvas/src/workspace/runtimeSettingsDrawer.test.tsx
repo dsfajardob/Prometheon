@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type {
+  AgentProfile,
   AppSettings,
   BrowseDirectoryResponse,
   HarnessCapabilities,
   HarnessOverview,
 } from '@prometheon/contracts';
-import { Spec002ApiError } from '@prometheon/domain';
+import { Spec002ApiError, useAgentRosterStore } from '@prometheon/domain';
 import type { WorkerApiClient } from '@prometheon/domain';
 import { AgentsTab } from './AgentsTab';
 
@@ -178,5 +179,78 @@ describe('RuntimeSettingsDrawer via AgentsTab ActionMenu (1440x900)', () => {
     // Trigger 422 error from daemon on second save and verify inline error.
     fireEvent.click(screen.getByTestId('runtime-settings-save'));
     expect(await screen.findByText('Daemon rejected parallel card cap')).toBeDefined();
+  });
+
+  it('keeps Save disabled after a failed settings load so stored values cannot be erased', async () => {
+    const putSettings = vi.fn<(settings: AppSettings) => Promise<AppSettings>>();
+    const workerClient: WorkerApiClient = {
+      getSettings: vi.fn<() => Promise<AppSettings>>().mockRejectedValue(new Error('Daemon offline')),
+      putSettings, uploadAgentAvatar: vi.fn(), deleteAgentAvatar: vi.fn(),
+      agentAvatarUrl: (id) => `http://127.0.0.1:4321/api/agents/${id}/avatar`,
+    };
+    render(
+      <AgentsTab
+        projectId={null} agents={[]} harnesses={HARNESSES} workerClient={workerClient}
+        onCreateAgent={vi.fn()} onUpdateAgent={vi.fn()} onDuplicateAgent={vi.fn()} onDeleteAgent={vi.fn()}
+      />,
+    );
+    fireEvent.pointerDown(screen.getByTestId('agents-more-actions'));
+    fireEvent.click(screen.getByTestId('agents-more-actions'));
+    fireEvent.click(await screen.findByTestId('agents-runtime-settings-button'));
+    expect(await screen.findByText('Daemon offline')).toBeDefined();
+    expect(screen.getByTestId('runtime-settings-save').hasAttribute('disabled')).toBe(true);
+    fireEvent.submit(screen.getByTestId('runtime-settings-form'));
+    expect(putSettings).not.toHaveBeenCalled();
+  });
+
+  it('routes avatar upload through roster store + workerClient without raw fetch and shows versioned URL on card', async () => {
+    const fetchSpy = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchSpy);
+    const baseUiMeta = {
+      category: 'Dev' as const, archived: false, icon_glyph: null, icon_color: 'blue',
+      brain_write: false, stop_on_repeat: true, fallback_models: [], fallback_when_judging: false, quota_windows: [], avatar_file: null,
+    };
+    const agent: AgentProfile = {
+      id: 'agt_avatar_01', project_id: null, name: 'Avatar Worker', role: 'Handles pictures', avatar_cas_hash: null,
+      runtime: {
+        runtime_kind: 'cli_harness', provider: 'ClaudeCode', model: 'claude-sonnet-4-6', effort: 'Medium',
+        system_prompt: '', main_prompt: '{{brief}}', tools: { read: true, edit: false, shell: false, web: false, library_item_ids: [] },
+      },
+      output_contract: { kind: 'text', expected_files: [] },
+      budgets: { timeout_secs: 300, max_turns: null, max_consults: null },
+      ui_meta: baseUiMeta, created_at_utc_ms: 1700000000000, updated_at_utc_ms: 1700000000000,
+    };
+    const updatedAgent: AgentProfile = {
+      ...agent, updated_at_utc_ms: 1700000042000,
+      ui_meta: { ...baseUiMeta, avatar_file: 'agt_avatar_01.avatar.png' },
+    };
+    useAgentRosterStore.setState({ agents: [agent] });
+    const uploadAgentAvatar = vi.fn<WorkerApiClient['uploadAgentAvatar']>().mockResolvedValue(updatedAgent);
+    const workerClient: WorkerApiClient = {
+      getSettings: vi.fn<() => Promise<AppSettings>>().mockResolvedValue({}),
+      putSettings: vi.fn(), uploadAgentAvatar, deleteAgentAvatar: vi.fn(),
+      agentAvatarUrl: (id) => `http://127.0.0.1:4321/api/agents/${id}/avatar`,
+    };
+    function StoreBoundAgentsTab() {
+      const storeAgents = useAgentRosterStore((s) => s.agents);
+      return (
+        <AgentsTab
+          projectId={null} agents={storeAgents} harnesses={HARNESSES} workerClient={workerClient}
+          onCreateAgent={vi.fn()} onUpdateAgent={vi.fn()} onDuplicateAgent={vi.fn()} onDeleteAgent={vi.fn()}
+        />
+      );
+    }
+    render(<StoreBoundAgentsTab />);
+    fireEvent.click(screen.getByTestId('agent-edit-agt_avatar_01'));
+    const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'local.png', { type: 'image/png' });
+    fireEvent.change(screen.getByTestId('agent-avatar-file-input'), { target: { files: [png] } });
+    await waitFor(() => { expect(uploadAgentAvatar).toHaveBeenCalledWith('agt_avatar_01', png); });
+    expect(useAgentRosterStore.getState().agents[0]?.ui_meta?.avatar_file).toBe('agt_avatar_01.avatar.png');
+    fireEvent.click(screen.getByRole('button', { name: /back to agents/i }));
+    const cardAvatar = await screen.findByTestId('agent-avatar-agt_avatar_01');
+    expect(cardAvatar.tagName).toBe('IMG');
+    expect(cardAvatar.getAttribute('src')).toBe('http://127.0.0.1:4321/api/agents/agt_avatar_01/avatar?v=1700000042000');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    useAgentRosterStore.getState().reset();
   });
 });

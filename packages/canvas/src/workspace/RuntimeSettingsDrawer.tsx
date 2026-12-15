@@ -16,10 +16,9 @@ export interface RuntimeSettingsDrawerProps {
   readonly onClose: () => void;
   readonly harnesses: readonly HarnessOverview[];
   readonly workerClient: WorkerApiClient;
-  readonly onBrowseDirectory: (path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>;
+  readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
   readonly onCheckDirectory?: ((path: string) => Promise<CheckDirectoryResponse>) | undefined;
   readonly onCreateDirectory?: ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>) | undefined;
-  readonly onSaved?: ((settings: AppSettings) => void) | undefined;
 }
 
 const KNOWN_FIELDS: ReadonlySet<string> = new Set([
@@ -30,7 +29,7 @@ const INPUT_CLASS =
   'h-8 w-full rounded-md border bg-field px-2.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50';
 
 function RuntimeSettingsDrawerContent(props: Omit<RuntimeSettingsDrawerProps, 'isOpen'>): ReactElement {
-  const { onClose, harnesses, workerClient, onBrowseDirectory, onCheckDirectory, onCreateDirectory, onSaved } = props;
+  const { onClose, harnesses, workerClient, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = props;
   const [loaded, setLoaded] = useState<AppSettings | null>(null);
   const [defaultHarness, setDefaultHarness] = useState<string>('');
   const [workspaceRoot, setWorkspaceRoot] = useState<string>('');
@@ -80,9 +79,11 @@ function RuntimeSettingsDrawerContent(props: Omit<RuntimeSettingsDrawerProps, 'i
     harnessOptions.push({ value: defaultHarness, label: defaultHarness });
   }
 
+  const controlsDisabled = loading || saving || loaded === null;
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (saving || loading) return;
+    if (controlsDisabled) return;
     const trimmedMax = maxParallelText.trim();
     if (trimmedMax.length > 0 && !POSITIVE_INT_RE.test(trimmedMax)) {
       setFieldErrors({ default_max_parallel_cards: 'Must be a whole number of at least 1.' });
@@ -106,7 +107,6 @@ function RuntimeSettingsDrawerContent(props: Omit<RuntimeSettingsDrawerProps, 'i
       setWorkspaceRoot(saved.workspace_root ?? '');
       setMaxParallelText(saved.default_max_parallel_cards != null ? String(saved.default_max_parallel_cards) : '');
       setSavedNotice(true);
-      onSaved?.(saved);
     } catch (err: unknown) {
       if (err instanceof Spec002ApiError) {
         const mapped = mapApiErrorsToFields(err.fields);
@@ -136,7 +136,7 @@ function RuntimeSettingsDrawerContent(props: Omit<RuntimeSettingsDrawerProps, 'i
           {bannerError !== null ? <ErrorBanner title="Runtime settings error" messages={[bannerError]} testId="runtime-settings-error-banner" /> : null}
           <NativeSelect
             id="settings-default-orchestrator" name="default_orchestrator_harness" label="Default orchestrator harness"
-            disabled={loading || saving} value={defaultHarness} options={harnessOptions}
+            disabled={controlsDisabled} value={defaultHarness} options={harnessOptions}
             error={fieldErrors['default_orchestrator_harness']}
             hint="Used when a flow does not specify an orchestrator."
             onChange={(v): void => { setDefaultHarness(v); clearFieldError('default_orchestrator_harness'); }}
@@ -145,17 +145,19 @@ function RuntimeSettingsDrawerContent(props: Omit<RuntimeSettingsDrawerProps, 'i
             <label htmlFor="settings-workspace-root" className="text-xs font-medium text-foreground">Default workspace root</label>
             <div className="flex items-center gap-2">
               <input
-                id="settings-workspace-root" name="workspace_root" type="text" readOnly disabled={loading || saving}
+                id="settings-workspace-root" name="workspace_root" type="text" readOnly disabled={controlsDisabled}
                 value={workspaceRoot} placeholder="Choose a folder..." data-testid="settings-workspace-root-input"
                 aria-invalid={rootError !== undefined}
                 className={`${INPUT_CLASS} flex-1 font-mono ${rootError !== undefined ? errBorder : okBorder}`}
               />
-              <Button type="button" variant="secondary" size="sm" disabled={loading || saving} testId="settings-workspace-root-browse" onClick={(): void => { setIsPickerOpen(true); }}>
-                <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Browse</span>
-              </Button>
+              {onBrowseDirectory !== undefined ? (
+                <Button type="button" variant="secondary" size="sm" disabled={controlsDisabled} testId="settings-workspace-root-browse" onClick={(): void => { setIsPickerOpen(true); }}>
+                  <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Browse</span>
+                </Button>
+              ) : null}
               {workspaceRoot.length > 0 ? (
-                <Button type="button" variant="ghost" size="sm" disabled={loading || saving} testId="settings-workspace-root-clear" onClick={(): void => { setWorkspaceRoot(''); clearFieldError('workspace_root'); }}>
+                <Button type="button" variant="ghost" size="sm" disabled={controlsDisabled} testId="settings-workspace-root-clear" onClick={(): void => { setWorkspaceRoot(''); clearFieldError('workspace_root'); }}>
                   Clear
                 </Button>
               ) : null}
@@ -166,7 +168,7 @@ function RuntimeSettingsDrawerContent(props: Omit<RuntimeSettingsDrawerProps, 'i
             <label htmlFor="settings-max-parallel-cards" className="text-xs font-medium text-foreground">Default max parallel cards</label>
             <input
               id="settings-max-parallel-cards" name="default_max_parallel_cards" type="number" min={1} step={1}
-              disabled={loading || saving} value={maxParallelText} placeholder="Unset"
+              disabled={controlsDisabled} value={maxParallelText} placeholder="Unset"
               data-testid="settings-max-parallel-input" aria-invalid={maxErr !== undefined}
               onChange={(e): void => { setMaxParallelText(e.currentTarget.value); clearFieldError('default_max_parallel_cards'); }}
               className={`${INPUT_CLASS} tabular-nums ${maxErr !== undefined ? errBorder : okBorder}`}
@@ -177,18 +179,20 @@ function RuntimeSettingsDrawerContent(props: Omit<RuntimeSettingsDrawerProps, 'i
             <span data-testid="runtime-settings-status" className="text-xs text-status-success">{savedNotice ? 'Settings saved.' : ''}</span>
             <div className="flex items-center gap-2">
               <Button type="button" variant="secondary" size="sm" disabled={saving} testId="runtime-settings-cancel" onClick={onClose}>Cancel</Button>
-              <Button type="submit" variant="primary" size="sm" disabled={loading || saving} testId="runtime-settings-save">{saving ? 'Saving...' : 'Save settings'}</Button>
+              <Button type="submit" variant="primary" size="sm" disabled={controlsDisabled} testId="runtime-settings-save">{saving ? 'Saving...' : 'Save settings'}</Button>
             </div>
           </div>
         </form>
       </DrawerShell>
-      <FolderPickerModal
-        isOpen={isPickerOpen} title="Select Default Workspace Root"
-        initialPath={workspaceRoot.length > 0 ? workspaceRoot : undefined}
-        onBrowse={onBrowseDirectory} onCheckFolder={onCheckDirectory} onCreateFolder={onCreateDirectory}
-        onSelect={(p): void => { setWorkspaceRoot(p); clearFieldError('workspace_root'); setIsPickerOpen(false); }}
-        onClose={(): void => { setIsPickerOpen(false); }}
-      />
+      {onBrowseDirectory !== undefined ? (
+        <FolderPickerModal
+          isOpen={isPickerOpen} title="Select Default Workspace Root"
+          initialPath={workspaceRoot.length > 0 ? workspaceRoot : undefined}
+          onBrowse={onBrowseDirectory} onCheckFolder={onCheckDirectory} onCreateFolder={onCreateDirectory}
+          onSelect={(p): void => { setWorkspaceRoot(p); clearFieldError('workspace_root'); setIsPickerOpen(false); }}
+          onClose={(): void => { setIsPickerOpen(false); }}
+        />
+      ) : null}
     </div>
   );
 }

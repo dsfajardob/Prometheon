@@ -1,27 +1,14 @@
 import type { ReactElement } from 'react';
 import type { DataFieldDef, DataFieldType } from '@prometheon/contracts';
+import { ALL_DATA_FIELD_TYPES } from '@prometheon/domain';
 import { Button, FieldErrorText } from '@prometheon/ui';
 import { Plus, Trash2 } from 'lucide-react';
 import { joinClassNames } from '../classNames';
 import { INPUT_BASE_CLASS } from './shared';
 
-const FIELD_TYPES: readonly { readonly value: DataFieldType; readonly label: string }[] = [
-  { value: 'text', label: 'Text' },
-  { value: 'number', label: 'Number' },
-  { value: 'yes_no', label: 'Yes / No' },
-  { value: 'list', label: 'List' },
-  { value: 'object', label: 'Object' },
-  { value: 'date_time', label: 'Date & time' },
-];
-
-function parseFieldType(raw: string): DataFieldType {
-  switch (raw) {
-    case 'number': case 'text': case 'yes_no': case 'list': case 'object': case 'date_time':
-      return raw;
-    default:
-      return 'text';
-  }
-}
+const FIELD_TYPE_LABELS: Readonly<Record<DataFieldType, string>> = {
+  text: 'Text', number: 'Number', yes_no: 'Yes / No', list: 'List', object: 'Object', date_time: 'Date & time',
+};
 
 export interface DataFieldsEditorProps {
   readonly fields: readonly DataFieldDef[];
@@ -85,10 +72,13 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
                   <select
                     aria-label={`Field ${String(index + 1)} type`} data-testid={`data-field-type-${String(index)}`}
                     disabled={submitting} value={fieldDef.field_type}
-                    onChange={(e): void => { updateField(index, { field_type: parseFieldType(e.currentTarget.value) }); }}
+                    onChange={(e): void => {
+                      const nextType = ALL_DATA_FIELD_TYPES.find((t) => t === e.currentTarget.value);
+                      if (nextType !== undefined) updateField(index, { field_type: nextType });
+                    }}
                     className={joinClassNames(INPUT_BASE_CLASS, okClass)}
                   >
-                    {FIELD_TYPES.map((opt) => (<option key={opt.value} value={opt.value}>{opt.label}</option>))}
+                    {ALL_DATA_FIELD_TYPES.map((value) => (<option key={value} value={value}>{FIELD_TYPE_LABELS[value]}</option>))}
                   </select>
                   <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-foreground">
                     <input

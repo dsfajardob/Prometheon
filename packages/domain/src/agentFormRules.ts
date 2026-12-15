@@ -59,7 +59,9 @@ export function validateEnvNames(names: readonly string[]): Record<string, strin
   const seen = new Set<string>();
   names.forEach((name, idx) => {
     const key = `env_names[${String(idx)}]`;
-    if (!isValidEnvName(name)) {
+    if (name.includes('=')) {
+      errors[key] = "Enter the variable name only (no '=' or value).";
+    } else if (!isValidEnvName(name)) {
       errors[key] = `Invalid environment variable name '${name}'.`;
     } else if (seen.has(name.toUpperCase())) {
       errors[key] = `Environment variable name '${name}' is already listed.`;

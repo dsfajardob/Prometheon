@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@prometheon/contracts": "workspace:*",
+    "@prometheon/domain": "workspace:*",
     "@prometheon/ui": "workspace:*",
     "@xyflow/react": "^12.12.1",
     "lucide-react": "^1.91.0",
