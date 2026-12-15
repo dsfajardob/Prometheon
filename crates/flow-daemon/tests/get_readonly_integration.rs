@@ -22,9 +22,9 @@ use axum::{
 };
 use flow_contracts::{
     AgentProfile, AssetKind, AssetStore, CheckDirectoryRequest, CheckDirectoryResponse,
-    CliProviderDetector, DetectedProvider, FlowGraph, FlowId, FlowNode, FlowValue, NodeId,
-    NodeKind, NodePosition, Project, ProjectSpecDetail, RunDetailsResponse, RunStatus, Session,
-    StartRunResponse, default_ports_for_kind,
+    CliProviderDetector, DetectedProvider, FlowGraph, FlowId, FlowNode, FlowValue, GitSnapshot,
+    NodeId, NodeKind, NodePosition, Project, ProjectSpecDetail, RunDetailsResponse, RunStatus,
+    Session, StartRunResponse, default_ports_for_kind,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, agent_configs::agent_config_path, flow_configs::flow_config_path,
@@ -282,7 +282,12 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     .await?;
 
     let input_kind = NodeKind::Input {
-        value: FlowValue::Text("ok".to_owned()),
+        value: FlowValue::Workspace(GitSnapshot {
+            repo_root: project_dir.clone(),
+            commit_sha: String::new(),
+            hidden_ref: String::new(),
+            diff_asset: None,
+        }),
     };
     let (inputs, outputs) = default_ports_for_kind(&input_kind);
     let flow = FlowGraph {

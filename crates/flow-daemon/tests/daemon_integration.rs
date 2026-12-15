@@ -133,6 +133,33 @@ async fn start_test_daemon(data_dir: &Path, static_dir: Option<PathBuf>) -> Test
     Ok(daemon)
 }
 
+async fn wait_for_lock_release(dir: &Path) -> TestResult {
+    let owner_path = dir.join(LOCK_OWNER_FILE_NAME);
+    let lock_path = dir.join(LOCK_FILE_NAME);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let owner_gone = !owner_path.exists();
+        let unlocked = owner_gone
+            && std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&lock_path)
+                .is_ok_and(|file| file.try_lock().is_ok());
+        if unlocked {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "timed out waiting for lock release in '{}' (owner_exists={})",
+                dir.display(),
+                !owner_gone
+            )
+            .into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 async fn send_request(
     daemon: &RunningDaemon,
     req: Request<Body>,
@@ -284,6 +311,7 @@ async fn send_raw_http_get(
             let (stream, server) = connect_duplex_server(daemon.router()).await?;
             let result = send_raw_http_get_stream(stream, &host, path, extra_headers).await;
             server.abort();
+            let _ = server.await;
             result
         }
         Err(err) => Err(err.into()),
@@ -425,6 +453,7 @@ async fn collect_ws_run_events(
                 let (stream, server) = connect_duplex_server(daemon.router()).await?;
                 let result = collect_ws_run_events_stream(stream, &host, path).await;
                 server.abort();
+                let _ = server.await;
                 result
             }
             Err(err) => Err(err.into()),
@@ -1138,6 +1167,7 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
     );
 
     daemon.shutdown().await;
+    wait_for_lock_release(&data_dir).await?;
 
     // Verify persistence across daemon restart + historical WS replay from SQLite
     let restarted = start_test_daemon(&data_dir, None).await?;
@@ -1860,6 +1890,7 @@ async fn run_without_workspace_or_with_relative_path_is_refused() -> TestResult 
 #[tokio::test]
 async fn origin_boundary_enforces_http_and_websocket_origins() -> TestResult {
     let tmp = TempDir::new()?;
+    let snap = init_temp_git_repo(&tmp.path().join("repo")).await?;
     let dev_origin = "http://127.0.0.1:5173";
     let daemon = start_daemon(DaemonConfig {
         data_dir: tmp.path().join("data"),
@@ -1882,7 +1913,7 @@ async fn origin_boundary_enforces_http_and_websocket_origins() -> TestResult {
         nodes: vec![make_node(
             "in_1",
             NodeKind::Input {
-                value: FlowValue::Text("ok".to_owned()),
+                value: FlowValue::Workspace(snap),
             },
         )],
         edges: Vec::new(),
@@ -2060,6 +2091,7 @@ async fn data_dir_lock_releases_on_clean_stop() -> TestResult {
     );
 
     first.shutdown().await;
+    wait_for_lock_release(&data_dir).await?;
     assert!(
         !owner_path.exists(),
         "lock owner file must be removed after clean shutdown"
