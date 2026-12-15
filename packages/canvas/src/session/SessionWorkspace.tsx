@@ -1,9 +1,7 @@
 import {
   Suspense,
-  createContext,
   lazy,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useState,
@@ -59,24 +57,6 @@ import {
 import { createDefaultPluginRegistry } from '../registry';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { SessionTurnLine } from './SessionTurnLine';
-
-export interface SessionWorkspaceContextValue {
-  readonly visibleViewIds: ReadonlySet<SessionViewId>;
-  readonly openAddTurnDialog: () => void;
-}
-
-const DEFAULT_SESSION_WORKSPACE_CONTEXT: SessionWorkspaceContextValue = {
-  visibleViewIds: new Set<SessionViewId>(),
-  openAddTurnDialog: (): void => {},
-};
-
-const SessionWorkspaceContext = createContext<SessionWorkspaceContextValue>(
-  DEFAULT_SESSION_WORKSPACE_CONTEXT,
-);
-
-export function useSessionWorkspaceContext(): SessionWorkspaceContextValue {
-  return useContext(SessionWorkspaceContext);
-}
 
 export interface SessionWorkspaceProps {
   readonly session: Session;
@@ -237,8 +217,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     [registeredViews, viewContext],
   );
 
-  const visibleViewIds = useMemo<ReadonlySet<SessionViewId>>(
-    () => new Set(visibleViews.map((view) => view.id)),
+  const visibleViewIds = useMemo<readonly SessionViewId[]>(
+    () => visibleViews.map((view) => view.id),
     [visibleViews],
   );
 
@@ -357,14 +337,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     setAddTurnOpen(true);
   }, []);
 
-  const workspaceContextValue = useMemo<SessionWorkspaceContextValue>(
-    () => ({ visibleViewIds, openAddTurnDialog }),
-    [visibleViewIds, openAddTurnDialog],
-  );
-
   const handleOpenView = useCallback(
     (viewId: SessionViewId): void => {
-      if (visibleViewIds.has(viewId)) {
+      if (visibleViewIds.includes(viewId)) {
         onChangeTab(viewId);
       }
     },
@@ -378,6 +353,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     selectedTurnId: resolvedSelectedTurn?.id ?? null,
     onSelectTurn: setSelectedTurnId,
     onOpenView: handleOpenView,
+    visibleViewIds,
+    onAddTurn: openAddTurnDialog,
   };
 
   const deliveryStateLabel =
@@ -701,17 +678,15 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
       {/* Active View Panel */}
       <main className="flex-1 bg-background">
-        <SessionWorkspaceContext.Provider value={workspaceContextValue}>
-          {activeView === undefined ? null : (
-            <Suspense fallback={<SessionViewFallback />}>
-              <SessionViewSlot
-                key={activeView.id}
-                Component={getLazySessionView(activeView)}
-                viewProps={viewProps}
-              />
-            </Suspense>
-          )}
-        </SessionWorkspaceContext.Provider>
+        {activeView === undefined ? null : (
+          <Suspense fallback={<SessionViewFallback />}>
+            <SessionViewSlot
+              key={activeView.id}
+              Component={getLazySessionView(activeView)}
+              viewProps={viewProps}
+            />
+          </Suspense>
+        )}
       </main>
 
       <PersonalizedTurnDialog

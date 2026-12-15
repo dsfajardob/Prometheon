@@ -26,7 +26,6 @@ import {
 } from 'lucide-react';
 import { Button, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
-import { useSessionWorkspaceContext } from './SessionWorkspace';
 import {
   formatDateTimeStamp,
   formatDurationCompact,
@@ -772,8 +771,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 }
 
 export function TurnView(props: SessionViewProps): ReactElement {
-  const { session, agents, selectedTurnId, onOpenView } = props;
-  const { visibleViewIds } = useSessionWorkspaceContext();
+  const { session, agents, selectedTurnId, onOpenView, visibleViewIds } = props;
   const [editingTurn, setEditingTurn] = useState<SessionTurn | null>(null);
   const turn = session.turns.find((t) => t.id === selectedTurnId) ?? null;
 
@@ -802,7 +800,7 @@ export function TurnView(props: SessionViewProps): ReactElement {
         session={session}
         turn={turn}
         agents={agents}
-        boardVisible={visibleViewIds.has('board')}
+        boardVisible={visibleViewIds.includes('board')}
         onOpenBoard={() => {
           onOpenView('board');
         }}
