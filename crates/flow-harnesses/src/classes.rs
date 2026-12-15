@@ -8,11 +8,13 @@ use std::{
 use flow_contracts::{
     AgentId, AgentInvocation, CliHarnessBackend, CliProviderId, ContractError, ContractResult,
     ConversationMode, EffortLevel, ExecuteHarnessCommandResponse, HarnessClassDescriptor,
-    HarnessCommandSpec, ToolPermissions, now_utc_ms,
+    HarnessCommandSpec, HarnessStreamEvent, StreamSource, ToolPermissions, now_utc_ms,
 };
+use serde_json::{Map, Value};
 use tokio::{io::AsyncReadExt, process::Command};
 
 use crate::{
+    parser::{first_non_empty_str, parse_non_json_stream_line, value_summary},
     platform::{ProcessTreeGuard, configure_process_group},
     provider_detect::extract_version_line,
 };
@@ -145,6 +147,73 @@ pub(crate) fn legacy_invocation(
         mcp_servers: Vec::new(),
         scratch_dir: PathBuf::new(),
         extra_args: Vec::new(),
+    }
+}
+
+pub(crate) fn ev_conversation(id: Option<&str>) -> Vec<HarnessStreamEvent> {
+    id.map(|val| HarnessStreamEvent::Conversation { conversation_id: val.to_owned() })
+        .into_iter()
+        .collect()
+}
+
+pub(crate) fn ev_text(text: Option<&str>) -> Vec<HarnessStreamEvent> {
+    text.map(|val| HarnessStreamEvent::Text { text: val.to_owned() }).into_iter().collect()
+}
+
+pub(crate) fn ev_reasoning(text: Option<&str>) -> Vec<HarnessStreamEvent> {
+    text.map(|val| HarnessStreamEvent::Reasoning { text: val.to_owned() }).into_iter().collect()
+}
+
+pub(crate) fn parse_structured_or_text_line<F>(
+    line: &str,
+    source: StreamSource,
+    parse_object: F,
+) -> Vec<HarnessStreamEvent>
+where
+    F: FnOnce(&Map<String, Value>, &str, StreamSource) -> Vec<HarnessStreamEvent>,
+{
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) else {
+        return parse_non_json_stream_line(line, trimmed, source);
+    };
+    parse_object(&map, trimmed, source)
+}
+
+pub(crate) fn parse_common_agent_json_event(
+    kind: &str,
+    map: &Map<String, Value>,
+) -> Option<Vec<HarnessStreamEvent>> {
+    match kind {
+        "session" | "init" => Some(ev_conversation(first_non_empty_str(
+            map,
+            &["session_id", "conversation_id", "id"],
+        ))),
+        "text" | "message" => Some(ev_text(first_non_empty_str(map, &["text", "content"]))),
+        "thinking" | "reasoning" | "thought" => Some(ev_reasoning(first_non_empty_str(
+            map,
+            &["thinking", "text", "content"],
+        ))),
+        "tool_call" | "tool_use" => Some(vec![HarnessStreamEvent::ToolCall {
+            name: first_non_empty_str(map, &["name", "tool"]).unwrap_or("tool").to_owned(),
+            summary: first_non_empty_str(map, &["summary"])
+                .map(str::to_owned)
+                .unwrap_or_else(|| value_summary(map.get("input").or_else(|| map.get("arguments")))),
+            call_id: first_non_empty_str(map, &["call_id", "id"]).map(str::to_owned),
+        }]),
+        "tool_result" => Some(vec![HarnessStreamEvent::ToolResult {
+            name: first_non_empty_str(map, &["name", "tool"]).unwrap_or("tool").to_owned(),
+            ok: map.get("ok").and_then(Value::as_bool).unwrap_or_else(|| {
+                !map.get("is_error").and_then(Value::as_bool).unwrap_or(false)
+            }),
+            summary: first_non_empty_str(map, &["summary"])
+                .map(str::to_owned)
+                .unwrap_or_else(|| value_summary(map.get("output").or_else(|| map.get("content")))),
+            call_id: first_non_empty_str(map, &["call_id", "tool_use_id", "id"]).map(str::to_owned),
+        }]),
+        _ => None,
     }
 }
 
@@ -432,6 +501,26 @@ pub fn all_harness_backends() -> Vec<Arc<dyn CliHarnessBackend>> {
     ]
 }
 
+/// Resolves the concrete [`CliHarnessBackend`] whose binary name matches `cli_bin`
+/// (accepting bare binary names, full paths, and Windows `.exe`/`.cmd`/`.bat` shims).
+#[must_use]
+pub fn harness_backend_for_binary(cli_bin: &str) -> Option<Arc<dyn CliHarnessBackend>> {
+    let trimmed = cli_bin.trim();
+    let filename = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let lower = filename.to_ascii_lowercase();
+    let stem = lower
+        .strip_suffix(".exe")
+        .or_else(|| lower.strip_suffix(".cmd"))
+        .or_else(|| lower.strip_suffix(".bat"))
+        .unwrap_or(&lower);
+    if stem.is_empty() {
+        return None;
+    }
+    all_harness_backends()
+        .into_iter()
+        .find(|backend| backend.binary_name().eq_ignore_ascii_case(stem))
+}
+
 /// Returns [`HarnessClassDescriptor`] entries for all 6 concrete CLI harness classes.
 #[must_use]
 pub fn all_harness_descriptors() -> Vec<HarnessClassDescriptor> {
@@ -443,9 +532,12 @@ pub fn all_harness_descriptors() -> Vec<HarnessClassDescriptor> {
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::{ALL_CLI_PROVIDERS, EnvChanges, HarnessCommandLine};
+    use flow_contracts::{
+        ALL_CLI_PROVIDERS, AssetKind, EnvChanges, HarnessCommandLine, QuotaStatus, TokenUsage,
+    };
 
     use super::*;
+    use crate::runner::StreamSummary;
 
     #[test]
     fn registry_covers_all_providers_with_matching_class_names() {
@@ -789,6 +881,104 @@ mod tests {
         assert_eq!(res.exit_code, 0);
         assert!(res.stdout.contains("agy 2.4.0-test"));
 
+        Ok(())
+    }
+
+    #[test]
+    fn parses_recorded_fixture_lines_for_every_harness() -> Result<(), Box<dyn std::error::Error>> {
+        type FixtureCase = (
+            Arc<dyn CliHarnessBackend>,
+            &'static str,
+            &'static str,
+            &'static str,
+            (u64, u64),
+            bool,
+        );
+        let cases: [FixtureCase; 6] = [
+            (
+                Arc::new(AntigravityHarness),
+                "ses_agy_rec_01",
+                "Generated hero banner asset.",
+                "unmapped_agy_notice",
+                (190, 60),
+                true,
+            ),
+            (
+                Arc::new(ClaudeCodeHarness),
+                "ses_claude_rec_01",
+                "Applied parser patch.",
+                "experimental_trace",
+                (250, 55),
+                false,
+            ),
+            (
+                Arc::new(CodexHarness),
+                "thr_codex_rec_01",
+                "All tests green.",
+                "item.completed:future_widget",
+                (320, 90),
+                false,
+            ),
+            (
+                Arc::new(PiHarness),
+                "ses_pi_rec_01",
+                "Pi audit complete.",
+                "future_pi_extension",
+                (175, 35),
+                false,
+            ),
+            (
+                Arc::new(OpenCodeHarness),
+                "ses_opencode_rec_01",
+                "OpenCode stream parsed.",
+                "telemetry_heartbeat",
+                (210, 45),
+                false,
+            ),
+            (
+                Arc::new(HermesHarness),
+                "ses_hermes_rec_01",
+                "Hermes verification finished cleanly.",
+                "custom_hermes_hook",
+                (175, 48),
+                false,
+            ),
+        ];
+        assert_eq!(cases.len(), ALL_CLI_PROVIDERS.len());
+        let fixtures_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/streams");
+
+        for (backend, conv, text, unknown_kind, (tok_in, tok_out), expect_asset) in cases {
+            let label = backend.class_name();
+            let raw = std::fs::read_to_string(fixtures_dir.join(format!("{}.jsonl", backend.binary_name())))?;
+            let mut summary = StreamSummary::default();
+            let mut all_events = Vec::new();
+            for line in raw.lines() {
+                let events = backend.parse_stream_line(line, StreamSource::Stdout);
+                summary.fold_events(StreamSource::Stdout, events.clone());
+                all_events.extend(events);
+            }
+            summary.fold_events(
+                StreamSource::Stderr,
+                backend.parse_stream_line("HTTP 429: rate limit exceeded", StreamSource::Stderr),
+            );
+
+            assert!(all_events.iter().any(|ev| matches!(
+                ev,
+                HarnessStreamEvent::Conversation { conversation_id } if conversation_id == conv
+            )), "missing Conversation for {label}");
+            assert!(all_events.iter().any(|ev| matches!(ev, HarnessStreamEvent::Reasoning { .. })));
+            assert!(all_events.iter().any(|ev| matches!(ev, HarnessStreamEvent::ToolCall { .. })));
+            assert!(all_events.iter().any(|ev| matches!(ev, HarnessStreamEvent::ToolResult { ok: true, .. })));
+            assert_eq!(
+                all_events.iter().any(|ev| matches!(ev, HarnessStreamEvent::Asset { kind: Some(AssetKind::Image), .. })),
+                expect_asset
+            );
+            assert_eq!(summary.text, text, "text mismatch for {label}");
+            assert_eq!(summary.token_usage, TokenUsage { input_tokens: tok_in, output_tokens: tok_out });
+            assert_eq!(summary.unknown_event_count, 1);
+            assert_eq!(summary.unknown_event_kinds.get(unknown_kind), Some(&1));
+            assert!(matches!(summary.quota_status, QuotaStatus::Exhausted { .. }));
+        }
         Ok(())
     }
 }

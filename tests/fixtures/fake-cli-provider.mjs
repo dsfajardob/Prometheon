@@ -64,6 +64,8 @@ function parseArgs(argv) {
     tokensIn: number;
     tokensOut: number;
     quotaExhausted: boolean;
+    streamFixture: string | null;
+    unknownEvents: string[];
   }} */
   const opts = {
     provider: process.env.FAKE_CLI_PROVIDER || inferProviderFromArgv1() || 'claude',
@@ -84,6 +86,10 @@ function parseArgs(argv) {
     tokensIn: parseNonNegativeInt(process.env.FAKE_CLI_TOKENS_IN, 120),
     tokensOut: parseNonNegativeInt(process.env.FAKE_CLI_TOKENS_OUT, 45),
     quotaExhausted: process.env.FAKE_CLI_QUOTA_EXHAUSTED === '1',
+    streamFixture: process.env.FAKE_CLI_STREAM_FIXTURE ?? null,
+    unknownEvents: process.env.FAKE_CLI_UNKNOWN_EVENTS
+      ? process.env.FAKE_CLI_UNKNOWN_EVENTS.split(',').filter(Boolean)
+      : [],
   };
 
   let i = 0;
@@ -208,6 +214,17 @@ function parseArgs(argv) {
         opts.quotaExhausted = true;
         break;
       }
+      case '--unknown-event': {
+        const kind = takeValue();
+        if (kind) {
+          opts.unknownEvents.push(kind);
+        }
+        break;
+      }
+      case '--stream-fixture': {
+        opts.streamFixture = takeValue();
+        break;
+      }
       case '--print':
       case '-p':
       case '--json': {
@@ -289,6 +306,17 @@ async function main() {
         .join('\n');
     fs.writeFileSync(targetPath, body, 'utf8');
     writtenDeliverable = opts.deliverable;
+  }
+
+  for (const kind of opts.unknownEvents) {
+    process.stdout.write(`${JSON.stringify({ type: kind, provider: opts.provider })}\n`);
+  }
+
+  if (opts.streamFixture) {
+    const content = fs.readFileSync(opts.streamFixture, 'utf8');
+    process.stdout.write(content.endsWith('\n') ? content : `${content}\n`);
+    process.exitCode = opts.exitCode ?? 0;
+    return;
   }
 
   process.stdout.write(

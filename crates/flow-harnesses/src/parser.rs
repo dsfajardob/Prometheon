@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use flow_contracts::{QuotaStatus, TokenUsage};
+use flow_contracts::{HarnessStreamEvent, QuotaStatus, StreamSource, TokenUsage, UsageScope};
 use serde_json::{Map, Value};
 
 /// Structured telemetry and result fields parsed from a single harness stdout/stderr line.
@@ -14,103 +14,308 @@ pub struct ParsedLine {
 /// Pure telemetry & structured output parser for a single line emitted by a CLI harness.
 #[must_use]
 pub fn parse_telemetry_line(line: &str) -> ParsedLine {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return ParsedLine::default();
+    let mut parsed = ParsedLine::default();
+    for event in parse_generic_stream_line(line, StreamSource::Stdout) {
+        match event {
+            HarnessStreamEvent::Usage { usage, .. } => parsed.token_usage = Some(usage),
+            HarnessStreamEvent::Quota { status } => parsed.quota_status = Some(status),
+            HarnessStreamEvent::Result {
+                json: Some(json), ..
+            } => parsed.result_json = Some(json),
+            HarnessStreamEvent::Text { .. }
+            | HarnessStreamEvent::Reasoning { .. }
+            | HarnessStreamEvent::ToolCall { .. }
+            | HarnessStreamEvent::ToolResult { .. }
+            | HarnessStreamEvent::Asset { .. }
+            | HarnessStreamEvent::Conversation { .. }
+            | HarnessStreamEvent::Result { json: None, .. }
+            | HarnessStreamEvent::Error { .. }
+            | HarnessStreamEvent::Unknown { .. } => {}
+        }
     }
-
-    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
-        return parse_json_object(map, trimmed);
-    }
-
-    ParsedLine {
-        token_usage: None,
-        quota_status: detect_quota_in_text(trimmed),
-        result_json: None,
-    }
+    parsed
 }
 
-fn parse_json_object(map: Map<String, Value>, raw_trimmed: &str) -> ParsedLine {
-    let envelope_type = map.get("type").and_then(Value::as_str);
+/// Pure shared stream-line parser for generic JSON usage/quota/result/error envelopes and plain text.
+#[must_use]
+pub fn parse_generic_stream_line(line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+        return parse_generic_json_events(&map, trimmed, source);
+    }
+    parse_non_json_stream_line(line, trimmed, source)
+}
 
-    match envelope_type {
-        Some("usage") => ParsedLine {
-            token_usage: extract_token_usage(&map),
-            quota_status: None,
-            result_json: None,
-        },
-        Some("quota") => ParsedLine {
-            token_usage: None,
-            quota_status: extract_quota_envelope(&map),
-            result_json: None,
-        },
-        Some(_) | None => {
-            let token_usage = extract_token_usage(&map);
-            let pure_usage = token_usage.is_some() && is_pure_usage_object(&map);
+/// Pure shared parser for non-JSON stdout/stderr lines (preserves stdout text and detects 429/quota notices).
+#[must_use]
+pub fn parse_non_json_stream_line(
+    line: &str,
+    trimmed: &str,
+    source: StreamSource,
+) -> Vec<HarnessStreamEvent> {
+    let mut events = Vec::new();
+    if source == StreamSource::Stdout {
+        events.push(HarnessStreamEvent::Text { text: line.to_owned() });
+    }
+    if let Some(status) = detect_quota_in_text(trimmed) {
+        events.push(HarnessStreamEvent::Quota { status });
+    }
+    events
+}
 
-            if pure_usage {
-                return ParsedLine {
-                    token_usage,
-                    quota_status: None,
-                    result_json: None,
-                };
+/// Pure helper building `Error` (and optional `Quota` when 429/rate-limit text is present).
+#[must_use]
+pub fn error_events(map: &Map<String, Value>, raw_trimmed: &str) -> Vec<HarnessStreamEvent> {
+    let mut events = vec![HarnessStreamEvent::Error {
+        message: extract_error_message(map, raw_trimmed),
+    }];
+    if let Some(status) = detect_quota_in_text(raw_trimmed) {
+        events.push(HarnessStreamEvent::Quota { status });
+    }
+    events
+}
+
+/// Pure helper parsing a `"type": "result"` envelope with the caller's [`UsageScope`].
+#[must_use]
+pub fn result_events(
+    map: &Map<String, Value>,
+    raw_trimmed: &str,
+    source: StreamSource,
+    usage_scope: UsageScope,
+) -> Vec<HarnessStreamEvent> {
+    let mut events = Vec::new();
+    if let Some(id) = first_non_empty_str(map, &["session_id"]) {
+        events.push(HarnessStreamEvent::Conversation {
+            conversation_id: id.to_owned(),
+        });
+    }
+    if let Some(usage_event) = extract_json_usage_event(map, usage_scope) {
+        events.push(usage_event);
+    }
+    if map.get("is_error").and_then(Value::as_bool) == Some(true) {
+        events.extend(error_events(map, raw_trimmed));
+    } else if source == StreamSource::Stdout {
+        let text = first_non_empty_str(map, &["result", "text"])
+            .unwrap_or_default()
+            .to_owned();
+        events.push(HarnessStreamEvent::Result {
+            text,
+            json: Some(Value::Object(map.clone())),
+        });
+    }
+    events
+}
+
+/// Pure shared parser for JSON objects not handled by a CLI's bespoke event schema.
+#[must_use]
+pub fn parse_generic_json_events(
+    map: &Map<String, Value>,
+    raw_trimmed: &str,
+    source: StreamSource,
+) -> Vec<HarnessStreamEvent> {
+    match map.get("type").and_then(Value::as_str) {
+        Some("usage") => extract_json_usage_event(map, UsageScope::Delta).into_iter().collect(),
+        Some("quota") => extract_quota_envelope(map)
+            .map(|status| HarnessStreamEvent::Quota { status })
+            .into_iter()
+            .collect(),
+        Some("error") => error_events(map, raw_trimmed),
+        Some("result") => result_events(map, raw_trimmed, source, UsageScope::Delta),
+        Some(other_kind) => {
+            let kind = if other_kind.trim().is_empty() { "unknown" } else { other_kind };
+            vec![HarnessStreamEvent::Unknown { kind: kind.to_owned() }]
+        }
+        None => {
+            let usage_event = extract_json_usage_event(map, UsageScope::Delta);
+            if usage_event.is_some() && is_pure_usage_object(map) {
+                return usage_event.into_iter().collect();
             }
-
-            let is_error_envelope =
-                envelope_type == Some("error") || map.contains_key("error");
-            let quota_status = if is_error_envelope {
-                detect_quota_in_text(raw_trimmed)
-            } else {
-                None
-            };
-
-            ParsedLine {
-                token_usage,
-                quota_status,
-                result_json: Some(Value::Object(map)),
+            let mut events: Vec<HarnessStreamEvent> = usage_event.into_iter().collect();
+            if map.contains_key("error") {
+                events.extend(error_events(map, raw_trimmed));
+            } else if source == StreamSource::Stdout {
+                events.push(HarnessStreamEvent::Result {
+                    text: String::new(),
+                    json: Some(Value::Object(map.clone())),
+                });
             }
+            events
         }
     }
 }
 
-fn extract_token_usage(map: &Map<String, Value>) -> Option<TokenUsage> {
-    if let Some(usage_obj) = map.get("usage").and_then(Value::as_object)
-        && let Some(usage) = extract_usage_fields(usage_obj)
-    {
-        return Some(usage);
-    }
+/// Pure helper extracting a [`HarnessStreamEvent::Usage`] from CLI JSON token structures.
+#[must_use]
+pub fn extract_json_usage_event(
+    map: &Map<String, Value>,
+    default_scope: UsageScope,
+) -> Option<HarnessStreamEvent> {
+    let nested_obj = map
+        .get("usage")
+        .and_then(Value::as_object)
+        .or_else(|| {
+            map.get("message")
+                .and_then(Value::as_object)
+                .and_then(|msg| msg.get("usage"))
+                .and_then(Value::as_object)
+        })
+        .or_else(|| {
+            map.get("part")
+                .and_then(Value::as_object)
+                .and_then(|part| part.get("tokens"))
+                .and_then(Value::as_object)
+        })
+        .or_else(|| map.get("tokens").and_then(Value::as_object));
 
-    if let Some(usage) = extract_usage_fields(map) {
-        return Some(usage);
-    }
+    let (usage_obj, allow_short_keys) = match nested_obj {
+        Some(obj) if has_token_fields(obj, true) => (obj, true),
+        _ if has_token_fields(map, false) => (map, false),
+        _ => return None,
+    };
 
-    if let Some(message_obj) = map.get("message").and_then(Value::as_object)
-        && let Some(usage_obj) = message_obj.get("usage").and_then(Value::as_object)
-    {
-        return extract_usage_fields(usage_obj);
-    }
+    let raw_input = first_u64(
+        usage_obj,
+        if allow_short_keys {
+            &["input_tokens", "prompt_tokens", "input"]
+        } else {
+            &["input_tokens", "prompt_tokens"]
+        },
+    );
+    let output = first_u64(
+        usage_obj,
+        if allow_short_keys {
+            &["output_tokens", "completion_tokens", "output"]
+        } else {
+            &["output_tokens", "completion_tokens"]
+        },
+    );
+    let cache_obj = usage_obj.get("cache").and_then(Value::as_object);
+    let cache_write = first_u64(usage_obj, &["cache_creation_input_tokens", "cacheWrite"])
+        .or_else(|| cache_obj.and_then(|c| c.get("write")).and_then(Value::as_u64));
+    let cache_read = first_u64(usage_obj, &["cache_read_input_tokens", "cacheRead"])
+        .or_else(|| cache_obj.and_then(|c| c.get("read")).and_then(Value::as_u64));
+    let cached_subset = usage_obj.get("cached_input_tokens").and_then(Value::as_u64);
 
-    None
+    let input_tokens = raw_input
+        .unwrap_or(0)
+        .saturating_add(cache_write.unwrap_or(0))
+        .saturating_add(cache_read.unwrap_or(0));
+    let scope = match map.get("scope").and_then(Value::as_str) {
+        Some("total") => UsageScope::Total,
+        Some("delta") => UsageScope::Delta,
+        _ => default_scope,
+    };
+    let model = first_non_empty_str(map, &["model"])
+        .or_else(|| {
+            map.get("message")
+                .and_then(Value::as_object)
+                .and_then(|msg| first_non_empty_str(msg, &["model"]))
+        })
+        .or_else(|| {
+            map.get("part")
+                .and_then(Value::as_object)
+                .and_then(|part| first_non_empty_str(part, &["model"]))
+        })
+        .map(str::to_owned);
+    let reasoning_tokens = first_u64(
+        usage_obj,
+        &["reasoning_tokens", "reasoning_output_tokens", "reasoning"],
+    )
+    .filter(|&n| n > 0);
+    let cost_usd = map
+        .get("total_cost_usd")
+        .or_else(|| map.get("cost_usd"))
+        .or_else(|| usage_obj.get("cost_usd"))
+        .or_else(|| {
+            map.get("part")
+                .and_then(Value::as_object)
+                .and_then(|p| p.get("cost"))
+        })
+        .or_else(|| {
+            usage_obj
+                .get("cost")
+                .and_then(Value::as_object)
+                .and_then(|c| c.get("total"))
+        })
+        .and_then(Value::as_f64);
+
+    Some(HarnessStreamEvent::Usage {
+        usage: TokenUsage {
+            input_tokens,
+            output_tokens: output.unwrap_or(0),
+        },
+        scope,
+        model,
+        cached_input_tokens: cache_read.or(cached_subset),
+        reasoning_tokens,
+        cost_usd,
+    })
 }
 
-fn extract_usage_fields(obj: &Map<String, Value>) -> Option<TokenUsage> {
-    let input = obj
-        .get("input_tokens")
-        .or_else(|| obj.get("prompt_tokens"))
-        .and_then(Value::as_u64);
-    let output = obj
-        .get("output_tokens")
-        .or_else(|| obj.get("completion_tokens"))
-        .and_then(Value::as_u64);
+fn first_u64(obj: &Map<String, Value>, keys: &[&str]) -> Option<u64> {
+    keys.iter().find_map(|key| obj.get(*key).and_then(Value::as_u64))
+}
 
-    if input.is_some() || output.is_some() {
-        Some(TokenUsage {
-            input_tokens: input.unwrap_or(0),
-            output_tokens: output.unwrap_or(0),
-        })
-    } else {
-        None
+const LONG_TOKEN_KEYS: &[&str] = &[
+    "input_tokens",
+    "prompt_tokens",
+    "output_tokens",
+    "completion_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+];
+
+fn has_token_fields(obj: &Map<String, Value>, allow_short_keys: bool) -> bool {
+    first_u64(obj, LONG_TOKEN_KEYS).is_some()
+        || (allow_short_keys && first_u64(obj, &["input", "output", "cacheRead", "cacheWrite"]).is_some())
+}
+
+/// Returns the first non-empty string field found in `map` among `keys`.
+#[must_use]
+pub fn first_non_empty_str<'a>(map: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|key| {
+        map.get(*key)
+            .and_then(Value::as_str)
+            .filter(|val| !val.trim().is_empty())
+    })
+}
+
+/// Formats an optional JSON value as a short summary string for tool calls and results.
+#[must_use]
+pub fn value_summary(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
     }
+}
+
+/// Extracts a human-readable error message from common JSON error envelopes.
+#[must_use]
+pub fn extract_error_message(map: &Map<String, Value>, fallback: &str) -> String {
+    if let Some(err_val) = map.get("error") {
+        if let Some(err_str) = err_val.as_str().filter(|val| !val.trim().is_empty()) {
+            return err_str.to_owned();
+        }
+        if let Some(err_obj) = err_val.as_object() {
+            if let Some(data_msg) = err_obj
+                .get("data")
+                .and_then(Value::as_object)
+                .and_then(|data| first_non_empty_str(data, &["message"]))
+            {
+                return data_msg.to_owned();
+            }
+            if let Some(msg) = first_non_empty_str(err_obj, &["message", "type"]) {
+                return msg.to_owned();
+            }
+        }
+    }
+    first_non_empty_str(map, &["message", "result", "subtype"])
+        .unwrap_or(fallback)
+        .to_owned()
 }
 
 fn is_pure_usage_object(map: &Map<String, Value>) -> bool {
@@ -158,7 +363,9 @@ fn extract_quota_envelope(map: &Map<String, Value>) -> Option<QuotaStatus> {
     }
 }
 
-fn detect_quota_in_text(trimmed: &str) -> Option<QuotaStatus> {
+/// Detects HTTP 429, rate-limit, and subscription quota warnings/exhaustion in free text.
+#[must_use]
+pub fn detect_quota_in_text(trimmed: &str) -> Option<QuotaStatus> {
     let lower = trimmed.to_ascii_lowercase();
 
     if contains_status_429(&lower)

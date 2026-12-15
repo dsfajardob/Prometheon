@@ -1,8 +1,16 @@
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, CliProviderId, HarnessCommandLine, HarnessCommandSpec,
+    HarnessStreamEvent, StreamSource, UsageScope,
 };
+use serde_json::{Map, Value};
 
-use super::{command_spec, impl_cli_harness_backend, push_optional_flags};
+use super::{
+    command_spec, ev_conversation, ev_reasoning, ev_text, impl_cli_harness_backend,
+    parse_structured_or_text_line, push_optional_flags,
+};
+use crate::parser::{
+    extract_json_usage_event, first_non_empty_str, parse_generic_json_events, value_summary,
+};
 
 /// Concrete `CliHarnessBackend` implementation for OpenCode (`opencode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,5 +94,61 @@ impl_cli_harness_backend! {
                 ..HarnessCommandLine::default()
             }
         }
+
+        fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
+            parse_structured_or_text_line(line, source, parse_opencode_json)
+        }
+    }
+}
+
+fn parse_opencode_json(
+    map: &Map<String, Value>,
+    trimmed: &str,
+    source: StreamSource,
+) -> Vec<HarnessStreamEvent> {
+    let part = map.get("part").and_then(Value::as_object).unwrap_or(map);
+    match map.get("type").and_then(Value::as_str) {
+        Some("step_start") => ev_conversation(first_non_empty_str(map, &["sessionID", "session_id"])),
+        Some("text") => ev_text(first_non_empty_str(part, &["text"]).or_else(|| first_non_empty_str(map, &["text"]))),
+        Some("reasoning") => ev_reasoning(
+            first_non_empty_str(part, &["text"]).or_else(|| first_non_empty_str(map, &["text"])),
+        ),
+        Some("tool_use") => {
+            let name = first_non_empty_str(part, &["tool", "name"])
+                .unwrap_or("tool")
+                .to_owned();
+            let call_id = first_non_empty_str(part, &["callID", "call_id", "id"]).map(str::to_owned);
+            let state = part.get("state").and_then(Value::as_object);
+            let status = state.and_then(|s| s.get("status")).and_then(Value::as_str);
+            let call_summary = state
+                .and_then(|s| {
+                    first_non_empty_str(s, &["title"])
+                        .map(str::to_owned)
+                        .or_else(|| s.get("input").map(|v| value_summary(Some(v))))
+                })
+                .unwrap_or_else(|| value_summary(part.get("input")));
+            let mut events = vec![HarnessStreamEvent::ToolCall {
+                name: name.clone(),
+                summary: call_summary.clone(),
+                call_id: call_id.clone(),
+            }];
+            if matches!(status, Some("completed" | "error")) {
+                let result_summary = state
+                    .and_then(|s| first_non_empty_str(s, &["output", "error", "title"]))
+                    .map(str::to_owned)
+                    .unwrap_or(call_summary);
+                events.push(HarnessStreamEvent::ToolResult {
+                    name,
+                    ok: status == Some("completed"),
+                    summary: result_summary,
+                    call_id,
+                });
+            }
+            events
+        }
+        Some("step_finish") => extract_json_usage_event(map, UsageScope::Delta)
+            .into_iter()
+            .collect(),
+        _ => parse_generic_json_events(map, trimmed, source),
     }
 }

@@ -8,8 +8,9 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    ContractError, ContractResult, FlowValue, HarnessAdapter, HarnessOutcome, HarnessRequest,
-    LogStream, NodeId, QuotaStatus, RawLogChunk, TokenUsage,
+    CliHarnessBackend, ContractError, ContractResult, FlowValue, HarnessAdapter, HarnessOutcome,
+    HarnessRequest, HarnessStreamEvent, LogStream, NodeId, QuotaStatus, RawLogChunk, StreamSource,
+    TokenUsage, UsageScope,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -22,7 +23,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    parser::{merge_quota_status, parse_telemetry_line, render_template},
+    classes::harness_backend_for_binary,
+    parser::{merge_quota_status, parse_generic_stream_line, render_template},
     platform::{ProcessTreeGuard, configure_process_group, terminate_process_tree},
 };
 
@@ -91,13 +93,97 @@ impl HeadlessHarnessAdapter {
     }
 }
 
-#[derive(Default)]
-struct StreamAccumulator {
-    token_usage: TokenUsage,
-    quota_status: QuotaStatus,
-    result_json: Option<Value>,
-    text: String,
-    has_stdout_line: bool,
+/// Pure folded summary of [`HarnessStreamEvent`]s produced across a harness invocation.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StreamSummary {
+    pub token_usage: TokenUsage,
+    pub quota_status: QuotaStatus,
+    pub result_json: Option<Value>,
+    pub text: String,
+    pub unknown_event_count: u64,
+    pub unknown_event_kinds: BTreeMap<String, u64>,
+    has_text_line: bool,
+}
+
+impl StreamSummary {
+    pub fn fold_events(&mut self, source: StreamSource, events: Vec<HarnessStreamEvent>) {
+        for event in events {
+            match event {
+                HarnessStreamEvent::Text { text } => {
+                    if self.has_text_line {
+                        self.text.push('\n');
+                    }
+                    self.has_text_line = true;
+                    self.text.push_str(&text);
+                }
+                HarnessStreamEvent::Usage { usage, scope, .. } => match scope {
+                    UsageScope::Delta => {
+                        self.token_usage = self.token_usage.saturating_add(&usage);
+                    }
+                    UsageScope::Total => {
+                        self.token_usage = usage;
+                    }
+                },
+                HarnessStreamEvent::Quota { status } => {
+                    let current = std::mem::take(&mut self.quota_status);
+                    self.quota_status = merge_quota_status(current, status);
+                }
+                HarnessStreamEvent::Result { text, json } => {
+                    if source == StreamSource::Stdout {
+                        if let Some(val) = json {
+                            self.result_json = Some(val);
+                        }
+                        if !self.has_text_line && !text.is_empty() {
+                            self.has_text_line = true;
+                            self.text = text;
+                        }
+                    }
+                }
+                HarnessStreamEvent::Unknown { kind } => {
+                    self.unknown_event_count = self.unknown_event_count.saturating_add(1);
+                    let entry = self.unknown_event_kinds.entry(kind).or_insert(0);
+                    *entry = entry.saturating_add(1);
+                }
+                HarnessStreamEvent::Reasoning { .. }
+                | HarnessStreamEvent::ToolCall { .. }
+                | HarnessStreamEvent::ToolResult { .. }
+                | HarnessStreamEvent::Asset { .. }
+                | HarnessStreamEvent::Conversation { .. }
+                | HarnessStreamEvent::Error { .. } => {}
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn merge(mut stdout: Self, stderr: Self) -> Self {
+        stdout.token_usage = stdout.token_usage.saturating_add(&stderr.token_usage);
+        stdout.quota_status = merge_quota_status(stdout.quota_status, stderr.quota_status);
+        stdout.unknown_event_count = stdout
+            .unknown_event_count
+            .saturating_add(stderr.unknown_event_count);
+        for (kind, count) in stderr.unknown_event_kinds {
+            let entry = stdout.unknown_event_kinds.entry(kind).or_insert(0);
+            *entry = entry.saturating_add(count);
+        }
+        stdout
+    }
+
+    #[must_use]
+    pub fn unknown_events_report(&self) -> Option<String> {
+        if self.unknown_event_count == 0 {
+            return None;
+        }
+        let breakdown = self
+            .unknown_event_kinds
+            .iter()
+            .map(|(kind, count)| format!("{kind}={count}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!(
+            "[harness] {} unknown stream event(s): {breakdown}",
+            self.unknown_event_count
+        ))
+    }
 }
 
 /// Pure helper that builds template substitution variables and expands `args_template`.
@@ -185,46 +271,40 @@ fn now_unix_ms() -> u64 {
     u64::try_from(millis).unwrap_or(u64::MAX)
 }
 
-fn process_parsed_line(acc: &mut StreamAccumulator, stream: LogStream, raw_line: &[u8]) {
+fn process_parsed_line(
+    acc: &mut StreamSummary,
+    harness: Option<&dyn CliHarnessBackend>,
+    stream: LogStream,
+    raw_line: &[u8],
+) {
     let line_str = String::from_utf8_lossy(raw_line);
     let clean_line = line_str.strip_suffix('\r').unwrap_or(&line_str);
-
-    if stream == LogStream::Stdout {
-        if acc.has_stdout_line {
-            acc.text.push('\n');
-        }
-        acc.has_stdout_line = true;
-        acc.text.push_str(clean_line);
-    }
-
-    let parsed = parse_telemetry_line(clean_line);
-    if let Some(usage) = parsed.token_usage {
-        acc.token_usage = acc.token_usage.saturating_add(&usage);
-    }
-    if let Some(status) = parsed.quota_status {
-        let current = std::mem::take(&mut acc.quota_status);
-        acc.quota_status = merge_quota_status(current, status);
-    }
-    if stream == LogStream::Stdout
-        && let Some(result_json) = parsed.result_json
-    {
-        acc.result_json = Some(result_json);
-    }
+    let source = match stream {
+        LogStream::Stdout => StreamSource::Stdout,
+        LogStream::Stderr | LogStream::System => StreamSource::Stderr,
+    };
+    let events = match harness {
+        Some(backend) => backend.parse_stream_line(clean_line, source),
+        None => parse_generic_stream_line(clean_line, source),
+    };
+    acc.fold_events(source, events);
 }
 
 async fn drain_stream<R>(
     mut reader: R,
+    harness: Option<Arc<dyn CliHarnessBackend>>,
     node_id: NodeId,
     stream: LogStream,
     log_tx: mpsc::Sender<RawLogChunk>,
     log_file: Arc<Mutex<File>>,
-) -> StreamAccumulator
+) -> StreamSummary
 where
     R: AsyncRead + Unpin,
 {
-    let mut acc = StreamAccumulator::default();
+    let mut acc = StreamSummary::default();
     let mut read_buf = [0_u8; READ_BUFFER_BYTES];
     let mut pending_line = Vec::new();
+    let backend_ref = harness.as_deref();
 
     loop {
         match reader.read(&mut read_buf).await {
@@ -255,7 +335,7 @@ where
                 while let Some(newline_pos) = pending_line.iter().position(|&byte| byte == b'\n') {
                     let line_bytes: Vec<u8> = pending_line.drain(..=newline_pos).collect();
                     let without_nl = line_bytes.strip_suffix(b"\n").unwrap_or(&line_bytes);
-                    process_parsed_line(&mut acc, stream, without_nl);
+                    process_parsed_line(&mut acc, backend_ref, stream, without_nl);
                 }
             }
             Err(err) => {
@@ -270,7 +350,7 @@ where
     }
 
     if !pending_line.is_empty() {
-        process_parsed_line(&mut acc, stream, &pending_line);
+        process_parsed_line(&mut acc, backend_ref, stream, &pending_line);
     }
 
     {
@@ -345,9 +425,12 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
         })?;
         let mut guard = ProcessTreeGuard::attach(&child).map_err(HarnessError::ProcessGuard)?;
 
+        let harness = harness_backend_for_binary(&req.cli_bin);
+
         let stdout_task = child.stdout.take().map(|stdout| {
             tokio::spawn(drain_stream(
                 stdout,
+                harness.clone(),
                 req.node_id.clone(),
                 LogStream::Stdout,
                 log_tx.clone(),
@@ -358,9 +441,10 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
         let stderr_task = child.stderr.take().map(|stderr| {
             tokio::spawn(drain_stream(
                 stderr,
+                harness,
                 req.node_id.clone(),
                 LogStream::Stderr,
-                log_tx,
+                log_tx.clone(),
                 Arc::clone(&shared_log_file),
             ))
         });
@@ -389,28 +473,49 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             Some(task) => task
                 .await
                 .map_err(|err| HarnessError::StreamJoin(err.to_string()))?,
-            None => StreamAccumulator::default(),
+            None => StreamSummary::default(),
         };
         let stderr_acc = match stderr_task {
             Some(task) => task
                 .await
                 .map_err(|err| HarnessError::StreamJoin(err.to_string()))?,
-            None => StreamAccumulator::default(),
+            None => StreamSummary::default(),
         };
 
-        let token_usage = stdout_acc
-            .token_usage
-            .saturating_add(&stderr_acc.token_usage);
-        let quota_status = merge_quota_status(stdout_acc.quota_status, stderr_acc.quota_status);
+        let summary = StreamSummary::merge(stdout_acc, stderr_acc);
+        if let Some(report) = summary.unknown_events_report() {
+            tracing::warn!(
+                run_id = %req.run_id,
+                node_id = %req.node_id,
+                cli_bin = %req.cli_bin,
+                unknown_event_count = summary.unknown_event_count,
+                "{report}"
+            );
+            let report_line = format!("{report}\n");
+            {
+                let mut file = shared_log_file.lock().await;
+                let _ = file.write_all(report_line.as_bytes()).await;
+                let _ = file.flush().await;
+            }
+            let _ = log_tx
+                .send(RawLogChunk {
+                    node_id: req.node_id.clone(),
+                    stream: LogStream::System,
+                    bytes: report_line.into_bytes(),
+                    timestamp_unix_ms: now_unix_ms(),
+                })
+                .await;
+        }
+
         let captured_files = collect_output_globs(&req.workdir, &req.output_globs)?;
         let exit_code = exit_status.code().unwrap_or(-1);
 
         Ok(HarnessOutcome {
             exit_code,
-            token_usage,
-            quota_status,
-            stdout_json: stdout_acc.result_json,
-            stdout_text: stdout_acc.text,
+            token_usage: summary.token_usage,
+            quota_status: summary.quota_status,
+            stdout_json: summary.result_json,
+            stdout_text: summary.text,
             captured_files,
         })
     }
@@ -458,5 +563,77 @@ mod tests {
                 "notes-coder-2.txt",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn runner_delegates_line_parsing_to_harness_class_and_reports_unknown_event_kinds()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let (bin_dir, workdir, scratch_dir) = (
+            tmp.path().join("bin"),
+            tmp.path().join("workdir"),
+            tmp.path().join("scratch"),
+        );
+        let log_file = tmp.path().join("logs/opencode.log");
+        std::fs::create_dir_all(&bin_dir)?;
+        std::fs::create_dir_all(&workdir)?;
+
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let provider_script = manifest.join("../../tests/fixtures/fake-cli-provider.mjs").canonicalize()?;
+        let stream_fixture = manifest.join("../../tests/fixtures/streams/opencode.jsonl").canonicalize()?;
+        let shim_path = if cfg!(windows) {
+            let path = bin_dir.join("opencode.cmd");
+            std::fs::write(&path, format!("@echo off\r\nnode \"{}\" --provider opencode --no-deliverable %*\r\n", provider_script.display()))?;
+            path
+        } else {
+            let path = bin_dir.join("opencode");
+            std::fs::write(&path, format!("#!/usr/bin/env sh\nexec node '{}' --provider opencode --no-deliverable \"$@\"\n", provider_script.display()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+            }
+            path
+        };
+
+        let req = HarnessRequest {
+            run_id: RunId::from("run-fnd11"),
+            node_id: NodeId::from("opencode-worker"),
+            iteration: 1,
+            cli_bin: shim_path.to_string_lossy().into_owned(),
+            args_template: vec![
+                "--stream-fixture".to_owned(),
+                stream_fixture.to_string_lossy().into_owned(),
+                "--unknown-event".to_owned(),
+                "trace_alpha".to_owned(),
+            ],
+            prompt_template: String::new(),
+            output_globs: Vec::new(),
+            workdir,
+            scratch_dir,
+            log_file: log_file.clone(),
+            inputs: BTreeMap::new(),
+            env_overrides: BTreeMap::new(),
+        };
+
+        let (log_tx, mut log_rx) = mpsc::channel::<RawLogChunk>(64);
+        let outcome = HeadlessHarnessAdapter::default()
+            .execute(req, log_tx, CancellationToken::new())
+            .await?;
+
+        assert_eq!(outcome.exit_code, 0);
+        assert_eq!(outcome.token_usage, TokenUsage { input_tokens: 210, output_tokens: 45 });
+        assert_eq!(outcome.stdout_text, "OpenCode stream parsed.");
+
+        let mut system_reports = String::new();
+        while let Some(chunk) = log_rx.recv().await {
+            if chunk.stream == LogStream::System {
+                system_reports.push_str(&String::from_utf8_lossy(&chunk.bytes));
+            }
+        }
+        let expected_report = "[harness] 2 unknown stream event(s): telemetry_heartbeat=1, trace_alpha=1";
+        assert!(system_reports.contains(expected_report), "got '{system_reports}'");
+        assert!(std::fs::read_to_string(&log_file)?.contains(expected_report));
+        Ok(())
     }
 }
