@@ -6,6 +6,12 @@ import type {
   DeliveryPolicy,
   FlowConfigFile,
   FlowGraph,
+  HarnessCommandDef,
+  HarnessCommandSpec,
+  HarnessDefinitionFile,
+  HarnessId,
+  HarnessModelDef,
+  ModelPrice,
   OutputContract,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
@@ -18,6 +24,7 @@ import { turnRoundFlowEngine } from './flowEngineClass';
 import {
   BUNDLED_AGENT_DEFINITION_FILES,
   BUNDLED_FLOW_DEFINITION_FILES,
+  BUNDLED_HARNESS_DEFINITION_FILES,
   BUNDLED_SESSION_DEFINITION_FILES,
 } from './generatedDefinitions';
 import { parseAgentConfigFile, parseFlowConfigFile } from './harnessApiClient';
@@ -27,6 +34,7 @@ import { formatValidationError, validateFlowGraph } from './validation';
 import {
   expectArray,
   expectBoolean,
+  expectNullableNumber,
   expectNullableString,
   expectNumber,
   expectRecord,
@@ -68,6 +76,8 @@ export interface ExportFlowOptions {
 }
 
 export interface DefinitionRegistry {
+  getHarness(harnessId: HarnessId): HarnessDefinitionFile | undefined;
+  listHarnessCommands(harnessId: HarnessId): readonly HarnessCommandSpec[];
   listAgents(nowUtcMs?: number): readonly AgentProfile[];
   listFlowTemplates(repoPath?: string): readonly FlowGraph[];
   listCreatedFlows(repoPath?: string): readonly FlowGraph[];
@@ -939,6 +949,97 @@ export function listBuiltInSessionTemplates(
   return docs;
 }
 
+function parseHarnessDefinitionObject(
+  rec: Readonly<Record<string, unknown>>,
+): HarnessDefinitionFile {
+  const parsePrice = (v: unknown, f: string): ModelPrice => {
+    const r = expectRecord(v, f);
+    return {
+      input: expectNumber(r['input'], `${f}.input`),
+      output: expectNumber(r['output'], `${f}.output`),
+      ...(r['cached_input'] !== undefined
+        ? { cached_input: expectNullableNumber(r['cached_input'], `${f}.cached_input`) }
+        : {}),
+    };
+  };
+  const commands: HarnessCommandDef[] = expectArray(rec['commands'], 'commands').map(
+    (item, idx) => {
+      const r = expectRecord(item, `commands[${String(idx)}]`);
+      const args = r['args'];
+      return {
+        command: expectString(r['command'], `commands[${String(idx)}].command`),
+        label: expectString(r['label'], `commands[${String(idx)}].label`),
+        description: expectString(r['description'], `commands[${String(idx)}].description`),
+        ...(args !== undefined
+          ? { args: args === null ? null : expectStringArray(args, `commands[${String(idx)}].args`) }
+          : {}),
+        ...(r['output_parser'] !== undefined
+          ? { output_parser: expectNullableString(r['output_parser'], `commands[${String(idx)}].output_parser`) }
+          : {}),
+      };
+    },
+  );
+  const models: HarnessModelDef[] = expectArray(rec['models'], 'models').map(
+    (item, idx) => {
+      const r = expectRecord(item, `models[${String(idx)}]`);
+      const price = r['price_per_mtok'];
+      return {
+        id: expectString(r['id'], `models[${String(idx)}].id`),
+        label: expectString(r['label'], `models[${String(idx)}].label`),
+        efforts: expectStringArray(r['efforts'], `models[${String(idx)}].efforts`),
+        ...(r['default_effort'] !== undefined
+          ? { default_effort: expectNullableString(r['default_effort'], `models[${String(idx)}].default_effort`) }
+          : {}),
+        ...(price !== undefined
+          ? { price_per_mtok: price === null ? null : parsePrice(price, `models[${String(idx)}].price_per_mtok`) }
+          : {}),
+      };
+    },
+  );
+  return {
+    schema_version: expectNumber(rec['schema_version'], 'schema_version'),
+    harness_id: expectString(rec['harness_id'], 'harness_id'),
+    harness_class: expectString(rec['harness_class'], 'harness_class'),
+    display_name: expectString(rec['display_name'], 'display_name'),
+    binary_name: expectString(rec['binary_name'], 'binary_name'),
+    ...(rec['install_hint'] !== undefined
+      ? { install_hint: expectNullableString(rec['install_hint'], 'install_hint') }
+      : {}),
+    ...(rec['checked_versions'] !== undefined
+      ? { checked_versions: expectNullableString(rec['checked_versions'], 'checked_versions') }
+      : {}),
+    commands,
+    models,
+    ...(rec['default_model'] !== undefined
+      ? { default_model: expectNullableString(rec['default_model'], 'default_model') }
+      : {}),
+    ...(rec['sort_index'] !== undefined
+      ? { sort_index: expectNullableNumber(rec['sort_index'], 'sort_index') }
+      : {}),
+  };
+}
+
+function harnessCommandDefToSpec(
+  binaryName: string,
+  cmd: HarnessCommandDef,
+): HarnessCommandSpec {
+  const cmdArgs = cmd.args ?? null;
+  return {
+    command: cmd.command,
+    label: cmd.label,
+    description: cmd.description,
+    cli_args_preview:
+      cmdArgs !== null
+        ? cmdArgs.length > 0
+          ? `${binaryName} ${cmdArgs.join(' ')}`
+          : binaryName
+        : cmd.command,
+    supports_inline_run: cmdArgs !== null,
+    ...(cmd.args !== undefined ? { args: cmdArgs !== null ? [...cmdArgs] : null } : {}),
+    ...(cmd.output_parser !== undefined ? { output_parser: cmd.output_parser } : {}),
+  };
+}
+
 interface RegisteredAgentEntry {
   readonly config: AgentConfigFile;
   readonly profile: AgentProfile;
@@ -1001,14 +1102,31 @@ function buildExportableAgentConfigFile(
 }
 
 export function createDefinitionRegistry(): DefinitionRegistry {
+  let harnessesInitialized = false;
   let agentsInitialized = false;
   let flowsInitialized = false;
   let sessionsInitialized = false;
 
+  const harnessesById = new Map<string, HarnessDefinitionFile>();
   const agentsById = new Map<string, RegisteredAgentEntry>();
   const flowTemplatesById = new Map<string, FlowConfigFile>();
   const createdFlowsById = new Map<string, FlowConfigFile>();
   const sessionTemplatesById = new Map<string, SessionTemplateDocument>();
+
+  const ensureHarnessesLoaded = (): void => {
+    if (harnessesInitialized) {
+      return;
+    }
+    harnessesInitialized = true;
+    for (const entry of BUNDLED_HARNESS_DEFINITION_FILES) {
+      const parsed = expectRecord(
+        parseJsonUnknown(entry.rawJson),
+        entry.fileName,
+      );
+      const definition = parseHarnessDefinitionObject(parsed);
+      harnessesById.set(definition.harness_id, definition);
+    }
+  };
 
   const ensureAgentsLoaded = (nowUtcMs?: number): void => {
     if (agentsInitialized) {
@@ -1113,6 +1231,19 @@ export function createDefinitionRegistry(): DefinitionRegistry {
   };
 
   return {
+    getHarness(harnessId: HarnessId): HarnessDefinitionFile | undefined {
+      ensureHarnessesLoaded();
+      return harnessesById.get(harnessId);
+    },
+
+    listHarnessCommands(harnessId: HarnessId): readonly HarnessCommandSpec[] {
+      ensureHarnessesLoaded();
+      const def = harnessesById.get(harnessId);
+      return def !== undefined
+        ? def.commands.map((cmd) => harnessCommandDefToSpec(def.binary_name, cmd))
+        : [];
+    },
+
     listAgents,
     listFlowTemplates,
     listCreatedFlows,
@@ -1223,9 +1354,11 @@ export function createDefinitionRegistry(): DefinitionRegistry {
     },
 
     reset(): void {
+      harnessesInitialized = false;
       agentsInitialized = false;
       flowsInitialized = false;
       sessionsInitialized = false;
+      harnessesById.clear();
       agentsById.clear();
       flowTemplatesById.clear();
       createdFlowsById.clear();

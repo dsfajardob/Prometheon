@@ -345,14 +345,9 @@ pub fn validate_agent_profile_fields(
                     message: "Model is required".to_owned(),
                 });
             } else {
-                let fallback_catalog;
-                let catalog_models: &[CatalogModel] = match detected {
-                    Some(p) if !p.catalog_models.is_empty() => &p.catalog_models,
-                    Some(_) | None => {
-                        fallback_catalog = provider.catalog_models();
-                        &fallback_catalog
-                    }
-                };
+                let catalog_models: &[CatalogModel] = detected
+                    .map(|p| p.catalog_models.as_slice())
+                    .unwrap_or(&[]);
 
                 if let Some(catalog_model) = catalog_models.iter().find(|m| m.id == trimmed_model)
                     && let Some(requested_effort) = effort
@@ -742,6 +737,48 @@ mod tests {
     }
 
     fn detected_provider(provider: CliProviderId, installed: bool) -> DetectedProvider {
+        let catalog_models = match provider {
+            CliProviderId::ClaudeCode => vec![
+                CatalogModel {
+                    id: "claude-opus-4-6".to_owned(),
+                    label: "Claude Opus 4.6".to_owned(),
+                    supported_efforts: vec![
+                        EffortLevel::Low,
+                        EffortLevel::Medium,
+                        EffortLevel::High,
+                        EffortLevel::Max,
+                    ],
+                },
+                CatalogModel {
+                    id: "claude-sonnet-4-6".to_owned(),
+                    label: "Claude Sonnet 4.6".to_owned(),
+                    supported_efforts: vec![
+                        EffortLevel::Low,
+                        EffortLevel::Medium,
+                        EffortLevel::High,
+                    ],
+                },
+                CatalogModel {
+                    id: "claude-haiku-4-5".to_owned(),
+                    label: "Claude Haiku 4.5".to_owned(),
+                    supported_efforts: Vec::new(),
+                },
+            ],
+            CliProviderId::Codex => vec![CatalogModel {
+                id: "gpt-5.4".to_owned(),
+                label: "GPT-5.4".to_owned(),
+                supported_efforts: vec![
+                    EffortLevel::Low,
+                    EffortLevel::Medium,
+                    EffortLevel::High,
+                    EffortLevel::Max,
+                ],
+            }],
+            CliProviderId::Antigravity
+            | CliProviderId::Pi
+            | CliProviderId::Hermes
+            | CliProviderId::OpenCode => Vec::new(),
+        };
         DetectedProvider {
             id: provider,
             display_name: provider.display_name().to_owned(),
@@ -750,7 +787,7 @@ mod tests {
             version: installed.then(|| "1.0.0".to_owned()),
             resolved_path: installed
                 .then(|| PathBuf::from(format!("/usr/local/bin/{}", provider.binary_name()))),
-            catalog_models: provider.catalog_models(),
+            catalog_models,
         }
     }
 
@@ -1146,7 +1183,8 @@ mod tests {
             })
         );
 
-        // 6. Missing provider from detected_providers still falls back to static catalog for effort check.
+        // 6. Uninstalled provider still checks effort against its supplied catalog_models (no static fallback when omitted).
+        let uninstalled_with_catalog = vec![detected_provider(CliProviderId::ClaudeCode, false)];
         let fallback_err = validate_agent_profile_fields(
             "Fallback",
             "Engineer",
@@ -1161,7 +1199,7 @@ mod tests {
             &OutputContract::Code {
                 check_command: None,
             },
-            &[],
+            &uninstalled_with_catalog,
         );
         assert!(
             fallback_err

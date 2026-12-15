@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "harness_id": "OpenCode",
+  "harness_class": "OpenCodeHarness",
+  "display_name": "OpenCode",
+  "binary_name": "opencode",
+  "default_model": "qwen3.5-4b-agentic-coder-v4-mlx",
+  "sort_index": 60,
+  "commands": [
+    {
+      "command": "/status",
+      "label": "OpenCode Status",
+      "description": "Inspect active OpenCode session and local model runtime"
+    },
+    {
+      "command": "/usage",
+      "label": "Usage & Tokens",
+      "description": "Show OpenCode token consumption and quota windows"
+    },
+    {
+      "command": "/models",
+      "label": "Available Models",
+      "description": "List OpenCode local and host-configured models"
+    },
+    {
+      "command": "/sessions",
+      "label": "List Sessions",
+      "description": "Inspect stored OpenCode sessions"
+    },
+    {
+      "command": "/share",
+      "label": "Export Session",
+      "description": "Preview or export local OpenCode session summary"
+    }
+  ],
+  "models": [
+    {
+      "id": "qwen3.5-4b-agentic-coder-v4-mlx",
+      "label": "qwen3.5-4b-agentic-coder-v4-mlx",
+      "efforts": ["low", "medium", "high"]
+    },
+    {
+      "id": "opencode-default",
+      "label": "OpenCode Default",
+      "efforts": ["low", "medium", "high"]
+    },
+    {
+      "id": "opencode-fast",
+      "label": "OpenCode Fast",
+      "efforts": []
+    }
+  ]
+}

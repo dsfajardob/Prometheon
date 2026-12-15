@@ -55,7 +55,7 @@ pub use projects_agents::{
     PromptPartOrigin, RunSingleAgentFlowRequest, SlotReadiness, SpecId, ToolPermissions,
     UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
     UpdateProjectSpecRequest, generate_linked_folder_id, generate_prefixed_ulid,
-    generate_spec_version_id, now_utc_ms, seeded_flow_templates, static_catalog_models,
+    generate_spec_version_id, now_utc_ms, seeded_flow_templates,
 };
 pub use session_runtime::{
     Actor, CheckCommandEvidence, CutRunReason, DeliveryId, DeliveryOutcome, EventFilter,
