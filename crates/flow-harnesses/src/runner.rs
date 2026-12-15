@@ -690,12 +690,16 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
                 let _ = file.write_all(notice_line.as_bytes()).await;
                 let _ = file.flush().await;
             }
-            let _ = log_tx.try_send(RawLogChunk {
-                node_id: req.node_id.clone(),
-                stream: LogStream::System,
-                bytes: notice_line.into_bytes(),
-                timestamp_unix_ms: now_unix_ms(),
-            });
+            let _ = tokio::time::timeout(
+                Duration::from_millis(100),
+                log_tx.send(RawLogChunk {
+                    node_id: req.node_id.clone(),
+                    stream: LogStream::System,
+                    bytes: notice_line.into_bytes(),
+                    timestamp_unix_ms: now_unix_ms(),
+                }),
+            )
+            .await;
         }
 
         let exit_status = wait_outcome?;
@@ -966,20 +970,44 @@ mod tests {
             tool_access: None,
         };
 
-        // Keep `log_rx` alive without draining during `execute` so `drain_stream` blocks on cap 1.
-        let (log_tx, log_rx) = mpsc::channel::<RawLogChunk>(1);
+        // Keep `log_rx` blocked until the cutoff notice is written to `log_file`, then drain
+        // inside the 100 ms send timeout so the live log channel receives the notice too.
+        let (log_tx, mut log_rx) = mpsc::channel::<RawLogChunk>(1);
+        let watch_log = log_file.clone();
+        let consumer = tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+            while tokio::time::Instant::now() < deadline {
+                if std::fs::read_to_string(&watch_log)
+                    .is_ok_and(|text| text.contains("[harness] output drain cut off"))
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let mut system_log = String::new();
+            while let Some(chunk) = log_rx.recv().await {
+                if chunk.stream == LogStream::System {
+                    system_log.push_str(&String::from_utf8_lossy(&chunk.bytes));
+                }
+            }
+            system_log
+        });
         let outcome = tokio::time::timeout(
             Duration::from_secs(5),
             HeadlessHarnessAdapter::default().execute(req, log_tx, CancellationToken::new()),
         )
         .await??;
-        drop(log_rx);
+        let system_log = consumer.await?;
 
         assert_eq!(outcome.exit_code, 0);
         let log_contents = std::fs::read_to_string(&log_file)?;
         assert!(
             log_contents.contains("[harness] output drain cut off"),
             "expected drain cutoff notice in log, got:\n{log_contents}"
+        );
+        assert!(
+            system_log.contains("[harness] output drain cut off"),
+            "expected drain cutoff notice on live log channel, got:\n{system_log}"
         );
         Ok(())
     }

@@ -11,7 +11,10 @@ use std::{
     sync::Arc,
 };
 
-use flow_contracts::{CatalogModel, HarnessDefinitionFile, HarnessModelDef, HarnessRegistry};
+use flow_contracts::{
+    AgentRuntimeConfig, AgentUiMetadata, CatalogModel, EffortId, FieldValidationError,
+    FlowConfigFile, FlowGraph, HarnessDefinitionFile, HarnessModelDef, HarnessRegistry, NodeKind,
+};
 use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
 
@@ -284,23 +287,37 @@ fn validate_harness_definition(def: &HarnessDefinitionFile) -> Result<(), String
         }
     }
 
+    if let Some(ref default_model) = def.default_model {
+        validate_cli_flag_safe_id("default_model", default_model)?;
+    }
+
     let mut seen_models = HashSet::with_capacity(def.models.len());
-    for model in &def.models {
+    for (m_idx, model) in def.models.iter().enumerate() {
+        let model_field = format!("models[{m_idx}].id");
+        validate_cli_flag_safe_id(&model_field, &model.id)?;
         let id = model.id.trim();
         if id.is_empty() || !seen_models.insert(id) || model.label.trim().is_empty() {
             return Err(format!("invalid or duplicate model '{}'", model.id));
         }
         let mut seen_efforts = HashSet::with_capacity(model.efforts.len());
-        if model.efforts.iter().any(|e| {
-            let t = e.as_str().trim();
-            t.is_empty() || !seen_efforts.insert(t)
-        }) {
-            return Err(format!("model '{id}' has invalid or duplicate effort"));
+        for (e_idx, effort) in model.efforts.iter().enumerate() {
+            validate_cli_flag_safe_id(
+                &format!("models[{m_idx}].efforts[{e_idx}]"),
+                effort.as_str(),
+            )?;
+            let t = effort.as_str().trim();
+            if t.is_empty() || !seen_efforts.insert(t) {
+                return Err(format!("model '{id}' has invalid or duplicate effort"));
+            }
         }
-        if let Some(default_effort) = &model.default_effort
-            && !model.efforts.iter().any(|e| e == default_effort)
-        {
-            return Err(format!("model '{id}' default_effort is not in efforts"));
+        if let Some(default_effort) = &model.default_effort {
+            validate_cli_flag_safe_id(
+                &format!("models[{m_idx}].default_effort"),
+                default_effort.as_str(),
+            )?;
+            if !model.efforts.iter().any(|e| e == default_effort) {
+                return Err(format!("model '{id}' default_effort is not in efforts"));
+            }
         }
         if let Some(p) = &model.price_per_mtok
             && (!p.input.is_finite()
@@ -500,45 +517,192 @@ pub(crate) fn harness_model_to_catalog_model(model: &HarnessModelDef) -> Catalog
     }
 }
 
-/// Detects embedded API keys / credential patterns disallowed by the zero-credential policy.
+const SECRET_ENV_NAMES: [&str; 3] = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"];
+
+fn has_assigned_secret_env_name(text: &str, name: &str) -> bool {
+    let mut offset = 0;
+    while let Some(rel) = text[offset..].find(name) {
+        let (start, end) = (offset + rel, offset + rel + name.len());
+        offset = end;
+        let prev = text[..start].chars().next_back();
+        if prev.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let after = &text[end..];
+        if prev == Some('"') && let Some(rest) = after.strip_prefix('"') {
+            let val = rest.trim_start().strip_prefix(':').map(str::trim_start);
+            if let Some(inner) = val.and_then(|v| v.strip_prefix('"'))
+                && inner.trim_start_matches([' ', '\t']).chars().next().is_some_and(|c| !matches!(c, '"' | '\r' | '\n'))
+            {
+                return true;
+            }
+            continue;
+        }
+        let Some(after_sep) = after.trim_start_matches([' ', '\t']).strip_prefix(['=', ':']) else {
+            continue;
+        };
+        let val = after_sep.trim_start_matches([' ', '\t']);
+        if val.starts_with("\\n") || val.starts_with("\\r") {
+            continue;
+        }
+        let has_val = if let Some(inner) = val.strip_prefix("\\\"") {
+            inner.trim_start_matches([' ', '\t']).chars().next().is_some_and(|c| !matches!(c, '"' | '\\' | '\r' | '\n'))
+        } else if let Some(inner) = val.strip_prefix('"') {
+            inner.trim_start_matches([' ', '\t']).chars().next().is_some_and(|c| !matches!(c, '"' | ',' | '}' | ']' | '\r' | '\n'))
+        } else if let Some(inner) = val.strip_prefix('\'') {
+            inner.trim_start_matches([' ', '\t']).chars().next().is_some_and(|c| !matches!(c, '\'' | '\r' | '\n'))
+        } else {
+            val.chars().next().is_some_and(|c| !matches!(c, '\r' | '\n' | '"' | '\'' | ',' | '}' | ']' | ';'))
+        };
+        if has_val {
+            return true;
+        }
+    }
+    false
+}
+
+/// Detects embedded API keys and secret assignments disallowed by the zero-credential policy.
 #[must_use]
 pub fn detect_secret_pattern(text: &str) -> Option<&'static str> {
-    const LITERAL_PATTERNS: [(&str, &str); 7] = [
+    const LITERAL_PREFIXES: [(&str, &str); 4] = [
         ("sk-ant-", "sk-ant-*"),
         ("sk-proj-", "sk-proj-*"),
         ("sk-live-", "sk-live-*"),
         ("sk-test-", "sk-test-*"),
-        ("OPENAI_API_KEY", "OPENAI_API_KEY"),
-        ("ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"),
-        ("GEMINI_API_KEY", "GEMINI_API_KEY"),
     ];
-
-    for (needle, label) in LITERAL_PATTERNS {
+    for (needle, label) in LITERAL_PREFIXES {
         if text.contains(needle) {
             return Some(label);
         }
     }
-
+    for name in SECRET_ENV_NAMES {
+        if has_assigned_secret_env_name(text, name) {
+            return Some(name);
+        }
+    }
     let bytes = text.as_bytes();
-    let mut i = 0;
-    while i + 3 <= bytes.len() {
-        if &bytes[i..i + 3] == b"sk-" {
-            let boundary_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-            if boundary_ok {
-                let tail = &bytes[i + 3..];
-                let token_len = tail
-                    .iter()
-                    .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_' || **b == b'-')
-                    .count();
-                if token_len >= 8 {
-                    return Some("sk-*");
-                }
+    for i in 0..bytes.len().saturating_sub(2) {
+        if &bytes[i..i + 3] == b"sk-" && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+            let token_len = bytes[i + 3..]
+                .iter()
+                .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_' || **b == b'-')
+                .count();
+            if token_len >= 8 {
+                return Some("sk-*");
             }
         }
-        i += 1;
     }
-
     None
+}
+
+fn find_secret_in_json(value: &serde_json::Value) -> Option<(String, &'static str)> {
+    fn visit(value: &serde_json::Value, path: &str) -> Option<(String, &'static str)> {
+        match value {
+            serde_json::Value::String(text) => detect_secret_pattern(text).map(|p| (path.to_owned(), p)),
+            serde_json::Value::Array(items) => items.iter().enumerate().find_map(|(idx, item)| {
+                let child = if path.is_empty() { format!("[{idx}]") } else { format!("{path}[{idx}]") };
+                visit(item, &child)
+            }),
+            serde_json::Value::Object(map) => map.iter().find_map(|(key, val)| {
+                let child = if path.is_empty() { key.clone() } else { format!("{path}.{key}") };
+                if let Some(&pat) = SECRET_ENV_NAMES.iter().find(|&&name| name == key)
+                    && val.as_str().is_some_and(|s| !s.trim().is_empty())
+                {
+                    return Some((child, pat));
+                }
+                detect_secret_pattern(key).map(|p| (child.clone(), p)).or_else(|| visit(val, &child))
+            }),
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => None,
+        }
+    }
+    visit(value, "")
+}
+
+/// Checks every serialized text field and secret-named JSON key of `value`, returning a
+/// structured [`FieldValidationError`] (`forbidden_secret`) naming the offending field.
+pub fn ensure_no_secret<T: serde::Serialize>(value: &T) -> Result<(), FieldValidationError> {
+    let Some((field, pattern)) = serde_json::to_value(value).ok().and_then(|v| find_secret_in_json(&v)) else {
+        return Ok(());
+    };
+    let field = if field.is_empty() { "payload".to_owned() } else { field };
+    let message = format!(
+        "Field '{field}' contains forbidden secret/API-key pattern ({pattern}); Prometheon enforces a zero-credential policy"
+    );
+    Err(FieldValidationError { field, code: "forbidden_secret".to_owned(), message })
+}
+
+/// Refuses model or effort identifiers starting with `-` or containing whitespace (D-058).
+pub fn validate_cli_flag_safe_id(field: &str, raw: &str) -> Result<(), String> {
+    if raw.starts_with('-') || raw.chars().any(char::is_whitespace) {
+        return Err(format!("Field '{field}' must not start with '-' or contain whitespace"));
+    }
+    Ok(())
+}
+
+/// Validates model, effort, and fallback model IDs for flag-like or whitespace values (D-058).
+#[must_use]
+pub fn agent_cli_id_errors(
+    prefix: &str,
+    fallback_prefix: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    fallbacks: &[String],
+) -> Vec<FieldValidationError> {
+    let mut errors = Vec::new();
+    let join = |p: &str, n: &str| if p.is_empty() { n.to_owned() } else { format!("{p}.{n}") };
+    let mut check = |field: String, raw: &str| {
+        if let Err(message) = validate_cli_flag_safe_id(&field, raw) {
+            errors.push(FieldValidationError { field, code: "invalid_cli_id".to_owned(), message });
+        }
+    };
+    if let Some(m) = model { check(join(prefix, "model"), m); }
+    if let Some(e) = effort { check(join(prefix, "effort"), e); }
+    for (idx, fb) in fallbacks.iter().enumerate() {
+        check(format!("{}[{idx}]", join(fallback_prefix, "fallback_models")), fb);
+    }
+    errors
+}
+
+/// Validates CLI IDs on an [`AgentRuntimeConfig`] + optional [`AgentUiMetadata`] (D-058).
+#[must_use]
+pub fn agent_runtime_cli_id_errors(
+    runtime: &AgentRuntimeConfig,
+    ui_meta: Option<&AgentUiMetadata>,
+) -> Vec<FieldValidationError> {
+    let (model, effort) = match runtime {
+        AgentRuntimeConfig::CliHarness { model, effort, .. } => (
+            (!model.trim().is_empty()).then_some(model.as_str()),
+            effort.as_ref().map(EffortId::as_str),
+        ),
+        AgentRuntimeConfig::CustomProgram { .. } => (None, None),
+    };
+    let fallbacks = ui_meta.map_or(&[][..], |m| m.fallback_models.as_slice());
+    agent_cli_id_errors("runtime", "ui_meta", model, effort, fallbacks)
+}
+
+/// Validates every agent node override's model/effort/fallback IDs in a [`FlowConfigFile`] (D-058).
+pub fn ensure_flow_config_cli_ids(config: &FlowConfigFile) -> Result<(), Vec<FieldValidationError>> {
+    let errors: Vec<_> = config.agents.iter().enumerate().flat_map(|(idx, agent)| {
+        agent.overrides.iter().flat_map(move |ov| {
+            let p = format!("agents[{idx}].overrides");
+            agent_cli_id_errors(&p, &p, ov.model.as_deref(), ov.effort.as_ref().map(EffortId::as_str), ov.fallback_models.as_deref().unwrap_or(&[]))
+        })
+    }).collect();
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+/// Validates every agent node override's model/effort/fallback IDs in a [`FlowGraph`] (D-058).
+pub fn ensure_flow_graph_cli_ids(graph: &FlowGraph) -> Result<(), Vec<FieldValidationError>> {
+    let errors: Vec<_> = graph.nodes.iter().enumerate().flat_map(|(idx, node)| match &node.kind {
+        NodeKind::Agent { overrides: Some(ov), .. } => {
+            let p = format!("nodes[{idx}].overrides");
+            agent_cli_id_errors(&p, &p, ov.model.as_deref(), ov.effort.as_ref().map(EffortId::as_str), ov.fallback_models.as_deref().unwrap_or(&[]))
+        }
+        NodeKind::Start {} | NodeKind::End {} | NodeKind::Input { .. }
+        | NodeKind::Agent { overrides: None, .. } | NodeKind::Harness { .. }
+        | NodeKind::LoopController { .. } => Vec::new(),
+    }).collect();
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
 #[cfg(test)]
@@ -640,15 +804,31 @@ mod tests {
     }
 
     #[test]
-    fn secret_pattern_detector_flags_api_keys_and_ignores_benign_text() {
-        assert_eq!(detect_secret_pattern("sk-ant-secret123"), Some("sk-ant-*"));
-        assert_eq!(detect_secret_pattern("sk-live-abc"), Some("sk-live-*"));
-        assert_eq!(
-            detect_secret_pattern("OPENAI_API_KEY=foo"),
-            Some("OPENAI_API_KEY")
-        );
-        assert_eq!(detect_secret_pattern("sk-abcdefgh"), Some("sk-*"));
-        assert_eq!(detect_secret_pattern("task-manager-ui"), None);
+    fn secret_pattern_detector_allows_bare_names_and_refuses_assignments_and_keys() {
+        let cases: [(&str, Option<&str>); 16] = [
+            ("task-manager-ui", None),
+            ("OPENAI_API_KEY", None),
+            ("ANTHROPIC_API_KEY", None),
+            ("GEMINI_API_KEY", None),
+            ("Never print ANTHROPIC_API_KEY or OPENAI_API_KEY", None),
+            (r#"{"env_names":["OPENAI_API_KEY","GEMINI_API_KEY"]}"#, None),
+            ("OPENAI_API_KEY=", None),
+            ("OPENAI_API_KEY=\"\"", None),
+            (r#"{"OPENAI_API_KEY":""}"#, None),
+            (r#"{"prompt":"OPENAI_API_KEY=","name":"ok"}"#, None),
+            ("sk-ant-secret123", Some("sk-ant-*")),
+            ("sk-live-abc", Some("sk-live-*")),
+            ("sk-abcdefgh", Some("sk-*")),
+            ("OPENAI_API_KEY=sk-12345678", Some("OPENAI_API_KEY")),
+            ("ANTHROPIC_API_KEY: my-secret", Some("ANTHROPIC_API_KEY")),
+            (r#"{"GEMINI_API_KEY": "my-secret"}"#, Some("GEMINI_API_KEY")),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(detect_secret_pattern(input), expected, "input={input}");
+        }
+        assert!(ensure_no_secret(&serde_json::json!({ "env_names": ["OPENAI_API_KEY"], "OPENAI_API_KEY": "" })).is_ok());
+        let err = ensure_no_secret(&serde_json::json!({ "OPENAI_API_KEY": "secret-val" }));
+        assert!(matches!(err, Err(e) if e.field == "OPENAI_API_KEY" && e.code == "forbidden_secret"));
     }
 
     #[test]

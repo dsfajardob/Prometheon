@@ -16,6 +16,8 @@ use crate::{lock::DirLockError, projects_db::ProjectsDbError};
 pub enum DaemonError {
     #[error("flow validation failed ({} issue(s))", .0.len())]
     Validation(Vec<ValidationError>),
+    #[error("{}", .0.first().map_or("field validation failed", |f| f.message.as_str()))]
+    FieldValidation(Vec<FieldValidationError>),
     #[error("unprocessable entity: {0}")]
     Unprocessable(String),
     #[error("resource not found: {0}")]
@@ -44,6 +46,22 @@ impl From<sqlx::Error> for DaemonError {
     }
 }
 
+impl From<FieldValidationError> for DaemonError {
+    fn from(err: FieldValidationError) -> Self {
+        Self::FieldValidation(vec![err])
+    }
+}
+
+impl From<Vec<FieldValidationError>> for DaemonError {
+    fn from(errors: Vec<FieldValidationError>) -> Self {
+        Self::FieldValidation(errors)
+    }
+}
+
+fn api_error(code: &str, message: String) -> ApiErrorResponse {
+    ApiErrorResponse { code: code.to_owned(), message, validation_errors: Vec::new(), fields: None }
+}
+
 /// Pure mapping from [`DaemonError`] to an HTTP status code and typed [`ApiErrorResponse`].
 #[must_use]
 pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) {
@@ -55,108 +73,46 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
                 message: format!(
                     "Flow validation failed with {} error(s): {}",
                     errors.len(),
-                    errors
-                        .iter()
-                        .map(|e| format!("{e:?}"))
-                        .collect::<Vec<_>>()
-                        .join("; ")
+                    errors.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>().join("; ")
                 ),
                 validation_errors: errors.clone(),
+                fields: None,
             },
         ),
-        DaemonError::Unprocessable(message) => (
+        DaemonError::FieldValidation(fields) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             ApiErrorResponse {
                 code: "UNPROCESSABLE_ENTITY".to_owned(),
-                message: message.clone(),
+                message: fields.first().map_or_else(|| "Validation failed".to_owned(), |f| f.message.clone()),
                 validation_errors: Vec::new(),
+                fields: Some(fields.clone()),
             },
         ),
-        DaemonError::NotFound(message) => (
-            StatusCode::NOT_FOUND,
+        DaemonError::Unprocessable(m) => (StatusCode::UNPROCESSABLE_ENTITY, api_error("UNPROCESSABLE_ENTITY", m.clone())),
+        DaemonError::NotFound(m) => (StatusCode::NOT_FOUND, api_error("NOT_FOUND", m.clone())),
+        DaemonError::BadRequest(m) => (StatusCode::BAD_REQUEST, api_error("BAD_REQUEST", m.clone())),
+        DaemonError::Contract(ContractError::InvalidInput(m)) => (StatusCode::BAD_REQUEST, api_error("INVALID_INPUT", m.clone())),
+        DaemonError::Contract(ContractError::Cas(m)) if m.contains("not found") => (StatusCode::NOT_FOUND, api_error("ASSET_NOT_FOUND", m.clone())),
+        DaemonError::Contract(
+            ContractError::Io(_) | ContractError::Git(_) | ContractError::Cas(_) | ContractError::Harness(_)
+            | ContractError::Database(_) | ContractError::Cancelled | ContractError::Other(_),
+        ) => (StatusCode::INTERNAL_SERVER_ERROR, api_error("INTERNAL_ERROR", err.to_string())),
+        DaemonError::Engine(EngineError::Validation(errors)) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
             ApiErrorResponse {
-                code: "NOT_FOUND".to_owned(),
-                message: message.clone(),
-                validation_errors: Vec::new(),
+                code: "VALIDATION_FAILED".to_owned(),
+                message: format!("Flow validation failed with {} error(s)", errors.len()),
+                validation_errors: errors.clone(),
+                fields: None,
             },
         ),
-        DaemonError::BadRequest(message) => (
-            StatusCode::BAD_REQUEST,
-            ApiErrorResponse {
-                code: "BAD_REQUEST".to_owned(),
-                message: message.clone(),
-                validation_errors: Vec::new(),
-            },
-        ),
-        DaemonError::Contract(contract_err) => match contract_err {
-            ContractError::InvalidInput(message) => (
-                StatusCode::BAD_REQUEST,
-                ApiErrorResponse {
-                    code: "INVALID_INPUT".to_owned(),
-                    message: message.clone(),
-                    validation_errors: Vec::new(),
-                },
-            ),
-            ContractError::Cas(message) if message.contains("not found") => (
-                StatusCode::NOT_FOUND,
-                ApiErrorResponse {
-                    code: "ASSET_NOT_FOUND".to_owned(),
-                    message: message.clone(),
-                    validation_errors: Vec::new(),
-                },
-            ),
-            ContractError::Io(_)
-            | ContractError::Git(_)
-            | ContractError::Cas(_)
-            | ContractError::Harness(_)
-            | ContractError::Database(_)
-            | ContractError::Cancelled
-            | ContractError::Other(_) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ApiErrorResponse {
-                    code: "INTERNAL_ERROR".to_owned(),
-                    message: contract_err.to_string(),
-                    validation_errors: Vec::new(),
-                },
-            ),
-        },
-        DaemonError::Engine(engine_err) => match engine_err {
-            EngineError::Validation(errors) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                ApiErrorResponse {
-                    code: "VALIDATION_FAILED".to_owned(),
-                    message: format!("Flow validation failed with {} error(s)", errors.len()),
-                    validation_errors: errors.clone(),
-                },
-            ),
-            EngineError::Contract(_) | EngineError::Cancelled | EngineError::Execution(_) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ApiErrorResponse {
-                    code: "ENGINE_ERROR".to_owned(),
-                    message: engine_err.to_string(),
-                    validation_errors: Vec::new(),
-                },
-            ),
-        },
-        DaemonError::Locked(lock_err) => (
-            StatusCode::CONFLICT,
-            ApiErrorResponse {
-                code: "DIRECTORY_LOCKED".to_owned(),
-                message: lock_err.to_string(),
-                validation_errors: Vec::new(),
-            },
-        ),
-        DaemonError::Database(_)
-        | DaemonError::Io(_)
-        | DaemonError::Serialization(_)
-        | DaemonError::Internal(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ApiErrorResponse {
-                code: "INTERNAL_ERROR".to_owned(),
-                message: err.to_string(),
-                validation_errors: Vec::new(),
-            },
-        ),
+        DaemonError::Engine(EngineError::Contract(_) | EngineError::Cancelled | EngineError::Execution(_)) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, api_error("ENGINE_ERROR", err.to_string()))
+        }
+        DaemonError::Locked(lock_err) => (StatusCode::CONFLICT, api_error("DIRECTORY_LOCKED", lock_err.to_string())),
+        DaemonError::Database(_) | DaemonError::Io(_) | DaemonError::Serialization(_) | DaemonError::Internal(_) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, api_error("INTERNAL_ERROR", err.to_string()))
+        }
     }
 }
 
@@ -245,6 +201,12 @@ impl From<ProjectsDbError> for Spec002ApiError {
     }
 }
 
+impl From<FieldValidationError> for Spec002ApiError {
+    fn from(err: FieldValidationError) -> Self {
+        Self::unprocessable(err.message.clone(), vec![err])
+    }
+}
+
 impl From<DaemonError> for Spec002ApiError {
     fn from(err: DaemonError) -> Self {
         match err {
@@ -254,6 +216,12 @@ impl From<DaemonError> for Spec002ApiError {
                 format!("Flow validation failed with {} error(s)", errors.len()),
                 Vec::new(),
             ),
+            DaemonError::FieldValidation(fields) => {
+                let detail = fields
+                    .first()
+                    .map_or_else(|| "Validation failed".to_owned(), |f| f.message.clone());
+                Self::unprocessable(detail, fields)
+            }
             DaemonError::Unprocessable(message) => Self::unprocessable(message, Vec::new()),
             DaemonError::Locked(lock_err) => Self::conflict(lock_err.to_string(), Vec::new()),
             DaemonError::Database(_)

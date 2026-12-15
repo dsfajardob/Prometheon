@@ -31,8 +31,8 @@ use tokio::io::AsyncWriteExt;
 use crate::{
     agent_configs::preconfigured_agent_profiles,
     definitions::{
-        definition_sort_key, detect_secret_pattern, load_session_definition_entries,
-        parse_json_defs, scan_json_defs,
+        definition_sort_key, ensure_no_secret, load_session_definition_entries, parse_json_defs,
+        scan_json_defs,
     },
     error::Spec002ApiError,
     flow_configs::list_flow_template_graphs,
@@ -123,7 +123,9 @@ async fn list_sessions_across_workspaces(
                     .list_sessions(Some((&entry.id, &entry.name)))
                     .await?
             }
-            WorkspaceLookup::Unavailable(_) | WorkspaceLookup::Uninitialized(_) => Vec::new(),
+            WorkspaceLookup::Unavailable(_)
+            | WorkspaceLookup::Uninitialized(_)
+            | WorkspaceLookup::Outdated(_) => Vec::new(),
         };
         return Ok(sessions);
     }
@@ -150,35 +152,18 @@ async fn list_sessions_across_workspaces(
 async fn find_session_store(
     state: &AppState,
     session_id: &SessionId,
+    for_write: bool,
 ) -> Result<WorkspaceSearch<(WorkspaceListEntry, Session)>, Spec002ApiError> {
-    let mut unavailable = Vec::new();
-    for entry in state.db.list_workspaces().await? {
-        match state.workspaces.lookup(&entry.root_path).await? {
-            WorkspaceLookup::Open(store) => {
-                if let Some(session) = store
-                    .db()
-                    .get_session(session_id, Some((&entry.id, &entry.name)))
-                    .await?
-                {
-                    return Ok(WorkspaceSearch::Found((entry, session)));
-                }
-            }
-            WorkspaceLookup::Unavailable(reason) => unavailable.push(reason),
-            WorkspaceLookup::Uninitialized(_) => {}
-        }
-    }
-    if unavailable.is_empty() {
-        Ok(WorkspaceSearch::NotFound)
-    } else {
-        Ok(WorkspaceSearch::Unavailable(unavailable))
-    }
+    state.workspaces.search(&state.db, for_write, |entry, store| async move {
+        Ok(store.db().get_session(session_id, Some((&entry.id, &entry.name))).await?.map(|s| (entry, s)))
+    }).await
 }
 
 async fn find_session_store_for_write(
     state: &AppState,
     session_id: &SessionId,
 ) -> Result<(Arc<WorkspaceStore>, Session), Spec002ApiError> {
-    let (entry, session) = find_session_store(state, session_id)
+    let (entry, session) = find_session_store(state, session_id, true)
         .await?
         .into_write_result(format!("Session '{session_id}' not found"))?;
     let store = open_project_store_for_write(state, &entry.root_path).await?;
@@ -303,7 +288,8 @@ async fn get_session(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = SessionId::new(id);
-    let WorkspaceSearch::Found((_, session)) = find_session_store(&state, &session_id).await?
+    let WorkspaceSearch::Found((_, session)) =
+        find_session_store(&state, &session_id, false).await?
     else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
@@ -1137,7 +1123,7 @@ async fn sync_turn_cards(
     let author_name = {
         let trimmed = req.author_name.trim();
         if trimmed.is_empty() {
-            "PM".to_owned()
+            "Agent".to_owned()
         } else {
             trimmed.to_owned()
         }
@@ -1530,21 +1516,7 @@ async fn import_session_template(
     State(state): State<AppState>,
     Json(raw_value): Json<serde_json::Value>,
 ) -> Result<(StatusCode, Json<SessionTemplateDocument>), Spec002ApiError> {
-    let raw_text = serde_json::to_string(&raw_value)
-        .map_err(|err| Spec002ApiError::unprocessable(err.to_string(), Vec::new()))?;
-    if let Some(pattern) = detect_secret_pattern(&raw_text) {
-        let message = format!(
-            "Session template import rejected: forbidden secret/API-key pattern ({pattern}) detected"
-        );
-        return Err(Spec002ApiError::unprocessable(
-            message.clone(),
-            vec![FieldValidationError {
-                field: "config".to_owned(),
-                code: "forbidden_secret".to_owned(),
-                message,
-            }],
-        ));
-    }
+    ensure_no_secret(&raw_value)?;
 
     let config: SessionTemplateConfigFile = serde_json::from_value(raw_value).map_err(|err| {
         let message = format!("Invalid SessionTemplateConfigFile schema: {err}");

@@ -2778,8 +2778,8 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
     assert!(!listed_a.linked_folders[0].is_writable_on_disk);
     assert_eq!(listed_b.available, Some(true));
     assert!(
-        paths_b.root.join(LOCK_OWNER_FILE_NAME).is_file(),
-        "available workspace store should open lazily on GET"
+        !paths_b.root.join(LOCK_OWNER_FILE_NAME).exists(),
+        "read-only GET must not acquire the exclusive workspace folder lock"
     );
     assert!(
         !snap_a.repo_root.exists(),
@@ -2897,6 +2897,7 @@ async fn locked_workspace_is_reported_unavailable_without_failing_other_projects
 
     let _external_lock = acquire_dir_lock(&WorkspacePaths::of(&ws_locked).root)?;
     let restarted = start_test_daemon(&data_dir, None).await?;
+    // Reads never touch the folder lock file (WAL allows concurrent readers beside a writer).
     let (st, projects): (_, Vec<Project>) =
         send_json(&restarted, Method::GET, "/api/projects", None).await?;
     assert_eq!(st, StatusCode::OK);
@@ -2906,11 +2907,30 @@ async fn locked_workspace_is_reported_unavailable_without_failing_other_projects
     );
     assert_eq!(
         projects.iter().find(|p| p.id == ids[1]).and_then(|p| p.available),
-        Some(false)
+        Some(true)
     );
     let (ses_st, _): (_, Vec<Session>) =
         send_json(&restarted, Method::GET, "/api/sessions", None).await?;
     assert_eq!(ses_st, StatusCode::OK);
+
+    // Writes to the externally locked workspace return 409 without failing writes to other projects.
+    let (lock_st, lock_err): (_, flow_contracts::ApiErrorEnvelope) = send_json(
+        &restarted,
+        Method::POST,
+        &format!("/api/projects/{}/specs", ids[1]),
+        Some(serde_json::json!({ "title": "Blocked", "markdown_body": "#" })),
+    )
+    .await?;
+    assert_eq!(lock_st, StatusCode::CONFLICT);
+    assert!(lock_err.fields.iter().any(|f| f.code == "workspace_unavailable"));
+    let (ok_st, _): (_, flow_contracts::ProjectSpecDetail) = send_json(
+        &restarted,
+        Method::POST,
+        &format!("/api/projects/{}/specs", ids[0]),
+        Some(serde_json::json!({ "title": "Allowed", "markdown_body": "#" })),
+    )
+    .await?;
+    assert_eq!(ok_st, StatusCode::CREATED);
 
     restarted.shutdown().await;
     Ok(())
@@ -4257,6 +4277,249 @@ async fn agent_prompt_includes_scratch_input_file_paths_only_when_asset_inputs_e
         without_out.contains("plain task {{inputs_dir}}"),
         "node without asset inputs must not receive inputs_dir var: {without_out}"
     );
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn orphaned_run_marked_failed_with_terminal_event_on_first_write_open() -> TestResult {
+    use flow_contracts::WorkspacePaths;
+
+    let tmp = TempDir::new()?;
+    let (data_dir, repo_dir) = (tmp.path().join("data"), tmp.path().join("orphan-repo"));
+    let ws_snap = init_temp_git_repo(&repo_dir).await?;
+    let ws_root = ws_snap.repo_root.clone();
+    let one_node_flow = |id: &str, task: &str| FlowGraph {
+        id: FlowId::from(id),
+        name: id.to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap.clone()) }),
+            make_agent_node("worker", Some(task), &[]),
+        ],
+        edges: vec![make_edge("e1", "ws_in", ports::INPUT_OUT, "worker", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward)],
+        ui_meta: None,
+    };
+    let slow_flow = one_node_flow("flw_orphan_sleep", "#fake sleep_ms=30000\nsleep");
+    let fast_flow = one_node_flow("flw_orphan_fast", "#fake edit=ok.txt content=\"ok\"\nok");
+
+    // Start daemon 1 on an isolated runtime, launch a sleeping run, and stop the runtime abruptly.
+    let (data_dir_1, ws_root_1) = (data_dir.clone(), ws_root.clone());
+    let (running_orphan_id, queued_orphan_id) = std::thread::spawn(move || -> Result<(RunId, RunId), String> {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())?;
+        let ids = rt.block_on(async move {
+            let daemon1 = start_test_daemon(&data_dir_1, None).await.map_err(|e| e.to_string())?;
+            for flow in [&slow_flow, &fast_flow] {
+                let (st, _): (StatusCode, FlowGraph) = send_json(
+                    &daemon1, Method::PUT, &format!("/api/flows/{}", flow.id),
+                    Some(serde_json::to_value(flow).map_err(|e| e.to_string())?),
+                ).await.map_err(|e| e.to_string())?;
+                if st != StatusCode::OK { return Err(format!("PUT failed: {st}")); }
+            }
+            let (_, started): (StatusCode, StartRunResponse) =
+                send_json(&daemon1, Method::POST, "/api/flows/flw_orphan_sleep/runs", None).await.map_err(|e| e.to_string())?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let (_, details): (_, RunDetailsResponse) =
+                    send_json(&daemon1, Method::GET, &format!("/api/runs/{}", started.run_id), None).await.map_err(|e| e.to_string())?;
+                if details.summary.status == RunStatus::Running { break; }
+                if Instant::now() >= deadline { return Err("timed out waiting for Running".to_owned()); }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let queued_id = RunId::from("run-orphaned-queued");
+            let store = daemon1.state().workspaces.open(&ws_root_1).await.map_err(|e| e.to_string())?;
+            store.db().insert_run(&queued_id, &fast_flow, RunStatus::Queued, 1_000).await.map_err(|e| e.to_string())?;
+            Ok::<_, String>((started.run_id, queued_id))
+        })?;
+        rt.shutdown_timeout(Duration::from_secs(2));
+        Ok(ids)
+    }).join().map_err(|_| "daemon1 thread panicked")??;
+
+    let daemon2 = start_test_daemon(&data_dir, None).await?;
+    let ws_paths = WorkspacePaths::of(&ws_root);
+
+    // GET never reconciles orphaned runs or takes the exclusive workspace lock.
+    let (get_st, before_write): (_, RunDetailsResponse) =
+        send_json(&daemon2, Method::GET, &format!("/api/runs/{running_orphan_id}"), None).await?;
+    assert_eq!((get_st, before_write.summary.status), (StatusCode::OK, RunStatus::Running));
+    assert!(!ws_paths.root.join(LOCK_OWNER_FILE_NAME).exists());
+
+    // Opening the store for writing (starting another run) reconciles both orphaned runs once.
+    let (st2, started2): (_, StartRunResponse) =
+        send_json(&daemon2, Method::POST, "/api/flows/flw_orphan_fast/runs", None).await?;
+    assert_eq!(st2, StatusCode::ACCEPTED);
+    let _ = collect_ws_run_events(&daemon2, &format!("/api/runs/{}/ws", started2.run_id), Duration::from_secs(15)).await?;
+
+    let expected = flow_daemon::workspace_stores::ORPHANED_RUN_REASON;
+    let store2 = daemon2.state().workspaces.open(&ws_root).await?;
+    for orphan_id in [&running_orphan_id, &queued_orphan_id] {
+        let (_, details): (_, RunDetailsResponse) =
+            send_json(&daemon2, Method::GET, &format!("/api/runs/{orphan_id}"), None).await?;
+        assert_eq!(details.summary.status, RunStatus::Failed);
+        assert!(details.summary.finished_at_ms.is_some());
+        let db_error: Option<String> = sqlx::query_scalar("SELECT error FROM runs WHERE id = ?1")
+            .bind(orphan_id.as_str()).fetch_one(store2.db().pool()).await?;
+        assert_eq!(db_error.as_deref(), Some(expected));
+        let events = collect_ws_run_events(&daemon2, &format!("/api/runs/{orphan_id}/ws"), Duration::from_secs(10)).await?;
+        assert!(matches!(
+            events.last(),
+            Some(RunEvent::RunStateChanged { status: RunStatus::Failed, error: Some(msg), .. }) if msg == expected
+        ), "missing terminal Failed event for {orphan_id}: {events:?}");
+    }
+    daemon2.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn secrets_and_unsafe_cli_ids_refused_at_every_write_and_load_point() -> TestResult {
+    use flow_contracts::{ApiErrorEnvelope, CreateProjectRequest, EffortId, Project};
+    use flow_daemon::{
+        agent_configs::{agent_config_path, agent_profile_from_config_file, sync_agent_config_file_on_disk, sync_disk_agents_into_db},
+        definitions::load_harness_definitions,
+        flow_configs::{flow_config_path, sync_flow_config_file_on_disk},
+    };
+    use serde_json::json;
+
+    let tmp = TempDir::new()?;
+    let (data_dir, ws_dir) = (tmp.path().join("data"), tmp.path().join("ws"));
+    tokio::fs::create_dir_all(&ws_dir).await?;
+    let daemon = start_test_daemon(&data_dir, None).await?;
+    let (_, proj): (_, Project) = send_json(
+        &daemon, Method::POST, "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "SecProj".to_owned(), description: String::new(), root_path: ws_dir, asset_output_subdir: None,
+        })?),
+    ).await?;
+
+    let secret = "sk-ant-api03-neverstorethiskey";
+    let agent_req = |project_id: Option<&flow_contracts::ProjectId>, name: &str, model: &str, effort: Option<&str>, sys: &str, main: &str| {
+        json!({
+            "project_id": project_id, "name": name, "role": "Engineer",
+            "runtime": {
+                "runtime_kind": "cli_harness", "provider": "Hermes", "model": model, "effort": effort,
+                "system_prompt": sys, "main_prompt": main,
+                "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] }
+            },
+            "output_contract": { "kind": "any" }, "budgets": { "timeout_secs": 30 }
+        })
+    };
+    let flow_with_override = |flow_id: &str, ov: AgentOverride| {
+        let mut node = make_agent_node("a1", None, &[]);
+        if let NodeKind::Agent { ref mut overrides, .. } = node.kind { *overrides = Some(ov); }
+        FlowGraph { id: FlowId::from(flow_id), name: "F".to_owned(), description: String::new(), nodes: vec![node], edges: Vec::new(), ui_meta: None }
+    };
+
+    // 1. POST /api/agents (global + project) refuses secrets & unsafe model/effort IDs naming the field.
+    for (proj_id, name, model, effort, sys, main, field, code) in [
+        (None, "BadSecGlobal", "hermes-default", None, "", &format!("key {secret}")[..], "runtime.main_prompt", "forbidden_secret"),
+        (Some(&proj.id), "BadSecProj", "hermes-default", None, &format!("key {secret}")[..], "ok", "runtime.system_prompt", "forbidden_secret"),
+        (None, "BadFlagModel", "-evil", None, "", "ok", "runtime.model", "invalid_cli_id"),
+        (None, "BadSpaceModel", "bad model", None, "", "ok", "runtime.model", "invalid_cli_id"),
+        (None, "BadFlagEffort", "custom-model", Some("-high"), "", "ok", "runtime.effort", "invalid_cli_id"),
+        (None, "BadSpaceEffort", "custom-model", Some("high extra"), "", "ok", "runtime.effort", "invalid_cli_id"),
+    ] {
+        let (st, err): (_, ApiErrorEnvelope) = send_json(
+            &daemon, Method::POST, "/api/agents", Some(agent_req(proj_id, name, model, effort, sys, main)),
+        ).await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{name}: {err:?}");
+        assert!(err.fields.iter().any(|f| f.field == field && f.code == code), "{name}: {err:?}");
+    }
+    let (_, listed): (_, Vec<AgentProfile>) =
+        send_json(&daemon, Method::GET, &format!("/api/agents?project_id={}", proj.id), None).await?;
+    assert!(!listed.iter().any(|a| a.name.starts_with("Bad")));
+
+    // 2. PUT /api/agents/{id} (global + project) refuses secrets & unsafe CLI IDs without mutating DB/disk.
+    let (_, global_ok): (_, AgentProfile) = send_json(&daemon, Method::POST, "/api/agents", Some(agent_req(None, "CleanG", "custom-model", None, "ok", "ok"))).await?;
+    let (_, proj_ok): (_, AgentProfile) = send_json(&daemon, Method::POST, "/api/agents", Some(agent_req(Some(&proj.id), "CleanP", "custom-model", None, "ok", "ok"))).await?;
+    for (agent, body, field, code) in [
+        (&global_ok, agent_req(None, "CleanG", "custom-model", None, "ok", &format!("leak {secret}")), "runtime.main_prompt", "forbidden_secret"),
+        (&proj_ok, agent_req(Some(&proj.id), "CleanP", "custom-model", None, "ok", &format!("leak {secret}")), "runtime.main_prompt", "forbidden_secret"),
+        (&global_ok, agent_req(None, "CleanG", "custom-model", Some("-bad"), "ok", "ok"), "runtime.effort", "invalid_cli_id"),
+    ] {
+        let (st, err): (_, ApiErrorEnvelope) =
+            send_json(&daemon, Method::PUT, &format!("/api/agents/{}", agent.id), Some(body)).await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(err.fields.iter().any(|f| f.field == field && f.code == code), "{err:?}");
+    }
+    assert!(!tokio::fs::read_to_string(agent_config_path(&data_dir, &global_ok.id)).await?.contains(secret));
+
+    // 3. PUT /api/flows/{id} allows bare env var names and refuses assigned secrets / unsafe CLI IDs with structured fields.
+    let ok_env_flow = flow_with_override(
+        "flw_env_name_ok",
+        AgentOverride {
+            main_prompt: Some("Never print ANTHROPIC_API_KEY".to_owned()),
+            env_names: Some(vec!["OPENAI_API_KEY".to_owned()]),
+            ..AgentOverride::default()
+        },
+    );
+    let (ok_st, _): (_, FlowGraph) = send_json(
+        &daemon, Method::PUT, "/api/flows/flw_env_name_ok", Some(serde_json::to_value(&ok_env_flow)?),
+    ).await?;
+    assert_eq!(ok_st, StatusCode::OK);
+
+    for (flow_id, ov, expected_field, expected_code) in [
+        ("flw_sec_p", AgentOverride { main_prompt: Some(format!("use {secret}")), ..AgentOverride::default() }, "nodes[0].kind.Agent.overrides.main_prompt", "forbidden_secret"),
+        ("flw_sec_e", AgentOverride { env_names: Some(vec!["OPENAI_API_KEY=secret123".to_owned()]), ..AgentOverride::default() }, "nodes[0].kind.Agent.overrides.env_names[0]", "forbidden_secret"),
+        ("flw_bad_m", AgentOverride { model: Some("-flag".to_owned()), ..AgentOverride::default() }, "nodes[0].overrides.model", "invalid_cli_id"),
+        ("flw_bad_e", AgentOverride { effort: Some(EffortId::new("high extra")), ..AgentOverride::default() }, "nodes[0].overrides.effort", "invalid_cli_id"),
+    ] {
+        let flow = flow_with_override(flow_id, ov);
+        let (st, err): (_, ApiErrorResponse) = send_json(
+            &daemon, Method::PUT, &format!("/api/flows/{flow_id}"), Some(serde_json::to_value(&flow)?),
+        ).await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            err.fields.as_deref().unwrap_or(&[]).iter().any(|f| f.field == expected_field && f.code == expected_code),
+            "{flow_id}: {err:?}"
+        );
+        assert!(daemon.state().db.get_flow(&flow.id).await?.is_none());
+        assert!(!flow_config_path(&data_dir, &flow.id).exists());
+    }
+
+    // 4. Direct disk sync helpers refuse secrets and write no files.
+    let mut bad_prof = global_ok;
+    bad_prof.id = AgentId::new("agt_direct_secret");
+    if let AgentRuntimeConfig::CliHarness { ref mut main_prompt, .. } = bad_prof.runtime {
+        *main_prompt = format!("direct {secret}");
+    }
+    assert!(sync_agent_config_file_on_disk(&data_dir, &bad_prof, daemon.state().harness_registry.as_ref()).await.is_err());
+    assert!(!agent_config_path(&data_dir, &bad_prof.id).exists());
+    let mut bad_flow = flow_with_override("flw_direct_sec", AgentOverride::default());
+    bad_flow.description = format!("desc {secret}");
+    assert!(sync_flow_config_file_on_disk(&data_dir, &bad_flow).await.is_err());
+    assert!(!flow_config_path(&data_dir, &bad_flow.id).exists());
+
+    // 5. Disk agent & harness definition files with unsafe model/effort IDs are skipped on load.
+    let bad_agent_json = json!({
+        "schema_version": 1, "agent_id": "agt_bad_flag_file", "name": "Bad Flag",
+        "role": "Dev", "category": "Dev", "harness_class": "HermesHarness", "provider": "Hermes",
+        "model": "--inject", "effort": null, "system_prompt": "", "main_prompt": "ok",
+        "output_contract": { "kind": "any" },
+        "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] },
+        "fallback_models": [], "fallback_when_judging": false, "capabilities": [], "budgets": { "timeout_secs": 30 }
+    });
+    let cfg_err = agent_profile_from_config_file(&serde_json::from_value(bad_agent_json.clone())?, daemon.state().harness_registry.as_ref(), 0)
+        .err().ok_or("expected model rejection")?;
+    assert!(cfg_err.contains("model"), "{cfg_err}");
+    tokio::fs::create_dir_all(data_dir.join("agents")).await?;
+    tokio::fs::write(data_dir.join("agents/agt_bad_flag_file.json"), serde_json::to_string(&bad_agent_json)?).await?;
+    sync_disk_agents_into_db(&daemon.state().db, &data_dir, daemon.state().harness_registry.as_ref()).await?;
+    assert!(daemon.state().db.get_agent(&AgentId::new("agt_bad_flag_file")).await?.is_none());
+
+    tokio::fs::create_dir_all(data_dir.join("harnesses")).await?;
+    for (fname, id, model_id, effort) in [
+        ("BadM.json", "BadM", "-bad-model", "high"),
+        ("BadE.json", "BadE", "ok-model", "bad effort"),
+    ] {
+        tokio::fs::write(data_dir.join("harnesses").join(fname), serde_json::to_string(&json!({
+            "schema_version": 1, "harness_id": id, "harness_class": "HermesHarness",
+            "display_name": id, "binary_name": "hermes",
+            "models": [{ "id": model_id, "label": "M", "efforts": [effort] }], "commands": []
+        }))?).await?;
+    }
+    let loaded = load_harness_definitions(Some(&data_dir));
+    assert!(!loaded.iter().any(|h| matches!(h.definition.harness_id.as_str(), "BadM" | "BadE")));
 
     daemon.shutdown().await;
     Ok(())

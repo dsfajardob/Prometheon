@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -8,9 +8,9 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, Blake3Hash, BreakReason, ContractError, ContractResult,
-    FlowGraph, FlowId, FlowSummary, FlowValue, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodeRunStatus, PortId, QuotaStatus, RunDetailsResponse, RunId, RunResultBranch, RunStatus,
-    RunSummary, TokenUsage,
+    EventStore, FlowGraph, FlowId, FlowSummary, FlowValue, NewEvent, NodeExecutionSnapshot, NodeId,
+    NodeKind, NodeRunStatus, PortId, QuotaStatus, RunDetailsResponse, RunEvent, RunId,
+    RunResultBranch, RunStatus, RunSummary, TokenUsage,
 };
 use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
 use sqlx::{
@@ -30,6 +30,11 @@ const BUSY_TIMEOUT_SECS: u64 = 5;
 const MIGRATION_0002_PROJECTS_AGENTS: &str = include_str!("../migrations/0002_projects_agents.sql");
 const MIGRATION_0003_SESSIONS_TURNS: &str = include_str!("../migrations/0003_sessions_turns.sql");
 const MIGRATION_0004_WORKSPACE_STORE: &str = include_str!("../migrations/0004_workspace_store.sql");
+
+/// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
+/// Bump both constants together whenever a migration is added to `run_workspace_migrations`.
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 1;
+const SET_WORKSPACE_SCHEMA_VERSION_SQL: &str = "PRAGMA user_version = 1";
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -294,6 +299,95 @@ impl WorkspaceDb {
         run_workspace_migrations(&pool).await?;
         let event_store = Arc::new(WorkspaceEventStore::new(pool.clone()));
         Ok(Self { pool, event_store })
+    }
+
+    /// Opens an existing `<workspace>/.prometheon/store.db` strictly read-only without running
+    /// migrations or modifying the database file. Returns `Ok(None)` when `PRAGMA user_version`
+    /// is older than [`WORKSPACE_SCHEMA_VERSION`] so callers can upgrade on a write open.
+    pub async fn connect_readonly(store_db_path: &Path) -> Result<Option<Self>, DaemonError> {
+        let options = SqliteConnectOptions::new()
+            .filename(store_db_path)
+            .read_only(true)
+            .busy_timeout(Duration::from_secs(BUSY_TIMEOUT_SECS));
+        let pool = SqlitePoolOptions::new()
+            .min_connections(0)
+            .max_connections(WORKSPACE_MAX_CONNECTIONS)
+            .idle_timeout(Some(Duration::from_secs(WORKSPACE_IDLE_TIMEOUT_SECS)))
+            .connect_with(options)
+            .await?;
+        let version: i64 = match sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&pool)
+            .await
+        {
+            Ok(v) => v,
+            Err(err) => {
+                pool.close().await;
+                return Err(err.into());
+            }
+        };
+        if version < WORKSPACE_SCHEMA_VERSION {
+            pool.close().await;
+            return Ok(None);
+        }
+        if version > WORKSPACE_SCHEMA_VERSION {
+            pool.close().await;
+            return Err(DaemonError::Database(format!(
+                "workspace store schema version {version} is newer than supported ({WORKSPACE_SCHEMA_VERSION})"
+            )));
+        }
+        let event_store = Arc::new(WorkspaceEventStore::new(pool.clone()));
+        Ok(Some(Self { pool, event_store }))
+    }
+
+    /// Marks every `Queued` or `Running` run not in `active_run_ids` as `Failed` with `reason`
+    /// and appends one terminal [`RunEvent::RunStateChanged`] event for each.
+    ///
+    /// Appends the terminal event before updating `runs` so an event-append failure leaves the
+    /// row non-terminal and eligible for retry on the next write open.
+    pub async fn fail_orphaned_runs(
+        &self,
+        active_run_ids: &HashSet<RunId>,
+        reason: &str,
+    ) -> Result<Vec<RunId>, DaemonError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM runs WHERE status IN ('Queued', 'Running') ORDER BY started_at_ms ASC, id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut failed = Vec::new();
+        for run_id in rows.into_iter().map(RunId::new) {
+            if active_run_ids.contains(&run_id) {
+                continue;
+            }
+            let finished_at_ms = now_unix_ms();
+            let event = RunEvent::RunStateChanged {
+                run_id: run_id.clone(),
+                status: RunStatus::Failed,
+                timestamp_unix_ms: finished_at_ms,
+                error: Some(reason.to_owned()),
+            };
+            self.event_store
+                .append(NewEvent::run(run_id.clone(), None, event))
+                .await
+                .map_err(DaemonError::Contract)?;
+
+            let res = sqlx::query(
+                "UPDATE runs SET status = ?1, finished_at_ms = ?2, error = ?3 \
+                 WHERE id = ?4 AND status IN ('Queued', 'Running')",
+            )
+            .bind(run_status_to_str(RunStatus::Failed))
+            .bind(u64_to_i64(finished_at_ms))
+            .bind(reason)
+            .bind(run_id.as_str())
+            .execute(&self.pool)
+            .await?;
+
+            if res.rows_affected() > 0 {
+                failed.push(run_id);
+            }
+        }
+        Ok(failed)
     }
 
     /// Returns a reference to the underlying `SqlitePool`.
@@ -632,6 +726,10 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     migrate_node_runs_primary_key(pool).await?;
 
     init_worktree_leases_schema(pool).await?;
+
+    sqlx::query(SET_WORKSPACE_SCHEMA_VERSION_SQL)
+        .execute(pool)
+        .await?;
 
     Ok(())
 }
@@ -1076,6 +1174,48 @@ mod tests {
             Some(&FlowValue::Text("iter2".to_owned()))
         );
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fail_orphaned_runs_keeps_run_non_terminal_when_event_append_fails_and_retries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ws_tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(ws_tmp.path()).store_db).await?;
+        let flow = FlowGraph {
+            id: FlowId::from("flw-orphan-retry"),
+            name: "Retry".to_owned(),
+            description: String::new(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            ui_meta: None,
+        };
+        let run_id = RunId::from("run-orphan-retry");
+        ws_db.insert_run(&run_id, &flow, RunStatus::Running, 100).await?;
+
+        sqlx::query("CREATE TRIGGER block_events BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+            .execute(ws_db.pool())
+            .await?;
+        assert!(ws_db.fail_orphaned_runs(&HashSet::new(), "daemon stopped").await.is_err());
+        let status: String = sqlx::query_scalar("SELECT status FROM runs WHERE id = ?1")
+            .bind(run_id.as_str())
+            .fetch_one(ws_db.pool())
+            .await?;
+        assert_eq!(status, "Running", "run must remain non-terminal when event append fails");
+
+        sqlx::query("DROP TRIGGER block_events").execute(ws_db.pool()).await?;
+        let failed = ws_db.fail_orphaned_runs(&HashSet::new(), "daemon stopped").await?;
+        assert_eq!(failed, vec![run_id.clone()]);
+        let status_after: String = sqlx::query_scalar("SELECT status FROM runs WHERE id = ?1")
+            .bind(run_id.as_str())
+            .fetch_one(ws_db.pool())
+            .await?;
+        assert_eq!(status_after, "Failed");
+        let events = ws_db
+            .event_store()
+            .replay(&flow_contracts::EventFilter { session_id: None, run_id: Some(run_id) }, 0, 10)
+            .await?;
+        assert_eq!(events.len(), 1);
         Ok(())
     }
 }

@@ -22,7 +22,6 @@ use flow_contracts::{
     EventFilter, EventStore, FlowGraph, FlowId, FlowSummary, HarnessRegistry, RunDetailsResponse,
     RunId, StartRunRequest, StartRunResponse, StoredEvent,
 };
-use flow_engine::validate_authored_flow;
 use flow_git_cas::validate_blake3_hash;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -40,7 +39,9 @@ use crate::{
     db::DaemonDb,
     error::DaemonError,
     event_store::{WorkspaceEventStore, event_matches_filter},
-    flow_configs::{delete_flow_handler, flow_configs_router, sync_flow_config_file_on_disk},
+    flow_configs::{
+        delete_flow_handler, flow_configs_router, validate_flow_for_write, write_flow_config_file,
+    },
     fs_browse::fs_browse_router,
     lock::DirectoryLock,
     projects_routes::spec002_router,
@@ -415,6 +416,7 @@ async fn enforce_origin_boundary(
                 code: "ORIGIN_FORBIDDEN".to_owned(),
                 message: reason.to_owned(),
                 validation_errors: Vec::new(),
+                fields: None,
             };
             (StatusCode::FORBIDDEN, Json(body)).into_response()
         }
@@ -621,14 +623,11 @@ async fn put_flow(
         graph.id = path_flow_id;
     }
 
-    if let Err(errors) = validate_authored_flow(&graph) {
-        return Err(DaemonError::Validation(errors));
-    }
-
+    validate_flow_for_write(&graph)?;
     graph = flow_engine::authored_graph(graph);
 
     state.db.upsert_flow(&graph).await?;
-    sync_flow_config_file_on_disk(&state.data_dir, &graph).await?;
+    write_flow_config_file(&state.data_dir, &graph).await?;
     Ok(Json(graph))
 }
 

@@ -18,10 +18,10 @@ use axum::{
 };
 use flow_contracts::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
-    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, DetectedProvider, FieldValidationError,
-    FlowConfigFile, FlowEngineBackend, FlowGraph, HarnessCommandReport, HarnessDescriptor,
-    HarnessDetection, HarnessId, HarnessOverview, HarnessRegistry, InvocationPreview,
-    InvocationPreviewRequest, LoginState, OutputContract, RunHarnessCommandRequest, now_utc_ms,
+    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, DetectedProvider, EffortId,
+    FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph, HarnessCommandReport,
+    HarnessDescriptor, HarnessDetection, HarnessId, HarnessOverview, HarnessRegistry,
+    InvocationPreview, InvocationPreviewRequest, LoginState, RunHarnessCommandRequest, now_utc_ms,
 };
 use flow_engine::TurnRoundFlowEngine;
 use flow_harnesses::{
@@ -33,7 +33,8 @@ use tokio::io::AsyncWriteExt;
 use crate::{
     db::DaemonDb,
     definitions::{
-        build_harness_registry, definition_sort_key, detect_secret_pattern,
+        agent_cli_id_errors, agent_runtime_cli_id_errors, build_harness_registry,
+        definition_sort_key, ensure_flow_config_cli_ids, ensure_no_secret,
         load_agent_definition_entries_from, load_flow_definition_entries_from, parse_json_defs,
         scan_json_defs,
     },
@@ -171,86 +172,6 @@ pub fn build_agent_config_file(
     export_agent_config_file(profile, registry)
 }
 
-fn check_agent_config_secrets(cfg: &AgentConfigFile) -> Result<(), String> {
-    let mut fields: Vec<(&str, &str)> = vec![
-        ("agent_id", cfg.agent_id.as_str()),
-        ("name", cfg.name.as_str()),
-        ("role", cfg.role.as_str()),
-        ("harness_class", cfg.harness_class.as_str()),
-        ("model", cfg.model.as_str()),
-        ("system_prompt", cfg.system_prompt.as_str()),
-        ("main_prompt", cfg.main_prompt.as_str()),
-    ];
-
-    if let Some(ref glyph) = cfg.icon_glyph {
-        fields.push(("icon_glyph", glyph.as_str()));
-    }
-    if let Some(ref color) = cfg.icon_color {
-        fields.push(("icon_color", color.as_str()));
-    }
-
-    match &cfg.output_contract {
-        OutputContract::Any | OutputContract::Verdict => {}
-        OutputContract::Code { check_command } => {
-            if let Some(cmd) = check_command {
-                fields.push(("output_contract.check_command", cmd.as_str()));
-            }
-        }
-        OutputContract::Text { expected_files } => {
-            for f in expected_files {
-                fields.push(("output_contract.expected_files", f.as_str()));
-            }
-        }
-        OutputContract::Asset { accepted_mimes } => {
-            for m in accepted_mimes {
-                fields.push(("output_contract.accepted_mimes", m.as_str()));
-            }
-        }
-        OutputContract::Cards { placeholder_note } => {
-            if let Some(note) = placeholder_note {
-                fields.push(("output_contract.placeholder_note", note.as_str()));
-            }
-        }
-        OutputContract::Data { json_schema } => {
-            if let Some(schema) = json_schema {
-                let schema_text = schema.to_string();
-                if let Some(pattern) = detect_secret_pattern(&schema_text) {
-                    return Err(format!(
-                        "Agent config '{}' contains forbidden secret/API-key pattern ({pattern}) in 'output_contract.json_schema'; Prometheon enforces a zero-credential policy",
-                        cfg.agent_id
-                    ));
-                }
-            }
-        }
-    }
-
-    for (field, value) in fields {
-        if let Some(pattern) = detect_secret_pattern(value) {
-            return Err(format!(
-                "Agent config '{}' contains forbidden secret/API-key pattern ({pattern}) in '{field}'; Prometheon enforces a zero-credential policy",
-                cfg.agent_id
-            ));
-        }
-    }
-
-    for list in [
-        &cfg.fallback_models,
-        &cfg.capabilities,
-        &cfg.tools.library_item_ids,
-    ] {
-        for item in list {
-            if let Some(pattern) = detect_secret_pattern(item) {
-                return Err(format!(
-                    "Agent config '{}' contains forbidden secret/API-key pattern ({pattern}); Prometheon enforces a zero-credential policy",
-                    cfg.agent_id
-                ));
-            }
-        }
-    }
-
-    Ok(())
-}
-
 /// Validates a declarative [`AgentConfigFile`] and materializes a strictly typed [`AgentProfile`].
 pub fn agent_profile_from_config_file(
     cfg: &AgentConfigFile,
@@ -276,6 +197,9 @@ pub fn agent_profile_from_config_file(
         return Err("agent config 'role' must not be empty".to_owned());
     }
 
+    if let Some(err) = agent_cli_id_errors("", "", Some(&cfg.model), cfg.effort.as_ref().map(EffortId::as_str), &cfg.fallback_models).into_iter().next() {
+        return Err(err.message);
+    }
     let trimmed_model = cfg.model.trim();
     if trimmed_model.is_empty() {
         return Err("agent config 'model' must not be empty".to_owned());
@@ -298,7 +222,7 @@ pub fn agent_profile_from_config_file(
         ));
     }
 
-    check_agent_config_secrets(cfg)?;
+    ensure_no_secret(cfg).map_err(|err| err.message)?;
 
     let backing_kind = cfg.backing_kind.unwrap_or(AgentBackingKind::ConfigFile);
     let config_file_path = match backing_kind {
@@ -387,6 +311,14 @@ pub async fn sync_agent_config_file_on_disk(
     registry: &dyn HarnessRegistry,
 ) -> std::io::Result<Option<PathBuf>> {
     let _ = validate_safe_agent_id(&profile.id)?;
+    let invalid = |msg: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg);
+    ensure_no_secret(profile).map_err(|e| invalid(e.message))?;
+    if let Some(err) = agent_runtime_cli_id_errors(&profile.runtime, profile.ui_meta.as_ref())
+        .into_iter()
+        .next()
+    {
+        return Err(invalid(err.message));
+    }
     let path = agent_config_path(data_dir, &profile.id);
 
     let Some(config) = build_agent_config_file(profile, registry) else {
@@ -664,21 +596,25 @@ pub async fn seed_preconfigured_agents_from_dir(
         let id_str = preset.id.as_str().to_owned();
         let name_lower = preset.name.to_lowercase();
 
-        if !existing_ids.contains(&id_str) && !existing_names_lower.contains(&name_lower) {
-            let inserted = db
-                .insert_seeded_agent(&preset)
-                .await
-                .map_err(|err| DaemonError::Database(err.to_string()))?;
-            if inserted {
+        let to_sync = if !existing_ids.contains(&id_str) && !existing_names_lower.contains(&name_lower) {
+            if db.insert_seeded_agent(&preset).await.map_err(|err| DaemonError::Database(err.to_string()))? {
                 existing_ids.insert(id_str);
                 existing_names_lower.insert(name_lower);
-                let _ = sync_agent_config_file_on_disk(data_dir, &preset, registry).await?;
+                Some(&preset)
+            } else {
+                None
             }
-        } else if let Some(existing_profile) = existing.iter().find(|agent| agent.id == preset.id)
-            && backing_kind_for_profile(existing_profile) == AgentBackingKind::ConfigFile
-            && !agent_config_path(data_dir, &existing_profile.id).exists()
+        } else {
+            existing.iter().find(|agent| {
+                agent.id == preset.id
+                    && backing_kind_for_profile(agent) == AgentBackingKind::ConfigFile
+                    && !agent_config_path(data_dir, &agent.id).exists()
+            })
+        };
+        if let Some(profile) = to_sync
+            && let Err(err) = sync_agent_config_file_on_disk(data_dir, profile, registry).await
         {
-            let _ = sync_agent_config_file_on_disk(data_dir, existing_profile, registry).await?;
+            tracing::warn!(agent_id = %profile.id, error = %err, "failed to sync agent config file during seeding");
         }
     }
 
@@ -713,6 +649,8 @@ pub fn preconfigured_flow_template_configs_from(
             }
             let mut config: FlowConfigFile =
                 serde_json::from_value(raw_value).map_err(|err| err.to_string())?;
+            ensure_flow_config_cli_ids(&config)
+                .map_err(|errs| errs.into_iter().next().map_or_else(String::new, |e| e.message))?;
             config.is_template = true;
             engine
                 .compile_config_to_graph(&config)
@@ -826,20 +764,7 @@ async fn import_agent_config(
     State(state): State<AppState>,
     Json(raw_value): Json<serde_json::Value>,
 ) -> Result<(StatusCode, Json<AgentProfile>), Spec002ApiError> {
-    let raw_text = serde_json::to_string(&raw_value)
-        .map_err(|err| Spec002ApiError::unprocessable(err.to_string(), Vec::new()))?;
-    if let Some(pattern) = detect_secret_pattern(&raw_text) {
-        let message =
-            format!("Agent import rejected: forbidden secret/API-key pattern ({pattern}) detected");
-        return Err(Spec002ApiError::unprocessable(
-            message.clone(),
-            vec![FieldValidationError {
-                field: "config".to_owned(),
-                code: "forbidden_secret".to_owned(),
-                message,
-            }],
-        ));
-    }
+    ensure_no_secret(&raw_value)?;
 
     let cfg: AgentConfigFile = serde_json::from_value(raw_value).map_err(|err| {
         let message = format!("Invalid AgentConfigFile schema: {err}");
@@ -1018,7 +943,7 @@ async fn run_harness_command_handler(
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::{EffortId, FlowGateRole, FlowNode, NodeKind};
+    use flow_contracts::{FlowGateRole, FlowNode, NodeKind, OutputContract};
     use flow_engine::validate_flow;
     use tempfile::TempDir;
 
@@ -1346,6 +1271,29 @@ mod tests {
         unlisted_effort.effort = Some(EffortId::new("xhigh"));
         assert!(agent_profile_from_config_file(&unlisted_effort, registry.as_ref(), 0).is_ok());
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn seed_preconfigured_agents_warns_and_continues_when_existing_db_agent_cannot_sync()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let registry = build_harness_registry(None);
+        let db = DaemonDb::connect(tmp.path()).await?;
+
+        let mut legacy = preconfigured_agent_profiles()
+            .into_iter()
+            .find(|p| p.id.as_str() == "agt_starter_frontend")
+            .ok_or("missing agt_starter_frontend")?;
+        if let AgentRuntimeConfig::CliHarness { ref mut system_prompt, .. } = legacy.runtime {
+            *system_prompt = "legacy sk-ant-secret123".to_owned();
+        }
+        db.create_agent(&legacy).await?;
+
+        seed_preconfigured_agents(&db, tmp.path(), registry.as_ref()).await?;
+        assert!(!agent_config_path(tmp.path(), &legacy.id).exists());
+        assert!(db.list_agents().await?.len() > 1);
+        db.pool().close().await;
         Ok(())
     }
 }

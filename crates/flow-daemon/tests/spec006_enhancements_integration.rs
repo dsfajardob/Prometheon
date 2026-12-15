@@ -1109,20 +1109,34 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
         Some("Board shows wave dependency badge")
     );
 
-    // 5. Re-calling sync-cards with code: Some("C-1") updates C-1 in place without duplicating C-1.
+    // 5. Re-calling sync-cards with code: Some("C-1") updates C-1 in place without duplicating C-1,
+    // and blank author_name falls back to the neutral "Agent" default.
     let sync_req_2 = SyncTurnCardsRequest {
-        author_name: "PM".to_owned(),
-        cards: vec![StructuredCardDraft {
-            code: Some("C-1".to_owned()),
-            title: "Define backend contracts v2".to_owned(),
-            brief: "Refined DTOs and validation".to_owned(),
-            acceptance_criteria: Some("cargo clippy & cargo test pass".to_owned()),
-            tags: vec!["backend".to_owned(), "wave-1".to_owned()],
-            depends_on_codes: vec![],
-            assigned_agent_name: Some("Backend Dev".to_owned()),
-            group_name: Some("Wave 1".to_owned()),
-            size: CardSize::S,
-        }],
+        author_name: "   ".to_owned(),
+        cards: vec![
+            StructuredCardDraft {
+                code: Some("C-1".to_owned()),
+                title: "Define backend contracts v2".to_owned(),
+                brief: "Refined DTOs and validation".to_owned(),
+                acceptance_criteria: Some("cargo clippy & cargo test pass".to_owned()),
+                tags: vec!["backend".to_owned(), "wave-1".to_owned()],
+                depends_on_codes: vec![],
+                assigned_agent_name: Some("Backend Dev".to_owned()),
+                group_name: Some("Wave 1".to_owned()),
+                size: CardSize::S,
+            },
+            StructuredCardDraft {
+                code: None,
+                title: "Neutral default author check".to_owned(),
+                brief: "Verifies blank author defaults to Agent".to_owned(),
+                acceptance_criteria: None,
+                tags: vec![],
+                depends_on_codes: vec![],
+                assigned_agent_name: None,
+                group_name: None,
+                size: CardSize::S,
+            },
+        ],
     };
     let (sync2_status, session_a_updated): (_, Session) = send_json(
         &daemon,
@@ -1135,7 +1149,15 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
     )
     .await?;
     assert_eq!(sync2_status, StatusCode::OK);
-    assert_eq!(session_a_updated.cards.len(), 2);
+    assert_eq!(session_a_updated.cards.len(), 3);
+    assert_eq!(
+        session_a_updated
+            .cards
+            .iter()
+            .find(|c| c.title == "Neutral default author check")
+            .map(|c| c.author_name.as_str()),
+        Some("Agent")
+    );
     let c1_updated = session_a_updated
         .cards
         .iter()

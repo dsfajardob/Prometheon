@@ -944,8 +944,9 @@ async fn cross_workspace_sessions_and_attention_merge_and_skip_unavailable() -> 
     assert_eq!(merged_a.iter().map(|a| &a.session_id).collect::<Vec<_>>(), vec![&sessions[1].id, &sessions[0].id]);
     daemon.shutdown().await;
 
-    // Lock Beta externally -> reported unavailable on /projects, skipped on /sessions & /attention.
-    let lock_b = acquire_dir_lock(&WorkspacePaths::of(&projects[1].root_path).root)?;
+    // Move Beta away -> reported unavailable on /projects, skipped on /sessions & /attention.
+    let moved_b = tmp.path().join("ws-b-moved");
+    tokio::fs::rename(&ws_b, &moved_b).await?;
     let restarted = start_spec003_daemon(&data_dir).await?;
     let (_, projs): (_, Vec<Project>) = send_json(&restarted, Method::GET, "/api/projects", None).await?;
     assert_eq!(projs.iter().find(|p| p.id == projects[0].id).and_then(|p| p.available), Some(true));
@@ -956,7 +957,7 @@ async fn cross_workspace_sessions_and_attention_merge_and_skip_unavailable() -> 
     assert_eq!(part_s.iter().map(|s| &s.id).collect::<Vec<_>>(), vec![&sessions[0].id]);
     assert_eq!(part_a.iter().map(|a| &a.session_id).collect::<Vec<_>>(), vec![&sessions[0].id]);
     restarted.shutdown().await;
-    drop(lock_b);
+    tokio::fs::rename(&moved_b, &ws_b).await?;
 
     // Fresh empty data_dir (no cache) re-reads both workspaces without loss.
     let fresh = start_spec003_daemon(&fresh_dir).await?;
