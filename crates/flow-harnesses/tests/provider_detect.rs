@@ -349,6 +349,7 @@ async fn single_agent_invocation_against_fake_cli_writes_deliverable_and_reports
         run_id: RunId::from("run-single-agent"),
         node_id: NodeId::from("worker"),
         iteration: 1,
+        harness_id: None,
         command_line,
         output_globs: vec!["outputs/**/*.md".to_owned()],
         workdir: workdir.clone(),

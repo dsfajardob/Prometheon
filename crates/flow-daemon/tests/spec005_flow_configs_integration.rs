@@ -7,24 +7,30 @@
 
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
+use async_trait::async_trait;
 use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    EdgeInteraction, EdgeKind, FlowConfigFileDocument, FlowEdge, FlowGraph, FlowGraphUiMeta,
-    FlowId, FlowNode, FlowNodeUiMeta, FlowRoundDef, FlowTurnDef, NodeId, NodeKind, NodePosition,
-    NodeRunStatus, OutputKind, PortId, RunDetailsResponse, RunStatus, StartRunResponse,
-    default_ports_for_kind, ports,
+    AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, ApiErrorResponse,
+    CliProviderDetector, CreateAgentProfileRequest, DetectedProvider, EdgeInteraction, EdgeKind,
+    EffortId, FlowConfigFileDocument, FlowEdge, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode,
+    FlowNodeUiMeta, FlowRoundDef, FlowTurnDef, FlowValue, GitSnapshot, HarnessId, HarnessRegistry,
+    NodeId, NodeKind, NodePosition, NodeRunStatus, OutputContract, OutputKind, PortId,
+    RunDetailsResponse, RunStatus, StartRunResponse, ToolPermissions, UpdateAgentProfileRequest,
+    ValidationError, default_ports_for_kind, ports,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon,
     flow_configs::{FLOW_TEMPLATES_SUBDIR, flow_config_path, flow_template_config_path},
-    start_daemon,
+    start_daemon_with_detector,
 };
+use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -33,31 +39,81 @@ const MAX_TEST_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn fake_harness_bin() -> TestResult<String> {
+struct FakeCliDetector {
+    bin_dir: PathBuf,
+}
+
+#[async_trait]
+impl CliProviderDetector for FakeCliDetector {
+    async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
+        DefaultHarnessRegistry::default()
+            .descriptors()
+            .into_iter()
+            .map(|desc| {
+                let ext = if cfg!(windows) { ".cmd" } else { "" };
+                let bin_path = self.bin_dir.join(format!("{}{ext}", desc.binary_name));
+                DetectedProvider {
+                    id: desc.harness_id,
+                    display_name: desc.display_name,
+                    binary_name: desc.binary_name,
+                    installed: true,
+                    version: Some("1.0.0-fake".to_owned()),
+                    resolved_path: Some(bin_path),
+                    catalog_models: Vec::new(),
+                }
+            })
+            .collect()
+    }
+}
+
+fn install_fake_cli_shims(bin_dir: &Path) -> TestResult {
+    std::fs::create_dir_all(bin_dir)?;
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let script_name = if cfg!(windows) {
-        "fake-harness.cmd"
-    } else {
-        "fake-harness"
-    };
-    let path = manifest_dir.join("../../tests/fixtures").join(script_name);
-    let canonical = std::fs::canonicalize(&path)?;
-    canonical
-        .to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| "fake-harness path is not valid UTF-8".into())
+    let fixture = std::fs::canonicalize(manifest_dir.join("../../tests/fixtures/fake-cli-provider.mjs"))?;
+    let fixture_str = fixture.to_string_lossy();
+    for desc in DefaultHarnessRegistry::default().descriptors() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let shim_path = bin_dir.join(&desc.binary_name);
+            let script = format!(
+                "#!/usr/bin/env sh\nexec node '{fixture_str}' --provider '{}' \"$@\"\n",
+                desc.binary_name
+            );
+            std::fs::write(&shim_path, script)?;
+            std::fs::set_permissions(&shim_path, std::fs::Permissions::from_mode(0o755))?;
+        }
+        #[cfg(windows)]
+        {
+            let shim_path = bin_dir.join(format!("{}.cmd", desc.binary_name));
+            let script = format!(
+                "@node \"{fixture_str}\" --provider {} %*\r\n",
+                desc.binary_name
+            );
+            std::fs::write(&shim_path, script)?;
+        }
+    }
+    Ok(())
 }
 
 async fn start_spec005_daemon(data_dir: &Path) -> TestResult<RunningDaemon> {
-    let daemon = start_daemon(DaemonConfig {
-        data_dir: data_dir.to_path_buf(),
-        host: "127.0.0.1".to_owned(),
-        port: 0,
-        max_concurrency: 4,
-        static_dir: None,
-        allowed_origins: Vec::new(),
-    })
+    let bin_dir = data_dir.join("fake-cli-bin");
+    install_fake_cli_shims(&bin_dir)?;
+    let daemon = start_daemon_with_detector(
+        DaemonConfig {
+            data_dir: data_dir.to_path_buf(),
+            host: "127.0.0.1".to_owned(),
+            port: 0,
+            max_concurrency: 4,
+            static_dir: None,
+            allowed_origins: Vec::new(),
+        },
+        Arc::new(FakeCliDetector { bin_dir }),
+    )
     .await?;
+    let (seed_status, _): (_, Vec<AgentProfile>) =
+        send_json(&daemon, Method::POST, "/api/agents/seed-defaults", None).await?;
+    assert_eq!(seed_status, StatusCode::OK);
     Ok(daemon)
 }
 
@@ -269,12 +325,11 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
     let data_dir = TempDir::new()?;
     let workspace_dir = TempDir::new()?;
     let daemon = start_spec005_daemon(data_dir.path()).await?;
-    let fake_bin = fake_harness_bin()?;
 
     let start_kind = NodeKind::Start {};
     let (s_in, s_out) = default_ports_for_kind(&start_kind);
     let ws_kind = NodeKind::Input {
-        value: flow_contracts::FlowValue::Workspace(flow_contracts::GitSnapshot {
+        value: FlowValue::Workspace(GitSnapshot {
             repo_root: workspace_dir.path().to_path_buf(),
             commit_sha: String::new(),
             hidden_ref: String::new(),
@@ -282,15 +337,12 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
         }),
     };
     let (w_in, w_out) = default_ports_for_kind(&ws_kind);
-    let harness_kind = NodeKind::Harness {
-        cli_bin: fake_bin,
-        args_template: vec![
-            "--tokens-in".to_owned(),
-            "25".to_owned(),
-            "--tokens-out".to_owned(),
-            "10".to_owned(),
-        ],
-        prompt_template: "Execute Start -> Agent -> End".to_owned(),
+    let harness_kind = NodeKind::Agent {
+        agent_id: Some(AgentId::new("agt_cli_claude")),
+        overrides: Some(AgentOverride {
+            main_prompt: Some("Execute Start -> Agent -> End".to_owned()),
+            ..Default::default()
+        }),
         output_globs: Vec::new(),
     };
     let (h_in, h_out) = default_ports_for_kind(&harness_kind);
@@ -497,6 +549,317 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
     )
     .await?;
     assert_eq!(after_cfg_status, StatusCode::NOT_FOUND);
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+async fn wait_for_run_completion(
+    daemon: &RunningDaemon,
+    run_id: &flow_contracts::RunId,
+) -> TestResult<RunDetailsResponse> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (status, details): (_, RunDetailsResponse) =
+            send_json(daemon, Method::GET, &format!("/api/runs/{run_id}"), None).await?;
+        assert_eq!(status, StatusCode::OK);
+        if matches!(
+            details.summary.status,
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+        ) {
+            return Ok(details);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("timed out waiting for run {run_id}").into());
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+fn build_single_agent_test_flow(
+    flow_id: &str,
+    workspace_root: &Path,
+    agent_id: Option<AgentId>,
+    worker_label: &str,
+) -> FlowGraph {
+    let start_kind = NodeKind::Start {};
+    let (s_in, s_out) = default_ports_for_kind(&start_kind);
+    let ws_kind = NodeKind::Input {
+        value: FlowValue::Workspace(GitSnapshot {
+            repo_root: workspace_root.to_path_buf(),
+            commit_sha: String::new(),
+            hidden_ref: String::new(),
+            diff_asset: None,
+        }),
+    };
+    let (w_in, w_out) = default_ports_for_kind(&ws_kind);
+    let agent_kind = NodeKind::Agent {
+        agent_id,
+        overrides: None,
+        output_globs: vec!["agent-output.md".to_owned()],
+    };
+    let (a_in, a_out) = default_ports_for_kind(&agent_kind);
+    let end_kind = NodeKind::End {};
+    let (e_in, e_out) = default_ports_for_kind(&end_kind);
+
+    FlowGraph {
+        id: FlowId::from(flow_id),
+        name: "Agent Reference Flow".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            FlowNode {
+                id: NodeId::from("node_start"),
+                label: "Start".to_owned(),
+                position: NodePosition { x: 40.0, y: 200.0 },
+                kind: start_kind,
+                inputs: s_in,
+                outputs: s_out,
+                ui_meta: None,
+            },
+            FlowNode {
+                id: NodeId::from("input_ws"),
+                label: "Workspace".to_owned(),
+                position: NodePosition { x: 180.0, y: 80.0 },
+                kind: ws_kind,
+                inputs: w_in,
+                outputs: w_out,
+                ui_meta: None,
+            },
+            FlowNode {
+                id: NodeId::from("node_worker"),
+                label: worker_label.to_owned(),
+                position: NodePosition { x: 360.0, y: 200.0 },
+                kind: agent_kind,
+                inputs: a_in,
+                outputs: a_out,
+                ui_meta: Some(FlowNodeUiMeta {
+                    turn_id: Some("turn_1".to_owned()),
+                    agent_name: Some(worker_label.to_owned()),
+                    agent_role: Some("Worker".to_owned()),
+                    agent_output_kind: Some(OutputKind::Text),
+                    ..Default::default()
+                }),
+            },
+            FlowNode {
+                id: NodeId::from("node_end"),
+                label: "End".to_owned(),
+                position: NodePosition { x: 660.0, y: 200.0 },
+                kind: end_kind,
+                inputs: e_in,
+                outputs: e_out,
+                ui_meta: None,
+            },
+        ],
+        edges: vec![FlowEdge {
+            id: "e_start_worker".to_owned(),
+            source_node: NodeId::from("node_start"),
+            source_port: PortId::from(ports::START_OUT),
+            target_node: NodeId::from("node_worker"),
+            target_port: PortId::from(ports::HARNESS_IN_PROMPT),
+            kind: EdgeKind::Forward,
+            interaction: Some(EdgeInteraction::OutputHandoff),
+        }],
+        ui_meta: Some(FlowGraphUiMeta {
+            turns: vec![FlowTurnDef {
+                id: "turn_1".to_owned(),
+                order_index: 1,
+                title: "1 Execute".to_owned(),
+                description: String::new(),
+                output_name: Some("result".to_owned()),
+                output_kind: Some(OutputKind::Text),
+                conversation_turns: None,
+                gate: None,
+                requires: None,
+                app_tools: None,
+            }],
+            is_template: false,
+            template_badge: None,
+            rounds: Some(Vec::new()),
+            active_round_id: None,
+            engine_class: Some("TurnRoundFlowEngine".to_owned()),
+            config_file_path: Some(format!("flows/{flow_id}.json")),
+        }),
+    }
+}
+
+#[tokio::test]
+async fn direct_flow_run_binds_agent_node_and_editing_agent_prompt_updates_next_run() -> TestResult
+{
+    let data_dir = TempDir::new()?;
+    let workspace_dir = TempDir::new()?;
+    let daemon = start_spec005_daemon(data_dir.path()).await?;
+
+    let create_req = CreateAgentProfileRequest {
+        project_id: None,
+        name: "Promptable Reviewer".to_owned(),
+        role: "Reviewer".to_owned(),
+        avatar_cas_hash: None,
+        runtime: AgentRuntimeConfig::CliHarness {
+            provider: HarnessId::new("ClaudeCode"),
+            model: "claude-sonnet-4-6".to_owned(),
+            effort: Some(EffortId::new("medium")),
+            system_prompt: "Audit carefully.".to_owned(),
+            main_prompt: "FIRST_RUN_PROMPT_V1".to_owned(),
+            tools: ToolPermissions {
+                read: true,
+                edit: false,
+                shell: false,
+                web: false,
+                library_item_ids: Vec::new(),
+            },
+        },
+        output_contract: OutputContract::Text {
+            expected_files: vec!["agent-output.md".to_owned()],
+        },
+        budgets: flow_contracts::InvocationBudgets {
+            timeout_secs: std::num::NonZeroU32::new(60).unwrap_or(std::num::NonZeroU32::MIN),
+            max_turns: None,
+            max_consults: None,
+        },
+        ui_meta: None,
+    };
+    let (create_status, agent): (_, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(&create_req)?),
+    )
+    .await?;
+    assert_eq!(create_status, StatusCode::CREATED);
+
+    let flow = build_single_agent_test_flow(
+        "flw_agent_ref_live",
+        workspace_dir.path(),
+        Some(agent.id.clone()),
+        "Promptable Reviewer",
+    );
+    let (put_status, _): (_, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw_agent_ref_live",
+        Some(serde_json::to_value(&flow)?),
+    )
+    .await?;
+    assert_eq!(put_status, StatusCode::OK);
+
+    // Run 1: executes fake CLI with the agent's initial main_prompt.
+    let (run1_status, run1): (_, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw_agent_ref_live/runs",
+        None,
+    )
+    .await?;
+    assert_eq!(run1_status, StatusCode::ACCEPTED);
+    let details1 = wait_for_run_completion(&daemon, &run1.run_id).await?;
+    assert_eq!(details1.summary.status, RunStatus::Succeeded);
+    let scratch1 = flow_contracts::WorkspacePaths::of(workspace_dir.path())
+        .run_scratch_dir(&run1.run_id, &NodeId::from("node_worker"))
+        .ok_or("missing scratch_dir for run1")?;
+    let output1 = tokio::fs::read_to_string(scratch1.join("agent-output.md")).await?;
+    assert!(
+        output1.contains("FIRST_RUN_PROMPT_V1"),
+        "expected initial agent prompt in fake CLI output, got:\n{output1}"
+    );
+
+    // Edit agent's main_prompt without touching the saved flow.
+    let update_req = UpdateAgentProfileRequest {
+        name: agent.name.clone(),
+        role: agent.role.clone(),
+        avatar_cas_hash: agent.avatar_cas_hash.clone(),
+        runtime: AgentRuntimeConfig::CliHarness {
+            provider: HarnessId::new("ClaudeCode"),
+            model: "claude-sonnet-4-6".to_owned(),
+            effort: Some(EffortId::new("medium")),
+            system_prompt: "Audit carefully.".to_owned(),
+            main_prompt: "UPDATED_AGENT_PROMPT_V2".to_owned(),
+            tools: ToolPermissions {
+                read: true,
+                edit: false,
+                shell: false,
+                web: false,
+                library_item_ids: Vec::new(),
+            },
+        },
+        output_contract: agent.output_contract.clone(),
+        budgets: agent.budgets.clone(),
+        ui_meta: agent.ui_meta.clone(),
+    };
+    let (upd_status, _): (_, AgentProfile) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/agents/{}", agent.id),
+        Some(serde_json::to_value(&update_req)?),
+    )
+    .await?;
+    assert_eq!(upd_status, StatusCode::OK);
+
+    // Run 2: next direct run picks up the edited agent definition automatically.
+    let (run2_status, run2): (_, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw_agent_ref_live/runs",
+        None,
+    )
+    .await?;
+    assert_eq!(run2_status, StatusCode::ACCEPTED);
+    let details2 = wait_for_run_completion(&daemon, &run2.run_id).await?;
+    assert_eq!(details2.summary.status, RunStatus::Succeeded);
+    let scratch2 = flow_contracts::WorkspacePaths::of(workspace_dir.path())
+        .run_scratch_dir(&run2.run_id, &NodeId::from("node_worker"))
+        .ok_or("missing scratch_dir for run2")?;
+    let output2 = tokio::fs::read_to_string(scratch2.join("agent-output.md")).await?;
+    assert!(
+        output2.contains("UPDATED_AGENT_PROMPT_V2"),
+        "expected updated agent prompt in second run output, got:\n{output2}"
+    );
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_flow_run_with_unchosen_agent_returns_422_naming_node() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let workspace_dir = TempDir::new()?;
+    let daemon = start_spec005_daemon(data_dir.path()).await?;
+
+    // Saving a draft flow with an unchosen agent succeeds.
+    let draft_flow = build_single_agent_test_flow(
+        "flw_draft_unchosen",
+        workspace_dir.path(),
+        None,
+        "Architecture Slot",
+    );
+    let (put_status, _): (_, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw_draft_unchosen",
+        Some(serde_json::to_value(&draft_flow)?),
+    )
+    .await?;
+    assert_eq!(put_status, StatusCode::OK);
+
+    // Starting a run fails validation with 422 naming the node before anything spawns.
+    let (run_status, err): (_, ApiErrorResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw_draft_unchosen/runs",
+        None,
+    )
+    .await?;
+    assert_eq!(run_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        err.validation_errors,
+        vec![ValidationError::AgentNotChosen {
+            node_id: NodeId::from("node_worker"),
+        }]
+    );
+    assert!(
+        err.message.contains("node_worker"),
+        "expected 422 message naming node_worker, got: {}",
+        err.message
+    );
 
     daemon.shutdown().await;
     Ok(())

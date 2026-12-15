@@ -42,7 +42,10 @@ function setStepAgentStatus(
 ): void {
   const runId = 'run_step_dag';
   for (const node of graph.nodes) {
-    if (node.ui_meta?.turn_id === stepId && 'Harness' in node.kind) {
+    if (
+      node.ui_meta?.turn_id === stepId &&
+      ('Agent' in node.kind || 'Harness' in node.kind)
+    ) {
       useRunTelemetryStore.getState().applyRunEvent({
         NodeStateChanged: {
           run_id: runId,

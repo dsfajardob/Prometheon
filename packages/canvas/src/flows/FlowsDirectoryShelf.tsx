@@ -56,7 +56,7 @@ function extractTemplateOutputKinds(
   const seen = new Set<OutputKind>();
   const ordered: OutputKind[] = [];
   for (const node of template.nodes) {
-    if (!('Harness' in node.kind)) {
+    if (!('Agent' in node.kind) && !('Harness' in node.kind)) {
       continue;
     }
     const kind: OutputKind = node.ui_meta?.agent_output_kind ?? 'Any';

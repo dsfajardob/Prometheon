@@ -8,6 +8,7 @@
 //! Flow graph validator, pure loop-breaker evaluator, and actor-driven async
 //! cyclic execution engine.
 
+pub mod agent_binding;
 pub mod coordinator;
 pub mod executors;
 pub mod flow_engine_class;
@@ -15,6 +16,7 @@ pub mod loop_eval;
 pub mod project_rules;
 pub mod validator;
 
+pub use agent_binding::{authored_graph, bind_agent_nodes, resolve_agent};
 pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
     RunExecutionReport,

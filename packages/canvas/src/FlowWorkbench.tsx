@@ -75,11 +75,15 @@ export interface FlowWorkbenchProps {
 
 type FlowsSubView = 'directory' | 'graph';
 
-function formatApiErrorMessages(err: unknown, fallback: string): string[] {
+function formatApiErrorMessages(
+  err: unknown,
+  fallback: string,
+  graph?: FlowGraph | null,
+): string[] {
   if (err instanceof FlowApiError) {
     if (err.validationErrors.length > 0) {
       const formatted = err.validationErrors.map((validationErr) =>
-        formatValidationError(validationErr),
+        formatValidationError(validationErr, graph),
       );
       if (err.message.trim().length > 0) {
         return [err.message, ...formatted];
@@ -883,8 +887,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     (workspaceRoot?: string): void => {
       const graphState = useFlowGraphStore.getState();
       if (graphState.validationErrors.length > 0) {
+        const snapshotGraph = graphState.toFlowGraph();
         setApiErrors(
-          graphState.validationErrors.map((err) => formatValidationError(err)),
+          graphState.validationErrors.map((err) =>
+            formatValidationError(err, snapshotGraph),
+          ),
         );
         return;
       }
@@ -913,7 +920,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             forgetFlowWorkspace(graphState.flowId);
           }
           setApiErrors(
-            formatApiErrorMessages(err, 'Failed to start flow run.'),
+            formatApiErrorMessages(
+              err,
+              'Failed to start flow run.',
+              graphState.toFlowGraph(),
+            ),
           );
         })
         .finally(() => {
@@ -1011,13 +1022,13 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       messages.push(lastConnectionError);
     }
     for (const validationError of validationErrors) {
-      messages.push(formatValidationError(validationError));
+      messages.push(formatValidationError(validationError, activeFlowGraph));
     }
     for (const apiError of apiErrors) {
       messages.push(apiError);
     }
     return messages;
-  }, [lastConnectionError, validationErrors, apiErrors]);
+  }, [lastConnectionError, validationErrors, apiErrors, activeFlowGraph]);
 
   const bannerTitle =
     lastConnectionError !== null

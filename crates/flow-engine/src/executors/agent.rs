@@ -10,7 +10,8 @@ use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, ContractError, ContractResult, EnvChanges, FlowValue,
     GitSnapshot, HarnessAdapter, HarnessCommandLine, HarnessRequest, NodeExecutionRequest,
     NodeExecutionResult, NodeExecutor, NodeId, NodeKind, PortId, QuotaStatus, RawLogChunk,
-    RunEvent, RunEventSink, RunId, TokenUsage, WorktreeDriver, ports, traits::NodeExecutionFailure,
+    RunEvent, RunEventSink, RunId, ScratchFile, TokenUsage, WorktreeDriver, ports,
+    traits::NodeExecutionFailure,
 };
 use tokio::sync::mpsc;
 
@@ -93,18 +94,41 @@ impl AgentExecutor {
 #[async_trait]
 impl NodeExecutor for AgentExecutor {
     async fn execute(&self, req: NodeExecutionRequest) -> ContractResult<NodeExecutionResult> {
-        let (cli_bin, args_template, prompt_template, output_globs) = match &req.node.kind {
+        let (
+            cli_bin,
+            args_template,
+            prompt_template,
+            output_globs,
+            harness_id,
+            env,
+            scratch_files,
+            stdin,
+        ) = match &req.node.kind {
             NodeKind::Harness {
                 cli_bin,
                 args_template,
                 prompt_template,
                 output_globs,
+                harness_id,
+                env,
+                scratch_files,
+                stdin,
             } => (
                 cli_bin.clone(),
                 args_template.clone(),
                 prompt_template.clone(),
                 output_globs.clone(),
+                harness_id.clone(),
+                env.clone(),
+                scratch_files.clone(),
+                stdin.clone(),
             ),
+            NodeKind::Agent { .. } => {
+                return Err(ContractError::Other(format!(
+                    "internal error: unbound Agent node '{}' reached AgentExecutor (binding was skipped)",
+                    req.node.id
+                )));
+            }
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
@@ -207,16 +231,21 @@ impl NodeExecutor for AgentExecutor {
             &node_id,
             iteration,
             &workdir,
+            &req.workspace.workspace_root,
             &req.inputs,
             cli_bin,
             &args_template,
             &prompt_template,
+            env,
+            scratch_files.as_deref(),
+            stdin.as_deref(),
         );
 
         let harness_req = HarnessRequest {
             run_id: req.run_id.clone(),
             node_id: node_id.clone(),
             iteration,
+            harness_id,
             command_line,
             output_globs,
             workdir,
@@ -491,10 +520,14 @@ fn build_node_command_line(
     node_id: &NodeId,
     iteration: u32,
     workdir: &Path,
+    workspace_root: &Path,
     inputs: &BTreeMap<PortId, FlowValue>,
     cli_bin: String,
     args_template: &[String],
     prompt_template: &str,
+    env: Option<EnvChanges>,
+    scratch_files: Option<&[ScratchFile]>,
+    stdin: Option<&str>,
 ) -> HarnessCommandLine {
     let mut vars: HashMap<&str, String> = HashMap::new();
 
@@ -508,6 +541,24 @@ fn build_node_command_line(
             | FlowValue::Workspace(_)
             | FlowValue::Skip => {}
         }
+    }
+
+    if let Some(FlowValue::Text(prompt_text)) = inputs.get(&PortId::from(ports::HARNESS_IN_PROMPT))
+    {
+        vars.entry("brief")
+            .or_insert_with(|| prompt_text.clone());
+        vars.entry("requirement")
+            .or_insert_with(|| prompt_text.clone());
+    }
+    vars.entry("project.root_path")
+        .or_insert_with(|| workspace_root.to_string_lossy().into_owned());
+    if let Some(name) = workspace_root
+        .file_name()
+        .and_then(OsStr::to_str)
+        .filter(|n| !n.is_empty())
+    {
+        vars.entry("project.name")
+            .or_insert_with(|| name.to_owned());
     }
 
     vars.insert("iteration", iteration.to_string());
@@ -524,13 +575,22 @@ fn build_node_command_line(
         .iter()
         .map(|arg| render_agent_main_prompt(arg, &vars))
         .collect();
+    let rendered_scratch_files = scratch_files
+        .unwrap_or(&[])
+        .iter()
+        .map(|sf| ScratchFile {
+            relative_path: sf.relative_path.clone(),
+            contents: render_agent_main_prompt(&sf.contents, &vars),
+        })
+        .collect();
+    let rendered_stdin = stdin.map(|s| render_agent_main_prompt(s, &vars));
 
     HarnessCommandLine {
         program: cli_bin,
         args,
-        env: EnvChanges::default(),
-        scratch_files: Vec::new(),
-        stdin: None,
+        env: env.unwrap_or_default(),
+        scratch_files: rendered_scratch_files,
+        stdin: rendered_stdin,
     }
 }
 
@@ -539,7 +599,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builds_command_line_with_expanded_prompt_and_args_templates() {
+    fn builds_command_line_with_expanded_prompt_args_scratch_and_stdin_templates() {
         let inputs = BTreeMap::from([
             (PortId::from("prompt"), FlowValue::Text("Fix auth".to_owned())),
             (PortId::from("topic"), FlowValue::Text("JWT".to_owned())),
@@ -550,21 +610,37 @@ mod tests {
             "--edit".to_owned(),
             "notes-{{node_id}}-{{iteration}}.txt".to_owned(),
         ];
+        let scratch = [ScratchFile {
+            relative_path: "mcp.json".to_owned(),
+            contents: "run={{run_id}} iter={{iteration}}".to_owned(),
+        }];
+        let mut env = EnvChanges::default();
+        env.set.insert("MODE".to_owned(), "ci".to_owned());
         let cmd = build_node_command_line(
             &RunId::from("run-1"),
             &NodeId::from("coder"),
             2,
             Path::new("/tmp/work"),
+            Path::new("/tmp/workspace"),
             &inputs,
             "fake-harness".to_owned(),
             &args,
             "Task: {{prompt}} about {{topic}} (iter {{iteration}})",
+            Some(env.clone()),
+            Some(&scratch),
+            Some("stdin={{prompt}}"),
         );
 
         assert_eq!(cmd.program, "fake-harness");
         assert_eq!(
             cmd.args,
             vec!["--prompt", "Task: Fix auth about JWT (iter 2)", "--edit", "notes-coder-2.txt"]
+        );
+        assert_eq!(cmd.env, env);
+        assert_eq!(cmd.scratch_files[0].contents, "run=run-1 iter=2");
+        assert_eq!(
+            cmd.stdin.as_deref(),
+            Some("stdin=Task: Fix auth about JWT (iter 2)")
         );
     }
 }

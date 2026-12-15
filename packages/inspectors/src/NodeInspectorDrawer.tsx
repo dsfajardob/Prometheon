@@ -2,10 +2,11 @@ import { useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import { getNodeKindTag } from '@prometheon/contracts';
 import type {
+  AgentProfile,
   BreakReason,
   DataPredicate,
+  FlowNode,
   InspectorPanelProps,
-  NodeKind,
   NodeKindTag,
   QuotaStatus,
 } from '@prometheon/contracts';
@@ -49,6 +50,7 @@ function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
       return 'End';
     case 'Input':
       return 'Input';
+    case 'Agent':
     case 'Harness':
       return 'Agent';
     case 'LoopController':
@@ -119,7 +121,11 @@ function formatDataPredicate(predicate: DataPredicate): string {
   return predicate satisfies never;
 }
 
-function renderNodeKindMetadata(kind: NodeKind): ReactElement {
+function renderNodeKindMetadata(
+  node: FlowNode,
+  rosterAgents: readonly AgentProfile[] | undefined,
+): ReactElement {
+  const { kind } = node;
   if ('Start' in kind) {
     return (
       <p className="text-xs text-muted-foreground">
@@ -147,6 +153,67 @@ function renderNodeKindMetadata(kind: NodeKind): ReactElement {
           {JSON.stringify(kind.Input.value, null, 2)}
         </pre>
       </div>
+    );
+  }
+
+  if ('Agent' in kind) {
+    const { agent_id, overrides, output_globs } = kind.Agent;
+    const trimmedId = agent_id?.trim() ?? '';
+    const matchedAgent =
+      trimmedId.length > 0
+        ? rosterAgents?.find((entry) => entry.id === trimmedId)
+        : undefined;
+    const resolvedName =
+      trimmedId.length > 0
+        ? (matchedAgent?.name ??
+          node.ui_meta?.agent_name?.trim() ??
+          trimmedId)
+        : 'No agent chosen';
+    const stepTask = overrides?.main_prompt?.trim() ?? '';
+    return (
+      <dl className="space-y-2 text-xs">
+        <div>
+          <dt className="text-muted-foreground">Agent</dt>
+          <dd
+            data-testid="inspector-agent-name"
+            className="mt-0.5 font-medium text-card-foreground"
+          >
+            {resolvedName}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">Task for this step</dt>
+          <dd className="mt-0.5">
+            {stepTask.length > 0 ? (
+              <pre className="max-h-36 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] leading-5 text-foreground whitespace-pre-wrap break-words">
+                {stepTask}
+              </pre>
+            ) : (
+              <span className="text-muted-foreground">
+                Uses agent&apos;s own prompt
+              </span>
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">Output Globs</dt>
+          <dd className="mt-1 flex flex-wrap gap-1.5">
+            {output_globs.length > 0 ? (
+              output_globs.map((glob, index) => (
+                <Badge
+                  key={`glob-${String(index)}-${glob}`}
+                  tone="neutral"
+                  className="font-mono"
+                >
+                  {glob}
+                </Badge>
+              ))
+            ) : (
+              <span className="font-mono text-muted-foreground">(none)</span>
+            )}
+          </dd>
+        </div>
+      </dl>
     );
   }
 
@@ -260,7 +327,7 @@ function renderNodeKindMetadata(kind: NodeKind): ReactElement {
 }
 
 export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
-  const { node, runtime, logs, apiBaseUrl, onClose } = props;
+  const { node, runtime, logs, apiBaseUrl, onClose, rosterAgents } = props;
   const [activeTab, setActiveTab] = useState<InspectorTab>('logs');
   const instanceId = useId();
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
@@ -461,7 +528,7 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
               title={`${nodeKindLabel} Configuration`}
               testId="inspector-kind-metadata"
             >
-              {renderNodeKindMetadata(node.kind)}
+              {renderNodeKindMetadata(node, rosterAgents)}
             </Panel>
 
             <Panel title="Ports" testId="inspector-ports-panel">

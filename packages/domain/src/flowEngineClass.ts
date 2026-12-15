@@ -1,5 +1,6 @@
 import { createDefaultPortsForKind } from '@prometheon/contracts';
 import type {
+  AgentOverride,
   EdgeInteraction,
   FlowAgentBindingDef,
   FlowConfigFile,
@@ -92,7 +93,7 @@ export function resolveFlowStepOutputSpec(
     const member = memberNodes[i];
     if (
       member !== undefined &&
-      'Harness' in member.kind &&
+      ('Agent' in member.kind || 'Harness' in member.kind) &&
       member.ui_meta?.agent_output_kind !== undefined &&
       member.ui_meta.agent_output_kind !== null
     ) {
@@ -302,6 +303,58 @@ function cloneLoopPolicy(policy: LoopPolicy): LoopPolicy {
   };
 }
 
+function cloneAgentOverride(
+  overrides: AgentOverride | null | undefined,
+): AgentOverride | null {
+  if (overrides === undefined || overrides === null) {
+    return null;
+  }
+  return {
+    ...(overrides.model !== undefined ? { model: overrides.model } : {}),
+    ...(overrides.effort !== undefined ? { effort: overrides.effort } : {}),
+    ...(overrides.system_prompt !== undefined
+      ? { system_prompt: overrides.system_prompt }
+      : {}),
+    ...(overrides.main_prompt !== undefined
+      ? { main_prompt: overrides.main_prompt }
+      : {}),
+    ...(overrides.tools !== undefined
+      ? {
+          tools:
+            overrides.tools !== null
+              ? {
+                  ...overrides.tools,
+                  library_item_ids: [...overrides.tools.library_item_ids],
+                }
+              : null,
+        }
+      : {}),
+    ...(overrides.budgets !== undefined
+      ? {
+          budgets:
+            overrides.budgets !== null ? { ...overrides.budgets } : null,
+        }
+      : {}),
+    ...(overrides.fallback_models !== undefined
+      ? {
+          fallback_models:
+            overrides.fallback_models !== null
+              ? [...overrides.fallback_models]
+              : null,
+        }
+      : {}),
+    ...(overrides.context_mode !== undefined
+      ? { context_mode: overrides.context_mode }
+      : {}),
+    ...(overrides.env_names !== undefined
+      ? {
+          env_names:
+            overrides.env_names !== null ? [...overrides.env_names] : null,
+        }
+      : {}),
+  };
+}
+
 function inferInputMediaKind(
   node: FlowNode,
   value: FlowValue,
@@ -398,7 +451,7 @@ export function getNodeCardDimensions(node: FlowNode): NodeCardDimensions {
   if ('LoopController' in node.kind) {
     return { width: LOOP_CARD_WIDTH, height: LOOP_CARD_HEIGHT };
   }
-  if ('Harness' in node.kind) {
+  if ('Agent' in node.kind || 'Harness' in node.kind) {
     const gateRole = node.ui_meta?.gate_role ?? null;
     if (gateRole !== null) {
       switch (gateRole) {
@@ -1878,17 +1931,15 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
         });
         continue;
       }
-      if ('Harness' in node.kind) {
+      if ('Agent' in node.kind) {
         const outputKind: OutputKind = node.ui_meta?.agent_output_kind ?? 'Any';
+        const clonedOverrides = cloneAgentOverride(node.kind.Agent.overrides);
         agents.push({
           node_id: node.id,
           label: node.label,
-          agent_id: node.ui_meta?.agent_id ?? null,
+          agent_id: node.kind.Agent.agent_id ?? null,
           agent_name: node.ui_meta?.agent_name ?? node.label,
           agent_role: node.ui_meta?.agent_role ?? 'Agent',
-          cli_bin: node.kind.Harness.cli_bin,
-          args_template: [...node.kind.Harness.args_template],
-          prompt_template: node.kind.Harness.prompt_template,
           output_kind: outputKind,
           turn_id: node.ui_meta?.turn_id ?? null,
           round_id: node.ui_meta?.round_id ?? null,
@@ -1900,12 +1951,18 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
               ? [...node.ui_meta.consult_agent_names]
               : null,
           output_globs:
-            node.kind.Harness.output_globs.length > 0
-              ? [...node.kind.Harness.output_globs]
+            node.kind.Agent.output_globs.length > 0
+              ? [...node.kind.Agent.output_globs]
               : null,
+          ...(clonedOverrides !== null ? { overrides: clonedOverrides } : {}),
           position: { ...node.position },
         });
         continue;
+      }
+      if ('Harness' in node.kind) {
+        throw new Error(
+          `Raw Harness node "${node.id}" ("${node.label}") cannot be extracted into a FlowConfigFile; convert it to an Agent node first.`,
+        );
       }
       if ('LoopController' in node.kind) {
         loops.push({
@@ -2043,10 +2100,9 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
 
     for (const agentDef of config.agents) {
       const kind: NodeKind = {
-        Harness: {
-          cli_bin: agentDef.cli_bin,
-          args_template: [...agentDef.args_template],
-          prompt_template: agentDef.prompt_template,
+        Agent: {
+          agent_id: agentDef.agent_id ?? null,
+          overrides: cloneAgentOverride(agentDef.overrides),
           output_globs:
             agentDef.output_globs !== undefined &&
             agentDef.output_globs !== null
@@ -2073,7 +2129,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
             agentDef.consult_agent_names !== null
               ? [...agentDef.consult_agent_names]
               : null,
-          agent_id: agentDef.agent_id ?? null,
+          agent_id: null,
           agent_name: agentDef.agent_name,
           agent_role: agentDef.agent_role,
           agent_output_kind: agentDef.output_kind,

@@ -44,6 +44,28 @@ impl From<sqlx::Error> for DaemonError {
     }
 }
 
+fn format_validation_error(err: &ValidationError) -> String {
+    match err {
+        ValidationError::AgentNotChosen { node_id } => format!("Choose an agent for {node_id}"),
+        ValidationError::UnknownAgent { node_id, agent_id } => {
+            format!("Agent {agent_id} no longer exists (node {node_id})")
+        }
+        ValidationError::AgentNotRunnable {
+            node_id,
+            agent_id,
+            reason,
+        } => format!("{agent_id} cannot run on node {node_id}: {reason}"),
+        ValidationError::DuplicateNodeId { .. }
+        | ValidationError::DuplicateEdgeId { .. }
+        | ValidationError::MissingNode { .. }
+        | ValidationError::MissingPort { .. }
+        | ValidationError::IncompatiblePortTypes { .. }
+        | ValidationError::InvalidLoopBackTarget { .. }
+        | ValidationError::InvalidEndConnection { .. }
+        | ValidationError::UnguardedCycle { .. } => format!("{err:?}"),
+    }
+}
+
 /// Pure mapping from [`DaemonError`] to an HTTP status code and typed [`ApiErrorResponse`].
 #[must_use]
 pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) {
@@ -57,7 +79,7 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
                     errors.len(),
                     errors
                         .iter()
-                        .map(|e| format!("{e:?}"))
+                        .map(format_validation_error)
                         .collect::<Vec<_>>()
                         .join("; ")
                 ),

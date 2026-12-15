@@ -1,13 +1,16 @@
 import type {
+  AgentOverride,
   ApiErrorResponse,
   AssetHandle,
   AssetKind,
   Blake3Hash,
   BreakReason,
   CancelRunResponse,
+  ContextMode,
   DataPredicate,
   EdgeInteraction,
   EdgeKind,
+  EnvChanges,
   FlowEdge,
   FlowGateRole,
   FlowGraph,
@@ -37,6 +40,7 @@ import type {
   RunId,
   RunStatus,
   RunSummary,
+  ScratchFile,
   StartRunRequest,
   StartRunResponse,
   TokenUsage,
@@ -44,6 +48,12 @@ import type {
   Value,
 } from '@prometheon/contracts';
 import type { WebSocketConnectionState } from './runTelemetryStore';
+import {
+  parseHarnessId,
+  parseInvocationBudgets,
+  parseNullableEffortId,
+  parseToolPermissions,
+} from './spec002ApiClient';
 
 export interface RunEventHandlers {
   readonly onEvent: (event: RunEvent) => void;
@@ -446,6 +456,88 @@ export function parseLoopPolicy(value: unknown, field: string): LoopPolicy {
   };
 }
 
+function parseNullableContextMode(
+  value: unknown,
+  field: string,
+): ContextMode | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new Error(`Invalid ContextMode for ${field}`);
+  }
+  switch (value) {
+    case 'fresh':
+    case 'resume':
+      return value;
+    default:
+      throw new Error(`Invalid ContextMode for ${field}`);
+  }
+}
+
+export function parseAgentOverride(
+  value: unknown,
+  field: string,
+): AgentOverride {
+  const rec = expectRecord(value, field);
+  return {
+    model: expectNullableString(rec.model, `${field}.model`),
+    effort: parseNullableEffortId(rec.effort, `${field}.effort`),
+    system_prompt: expectNullableString(
+      rec.system_prompt,
+      `${field}.system_prompt`,
+    ),
+    main_prompt: expectNullableString(rec.main_prompt, `${field}.main_prompt`),
+    tools:
+      rec.tools === undefined || rec.tools === null
+        ? null
+        : parseToolPermissions(rec.tools, `${field}.tools`),
+    budgets:
+      rec.budgets === undefined || rec.budgets === null
+        ? null
+        : parseInvocationBudgets(rec.budgets, `${field}.budgets`),
+    fallback_models:
+      rec.fallback_models === undefined || rec.fallback_models === null
+        ? null
+        : expectStringArray(rec.fallback_models, `${field}.fallback_models`),
+    context_mode: parseNullableContextMode(
+      rec.context_mode,
+      `${field}.context_mode`,
+    ),
+    env_names:
+      rec.env_names === undefined || rec.env_names === null
+        ? null
+        : expectStringArray(rec.env_names, `${field}.env_names`),
+  };
+}
+
+function parseEnvChanges(value: unknown, field: string): EnvChanges {
+  const rec = expectRecord(value, field);
+  const out: EnvChanges = {};
+  if (rec.set !== undefined && rec.set !== null) {
+    const setRec = expectRecord(rec.set, `${field}.set`);
+    const setMap: Record<string, string> = {};
+    for (const [k, v] of Object.entries(setRec)) {
+      if (v !== undefined) {
+        setMap[k] = expectString(v, `${field}.set.${k}`);
+      }
+    }
+    out.set = setMap;
+  }
+  if (rec.remove !== undefined && rec.remove !== null) {
+    out.remove = expectStringArray(rec.remove, `${field}.remove`);
+  }
+  return out;
+}
+
+function parseScratchFile(value: unknown, field: string): ScratchFile {
+  const rec = expectRecord(value, field);
+  return {
+    relative_path: expectString(rec.relative_path, `${field}.relative_path`),
+    contents: expectString(rec.contents, `${field}.contents`),
+  };
+}
+
 function parseNodeKind(value: unknown, field: string): NodeKind {
   const rec = expectRecord(value, field);
   if (Object.hasOwn(rec, 'Start')) {
@@ -459,6 +551,28 @@ function parseNodeKind(value: unknown, field: string): NodeKind {
     return {
       Input: {
         value: parseFlowValue(payload.value, `${field}.Input.value`),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'Agent')) {
+    const payload = expectRecord(rec.Agent, `${field}.Agent`);
+    return {
+      Agent: {
+        agent_id: expectNullableString(
+          payload.agent_id,
+          `${field}.Agent.agent_id`,
+        ),
+        overrides:
+          payload.overrides === undefined || payload.overrides === null
+            ? null
+            : parseAgentOverride(payload.overrides, `${field}.Agent.overrides`),
+        output_globs:
+          payload.output_globs === undefined || payload.output_globs === null
+            ? []
+            : expectStringArray(
+                payload.output_globs,
+                `${field}.Agent.output_globs`,
+              ),
       },
     };
   }
@@ -479,6 +593,49 @@ function parseNodeKind(value: unknown, field: string): NodeKind {
           payload.output_globs,
           `${field}.Harness.output_globs`,
         ),
+        ...(payload.harness_id !== undefined
+          ? {
+              harness_id:
+                payload.harness_id === null
+                  ? null
+                  : parseHarnessId(
+                      payload.harness_id,
+                      `${field}.Harness.harness_id`,
+                    ),
+            }
+          : {}),
+        ...(payload.env !== undefined
+          ? {
+              env:
+                payload.env === null
+                  ? null
+                  : parseEnvChanges(payload.env, `${field}.Harness.env`),
+            }
+          : {}),
+        ...(payload.scratch_files !== undefined
+          ? {
+              scratch_files:
+                payload.scratch_files === null
+                  ? null
+                  : expectArray(
+                      payload.scratch_files,
+                      `${field}.Harness.scratch_files`,
+                    ).map((item, idx) =>
+                      parseScratchFile(
+                        item,
+                        `${field}.Harness.scratch_files[${String(idx)}]`,
+                      ),
+                    ),
+            }
+          : {}),
+        ...(payload.stdin !== undefined
+          ? {
+              stdin: expectNullableString(
+                payload.stdin,
+                `${field}.Harness.stdin`,
+              ),
+            }
+          : {}),
       },
     };
   }
@@ -920,6 +1077,48 @@ function parseValidationError(value: unknown, field: string): ValidationError {
     return {
       UnguardedCycle: {
         nodes: expectStringArray(payload.nodes, `${field}.UnguardedCycle.nodes`),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'AgentNotChosen')) {
+    const payload = expectRecord(rec.AgentNotChosen, `${field}.AgentNotChosen`);
+    return {
+      AgentNotChosen: {
+        node_id: expectString(payload.node_id, `${field}.AgentNotChosen.node_id`),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'UnknownAgent')) {
+    const payload = expectRecord(rec.UnknownAgent, `${field}.UnknownAgent`);
+    return {
+      UnknownAgent: {
+        node_id: expectString(payload.node_id, `${field}.UnknownAgent.node_id`),
+        agent_id: expectString(
+          payload.agent_id,
+          `${field}.UnknownAgent.agent_id`,
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'AgentNotRunnable')) {
+    const payload = expectRecord(
+      rec.AgentNotRunnable,
+      `${field}.AgentNotRunnable`,
+    );
+    return {
+      AgentNotRunnable: {
+        node_id: expectString(
+          payload.node_id,
+          `${field}.AgentNotRunnable.node_id`,
+        ),
+        agent_id: expectString(
+          payload.agent_id,
+          `${field}.AgentNotRunnable.agent_id`,
+        ),
+        reason: expectString(
+          payload.reason,
+          `${field}.AgentNotRunnable.reason`,
+        ),
       },
     };
   }

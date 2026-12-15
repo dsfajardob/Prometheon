@@ -620,12 +620,20 @@ async fn put_flow(
         graph.id = path_flow_id;
     }
 
+    graph = flow_engine::authored_graph(graph);
+
     if let Err(errors) = validate_flow(&graph) {
         return Err(DaemonError::Validation(errors));
     }
 
     state.db.upsert_flow(&graph).await?;
-    let _ = sync_flow_config_file_on_disk(&state.data_dir, &graph).await?;
+    if !graph
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, flow_contracts::NodeKind::Harness { .. }))
+    {
+        let _ = sync_flow_config_file_on_disk(&state.data_dir, &graph).await?;
+    }
     Ok(Json(graph))
 }
 

@@ -49,7 +49,9 @@ const ISOLATED_GIT_ENV_KEYS: [&str; 6] = [
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-struct StubDetector;
+struct StubDetector {
+    bin_dir: PathBuf,
+}
 
 #[async_trait]
 impl CliProviderDetector for StubDetector {
@@ -57,17 +59,18 @@ impl CliProviderDetector for StubDetector {
         DefaultHarnessRegistry::default()
             .descriptors()
             .into_iter()
-            .map(|desc| DetectedProvider {
-                id: desc.harness_id,
-                display_name: desc.display_name,
-                binary_name: desc.binary_name.clone(),
-                installed: true,
-                version: Some("1.0.0-fake".to_owned()),
-                resolved_path: Some(PathBuf::from(format!(
-                    "/usr/local/bin/{}",
-                    desc.binary_name
-                ))),
-                catalog_models: Vec::new(),
+            .map(|desc| {
+                let ext = if cfg!(windows) { ".cmd" } else { "" };
+                let bin_path = self.bin_dir.join(format!("{}{ext}", desc.binary_name));
+                DetectedProvider {
+                    id: desc.harness_id,
+                    display_name: desc.display_name,
+                    binary_name: desc.binary_name,
+                    installed: true,
+                    version: Some("1.0.0-fake".to_owned()),
+                    resolved_path: Some(bin_path),
+                    catalog_models: Vec::new(),
+                }
             })
             .collect()
     }
@@ -77,19 +80,35 @@ fn nz(value: u32) -> NonZeroU32 {
     NonZeroU32::new(value).unwrap_or(NonZeroU32::MIN)
 }
 
-fn fake_harness_bin() -> TestResult<String> {
+fn install_stub_cli_shims(bin_dir: &Path) -> TestResult {
+    std::fs::create_dir_all(bin_dir)?;
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let script_name = if cfg!(windows) {
-        "fake-harness.cmd"
-    } else {
-        "fake-harness"
-    };
-    let path = manifest_dir.join("../../tests/fixtures").join(script_name);
-    let canonical = std::fs::canonicalize(&path)?;
-    canonical
-        .to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| "fake-harness path is not valid UTF-8".into())
+    let fixture =
+        std::fs::canonicalize(manifest_dir.join("../../tests/fixtures/fake-cli-provider.mjs"))?;
+    let fixture_str = fixture.to_string_lossy();
+    for desc in DefaultHarnessRegistry::default().descriptors() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let shim_path = bin_dir.join(&desc.binary_name);
+            let script = format!(
+                "#!/usr/bin/env sh\nexec node '{fixture_str}' --provider '{}' --deliverable deliverable.txt --tokens-in 25 --tokens-out 10 \"$@\"\n",
+                desc.binary_name
+            );
+            std::fs::write(&shim_path, script)?;
+            std::fs::set_permissions(&shim_path, std::fs::Permissions::from_mode(0o755))?;
+        }
+        #[cfg(windows)]
+        {
+            let shim_path = bin_dir.join(format!("{}.cmd", desc.binary_name));
+            let script = format!(
+                "@node \"{fixture_str}\" --provider {} --deliverable deliverable.txt --tokens-in 25 --tokens-out 10 %*\r\n",
+                desc.binary_name
+            );
+            std::fs::write(&shim_path, script)?;
+        }
+    }
+    Ok(())
 }
 
 async fn run_git(cwd: &Path, args: &[&str]) -> TestResult {
@@ -180,7 +199,7 @@ async fn send_json<T: DeserializeOwned>(
     Ok((status, parsed))
 }
 
-fn make_custom_flow_json(flow_id: &str, repo_root: &Path, fake_bin: &str) -> serde_json::Value {
+fn make_custom_flow_json(flow_id: &str, repo_root: &Path, _fake_bin: &str) -> serde_json::Value {
     serde_json::json!({
         "schema_version": 1,
         "flow_id": flow_id,
@@ -247,14 +266,10 @@ fn make_custom_flow_json(flow_id: &str, repo_root: &Path, fake_bin: &str) -> ser
                 "agent_id": "agt_custom_planner",
                 "agent_name": "Custom Planner",
                 "agent_role": "Wave Planner",
-                "cli_bin": fake_bin,
-                "args_template": [
-                    "--tokens-in", "20",
-                    "--tokens-out", "10",
-                    "--prompt", "{{prompt}}"
-                ],
-                "prompt_template": "Plan work for repository",
                 "output_kind": "Cards",
+                "overrides": {
+                    "main_prompt": "Plan work for repository"
+                },
                 "turn_id": "turn_1_plan",
                 "round_id": "round_1",
                 "parent_loop_id": null,
@@ -269,14 +284,10 @@ fn make_custom_flow_json(flow_id: &str, repo_root: &Path, fake_bin: &str) -> ser
                 "agent_id": "agt_starter_backend",
                 "agent_name": "Backend Dev",
                 "agent_role": "Backend Engineer",
-                "cli_bin": fake_bin,
-                "args_template": [
-                    "--tokens-in", "30",
-                    "--tokens-out", "15",
-                    "--edit", "deliverable.txt"
-                ],
-                "prompt_template": "Build planned slice",
                 "output_kind": "Code",
+                "overrides": {
+                    "main_prompt": "Build planned slice"
+                },
                 "turn_id": "turn_2_build",
                 "round_id": "round_1",
                 "parent_loop_id": null,
@@ -373,8 +384,10 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
     let tmp = TempDir::new()?;
     let data_dir = tmp.path().join("flow-data");
     let repo_dir = tmp.path().join("repo");
+    let bin_dir = tmp.path().join("fake-cli-bin");
     init_git_repo(&repo_dir).await?;
-    let fake_bin = fake_harness_bin()?;
+    install_stub_cli_shims(&bin_dir)?;
+    let fake_bin = String::new();
 
     // Drop a brand-new declarative agent JSON and declarative flow JSON onto disk BEFORE daemon boot.
     let custom_agent_cfg = make_custom_agent_config("agt_custom_planner", "Custom Planner");
@@ -411,7 +424,7 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
             static_dir: None,
             allowed_origins: Vec::new(),
         },
-        Arc::new(StubDetector),
+        Arc::new(StubDetector { bin_dir }),
     )
     .await?;
 
@@ -475,8 +488,11 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
     assert_eq!(export_imported_status, StatusCode::OK);
     assert_eq!(exported_imported, imported_flow_expected);
 
-    // 4. Execute flw_custom_factory end-to-end and verify Start + Input + 2 Harness nodes succeed,
-    // while `node-end` is NEVER present in final_details.nodes.
+    // 4. Seed default starter agents (agt_starter_backend) and execute flw_custom_factory end-to-end;
+    // verify Start + Input + 2 Agent->Harness nodes succeed, while `node-end` is NEVER present in final_details.nodes.
+    let (seed_status, _): (_, Vec<AgentProfile>) =
+        send_json(&daemon, Method::POST, "/api/agents/seed-defaults", None).await?;
+    assert_eq!(seed_status, StatusCode::OK);
     let (run_status, started): (_, StartRunResponse) = send_json(
         &daemon,
         Method::POST,
@@ -510,7 +526,7 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
 
     assert_eq!(final_details.summary.status, RunStatus::Succeeded);
     assert_eq!(final_details.summary.total_tokens.input_tokens, 50);
-    assert_eq!(final_details.summary.total_tokens.output_tokens, 25);
+    assert_eq!(final_details.summary.total_tokens.output_tokens, 20);
 
     for expected_node in [
         "node-start",
@@ -544,7 +560,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
     let data_dir = tmp.path().join("flow-data");
     let repo_dir = tmp.path().join("repo");
     tokio::fs::create_dir_all(&repo_dir).await?;
-    let fake_bin = fake_harness_bin()?;
+    let fake_bin = String::new();
 
     let daemon = start_daemon(DaemonConfig {
         data_dir,

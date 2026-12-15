@@ -17,6 +17,7 @@ impl NodeExecutor for InputExecutor {
             NodeKind::Input { value } => value,
             NodeKind::Start {}
             | NodeKind::End {}
+            | NodeKind::Agent { .. }
             | NodeKind::Harness { .. }
             | NodeKind::LoopController { .. } => {
                 return Err(ContractError::InvalidInput(format!(

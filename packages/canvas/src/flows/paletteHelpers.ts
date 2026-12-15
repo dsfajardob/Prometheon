@@ -19,6 +19,8 @@ function getPaletteNodePrefix(kind: FlowPaletteNodeKind): string {
       return 'end';
     case 'Input':
       return 'input';
+    case 'Agent':
+      return 'agent';
     case 'Harness':
       return 'harness';
     case 'LoopController':
@@ -35,11 +37,12 @@ function toBaseNodeKindTag(kind: FlowPaletteNodeKind): NodeKindTag {
     case 'Start':
     case 'End':
     case 'Input':
+    case 'Agent':
     case 'Harness':
     case 'LoopController':
       return kind;
     case 'AutoGate':
-      return 'Harness';
+      return 'Agent';
     default:
       return kind satisfies never;
   }
@@ -128,6 +131,7 @@ function isFlowPaletteNodeKind(value: unknown): value is FlowPaletteNodeKind {
     value === 'Start' ||
     value === 'End' ||
     value === 'Input' ||
+    value === 'Agent' ||
     value === 'Harness' ||
     value === 'LoopController' ||
     value === 'AutoGate'

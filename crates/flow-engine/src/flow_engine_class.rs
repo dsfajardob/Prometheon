@@ -124,7 +124,11 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
         }
     }
 
-    fn extract_config_file(&self, graph: &FlowGraph, is_template: bool) -> FlowConfigFile {
+    fn extract_config_file(
+        &self,
+        graph: &FlowGraph,
+        is_template: bool,
+    ) -> ContractResult<FlowConfigFile> {
         let mut start_node: Option<FlowEndpointNodeDef> = None;
         let mut end_node: Option<FlowEndpointNodeDef> = None;
         let mut inputs = Vec::new();
@@ -165,25 +169,21 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                         position: node.position,
                     });
                 }
-                NodeKind::Harness {
-                    cli_bin,
-                    args_template,
-                    prompt_template,
+                NodeKind::Agent {
+                    agent_id,
+                    overrides,
                     output_globs,
                 } => {
                     agents.push(FlowAgentBindingDef {
                         node_id: node.id.clone(),
                         label: node.label.clone(),
-                        agent_id: ui_meta.and_then(|meta| meta.agent_id.clone()),
+                        agent_id: agent_id.clone(),
                         agent_name: ui_meta
                             .and_then(|meta| meta.agent_name.clone())
                             .unwrap_or_else(|| node.label.clone()),
                         agent_role: ui_meta
                             .and_then(|meta| meta.agent_role.clone())
                             .unwrap_or_else(|| "Agent".to_owned()),
-                        cli_bin: cli_bin.clone(),
-                        args_template: args_template.clone(),
-                        prompt_template: prompt_template.clone(),
                         output_kind: ui_meta
                             .and_then(|meta| meta.agent_output_kind)
                             .unwrap_or(OutputKind::Any),
@@ -199,8 +199,14 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                             Some(output_globs.clone())
                         },
                         position: node.position,
-                        overrides: None,
+                        overrides: overrides.clone(),
                     });
+                }
+                NodeKind::Harness { .. } => {
+                    return Err(ContractError::InvalidInput(format!(
+                        "cannot extract FlowConfigFile: node '{}' ('{}') is a raw Harness node",
+                        node.id, node.label
+                    )));
                 }
                 NodeKind::LoopController { policy } => {
                     loops.push(FlowLoopBindingDef {
@@ -240,6 +246,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 NodeKind::End {} => Some(&node.id),
                 NodeKind::Start {}
                 | NodeKind::Input { .. }
+                | NodeKind::Agent { .. }
                 | NodeKind::Harness { .. }
                 | NodeKind::LoopController { .. } => None,
             })
@@ -264,7 +271,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
 
         let graph_ui = graph.ui_meta.as_ref();
 
-        FlowConfigFile {
+        Ok(FlowConfigFile {
             schema_version: 1,
             flow_id: graph.id.clone(),
             name: graph.name.clone(),
@@ -282,8 +289,9 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             agents,
             loops,
             connections,
-            settings: None, sort_index: None,
-        }
+            settings: None,
+            sort_index: None,
+        })
     }
 
     fn compile_config_to_graph(&self, config: &FlowConfigFile) -> ContractResult<FlowGraph> {
@@ -346,10 +354,9 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
         }
 
         for agent in &config.agents {
-            let kind = NodeKind::Harness {
-                cli_bin: agent.cli_bin.clone(),
-                args_template: agent.args_template.clone(),
-                prompt_template: agent.prompt_template.clone(),
+            let kind = NodeKind::Agent {
+                agent_id: agent.agent_id.clone(),
+                overrides: agent.overrides.clone(),
                 output_globs: agent.output_globs.clone().unwrap_or_default(),
             };
             let (inputs, outputs) = default_ports_for_kind(&kind);
@@ -366,7 +373,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                     parent_loop_id: agent.parent_loop_id.clone(),
                     gate_role: agent.gate_role,
                     consult_agent_names: agent.consult_agent_names.clone(),
-                    agent_id: agent.agent_id.clone(),
+                    agent_id: None,
                     agent_name: Some(agent.agent_name.clone()),
                     agent_role: Some(agent.agent_role.clone()),
                     agent_output_kind: Some(agent.output_kind),
@@ -448,10 +455,11 @@ mod tests {
 
     use async_trait::async_trait;
     use flow_contracts::{
-        AgentId, AssetHandle, AssetKind, AssetStore, Blake3Hash, EdgeInteraction, EdgeKind,
-        FlowEdge, FlowGateRole, FlowId, FlowRoundDef, FlowTurnDef, GitSnapshot, HarnessAdapter,
-        HarnessOutcome, HarnessRequest, LoopPolicy, NodeRunStatus, PortId, QuotaStatus,
-        RawLogChunk, RunId, RunStatus, TokenUsage, WorkspacePaths, WorktreeDriver, ports,
+        AgentId, AgentOverride, AssetHandle, AssetKind, AssetStore, Blake3Hash, EdgeInteraction,
+        EdgeKind, FlowEdge, FlowGateRole, FlowId, FlowRoundDef, FlowTurnDef, GitSnapshot,
+        HarnessAdapter, HarnessOutcome, HarnessRequest, LoopPolicy, NodeRunStatus, PortId,
+        QuotaStatus, RawLogChunk, RunId, RunStatus, TokenUsage, WorkspacePaths, WorktreeDriver,
+        ports,
     };
     use tempfile::TempDir;
     use tokio::sync::mpsc;
@@ -587,10 +595,9 @@ mod tests {
         let engine = default_flow_engine();
         assert_eq!(engine.class_name(), "TurnRoundFlowEngine");
 
-        let harness_kind = NodeKind::Harness {
-            cli_bin: "claude".to_owned(),
-            args_template: Vec::new(),
-            prompt_template: "Run".to_owned(),
+        let harness_kind = NodeKind::Agent {
+            agent_id: Some(AgentId::new("agt_starter_backend")),
+            overrides: None,
             output_globs: Vec::new(),
         };
         let (h_in, h_out) = default_ports_for_kind(&harness_kind);
@@ -636,10 +643,12 @@ mod tests {
             value: FlowValue::Text("hello".to_owned()),
         };
         let (i_in, i_out) = default_ports_for_kind(&in_kind);
-        let agent_kind = NodeKind::Harness {
-            cli_bin: "claude".to_owned(),
-            args_template: vec!["--model".to_owned(), "claude-sonnet-4-6".to_owned()],
-            prompt_template: "{{prompt}}".to_owned(),
+        let agent_kind = NodeKind::Agent {
+            agent_id: Some(AgentId::new("agt_starter_backend")),
+            overrides: Some(AgentOverride {
+                main_prompt: Some("Step-specific task".to_owned()),
+                ..AgentOverride::default()
+            }),
             output_globs: Vec::new(),
         };
         let (a_in, a_out) = default_ports_for_kind(&agent_kind);
@@ -711,7 +720,7 @@ mod tests {
                         parent_loop_id: Some(NodeId::from("node_loop")),
                         gate_role: Some(FlowGateRole::AutoDecision),
                         consult_agent_names: Some(vec!["QA".to_owned()]),
-                        agent_id: Some(AgentId::new("agt_starter_backend")),
+                        agent_id: None,
                         agent_name: Some("Backend Dev".to_owned()),
                         agent_role: Some("Backend Engineer".to_owned()),
                         agent_output_kind: Some(OutputKind::Code),
@@ -793,18 +802,43 @@ mod tests {
             }),
         };
 
-        let config = engine.extract_config_file(&original, true);
+        let config = engine.extract_config_file(&original, true)?;
         assert_eq!(config.schema_version, 1);
         assert_eq!(config.engine_class, "TurnRoundFlowEngine");
         assert_eq!(config.rounds.len(), 1);
         assert_eq!(config.turns.len(), 1);
         assert_eq!(config.inputs.len(), 1);
         assert_eq!(config.agents.len(), 1);
+        assert_eq!(
+            config.agents[0]
+                .overrides
+                .as_ref()
+                .and_then(|o| o.main_prompt.as_deref()),
+            Some("Step-specific task")
+        );
         assert_eq!(config.loops.len(), 1);
         assert_eq!(config.connections.len(), 4);
 
         let compiled = engine.compile_config_to_graph(&config)?;
         assert_eq!(compiled, original);
+
+        // Extracting a graph containing a raw Harness node fails naming the node.
+        let mut raw_harness_graph = original.clone();
+        raw_harness_graph.nodes[3].kind = NodeKind::Harness {
+            cli_bin: "claude".to_owned(),
+            args_template: Vec::new(),
+            prompt_template: "raw".to_owned(),
+            output_globs: Vec::new(),
+            harness_id: None,
+            env: None,
+            scratch_files: None,
+            stdin: None,
+        };
+        let raw_err = engine.extract_config_file(&raw_harness_graph, false);
+        assert!(matches!(
+            raw_err,
+            Err(ContractError::InvalidInput(msg)) if msg.contains("node_dev")
+        ));
 
         // Legacy End connections in either FlowGraph or FlowConfigFile are stripped automatically.
         let mut legacy_graph = original.clone();
@@ -817,7 +851,7 @@ mod tests {
             kind: EdgeKind::Forward,
             interaction: Some(EdgeInteraction::OutputHandoff),
         });
-        let extracted_legacy = engine.extract_config_file(&legacy_graph, true);
+        let extracted_legacy = engine.extract_config_file(&legacy_graph, true)?;
         assert_eq!(extracted_legacy.connections.len(), 4);
 
         let mut legacy_config = config.clone();
@@ -887,12 +921,9 @@ mod tests {
             agents: vec![FlowAgentBindingDef {
                 node_id: NodeId::from("node_agent"),
                 label: "Worker".to_owned(),
-                agent_id: None,
+                agent_id: Some(AgentId::new("agt_worker")),
                 agent_name: "Worker".to_owned(),
                 agent_role: "Worker".to_owned(),
-                cli_bin: "fake".to_owned(),
-                args_template: Vec::new(),
-                prompt_template: "hello".to_owned(),
                 output_kind: OutputKind::Text,
                 turn_id: Some("turn_1".to_owned()),
                 round_id: Some("round_1".to_owned()),
@@ -916,7 +947,17 @@ mod tests {
             settings: None, sort_index: None,
         };
 
-        let graph = engine.compile_config_to_graph(&config)?;
+        let mut graph = engine.compile_config_to_graph(&config)?;
+        graph.nodes[1].kind = NodeKind::Harness {
+            cli_bin: "fake".to_owned(),
+            args_template: Vec::new(),
+            prompt_template: "hello".to_owned(),
+            output_globs: Vec::new(),
+            harness_id: None,
+            env: None,
+            scratch_files: None,
+            stdin: None,
+        };
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig { max_concurrency: 2 },

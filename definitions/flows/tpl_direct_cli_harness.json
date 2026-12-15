@@ -75,12 +75,6 @@
       "agent_id": "agt_cli_antigravity",
       "agent_name": "Antigravity",
       "agent_role": "CLI Harness",
-      "cli_bin": "agy",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "{{prompt}}",
       "output_kind": "Any",
       "turn_id": "turn_1_exec",
       "round_id": null,

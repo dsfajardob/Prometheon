@@ -652,7 +652,11 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     const droppedResearcher = useFlowGraphStore
       .getState()
-      .nodes.find((node) => node.ui_meta?.agent_id === 'agt_starter_researcher');
+      .nodes.find(
+        (node) =>
+          'Agent' in node.kind &&
+          node.kind.Agent.agent_id === 'agt_starter_researcher',
+      );
     expect(droppedResearcher).toBeDefined();
     expect(droppedResearcher?.ui_meta?.turn_id).toBe('turn_1_spec');
 
@@ -1385,10 +1389,8 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
           agent_id: 'agt_starter_architect',
           agent_name: 'Architect',
           agent_role: 'System Architect',
-          cli_bin: 'claude',
-          args_template: ['--prompt', '{{prompt}}'],
-          prompt_template: 'Audit module boundaries.',
           output_kind: 'Text',
+          overrides: { main_prompt: 'Audit module boundaries.' },
           turn_id: 'turn_1_arch',
           round_id: 'round_1',
           parent_loop_id: null,
@@ -1403,10 +1405,10 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
           agent_id: 'agt_starter_qa',
           agent_name: 'QA',
           agent_role: 'Quality Assurance',
-          cli_bin: 'claude',
-          args_template: ['--prompt', '{{prompt}}'],
-          prompt_template: 'Verify architecture and emit verdict.',
           output_kind: 'Verdict',
+          overrides: {
+            main_prompt: 'Verify architecture and emit verdict.',
+          },
           turn_id: 'turn_2_qa',
           round_id: 'round_1',
           parent_loop_id: null,
@@ -1470,7 +1472,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
         index === 0
           ? {
               ...agent,
-              prompt_template: 'Use sk-ant-api03-secret12345 to authenticate.',
+              overrides: {
+                main_prompt: 'Use sk-ant-api03-secret12345 to authenticate.',
+              },
             }
           : agent,
       ),
@@ -2099,7 +2103,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     // Port compatibility checks: self-loop false, End node false, Text -> Prompt true, Text -> Workspace false
     const allNodes = useFlowGraphStore.getState().nodes;
-    const harnessNodes = allNodes.filter((n) => 'Harness' in n.kind);
+    const harnessNodes = allNodes.filter(
+      (n) => 'Agent' in n.kind || 'Harness' in n.kind,
+    );
     const firstHarness = harnessNodes[0];
     const secondHarness = harnessNodes[1];
     expect(firstHarness).toBeDefined();

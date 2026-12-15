@@ -1,6 +1,7 @@
 import {
   CANONICAL_PORTS,
   createDefaultPortsForKind,
+  getFlowNodeAgentId,
   getNodeKindTag,
   getOutputContractKind,
   isPortCompatible,
@@ -20,7 +21,6 @@ import type {
   PortSpec,
   ValidationError,
 } from '@prometheon/contracts';
-import { getHarnessClass } from './harnessClasses';
 import { formatValidationError, validateFlowGraph } from './validation';
 
 export interface LostConfigWarning {
@@ -130,40 +130,14 @@ function buildAgentReplacementNode(
   targetNode: FlowNode,
   agent: AgentProfile,
 ): { readonly node: FlowNode; readonly outputKind: OutputKind } {
-  let cliBin: string;
-  let argsTemplate: string[];
-  let promptTemplate: string;
-
-  if (agent.runtime.runtime_kind === 'cli_harness') {
-    const harness = getHarnessClass(agent.runtime.provider);
-    cliBin = harness?.binaryName ?? '';
-    argsTemplate =
-      harness?.buildInvocationArgs({
-        model: agent.runtime.model,
-        effort: agent.runtime.effort ?? null,
-        systemPrompt: agent.runtime.system_prompt,
-        mainPrompt: agent.runtime.main_prompt,
-        capabilities: agent.ui_meta?.capabilities ?? undefined,
-      }) ?? [];
-    promptTemplate =
-      agent.runtime.main_prompt.trim().length > 0
-        ? agent.runtime.main_prompt
-        : '{{prompt}}';
-  } else {
-    cliBin = 'uv';
-    argsTemplate = ['run', agent.runtime.source_path];
-    promptTemplate = '{{prompt}}';
-  }
-
   const outputGlobs =
     agent.output_contract.kind === 'text'
       ? [...agent.output_contract.expected_files]
       : [];
   const kind: NodeKind = {
-    Harness: {
-      cli_bin: cliBin,
-      args_template: argsTemplate,
-      prompt_template: promptTemplate,
+    Agent: {
+      agent_id: agent.id,
+      overrides: null,
       output_globs: outputGlobs,
     },
   };
@@ -187,7 +161,7 @@ function buildAgentReplacementNode(
         targetNode.ui_meta.consult_agent_names !== null
           ? [...targetNode.ui_meta.consult_agent_names]
           : null,
-      agent_id: agent.id,
+      agent_id: null,
       agent_name: agent.name,
       agent_role: agent.role,
       agent_output_kind: outputKind,
@@ -423,6 +397,15 @@ function isErrorForReplacedNodeOrEdges(
   if ('UnguardedCycle' in error) {
     return error.UnguardedCycle.nodes.includes(nodeId);
   }
+  if ('AgentNotChosen' in error) {
+    return error.AgentNotChosen.node_id === nodeId;
+  }
+  if ('UnknownAgent' in error) {
+    return error.UnknownAgent.node_id === nodeId;
+  }
+  if ('AgentNotRunnable' in error) {
+    return error.AgentNotRunnable.node_id === nodeId;
+  }
   return error satisfies never;
 }
 
@@ -462,6 +445,53 @@ function computeLostConfigWarnings(
 ): readonly LostConfigWarning[] {
   const warnings: LostConfigWarning[] = [];
 
+  if ('Agent' in targetNode.kind) {
+    const customPrompt =
+      targetNode.kind.Agent.overrides?.main_prompt?.trim() ?? '';
+    const isDefaultPrompt =
+      customPrompt.length === 0 || customPrompt === '{{prompt}}';
+    if (!isDefaultPrompt) {
+      const nextPrompt =
+        'Agent' in replacementNode.kind
+          ? (replacementNode.kind.Agent.overrides?.main_prompt?.trim() ?? null)
+          : null;
+      if (nextPrompt !== customPrompt) {
+        warnings.push({
+          field: 'prompt_template',
+          summary:
+            'Custom node prompt template will be replaced by the new selection.',
+        });
+      }
+    }
+
+    const oldGlobs = targetNode.kind.Agent.output_globs;
+    if (oldGlobs.length > 0) {
+      const newGlobs =
+        'Agent' in replacementNode.kind
+          ? replacementNode.kind.Agent.output_globs
+          : 'Harness' in replacementNode.kind
+            ? replacementNode.kind.Harness.output_globs
+            : [];
+      const globsEqual =
+        oldGlobs.length === newGlobs.length &&
+        oldGlobs.every((g, idx) => g === newGlobs[idx]);
+      if (!globsEqual) {
+        warnings.push({
+          field: 'output_globs',
+          summary: `Output globs (${oldGlobs.join(', ')}) will be replaced.`,
+        });
+      }
+    }
+
+    const gateRole = targetNode.ui_meta?.gate_role ?? null;
+    if (gateRole !== null) {
+      warnings.push({
+        field: 'gate_role',
+        summary: `Gate role "${gateRole}" will be removed.`,
+      });
+    }
+  }
+
   if ('Harness' in targetNode.kind) {
     const customPrompt = targetNode.kind.Harness.prompt_template.trim();
     const isDefaultPrompt = customPrompt.length === 0 || customPrompt === '{{prompt}}';
@@ -469,7 +499,9 @@ function computeLostConfigWarnings(
       const nextPrompt =
         'Harness' in replacementNode.kind
           ? replacementNode.kind.Harness.prompt_template.trim()
-          : null;
+          : 'Agent' in replacementNode.kind
+            ? (replacementNode.kind.Agent.overrides?.main_prompt?.trim() ?? null)
+            : null;
       if (nextPrompt !== customPrompt) {
         warnings.push({
           field: 'prompt_template',
@@ -484,7 +516,9 @@ function computeLostConfigWarnings(
       const newGlobs =
         'Harness' in replacementNode.kind
           ? replacementNode.kind.Harness.output_globs
-          : [];
+          : 'Agent' in replacementNode.kind
+            ? replacementNode.kind.Agent.output_globs
+            : [];
       const globsEqual =
         oldGlobs.length === newGlobs.length &&
         oldGlobs.every((g, idx) => g === newGlobs[idx]);
@@ -670,7 +704,7 @@ function evaluateCandidate(params: {
         targetPort.data_type === 'Asset';
       if (
         isAssetSourceOrTarget &&
-        replacementTag === 'Harness' &&
+        (replacementTag === 'Agent' || replacementTag === 'Harness') &&
         outputKind !== 'Asset' &&
         outputKind !== 'Any'
       ) {
@@ -688,7 +722,7 @@ function evaluateCandidate(params: {
         downstreamNode.kind.LoopController.policy.until_data.length > 0
       ) {
         const supportsJsonPredicate =
-          replacementTag === 'Harness' &&
+          (replacementTag === 'Agent' || replacementTag === 'Harness') &&
           isStructuredVerdictOrDataOutput(outputKind);
         if (!supportsJsonPredicate) {
           reasons.push(
@@ -703,7 +737,7 @@ function evaluateCandidate(params: {
         downstreamNode.ui_meta?.gate_role === 'AutoDecision'
       ) {
         const supportsAutoDecision =
-          replacementTag === 'Harness' &&
+          (replacementTag === 'Agent' || replacementTag === 'Harness') &&
           isStructuredVerdictOrDataOutput(outputKind);
         if (!supportsAutoDecision) {
           reasons.push(
@@ -807,8 +841,8 @@ export function evaluateNodeReplacements(params: {
       continue;
     }
     const isSameUnadornedAgent =
-      targetNode.ui_meta?.agent_id === agent.id &&
-      'Harness' in targetNode.kind &&
+      getFlowNodeAgentId(targetNode) === agent.id &&
+      ('Agent' in targetNode.kind || 'Harness' in targetNode.kind) &&
       (targetNode.ui_meta?.gate_role ?? null) === null;
     if (isSameUnadornedAgent) {
       continue;

@@ -342,11 +342,26 @@ pub enum NodeKind {
     Input {
         value: FlowValue,
     },
+    Agent {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<AgentId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        overrides: Option<AgentOverride>,
+        output_globs: Vec<String>,
+    },
     Harness {
         cli_bin: String,
         args_template: Vec<String>,
         prompt_template: String,
         output_globs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        harness_id: Option<HarnessId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        env: Option<EnvChanges>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scratch_files: Option<Vec<ScratchFile>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stdin: Option<String>,
     },
     LoopController {
         policy: LoopPolicy,
@@ -501,9 +516,6 @@ pub struct FlowAgentBindingDef {
     pub agent_id: Option<AgentId>,
     pub agent_name: String,
     pub agent_role: String,
-    pub cli_bin: String,
-    pub args_template: Vec<String>,
-    pub prompt_template: String,
     pub output_kind: OutputKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
@@ -663,6 +675,18 @@ pub enum ValidationError {
     },
     UnguardedCycle {
         nodes: Vec<NodeId>,
+    },
+    AgentNotChosen {
+        node_id: NodeId,
+    },
+    UnknownAgent {
+        node_id: NodeId,
+        agent_id: AgentId,
+    },
+    AgentNotRunnable {
+        node_id: NodeId,
+        agent_id: AgentId,
+        reason: String,
     },
 }
 
@@ -864,7 +888,7 @@ pub fn default_ports_for_kind(kind: &NodeKind) -> (Vec<PortSpec>, Vec<PortSpec>)
                 }],
             )
         }
-        NodeKind::Harness { .. } => (
+        NodeKind::Agent { .. } | NodeKind::Harness { .. } => (
             vec![
                 PortSpec {
                     id: PortId::from(ports::HARNESS_IN_WORKSPACE),

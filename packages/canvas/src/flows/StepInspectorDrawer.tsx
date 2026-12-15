@@ -622,11 +622,40 @@ export function StepInspectorDrawer(
           ) : (
             <div className="space-y-0.5 rounded-md bg-muted/50 p-1">
               {workingMemberNodes.map((member) => {
+                const agentId =
+                  'Agent' in member.kind
+                    ? (member.kind.Agent.agent_id?.trim() ?? '')
+                    : '';
+                const matchedRosterAgent =
+                  agentId.length > 0
+                    ? rosterAgents.find((entry) => entry.id === agentId)
+                    : undefined;
+                const resolvedAgentName =
+                  'Agent' in member.kind
+                    ? agentId.length > 0
+                      ? (matchedRosterAgent?.name ??
+                        member.ui_meta?.agent_name?.trim() ??
+                        agentId)
+                      : 'No agent chosen'
+                    : null;
                 const role =
                   member.ui_meta?.agent_role?.trim() ||
-                  ('Input' in member.kind ? 'Input' : 'CLI Harness');
+                  matchedRosterAgent?.role ||
+                  ('Input' in member.kind
+                    ? 'Input'
+                    : 'Agent' in member.kind
+                      ? 'Agent'
+                      : 'CLI Harness');
                 const cli =
                   'Harness' in member.kind ? member.kind.Harness.cli_bin : null;
+                const subtitleText =
+                  resolvedAgentName !== null
+                    ? resolvedAgentName === 'No agent chosen'
+                      ? `${role} · No agent chosen`
+                      : `${resolvedAgentName} · ${role}`
+                    : cli !== null
+                      ? `${role} · ${cli}`
+                      : role;
                 const outKind = member.ui_meta?.agent_output_kind ?? 'Any';
                 return (
                   <button
@@ -648,7 +677,7 @@ export function StepInspectorDrawer(
                           {member.label}
                         </span>
                         <span className="block truncate text-[10.5px] text-muted-foreground">
-                          {cli !== null ? `${role} · ${cli}` : role}
+                          {subtitleText}
                         </span>
                       </span>
                     </span>

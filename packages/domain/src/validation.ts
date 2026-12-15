@@ -264,6 +264,13 @@ function isErrorForProposedEdge(
       error.UnguardedCycle.nodes.includes(edge.target_node)
     );
   }
+  if (
+    'AgentNotChosen' in error ||
+    'UnknownAgent' in error ||
+    'AgentNotRunnable' in error
+  ) {
+    return false;
+  }
   return error satisfies never;
 }
 
@@ -280,7 +287,19 @@ export function validateProposedEdge(
   );
 }
 
-export function formatValidationError(error: ValidationError): string {
+export function formatValidationError(error: ValidationError): string;
+export function formatValidationError(
+  error: ValidationError,
+  graph: FlowGraph | null | undefined,
+): string;
+export function formatValidationError(
+  error: ValidationError,
+  graphOrIndex?: FlowGraph | null | number,
+): string {
+  const graph =
+    typeof graphOrIndex === 'object' && graphOrIndex !== null
+      ? graphOrIndex
+      : null;
   if ('DuplicateNodeId' in error) {
     return `Duplicate node ID "${error.DuplicateNodeId.node_id}".`;
   }
@@ -305,6 +324,23 @@ export function formatValidationError(error: ValidationError): string {
   }
   if ('UnguardedCycle' in error) {
     return `Unguarded cycle detected involving nodes: ${error.UnguardedCycle.nodes.join(' -> ')}. Use a LoopController with a LoopBack edge.`;
+  }
+  if ('AgentNotChosen' in error) {
+    const nodeId = error.AgentNotChosen.node_id;
+    const matched = graph?.nodes.find((n) => n.id === nodeId);
+    const label = matched?.label.trim() || nodeId;
+    return `Choose an agent for ${label}`;
+  }
+  if ('UnknownAgent' in error) {
+    return `Agent ${error.UnknownAgent.agent_id} no longer exists`;
+  }
+  if ('AgentNotRunnable' in error) {
+    const { node_id: nodeId, agent_id: agentId, reason } =
+      error.AgentNotRunnable;
+    const matched = graph?.nodes.find((n) => n.id === nodeId);
+    const agentLabel =
+      matched?.ui_meta?.agent_name?.trim() || matched?.label.trim() || agentId;
+    return `${agentLabel} cannot run: ${reason}`;
   }
   return error satisfies never;
 }

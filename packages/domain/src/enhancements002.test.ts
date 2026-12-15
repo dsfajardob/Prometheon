@@ -473,9 +473,6 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
           agent_id: 'agt_backlog_architect',
           agent_name: 'Backlog Architect',
           agent_role: 'Decomposition Planner',
-          cli_bin: 'claude',
-          args_template: ['--prompt', '{{prompt}}'],
-          prompt_template: '{{prompt}}',
           output_kind: 'Cards',
           turn_id: 'turn_1_plan',
           round_id: 'round_1',
@@ -1573,12 +1570,17 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
       .getState()
       .nodes.find((n) => n.id === 'agent-backend-dev');
     expect(replacedNode?.label).toBe('Systems Dev');
-    expect(replacedNode?.ui_meta?.agent_id).toBe('agt_starter_systems');
+    expect(replacedNode?.ui_meta?.agent_id).toBeNull();
+    expect(
+      replacedNode !== undefined &&
+        'Agent' in replacedNode.kind &&
+        replacedNode.kind.Agent.agent_id,
+    ).toBe('agt_starter_systems');
     expect(replacedNode?.ui_meta?.turn_id).toBe('turn_3_impl');
     expect(useFlowGraphStore.getState().validationErrors).toEqual([]);
   });
 
-  it('leaves cli_bin empty when adding or replacing with an agent whose harness id is unknown', () => {
+  it('stores agent_id without cli_bin or args_template when adding or replacing with an agent whose harness id is unknown', () => {
     const registry = createTestPluginRegistry();
     const agents = createStarterAgents(1_700_000_000_000);
     const systems = agents.find((a) => a.id === 'agt_starter_systems');
@@ -1602,10 +1604,10 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
     const addedNode = useFlowGraphStore
       .getState()
       .addAgentProfileNode(unknownHarnessAgent, { x: 420, y: 200 }, 'turn_3_impl');
-    expect('Harness' in addedNode.kind).toBe(true);
-    if ('Harness' in addedNode.kind) {
-      expect(addedNode.kind.Harness.cli_bin).toBe('');
-      expect(addedNode.kind.Harness.args_template).toEqual([]);
+    expect('Agent' in addedNode.kind).toBe(true);
+    if ('Agent' in addedNode.kind) {
+      expect(addedNode.kind.Agent.agent_id).toBe('agt_unknown_harness');
+      expect(addedNode.kind.Agent.overrides).toBeNull();
     }
 
     const swap = useFlowGraphStore
@@ -1620,12 +1622,12 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
     const replacedNode = useFlowGraphStore
       .getState()
       .nodes.find((n) => n.id === 'agent-backend-dev');
-    expect(replacedNode !== undefined && 'Harness' in replacedNode.kind).toBe(
+    expect(replacedNode !== undefined && 'Agent' in replacedNode.kind).toBe(
       true,
     );
-    if (replacedNode !== undefined && 'Harness' in replacedNode.kind) {
-      expect(replacedNode.kind.Harness.cli_bin).toBe('');
-      expect(replacedNode.kind.Harness.args_template).toEqual([]);
+    if (replacedNode !== undefined && 'Agent' in replacedNode.kind) {
+      expect(replacedNode.kind.Agent.agent_id).toBe('agt_unknown_harness');
+      expect(replacedNode.kind.Agent.overrides).toBeNull();
     }
   });
 });

@@ -23,6 +23,7 @@ import type {
   RunHarnessCommandRequest,
 } from '@prometheon/contracts';
 import {
+  parseAgentOverride,
   parseEdgeInteraction,
   parseEdgeKind,
   parseFlowGraph,
@@ -379,21 +380,13 @@ function parseFlowAgentBindingDef(
   const rec = expectRecord(value, field);
   const rawConsults = rec['consult_agent_names'];
   const rawOutputGlobs = rec['output_globs'];
+  const rawOverrides = rec['overrides'];
   return {
     node_id: expectString(rec['node_id'], `${field}.node_id`),
     label: expectString(rec['label'], `${field}.label`),
     agent_id: expectNullableString(rec['agent_id'], `${field}.agent_id`),
     agent_name: expectString(rec['agent_name'], `${field}.agent_name`),
     agent_role: expectString(rec['agent_role'], `${field}.agent_role`),
-    cli_bin: expectString(rec['cli_bin'], `${field}.cli_bin`),
-    args_template: expectStringArray(
-      rec['args_template'],
-      `${field}.args_template`,
-    ),
-    prompt_template: expectString(
-      rec['prompt_template'],
-      `${field}.prompt_template`,
-    ),
     output_kind: parseOutputKind(rec['output_kind'], `${field}.output_kind`),
     turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
     round_id: expectNullableString(rec['round_id'], `${field}.round_id`),
@@ -415,6 +408,14 @@ function parseFlowAgentBindingDef(
             rawOutputGlobs === null
               ? null
               : expectStringArray(rawOutputGlobs, `${field}.output_globs`),
+        }
+      : {}),
+    ...(rawOverrides !== undefined
+      ? {
+          overrides:
+            rawOverrides === null
+              ? null
+              : parseAgentOverride(rawOverrides, `${field}.overrides`),
         }
       : {}),
     position: parseNodePosition(rec['position'], `${field}.position`),
