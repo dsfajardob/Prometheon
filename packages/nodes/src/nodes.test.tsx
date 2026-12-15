@@ -363,7 +363,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     }
   });
 
-  it('updates HarnessNode cli_bin on profile preset click with zero credential inputs', () => {
+  it('updates HarnessNode cli_bin via binary input with zero credential inputs', () => {
     const node = harnessNodePlugin.createDefaultNode('harness_edit', {
       x: 0,
       y: 0,
@@ -376,7 +376,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       return;
     }
 
-    const { container, rerender } = render(
+    const { container } = render(
       <ConfigEditor node={node} onChange={onChange} />,
     );
 
@@ -384,35 +384,12 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       'Inherits local host CLI session — zero credentials stored.',
     );
     expect(container.querySelector('input[type="password"]')).toBeNull();
-    expect(screen.queryByTestId('harness-preset-codex')).toBeNull();
+    expect(container.querySelector('[data-testid^="harness-preset-"]')).toBeNull();
+    expect(container.querySelector('[data-testid^="agent-node-preset-"]')).toBeNull();
 
-    rerender(
-      <ConfigEditor
-        node={node}
-        onChange={onChange}
-        harnessDescriptors={[
-          {
-            provider: 'Codex',
-            class_name: 'CodexHarness',
-            display_name: 'Codex',
-            binary_name: 'codex',
-            capabilities: ['raw-cli'],
-            commands: [],
-          },
-          {
-            provider: 'Hermes',
-            class_name: 'HermesHarness',
-            display_name: 'Hermes',
-            binary_name: 'hermes',
-            capabilities: ['raw-cli'],
-            commands: [],
-          },
-        ]}
-      />,
-    );
-
-    expect(screen.getByTestId('harness-preset-hermes')).toBeDefined();
-    fireEvent.click(screen.getByTestId('harness-preset-codex'));
+    fireEvent.change(screen.getByLabelText('CLI Binary'), {
+      target: { value: 'codex' },
+    });
 
     expect(onChange).toHaveBeenCalledTimes(1);
     const updated = onChange.mock.calls[0]?.[0];
@@ -769,7 +746,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     }
   });
 
-  it('Agent ConfigEditor updates OutputKind, Turn ID, and Agent Preset / Role', () => {
+  it('Agent ConfigEditor updates OutputKind and Turn ID', () => {
     const node = harnessNodePlugin.createDefaultNode('agent_cfg', { x: 0, y: 0 });
     const onChange = vi.fn<(updated: FlowNode) => void>();
     const ConfigEditor = harnessNodePlugin.ConfigEditorComponent;
@@ -779,71 +756,18 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       return;
     }
 
-    render(
-      <ConfigEditor
-        node={node}
-        onChange={onChange}
-        rosterAgents={[
-          {
-            id: 'agt_starter_artist',
-            project_id: null,
-            name: 'Nano Banana Artist',
-            role: 'Visual & Asset Artist',
-            avatar_cas_hash: null,
-            runtime: {
-              runtime_kind: 'cli_harness',
-              provider: 'Antigravity',
-              model: 'gemini-4-carbon',
-              effort: 'high',
-              system_prompt: '',
-              main_prompt: 'Generate visual asset.',
-              tools: {
-                read: true,
-                edit: true,
-                shell: false,
-                web: true,
-                library_item_ids: [],
-              },
-            },
-            output_contract: { kind: 'asset', accepted_mimes: ['image/png'] },
-            budgets: { timeout_secs: 300, max_turns: 12, max_consults: 4 },
-            ui_meta: null,
-            created_at_utc_ms: 1,
-            updated_at_utc_ms: 1,
-          },
-        ]}
-        harnessDescriptors={[
-          {
-            provider: 'Antigravity',
-            class_name: 'AntigravityHarness',
-            display_name: 'Antigravity',
-            binary_name: 'agy',
-            capabilities: ['raw-cli'],
-            commands: [],
-          },
-        ]}
-      />,
-    );
-
-    fireEvent.click(screen.getByTestId('agent-node-preset-agt_starter_artist'));
-    const presetUpdated = onChange.mock.calls[0]?.[0];
-    expect(presetUpdated?.label).toBe('Nano Banana Artist');
-    expect(presetUpdated?.ui_meta?.agent_id).toBe('agt_starter_artist');
-    expect(presetUpdated?.ui_meta?.agent_output_kind).toBe('Asset');
-    if (presetUpdated !== undefined && 'Harness' in presetUpdated.kind) {
-      expect(presetUpdated.kind.Harness.cli_bin).toBe('agy');
-    }
+    render(<ConfigEditor node={node} onChange={onChange} />);
 
     fireEvent.change(screen.getByTestId('agent-node-output-select'), {
       target: { value: 'Cards' },
     });
-    const outputUpdated = onChange.mock.calls[1]?.[0];
+    const outputUpdated = onChange.mock.calls[0]?.[0];
     expect(outputUpdated?.ui_meta?.agent_output_kind).toBe('Cards');
 
     fireEvent.change(screen.getByTestId('agent-node-turn-input'), {
       target: { value: 'turn-42' },
     });
-    const turnUpdated = onChange.mock.calls[2]?.[0];
+    const turnUpdated = onChange.mock.calls[1]?.[0];
     expect(turnUpdated?.ui_meta?.turn_id).toBe('turn-42');
   });
 

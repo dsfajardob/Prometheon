@@ -3,14 +3,11 @@ import type { ReactElement } from 'react';
 import {
   ALL_OUTPUT_KINDS,
   createDefaultPortsForKind,
-  getOutputContractKind,
 } from '@prometheon/contracts';
 import type {
-  AgentProfile,
   FlowGateRole,
   FlowNode,
   FlowNodeUiMeta,
-  HarnessClassDescriptor,
   NodeCardProps,
   NodeConfigEditorProps,
   NodeId,
@@ -21,7 +18,7 @@ import type {
   OutputKind,
   PortSchema,
 } from '@prometheon/contracts';
-import { Button, NodeStatusBadge } from '@prometheon/ui';
+import { NodeStatusBadge } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import { ArrowLeftRight, Play, Terminal, User } from 'lucide-react';
 import { getOutputKindBadgeStyle } from './agentHelpers';
@@ -490,12 +487,7 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
 }
 
 function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
-  const {
-    node,
-    onChange,
-    rosterAgents = [],
-    harnessDescriptors = [],
-  } = props;
+  const { node, onChange } = props;
   const harness = 'Harness' in node.kind ? node.kind.Harness : null;
 
   const incomingArgsKey = harness !== null ? harness.args_template.join('\0') : '';
@@ -542,10 +534,8 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
   }
 
   const currentHarness = harness;
-  const currentBasename = extractBinaryBasename(currentHarness.cli_bin).toLowerCase();
   const currentOutputKind: OutputKind = node.ui_meta?.agent_output_kind ?? 'Any';
   const currentTurnId: string = node.ui_meta?.turn_id ?? '';
-  const currentRoleName: string = node.ui_meta?.agent_role ?? '';
   const currentGateRole: FlowGateRole | '' = node.ui_meta?.gate_role ?? '';
 
   function emitHarnessUpdate(
@@ -586,40 +576,6 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
     emitHarnessUpdate({ ui_meta: nextUiMeta });
   }
 
-  const availableHarnesses: readonly HarnessClassDescriptor[] =
-    harnessDescriptors.filter((desc) => desc.binary_name.trim().length > 0);
-
-  function applyAgentDefinition(agent: AgentProfile): void {
-    const outputKind = getOutputContractKind(agent.output_contract);
-    const runtime = agent.runtime;
-    const providerId =
-      runtime.runtime_kind === 'cli_harness' ? runtime.provider : null;
-    const cliBin =
-      providerId !== null
-        ? (harnessDescriptors
-            .find((desc) => desc.provider === providerId)
-            ?.binary_name.trim() ?? '')
-        : '';
-    const nextPrompt =
-      runtime.runtime_kind === 'cli_harness' &&
-      runtime.main_prompt.trim().length > 0
-        ? runtime.main_prompt
-        : currentHarness.prompt_template;
-    const nextUiMeta: FlowNodeUiMeta = {
-      ...(node.ui_meta ?? {}),
-      agent_id: agent.id,
-      agent_name: agent.name,
-      agent_role: agent.role,
-      agent_output_kind: outputKind,
-    };
-    emitHarnessUpdate({
-      label: agent.name,
-      ...(cliBin.length > 0 ? { cli_bin: cliBin } : {}),
-      prompt_template: nextPrompt,
-      ui_meta: nextUiMeta,
-    });
-  }
-
   return (
     <div className="space-y-4">
       <div className="space-y-1">
@@ -641,50 +597,6 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           }}
           className={EDITOR_INPUT_CLASS}
         />
-      </div>
-
-      {/* Agent Definition Quick Selector */}
-      <div className="space-y-1.5">
-        <span className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-          Agent Definition
-        </span>
-        {rosterAgents.length > 0 ? (
-          <div className="flex flex-wrap gap-1.5">
-            {rosterAgents.map((agent) => {
-              const outputKind = getOutputContractKind(agent.output_contract);
-              const isActive =
-                node.ui_meta?.agent_id === agent.id ||
-                (currentRoleName === agent.role &&
-                  node.label === agent.name &&
-                  currentOutputKind === outputKind);
-              return (
-                <button
-                  key={agent.id}
-                  type="button"
-                  data-testid={`agent-node-preset-${agent.id}`}
-                  onClick={() => {
-                    applyAgentDefinition(agent);
-                  }}
-                  className={joinClassNames(
-                    'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors',
-                    isActive
-                      ? 'border-primary bg-primary/12 text-primary'
-                      : 'border-border bg-card text-foreground hover:border-border-strong hover:bg-accent',
-                  )}
-                >
-                  <span>{agent.name}</span>
-                  <span className="font-mono text-[10px] text-muted-foreground">
-                    {outputKind}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <p className="text-[11px] text-muted-foreground">
-            No agent definitions available.
-          </p>
-        )}
       </div>
 
       {/* Output Type & Turn Assignment */}
@@ -795,37 +707,6 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         </p>
       </div>
 
-      {availableHarnesses.length > 0 ? (
-        <div className="space-y-1.5">
-          <span className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-            CLI Harness
-          </span>
-          <div className="flex flex-wrap gap-1.5">
-            {availableHarnesses.map((desc) => {
-              const binary = desc.binary_name.trim();
-              const isActive =
-                currentBasename === binary.toLowerCase() ||
-                currentHarness.cli_bin.trim() === binary;
-              return (
-                <Button
-                  key={desc.provider}
-                  size="sm"
-                  variant={isActive ? 'primary' : 'secondary'}
-                  testId={`harness-preset-${binary}`}
-                  onClick={() => {
-                    emitHarnessUpdate({
-                      cli_bin: binary,
-                    });
-                  }}
-                >
-                  {desc.display_name || binary}
-                </Button>
-              );
-            })}
-          </div>
-        </div>
-      ) : null}
-
       <div className="space-y-1">
         <label
           htmlFor={`harness-cli-bin-${node.id}`}
@@ -840,7 +721,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           onChange={(event) => {
             emitHarnessUpdate({ cli_bin: event.target.value });
           }}
-          placeholder="Select a harness or enter binary"
+          placeholder="Enter CLI binary"
           className={joinClassNames(EDITOR_INPUT_CLASS, 'font-mono')}
         />
         <p className="text-[11px] text-muted-foreground">

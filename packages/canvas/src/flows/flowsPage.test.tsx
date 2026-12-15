@@ -51,7 +51,9 @@ import type {
 } from '@prometheon/domain';
 import { createDefaultPluginRegistry } from '../registry';
 import { FlowWorkbench } from '../FlowWorkbench';
+import { FlowGraphListView } from './FlowGraphListView';
 import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
+import { StepInspectorDrawer } from './StepInspectorDrawer';
 import {
   buildFlowCanvasTopology,
   isHandleCompatibleWithDragSource,
@@ -2325,5 +2327,42 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(
       screen.queryByTestId('palette-drag-agent-agt_cli_claude'),
     ).toBeNull();
+  });
+
+  it('disables add-agent-to-step with hint and hides starter fallback when roster is empty', () => {
+    const step = {
+      id: 'turn_1',
+      order_index: 1,
+      title: 'Step 1',
+      description: 'First step',
+    };
+    const { unmount } = render(
+      <StepInspectorDrawer
+        step={step}
+        orderedSteps={[step]}
+        nodes={[]}
+        edges={[]}
+        rosterAgents={[]}
+        onClose={vi.fn()}
+        onSelectStep={vi.fn()}
+        onSelectNode={vi.fn()}
+        onAddAgentToStep={vi.fn()}
+        onDeleteStep={vi.fn()}
+      />,
+    );
+    const addBtn = screen.getByTestId('step-inspector-add-agent');
+    expect(addBtn.hasAttribute('disabled')).toBe(true);
+    expect(addBtn.getAttribute('title')).toBe('Define an agent first');
+    unmount();
+
+    render(
+      <FlowGraphListView
+        rosterAgents={[]}
+        activeTurnFilter={null}
+        onChangeViewMode={vi.fn()}
+        onAddAgent={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId('flow-list-quick-add-agent')).toBeNull();
   });
 });

@@ -12,7 +12,6 @@ import type {
   ExecuteHarnessCommandResponse,
   HarnessClassDescriptor,
   HarnessId,
-  OutputContract,
   ProjectId,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
@@ -302,30 +301,6 @@ export function resolveProviderFromDescription(
   return firstInstalled?.id ?? providers[0]?.id ?? '';
 }
 
-function cloneOutputContract(contract: OutputContract): OutputContract {
-  switch (contract.kind) {
-    case 'any':
-      return { kind: 'any' };
-    case 'text':
-      return { kind: 'text', expected_files: [...contract.expected_files] };
-    case 'code':
-      return { kind: 'code', check_command: contract.check_command ?? null };
-    case 'data':
-      return { kind: 'data', json_schema: contract.json_schema ?? null };
-    case 'verdict':
-      return { kind: 'verdict' };
-    case 'asset':
-      return { kind: 'asset', accepted_mimes: [...contract.accepted_mimes] };
-    case 'cards':
-      return {
-        kind: 'cards',
-        placeholder_note: contract.placeholder_note ?? null,
-      };
-    default:
-      return contract satisfies never;
-  }
-}
-
 function upsertAgentProfileInList(
   list: readonly AgentProfile[],
   profile: AgentProfile,
@@ -404,62 +379,17 @@ function triggerJsonFileDownload(fileName: string, jsonContent: string): void {
   }
 }
 
-function tokenizeSearchText(text: string): ReadonlySet<string> {
-  return new Set(
-    text
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter((token) => token.length >= 2),
-  );
-}
-
-function matchAgentDefinitionForDescription(
-  description: string,
-  definitions: readonly AgentProfile[],
-): AgentProfile | undefined {
-  const queryTokens = tokenizeSearchText(description);
-  if (queryTokens.size === 0) {
-    return undefined;
-  }
-
-  let bestAgent: AgentProfile | undefined;
-  let bestScore = 0;
-
-  for (const candidate of definitions) {
-    const candidateTokens = tokenizeSearchText(
-      [
-        candidate.name,
-        candidate.role,
-        candidate.ui_meta?.category ?? '',
-        candidate.output_contract.kind,
-      ].join(' '),
-    );
-    let score = 0;
-    for (const token of queryTokens) {
-      if (candidateTokens.has(token)) {
-        score += 1;
-      }
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      bestAgent = candidate;
-    }
-  }
-
-  return bestAgent;
-}
-
 function buildDraftAgentFromDescription(
   description: string,
   providers: readonly DetectedProvider[],
   projectId: ProjectId | null,
-  definitionAgents: readonly AgentProfile[],
+  templateAgent?: AgentProfile,
 ): AgentProfile {
   const trimmed = description.trim();
-  const matched = matchAgentDefinitionForDescription(trimmed, definitionAgents);
-  const matchedCli =
-    matched !== undefined && matched.runtime.runtime_kind === 'cli_harness'
-      ? matched.runtime
+  const templateCli =
+    templateAgent !== undefined &&
+    templateAgent.runtime.runtime_kind === 'cli_harness'
+      ? templateAgent.runtime
       : null;
 
   const providerId = resolveProviderFromDescription(trimmed, providers);
@@ -477,40 +407,44 @@ function buildDraftAgentFromDescription(
     id: '__draft__',
     project_id: projectId,
     name:
-      trimmed.length > 0 && trimmed.length <= 40
-        ? trimmed
-        : (matched?.name ?? 'Custom Agent'),
-    role: trimmed.length > 0 ? trimmed : (matched?.role ?? 'Custom Agent'),
+      templateAgent !== undefined
+        ? templateAgent.name
+        : trimmed.length > 0 && trimmed.length <= 40
+          ? trimmed
+          : 'Custom Agent',
+    role:
+      templateAgent !== undefined
+        ? templateAgent.role
+        : trimmed.length > 0
+          ? trimmed
+          : 'Custom Agent',
     avatar_cas_hash: null,
     runtime: {
       runtime_kind: 'cli_harness',
       provider: providerId,
       model: defaultModel,
       effort: null,
-      system_prompt: matchedCli?.system_prompt ?? '',
-      main_prompt: matchedCli?.main_prompt ?? '',
+      system_prompt: templateCli?.system_prompt ?? '',
+      main_prompt: templateCli?.main_prompt ?? '',
       tools: {
-        read: matchedCli?.tools.read ?? true,
-        edit: matchedCli?.tools.edit ?? true,
-        shell: matchedCli?.tools.shell ?? false,
-        web: matchedCli?.tools.web ?? false,
+        read: templateCli?.tools.read ?? true,
+        edit: templateCli?.tools.edit ?? true,
+        shell: templateCli?.tools.shell ?? false,
+        web: templateCli?.tools.web ?? false,
         library_item_ids: [],
       },
     },
-    output_contract:
-      matched !== undefined
-        ? cloneOutputContract(matched.output_contract)
-        : { kind: 'any' },
+    output_contract: templateAgent?.output_contract ?? { kind: 'any' },
     budgets: {
-      timeout_secs: matched?.budgets.timeout_secs ?? 1800,
-      max_turns: matched?.budgets.max_turns ?? 50,
-      max_consults: matched?.budgets.max_consults ?? 10,
+      timeout_secs: templateAgent?.budgets.timeout_secs ?? 1800,
+      max_turns: templateAgent?.budgets.max_turns ?? 50,
+      max_consults: templateAgent?.budgets.max_consults ?? 10,
     },
     ui_meta: {
       ...baseUi,
-      category: matched?.ui_meta?.category ?? 'None',
-      icon_glyph: matched?.ui_meta?.icon_glyph ?? '*',
-      icon_color: matched?.ui_meta?.icon_color ?? 'rose',
+      category: templateAgent?.ui_meta?.category ?? 'None',
+      icon_glyph: templateAgent?.ui_meta?.icon_glyph ?? '*',
+      icon_color: templateAgent?.ui_meta?.icon_color ?? 'rose',
     },
     created_at_utc_ms: now,
     updated_at_utc_ms: now,
@@ -545,6 +479,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const [editorState, setEditorState] = useState<EditorState | null>(null);
   const [isChatModalOpen, setIsChatModalOpen] = useState<boolean>(false);
   const [chatPrompt, setChatPrompt] = useState<string>('');
+  const [selectedChatTemplate, setSelectedChatTemplate] =
+    useState<AgentProfile | null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
   const [importJsonText, setImportJsonText] = useState<string>('');
   const [importFileName, setImportFileName] = useState<string | null>(null);
@@ -656,12 +592,11 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     return [...byId.values()];
   }, [effectiveAgents]);
 
-  const chatPromptSuggestions = useMemo<readonly string[]>(
+  const chatTemplateSuggestions = useMemo<readonly AgentProfile[]>(
     () =>
       templateAgents
         .filter((agent) => agent.ui_meta?.category !== 'Cli')
-        .slice(0, 4)
-        .map((agent) => `${agent.name} — ${agent.role}`),
+        .slice(0, 4),
     [templateAgents],
   );
 
@@ -1266,10 +1201,11 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       chatPrompt,
       providers,
       isProjectContext ? projectId : null,
-      templateAgents,
+      selectedChatTemplate ?? undefined,
     );
     setIsChatModalOpen(false);
     setChatPrompt('');
+    setSelectedChatTemplate(null);
     handleOpenCreateEditor(draft);
   }
 
@@ -1464,6 +1400,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         size="sm"
         testId="new-agent-by-chat-button"
         onClick={(): void => {
+          setSelectedChatTemplate(null);
           setIsChatModalOpen(true);
         }}
       >
@@ -2001,8 +1938,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             </div>
 
             <p className="mb-3 text-xs text-muted-foreground">
-              Describe the specialist you want and we will pre-configure its
-              category, permissions, and prompt template in the editor.
+              Describe the agent you want or pick a definition below as a
+              starting template.
             </p>
 
             <form onSubmit={handleChatCreateSubmit} className="space-y-3">
@@ -2013,22 +1950,25 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 value={chatPrompt}
                 onChange={(event): void => {
                   setChatPrompt(event.currentTarget.value);
+                  setSelectedChatTemplate(null);
                 }}
                 placeholder="Describe the agent you want to create..."
                 className="w-full rounded-md border border-input bg-field p-3 text-sm text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
               />
 
               <div className="flex flex-wrap gap-1.5">
-                {chatPromptSuggestions.map((suggestion) => (
+                {chatTemplateSuggestions.map((template) => (
                   <button
-                    key={suggestion}
+                    key={template.id}
                     type="button"
+                    data-testid={`new-agent-chat-template-${template.id}`}
                     onClick={(): void => {
-                      setChatPrompt(suggestion);
+                      setSelectedChatTemplate(template);
+                      setChatPrompt(`${template.name} — ${template.role}`);
                     }}
                     className="cursor-pointer rounded-sm bg-secondary px-2 py-1 text-[11px] text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                   >
-                    {suggestion}
+                    {`${template.name} — ${template.role}`}
                   </button>
                 ))}
               </div>

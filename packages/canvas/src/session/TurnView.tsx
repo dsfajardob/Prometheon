@@ -69,7 +69,7 @@ function getStatusPillClass(status: SessionTurn['status']): string {
 
 interface CardProducerResolution {
   readonly supportsCards: boolean;
-  readonly producerName: string;
+  readonly producerName: string | null;
 }
 
 function resolveTurnCardProducer(
@@ -111,8 +111,7 @@ function resolveTurnCardProducer(
 
   const firstExecName = turn.agents[0]?.agent_name?.trim() ?? '';
   const producerName =
-    matchedCardsAgentName ??
-    (firstExecName.length > 0 ? firstExecName : 'Planner');
+    matchedCardsAgentName ?? (firstExecName.length > 0 ? firstExecName : null);
 
   return {
     supportsCards,
@@ -123,7 +122,7 @@ function resolveTurnCardProducer(
 function buildDraftCardsJsonFromBrief(
   sessionBrief: string,
   turnTitle: string,
-  producerName: string,
+  producerName: string | null,
 ): string {
   const briefSummary =
     sessionBrief.trim().length > 0
@@ -231,7 +230,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         .getState()
         .syncTurnCards(session.id, turn.id, {
           cards: [...parsed.cards],
-          author_name: resolvedCardProducerName,
+          author_name: resolvedCardProducerName ?? '',
         });
       if (result === null) {
         const storeError = useSessionStore.getState().errorMessage;
@@ -507,7 +506,11 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         <section data-testid="turn-structured-cards-panel" className="space-y-2">
           <SectionHeading
             title="Structured cards"
-            hint={`author: ${resolvedCardProducerName}`}
+            hint={
+              resolvedCardProducerName !== null
+                ? `author: ${resolvedCardProducerName}`
+                : 'Unassigned'
+            }
             actions={
               <Button
                 variant="ghost"
