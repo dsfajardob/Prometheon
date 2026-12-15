@@ -611,6 +611,15 @@ mod tests {
             .lines()
             .flat_map(|line| h.parse_stream_line(line, StreamSource::Stdout))
             .collect();
+        // A parser without a fixture could not be checked for meters, so a class cannot add
+        // one silently.
+        assert!(
+            h.output_parsers()
+                .iter()
+                .all(|parser| command_fixtures.iter().any(|(name, _)| name == parser)),
+            "{}: every output parser needs a command fixture",
+            h.class_name()
+        );
         let has_meters = command_fixtures.iter().any(|(parser, stdout)| {
             h.output_parsers().contains(parser) && {
                 let spec = HarnessCommandSpec {
