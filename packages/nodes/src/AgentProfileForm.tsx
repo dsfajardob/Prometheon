@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
-import { ALL_OUTPUT_KINDS } from '@prometheon/contracts';
+import { ALL_OUTPUT_KINDS, getOutputContractKind } from '@prometheon/contracts';
 import type {
   AgentBackingKind,
   AgentCategory,
@@ -50,7 +50,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  AGENT_BUILDER_PRESETS,
   AGENT_CATEGORIES_META,
   AGENT_ICON_COLORS,
   AGENT_ICON_GLYPHS,
@@ -73,7 +72,6 @@ import {
   resolveProviderDisplayName,
   runFallbackHarnessCommand,
 } from './agentHelpers';
-import type { AgentBuilderPreset } from './agentHelpers';
 import { joinClassNames } from './classNames';
 
 export const AGENT_PROMPT_VARIABLES: readonly string[] = [
@@ -186,6 +184,7 @@ export interface AgentProfileFormProps {
   readonly projectId?: ProjectId | null | undefined;
   readonly providers: readonly DetectedProvider[];
   readonly existingAgents: readonly AgentProfile[];
+  readonly templateAgents?: readonly AgentProfile[] | undefined;
   readonly serverErrors?: Readonly<Record<string, string>> | undefined;
   readonly submitting?: boolean | undefined;
   readonly layout?: 'drawer' | 'page' | undefined;
@@ -815,6 +814,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     projectId,
     providers,
     existingAgents,
+    templateAgents,
     serverErrors,
     submitting = false,
     layout = 'drawer',
@@ -1214,24 +1214,33 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     }));
   }
 
-  function handleApplyBuilderPreset(preset: AgentBuilderPreset): void {
+  const roleTemplates: readonly AgentProfile[] =
+    templateAgents ?? existingAgents;
+
+  function handleApplyRoleTemplate(template: AgentProfile): void {
+    const outputKind = getOutputContractKind(template.output_contract);
+    const runtime = template.runtime;
     setValues((prev) => ({
       ...prev,
-      name: prev.name.trim().length === 0 ? preset.name : prev.name,
-      role: preset.role,
-      category: preset.category,
-      iconGlyph: preset.iconGlyph,
-      iconColor: preset.iconColor,
-      systemPrompt: preset.systemPrompt,
-      mainPrompt: preset.mainPrompt,
-      outputKind: preset.outputKind,
-      tools: {
-        ...prev.tools,
-        read: preset.tools.read,
-        edit: preset.tools.edit,
-        shell: preset.tools.shell,
-        web: preset.tools.web,
-      },
+      name: prev.name.trim().length === 0 ? template.name : prev.name,
+      role: template.role,
+      category: template.ui_meta?.category ?? 'None',
+      iconGlyph: template.ui_meta?.icon_glyph ?? prev.iconGlyph,
+      iconColor: template.ui_meta?.icon_color ?? prev.iconColor,
+      ...(runtime.runtime_kind === 'cli_harness'
+        ? {
+            systemPrompt: runtime.system_prompt,
+            mainPrompt: runtime.main_prompt,
+            tools: {
+              ...prev.tools,
+              read: runtime.tools.read,
+              edit: runtime.tools.edit,
+              shell: runtime.tools.shell,
+              web: runtime.tools.web,
+            },
+          }
+        : {}),
+      outputKind,
     }));
     setIsBuilderOpen(false);
     clearLocalErrors(['name', 'role']);
@@ -1651,22 +1660,34 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                   Close
                 </button>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {AGENT_BUILDER_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    data-testid={`agent-builder-preset-${preset.id}`}
-                    onClick={(): void => {
-                      handleApplyBuilderPreset(preset);
-                    }}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-secondary px-2.5 py-1.5 text-xs text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-                  >
-                    <span className="font-mono">{preset.iconGlyph}</span>
-                    <span>{preset.label}</span>
-                  </button>
-                ))}
-              </div>
+              {roleTemplates.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {roleTemplates.map((template) => (
+                    <button
+                      key={template.id}
+                      type="button"
+                      data-testid={`agent-builder-preset-${template.id}`}
+                      onClick={(): void => {
+                        handleApplyRoleTemplate(template);
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-secondary px-2.5 py-1.5 text-xs text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                    >
+                      {template.ui_meta?.icon_glyph !== undefined &&
+                      template.ui_meta.icon_glyph !== null &&
+                      template.ui_meta.icon_glyph.trim().length > 0 ? (
+                        <span className="font-mono">
+                          {template.ui_meta.icon_glyph}
+                        </span>
+                      ) : null}
+                      <span>{template.name}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  No agent definitions available.
+                </p>
+              )}
             </div>
           ) : null}
 
@@ -1943,7 +1964,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                 required
                 disabled={submitting}
                 value={values.name}
-                placeholder="e.g. Backend Dev"
+                placeholder="Agent name"
                 aria-invalid={nameError !== undefined}
                 {...(nameError !== undefined
                   ? { 'aria-describedby': 'agent-name-error' }
@@ -1987,7 +2008,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                 required
                 disabled={submitting}
                 value={values.role}
-                placeholder="e.g. Rust Systems Engineer"
+                placeholder="Describe this agent's role"
                 aria-invalid={roleError !== undefined}
                 {...(roleError !== undefined
                   ? { 'aria-describedby': 'agent-role-error' }
@@ -2605,7 +2626,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           showMetrics
           disabled={submitting}
           value={values.systemPrompt}
-          placeholder="Define persona, architecture principles, and coding standards..."
+          placeholder="System instructions for this agent..."
           error={getFieldError('runtime.system_prompt')}
           onChange={(nextValue): void => {
             setValues((prev) => ({ ...prev, systemPrompt: nextValue }));
@@ -2622,7 +2643,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           disabled={submitting}
           value={values.mainPrompt}
           variables={AGENT_PROMPT_VARIABLES}
-          placeholder="Execute the task described in {{brief}} inside {{workspace_path}}..."
+          placeholder="Task prompt template (supports {{brief}}, {{workspace_path}})..."
           hint="The template of every run. Click a variable chip to insert it at the cursor."
           error={getFieldError('runtime.main_prompt')}
           onChange={(nextValue): void => {

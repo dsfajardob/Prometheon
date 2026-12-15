@@ -23,7 +23,6 @@ import type {
   PluginRegistry,
 } from '@prometheon/contracts';
 import {
-  createStarterAgents,
   deriveEndTerminationTurnId,
   detectLoopExecutionGroups,
   formatFlowStepOutputBadge,
@@ -222,6 +221,7 @@ export type PrometheonTurnGroupNodeData = {
   readonly consultAgentNames?: readonly string[] | undefined;
   readonly onSelectTurn?: ((turnId: string) => void) | undefined;
   readonly onAddAgentToTurn?: ((turnId: string) => void) | undefined;
+  readonly addAgentDisabled?: boolean | undefined;
   readonly onRenameTurn?:
     | ((turnId: string, nextTitle: string) => void)
     | undefined;
@@ -1568,6 +1568,7 @@ const PrometheonTurnGroupNode: ComponentType<
     consultAgentNames,
     onSelectTurn,
     onAddAgentToTurn,
+    addAgentDisabled,
     onRenameTurn,
   } = data;
   const resolvedConsultNames = consultAgentNames ?? layout.consultAgentNames;
@@ -1614,6 +1615,7 @@ const PrometheonTurnGroupNode: ComponentType<
         highlighted={isPointedAtInTimeline}
         onSelectTurn={onSelectTurn}
         onAddAgentToTurn={onAddAgentToTurn}
+        addAgentDisabled={addAgentDisabled}
         onRenameTurn={onRenameTurn}
       />
       {resolvedConsultNames.length > 0 ? (
@@ -3914,6 +3916,7 @@ export function buildFlowCanvasTopology(
           consultAgentNames: mergedConsultNames,
           onSelectTurn,
           onAddAgentToTurn,
+          addAgentDisabled: availableAgents.length === 0,
           onRenameTurn,
         },
       };
@@ -4595,15 +4598,10 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     [activeRound],
   );
 
-  const availableAgents = useMemo<readonly AgentProfile[]>(() => {
-    if (paletteAgents !== undefined && paletteAgents.length > 0) {
-      return paletteAgents;
-    }
-    if (storeAgents.length > 0) {
-      return storeAgents;
-    }
-    return createStarterAgents();
-  }, [paletteAgents, storeAgents]);
+  const availableAgents = useMemo<readonly AgentProfile[]>(
+    () => paletteAgents ?? storeAgents,
+    [paletteAgents, storeAgents],
+  );
 
   // Auto-frame viewport on flow load or instance initialization
   useEffect(() => {

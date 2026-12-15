@@ -459,11 +459,13 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       expect(screen.getByTestId('node-inspector-drawer')).toBeTruthy();
     });
 
-    // Switch to Configure tab and edit Harness CLI profile preset (zero credentials)
+    // Switch to Configure tab and edit Harness CLI binary (zero credentials)
     fireEvent.click(screen.getByTestId('inspector-host-tab-config'));
     expect(screen.getByTestId('node-config-drawer')).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId('harness-preset-codex'));
+    fireEvent.change(screen.getByLabelText('CLI Binary'), {
+      target: { value: 'codex' },
+    });
     const updatedNode = useFlowGraphStore
       .getState()
       .nodes.find((n) => n.id === 'harness-branch-a');

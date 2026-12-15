@@ -553,7 +553,7 @@ export function synchronizeSessionTurnCards(
   }
 
   const authorName =
-    req.author_name.trim().length > 0 ? req.author_name.trim() : 'PM';
+    req.author_name.trim().length > 0 ? req.author_name.trim() : 'Agent';
   const validation = parseStructuredCardsPayload({ cards: req.cards });
   if (!validation.ok) {
     return { ok: false, error: validation.error };

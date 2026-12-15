@@ -23,6 +23,7 @@ export interface InsideAgentEditorProps {
   readonly projectId?: ProjectId | null | undefined;
   readonly providers: readonly DetectedProvider[];
   readonly existingAgents: readonly AgentProfile[];
+  readonly templateAgents?: readonly AgentProfile[] | undefined;
   readonly serverErrors?: Readonly<Record<string, string>> | undefined;
   readonly submitting?: boolean | undefined;
   readonly onSubmit: (
@@ -54,6 +55,7 @@ export function InsideAgentEditor(
     projectId,
     providers,
     existingAgents,
+    templateAgents,
     serverErrors,
     submitting,
     onSubmit,
@@ -85,6 +87,7 @@ export function InsideAgentEditor(
           projectId={projectId}
           providers={providers}
           existingAgents={existingAgents}
+          templateAgents={templateAgents}
           serverErrors={serverErrors}
           submitting={submitting}
           onSubmit={onSubmit}

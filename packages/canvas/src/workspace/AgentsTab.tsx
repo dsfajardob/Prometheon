@@ -12,7 +12,6 @@ import type {
   ExecuteHarnessCommandResponse,
   HarnessClassDescriptor,
   HarnessId,
-  OutputContract,
   ProjectId,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
@@ -29,7 +28,6 @@ import {
 } from '@prometheon/domain';
 import type { HarnessConfigApiClient } from '@prometheon/domain';
 import {
-  AGENT_BUILDER_PRESETS,
   AgentCard,
   InsideAgentEditor,
   createDefaultAgentUiMetadata,
@@ -131,13 +129,6 @@ const CORE_FILTER_CATEGORIES: readonly AgentCategory[] = [
   'Qa',
 ];
 
-const CHAT_PROMPT_SUGGESTIONS: readonly string[] = [
-  'Rust backend architect on Claude',
-  '3D asset and texture artist',
-  'Strict QA reviewer that verifies builds',
-  'Product manager drafting technical specs',
-];
-
 function buildProviderStripEntries(
   providers: readonly DetectedProvider[],
   descriptors: readonly HarnessClassDescriptor[],
@@ -184,7 +175,7 @@ function buildProviderStripEntries(
   return entries;
 }
 
-/** `claude 2.1.0` -> `2.1.0`: the pill already names the CLI. */
+/** `cli 2.1.0` -> `2.1.0`: the pill already names the CLI. */
 function formatProviderVersion(version: string): string {
   const parts = version.trim().split(/\s+/);
   const last = parts[parts.length - 1];
@@ -310,35 +301,6 @@ export function resolveProviderFromDescription(
   return firstInstalled?.id ?? providers[0]?.id ?? '';
 }
 
-function buildOutputContractForKind(
-  kind: 'Any' | 'Text' | 'Code' | 'Data' | 'Verdict' | 'Asset' | 'Cards',
-): OutputContract {
-  switch (kind) {
-    case 'Any':
-      return { kind: 'any' };
-    case 'Text':
-      return { kind: 'text', expected_files: ['docs/spec.md'] };
-    case 'Code':
-      return { kind: 'code', check_command: null };
-    case 'Data':
-      return { kind: 'data', json_schema: null };
-    case 'Verdict':
-      return { kind: 'verdict' };
-    case 'Asset':
-      return {
-        kind: 'asset',
-        accepted_mimes: ['image/png', 'model/gltf-binary'],
-      };
-    case 'Cards':
-      return {
-        kind: 'cards',
-        placeholder_note: null,
-      };
-    default:
-      return kind satisfies never;
-  }
-}
-
 function upsertAgentProfileInList(
   list: readonly AgentProfile[],
   profile: AgentProfile,
@@ -421,41 +383,16 @@ function buildDraftAgentFromDescription(
   description: string,
   providers: readonly DetectedProvider[],
   projectId: ProjectId | null,
+  templateAgent?: AgentProfile,
 ): AgentProfile {
   const trimmed = description.trim();
-  const lower = trimmed.toLowerCase();
+  const templateCli =
+    templateAgent !== undefined &&
+    templateAgent.runtime.runtime_kind === 'cli_harness'
+      ? templateAgent.runtime
+      : null;
 
-  let matchedPreset = AGENT_BUILDER_PRESETS[2]; // Backend Dev fallback
-  if (lower.includes('artist') || lower.includes('3d') || lower.includes('image') || lower.includes('asset')) {
-    matchedPreset =
-      AGENT_BUILDER_PRESETS.find((p) => p.id === 'artist') ?? matchedPreset;
-  } else if (lower.includes('qa') || lower.includes('review') || lower.includes('test')) {
-    matchedPreset =
-      AGENT_BUILDER_PRESETS.find((p) => p.id === 'qa-reviewer') ??
-      matchedPreset;
-  } else if (lower.includes('product') || lower.includes('pm') || lower.includes('spec')) {
-    matchedPreset =
-      AGENT_BUILDER_PRESETS.find((p) => p.id === 'pm') ?? matchedPreset;
-  } else if (lower.includes('architect')) {
-    matchedPreset =
-      AGENT_BUILDER_PRESETS.find((p) => p.id === 'architect') ?? matchedPreset;
-  } else if (lower.includes('frontend') || lower.includes('react') || lower.includes('ui')) {
-    matchedPreset =
-      AGENT_BUILDER_PRESETS.find((p) => p.id === 'frontend-dev') ??
-      matchedPreset;
-  } else if (lower.includes('raw') || lower.includes('cli')) {
-    matchedPreset =
-      AGENT_BUILDER_PRESETS.find((p) => p.id === 'raw-cli') ?? matchedPreset;
-  }
-
-  let category: AgentCategory = matchedPreset?.category ?? 'Dev';
-  if (lower.includes('research') || lower.includes('spike')) {
-    category = 'Research';
-  } else if (lower.includes('writer') || lower.includes('doc')) {
-    category = 'Writer';
-  }
-
-  const providerId = resolveProviderFromDescription(lower, providers);
+  const providerId = resolveProviderFromDescription(trimmed, providers);
   const detectedProvider = providers.find((p) => p.id === providerId);
   const defaultModel =
     detectedProvider?.catalog_models[0]?.id ??
@@ -470,39 +407,44 @@ function buildDraftAgentFromDescription(
     id: '__draft__',
     project_id: projectId,
     name:
-      trimmed.length > 0 && trimmed.length <= 40
-        ? trimmed
-        : (matchedPreset?.name ?? 'Custom Agent'),
-    role: trimmed.length > 0 ? trimmed : (matchedPreset?.role ?? 'Specialist Agent'),
+      templateAgent !== undefined
+        ? templateAgent.name
+        : trimmed.length > 0 && trimmed.length <= 40
+          ? trimmed
+          : 'Custom Agent',
+    role:
+      templateAgent !== undefined
+        ? templateAgent.role
+        : trimmed.length > 0
+          ? trimmed
+          : 'Custom Agent',
     avatar_cas_hash: null,
     runtime: {
       runtime_kind: 'cli_harness',
       provider: providerId,
       model: defaultModel,
       effort: null,
-      system_prompt: matchedPreset?.systemPrompt ?? '',
-      main_prompt: matchedPreset?.mainPrompt ?? '',
+      system_prompt: templateCli?.system_prompt ?? '',
+      main_prompt: templateCli?.main_prompt ?? '',
       tools: {
-        read: matchedPreset?.tools.read ?? true,
-        edit: matchedPreset?.tools.edit ?? true,
-        shell: matchedPreset?.tools.shell ?? false,
-        web: matchedPreset?.tools.web ?? false,
+        read: templateCli?.tools.read ?? true,
+        edit: templateCli?.tools.edit ?? true,
+        shell: templateCli?.tools.shell ?? false,
+        web: templateCli?.tools.web ?? false,
         library_item_ids: [],
       },
     },
-    output_contract: buildOutputContractForKind(
-      matchedPreset?.outputKind ?? 'Code',
-    ),
+    output_contract: templateAgent?.output_contract ?? { kind: 'any' },
     budgets: {
-      timeout_secs: 1800,
-      max_turns: 50,
-      max_consults: 10,
+      timeout_secs: templateAgent?.budgets.timeout_secs ?? 1800,
+      max_turns: templateAgent?.budgets.max_turns ?? 50,
+      max_consults: templateAgent?.budgets.max_consults ?? 10,
     },
     ui_meta: {
       ...baseUi,
-      category,
-      icon_glyph: matchedPreset?.iconGlyph ?? '*',
-      icon_color: matchedPreset?.iconColor ?? 'rose',
+      category: templateAgent?.ui_meta?.category ?? 'None',
+      icon_glyph: templateAgent?.ui_meta?.icon_glyph ?? '*',
+      icon_color: templateAgent?.ui_meta?.icon_color ?? 'rose',
     },
     created_at_utc_ms: now,
     updated_at_utc_ms: now,
@@ -537,6 +479,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   const [editorState, setEditorState] = useState<EditorState | null>(null);
   const [isChatModalOpen, setIsChatModalOpen] = useState<boolean>(false);
   const [chatPrompt, setChatPrompt] = useState<string>('');
+  const [selectedChatTemplate, setSelectedChatTemplate] =
+    useState<AgentProfile | null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
   const [importJsonText, setImportJsonText] = useState<string>('');
   const [importFileName, setImportFileName] = useState<string | null>(null);
@@ -636,6 +580,25 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     }
     return [...byId.values()];
   }, [agents, sessionImportedAgents]);
+
+  const templateAgents = useMemo<readonly AgentProfile[]>(() => {
+    const byId = new Map<AgentId, AgentProfile>();
+    for (const def of defaultDefinitionRegistry.listAgents()) {
+      byId.set(def.id, def);
+    }
+    for (const agent of effectiveAgents) {
+      byId.set(agent.id, agent);
+    }
+    return [...byId.values()];
+  }, [effectiveAgents]);
+
+  const chatTemplateSuggestions = useMemo<readonly AgentProfile[]>(
+    () =>
+      templateAgents
+        .filter((agent) => agent.ui_meta?.category !== 'Cli')
+        .slice(0, 4),
+    [templateAgents],
+  );
 
   const isEditorOpen = editorState !== null;
 
@@ -1238,9 +1201,11 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       chatPrompt,
       providers,
       isProjectContext ? projectId : null,
+      selectedChatTemplate ?? undefined,
     );
     setIsChatModalOpen(false);
     setChatPrompt('');
+    setSelectedChatTemplate(null);
     handleOpenCreateEditor(draft);
   }
 
@@ -1332,6 +1297,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             projectId={isProjectContext ? projectId : null}
             providers={providers}
             existingAgents={effectiveAgents}
+            templateAgents={templateAgents}
             serverErrors={editorServerErrors}
             submitting={submittingForm}
             configDocument={resolvedConfigDocument}
@@ -1434,6 +1400,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         size="sm"
         testId="new-agent-by-chat-button"
         onClick={(): void => {
+          setSelectedChatTemplate(null);
           setIsChatModalOpen(true);
         }}
       >
@@ -1894,7 +1861,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     }
                   }}
                   placeholder={
-                    '{\n  "schema_version": 1,\n  "agent_id": "agt_custom_planner",\n  "name": "Custom Planner",\n  "harness_class": "ClaudeCodeHarness"\n}'
+                    '{\n  "schema_version": 1,\n  "agent_id": "agt_custom",\n  "name": "Custom Agent",\n  "provider": "<harness_id>"\n}'
                   }
                   className="w-full rounded-md border border-input bg-field p-3 font-mono text-xs leading-relaxed text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
                 />
@@ -1971,8 +1938,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             </div>
 
             <p className="mb-3 text-xs text-muted-foreground">
-              Describe the specialist you want and we will pre-configure its
-              category, permissions, and prompt template in the editor.
+              Describe the agent you want or pick a definition below as a
+              starting template.
             </p>
 
             <form onSubmit={handleChatCreateSubmit} className="space-y-3">
@@ -1983,22 +1950,25 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 value={chatPrompt}
                 onChange={(event): void => {
                   setChatPrompt(event.currentTarget.value);
+                  setSelectedChatTemplate(null);
                 }}
-                placeholder="e.g. Rust backend architect on Claude"
+                placeholder="Describe the agent you want to create..."
                 className="w-full rounded-md border border-input bg-field p-3 text-sm text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
               />
 
               <div className="flex flex-wrap gap-1.5">
-                {CHAT_PROMPT_SUGGESTIONS.map((suggestion) => (
+                {chatTemplateSuggestions.map((template) => (
                   <button
-                    key={suggestion}
+                    key={template.id}
                     type="button"
+                    data-testid={`new-agent-chat-template-${template.id}`}
                     onClick={(): void => {
-                      setChatPrompt(suggestion);
+                      setSelectedChatTemplate(template);
+                      setChatPrompt(`${template.name} — ${template.role}`);
                     }}
                     className="cursor-pointer rounded-sm bg-secondary px-2 py-1 text-[11px] text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                   >
-                    {suggestion}
+                    {`${template.name} — ${template.role}`}
                   </button>
                 ))}
               </div>

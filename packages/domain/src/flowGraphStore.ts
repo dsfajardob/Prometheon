@@ -352,9 +352,9 @@ function buildDefaultQuickConnectAgentNode(
   const nodeId = generateUniqueNodeId(existingNodes, 'agent-step');
   const kind: NodeKind = {
     Harness: {
-      cli_bin: 'claude',
-      args_template: ['--prompt', '{{prompt}}'],
-      prompt_template: '{{prompt}}',
+      cli_bin: '',
+      args_template: [],
+      prompt_template: '',
       output_globs: [],
     },
   };
