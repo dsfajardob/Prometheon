@@ -38,6 +38,11 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
    - **Git Worktrees:** Every parallel Flow branch—and every parallel development agent—runs inside an isolated `git worktree`. Loop iterations commit sequential snapshots to hidden refs (`refs/flows/<run_id>/<node_id>/iter_<n>`) for zero-copy rollback on quota/time breaks.
    - **Instance Isolation:** The daemon MUST always honor `--data-dir <PATH>` (`FLOW_DATA_DIR`) and `--port <PORT>` (including `127.0.0.1:0` ephemeral ports). Never hardcode global paths or fixed ports.
    - **Process Tree Cleanup:** Use Unix process groups (`setpgid`) on macOS/Linux and **Windows Job Objects** (`KILL_ON_JOB_CLOSE`) on Windows.
+4. **Work Lives in the Workspace (Prometheon Manages No Code, Assets or Outputs):**
+   - Agents work inside the target project/workspace folder. Everything they produce and everything that records their work (Git worktrees, run scratch folders and logs, assets, sessions, turns, cards, runs, the event log, project settings) lives in `<workspace>/.prometheon/`, or in the workspace itself as the user's own files where a flow puts them.
+   - `FLOW_DATA_DIR` holds only app-level config: agent, flow, harness and session-template definition files, app settings and the list of known workspaces. Never write code, assets, outputs, logs or records there.
+   - Paths inside a workspace come only from `WorkspacePaths` (`crates/flow-contracts/src/workspace.rs`). `.prometheon/` is kept out of the user's Git status through `.git/info/exclude`; never edit the user's `.gitignore` for it.
+   - A run or a session always has a workspace folder. Never fall back to the daemon's current directory.
 
 ---
 
@@ -61,7 +66,8 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
 ## 5. Repository Layout
 ```text
 /
-├── AGENTS.md                 # Single source of truth for all coding agents
+├── AGENTS.md                 # Architecture rules and operating manual for all coding agents
+├── IMPLEMENTATION_PLAN.md    # What is built, in which order, by whom; live tracker and resume notes
 ├── CLAUDE.md                 # Contains "@AGENTS.md"
 ├── DESIGN.md                 # Canonical OKLCH Dual-Theme & shadcn/ui Design System spec
 ├── components.json           # shadcn/ui (nova + Tailwind v4) workspace configuration
@@ -71,6 +77,7 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
 │   ├── flows/                # Built-in FlowConfigFile template JSONs (*.json)
 │   └── sessions/             # Built-in SessionTemplateConfigFile JSONs (*.json)
 ├── scripts/
+│   ├── orchestration/        # Task briefs, worktrees, sub-agent dispatch and the verification gate
 │   ├── sync-definitions.mjs  # Validates definitions/*.json & generates offline TS bundle
 │   └── verify-types.mjs      # Verifies Specta TypeScript contract parity
 ├── crates/
@@ -120,32 +127,39 @@ All frontend work across `packages/{ui,nodes,inspectors,canvas}` MUST follow **[
 
 ---
 
-## 8. Branching & Parallel Multi-Agent Way of Work
+## 8. Branching & Multi-Agent Way of Work
 
-### Role Split & Quota Discipline
-- **Carbon (Primary Orchestrator & Validator):** Owns specification discovery, shared `crates/flow-contracts` + `specta` schema commits (`packages/contracts/src/bindings.ts`), architectural audits of subagent definition/registry code, worktree merge gates, and final E2E validation. Leaves implementation edits exclusively to parallel worktree implementers.
-- **High-Reasoning Worktree Workforce (`Model: "pro"` / `xhigh` tier):** Fan out across 3–4+ fine-grained, non-overlapping crate or `packages/<slice>` git worktrees per wave. Decouple sibling UI worktrees at compile time by defaulting new optional component props to Zustand store / `DefinitionRegistry` selectors so sibling slices compile and test independently without merge conflicts.
-- **Prompt Subagent Termination & 95% Quota Guard:** Terminate each subagent immediately upon worktree merge to free active sessions, keep subagent briefs scoped to exact file lists rather than full repo dumps, and monitor rolling CLI/model usage windows continuously—pausing new waves at **95%** rolling quota usage until the window refreshes, then resuming cleanly from committed checkpoints.
+[`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) is the single source of truth for what is built, in which order and by whom. Read its §7.1 (resume notes) first; this section is the short version of its §1.5 to §1.7. The plan's hard constraints override everything else.
+
+### Roles
+- **Orchestrator:** owns the plan, the traits and wire types in `crates/flow-contracts`, the config schemas, the plugin interfaces in `packages/contracts`, and every merge decision. Answers sub-agents' questions and fixes the plan when a question exposes a gap.
+- **Implementation sub-agents:** one task of the plan each, from a self-contained brief (`scripts/orchestration/brief.py <task id>`), in their own worktree. They may add wire types, optional fields and trait methods that have a default; changing an existing trait method or required field is an orchestrator decision. They never edit the plan, `AGENTS.md` or `DESIGN.md`.
+- **Reviewers:** review the diff before every merge into a feature or epic branch. Findings go back to the implementer and only the fix is reviewed again. UI diffs are also checked against [`DESIGN.md`](DESIGN.md).
+- **Quota:** check the sub-agent CLI's usage at every feature merge and pause dispatch when a rolling window is nearly used up; resume from the committed tracker.
 
 ### Branch Hierarchy
-1. `main` — Protected trunk. **Agents MUST NEVER commit or push directly to `main`.**
-2. `feat/<feature-name>` — **Feature Integration Branch** for human review and verification gates.
-3. `agent/<feature-name>/<task-slug>` — **Parallel Agent Sub-Branches** when multiple agents collaborate on one feature.
+1. `main` — Protected trunk. **Agents MUST NEVER commit or push directly to `main`**, never force-push and never rewrite history.
+2. `epic/<EPIC>-<name>` — One per epic of the plan, each starting at the tip of the previous one.
+3. `feature/<EPIC>-<feature>` — One per feature, from its epic branch.
+4. `task/<task id>` — One per task, from its feature branch, in the worktree `.worktrees/<task id>`.
 
-### Parallel Agent Protocol
-1. **Audit Existing Tests & Commit Contracts First:** Check existing integration/UI tests for strict assertions before modifying shared schemas, then commit shared Rust traits and regenerated `specta` bindings (`packages/contracts/src/bindings.ts`) on `feat/<feature-name>` before branching worktrees.
-2. **One Git Worktree per Agent (Sandbox-Friendly Layout):**
+### Task Protocol
+1. **Contracts First:** Shared Rust traits, wire types and the regenerated `specta` bindings (`packages/contracts/src/bindings.ts`) are merged before the tasks that implement them start.
+2. **One Git Worktree per Task:**
    ```bash
-   git worktree add .worktrees/wt-<feature-name>-<task-slug> -b agent/<feature-name>/<task-slug> feat/<feature-name>
+   scripts/orchestration/wt-new.sh <task id> task/<task id> feature/<EPIC>-<feature>
+   scripts/orchestration/dispatch.sh <task id>      # the same, plus the brief and the sub-agent run
    ```
-   - Modify **only** your assigned crate or `packages/<slice>/src` files so sibling worktrees merge conflict-free.
-   - **Offline Worktree Verification:** Inside `.worktrees/*`, do **not** run `pnpm` (which triggers store/tarball network checks in sandboxed environments) or symlink root `node_modules`. Instead, link per-package `packages/<pkg>/node_modules` dependencies to the root workspace and invoke `./node_modules/.bin/tsc`, `./node_modules/.bin/oxlint`, `./node_modules/.bin/vitest`, and `~/.cargo/bin/cargo` directly. Clean temporary `node_modules` / `dist` links before committing the worktree.
-3. **Integrate Back to Feature Branch:** Pass compile, lint, and unit tests inside the worktree, commit on `agent/<feature-name>/<task-slug>`, merge `--no-ff` into `feat/<feature-name>`, and remove the worktree and sub-branch immediately.
+   - Modify **only** the files the task names so sibling worktrees merge conflict-free.
+   - **Offline Worktree Verification:** Inside `.worktrees/*`, do **not** run `pnpm` (which triggers store/tarball network checks in sandboxed environments) or symlink root `node_modules`. `wt-new.sh` links per-package `packages/<pkg>/node_modules` to the root workspace; invoke the root's `node_modules/.bin/tsc`, `oxlint`, `vitest` and `~/.cargo/bin/cargo` directly.
+3. **Gate:** `scripts/orchestration/gate.sh <worktree> [--rust]` must exit 0 (TypeScript build, type-aware lint, UI tests, `DESIGN.md` token check and, with `--rust`, the Specta sync check, `cargo clippy -D warnings` and `cargo test`). Act on its exit status, never on filtered output.
+4. **Review, Then Merge:** Commit on `task/<task id>`, pass review, merge `--no-ff` into the feature branch, and remove the worktree, the task branch and `target/wt-<task id>` immediately. A finished feature is reviewed as a whole and merged `--no-ff` into its epic branch.
+5. **Record It:** After every merged task, update the tracker and the resume notes in `IMPLEMENTATION_PLAN.md` and commit.
 
-### Mandatory Pre-Main Verification Gate
-Stop on `feat/<feature-name>` and present all five results before requesting human merge approval to `main`:
+### Verification Gate Before Any Merge Request to `main`
+Present all five results on the epic branch before asking a human to merge to `main`:
 1. **Strict Rust Compile & Lint:** `cargo clippy --workspace --all-targets -- -D warnings`
 2. **Specta Sync + TS 7 Native Check & Lint:** `pnpm run types:verify && pnpm exec tsc --build --checkers 4 && pnpm exec oxlint --type-aware`
 3. **Backend Functional & Cycle Tests:** `cargo test --workspace`
 4. **Frontend Core Flow Tests & `DESIGN.md` Token Compliance:** `pnpm test` (`1440x900` desktop baseline) + zero hardcoded color/`transition-all` matches per [`DESIGN.md`](DESIGN.md) §6
-5. **Diff Review Summary:** `git log --oneline main..feat/<feature-name>` and `git diff --stat main...feat/<feature-name>`
+5. **Diff Review Summary:** `git log --oneline main..<epic branch>` and `git diff --stat main...<epic branch>`
