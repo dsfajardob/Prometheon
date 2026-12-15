@@ -18,7 +18,9 @@ n=$(grep -rnE "(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|
 c=$(grep -rniE "keychain|keyring|secret[-_ ]?service|libsecret|api[_-]?key|access[_-]?token|client[_-]?secret" crates/*/src packages/*/src --include="*.rs" --include="*.ts" --include="*.tsx" 2>/dev/null | grep -viE "\.test\.|/tests/|never store|no api key|zero[- ]credential|secret[-_ ]scan|forbidden|SECRET_PATTERN|looks like a secret|redact" | wc -l | tr -d ' ')
 echo "== credential grep: $c candidate lines (review any new ones; hard constraint 2)"
 if [ "$rust" = "--rust" ]; then
-  export PATH="$HOME/.cargo/bin:$PATH"; export CARGO_TARGET_DIR="$ROOT/target/wt"
+  # One target folder per worktree, built fresh: parallel sub-agents sharing one replace each
+  # other's artifacts mid-test. Remove target/wt-<name> when the worktree is removed.
+  export PATH="$HOME/.cargo/bin:$PATH"; export CARGO_TARGET_DIR="$ROOT/target/wt-$(basename "$PWD")"
   node scripts/verify-types.mjs > "$tmp.types" 2>&1 && echo "== specta types ok" || { fail=1; echo "== specta types FAILED"; tail -20 "$tmp.types"; }
   cargo clippy --workspace --all-targets -- -D warnings > "$tmp.clippy" 2>&1 && echo "== clippy ok" || { fail=1; echo "== clippy FAILED"; tail -40 "$tmp.clippy"; }
   cargo test --workspace > "$tmp.ct" 2>&1 && echo "== cargo test ok" || { fail=1; echo "== cargo test FAILED"; grep -E "FAILED|failed|panicked|error" "$tmp.ct" | tail -40; }
