@@ -1,6 +1,7 @@
 import {
   CANONICAL_PORTS,
   createDefaultPortsForKind,
+  getFlowNodeAgentId,
   getNodeKindTag,
   getOutputContractKind,
   isPortCompatible,
@@ -20,7 +21,6 @@ import type {
   PortSpec,
   ValidationError,
 } from '@prometheon/contracts';
-import { getFlowNodeAgentId } from './flowEngineClass';
 import { formatValidationError, validateFlowGraph } from './validation';
 
 export interface LostConfigWarning {
@@ -453,8 +453,11 @@ function computeLostConfigWarnings(
 ): readonly LostConfigWarning[] {
   const warnings: LostConfigWarning[] = [];
 
-  if ('Agent' in targetNode.kind || 'Harness' in targetNode.kind) {
-    if ('Harness' in targetNode.kind) {
+  if (
+    targetNode.kind.Agent !== undefined ||
+    targetNode.kind.Harness !== undefined
+  ) {
+    if (targetNode.kind.Harness !== undefined) {
       const customPrompt = targetNode.kind.Harness.prompt_template.trim();
       const isDefaultPrompt =
         customPrompt.length === 0 || customPrompt === '{{prompt}}';
@@ -477,11 +480,9 @@ function computeLostConfigWarnings(
     }
 
     const oldGlobs =
-      'Agent' in targetNode.kind
+      targetNode.kind.Agent !== undefined
         ? targetNode.kind.Agent.output_globs
-        : 'Harness' in targetNode.kind
-          ? targetNode.kind.Harness.output_globs
-          : [];
+        : targetNode.kind.Harness.output_globs;
     if (oldGlobs.length > 0) {
       const newGlobs =
         'Agent' in replacementNode.kind

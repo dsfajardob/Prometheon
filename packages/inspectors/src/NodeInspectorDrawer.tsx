@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
-import { getNodeKindTag } from '@prometheon/contracts';
+import { getFlowNodeAgentId, getNodeKindTag } from '@prometheon/contracts';
 import type {
   AgentProfile,
   BreakReason,
@@ -179,7 +179,7 @@ function renderNodeKindMetadata(
   }
 
   if ('Agent' in kind) {
-    const trimmedId = kind.Agent.agent_id?.trim() ?? '';
+    const trimmedId = getFlowNodeAgentId(node) ?? '';
     const matchedAgent =
       trimmedId.length > 0
         ? rosterAgents?.find((entry) => entry.id === trimmedId)

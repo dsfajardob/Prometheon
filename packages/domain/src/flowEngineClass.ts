@@ -1,6 +1,8 @@
-import { createDefaultPortsForKind } from '@prometheon/contracts';
+import {
+  createDefaultPortsForKind,
+  getFlowNodeAgentId,
+} from '@prometheon/contracts';
 import type {
-  AgentId,
   AgentOverride,
   EdgeInteraction,
   FlowAgentBindingDef,
@@ -302,22 +304,6 @@ function cloneLoopPolicy(policy: LoopPolicy): LoopPolicy {
       return predicate satisfies never;
     }),
   };
-}
-
-export function getFlowNodeAgentId(node: FlowNode): AgentId | null {
-  if ('Agent' in node.kind) {
-    const raw = node.kind.Agent.agent_id;
-    return raw !== undefined && raw !== null && raw.trim().length > 0
-      ? raw.trim()
-      : null;
-  }
-  if ('Harness' in node.kind) {
-    const metaId = node.ui_meta?.agent_id;
-    return metaId !== undefined && metaId !== null && metaId.trim().length > 0
-      ? metaId.trim()
-      : null;
-  }
-  return null;
 }
 
 function cloneAgentOverride(
@@ -1910,7 +1896,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
         agents.push({
           node_id: node.id,
           label: node.label,
-          agent_id: node.kind.Agent.agent_id ?? null,
+          agent_id: getFlowNodeAgentId(node),
           agent_name: node.ui_meta?.agent_name ?? node.label,
           agent_role: node.ui_meta?.agent_role ?? 'Agent',
           output_kind: outputKind,

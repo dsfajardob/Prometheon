@@ -5,7 +5,11 @@ import type {
   MouseEvent as ReactMouseEvent,
   ReactElement,
 } from 'react';
-import { getNodeKindTag, isPortCompatible } from '@prometheon/contracts';
+import {
+  getFlowNodeAgentId,
+  getNodeKindTag,
+  isPortCompatible,
+} from '@prometheon/contracts';
 import type {
   AgentId,
   AgentProfile,
@@ -26,7 +30,6 @@ import {
   deriveEndTerminationTurnId,
   detectLoopExecutionGroups,
   formatFlowStepOutputBadge,
-  getFlowNodeAgentId,
   getLoopParentMap,
   getNodeCardDimensions,
   resolveFlowStepOutputSpec,

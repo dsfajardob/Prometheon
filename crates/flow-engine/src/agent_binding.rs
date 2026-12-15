@@ -5,12 +5,12 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use flow_contracts::{
     AgentId, AgentInvocation, AgentNotRunnableReason, AgentOverride, AgentProfile,
-    AgentRuntimeConfig, ContextMode, ConversationMode, FlowGraph, FlowNode, FlowNodeUiMeta,
-    HarnessId, HarnessRegistry, NodeKind, OverrideLayer, PortDataType, PortSpec, ResolvedAgent,
-    SettingOrigins, ToolPermissions, ValidationError,
+    AgentRuntimeConfig, ContextMode, ConversationMode, EdgeKind, FlowGraph, FlowNode,
+    FlowNodeUiMeta, HarnessId, HarnessRegistry, NodeId, NodeKind, OverrideLayer, PortDataType,
+    PortSpec, ResolvedAgent, SettingOrigins, ToolPermissions, ValidationError, ports,
 };
 
-use crate::project_rules::{render_static_vars, render_template_with_lookup};
+use crate::project_rules::render_template_with_lookup;
 
 /// Folds scoped [`AgentOverride`] layers over an [`AgentProfile`] into a [`ResolvedAgent`],
 /// recording in [`SettingOrigins`] which [`OverrideLayer`] each field came from. Later layers win
@@ -134,14 +134,23 @@ pub fn resolve_agent(
     }
 }
 
-/// Ensures `main_prompt` delivers the step's text input: returns `"{{prompt}}"` when empty, keeps
-/// `main_prompt` unchanged if it already names `"prompt"`, `"brief"`, `"requirement"`, or any of
-/// the node's `PortDataType::Text` input ports, and otherwise appends a blank line and
-/// `"{{prompt}}"`.
+/// Ensures `main_prompt` delivers the step's text input: keeps `main_prompt` unchanged when it
+/// already names `"prompt"`, `"brief"`, `"requirement"`, or one of the node's
+/// `PortDataType::Text` input ports; otherwise appends a blank line (or replaces an empty prompt)
+/// with `incoming_text_port`'s placeholder when an edge targets one of the node's text input
+/// ports, else `"{{brief}}"` when `has_brief` is `true`, else nothing.
 #[must_use]
-pub fn ensure_prompt_input_placeholder(main_prompt: &str, inputs: &[PortSpec]) -> String {
+pub fn ensure_prompt_input_placeholder(
+    main_prompt: &str,
+    inputs: &[PortSpec],
+    incoming_text_port: Option<&str>,
+    has_brief: bool,
+) -> String {
+    let fallback = incoming_text_port.or_else(|| has_brief.then_some("brief"));
     if main_prompt.trim().is_empty() {
-        return "{{prompt}}".to_owned();
+        return fallback
+            .map(|key| format!("{{{{{key}}}}}"))
+            .unwrap_or_default();
     }
     let mut has_input_placeholder = false;
     let _ = render_template_with_lookup(main_prompt, |key| {
@@ -156,27 +165,69 @@ pub fn ensure_prompt_input_placeholder(main_prompt: &str, inputs: &[PortSpec]) -
     });
     if has_input_placeholder {
         main_prompt.to_owned()
+    } else if let Some(key) = fallback {
+        format!("{}\n\n{{{{{key}}}}}", main_prompt.trim_end())
     } else {
-        format!("{}\n\n{{{{prompt}}}}", main_prompt.trim_end())
+        main_prompt.to_owned()
     }
 }
 
 /// Pure run-start binder rewriting every [`NodeKind::Agent`] in `graph` into a bound
-/// [`NodeKind::Harness`] via its [`HarnessRegistry`] class and detected binary path, rendering
-/// `static_vars` (known at run start) into the resolved system and main prompts while leaving
-/// runtime variables (`{{prompt}}`, `{{iteration}}`, `{{workdir}}`, etc.) unrendered for
-/// per-execution expansion in `AgentExecutor`. Collects all validation errors across all nodes.
+/// [`NodeKind::Harness`] via its [`HarnessRegistry`] class and detected binary path. When
+/// `project_system_prompt` is `Some` and non-empty, it is appended after each agent's own
+/// resolved system prompt (separated by a blank line when both are non-empty). Renders
+/// `static_vars` and per-node `{{max_iterations}}` (from the enclosing `LoopController`'s policy,
+/// or `""` outside any loop) into the resolved system and main prompts while leaving runtime
+/// variables (`{{prompt}}`, `{{iteration}}`, `{{workdir}}`, etc.) unrendered for per-execution
+/// expansion in `AgentExecutor`. Collects all validation errors across all nodes.
 pub fn bind_agent_nodes(
     graph: &FlowGraph,
     agents: &BTreeMap<AgentId, AgentProfile>,
     registry: &dyn HarnessRegistry,
     binaries: &BTreeMap<HarnessId, PathBuf>,
-    system_prompt_prefix: Option<&str>,
+    project_system_prompt: Option<&str>,
     static_vars: &BTreeMap<String, String>,
 ) -> Result<FlowGraph, Vec<ValidationError>> {
     let mut errors = Vec::new();
     let mut bound_nodes = Vec::with_capacity(graph.nodes.len());
-    let trimmed_prefix = system_prompt_prefix.map(str::trim).filter(|s| !s.is_empty());
+    let trimmed_project_sys = project_system_prompt.map(str::trim).filter(|s| !s.is_empty());
+    let has_brief = static_vars
+        .get("brief")
+        .is_some_and(|b| !b.trim().is_empty());
+
+    let mut loop_max_by_id: BTreeMap<&NodeId, u32> = BTreeMap::new();
+    let mut loop_max_by_member: BTreeMap<&NodeId, u32> = BTreeMap::new();
+    for n in &graph.nodes {
+        if let NodeKind::LoopController { policy } = &n.kind {
+            let cap = policy.max_iterations.get();
+            loop_max_by_id.insert(&n.id, cap);
+            if let Some(members) = n.ui_meta.as_ref().and_then(|m| m.loop_member_ids.as_ref()) {
+                for member_id in members {
+                    loop_max_by_member.insert(member_id, cap);
+                }
+            } else {
+                let mut queue: Vec<&NodeId> = graph
+                    .edges
+                    .iter()
+                    .filter(|e| {
+                        e.kind == EdgeKind::Forward
+                            && e.source_node == n.id
+                            && e.source_port.as_str() == ports::LOOP_CONTINUE
+                    })
+                    .map(|e| &e.target_node)
+                    .collect();
+                while let Some(cur) = queue.pop() {
+                    if cur != &n.id && loop_max_by_member.insert(cur, cap).is_none() {
+                        for e in &graph.edges {
+                            if e.kind == EdgeKind::Forward && &e.source_node == cur {
+                                queue.push(&e.target_node);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     for node in &graph.nodes {
         match &node.kind {
@@ -238,14 +289,35 @@ pub fn bind_agent_nodes(
                     continue;
                 };
 
+                let max_iterations_str = loop_max_by_member
+                    .get(&node.id)
+                    .copied()
+                    .or_else(|| {
+                        node.ui_meta
+                            .as_ref()
+                            .and_then(|m| m.parent_loop_id.as_ref())
+                            .and_then(|lid| loop_max_by_id.get(lid).copied())
+                    })
+                    .map(|n| n.to_string())
+                    .unwrap_or_default();
+                let render_bind_vars = |template: &str| -> String {
+                    render_template_with_lookup(template, |key| {
+                        if key == "max_iterations" {
+                            Some(max_iterations_str.as_str())
+                        } else {
+                            static_vars.get(key).map(String::as_str)
+                        }
+                    })
+                };
+
                 let trimmed_sys = resolved.system_prompt.trim();
-                let combined_sys = match (trimmed_sys.is_empty(), trimmed_prefix) {
+                let combined_sys = match (trimmed_sys.is_empty(), trimmed_project_sys) {
                     (true, Some(extra)) => extra.to_owned(),
                     (false, Some(extra)) => format!("{trimmed_sys}\n\n{extra}"),
                     (true, None) => String::new(),
                     (false, None) => resolved.system_prompt.clone(),
                 };
-                let effective_system_prompt = render_static_vars(&combined_sys, static_vars);
+                let effective_system_prompt = render_bind_vars(&combined_sys);
 
                 let invocation = AgentInvocation {
                     model: resolved.model.clone(),
@@ -261,9 +333,24 @@ pub fn bind_agent_nodes(
                 };
                 let cmd = harness.build_invocation(&invocation);
 
-                let prompt_with_input =
-                    ensure_prompt_input_placeholder(&resolved.main_prompt, &node.inputs);
-                let prompt_template = render_static_vars(&prompt_with_input, static_vars);
+                let incoming_text_port = node
+                    .inputs
+                    .iter()
+                    .filter(|port| port.data_type == PortDataType::Text)
+                    .find(|port| {
+                        graph
+                            .edges
+                            .iter()
+                            .any(|edge| edge.target_node == node.id && edge.target_port == port.id)
+                    })
+                    .map(|port| port.id.as_str());
+                let prompt_with_input = ensure_prompt_input_placeholder(
+                    &resolved.main_prompt,
+                    &node.inputs,
+                    incoming_text_port,
+                    has_brief,
+                );
+                let prompt_template = render_bind_vars(&prompt_with_input);
 
                 let env = (!cmd.env.set.is_empty() || !cmd.env.remove.is_empty()).then_some(cmd.env);
                 let scratch_files =
@@ -357,7 +444,7 @@ mod tests {
 
     use flow_contracts::{
         AgentUiMetadata, CliHarnessBackend, EffortId, EnvChanges, FlowId, FlowNodeUiMeta,
-        HarnessCommandLine, HarnessDescriptor, InvocationBudgets, NodeId, NodePosition,
+        HarnessCommandLine, HarnessDescriptor, InvocationBudgets, LoopPolicy, NodePosition,
         OutputContract, ScratchFile, default_ports_for_kind,
     };
 
@@ -582,32 +669,64 @@ mod tests {
             is_loop_feedback: false,
         });
 
-        let cases = [
-            ("", "{{prompt}}"),
-            ("   \n ", "{{prompt}}"),
+        let cases: &[(&str, Option<&str>, bool, &str)] = &[
+            ("", Some("prompt"), false, "{{prompt}}"),
+            ("   \n ", Some("prompt"), true, "{{prompt}}"),
+            ("", None, true, "{{brief}}"),
+            ("", None, false, ""),
             (
                 "Review the code and emit findings.",
+                Some("prompt"),
+                true,
                 "Review the code and emit findings.\n\n{{prompt}}",
             ),
             (
+                "Review the code and emit findings.",
+                Some("topic"),
+                false,
+                "Review the code and emit findings.\n\n{{topic}}",
+            ),
+            (
+                "Review the code and emit findings.",
+                None,
+                true,
+                "Review the code and emit findings.\n\n{{brief}}",
+            ),
+            (
+                "Review the code and emit findings.",
+                None,
+                false,
+                "Review the code and emit findings.",
+            ),
+            (
                 "Verify round {{iteration}} in {{workdir}}",
+                Some("prompt"),
+                false,
                 "Verify round {{iteration}} in {{workdir}}\n\n{{prompt}}",
             ),
-            ("Handle {{prompt}} cleanly", "Handle {{prompt}} cleanly"),
-            ("Implement {{ brief }}", "Implement {{ brief }}"),
-            ("Audit {{requirement}} now", "Audit {{requirement}} now"),
-            ("Summarize {{topic}}", "Summarize {{topic}}"),
+            ("Handle {{prompt}} cleanly", Some("prompt"), true, "Handle {{prompt}} cleanly"),
+            ("Implement {{ brief }}", None, true, "Implement {{ brief }}"),
+            ("Audit {{requirement}} now", Some("prompt"), false, "Audit {{requirement}} now"),
+            ("Summarize {{topic}}", None, true, "Summarize {{topic}}"),
             (
                 "Inspect {{workspace}}",
-                "Inspect {{workspace}}\n\n{{prompt}}",
+                None,
+                true,
+                "Inspect {{workspace}}\n\n{{brief}}",
+            ),
+            (
+                "Inspect {{workspace}}",
+                None,
+                false,
+                "Inspect {{workspace}}",
             ),
         ];
 
-        for (raw, expected) in cases {
+        for &(raw, incoming_text_port, has_brief, expected) in cases {
             assert_eq!(
-                ensure_prompt_input_placeholder(raw, &inputs),
+                ensure_prompt_input_placeholder(raw, &inputs, incoming_text_port, has_brief),
                 expected,
-                "case raw={raw:?}"
+                "case raw={raw:?} edge={incoming_text_port:?} brief={has_brief}"
             );
         }
     }
@@ -724,7 +843,7 @@ mod tests {
                 );
                 assert_eq!(
                     prompt_template,
-                    "Verify Apollo (/ws/apollo) round {{iteration}} in {{workdir}}\n\n{{prompt}}"
+                    "Verify Apollo (/ws/apollo) round {{iteration}} in {{workdir}}"
                 );
                 assert_eq!(output_globs, &vec!["out/*.json".to_owned()]);
                 assert_eq!(harness_id.as_ref(), Some(&HarnessId::new("FakeCli")));
@@ -744,6 +863,85 @@ mod tests {
             | NodeKind::Agent { .. }
             | NodeKind::LoopController { .. } => panic!("expected bound Harness kind"),
         }
+    }
+
+    #[test]
+    fn bind_agent_nodes_renders_max_iterations_from_enclosing_loop_and_clears_it_outside_loops() {
+        let mut profile = base_profile("agt_qa", "FakeCli");
+        if let AgentRuntimeConfig::CliHarness { main_prompt, .. } = &mut profile.runtime {
+            *main_prompt = "Audit {{iteration}} of {{max_iterations}}: {{brief}}".to_owned();
+        }
+        let agents = BTreeMap::from([(profile.id.clone(), profile)]);
+        let registry = FakeRegistry(Some(Arc::new(FakeHarness)));
+        let binaries =
+            BTreeMap::from([(HarnessId::new("FakeCli"), PathBuf::from("/opt/bin/fake-cli"))]);
+
+        let mk_agent = |id: &str| {
+            let kind = NodeKind::Agent {
+                agent_id: Some(AgentId::new("agt_qa")),
+                overrides: None,
+                output_globs: Vec::new(),
+            };
+            let (inputs, outputs) = default_ports_for_kind(&kind);
+            FlowNode {
+                id: NodeId::from(id),
+                label: id.to_owned(),
+                position: NodePosition::default(),
+                kind,
+                inputs,
+                outputs,
+                ui_meta: None,
+            }
+        };
+        let loop_kind = NodeKind::LoopController {
+            policy: LoopPolicy {
+                max_iterations: nz(5),
+                max_duration_ms: None,
+                max_loop_tokens: None,
+                max_run_tokens: None,
+                break_on_quota_warning: true,
+                until_data: Vec::new(),
+            },
+        };
+        let (l_in, l_out) = default_ports_for_kind(&loop_kind);
+        let graph = FlowGraph {
+            id: FlowId::from("flw_loop_max"),
+            name: "Loop Max".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                FlowNode {
+                    id: NodeId::from("verify_loop"),
+                    label: "Verify Loop".to_owned(),
+                    position: NodePosition::default(),
+                    kind: loop_kind,
+                    inputs: l_in,
+                    outputs: l_out,
+                    ui_meta: Some(FlowNodeUiMeta {
+                        loop_member_ids: Some(vec![NodeId::from("qa_in_loop")]),
+                        ..FlowNodeUiMeta::default()
+                    }),
+                },
+                mk_agent("qa_in_loop"),
+                mk_agent("qa_outside"),
+            ],
+            edges: Vec::new(),
+            ui_meta: None,
+        };
+        let static_vars = BTreeMap::from([("brief".to_owned(), "Ship safely".to_owned())]);
+        let Ok(bound) = bind_agent_nodes(&graph, &agents, &registry, &binaries, None, &static_vars)
+        else {
+            panic!("expected successful bind");
+        };
+        assert!(matches!(
+            &bound.nodes[1].kind,
+            NodeKind::Harness { prompt_template, .. }
+                if prompt_template == "Audit {{iteration}} of 5: Ship safely"
+        ));
+        assert!(matches!(
+            &bound.nodes[2].kind,
+            NodeKind::Harness { prompt_template, .. }
+                if prompt_template == "Audit {{iteration}} of : Ship safely"
+        ));
     }
 
     #[test]

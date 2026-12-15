@@ -2103,3 +2103,151 @@ async fn project_agent_stays_only_in_its_project_after_restart() -> TestResult {
     restarted.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn project_run_of_tpl_code_qa_loop_delivers_brief_to_qa_step_without_unrendered_placeholders()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("flow-data");
+    let bin_dir = tmp.path().join("fake-bin");
+    let project_dir = tmp.path().join("code-qa-repo");
+    tokio::fs::create_dir_all(&bin_dir).await?;
+    init_git_repo(&project_dir, "main").await?;
+
+    install_fake_cli_shim(&bin_dir, "claude", &[])?;
+    install_fake_cli_shim(&bin_dir, "codex", &["--deliverable", "qa-deliverable.md"])?;
+    let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
+
+    let (_, project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Apollo Verification".to_owned(),
+            description: String::new(),
+            root_path: project_dir,
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+
+    let (_, text_agent): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: "Architect",
+                role: "Architect",
+                provider: "ClaudeCode",
+                model: "claude-sonnet-4-6",
+                effort: Some("medium"),
+                system_prompt: "Design.",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Text {
+                    expected_files: vec!["agent-output.md".to_owned()],
+                },
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+    let (_, code_agent): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: "Backend Dev",
+                role: "Backend Engineer",
+                provider: "ClaudeCode",
+                model: "claude-sonnet-4-6",
+                effort: Some("medium"),
+                system_prompt: "Code.",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Code {
+                    check_command: None,
+                },
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+    let (_, qa_agent): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: "QA",
+                role: "Quality Assurance",
+                provider: "Codex",
+                model: "gpt-5.4",
+                effort: Some("high"),
+                system_prompt: "Verify round of {{max_iterations}} for {{project.name}}.",
+                main_prompt: "Audit iteration {{iteration}} of {{max_iterations}} against:\n\n{{brief}}",
+                output_contract: OutputContract::Verdict,
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+
+    let slots = HashMap::from([
+        ("agent-architect".to_owned(), text_agent.id.clone()),
+        ("agent-backend-dev".to_owned(), code_agent.id.clone()),
+        ("agent-qa".to_owned(), qa_agent.id.clone()),
+        ("agent-writer".to_owned(), text_agent.id.clone()),
+    ]);
+    let (bind_status, view): (StatusCode, ProjectFlowView) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/projects/{}/flows/tpl_code_qa_loop", project.id),
+        Some(serde_json::to_value(UpdateFlowBindingRequest {
+            slot_assignments: slots,
+        })?),
+    )
+    .await?;
+    assert_eq!(bind_status, StatusCode::OK);
+    assert!(view.ready_to_run);
+
+    let brief = "Enforce strict loop break invariants on token exhaustion";
+    let (run_status, started): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/flows/tpl_code_qa_loop/runs", project.id),
+        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+            brief: brief.to_owned(),
+            spec_id: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(run_status, StatusCode::ACCEPTED);
+
+    let details =
+        poll_run_until_terminal(&daemon, started.run_id.as_str(), Duration::from_secs(30)).await?;
+    assert_eq!(details.summary.status, RunStatus::Succeeded);
+    let qa_snap = details
+        .nodes
+        .iter()
+        .find(|n| n.node_id.as_str() == "agent-qa")
+        .ok_or("missing agent-qa execution snapshot")?;
+    assert_eq!(qa_snap.status, NodeRunStatus::Succeeded);
+
+    let qa_deliverable =
+        tokio::fs::read_to_string(project.root_path.join("qa-deliverable.md")).await?;
+    assert!(
+        qa_deliverable.contains(brief),
+        "expected QA step fake CLI to receive run brief, got:\n{qa_deliverable}"
+    );
+    assert!(
+        !qa_deliverable.contains("{{"),
+        "expected zero unrendered '{{{{' placeholders in QA fake CLI invocation, got:\n{qa_deliverable}"
+    );
+
+    daemon.shutdown().await;
+    Ok(())
+}

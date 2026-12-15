@@ -856,6 +856,20 @@ impl RunManager {
             {
                 static_vars.insert("project.name".to_owned(), name.to_owned());
             }
+            let mut text_inputs = flow.nodes.iter().filter_map(|node| {
+                if let NodeKind::Input {
+                    value: FlowValue::Text(text),
+                } = &node.kind
+                {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            });
+            if let (Some(brief), None) = (text_inputs.next(), text_inputs.next()) {
+                static_vars.insert("brief".to_owned(), brief.to_owned());
+                static_vars.insert("requirement".to_owned(), brief.to_owned());
+            }
             flow = bind_agent_nodes(
                 &flow,
                 &agents,

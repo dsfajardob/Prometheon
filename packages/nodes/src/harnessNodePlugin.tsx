@@ -3,9 +3,9 @@ import type { ReactElement } from 'react';
 import {
   ALL_OUTPUT_KINDS,
   createDefaultPortsForKind,
+  getFlowNodeAgentId,
 } from '@prometheon/contracts';
 import type {
-  AgentId,
   AgentOverride,
   FlowGateRole,
   FlowNode,
@@ -192,22 +192,6 @@ function renderGateHandles(
   );
 }
 
-function resolveNodeAgentId(node: FlowNode): AgentId | null {
-  if ('Agent' in node.kind) {
-    const raw = node.kind.Agent.agent_id;
-    return raw !== undefined && raw !== null && raw.trim().length > 0
-      ? raw.trim()
-      : null;
-  }
-  if ('Harness' in node.kind) {
-    const metaId = node.ui_meta?.agent_id;
-    return metaId !== undefined && metaId !== null && metaId.trim().length > 0
-      ? metaId.trim()
-      : null;
-  }
-  return null;
-}
-
 function GateVariantCard(props: GateVariantCardProps): ReactElement {
   const {
     node,
@@ -220,7 +204,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
     turnId,
   } = props;
   const outputStyle = getOutputKindBadgeStyle(outputKind);
-  const trimmedAgentId = resolveNodeAgentId(node) ?? '';
+  const trimmedAgentId = getFlowNodeAgentId(node) ?? '';
 
   let wrapperClass: string;
   let handleTopClass: string;
@@ -414,7 +398,7 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
         runtime={runtime}
         inputs={ports.inputs}
         outputs={ports.outputs}
-        agentId={resolveNodeAgentId(node)}
+        agentId={getFlowNodeAgentId(node)}
       >
         <p className="text-status-error">
           Mismatched node kind for Agent plugin.
@@ -425,7 +409,7 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
 
   const agentKind = 'Agent' in node.kind ? node.kind.Agent : null;
   const harnessKind = 'Harness' in node.kind ? node.kind.Harness : null;
-  const chosenAgentId = resolveNodeAgentId(node);
+  const chosenAgentId = getFlowNodeAgentId(node);
   const outputGlobs =
     agentKind !== null
       ? agentKind.output_globs

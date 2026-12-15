@@ -197,7 +197,7 @@ export function FlowConfigModal(
             <p
               data-testid="flow-config-json-error"
               role="alert"
-              className="rounded-md border border-status-error/30 bg-status-error/10 px-3.5 py-2.5 text-xs text-status-error"
+              className="rounded-md bg-status-error/10 px-3.5 py-2 text-xs text-status-error"
             >
               {buildResult.error}
             </p>

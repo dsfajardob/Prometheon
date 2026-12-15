@@ -251,6 +251,15 @@
       "interaction": "OutputHandoff"
     },
     {
+      "id": "edge-cql-ws-backend",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-backend-dev",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
       "id": "edge-cql-loop-backend",
       "from_node": "verify-loop",
       "from_port": "continue",

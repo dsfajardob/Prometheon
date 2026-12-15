@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
+import { getFlowNodeAgentId } from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowEdge,
@@ -622,10 +623,8 @@ export function StepInspectorDrawer(
           ) : (
             <div className="space-y-0.5 rounded-md bg-muted/50 p-1">
               {workingMemberNodes.map((member) => {
-                const agentPayload =
-                  'Agent' in member.kind ? member.kind.Agent : null;
-                const isAgentKind = agentPayload !== null;
-                const agentId = agentPayload?.agent_id?.trim() ?? '';
+                const isAgentKind = 'Agent' in member.kind;
+                const agentId = getFlowNodeAgentId(member) ?? '';
                 const hasChosenAgent = agentId.length > 0;
                 const matchedRosterAgent = hasChosenAgent
                   ? rosterAgents.find((entry) => entry.id === agentId)

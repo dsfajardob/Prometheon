@@ -629,12 +629,18 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
   const handleUseFlowTemplate = useCallback(
     (template: FlowGraph): void => {
+      let instantiated: FlowGraph;
+      try {
+        instantiated = normalizeLoadedFlowLayout(
+          instantiateFlowFromTemplate(template),
+        );
+      } catch (err: unknown) {
+        setApiErrors([err instanceof Error ? err.message : String(err)]);
+        return;
+      }
       disconnectRunStream();
       useRunTelemetryStore.getState().reset();
       setApiErrors([]);
-      const instantiated = normalizeLoadedFlowLayout(
-        instantiateFlowFromTemplate(template),
-      );
       setCreatedFlows((prev) => [instantiated, ...prev]);
       setActiveTurnFilter(null);
       loadFlow(instantiated);

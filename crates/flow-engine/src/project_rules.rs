@@ -164,14 +164,6 @@ pub fn render_agent_main_prompt(template: &str, vars: &HashMap<&str, String>) ->
     render_template_with_lookup(template, |key| vars.get(key).map(String::as_str))
 }
 
-#[must_use]
-pub(crate) fn render_static_vars(template: &str, vars: &BTreeMap<String, String>) -> String {
-    if vars.is_empty() {
-        return template.to_owned();
-    }
-    render_template_with_lookup(template, |key| vars.get(key).map(String::as_str))
-}
-
 pub(crate) fn render_template_with_lookup<'a>(
     template: &str,
     mut lookup: impl FnMut(&str) -> Option<&'a str>,
@@ -902,6 +894,8 @@ pub fn bind_flow_config(
             "project.root_path".to_owned(),
             project.root_path.to_string_lossy().into_owned(),
         ),
+        ("brief".to_owned(), brief.to_owned()),
+        ("requirement".to_owned(), brief.to_owned()),
     ]);
 
     bind_agent_nodes(
