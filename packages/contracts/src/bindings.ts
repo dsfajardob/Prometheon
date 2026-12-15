@@ -42,8 +42,6 @@ export type AgentConfigFile = {
 	 *  come from the user's own environment when the run starts and are never stored.
 	 */
 	env_names?: string[] | null,
-	/**  Extra arguments for the agent's CLI, appended as they are. */
-	extra_args?: string[] | null,
 	/**  Position in lists. Files without it follow, ordered by id. */
 	sort_index?: number | null,
 };
@@ -86,11 +84,19 @@ export type AgentInvocation = {
 	extra_args: string[],
 };
 
-/**  One layer's changes to an agent. A field left out is inherited from the layer below. */
+/**
+ *  One layer's changes to an agent. A field left out is inherited from the layer below; a
+ *  field that is present replaces the value below it, lists included. The one exception is
+ *  the project-wide `ProjectSettingsFile::env_names`, which is added to every agent's list.
+ */
 export type AgentOverride = {
 	model?: string | null,
-	effort?: EffortLevel | null,
+	effort?: EffortId | null,
 	system_prompt?: string | null,
+	/**
+	 *  The agent's task prompt. On a flow node this is what the node asks of its agent in
+	 *  that step.
+	 */
 	main_prompt?: string | null,
 	tools?: ToolPermissions | null,
 	budgets?: InvocationBudgets | null,
@@ -101,7 +107,6 @@ export type AgentOverride = {
 	 *  come from the user's own environment when the run starts and are never stored.
 	 */
 	env_names?: string[] | null,
-	extra_args?: string[] | null,
 };
 
 export type AgentProfile = {
@@ -121,9 +126,6 @@ export type AgentProfile = {
 export type AgentRuntimeConfig = { runtime_kind: "cli_harness"; provider: CliProviderId; model: string; effort?: EffortLevel | null; system_prompt: string; main_prompt: string; tools: ToolPermissions } | 
 /**  Reserved for SPEC-003+ (`uv run` Python custom agents; hidden in SPEC-002 form) */
 { runtime_kind: "custom_program"; source_path: string; approved_hash?: string | null; recognized_framework?: string | null; enabled: boolean };
-
-/**  The settings of an agent that a layer may change. */
-export type AgentSetting = "model" | "effort" | "system_prompt" | "main_prompt" | "tools" | "budgets" | "fallback_models" | "context_mode" | "env_names" | "extra_args";
 
 /**  One call an agent makes. */
 export type AgentToolCall = 
@@ -470,6 +472,13 @@ export type EdgeInteraction = "OutputHandoff" | "Conversation" | "NextRound";
 
 export type EdgeKind = "Forward" | "LoopBack";
 
+/**
+ *  An effort level as a CLI names it (`low`, `high`, `xhigh`, `minimal`). Open, because each
+ *  CLI has its own set and adds to it: the levels a model accepts are listed in its harness
+ *  definition file, and the harness class passes the id to its CLI.
+ */
+export type EffortId = string;
+
 export type EffortLevel = "Low" | "Medium" | "High" | "Max";
 
 /**
@@ -547,8 +556,6 @@ export type FlowAgentBindingDef = {
 	consult_agent_names?: string[] | null,
 	output_globs?: string[] | null,
 	position: NodePosition,
-	/**  What this node asks of its agent in this step, replacing the agent's own task prompt. */
-	task?: string | null,
 	/**  This node's changes to its agent (the flow-node layer of the scoped overrides). */
 	overrides?: AgentOverride | null,
 };
@@ -742,7 +749,7 @@ export type FlowTurnDef = {
 	/**  Steps whose outputs must exist before this one starts, beyond what the graph implies. */
 	requires?: StepId[] | null,
 	/**  The app tools this step's agents may call. `None` means the engine's default set. */
-	tools?: AgentToolName[] | null,
+	app_tools?: AgentToolName[] | null,
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
@@ -840,6 +847,28 @@ export type HarnessClassDescriptor = {
 };
 
 /**
+ *  One personalized command of a CLI as its definition file declares it. The registry turns it
+ *  into the `HarnessCommandSpec` the rest of the system sees, adding the preview of the
+ *  command line.
+ */
+export type HarnessCommandDef = {
+	/**  The command as the user knows it (`/usage`). */
+	command: string,
+	label: string,
+	description: string,
+	/**
+	 *  Arguments that run the command without a terminal. Left out for a command that only
+	 *  exists inside the CLI's interactive session; such a command is listed but cannot be run.
+	 */
+	args?: string[] | null,
+	/**
+	 *  Which of the harness class's output parsers reads the command's output. The loader
+	 *  rejects a name the class does not list. Left out, the output is shown as printed.
+	 */
+	output_parser?: string | null,
+};
+
+/**
  *  A command line ready to spawn. `program` is the binary name; the adapter resolves it to the
  *  detected path. Arguments are discrete and never pass through a shell.
  * 
@@ -921,7 +950,7 @@ export type HarnessDefinitionFile = {
 	/**  CLI version range the harness class was checked with, as free text (`>=2.1 <3`). */
 	checked_versions?: string | null,
 	/**  The CLI's personalized commands (`/usage`, `/status`, ...). */
-	commands: HarnessCommandSpec[],
+	commands: HarnessCommandDef[],
 	models: HarnessModelDef[],
 	default_model?: string | null,
 	/**  Position in lists. Files without it follow, ordered by id. */
@@ -962,8 +991,8 @@ export type HarnessModelDef = {
 	id: string,
 	label: string,
 	/**  Effort levels this model accepts. Empty means the model has no effort setting. */
-	efforts: EffortLevel[],
-	default_effort?: EffortLevel | null,
+	efforts: EffortId[],
+	default_effort?: EffortId | null,
 	price_per_mtok?: ModelPrice | null,
 };
 
@@ -1080,8 +1109,8 @@ export type MergeOutcome = { outcome: "merged"; commit: string } |
  *  never bills and never talks to a model provider itself.
  */
 export type ModelPrice = {
-	input: number | null,
-	output: number | null,
+	input: number,
+	output: number,
 	/**  Price of input tokens served from the provider's cache, when it differs. */
 	cached_input?: number | null,
 };
@@ -1220,12 +1249,13 @@ export type ProjectId = string;
 
 /**
  *  `<workspace>/.prometheon/settings.json` (`WorkspacePaths::settings_file`): what a project
- *  changes about the agents and flows it uses, and its own defaults. Every field is optional;
- *  a missing file means no changes.
+ *  changes about the agents and flows it uses, and its own defaults. Every field is optional
+ *  and a missing file means no changes. The file does not name its project: the folder it is
+ *  in does, so a copied project folder keeps working as a project of its own.
  */
 export type ProjectSettingsFile = {
-	schema_version: number,
-	project_id: ProjectId,
+	/**  Left out by hand-written files; read as the first version. */
+	schema_version?: number | null,
 	agent_overrides?: ProjectAgentOverride[] | null,
 	disabled_nodes?: DisabledNodeRef[] | null,
 	delivery_policy?: DeliveryPolicy | null,
@@ -1237,8 +1267,11 @@ export type ProjectSettingsFile = {
 	documents_of_record?: boolean | null,
 	/**  Folder inside the repository for those documents, when they are kept. */
 	documents_folder?: string | null,
-	/**  Names of environment variables every agent of this project may see. Names only. */
-	env_pass_through?: string[] | null,
+	/**
+	 *  Names of environment variables every agent of this project may see, added to each
+	 *  agent's own list. Names only.
+	 */
+	env_names?: string[] | null,
 };
 
 export type ProjectSpecDetail = {
@@ -1309,7 +1342,11 @@ export type ResolvedAgent = {
 	name: string,
 	/**  `None` means the CLI's own default model. */
 	model?: string | null,
-	effort?: EffortLevel | null,
+	/**
+	 *  `None` when no layer set an effort, or when the resolved model does not list the
+	 *  effort that was inherited: an effort is only kept if the model accepts it.
+	 */
+	effort?: EffortId | null,
 	system_prompt: string,
 	main_prompt: string,
 	output_contract: OutputContract,
@@ -1318,9 +1355,7 @@ export type ResolvedAgent = {
 	fallback_models: string[],
 	context_mode: ContextMode,
 	env_names: string[],
-	extra_args: string[],
-	/**  One entry per setting, in the order of `AgentSetting`. */
-	origins: SettingOrigin[],
+	origins: SettingOrigins,
 };
 
 export type RunDetailsResponse = {
@@ -1611,10 +1646,20 @@ export type SessionTurn = {
 	activity: TurnActivityItem[],
 };
 
-/**  Which layer one setting of a resolved agent came from. */
-export type SettingOrigin = {
-	setting: AgentSetting,
-	layer: OverrideLayer,
+/**
+ *  The layer each setting of a resolved agent came from. One field per setting an
+ *  [`AgentOverride`] can change, so adding a setting cannot leave its origin out.
+ */
+export type SettingOrigins = {
+	model: OverrideLayer,
+	effort: OverrideLayer,
+	system_prompt: OverrideLayer,
+	main_prompt: OverrideLayer,
+	tools: OverrideLayer,
+	budgets: OverrideLayer,
+	fallback_models: OverrideLayer,
+	context_mode: OverrideLayer,
+	env_names: OverrideLayer,
 };
 
 export type SlotReadiness = {
@@ -1873,7 +1918,7 @@ export type ValidationError = ({ DuplicateNodeId: {
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 
-/**  Every place Prometheon writes inside one workspace. */
+/**  Every place Prometheon writes inside one workspace. Built only by [`WorkspacePaths::of`]. */
 export type WorkspacePaths = {
 	/**  The project folder itself: the user's files. */
 	workspace_root: string,

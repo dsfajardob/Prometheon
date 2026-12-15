@@ -358,7 +358,7 @@ fn make_custom_agent_config(agent_id: &str, name: &str) -> AgentConfigFile {
         },
         icon_glyph: Some("kanban".to_owned()),
         icon_color: Some("#8b5cf6".to_owned()),
-        context_mode: None, env_names: None, extra_args: None, sort_index: None,
+        context_mode: None, env_names: None, sort_index: None,
     }
 }
 

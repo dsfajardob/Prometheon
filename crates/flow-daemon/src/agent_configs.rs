@@ -146,7 +146,7 @@ pub fn export_agent_config_file(profile: &AgentProfile) -> Option<AgentConfigFil
         budgets: profile.budgets.clone(),
         icon_glyph: ui_meta.and_then(|meta| meta.icon_glyph.clone()),
         icon_color: ui_meta.and_then(|meta| meta.icon_color.clone()),
-        context_mode: None, env_names: None, extra_args: None, sort_index: None,
+        context_mode: None, env_names: None, sort_index: None,
     })
 }
 

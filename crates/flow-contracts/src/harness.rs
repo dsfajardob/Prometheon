@@ -276,6 +276,7 @@ pub enum HarnessStreamEvent {
         reasoning_tokens: Option<u64>,
         /// The cost the CLI itself reported, in US dollars.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(type = Option<specta_typescript::Number>)]
         cost_usd: Option<f64>,
     },
     /// The agent produced a file worth keeping (a picture, a document).

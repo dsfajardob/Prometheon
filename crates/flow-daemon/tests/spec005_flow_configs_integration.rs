@@ -343,7 +343,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
                 output_name: Some("worker_output".to_owned()),
                 output_kind: Some(OutputKind::Text),
                 conversation_turns: None,
-                gate: None, requires: None, tools: None,
+                gate: None, requires: None, app_tools: None,
             }],
             is_template: false,
             template_badge: None,
