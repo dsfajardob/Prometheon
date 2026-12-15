@@ -104,8 +104,8 @@ fn combine_raw_output(stdout: &str, stderr: &str, truncated: bool) -> String {
 /// Pure builder converting a finished [`HarnessCommandOutput`] into a [`HarnessCommandReport`].
 ///
 /// In the returned report, `raw` contains `stdout` followed by `stderr`, with a trailing
-/// `[output truncated at 256 KiB]` line when `truncated` is true (or either stream exceeds
-/// [`MAX_COMMAND_STREAM_BYTES`]).
+/// `[output truncated at 256 KiB]` line when `truncated` is true (the readers set it when a
+/// stream reached [`MAX_COMMAND_STREAM_BYTES`]).
 #[must_use]
 pub fn build_command_report(
     backend: &dyn CliHarnessBackend,
@@ -116,9 +116,6 @@ pub fn build_command_report(
     truncated: bool,
     executed_at_utc_ms: i64,
 ) -> HarnessCommandReport {
-    let was_truncated = truncated
-        || output.stdout.len() > MAX_COMMAND_STREAM_BYTES
-        || output.stderr.len() > MAX_COMMAND_STREAM_BYTES;
     HarnessCommandReport {
         harness_id: descriptor.harness_id.clone(),
         command: spec.command.clone(),
@@ -127,7 +124,7 @@ pub fn build_command_report(
         timed_out: output.timed_out,
         executed_at_utc_ms,
         sections: backend.parse_command_output(spec, output),
-        raw: combine_raw_output(&output.stdout, &output.stderr, was_truncated),
+        raw: combine_raw_output(&output.stdout, &output.stderr, truncated),
     }
 }
 

@@ -454,7 +454,8 @@ pub trait CliHarnessBackend: Send + Sync {
 
     /// Pure. The command line that runs one personalized command for real, or `None` when the
     /// command cannot run outside the CLI's interactive session. `spec` comes from the harness
-    /// definition file; `extra_args` come from the user and stay discrete arguments.
+    /// definition file. `extra_args` stay discrete arguments; the runner passes none today,
+    /// because no command definition declares which arguments it accepts (D-047).
     fn command_invocation(
         &self,
         spec: &HarnessCommandSpec,
