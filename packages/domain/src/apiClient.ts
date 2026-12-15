@@ -55,8 +55,13 @@ import {
 } from './spec002ApiClient';
 
 export interface RunEventHandlers {
-  readonly onEvent: (event: RunEvent) => void;
+  readonly onEvent: (event: RunEvent, seq?: number) => void;
   readonly onStateChange?: (state: WebSocketConnectionState) => void;
+}
+
+export interface SequencedRunEventFrame {
+  readonly seq: number;
+  readonly event: RunEvent;
 }
 
 export interface FlowApiClient {
@@ -1327,6 +1332,46 @@ export function parseRunEvent(value: unknown): RunEvent {
   throw new Error('Invalid RunEvent payload');
 }
 
+export function parseRunStreamFrame(
+  value: unknown,
+): SequencedRunEventFrame | null {
+  const rec = expectRecord(value, 'StoredEvent');
+  const seq = expectNumber(rec.seq, 'StoredEvent.seq');
+  if (!Number.isInteger(seq) || seq < 1) {
+    throw new Error('Expected positive integer for StoredEvent.seq');
+  }
+  expectNumber(rec.ts_utc_ms, 'StoredEvent.ts_utc_ms');
+  expectNullableString(rec.session_id, 'StoredEvent.session_id');
+  expectNullableString(rec.run_id, 'StoredEvent.run_id');
+  const payload = expectRecord(rec.payload, 'StoredEvent.payload');
+  const stream = expectString(payload.stream, 'StoredEvent.payload.stream');
+  if (stream === 'session') {
+    return null;
+  }
+  if (stream !== 'run') {
+    throw new Error(`Invalid StoredEvent.payload.stream: ${stream}`);
+  }
+  return {
+    seq,
+    event: parseRunEvent(payload.event),
+  };
+}
+
+function isTerminalRunEvent(event: RunEvent): boolean {
+  if (!('RunStateChanged' in event)) {
+    return false;
+  }
+  const status = event.RunStateChanged.status;
+  return (
+    status === 'Succeeded' || status === 'Failed' || status === 'Cancelled'
+  );
+}
+
+const WS_NORMAL_CLOSE_CODE = 1000;
+const INITIAL_RECONNECT_DELAY_MS = 25;
+const MAX_RECONNECT_DELAY_MS = 1_000;
+const MAX_RECONNECT_ATTEMPTS = 10;
+
 function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '');
 }
@@ -1496,64 +1541,125 @@ export function createFlowApiClient(baseUrl: string): FlowApiClient {
     },
 
     connectRunEvents(runId: RunId, handlers: RunEventHandlers): () => void {
-      const wsUrl = `${wsBase}/api/runs/${encodeURIComponent(runId)}/ws`;
       let closedByCaller = false;
-      let disconnectedNotified = false;
+      let sawTerminal = false;
+      let lastSeq = 0;
+      let activeSocket: WebSocket | null = null;
+      let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+      let reconnectAttempts = 0;
+      let reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
+      let lastNotifiedState: WebSocketConnectionState | null = null;
 
       const notifyState = (next: WebSocketConnectionState): void => {
-        if (next === 'disconnected') {
-          if (disconnectedNotified) {
-            return;
-          }
-          disconnectedNotified = true;
+        if (lastNotifiedState === next) {
+          return;
         }
+        lastNotifiedState = next;
         handlers.onStateChange?.(next);
       };
 
-      notifyState('connecting');
-      const socket = new WebSocket(wsUrl);
+      const buildWsUrl = (): string => {
+        const base = `${wsBase}/api/runs/${encodeURIComponent(runId)}/ws`;
+        return lastSeq > 0 ? `${base}?since_seq=${String(lastSeq)}` : base;
+      };
 
-      socket.addEventListener('open', (): void => {
-        if (!closedByCaller) {
-          notifyState('connected');
-        }
-      });
-
-      socket.addEventListener('message', (messageEvent: MessageEvent): void => {
+      const openSocket = (): void => {
         if (closedByCaller) {
           return;
         }
-        const rawData: unknown = messageEvent.data;
-        if (typeof rawData !== 'string') {
-          return;
-        }
-        try {
-          const parsed: unknown = JSON.parse(rawData);
-          const event = parseRunEvent(parsed);
-          handlers.onEvent(event);
-        } catch {
-          notifyState('error');
-        }
-      });
+        notifyState('connecting');
+        const socket = new WebSocket(buildWsUrl());
+        activeSocket = socket;
 
-      socket.addEventListener('error', (): void => {
-        if (!closedByCaller) {
-          notifyState('error');
-        }
-      });
+        socket.addEventListener('open', (): void => {
+          if (closedByCaller || activeSocket !== socket) {
+            return;
+          }
+          notifyState('connected');
+        });
 
-      socket.addEventListener('close', (): void => {
-        notifyState('disconnected');
-      });
+        socket.addEventListener(
+          'message',
+          (messageEvent: MessageEvent): void => {
+            if (closedByCaller || activeSocket !== socket) {
+              return;
+            }
+            const rawData: unknown = messageEvent.data;
+            if (typeof rawData !== 'string') {
+              return;
+            }
+            try {
+              const parsed: unknown = JSON.parse(rawData);
+              const frame = parseRunStreamFrame(parsed);
+              if (frame === null || frame.seq <= lastSeq) {
+                return;
+              }
+              lastSeq = frame.seq;
+              reconnectAttempts = 0;
+              reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
+              if (isTerminalRunEvent(frame.event)) {
+                sawTerminal = true;
+              }
+              handlers.onEvent(frame.event, frame.seq);
+            } catch {
+              notifyState('error');
+            }
+          },
+        );
+
+        socket.addEventListener('error', (): void => {
+          if (!closedByCaller && activeSocket === socket) {
+            notifyState('error');
+          }
+        });
+
+        socket.addEventListener('close', (closeEvent: CloseEvent): void => {
+          if (activeSocket !== socket) {
+            return;
+          }
+          activeSocket = null;
+          if (
+            closedByCaller ||
+            sawTerminal ||
+            closeEvent.code === WS_NORMAL_CLOSE_CODE
+          ) {
+            notifyState('disconnected');
+            return;
+          }
+          if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+            notifyState('error');
+            return;
+          }
+          reconnectAttempts += 1;
+          const delay = reconnectDelayMs;
+          reconnectDelayMs = Math.min(
+            reconnectDelayMs * 2,
+            MAX_RECONNECT_DELAY_MS,
+          );
+          reconnectTimer = setTimeout((): void => {
+            reconnectTimer = null;
+            openSocket();
+          }, delay);
+        });
+      };
+
+      openSocket();
 
       return (): void => {
         if (closedByCaller) {
           return;
         }
         closedByCaller = true;
+        if (reconnectTimer !== null) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        const socket = activeSocket;
+        activeSocket = null;
         if (
-          socket.readyState === WebSocket.OPEN ||
-          socket.readyState === WebSocket.CONNECTING
+          socket !== null &&
+          (socket.readyState === WebSocket.OPEN ||
+            socket.readyState === WebSocket.CONNECTING)
         ) {
           socket.close();
         }

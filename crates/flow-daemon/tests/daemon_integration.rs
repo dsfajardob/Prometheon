@@ -18,10 +18,11 @@ use axum::{
 };
 use flow_contracts::{
     ApiErrorResponse, AssetHandle, AssetKind, AssetStore, Blake3Hash, BreakReason,
-    CancelRunResponse, DataPredicate, EdgeKind, FlowEdge, FlowGraph, FlowId, FlowNode, FlowSummary,
-    FlowValue, GitSnapshot, LogStream, LoopPolicy, NodeId, NodeKind, NodePosition, NodeRunStatus,
-    PortDataType, PortId, QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunStatus,
-    StartRunResponse, TokenUsage, ValidationError, default_ports_for_kind, ports,
+    CancelRunResponse, DataPredicate, EdgeKind, EventPayload, FlowEdge, FlowGraph, FlowId,
+    FlowNode, FlowSummary, FlowValue, GitSnapshot, LogStream, LoopPolicy, NodeId, NodeKind,
+    NodePosition, NodeRunStatus, PortDataType, PortId, QuotaStatus, RunDetailsResponse, RunEvent,
+    RunId, RunStatus, StartRunResponse, StoredEvent, TokenUsage, ValidationError,
+    default_ports_for_kind, ports,
 };
 use flow_daemon::{
     DaemonConfig, DaemonError, DirLockError, LOCK_FILE_NAME, LOCK_OWNER_FILE_NAME, LockOwner,
@@ -298,12 +299,13 @@ async fn send_raw_http_get(
 }
 
 /// Minimal RFC 6455 WebSocket client over any async stream so integration tests exercise real
-/// WebSocket upgrade handshakes and framed `RunEvent` streaming without extra dependencies.
-async fn collect_ws_run_events_stream<S: AsyncRead + AsyncWrite + Unpin>(
+/// WebSocket upgrade handshakes and framed `StoredEvent` streaming without extra dependencies.
+async fn collect_ws_stored_events_stream<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     host: &str,
     path: &str,
-) -> TestResult<Vec<RunEvent>> {
+    max_frames: Option<usize>,
+) -> TestResult<Vec<StoredEvent>> {
     let upgrade_req = format!(
         "GET {path} HTTP/1.1\r\n\
          Host: {host}\r\n\
@@ -339,6 +341,10 @@ async fn collect_ws_run_events_stream<S: AsyncRead + AsyncWrite + Unpin>(
     let mut fragmented_text = Vec::new();
 
     loop {
+        if max_frames.is_some_and(|cap| events.len() >= cap) {
+            break;
+        }
+
         let mut head = [0_u8; 2];
         match stream.read_exact(&mut head).await {
             Ok(_) => {}
@@ -382,7 +388,7 @@ async fn collect_ws_run_events_stream<S: AsyncRead + AsyncWrite + Unpin>(
         match opcode {
             0x1 => {
                 if fin {
-                    let event: RunEvent = serde_json::from_slice(&payload)?;
+                    let event: StoredEvent = serde_json::from_slice(&payload)?;
                     events.push(event);
                 } else {
                     fragmented_text.clear();
@@ -392,12 +398,17 @@ async fn collect_ws_run_events_stream<S: AsyncRead + AsyncWrite + Unpin>(
             0x0 => {
                 fragmented_text.extend_from_slice(&payload);
                 if fin {
-                    let event: RunEvent = serde_json::from_slice(&fragmented_text)?;
+                    let event: StoredEvent = serde_json::from_slice(&fragmented_text)?;
                     fragmented_text.clear();
                     events.push(event);
                 }
             }
-            0x8 => break,
+            0x8 => {
+                if payload.len() < 2 || u16::from_be_bytes([payload[0], payload[1]]) != 1000 {
+                    return Err(format!("expected normal WS close code 1000, got {payload:?}").into());
+                }
+                break;
+            }
             0x9 => {
                 // Reply with masked Pong frame per RFC 6455 client masking rule.
                 let mut pong = Vec::with_capacity(6 + payload.len());
@@ -418,19 +429,20 @@ async fn collect_ws_run_events_stream<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(events)
 }
 
-async fn collect_ws_run_events(
+async fn collect_ws_stored_events(
     daemon: &RunningDaemon,
     path: &str,
     timeout: Duration,
-) -> TestResult<Vec<RunEvent>> {
+    max_frames: Option<usize>,
+) -> TestResult<Vec<StoredEvent>> {
     let addr = daemon.addr();
     let host = addr.to_string();
     tokio::time::timeout(timeout, async move {
         match TcpStream::connect(addr).await {
-            Ok(stream) => collect_ws_run_events_stream(stream, &host, path).await,
+            Ok(stream) => collect_ws_stored_events_stream(stream, &host, path, max_frames).await,
             Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
                 let (stream, server) = connect_duplex_server(daemon.router()).await?;
-                let result = collect_ws_run_events_stream(stream, &host, path).await;
+                let result = collect_ws_stored_events_stream(stream, &host, path, max_frames).await;
                 server.abort();
                 let _ = server.await;
                 result
@@ -439,6 +451,21 @@ async fn collect_ws_run_events(
         }
     })
     .await?
+}
+
+async fn collect_ws_run_events(
+    daemon: &RunningDaemon,
+    path: &str,
+    timeout: Duration,
+) -> TestResult<Vec<RunEvent>> {
+    let stored = collect_ws_stored_events(daemon, path, timeout, None).await?;
+    Ok(stored
+        .into_iter()
+        .filter_map(|item| match item.payload {
+            EventPayload::Run(event) => Some(event),
+            EventPayload::Session(_) => None,
+        })
+        .collect())
 }
 
 fn make_node(id: &str, kind: NodeKind) -> FlowNode {
@@ -1402,6 +1429,13 @@ async fn bounded_cycle_breaks_on_data_predicate_and_rolls_back_on_quota_exhausti
     );
     let worker_snap_a = find_node(&details_a, "worker")?;
     assert_eq!(worker_snap_a.iteration, 2);
+    assert_eq!(
+        worker_snap_a.token_usage,
+        TokenUsage {
+            input_tokens: 80,
+            output_tokens: 20,
+        }
+    );
 
     let ref_iter_2 = format!("refs/flows/{}/worker/iter_2", run_a.run_id);
     let iter_2_body = run_git(&repo_a, &["show", &format!("{ref_iter_2}:iter.txt")]).await?;
@@ -3303,5 +3337,224 @@ async fn start_flow_run_workspace_root_request_field_and_validation() -> TestRes
     assert!(WorkspacePaths::of(&valid_ws).store_db.is_file());
     assert!(!data_dir.join("runs").exists());
     daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ws_forced_reconnect_replays_since_seq_and_persists_loop_iterations_and_coalesced_logs()
+-> TestResult {
+    use flow_contracts::WorkspacePaths;
+
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let repo_dir = tmp.path().join("repo-fnd40");
+    let snap = init_temp_git_repo(&repo_dir).await?;
+    let fake_bin = fake_harness_bin()?;
+    let daemon = start_test_daemon(&data_dir, None).await?;
+
+    let flow = FlowGraph {
+        id: FlowId::from("flw-fnd40-reconnect"),
+        name: "Durable Replay & Loop Iterations".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node(
+                "ws_in",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(snap),
+                },
+            ),
+            make_node(
+                "loop_ctrl",
+                NodeKind::LoopController {
+                    policy: LoopPolicy {
+                        max_iterations: nz(4),
+                        max_duration_ms: None,
+                        max_loop_tokens: None,
+                        max_run_tokens: None,
+                        break_on_quota_warning: false,
+                        until_data: vec![DataPredicate::JsonPointerTruthy {
+                            port: PortId::from(ports::HARNESS_OUT_RESULT),
+                            pointer: "/tests_passed".to_owned(),
+                        }],
+                    },
+                },
+            ),
+            make_node(
+                "worker",
+                NodeKind::Harness {
+                    cli_bin: fake_bin,
+                    args_template: vec![
+                        "--edit".to_owned(),
+                        "iter.txt".to_owned(),
+                        "--content".to_owned(),
+                        "iter={{iteration}}\n".to_owned(),
+                        "--pass-on-iteration".to_owned(),
+                        "2".to_owned(),
+                        "--log-burst".to_owned(),
+                        "50".to_owned(),
+                        "--sleep-ms".to_owned(),
+                        "120".to_owned(),
+                        "--tokens-in".to_owned(),
+                        "40".to_owned(),
+                        "--tokens-out".to_owned(),
+                        "10".to_owned(),
+                    ],
+                    prompt_template: "Iterate".to_owned(),
+                    output_globs: Vec::new(),
+                    harness_id: None,
+                    env: None,
+                    scratch_files: None,
+                    stdin: None,
+                },
+            ),
+        ],
+        edges: vec![
+            make_edge(
+                "e_entry",
+                "ws_in",
+                ports::INPUT_OUT,
+                "loop_ctrl",
+                ports::LOOP_IN,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "e_cont",
+                "loop_ctrl",
+                ports::LOOP_CONTINUE,
+                "worker",
+                ports::HARNESS_IN_FEEDBACK,
+                EdgeKind::Forward,
+            ),
+            make_edge(
+                "e_back",
+                "worker",
+                ports::HARNESS_OUT_WORKSPACE,
+                "loop_ctrl",
+                ports::LOOP_FEEDBACK,
+                EdgeKind::LoopBack,
+            ),
+        ],
+        ui_meta: None,
+    };
+
+    let (put_st, _): (StatusCode, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw-fnd40-reconnect",
+        Some(serde_json::to_value(&flow)?),
+    )
+    .await?;
+    assert_eq!(put_st, StatusCode::OK);
+
+    let (start_st, started): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw-fnd40-reconnect/runs",
+        None,
+    )
+    .await?;
+    assert_eq!(start_st, StatusCode::ACCEPTED);
+    let run_id = started.run_id;
+
+    // 1. Connect live WS, read the first 2 frames, then drop the socket mid-run.
+    let first_leg = collect_ws_stored_events(
+        &daemon,
+        &format!("/api/runs/{run_id}/ws"),
+        Duration::from_secs(10),
+        Some(2),
+    )
+    .await?;
+    assert_eq!(first_leg.len(), 2);
+    let cut_seq = first_leg.last().map_or(0, |ev| ev.seq);
+    assert!(cut_seq >= 2);
+
+    // Let events accumulate while disconnected, then reconnect with since_seq while run finishes.
+    tokio::time::sleep(Duration::from_millis(70)).await;
+    let second_leg = collect_ws_stored_events(
+        &daemon,
+        &format!("/api/runs/{run_id}/ws?since_seq={cut_seq}"),
+        Duration::from_secs(15),
+        None,
+    )
+    .await?;
+    assert!(!second_leg.is_empty());
+    assert!(second_leg.first().is_some_and(|ev| ev.seq > cut_seq));
+
+    let mut combined = first_leg;
+    combined.extend(second_leg.clone());
+    let seqs: Vec<u64> = combined.iter().map(|ev| ev.seq).collect();
+    let expected_seqs: Vec<u64> = (1..=u64::try_from(combined.len())?).collect();
+    assert_eq!(seqs, expected_seqs, "expected contiguous seqs with no gap or duplicate");
+    assert!(matches!(
+        combined.last().map(|ev| &ev.payload),
+        Some(EventPayload::Run(RunEvent::RunStateChanged {
+            status: RunStatus::Succeeded,
+            ..
+        }))
+    ));
+
+    let full_replay = collect_ws_stored_events(
+        &daemon,
+        &format!("/api/runs/{run_id}/events"),
+        Duration::from_secs(5),
+        None,
+    )
+    .await?;
+    assert_eq!(combined, full_replay);
+
+    // 2. Verify compacted coalesced log rows and separate node_runs rows per loop iteration in store.db.
+    let ws_db = flow_daemon::WorkspaceDb::connect(&WorkspacePaths::of(&repo_dir).store_db).await?;
+    let log_chunk_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE run_id = ?1 AND kind = 'run.node_log_chunk'")
+            .bind(run_id.as_str())
+            .fetch_one(ws_db.pool())
+            .await?;
+    assert!(
+        log_chunk_rows > 0 && log_chunk_rows < 30,
+        "expected 100 burst log lines across 2 iterations to be stored compacted (< 30 rows), got {log_chunk_rows}"
+    );
+
+    let worker_iters: Vec<(i64, String, i64, i64)> = sqlx::query_as(
+        "SELECT iteration, status, input_tokens, output_tokens
+         FROM node_runs
+         WHERE run_id = ?1 AND node_id = 'worker' AND iteration > 0
+         ORDER BY iteration ASC",
+    )
+    .bind(run_id.as_str())
+    .fetch_all(ws_db.pool())
+    .await?;
+    assert_eq!(
+        worker_iters,
+        vec![
+            (1, "Succeeded".to_owned(), 40, 10),
+            (2, "Succeeded".to_owned(), 40, 10),
+        ]
+    );
+    ws_db.pool().close().await;
+
+    let (_, details): (StatusCode, RunDetailsResponse) =
+        send_json(&daemon, Method::GET, &format!("/api/runs/{run_id}"), None).await?;
+    let worker_details = find_node(&details, "worker")?;
+    assert_eq!(worker_details.iteration, 2);
+    assert_eq!(
+        worker_details.token_usage,
+        TokenUsage {
+            input_tokens: 80,
+            output_tokens: 20,
+        }
+    );
+
+    // 3. After daemon restart, replaying with since_seq from store.db produces the exact same tail.
+    daemon.shutdown().await;
+    let restarted = start_test_daemon(&data_dir, None).await?;
+    let post_restart_tail = collect_ws_stored_events(
+        &restarted,
+        &format!("/api/runs/{run_id}/ws?since_seq={cut_seq}"),
+        Duration::from_secs(5),
+        None,
+    )
+    .await?;
+    assert_eq!(post_restart_tail, second_leg);
+    restarted.shutdown().await;
     Ok(())
 }
