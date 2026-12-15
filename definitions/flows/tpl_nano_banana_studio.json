@@ -259,11 +259,29 @@
       "interaction": "OutputHandoff"
     },
     {
+      "id": "edge-nb-ws-pm-artist",
+      "from_node": "agent-pm",
+      "from_port": "workspace",
+      "to_node": "agent-artist",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
       "id": "edge-nb-artist-qa",
       "from_node": "agent-artist",
       "from_port": "text",
       "to_node": "agent-qa",
       "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-nb-ws-artist-qa",
+      "from_node": "agent-artist",
+      "from_port": "workspace",
+      "to_node": "agent-qa",
+      "to_port": "workspace",
       "kind": "Forward",
       "interaction": "OutputHandoff"
     },
@@ -282,6 +300,15 @@
       "from_port": "exit",
       "to_node": "agent-frontend-dev",
       "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-nb-ws-qa-frontend",
+      "from_node": "agent-qa",
+      "from_port": "workspace",
+      "to_node": "agent-frontend-dev",
+      "to_port": "workspace",
       "kind": "Forward",
       "interaction": "OutputHandoff"
     }

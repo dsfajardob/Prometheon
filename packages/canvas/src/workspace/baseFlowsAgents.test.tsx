@@ -820,6 +820,80 @@ describe('FlowsTab & BaseFlowCanvas', () => {
       'slot-branch_b->terminal-output',
     ]);
   });
+
+  it('shows Git branch publication copy and finished run result_branches for Git workspaces, keeping folder copy for non-Git workspaces', () => {
+    const gitProject = makeProject();
+    const providers = makeProviders();
+    const flows = makeFlowsFixture(gitProject.id, { singleReady: true });
+
+    const { rerender } = render(
+      <FlowsTab
+        project={gitProject}
+        projectFlows={flows}
+        agents={[makeAgent()]}
+        providers={providers}
+        specs={[]}
+        onAssignSlot={vi.fn()}
+        onRunSingleAgentFlow={vi.fn().mockResolvedValue(null)}
+        runDetails={{
+          summary: {
+            run_id: 'run_89abcdef0123',
+            flow_id: TEST_SINGLE_FLOW_ID,
+            status: 'Succeeded',
+            started_at_ms: 1_760_000_000_000,
+            finished_at_ms: 1_760_000_001_000,
+            total_tokens: { input_tokens: 10, output_tokens: 5 },
+          },
+          nodes: [],
+          result_branches: [
+            {
+              node_id: 'worker',
+              branch: 'prometheon/run-run_89ab',
+              commit: 'abc1234',
+            },
+          ],
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId('flows-tab').textContent).toContain(
+      'Results are published as a branch of this repository; your working folder is not changed.',
+    );
+    expect(
+      screen.getByTestId('launched-run-result-branches').textContent,
+    ).toContain('prometheon/run-run_89ab');
+
+    const nonGitProject = makeProject({
+      root_path: '/Users/dev/plain-studio',
+      linked_folders: [
+        {
+          id: 'fld_plain',
+          path: '/Users/dev/plain-studio',
+          label: 'Plain Studio',
+          is_primary_output: true,
+          access: 'ReadWrite',
+          is_writable_on_disk: true,
+          git_branch: null,
+          description: '',
+        },
+      ],
+    });
+    rerender(
+      <FlowsTab
+        project={nonGitProject}
+        projectFlows={flows}
+        agents={[makeAgent()]}
+        providers={providers}
+        specs={[]}
+        onAssignSlot={vi.fn()}
+        onRunSingleAgentFlow={vi.fn().mockResolvedValue(null)}
+      />,
+    );
+
+    expect(screen.getByTestId('flows-tab').textContent).toContain(
+      'Deliverables land in /Users/dev/plain-studio',
+    );
+  });
 });
 
 describe('AgentsTab', () => {

@@ -1395,6 +1395,7 @@ export type ResolvedAgent = {
 export type RunDetailsResponse = {
 	summary: RunSummary,
 	nodes: NodeExecutionSnapshot[],
+	result_branches?: RunResultBranch[] | null,
 };
 
 export type RunEvent = ({ RunStateChanged: {
@@ -1449,6 +1450,12 @@ export type RunId = string;
 export type RunProjectFlowRequest = {
 	brief: string,
 	spec_id?: SpecId | null,
+};
+
+export type RunResultBranch = {
+	node_id: NodeId,
+	branch: string,
+	commit: string,
 };
 
 export type RunStatus = "Queued" | "Running" | "Succeeded" | "Failed" | "Cancelled";

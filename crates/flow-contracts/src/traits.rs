@@ -43,6 +43,12 @@ pub enum ContractError {
 
 pub type ContractResult<T> = Result<T, ContractError>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorktreeMergeOutcome {
+    Clean,
+    Conflict,
+}
+
 #[async_trait]
 pub trait WorktreeDriver: Send + Sync {
     /// Acquires an isolated detached checkout at `dest` (computed by the caller via
@@ -63,6 +69,23 @@ pub trait WorktreeDriver: Send + Sync {
     async fn release(&self, run_id: &RunId, node_id: &NodeId) -> ContractResult<()>;
 
     async fn prune_expired_leases(&self) -> ContractResult<()>;
+
+    async fn merge_snapshot(
+        &self,
+        _worktree: &Path,
+        _other: &GitSnapshot,
+    ) -> ContractResult<WorktreeMergeOutcome> {
+        Ok(WorktreeMergeOutcome::Clean)
+    }
+
+    async fn publish_branch(
+        &self,
+        _workspace_root: &Path,
+        _branch_name: &str,
+        _commit_sha: &str,
+    ) -> ContractResult<()> {
+        Ok(())
+    }
 }
 
 #[async_trait]

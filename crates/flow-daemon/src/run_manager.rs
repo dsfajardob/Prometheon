@@ -10,23 +10,16 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AgentId, AgentProfile, AssetStore, CancelRunResponse, EventPayload, EventStore, FlowConfigFile,
-    FlowGraph, FlowId, FlowTemplateId, FlowValue, HarnessAdapter, HarnessId, HarnessRegistry,
-    LogStream, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputContract,
-    OutputKind, Project, ProjectFlowBinding, QuotaStatus, RunDetailsResponse, RunEvent,
-    RunEventSink, RunId, RunStatus, StartRunResponse, StoredEvent, TokenUsage, WorkspacePaths,
-    WorktreeDriver, is_safe_relative_path,
+    AgentId, AgentProfile, AssetStore, CancelRunResponse, EventPayload, EventStore,
+    FieldValidationError, FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue,
+    HarnessAdapter, HarnessRegistry, LogStream, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind,
+    NodeRunStatus, OutputKind, Project, ProjectFlowBinding, QuotaStatus, RunDetailsResponse,
+    RunEvent, RunEventSink, RunId, RunStatus, StartRunResponse, StoredEvent, TokenUsage,
+    WorkspacePaths, WorktreeDriver, is_safe_relative_path,
 };
 use flow_engine::{
-    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, bind_agent_nodes,
-    bind_flow_config, compose_system_prompt,
-    executors::{
-        agent::{
-            WORKDIR_SUBDIR_STATIC_VAR, WORKSPACE_MODE_FOLDER, WORKSPACE_MODE_GIT,
-            WORKSPACE_MODE_STATIC_VAR,
-        },
-        is_visual_only_kind,
-    },
+    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, bind_flow_config,
+    bind_flow_graph, compute_result_branches, executors::is_visual_only_kind,
     validate_authored_flow, validate_flow,
 };
 use flow_git_cas::{list_leases_for_run, worktree::probe_git_workspace};
@@ -349,21 +342,41 @@ impl RunProjection {
         entry.error = snapshot.error.clone();
         entry.clone()
     }
+    fn latest_nodes_map(&self) -> BTreeMap<NodeId, NodeExecutionSnapshot> {
+        self.current_iteration
+            .iter()
+            .filter_map(|(node_id, &iter)| {
+                self.nodes
+                    .get(&(node_id.clone(), iter))
+                    .map(|snap| (node_id.clone(), snap.clone()))
+            })
+            .collect()
+    }
 }
 
 /// [`RunEventSink`] implementation combining 30 Hz log coalescing, SQLite projection updates,
 /// and commit-before-broadcast durable event publishing via [`WorkspaceEventStore`].
 pub struct DaemonEventSink {
     db: WorkspaceDb,
+    flow: FlowGraph,
+    is_git_workspace: bool,
     projection: Mutex<RunProjection>,
     publisher: Arc<EventPublisher>,
 }
 
 impl DaemonEventSink {
-    fn new(run_id: RunId, flow: &FlowGraph, db: WorkspaceDb, cancel: CancellationToken) -> Self {
+    fn new(
+        run_id: RunId,
+        flow: &FlowGraph,
+        is_git_workspace: bool,
+        db: WorkspaceDb,
+        cancel: CancellationToken,
+    ) -> Self {
         let event_store = Arc::clone(db.event_store());
         Self {
             db,
+            flow: flow.clone(),
+            is_git_workspace,
             projection: Mutex::new(RunProjection::from_flow(flow)),
             publisher: Arc::new(EventPublisher::new(run_id, event_store, cancel)),
         }
@@ -433,10 +446,17 @@ impl DaemonEventSink {
                 error,
             } => {
                 if is_terminal_run_status(*status) {
-                    let total_tokens = {
+                    let (total_tokens, result_branches) = {
                         let mut proj = self.projection.lock().await;
                         proj.terminal_timestamp_ms = Some(*timestamp_unix_ms);
-                        proj.total_tokens
+                        let branches = if *status == RunStatus::Succeeded && self.is_git_workspace {
+                            let latest = proj.latest_nodes_map();
+                            let computed = compute_result_branches(run_id, &self.flow, &latest);
+                            (!computed.is_empty()).then_some(computed)
+                        } else {
+                            None
+                        };
+                        (proj.total_tokens, branches)
                     };
                     if let Err(err) = self
                         .db
@@ -446,6 +466,7 @@ impl DaemonEventSink {
                             *timestamp_unix_ms,
                             total_tokens,
                             error.as_deref(),
+                            result_branches.as_deref(),
                         )
                         .await
                     {
@@ -675,40 +696,6 @@ impl From<StartRunError> for Spec002ApiError {
     }
 }
 
-fn apply_project_slot_assignments(
-    flow: &mut FlowGraph,
-    binding: &ProjectFlowBinding,
-    agents: &BTreeMap<AgentId, AgentProfile>,
-) {
-    for node in &mut flow.nodes {
-        let NodeKind::Agent {
-            agent_id,
-            output_globs,
-            ..
-        } = &mut node.kind
-        else {
-            continue;
-        };
-        let Some(assigned_id) = binding.slot_assignments.get(node.id.as_str()) else {
-            continue;
-        };
-        *agent_id = Some(assigned_id.clone());
-        if let Some(profile) = agents.get(assigned_id) {
-            node.label.clone_from(&profile.name);
-            if output_globs.is_empty()
-                && let OutputContract::Text { expected_files } = &profile.output_contract
-            {
-                *output_globs = expected_files
-                    .iter()
-                    .map(|s| s.trim())
-                    .filter(|s| is_safe_relative_path(s))
-                    .map(str::to_owned)
-                    .collect();
-            }
-        }
-    }
-}
-
 #[derive(Default)]
 struct RunRegistry {
     handles: HashMap<RunId, ActiveRunHandle>,
@@ -726,21 +713,48 @@ pub struct RunManager {
     registry: Arc<RwLock<RunRegistry>>,
 }
 
+fn root_path_validation_error(code: &str, message: String) -> StartRunError {
+    StartRunError::Spec002(Spec002ApiError::unprocessable(
+        message.clone(),
+        vec![FieldValidationError {
+            field: "root_path".to_owned(),
+            code: code.to_owned(),
+            message,
+        }],
+    ))
+}
+
 async fn validate_run_workspace(
     raw: &Path,
     data_dir: Option<&Path>,
-) -> Result<WorkspacePaths, DaemonError> {
-    let workspace = validate_workspace_dir(raw, data_dir).await?;
-    let inspected = inspect_folder(&workspace.workspace_root)
-        .await
-        .map_err(|err| DaemonError::Unprocessable(err.message))?;
-    if !inspected.is_writable_on_disk {
-        return Err(DaemonError::Unprocessable(format!(
-            "workspace folder '{}' is not writable on disk",
-            inspected.canonical_path.display()
-        )));
+) -> Result<WorkspacePaths, StartRunError> {
+    if is_blank_or_relative_path(raw) {
+        return Err(root_path_validation_error(
+            "invalid_directory",
+            format!(
+                "workspace folder '{}' must be an explicit absolute directory path",
+                raw.display()
+            ),
+        ));
     }
-    Ok(workspace)
+    let inspected = inspect_folder(raw).await.map_err(|err| {
+        StartRunError::Spec002(Spec002ApiError::unprocessable(
+            err.message.clone(),
+            vec![err],
+        ))
+    })?;
+    if !inspected.is_writable_on_disk {
+        return Err(root_path_validation_error(
+            "folder_not_writable",
+            format!(
+                "workspace folder '{}' is not writable on disk",
+                inspected.canonical_path.display()
+            ),
+        ));
+    }
+    validate_workspace_dir(raw, data_dir)
+        .await
+        .map_err(|err| root_path_validation_error("invalid_directory", err.to_string()))
 }
 
 impl RunManager {
@@ -921,7 +935,9 @@ impl RunManager {
             }
         };
 
-        let is_git_workspace = probe_git_workspace(&workspace.workspace_root).await.is_some();
+        let git_workspace = probe_git_workspace(&workspace.workspace_root).await;
+        let is_git_workspace = git_workspace.is_some();
+        let workspace_git_head = git_workspace.map(|info| info.head_commit);
         let (agents_list, project_ctx) = self
             .resolve_workspace_project(&workspace.workspace_root)
             .await?;
@@ -979,99 +995,59 @@ impl RunManager {
                 bound
             }
             RunLaunch::Graph {
-                mut flow,
+                flow,
                 workspace_root: _,
             } => {
                 validate_authored_flow(&flow).map_err(DaemonError::Validation)?;
-                for node in &mut flow.nodes {
-                    if let NodeKind::Input {
-                        value: FlowValue::Workspace(snap),
-                    } = &mut node.kind
-                    {
-                        snap.repo_root.clone_from(&workspace.workspace_root);
-                    }
-                }
-                if let Some((_, bindings)) = &project_ctx
-                    && let Some(binding) = bindings
+                let project = project_ctx.as_ref().map(|(proj, _)| proj);
+                let binding = project_ctx.as_ref().and_then(|(_, bindings)| {
+                    bindings
                         .iter()
                         .find(|b| b.flow_template_id.as_str() == flow.id.as_str())
-                {
-                    apply_project_slot_assignments(&mut flow, binding, &agents_btree);
-                }
-
-                let binaries: BTreeMap<HarnessId, PathBuf> = detected_providers
-                    .iter()
-                    .filter(|p| p.installed)
-                    .filter_map(|p| Some((p.id.clone(), p.resolved_path.clone()?)))
-                    .collect();
-                let mut static_vars = BTreeMap::from([(
-                    "project.root_path".to_owned(),
-                    workspace.workspace_root.to_string_lossy().into_owned(),
-                )]);
-                if let Some((project, _)) = &project_ctx {
-                    static_vars.insert("project.name".to_owned(), project.name.clone());
-                } else if let Some(name) = workspace
-                    .workspace_root
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .filter(|n| !n.is_empty())
-                {
-                    static_vars.insert("project.name".to_owned(), name.to_owned());
-                }
-                let mut text_inputs = flow.nodes.iter().filter_map(|node| {
-                    if let NodeKind::Input {
-                        value: FlowValue::Text(text),
-                    } = &node.kind
-                    {
-                        Some(text.as_str())
-                    } else {
-                        None
-                    }
                 });
-                if let (Some(brief), None) = (text_inputs.next(), text_inputs.next()) {
-                    static_vars.insert("brief".to_owned(), brief.to_owned());
-                    static_vars.insert("requirement".to_owned(), brief.to_owned());
-                }
-                let project_sys = project_ctx
-                    .as_ref()
-                    .map(|(project, _)| compose_system_prompt("", project).rendered);
-                bind_agent_nodes(
-                    &flow,
+                bind_flow_graph(
+                    flow,
+                    &workspace.workspace_root,
+                    project,
+                    binding,
                     &agents_btree,
+                    &detected_providers,
                     self.harness_registry.as_ref(),
-                    &binaries,
-                    project_sys.as_deref(),
-                    &static_vars,
+                    None,
                 )
                 .map_err(DaemonError::Validation)?
             }
         };
 
-        let mode_val = if is_git_workspace {
-            WORKSPACE_MODE_GIT
-        } else {
-            WORKSPACE_MODE_FOLDER
-        };
-        let asset_subdir = project_ctx
-            .as_ref()
-            .map(|(project, _)| project.asset_output_subdir.trim())
-            .filter(|sub| is_safe_relative_path(sub));
         for node in &mut flow.nodes {
-            if let NodeKind::Harness {
-                agent_id,
-                static_vars,
-                ..
+            if let NodeKind::Input {
+                value: FlowValue::Workspace(snap),
             } = &mut node.kind
             {
-                let vars = static_vars.get_or_insert_with(BTreeMap::new);
-                vars.insert(WORKSPACE_MODE_STATIC_VAR.to_owned(), mode_val.to_owned());
-                if let Some(sub) = asset_subdir
-                    && agent_id
-                        .as_ref()
-                        .and_then(|id| agents_btree.get(id))
+                snap.repo_root.clone_from(&workspace.workspace_root);
+                if let Some(head_sha) = &workspace_git_head
+                    && (snap.commit_sha.trim().is_empty() || snap.commit_sha.trim() == "HEAD")
+                {
+                    snap.commit_sha.clone_from(head_sha);
+                }
+            }
+        }
+
+        let mut node_output_subdirs = BTreeMap::new();
+        if let Some(sub) = project_ctx
+            .as_ref()
+            .map(|(project, _)| project.asset_output_subdir.trim())
+            .filter(|sub| is_safe_relative_path(sub))
+        {
+            for node in &flow.nodes {
+                if let NodeKind::Harness {
+                    agent_id: Some(id), ..
+                } = &node.kind
+                    && agents_btree
+                        .get(id)
                         .is_some_and(|p| p.output_contract.kind() == OutputKind::Asset)
                 {
-                    vars.insert(WORKDIR_SUBDIR_STATIC_VAR.to_owned(), sub.to_owned());
+                    node_output_subdirs.insert(node.id.clone(), sub.to_owned());
                 }
             }
         }
@@ -1097,6 +1073,7 @@ impl RunManager {
         let sink = Arc::new(DaemonEventSink::new(
             run_id.clone(),
             &flow,
+            is_git_workspace,
             db.clone(),
             cancel.clone(),
         ));
@@ -1108,6 +1085,9 @@ impl RunManager {
                 } else {
                     1
                 },
+                workspace_is_git: is_git_workspace,
+                workspace_git_head,
+                node_output_subdirs,
             },
             CoordinatorServices {
                 worktree_driver: Arc::clone(&worktree_driver),
@@ -1188,8 +1168,18 @@ impl RunManager {
                         Some(reason) => (RunStatus::Failed, Some(reason)),
                         None => (report.status, None),
                     };
+                    let branches_opt =
+                        (status == RunStatus::Succeeded && !report.result_branches.is_empty())
+                            .then_some(report.result_branches.as_slice());
                     if let Err(err) = db
-                        .update_run_terminal(&run_id, status, finished_at_ms, report.total_tokens, err_msg)
+                        .update_run_terminal(
+                            &run_id,
+                            status,
+                            finished_at_ms,
+                            report.total_tokens,
+                            err_msg,
+                            branches_opt,
+                        )
                         .await
                     {
                         tracing::warn!(%run_id, error = %err, "failed to reconcile terminal run row");
@@ -1212,7 +1202,14 @@ impl RunManager {
                     } else if let Some(reason) = failure_reason {
                         let total_tokens = sink.total_tokens().await;
                         if let Err(db_err) = db
-                            .update_run_terminal(&run_id, RunStatus::Failed, finished_at_ms, total_tokens, Some(&reason))
+                            .update_run_terminal(
+                                &run_id,
+                                RunStatus::Failed,
+                                finished_at_ms,
+                                total_tokens,
+                                Some(&reason),
+                                None,
+                            )
                             .await
                         {
                             tracing::warn!(%run_id, error = %db_err, "failed to mark run failed after event store error");
@@ -1470,7 +1467,8 @@ mod tests {
         .await?;
 
         let cancel = CancellationToken::new();
-        let sink = DaemonEventSink::new(run_id.clone(), &flow, ws_db.clone(), cancel.clone());
+        let sink =
+            DaemonEventSink::new(run_id.clone(), &flow, false, ws_db.clone(), cancel.clone());
         sink.emit(RunEvent::RunStateChanged {
             run_id: run_id.clone(),
             status: RunStatus::Running,

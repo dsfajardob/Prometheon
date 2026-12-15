@@ -82,7 +82,8 @@ CREATE TABLE IF NOT EXISTS runs (
     finished_at_ms INTEGER,
     input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
-    error TEXT
+    error TEXT,
+    result_branches_json TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_flow_id ON runs (flow_id);

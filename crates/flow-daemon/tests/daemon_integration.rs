@@ -1157,8 +1157,28 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
     assert!(files_b.lines().any(|line| line == "branch_b.txt"));
     assert!(!files_b.lines().any(|line| line == "branch_a.txt"));
 
+    let active_branch = run_git(&repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+    assert_eq!(active_branch.trim(), "main");
+    let short_run: String = run_id.as_str().chars().take(8).collect();
+    let expected_branch_a = format!("prometheon/run-{short_run}/branch_a");
+    let expected_branch_b = format!("prometheon/run-{short_run}/branch_b");
     let branches = run_git(&repo_dir, &["branch", "--format=%(refname:short)"]).await?;
-    assert_eq!(branches.trim(), "main");
+    let branch_set: std::collections::BTreeSet<&str> = branches.lines().map(str::trim).collect();
+    assert_eq!(
+        branch_set,
+        std::collections::BTreeSet::from([
+            "main",
+            expected_branch_a.as_str(),
+            expected_branch_b.as_str(),
+        ])
+    );
+    let published = details
+        .result_branches
+        .as_ref()
+        .ok_or("expected result_branches on succeeded Git run")?;
+    assert_eq!(published.len(), 2);
+    assert_eq!(published[0].branch, expected_branch_a);
+    assert_eq!(published[1].branch, expected_branch_b);
     assert!(!repo_dir.join("branch_a.txt").exists());
     assert!(!repo_dir.join("branch_b.txt").exists());
 
@@ -3793,17 +3813,30 @@ async fn non_git_workspace_runs_agents_in_folder_one_after_another() -> TestResu
     let daemon = start_test_daemon(&data_dir, None).await?;
 
     let ws_snap = GitSnapshot { repo_root: plain_ws.clone(), commit_sha: String::new(), hidden_ref: String::new(), diff_asset: None };
+    let plain_store = daemon.state().workspaces.open(&canonical_ws).await?;
+    let asset_handle = plain_store
+        .asset_store()
+        .put_bytes(
+            b"non-git-input-bytes",
+            "ref.txt",
+            flow_contracts::AssetKind::Text,
+            "text/plain",
+            &NodeId::from("asset_in"),
+        )
+        .await?;
     let flow = FlowGraph {
         id: FlowId::from("flw_non_git_seq"),
         name: "Non-Git Sequential".to_owned(),
         description: String::new(),
         nodes: vec![
             make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap) }),
+            make_node("asset_in", NodeKind::Input { value: FlowValue::Asset(asset_handle) }),
             make_agent_node("branch_a", Some("#fake edit=a.txt content=\"cwd={{workdir}}\" sleep_ms=120\na"), &[]),
             make_agent_node("branch_b", Some("#fake edit=b.txt content=\"cwd={{workdir}}\" sleep_ms=120\nb"), &[]),
         ],
         edges: vec![
             make_edge("ea", "ws_in", ports::INPUT_OUT, "branch_a", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge("ea_asset", "asset_in", ports::INPUT_OUT, "branch_a", ports::HARNESS_IN_ASSET, EdgeKind::Forward),
             make_edge("eb", "ws_in", ports::INPUT_OUT, "branch_b", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
         ],
         ui_meta: None,
@@ -3814,7 +3847,16 @@ async fn non_git_workspace_runs_agents_in_folder_one_after_another() -> TestResu
 
     let events = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", started.run_id), Duration::from_secs(15)).await?;
     assert!(matches!(events.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Succeeded, .. })));
-    assert!(!WorkspacePaths::of(&canonical_ws).worktrees.exists());
+    let ws_paths = WorkspacePaths::of(&canonical_ws);
+    assert!(!ws_paths.worktrees.exists());
+    assert!(!canonical_ws.join(".flow-inputs").exists(), "non-Git workspace must not get .flow-inputs in user folder");
+    let scratch_input = ws_paths
+        .run_scratch_dir(&started.run_id, &NodeId::from("branch_a"))
+        .ok_or("scratch_a")?
+        .join(".flow-inputs")
+        .join(ports::HARNESS_IN_ASSET)
+        .join("ref.txt");
+    assert_eq!(tokio::fs::read_to_string(&scratch_input).await?, "non-git-input-bytes");
     for file in ["a.txt", "b.txt"] {
         assert_eq!(tokio::fs::read_to_string(canonical_ws.join(file)).await?.trim(), format!("cwd={}", canonical_ws.display()));
     }
@@ -3834,6 +3876,156 @@ async fn non_git_workspace_runs_agents_in_folder_one_after_another() -> TestResu
     }
     assert_eq!((running_indices.len(), sealed_indices.len()), (2, 2));
     assert!(sealed_indices[0] < running_indices[1], "running={running_indices:?} sealed={sealed_indices:?}");
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn work_flows_along_workspace_edges_merges_fan_in_detects_conflicts_and_publishes_result_branches()
+-> TestResult {
+    use flow_contracts::WorkspacePaths;
+
+    let tmp = TempDir::new()?;
+    let (data_dir, repo_dir) = (tmp.path().join("data"), tmp.path().join("d057-repo"));
+    let ws_snap = init_temp_git_repo(&repo_dir).await?;
+    let initial_head = ws_snap.commit_sha.clone();
+    let daemon = start_test_daemon(&data_dir, None).await?;
+    let ws_paths = WorkspacePaths::of(&tokio::fs::canonicalize(&repo_dir).await?);
+
+    // 1. Two-step chain + {{project.root_path}} runtime worktree resolution + published branch.
+    let chain = FlowGraph {
+        id: FlowId::from("flw_d057_chain"),
+        name: "Two Step Chain".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap.clone()) }),
+            make_agent_node(
+                "step_1",
+                Some("#fake edit=step1.txt content=\"root={{project.root_path}}\"\ns1"),
+                &[],
+            ),
+            make_agent_node(
+                "step_2",
+                Some("#fake edit=step2.txt content=\"saw_step1\"\ns2"),
+                &["step1.txt"],
+            ),
+        ],
+        edges: vec![
+            make_edge("e1", "ws_in", ports::INPUT_OUT, "step_1", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge("e2", "step_1", ports::HARNESS_OUT_WORKSPACE, "step_2", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+        ],
+        ui_meta: None,
+    };
+    assert_eq!(send_json::<FlowGraph>(&daemon, Method::PUT, "/api/flows/flw_d057_chain", Some(serde_json::to_value(&chain)?)).await?.0, StatusCode::OK);
+    let (_, run1): (StatusCode, StartRunResponse) = send_json(&daemon, Method::POST, "/api/flows/flw_d057_chain/runs", None).await?;
+    let ev1 = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", run1.run_id), Duration::from_secs(15)).await?;
+    assert!(matches!(ev1.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Succeeded, .. })));
+
+    let (_, details1): (StatusCode, RunDetailsResponse) = send_json(&daemon, Method::GET, &format!("/api/runs/{}", run1.run_id), None).await?;
+    // step_2's output_globs = ["step1.txt"] only captures an asset if step1.txt existed inside step_2's worktree!
+    assert!(find_node(&details1, "step_2")?.outputs.contains_key(&PortId::from(ports::HARNESS_OUT_ASSET)), "step_2 must see step1.txt in its worktree");
+    let short1: String = run1.run_id.as_str().chars().take(8).collect();
+    let expected_branch1 = format!("prometheon/run-{short1}");
+    let rbs1 = details1.result_branches.as_ref().ok_or("missing result_branches")?;
+    assert_eq!(rbs1.len(), 1);
+    assert_eq!((rbs1[0].node_id.as_str(), rbs1[0].branch.as_str()), ("step_2", expected_branch1.as_str()));
+
+    let wt1_expected = ws_paths.run_worktree(&run1.run_id, &NodeId::from("step_1")).ok_or("wt1")?;
+    let step1_body = run_git(&repo_dir, &["show", &format!("{expected_branch1}:step1.txt")]).await?;
+    assert_eq!(step1_body.trim(), format!("root={}", wt1_expected.display()));
+    let step2_body = run_git(&repo_dir, &["show", &format!("{expected_branch1}:step2.txt")]).await?;
+    assert_eq!(step2_body.trim(), "saw_step1");
+    assert!(!repo_dir.join("step1.txt").exists() && !repo_dir.join("step2.txt").exists());
+    assert_eq!(run_git(&repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?.trim(), "main");
+    assert_eq!(run_git(&repo_dir, &["rev-parse", "HEAD"]).await?.trim(), initial_head);
+
+    // 2. Fan-in of two parallel steps: joining step merges both snapshots and sees both files.
+    let fanin_ok = FlowGraph {
+        id: FlowId::from("flw_d057_fanin_ok"),
+        name: "Fan-In Clean".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap.clone()) }),
+            make_agent_node("dev_a", Some("#fake edit=dev_a.txt content=\"from_a\"\na"), &[]),
+            make_agent_node("dev_b", Some("#fake edit=dev_b.txt content=\"from_b\"\nb"), &[]),
+            make_agent_node("qa_join", Some("#fake edit=joined.txt content=\"merged\"\nq"), &["dev_a.txt"]),
+        ],
+        edges: vec![
+            make_edge("ea", "ws_in", ports::INPUT_OUT, "dev_a", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge("eb", "ws_in", ports::INPUT_OUT, "dev_b", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge("eja", "dev_a", ports::HARNESS_OUT_WORKSPACE, "qa_join", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge("ejb", "dev_b", ports::HARNESS_OUT_WORKSPACE, "qa_join", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+        ],
+        ui_meta: None,
+    };
+    assert_eq!(send_json::<FlowGraph>(&daemon, Method::PUT, "/api/flows/flw_d057_fanin_ok", Some(serde_json::to_value(&fanin_ok)?)).await?.0, StatusCode::OK);
+    let (_, run2): (StatusCode, StartRunResponse) = send_json(&daemon, Method::POST, "/api/flows/flw_d057_fanin_ok/runs", None).await?;
+    let ev2 = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", run2.run_id), Duration::from_secs(15)).await?;
+    assert!(matches!(ev2.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Succeeded, .. })));
+    let (_, details2): (StatusCode, RunDetailsResponse) = send_json(&daemon, Method::GET, &format!("/api/runs/{}", run2.run_id), None).await?;
+    let branch2 = &details2.result_branches.as_ref().ok_or("missing fan-in result_branches")?[0].branch;
+    let tree2 = run_git(&repo_dir, &["ls-tree", "-r", "--name-only", branch2]).await?;
+    for expected_file in ["dev_a.txt", "dev_b.txt", "joined.txt"] {
+        assert!(tree2.lines().any(|l| l == expected_file), "missing {expected_file} in {tree2}");
+    }
+
+    // 3. Conflicting fan-in editing the same line fails the join node with conflict message and publishes no branch.
+    let fanin_conflict = FlowGraph {
+        id: FlowId::from("flw_d057_conflict"),
+        name: "Fan-In Conflict".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap.clone()) }),
+            make_agent_node("conf_a", Some("#fake edit=src/lib.rs content=\"pub fn v() -> i32 { 1 }\"\na"), &[]),
+            make_agent_node("conf_b", Some("#fake edit=src/lib.rs content=\"pub fn v() -> i32 { 2 }\"\nb"), &[]),
+            make_agent_node("conf_join", Some("#fake edit=never.txt content=\"x\"\nj"), &[]),
+        ],
+        edges: vec![
+            make_edge("ca", "ws_in", ports::INPUT_OUT, "conf_a", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge("cb", "ws_in", ports::INPUT_OUT, "conf_b", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge("cja", "conf_a", ports::HARNESS_OUT_WORKSPACE, "conf_join", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge("cjb", "conf_b", ports::HARNESS_OUT_WORKSPACE, "conf_join", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+        ],
+        ui_meta: None,
+    };
+    assert_eq!(send_json::<FlowGraph>(&daemon, Method::PUT, "/api/flows/flw_d057_conflict", Some(serde_json::to_value(&fanin_conflict)?)).await?.0, StatusCode::OK);
+    let (_, run3): (StatusCode, StartRunResponse) = send_json(&daemon, Method::POST, "/api/flows/flw_d057_conflict/runs", None).await?;
+    let ev3 = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", run3.run_id), Duration::from_secs(15)).await?;
+    assert!(matches!(ev3.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Failed, .. })));
+    let (_, details3): (StatusCode, RunDetailsResponse) = send_json(&daemon, Method::GET, &format!("/api/runs/{}", run3.run_id), None).await?;
+    assert!(details3.result_branches.is_none());
+    let join_err = find_node(&details3, "conf_join")?.error.as_deref().unwrap_or_default();
+    assert!(join_err.contains("the work of conf_a and conf_b conflicts"), "unexpected error: {join_err}");
+    let short3: String = run3.run_id.as_str().chars().take(8).collect();
+    let branches_after_conflict = run_git(&repo_dir, &["branch", "--format=%(refname:short)"]).await?;
+    assert!(!branches_after_conflict.contains(&short3), "failed conflict run must not publish a branch: {branches_after_conflict}");
+
+    // 4. Non-zero exit failed run publishes no branch even after step_ok succeeded.
+    let failed_flow = FlowGraph {
+        id: FlowId::from("flw_d057_fail"),
+        name: "Failed Run".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap) }),
+            make_agent_node("step_ok", Some("#fake edit=ok.txt content=\"ok\"\nok"), &[]),
+            make_agent_node("step_fail", Some("#fake exit=2\nfail"), &[]),
+        ],
+        edges: vec![
+            make_edge("f1", "ws_in", ports::INPUT_OUT, "step_ok", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge("f2", "step_ok", ports::HARNESS_OUT_WORKSPACE, "step_fail", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+        ],
+        ui_meta: None,
+    };
+    assert_eq!(send_json::<FlowGraph>(&daemon, Method::PUT, "/api/flows/flw_d057_fail", Some(serde_json::to_value(&failed_flow)?)).await?.0, StatusCode::OK);
+    let (_, run4): (StatusCode, StartRunResponse) = send_json(&daemon, Method::POST, "/api/flows/flw_d057_fail/runs", None).await?;
+    let ev4 = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", run4.run_id), Duration::from_secs(15)).await?;
+    assert!(matches!(ev4.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Failed, .. })));
+    let (_, details4): (StatusCode, RunDetailsResponse) = send_json(&daemon, Method::GET, &format!("/api/runs/{}", run4.run_id), None).await?;
+    assert!(details4.result_branches.is_none());
+    let short4: String = run4.run_id.as_str().chars().take(8).collect();
+    let branches_after_fail = run_git(&repo_dir, &["branch", "--format=%(refname:short)"]).await?;
+    assert!(!branches_after_fail.contains(&short4), "failed run must not publish a branch: {branches_after_fail}");
 
     daemon.shutdown().await;
     Ok(())

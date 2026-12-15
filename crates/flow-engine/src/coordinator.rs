@@ -9,9 +9,9 @@ use flow_contracts::{
     AssetStore, BreakReason, ContractError, EdgeKind, ExecutionContext, FlowEdge, FlowGraph,
     FlowNode, FlowValue, GitSnapshot, HarnessAdapter, LoopPolicy, NodeExecutionRequest,
     NodeExecutionResult, NodeExecutionSnapshot, NodeExecutor, NodeExecutorRegistry, NodeId,
-    NodeRunStatus, PortId, QuotaStatus, RunEvent, RunEventSink, RunId, RunStatus, TokenUsage,
-    ValidationError, WorkspacePaths, WorktreeDriver, default_ports_for_kind, ports,
-    traits::NodeExecutionFailure,
+    NodeKind, NodeRunStatus, PortId, QuotaStatus, RunEvent, RunEventSink, RunId, RunResultBranch,
+    RunStatus, TokenUsage, ValidationError, WorkspacePaths, WorktreeDriver, default_ports_for_kind,
+    ports, traits::NodeExecutionFailure,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -28,15 +28,30 @@ use crate::{
     validator::validate_flow,
 };
 
+const fn default_true() -> bool {
+    true
+}
+
 /// Runtime configuration for [`FlowCoordinator`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoordinatorConfig {
     pub max_concurrency: usize,
+    #[serde(default = "default_true")]
+    pub workspace_is_git: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_git_head: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub node_output_subdirs: BTreeMap<NodeId, String>,
 }
 
 impl Default for CoordinatorConfig {
     fn default() -> Self {
-        Self { max_concurrency: 4 }
+        Self {
+            max_concurrency: 4,
+            workspace_is_git: true,
+            workspace_git_head: None,
+            node_output_subdirs: BTreeMap::new(),
+        }
     }
 }
 
@@ -56,6 +71,8 @@ pub struct RunExecutionReport {
     pub status: RunStatus,
     pub total_tokens: TokenUsage,
     pub nodes: BTreeMap<NodeId, NodeExecutionSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub result_branches: Vec<RunResultBranch>,
 }
 
 /// Errors produced during static validation or async flow execution.
@@ -98,11 +115,14 @@ impl FlowCoordinator {
         let lease_tracker = Arc::new(LeaseTrackingWorktreeDriver::new(Arc::clone(
             &services.worktree_driver,
         )));
-        let executor_registry = Arc::new(DefaultNodeExecutorRegistry::with_defaults(
+        let executor_registry = Arc::new(DefaultNodeExecutorRegistry::with_workspace_config(
             Arc::clone(&lease_tracker),
             Arc::clone(&services.asset_store),
             Arc::clone(&services.harness_adapter),
             Arc::clone(&services.event_sink),
+            config.workspace_is_git,
+            config.workspace_git_head.clone(),
+            config.node_output_subdirs.clone(),
         ));
         Self {
             config,
@@ -261,6 +281,31 @@ impl FlowCoordinator {
             return Err(err);
         }
 
+        let result_branches = if self.config.workspace_is_git {
+            let branches = compute_result_branches(&run_id, &graph, &scheduler.snapshots);
+            for rb in &branches {
+                if let Err(err) = self
+                    .lease_tracker
+                    .publish_branch(&workspace.workspace_root, &rb.branch, &rb.commit)
+                    .await
+                {
+                    let engine_err = EngineError::Contract(err);
+                    self.event_sink
+                        .emit(RunEvent::RunStateChanged {
+                            run_id: run_id.clone(),
+                            status: RunStatus::Failed,
+                            timestamp_unix_ms: now_unix_ms(),
+                            error: Some(engine_err.to_string()),
+                        })
+                        .await;
+                    return Err(engine_err);
+                }
+            }
+            branches
+        } else {
+            Vec::new()
+        };
+
         self.event_sink
             .emit(RunEvent::RunStateChanged {
                 run_id: run_id.clone(),
@@ -275,6 +320,7 @@ impl FlowCoordinator {
             status: RunStatus::Succeeded,
             total_tokens,
             nodes: scheduler.snapshots,
+            result_branches,
         })
     }
 
@@ -354,6 +400,16 @@ impl FlowCoordinator {
                                 "missing executor after validation".to_owned(),
                             ));
                         };
+
+                        if !exec_step.workspace_inputs.is_empty() {
+                            self.lease_tracker
+                                .set_pending_workspaces(
+                                    run_id,
+                                    &exec_step.node_id,
+                                    exec_step.workspace_inputs,
+                                )
+                                .await;
+                        }
 
                         let req = NodeExecutionRequest::new(
                             run_id.clone(),
@@ -847,6 +903,7 @@ struct ScheduledExecuteStep {
     step_kind: StepExecutionKind,
     iteration: u32,
     inputs: BTreeMap<PortId, FlowValue>,
+    workspace_inputs: Vec<(NodeId, GitSnapshot)>,
     prev_clean_snapshot: Option<GitSnapshot>,
 }
 
@@ -942,7 +999,12 @@ impl GraphTopology {
         let mut loop_body_nodes = BTreeMap::new();
         for (node_id, node) in &nodes {
             if let Some(policy) = loop_policy(&node.kind) {
-                let body = compute_loop_body_nodes(node_id, &forward_out_edges);
+                let body = compute_loop_body_nodes(
+                    node_id,
+                    &forward_in_edges,
+                    &forward_out_edges,
+                    &loopback_in_edges,
+                );
                 loop_policies.insert(node_id.clone(), policy.clone());
                 loop_body_nodes.insert(node_id.clone(), body);
             }
@@ -963,15 +1025,17 @@ impl GraphTopology {
 
 fn compute_loop_body_nodes(
     loop_id: &NodeId,
+    forward_in_edges: &BTreeMap<NodeId, Vec<FlowEdge>>,
     forward_out_edges: &BTreeMap<NodeId, Vec<FlowEdge>>,
+    loopback_in_edges: &BTreeMap<NodeId, Vec<FlowEdge>>,
 ) -> BTreeSet<NodeId> {
-    let mut visited = BTreeSet::new();
+    let mut from_continue = BTreeSet::new();
     let mut queue = VecDeque::new();
 
     if let Some(edges) = forward_out_edges.get(loop_id) {
         for edge in edges {
             if edge.source_port.as_str() == ports::LOOP_CONTINUE
-                && visited.insert(edge.target_node.clone())
+                && from_continue.insert(edge.target_node.clone())
             {
                 queue.push_back(edge.target_node.clone());
             }
@@ -981,14 +1045,38 @@ fn compute_loop_body_nodes(
     while let Some(current) = queue.pop_front() {
         if let Some(edges) = forward_out_edges.get(&current) {
             for edge in edges {
-                if edge.target_node != *loop_id && visited.insert(edge.target_node.clone()) {
+                if edge.target_node != *loop_id && from_continue.insert(edge.target_node.clone()) {
                     queue.push_back(edge.target_node.clone());
                 }
             }
         }
     }
 
-    visited
+    let back_edges = loopback_in_edges.get(loop_id).map_or(&[][..], Vec::as_slice);
+    if back_edges.is_empty() {
+        return from_continue;
+    }
+
+    let mut in_cycle = BTreeSet::new();
+    let mut back_queue = VecDeque::new();
+    for edge in back_edges {
+        if edge.source_node != *loop_id && in_cycle.insert(edge.source_node.clone()) {
+            back_queue.push_back(edge.source_node.clone());
+        }
+    }
+    while let Some(current) = back_queue.pop_front() {
+        if let Some(in_list) = forward_in_edges.get(&current) {
+            for edge in in_list {
+                if edge.source_node != *loop_id && in_cycle.insert(edge.source_node.clone()) {
+                    back_queue.push_back(edge.source_node.clone());
+                }
+            }
+        }
+    }
+    from_continue
+        .into_iter()
+        .filter(|id| in_cycle.contains(id))
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -1122,7 +1210,8 @@ impl SchedulerState {
 
                 if self.loop_states.contains_key(node_id) {
                     if self.is_loop_ready_for_entry(topology, node_id) {
-                        let (inputs, all_skipped) = self.collect_forward_inputs(topology, node_id);
+                        let (inputs, workspace_inputs, all_skipped) =
+                            self.collect_forward_inputs(topology, node_id);
                         self.mark_forward_inputs_consumed(topology, node_id);
 
                         if all_skipped {
@@ -1142,6 +1231,7 @@ impl SchedulerState {
                                 step_kind: StepExecutionKind::LoopEntry,
                                 iteration: 0,
                                 inputs,
+                                workspace_inputs,
                                 prev_clean_snapshot: None,
                             })));
                         }
@@ -1156,7 +1246,8 @@ impl SchedulerState {
                         progressed = true;
                     }
                 } else if self.is_non_loop_node_ready(topology, node_id) {
-                    let (inputs, all_skipped) = self.collect_forward_inputs(topology, node_id);
+                    let (inputs, workspace_inputs, all_skipped) =
+                        self.collect_forward_inputs(topology, node_id);
                     self.mark_forward_inputs_consumed(topology, node_id);
                     let next_iteration = self.increment_node_iteration(node_id);
 
@@ -1179,6 +1270,7 @@ impl SchedulerState {
                             step_kind: StepExecutionKind::Standard,
                             iteration: next_iteration,
                             inputs,
+                            workspace_inputs,
                             prev_clean_snapshot,
                         })));
                     }
@@ -1641,15 +1733,21 @@ impl SchedulerState {
         &self,
         topology: &GraphTopology,
         node_id: &NodeId,
-    ) -> (BTreeMap<PortId, FlowValue>, bool) {
+    ) -> (
+        BTreeMap<PortId, FlowValue>,
+        Vec<(NodeId, GitSnapshot)>,
+        bool,
+    ) {
         let mut inputs = BTreeMap::new();
+        let mut direct_workspaces = Vec::new();
+        let mut feedback_workspaces = Vec::new();
         let in_edges = topology
             .forward_in_edges
             .get(node_id)
             .map_or(&[][..], Vec::as_slice);
 
         if in_edges.is_empty() {
-            return (inputs, false);
+            return (inputs, Vec::new(), false);
         }
 
         let mut all_skipped = true;
@@ -1658,11 +1756,28 @@ impl SchedulerState {
                 if !value.is_skip() {
                     all_skipped = false;
                 }
+                if let FlowValue::Workspace(snap) = value {
+                    if edge.target_port.as_str() == ports::HARNESS_IN_WORKSPACE {
+                        direct_workspaces.push((edge.source_node.clone(), snap.clone()));
+                        inputs
+                            .entry(edge.target_port.clone())
+                            .or_insert_with(|| value.clone());
+                        continue;
+                    }
+                    if edge.target_port.as_str() == ports::HARNESS_IN_FEEDBACK {
+                        feedback_workspaces.push((edge.source_node.clone(), snap.clone()));
+                    }
+                }
                 inputs.insert(edge.target_port.clone(), value.clone());
             }
         }
 
-        (inputs, all_skipped)
+        let workspace_inputs = if !direct_workspaces.is_empty() {
+            direct_workspaces
+        } else {
+            feedback_workspaces
+        };
+        (inputs, workspace_inputs, all_skipped)
     }
 
     fn collect_loopback_inputs(
@@ -1828,6 +1943,92 @@ impl SchedulerState {
 // ---------------------------------------------------------------------------
 // Pure helper functions
 // ---------------------------------------------------------------------------
+
+/// Pure computation of the terminal published branches for a succeeded Git run: selects the last
+/// snapshot of every agent/harness node whose `workspace` output no other executed node consumes,
+/// naming the branch `prometheon/run-<first8>` when there is one such node and
+/// `prometheon/run-<first8>/<node_id>` when there are several.
+#[must_use]
+pub fn compute_result_branches(
+    run_id: &RunId,
+    graph: &FlowGraph,
+    nodes: &BTreeMap<NodeId, NodeExecutionSnapshot>,
+) -> Vec<RunResultBranch> {
+    let agent_node_ids: BTreeSet<&NodeId> = graph
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. }))
+        .map(|n| &n.id)
+        .collect();
+    let is_active_target = |target: &NodeId| -> bool {
+        nodes
+            .get(target)
+            .is_some_and(|snap| snap.status != NodeRunStatus::Skipped)
+    };
+
+    let mut unconsumed: Vec<(NodeId, String)> = Vec::new();
+    for (node_id, snap) in nodes {
+        if !agent_node_ids.contains(node_id) {
+            continue;
+        }
+        if !matches!(
+            snap.status,
+            NodeRunStatus::Succeeded | NodeRunStatus::RolledBack
+        ) {
+            continue;
+        }
+        let Some(FlowValue::Workspace(ws_snap)) =
+            snap.outputs.get(&PortId::from(ports::HARNESS_OUT_WORKSPACE))
+        else {
+            continue;
+        };
+        if ws_snap.commit_sha.trim().is_empty() {
+            continue;
+        }
+
+        let consumed_forward = graph.edges.iter().any(|e| {
+            e.kind == EdgeKind::Forward
+                && &e.source_node == node_id
+                && e.source_port.as_str() == ports::HARNESS_OUT_WORKSPACE
+                && &e.target_node != node_id
+                && is_active_target(&e.target_node)
+        });
+        let consumed_via_loop_exit = graph.edges.iter().any(|e| {
+            e.kind == EdgeKind::LoopBack
+                && &e.source_node == node_id
+                && e.source_port.as_str() == ports::HARNESS_OUT_WORKSPACE
+                && graph.edges.iter().any(|exit_edge| {
+                    exit_edge.kind == EdgeKind::Forward
+                        && exit_edge.source_node == e.target_node
+                        && exit_edge.source_port.as_str() == ports::LOOP_EXIT
+                        && &exit_edge.target_node != node_id
+                        && is_active_target(&exit_edge.target_node)
+                })
+        });
+
+        if !consumed_forward && !consumed_via_loop_exit {
+            unconsumed.push((node_id.clone(), ws_snap.commit_sha.clone()));
+        }
+    }
+
+    let short_run: String = run_id.as_str().chars().take(8).collect();
+    let multi = unconsumed.len() > 1;
+    unconsumed
+        .into_iter()
+        .map(|(node_id, commit)| {
+            let branch = if multi {
+                format!("prometheon/run-{short_run}/{node_id}")
+            } else {
+                format!("prometheon/run-{short_run}")
+            };
+            RunResultBranch {
+                node_id,
+                branch,
+                commit,
+            }
+        })
+        .collect()
+}
 
 fn build_skip_outputs(node: &FlowNode) -> BTreeMap<PortId, FlowValue> {
     let mut outputs = BTreeMap::new();
@@ -2302,6 +2503,7 @@ mod tests {
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
                 max_concurrency: 2,
+                ..CoordinatorConfig::default()
             },
             CoordinatorServices {
                 worktree_driver: Arc::clone(&worktrees) as Arc<dyn WorktreeDriver>,
@@ -2473,6 +2675,7 @@ mod tests {
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
                 max_concurrency: 4,
+                ..CoordinatorConfig::default()
             },
             CoordinatorServices {
                 worktree_driver: Arc::clone(&worktrees) as Arc<dyn WorktreeDriver>,
@@ -2658,6 +2861,7 @@ mod tests {
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
                 max_concurrency: 4,
+                ..CoordinatorConfig::default()
             },
             CoordinatorServices {
                 worktree_driver: Arc::clone(&worktrees) as Arc<dyn WorktreeDriver>,
@@ -2829,6 +3033,7 @@ mod tests {
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
                 max_concurrency: 2,
+                ..CoordinatorConfig::default()
             },
             CoordinatorServices {
                 worktree_driver: Arc::clone(&worktrees) as Arc<dyn WorktreeDriver>,
@@ -2952,6 +3157,7 @@ mod tests {
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
                 max_concurrency: 2,
+                ..CoordinatorConfig::default()
             },
             CoordinatorServices {
                 worktree_driver: worktrees,
@@ -3066,6 +3272,7 @@ mod tests {
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
                 max_concurrency: 2,
+                ..CoordinatorConfig::default()
             },
             CoordinatorServices {
                 worktree_driver: worktrees,
@@ -3173,6 +3380,7 @@ mod tests {
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
                 max_concurrency: 2,
+                ..CoordinatorConfig::default()
             },
             CoordinatorServices {
                 worktree_driver: Arc::clone(&worktrees) as Arc<dyn WorktreeDriver>,
@@ -3325,6 +3533,7 @@ mod tests {
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
                 max_concurrency: 2,
+                ..CoordinatorConfig::default()
             },
             CoordinatorServices {
                 worktree_driver: worktrees,
@@ -3399,6 +3608,7 @@ mod tests {
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
                 max_concurrency: 2,
+                ..CoordinatorConfig::default()
             },
             CoordinatorServices {
                 worktree_driver: worktrees,
@@ -3530,7 +3740,10 @@ mod tests {
             },
         ));
 
-        let config = CoordinatorConfig { max_concurrency: 2 };
+        let config = CoordinatorConfig {
+            max_concurrency: 2,
+            ..CoordinatorConfig::default()
+        };
         let lease_tracker = Arc::new(LeaseTrackingWorktreeDriver::new(
             Arc::clone(&worktrees) as Arc<dyn WorktreeDriver>
         ));
@@ -3685,6 +3898,7 @@ mod tests {
         let coordinator = FlowCoordinator {
             config: CoordinatorConfig {
                 max_concurrency: 2,
+                ..CoordinatorConfig::default()
             },
             lease_tracker: Arc::new(LeaseTrackingWorktreeDriver::new(worktrees)),
             event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
@@ -3761,6 +3975,7 @@ mod tests {
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
                 max_concurrency: 2,
+                ..CoordinatorConfig::default()
             },
             CoordinatorServices {
                 worktree_driver: Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf())),
@@ -3849,6 +4064,7 @@ mod tests {
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
                 max_concurrency: 2,
+                ..CoordinatorConfig::default()
             },
             CoordinatorServices {
                 worktree_driver: Arc::clone(&worktrees) as Arc<dyn WorktreeDriver>,

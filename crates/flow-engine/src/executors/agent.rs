@@ -10,24 +10,13 @@ use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, ContractError, ContractResult, EnvChanges, FlowValue,
     GitSnapshot, HarnessAdapter, HarnessCommandLine, HarnessRequest, NodeExecutionRequest,
     NodeExecutionResult, NodeExecutor, NodeId, NodeKind, PortId, QuotaStatus, RawLogChunk,
-    RunEvent, RunEventSink, RunId, ScratchFile, TokenUsage, WorktreeDriver, ports,
-    traits::NodeExecutionFailure,
+    RunEvent, RunEventSink, RunId, ScratchFile, TokenUsage, WorktreeDriver, WorktreeMergeOutcome,
+    ports, traits::NodeExecutionFailure,
 };
 use tokio::sync::mpsc;
 
 use super::LeaseTrackingWorktreeDriver;
 use crate::project_rules::render_agent_main_prompt;
-
-const INTERNAL_VAR_PREFIX: &str = "__prometheon.";
-/// Internal bound-node static var recording whether the run workspace is a Git working tree.
-pub const WORKSPACE_MODE_STATIC_VAR: &str = "__prometheon.workspace_mode";
-/// Value of [`WORKSPACE_MODE_STATIC_VAR`] when the workspace lies inside a Git working tree.
-pub const WORKSPACE_MODE_GIT: &str = "git";
-/// Value of [`WORKSPACE_MODE_STATIC_VAR`] when the workspace is a plain non-Git directory.
-pub const WORKSPACE_MODE_FOLDER: &str = "folder";
-/// Internal bound-node static var carrying a safe relative output subfolder inside the node's
-/// worktree (or inside the workspace folder when not a Git repository).
-pub const WORKDIR_SUBDIR_STATIC_VAR: &str = "__prometheon.output_subdir";
 
 /// [`NodeExecutor`] for CLI harness-backed `Agent` (`NodeKind::Harness`) nodes.
 pub struct AgentExecutor {
@@ -35,6 +24,9 @@ pub struct AgentExecutor {
     asset_store: Arc<dyn AssetStore>,
     harness_adapter: Arc<dyn HarnessAdapter>,
     event_sink: Arc<dyn RunEventSink>,
+    workspace_is_git: bool,
+    workspace_git_head: Option<String>,
+    node_output_subdirs: BTreeMap<NodeId, String>,
 }
 
 impl AgentExecutor {
@@ -50,7 +42,23 @@ impl AgentExecutor {
             asset_store,
             harness_adapter,
             event_sink,
+            workspace_is_git: true,
+            workspace_git_head: None,
+            node_output_subdirs: BTreeMap::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_workspace_config(
+        mut self,
+        workspace_is_git: bool,
+        workspace_git_head: Option<String>,
+        node_output_subdirs: BTreeMap<NodeId, String>,
+    ) -> Self {
+        self.workspace_is_git = workspace_is_git;
+        self.workspace_git_head = workspace_git_head;
+        self.node_output_subdirs = node_output_subdirs;
+        self
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -178,34 +186,36 @@ impl NodeExecutor for AgentExecutor {
         tokio::fs::create_dir_all(&scratch_dir).await?;
         tokio::fs::create_dir_all(&logs_dir).await?;
 
-        let base_workspace = extract_workspace_input(&req.inputs);
-        let workspace_mode = static_vars
-            .as_ref()
-            .and_then(|sv| sv.get(WORKSPACE_MODE_STATIC_VAR))
-            .map(String::as_str);
-        let output_subdir = static_vars
-            .as_ref()
-            .and_then(|sv| sv.get(WORKDIR_SUBDIR_STATIC_VAR))
+        let mut ws_inputs = self
+            .worktree_driver
+            .take_pending_workspaces(&req.run_id, &node_id)
+            .await;
+        if ws_inputs.is_empty()
+            && let Some(snap) = extract_workspace_input(&req.inputs)
+        {
+            ws_inputs.push((NodeId::from("workspace"), snap));
+        }
+        let output_subdir = self
+            .node_output_subdirs
+            .get(&node_id)
             .map(String::as_str)
             .filter(|sub| flow_contracts::is_safe_relative_path(sub));
 
         let mut worktree_path: Option<PathBuf> = None;
-        let mut passthrough_workspace: Option<GitSnapshot> = None;
-        let effective_base = match workspace_mode {
-            Some(WORKSPACE_MODE_FOLDER) => {
-                passthrough_workspace = base_workspace;
-                None
-            }
-            Some(WORKSPACE_MODE_GIT) => Some(base_workspace.unwrap_or_else(|| GitSnapshot {
-                repo_root: req.workspace.workspace_root.clone(),
-                commit_sha: String::new(),
-                hidden_ref: String::new(),
-                diff_asset: None,
-            })),
-            Some(_) | None => base_workspace,
-        };
-
-        let base_dir = if let Some(base_snap) = effective_base {
+        let base_dir = if self.workspace_is_git {
+            let (first_source, base_snap, further_inputs) = match ws_inputs.split_first() {
+                Some(((src, snap), rest)) => (Some(src.clone()), snap.clone(), rest),
+                None => (
+                    None,
+                    GitSnapshot {
+                        repo_root: req.workspace.workspace_root.clone(),
+                        commit_sha: self.workspace_git_head.clone().unwrap_or_default(),
+                        hidden_ref: String::new(),
+                        diff_asset: None,
+                    },
+                    &[][..],
+                ),
+            };
             let dest = req
                 .workspace
                 .run_worktree(&req.run_id, &node_id)
@@ -215,18 +225,66 @@ impl NodeExecutor for AgentExecutor {
                         req.run_id, node_id
                     ))
                 })?;
-            let reuse_existing =
-                iteration > 1 && self.worktree_driver.has_lease(&req.run_id, &node_id).await;
+            let fresh_upstream_round_snap = first_source
+                .as_ref()
+                .is_some_and(|src| src != &node_id)
+                && base_snap
+                    .hidden_ref
+                    .ends_with(&format!("/iter_{iteration}"));
+            let reuse_existing = iteration > 1
+                && further_inputs.is_empty()
+                && !fresh_upstream_round_snap
+                && self.worktree_driver.has_lease(&req.run_id, &node_id).await;
             let path = self
                 .worktree_driver
                 .acquire(&req.run_id, &node_id, &base_snap, &dest, reuse_existing)
                 .await?;
             worktree_path = Some(path.clone());
+
+            if let Some(first_src) = first_source {
+                let mut merged_sources = vec![first_src.as_str().to_owned()];
+                for (other_src, other_snap) in further_inputs {
+                    match self.worktree_driver.merge_snapshot(&path, other_snap).await {
+                        Ok(WorktreeMergeOutcome::Clean) => {
+                            merged_sources.push(other_src.as_str().to_owned());
+                        }
+                        Ok(WorktreeMergeOutcome::Conflict) => {
+                            let left = merged_sources.join(", ");
+                            return Ok(self
+                                .failed_result(
+                                    &req,
+                                    worktree_path,
+                                    None,
+                                    TokenUsage::default(),
+                                    QuotaStatus::Healthy,
+                                    None,
+                                    false,
+                                    NodeExecutionFailure::Execution(format!(
+                                        "the work of {left} and {other_src} conflicts"
+                                    )),
+                                )
+                                .await);
+                        }
+                        Err(err) => {
+                            return Ok(self
+                                .failed_result(
+                                    &req,
+                                    worktree_path,
+                                    None,
+                                    TokenUsage::default(),
+                                    QuotaStatus::Healthy,
+                                    None,
+                                    false,
+                                    NodeExecutionFailure::Contract(err),
+                                )
+                                .await);
+                        }
+                    }
+                }
+            }
             path
-        } else if workspace_mode == Some(WORKSPACE_MODE_FOLDER) {
-            req.workspace.workspace_root.clone()
         } else {
-            scratch_dir.clone()
+            req.workspace.workspace_root.clone()
         };
 
         let workdir = if let Some(sub) = output_subdir {
@@ -237,10 +295,15 @@ impl NodeExecutor for AgentExecutor {
             base_dir
         };
 
+        let inputs_base_dir = if worktree_path.is_some() {
+            &workdir
+        } else {
+            &scratch_dir
+        };
         for (port_id, value) in &req.inputs {
             match value {
                 FlowValue::Asset(handle) => {
-                    let dest_dir = workdir.join(".flow-inputs").join(port_id.as_str());
+                    let dest_dir = inputs_base_dir.join(".flow-inputs").join(port_id.as_str());
                     tokio::fs::create_dir_all(&dest_dir).await?;
                     let safe_filename = Path::new(&handle.filename)
                         .file_name()
@@ -416,10 +479,15 @@ impl NodeExecutor for AgentExecutor {
                     FlowValue::Workspace(snap),
                 );
             }
-        } else if let Some(snap) = passthrough_workspace {
+        } else {
             outputs.insert(
                 PortId::from(ports::HARNESS_OUT_WORKSPACE),
-                FlowValue::Workspace(snap),
+                FlowValue::Workspace(GitSnapshot {
+                    repo_root: req.workspace.workspace_root.clone(),
+                    commit_sha: String::new(),
+                    hidden_ref: String::new(),
+                    diff_asset: None,
+                }),
             );
         }
 
@@ -587,9 +655,7 @@ fn build_node_command_line(
 
     if let Some(sv) = static_vars {
         for (key, value) in sv {
-            if !key.starts_with(INTERNAL_VAR_PREFIX) {
-                vars.insert(key.as_str(), value.clone());
-            }
+            vars.insert(key.as_str(), value.clone());
         }
     }
 
@@ -613,8 +679,10 @@ fn build_node_command_line(
             .or_insert_with(|| prompt_text.clone());
     }
 
+    let workdir_str = workdir.to_string_lossy().into_owned();
     vars.insert("iteration", iteration.to_string());
-    vars.insert("workdir", workdir.to_string_lossy().into_owned());
+    vars.insert("workdir", workdir_str.clone());
+    vars.insert("project.root_path", workdir_str);
     vars.insert("node_id", node_id.as_str().to_owned());
     vars.insert("run_id", run_id.as_str().to_owned());
 

@@ -2296,14 +2296,46 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
         "{\"type\":\"result\",\"result\":\"ok\",\"tests_passed\":true,\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}\n",
     )
     .await?;
+    let bin_dir = tmp.path().join("fake-bin");
+    tokio::fs::create_dir_all(&bin_dir).await?;
+    install_fake_cli_shim(
+        &bin_dir,
+        "codex",
+        &[
+            "--deliverable",
+            "frontend-output.md",
+            "--stream-fixture",
+            &stream_fixture.to_string_lossy(),
+        ],
+    )?;
     let (daemon, project, universal_agent) =
         setup_binding_fixture_daemon(&tmp, "Factory Worker").await?;
     init_git_repo(&project.root_path, "main").await?;
     install_fake_cli_shim(
-        &tmp.path().join("fake-bin"),
+        &bin_dir,
         "claude",
         &["--stream-fixture", &stream_fixture.to_string_lossy()],
     )?;
+    let (_, frontend_agent): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: None,
+                name: "Frontend Factory Worker",
+                role: "Frontend Engineer",
+                provider: "Codex",
+                model: "gpt-5.4",
+                effort: None,
+                system_prompt: "Work UI.",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Any,
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
 
     let slot_keys = [
         "agent-architect",
@@ -2317,7 +2349,14 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
     ];
     let slots = slot_keys
         .into_iter()
-        .map(|slot| (slot.to_owned(), universal_agent.id.clone()))
+        .map(|slot| {
+            let chosen = if slot == "agent-frontend-dev" {
+                frontend_agent.id.clone()
+            } else {
+                universal_agent.id.clone()
+            };
+            (slot.to_owned(), chosen)
+        })
         .collect();
     let (bind_status, view): (StatusCode, ProjectFlowView) = send_json(
         &daemon,
@@ -2352,6 +2391,34 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
             .ok_or_else(|| format!("missing execution snapshot for '{slot}'"))?;
         assert_eq!(snap.status, NodeRunStatus::Succeeded, "slot '{slot}'");
     }
+    let published = details
+        .result_branches
+        .as_ref()
+        .ok_or("expected published result branch on software factory run")?;
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].node_id.as_str(), "agent-writer");
+    let writer_output = run_git_stdout(
+        &project.root_path,
+        &["show", &format!("{}:agent-output.md", published[0].branch)],
+    )
+    .await?;
+    let expected_writer_wt = flow_contracts::WorkspacePaths::of(
+        &tokio::fs::canonicalize(&project.root_path).await?,
+    )
+    .run_worktree(&started.run_id, &flow_contracts::NodeId::from("agent-writer"))
+    .ok_or("writer wt")?;
+    assert!(
+        writer_output.contains(&format!("Root path: `{}`", expected_writer_wt.display())),
+        "system prompt Root path must name the node's worktree rather than checkout:\n{writer_output}"
+    );
+    let frontend_merged = run_git_stdout(
+        &project.root_path,
+        &["show", &format!("{}:frontend-output.md", published[0].branch)],
+    )
+    .await?;
+    assert!(frontend_merged.contains("Fake CLI Deliverable (codex)"));
+    assert!(!project.root_path.join("agent-output.md").exists());
+    assert!(!project.root_path.join("frontend-output.md").exists());
 
     daemon.shutdown().await;
     Ok(())
@@ -2492,7 +2559,10 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
         Method::PUT,
         &format!("/api/projects/{}/flows/flw_direct_proj", project.id),
         Some(serde_json::to_value(UpdateFlowBindingRequest {
-            slot_assignments: HashMap::from([("slot_worker".to_owned(), scoped_agent.id)]),
+            slot_assignments: HashMap::from([(
+                "slot_worker".to_owned(),
+                scoped_agent.id.clone(),
+            )]),
         })?),
     )
     .await?;
@@ -2531,6 +2601,67 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
     assert!(deliverable.contains("DIRECT_RUN_PROJECT_RULE"), "{deliverable}");
     assert!(deliverable.contains("## Project Folders"), "{deliverable}");
     assert!(deliverable.contains("proj=Direct Run Project brief=DIRECT_BRIEF_PAYLOAD"), "{deliverable}");
+
+    // Project run route restores `root_path` field errors (`folder_not_writable`, `invalid_directory`).
+    let _: (StatusCode, ProjectFlowView) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/projects/{}/flows/flw_single_agent", project.id),
+        Some(serde_json::to_value(UpdateFlowBindingRequest {
+            slot_assignments: HashMap::from([(
+                "worker".to_owned(),
+                scoped_agent.id,
+            )]),
+        })?),
+    )
+    .await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&project.root_path, std::fs::Permissions::from_mode(0o555))?;
+        let (ro_st, ro_err): (StatusCode, ApiErrorEnvelope) = send_json(
+            &daemon,
+            Method::POST,
+            &format!("/api/projects/{}/flows/flw_single_agent/runs", project.id),
+            Some(serde_json::to_value(RunProjectFlowRequest {
+                brief: "readonly test".to_owned(),
+                spec_id: None,
+            })?),
+        )
+        .await?;
+        std::fs::set_permissions(&project.root_path, std::fs::Permissions::from_mode(0o755))?;
+        assert_eq!(ro_st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            ro_err
+                .fields
+                .iter()
+                .any(|f| f.field == "root_path" && f.code == "folder_not_writable"),
+            "expected folder_not_writable on root_path, got: {ro_err:?}"
+        );
+    }
+
+    sqlx::query("UPDATE workspaces SET root_path = 'relative/not-abs' WHERE id = ?1")
+        .bind(project.id.as_str())
+        .execute(daemon.state().db.pool())
+        .await?;
+    let (rel_st, rel_err): (StatusCode, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/flows/flw_single_agent/runs", project.id),
+        Some(serde_json::to_value(RunProjectFlowRequest {
+            brief: "relative root test".to_owned(),
+            spec_id: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(rel_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        rel_err
+            .fields
+            .iter()
+            .any(|f| f.field == "root_path" && f.code == "invalid_directory"),
+        "expected invalid_directory on root_path, got: {rel_err:?}"
+    );
 
     daemon.shutdown().await;
     Ok(())
