@@ -1,22 +1,27 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
-import { Button, FieldErrorText } from '@prometheon/ui';
+import type { AgentId } from '@prometheon/contracts';
+import { FieldErrorText } from '@prometheon/ui';
 import {
   AGENT_CATEGORIES_META,
-  AGENT_ICON_COLORS,
-  AGENT_ICON_GLYPHS,
   getAgentCategoryMeta,
-  getAgentIconColorMeta,
 } from '../agentHelpers';
 import { joinClassNames } from '../classNames';
+import { AvatarField } from './AvatarField';
 import { INPUT_BASE_CLASS } from './shared';
 import type { AgentFormValues } from './shared';
 
 export interface IdentitySectionProps {
+  readonly agentId: AgentId | null;
+  readonly avatarUrl: string | null;
   readonly values: AgentFormValues;
   readonly submitting: boolean;
+  readonly uploadingAvatar: boolean;
   readonly isPicturePickerOpen: boolean;
+  readonly avatarError: string | undefined;
   readonly nameError: string | undefined;
   readonly roleError: string | undefined;
+  readonly onUploadAvatarFile: (file: File) => void;
+  readonly onRemoveAvatar: () => void;
   readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
   readonly setIsPicturePickerOpen: Dispatch<SetStateAction<boolean>>;
   readonly clearLocalErrors: (fields: readonly string[]) => void;
@@ -24,124 +29,45 @@ export interface IdentitySectionProps {
 
 export function IdentitySection(props: IdentitySectionProps): ReactElement {
   const {
+    agentId,
+    avatarUrl,
     values,
     submitting,
+    uploadingAvatar,
     isPicturePickerOpen,
+    avatarError,
     nameError,
     roleError,
+    onUploadAvatarFile,
+    onRemoveAvatar,
     setValues,
     setIsPicturePickerOpen,
     clearLocalErrors,
   } = props;
 
   const selectedCategoryMeta = getAgentCategoryMeta(values.category);
-  const iconColorMeta = getAgentIconColorMeta(values.iconColor);
 
   return (
     <section className="space-y-4">
       <h2 className="text-sm font-semibold tracking-tight text-foreground">Identity</h2>
 
       <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
-        {/* Square Icon Preview + Choose picture */}
-        <div className="flex shrink-0 flex-col items-center gap-2">
-          <div
-            data-testid="agent-identity-icon-preview"
-            className={joinClassNames(
-              'flex h-14 w-14 items-center justify-center rounded-lg font-mono text-xl font-semibold select-none',
-              iconColorMeta.boxClassName,
-            )}
-          >
-            <span>{values.iconGlyph || '*'}</span>
-          </div>
-
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            testId="agent-choose-picture-btn"
-            onClick={(): void => {
-              setIsPicturePickerOpen((prev) => !prev);
-            }}
-          >
-            Choose picture
-          </Button>
-
-          {isPicturePickerOpen ? (
-            <div
-              data-testid="agent-picture-picker"
-              className="w-52 space-y-2.5 rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-pop"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-popover-foreground">
-                  Icon
-                </span>
-                <button
-                  type="button"
-                  data-testid="agent-picture-picker-close"
-                  onClick={(): void => {
-                    setIsPicturePickerOpen(false);
-                  }}
-                  className="text-xs text-muted-foreground transition-colors hover:text-foreground"
-                >
-                  Close
-                </button>
-              </div>
-              <div>
-                <p className="mb-1.5 text-[11px] text-muted-foreground">
-                  Glyph
-                </p>
-                <div className="grid grid-cols-4 gap-1">
-                  {AGENT_ICON_GLYPHS.map((glyph) => (
-                    <button
-                      key={glyph}
-                      type="button"
-                      data-testid={`agent-glyph-${glyph}`}
-                      onClick={(): void => {
-                        setValues((prev) => ({ ...prev, iconGlyph: glyph }));
-                      }}
-                      className={joinClassNames(
-                        'flex h-8 cursor-pointer items-center justify-center rounded-md font-mono text-xs transition-colors',
-                        values.iconGlyph === glyph
-                          ? 'bg-primary/14 text-primary'
-                          : 'bg-secondary text-muted-foreground hover:bg-accent hover:text-foreground',
-                      )}
-                    >
-                      {glyph}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <p className="mb-1.5 text-[11px] text-muted-foreground">
-                  Accent
-                </p>
-                <div className="flex flex-wrap gap-1.5">
-                  {AGENT_ICON_COLORS.map((color) => (
-                    <button
-                      key={color.id}
-                      type="button"
-                      aria-label={`Icon color ${color.label}`}
-                      data-testid={`agent-icon-color-${color.id}`}
-                      onClick={(): void => {
-                        setValues((prev) => ({
-                          ...prev,
-                          iconColor: color.id,
-                        }));
-                      }}
-                      className={joinClassNames(
-                        'h-5 w-5 cursor-pointer rounded-full transition-[transform,opacity]',
-                        color.swatchClassName,
-                        values.iconColor === color.id
-                          ? 'scale-110 ring-2 ring-ring/60 ring-offset-2 ring-offset-popover'
-                          : 'opacity-75 hover:opacity-100',
-                      )}
-                    />
-                  ))}
-                </div>
-              </div>
-            </div>
-          ) : null}
-        </div>
+        <AvatarField
+          agentId={agentId}
+          agentName={values.name}
+          avatarFile={values.avatarFile}
+          avatarUrl={avatarUrl}
+          iconGlyph={values.iconGlyph}
+          iconColor={values.iconColor}
+          submitting={submitting}
+          uploadingAvatar={uploadingAvatar}
+          isPicturePickerOpen={isPicturePickerOpen}
+          avatarError={avatarError}
+          onUploadFile={onUploadAvatarFile}
+          onRemoveAvatar={onRemoveAvatar}
+          setValues={setValues}
+          setIsPicturePickerOpen={setIsPicturePickerOpen}
+        />
 
         {/* Name, Role, Kind, Category */}
         <div className="min-w-0 flex-1 space-y-4">

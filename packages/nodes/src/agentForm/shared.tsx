@@ -1,6 +1,8 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
 import type {
   AgentCategory,
+  ContextMode,
+  DataFieldDef,
   EffortId,
   HarnessId,
   OutputKind,
@@ -59,6 +61,10 @@ export interface AgentFormValues {
   readonly maxTurnsText: string;
   readonly maxConsultsText: string;
   readonly avatarCasHash: string | null;
+  readonly avatarFile: string | null;
+  readonly contextMode: ContextMode | null;
+  readonly envNames: readonly string[];
+  readonly dataFields: readonly DataFieldDef[];
   readonly jsonSchema: Value | null;
 }
 

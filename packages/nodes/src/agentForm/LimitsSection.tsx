@@ -1,6 +1,8 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
+import type { ContextMode } from '@prometheon/contracts';
 import { FieldErrorText } from '@prometheon/ui';
 import { joinClassNames } from '../classNames';
+import { EnvNamesField } from './EnvNamesField';
 import { INPUT_BASE_CLASS } from './shared';
 import type { AgentFormValues } from './shared';
 
@@ -10,6 +12,7 @@ export interface LimitsSectionProps {
   readonly timeoutError: string | undefined;
   readonly maxTurnsError: string | undefined;
   readonly maxConsultsError: string | undefined;
+  readonly getFieldError: (field: string) => string | undefined;
   readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
   readonly clearLocalErrors: (fields: readonly string[]) => void;
 }
@@ -21,9 +24,14 @@ export function LimitsSection(props: LimitsSectionProps): ReactElement {
     timeoutError,
     maxTurnsError,
     maxConsultsError,
+    getFieldError,
     setValues,
     clearLocalErrors,
   } = props;
+
+  const effectiveContextMode: ContextMode = values.contextMode ?? 'fresh';
+  const contextModeError =
+    getFieldError('context_mode') ?? getFieldError('ui_meta.context_mode');
 
   return (
     <fieldset className="space-y-4">
@@ -156,6 +164,73 @@ export function LimitsSection(props: LimitsSectionProps): ReactElement {
           />
         </div>
       </div>
+
+      {/* Context mode */}
+      <div className="space-y-1.5 pt-1">
+        <span className="text-xs font-medium text-foreground">
+          Context mode
+        </span>
+        <div
+          role="radiogroup"
+          aria-label="Context mode"
+          data-testid="agent-context-mode"
+          className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5"
+        >
+          {(
+            [
+              { value: 'fresh', label: 'Fresh' },
+              { value: 'resume', label: 'Resume' },
+            ] as const
+          ).map((option) => {
+            const active = effectiveContextMode === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                disabled={submitting}
+                data-testid={`agent-context-mode-${option.value}`}
+                onClick={(): void => {
+                  setValues((prev) => ({
+                    ...prev,
+                    contextMode: option.value,
+                  }));
+                  clearLocalErrors(['context_mode', 'ui_meta.context_mode']);
+                }}
+                className={joinClassNames(
+                  'h-7 cursor-pointer rounded-sm px-3 text-xs font-medium transition-colors',
+                  active
+                    ? 'bg-card text-foreground shadow-card'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-[11px] leading-4 text-muted-foreground">
+          {effectiveContextMode === 'resume'
+            ? 'Continues the agent conversation from earlier runs when supported.'
+            : 'Starts a clean conversation on each run.'}
+        </p>
+        <FieldErrorText
+          id="agent-context-mode-error"
+          message={contextModeError}
+        />
+      </div>
+
+      {/* Environment variable names (names only, zero values — HC2) */}
+      <EnvNamesField
+        envNames={values.envNames}
+        submitting={submitting}
+        getFieldError={getFieldError}
+        onChange={(nextNames): void => {
+          setValues((prev) => ({ ...prev, envNames: nextNames }));
+        }}
+        clearLocalErrors={clearLocalErrors}
+      />
 
       {/* Loop guard */}
       <div className="space-y-1.5 pt-1">

@@ -4,6 +4,7 @@ import type { OutputKind } from '@prometheon/contracts';
 import { FieldErrorText, NativeSelect } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import { joinClassNames } from '../classNames';
+import { DataFieldsEditor } from './DataFieldsEditor';
 import { INPUT_BASE_CLASS } from './shared';
 import type { AgentFormValues } from './shared';
 
@@ -49,6 +50,7 @@ export interface OutputSectionProps {
   readonly expectedFilesError: string | undefined;
   readonly checkCommandError: string | undefined;
   readonly acceptedMimesError: string | undefined;
+  readonly getFieldError: (field: string) => string | undefined;
   readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
   readonly clearLocalErrors: (fields: readonly string[]) => void;
 }
@@ -60,6 +62,7 @@ export function OutputSection(props: OutputSectionProps): ReactElement {
     expectedFilesError,
     checkCommandError,
     acceptedMimesError,
+    getFieldError,
     setValues,
     clearLocalErrors,
   } = props;
@@ -92,6 +95,7 @@ export function OutputSection(props: OutputSectionProps): ReactElement {
             'output_contract.expected_files',
             'output_contract.check_command',
             'output_contract.accepted_mimes',
+            'output_contract.fields',
           ]);
         }}
       />
@@ -227,6 +231,18 @@ export function OutputSection(props: OutputSectionProps): ReactElement {
             message={acceptedMimesError}
           />
         </div>
+      ) : null}
+
+      {values.outputKind === 'Data' ? (
+        <DataFieldsEditor
+          fields={values.dataFields}
+          submitting={submitting}
+          getFieldError={getFieldError}
+          onChange={(nextFields): void => {
+            setValues((prev) => ({ ...prev, dataFields: nextFields }));
+          }}
+          clearLocalErrors={clearLocalErrors}
+        />
       ) : null}
 
       {values.outputKind === 'Cards' ? (

@@ -17,6 +17,7 @@ export * from './sessionStore';
 export * from './flowEngineClass';
 export * from './flowTemplatesLibrary';
 export * from './harnessApiClient';
+export * from './workerApiClient';
 export * from './definitionRegistry';
 export * from './kanbanRules';
 export * from './nodeReplacement';
