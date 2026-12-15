@@ -14,7 +14,7 @@ Read this and `STATUS.md` at the start of every session, then the current epic's
 3. **The product is mainly a graphical interface for generating AI agent flows.**
 4. **Minimalist design language**, with room for user personalization (`DESIGN.md`).
 5. **Interface-first.** Main components are interfaces; modules implement them with room for their own particularities (each harness CLI screen and its own command display).
-6. **Keep the existing UI component architecture** (`contracts → domain → ui → nodes / inspectors → canvas`, typed `PluginRegistry`).
+6. **Keep the existing UI component architecture.** The package graph, exactly: `contracts` is the base; `domain` and `ui` depend only on `contracts`; `nodes` and `inspectors` depend on `contracts` and `ui`; only `canvas` depends on all. No new dependency between packages. `nodes`, `ui` and `inspectors` never import `@prometheon/domain`: stores and clients reach them as props from `canvas`; pure rules shared by a form and a store live in `packages/contracts/src/`. Typed `PluginRegistry`.
 7. **Mainly functional programming**: pure functions, composition, immutable data, strong typing, little code.
 8. **Prometheon stores almost nothing in its own folders.** No code, assets, worktrees or turns. All agent work happens and stays in the target project/workspace folder (`<workspace>/.prometheon/` through `WorkspacePaths`, or the user's own files). The app's data folder holds only minimal configuration: definition files, settings, the list of known workspaces. A feature that keeps agent work, artifacts or history in Prometheon folders is discarded or reworked, and logged.
 
