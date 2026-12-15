@@ -10,8 +10,8 @@ use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, ContractError, ContractResult, EnvChanges, FlowValue,
     GitSnapshot, HarnessAdapter, HarnessCommandLine, HarnessRequest, NodeExecutionRequest,
     NodeExecutionResult, NodeExecutor, NodeId, NodeKind, PortId, QuotaStatus, RawLogChunk,
-    RunEvent, RunEventSink, RunId, ScratchFile, TokenUsage, WorktreeDriver, ports,
-    traits::NodeExecutionFailure,
+    RunEvent, RunEventSink, RunId, ScratchFile, TokenUsage, WorktreeDriver, WorktreeMergeOutcome,
+    ports, traits::NodeExecutionFailure,
 };
 use tokio::sync::mpsc;
 
@@ -24,6 +24,9 @@ pub struct AgentExecutor {
     asset_store: Arc<dyn AssetStore>,
     harness_adapter: Arc<dyn HarnessAdapter>,
     event_sink: Arc<dyn RunEventSink>,
+    workspace_is_git: bool,
+    workspace_git_head: Option<String>,
+    node_output_subdirs: BTreeMap<NodeId, String>,
 }
 
 impl AgentExecutor {
@@ -39,7 +42,23 @@ impl AgentExecutor {
             asset_store,
             harness_adapter,
             event_sink,
+            workspace_is_git: true,
+            workspace_git_head: None,
+            node_output_subdirs: BTreeMap::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_workspace_config(
+        mut self,
+        workspace_is_git: bool,
+        workspace_git_head: Option<String>,
+        node_output_subdirs: BTreeMap<NodeId, String>,
+    ) -> Self {
+        self.workspace_is_git = workspace_is_git;
+        self.workspace_git_head = workspace_git_head;
+        self.node_output_subdirs = node_output_subdirs;
+        self
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -167,10 +186,33 @@ impl NodeExecutor for AgentExecutor {
         tokio::fs::create_dir_all(&scratch_dir).await?;
         tokio::fs::create_dir_all(&logs_dir).await?;
 
-        let base_workspace = extract_workspace_input(&req.inputs);
-        let mut worktree_path: Option<PathBuf> = None;
+        let mut ws_inputs = req.workspace_inputs.clone();
+        if ws_inputs.is_empty()
+            && let Some(snap) = extract_workspace_input(&req.inputs)
+        {
+            ws_inputs.push((NodeId::from("workspace"), snap));
+        }
+        let output_subdir = self
+            .node_output_subdirs
+            .get(&node_id)
+            .map(String::as_str)
+            .filter(|sub| flow_contracts::is_safe_relative_path(sub));
 
-        let workdir = if let Some(base_snap) = base_workspace {
+        let mut worktree_path: Option<PathBuf> = None;
+        let base_dir = if self.workspace_is_git {
+            let (first_source, base_snap, further_inputs) = match ws_inputs.split_first() {
+                Some(((src, snap), rest)) => (Some(src.clone()), snap.clone(), rest),
+                None => (
+                    None,
+                    GitSnapshot {
+                        repo_root: req.workspace.workspace_root.clone(),
+                        commit_sha: self.workspace_git_head.clone().unwrap_or_default(),
+                        hidden_ref: String::new(),
+                        diff_asset: None,
+                    },
+                    &[][..],
+                ),
+            };
             let dest = req
                 .workspace
                 .run_worktree(&req.run_id, &node_id)
@@ -180,22 +222,78 @@ impl NodeExecutor for AgentExecutor {
                         req.run_id, node_id
                     ))
                 })?;
-            let reuse_existing =
-                iteration > 1 && self.worktree_driver.has_lease(&req.run_id, &node_id).await;
+            let reuse_existing = iteration > 1
+                && further_inputs.is_empty()
+                && self
+                    .worktree_driver
+                    .can_reuse_worktree(&req.run_id, &node_id, &base_snap.commit_sha)
+                    .await;
             let path = self
                 .worktree_driver
                 .acquire(&req.run_id, &node_id, &base_snap, &dest, reuse_existing)
                 .await?;
             worktree_path = Some(path.clone());
+
+            if let Some(first_src) = first_source {
+                let mut merged_sources = vec![first_src.as_str().to_owned()];
+                for (other_src, other_snap) in further_inputs {
+                    match self.worktree_driver.merge_snapshot(&path, other_snap).await {
+                        Ok(WorktreeMergeOutcome::Clean) => {
+                            merged_sources.push(other_src.as_str().to_owned());
+                        }
+                        Ok(WorktreeMergeOutcome::Conflict) => {
+                            let left = merged_sources.join(", ");
+                            return Ok(self
+                                .failed_result(
+                                    &req,
+                                    worktree_path,
+                                    None,
+                                    TokenUsage::default(),
+                                    QuotaStatus::Healthy,
+                                    None,
+                                    false,
+                                    NodeExecutionFailure::Execution(format!(
+                                        "the work of {left} and {other_src} conflicts"
+                                    )),
+                                )
+                                .await);
+                        }
+                        Err(err) => {
+                            return Ok(self
+                                .failed_result(
+                                    &req,
+                                    worktree_path,
+                                    None,
+                                    TokenUsage::default(),
+                                    QuotaStatus::Healthy,
+                                    None,
+                                    false,
+                                    NodeExecutionFailure::Contract(err),
+                                )
+                                .await);
+                        }
+                    }
+                }
+            }
             path
         } else {
-            scratch_dir.clone()
+            req.workspace.workspace_root.clone()
         };
 
+        let workdir = if let Some(sub) = output_subdir {
+            let target = base_dir.join(sub);
+            tokio::fs::create_dir_all(&target).await?;
+            target
+        } else {
+            base_dir
+        };
+
+        let inputs_dir = scratch_dir.join(".flow-inputs");
+        let mut materialized_inputs = Vec::new();
         for (port_id, value) in &req.inputs {
             match value {
                 FlowValue::Asset(handle) => {
-                    let dest_dir = workdir.join(".flow-inputs").join(port_id.as_str());
+                    let dest_dir = inputs_dir.join(port_id.as_str());
                     tokio::fs::create_dir_all(&dest_dir).await?;
                     let safe_filename = Path::new(&handle.filename)
                         .file_name()
@@ -204,6 +302,7 @@ impl NodeExecutor for AgentExecutor {
                     self.asset_store
                         .materialize(&handle.hash, &dest_path)
                         .await?;
+                    materialized_inputs.push(dest_path);
                 }
                 FlowValue::Text(_)
                 | FlowValue::Json(_)
@@ -236,6 +335,8 @@ impl NodeExecutor for AgentExecutor {
             iteration,
             &workdir,
             &req.inputs,
+            (!materialized_inputs.is_empty())
+                .then_some((inputs_dir.as_path(), materialized_inputs.as_slice())),
             cli_bin,
             &args_template,
             &prompt_template,
@@ -348,7 +449,7 @@ impl NodeExecutor for AgentExecutor {
                     "refs/flows/{}/{}/iter_{}",
                     req.run_id, node_id, iteration
                 );
-                let snap = match self.worktree_driver.checkpoint(wt_path, &hidden_ref).await {
+                let mut snap = match self.worktree_driver.checkpoint(wt_path, &hidden_ref).await {
                     Ok(snap) => snap,
                     Err(err) => {
                         return Ok(self
@@ -365,12 +466,23 @@ impl NodeExecutor for AgentExecutor {
                             .await);
                     }
                 };
+                snap.repo_root = req.workspace.workspace_root.clone();
                 checkpoint_ref = Some(hidden_ref);
                 outputs.insert(
                     PortId::from(ports::HARNESS_OUT_WORKSPACE),
                     FlowValue::Workspace(snap),
                 );
             }
+        } else {
+            outputs.insert(
+                PortId::from(ports::HARNESS_OUT_WORKSPACE),
+                FlowValue::Workspace(GitSnapshot {
+                    repo_root: req.workspace.workspace_root.clone(),
+                    commit_sha: String::new(),
+                    hidden_ref: String::new(),
+                    diff_asset: None,
+                }),
+            );
         }
 
         let mut first_captured_asset = None;
@@ -525,6 +637,7 @@ fn build_node_command_line(
     iteration: u32,
     workdir: &Path,
     inputs: &BTreeMap<PortId, FlowValue>,
+    materialized_inputs: Option<(&Path, &[PathBuf])>,
     cli_bin: String,
     args_template: &[String],
     prompt_template: &str,
@@ -561,15 +674,41 @@ fn build_node_command_line(
             .or_insert_with(|| prompt_text.clone());
     }
 
+    let workdir_str = workdir.to_string_lossy().into_owned();
     vars.insert("iteration", iteration.to_string());
-    vars.insert("workdir", workdir.to_string_lossy().into_owned());
+    vars.insert("workdir", workdir_str.clone());
+    vars.insert("project.root_path", workdir_str);
     vars.insert("node_id", node_id.as_str().to_owned());
     vars.insert("run_id", run_id.as_str().to_owned());
 
-    let rendered_prompt = render_agent_main_prompt(prompt_template, &vars);
-    if !rendered_prompt.is_empty() || !vars.contains_key("prompt") {
-        vars.insert("prompt", rendered_prompt);
+    let copied_inputs = materialized_inputs.filter(|(_, files)| !files.is_empty());
+    let inputs_dir_str = copied_inputs.map(|(dir, _)| {
+        let dir_str = dir.to_string_lossy().into_owned();
+        vars.insert("inputs_dir", dir_str.clone());
+        dir_str
+    });
+
+    let mut rendered_prompt = render_agent_main_prompt(prompt_template, &vars);
+    if rendered_prompt.is_empty()
+        && let Some(input_prompt) = vars.get("prompt")
+    {
+        rendered_prompt = input_prompt.clone();
     }
+    if let (Some(dir_str), Some((_, files))) = (inputs_dir_str.as_deref(), copied_inputs)
+        && !rendered_prompt.contains(dir_str)
+    {
+        let paths = files
+            .iter()
+            .map(|path| path.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !rendered_prompt.is_empty() && !rendered_prompt.ends_with('\n') {
+            rendered_prompt.push('\n');
+        }
+        rendered_prompt.push_str("Input files: ");
+        rendered_prompt.push_str(&paths);
+    }
+    vars.insert("prompt", rendered_prompt);
 
     let args = args_template
         .iter()
@@ -622,6 +761,7 @@ mod tests {
             2,
             Path::new("/tmp/work"),
             &inputs,
+            None,
             "fake-harness".to_owned(),
             &args,
             "Task: {{prompt}} about {{topic}} (iter {{iteration}})",
@@ -669,6 +809,7 @@ mod tests {
             3,
             Path::new("/tmp/ws"),
             &inputs,
+            None,
             "fake-harness".to_owned(),
             &args,
             "Round {{iteration}}/{{max_iterations}} on {{topic}}: {{brief}}",
