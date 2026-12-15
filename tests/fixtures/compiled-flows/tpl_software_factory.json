@@ -151,12 +151,12 @@
     },
     {
       "id": "edge-sf-ws-pm-spec",
-      "source_node": "input-workspace",
-      "source_port": "out",
+      "source_node": "agent-architect",
+      "source_port": "workspace",
       "target_node": "agent-pm-spec",
       "target_port": "workspace",
       "kind": "Forward",
-      "interaction": "OutputHandoff"
+      "interaction": "Conversation"
     },
     {
       "id": "edge-sf-brief-arch",
@@ -204,6 +204,15 @@
       "interaction": "OutputHandoff"
     },
     {
+      "id": "edge-sf-ws-pm-plan",
+      "source_node": "agent-pm-spec",
+      "source_port": "workspace",
+      "target_node": "agent-pm",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
       "id": "edge-sf-cards-to-devloop",
       "source_node": "agent-pm",
       "source_port": "result",
@@ -214,8 +223,8 @@
     },
     {
       "id": "edge-sf-ws-backend",
-      "source_node": "input-workspace",
-      "source_port": "out",
+      "source_node": "agent-pm",
+      "source_port": "workspace",
       "target_node": "agent-backend-dev",
       "target_port": "workspace",
       "kind": "Forward",
@@ -223,8 +232,8 @@
     },
     {
       "id": "edge-sf-ws-frontend",
-      "source_node": "input-workspace",
-      "source_port": "out",
+      "source_node": "agent-backend-dev",
+      "source_port": "workspace",
       "target_node": "agent-frontend-dev",
       "target_port": "workspace",
       "kind": "Forward",
@@ -258,15 +267,6 @@
       "interaction": "Conversation"
     },
     {
-      "id": "edge-sf-backend-qa",
-      "source_node": "agent-backend-dev",
-      "source_port": "workspace",
-      "target_node": "agent-qa",
-      "target_port": "workspace",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
       "id": "edge-sf-frontend-qa",
       "source_node": "agent-frontend-dev",
       "source_port": "workspace",
@@ -294,11 +294,29 @@
       "interaction": "OutputHandoff"
     },
     {
+      "id": "edge-sf-ws-qa-review",
+      "source_node": "agent-qa",
+      "source_port": "workspace",
+      "target_node": "agent-review-gate",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
       "id": "edge-sf-review-writer",
       "source_node": "agent-review-gate",
       "source_port": "result",
       "target_node": "agent-writer",
       "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-ws-review-writer",
+      "source_node": "agent-review-gate",
+      "source_port": "workspace",
+      "target_node": "agent-writer",
+      "target_port": "workspace",
       "kind": "Forward",
       "interaction": "OutputHandoff"
     }
