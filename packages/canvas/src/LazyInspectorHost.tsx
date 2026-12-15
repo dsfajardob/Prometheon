@@ -7,12 +7,13 @@ import {
   useState,
 } from 'react';
 import type { ComponentType, LazyExoticComponent, ReactElement } from 'react';
-import { describeNodeAgent, getNodeKindTag } from '@prometheon/contracts';
+import { describeNodeAgent } from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowEdge,
   FlowGraph,
   FlowNode,
+  FlowTurnDef,
   InspectorPanelProps,
   InspectorPlugin,
   NodeId,
@@ -27,11 +28,16 @@ import {
   useFlowGraphStore,
   useRunTelemetryStore,
 } from '@prometheon/domain';
-import { NodeReplacementPanel } from '@prometheon/inspectors';
+import {
+  NodeReplacementPanel,
+  countAgentTurnsInGraph,
+} from '@prometheon/inspectors';
+import { FlowStepsProvider } from '@prometheon/nodes';
 import { Button, DrawerShell, toast } from '@prometheon/ui';
 import {
   ArrowLeftRight,
   Copy,
+  Plus,
   SlidersHorizontal,
   Terminal,
   Trash2,
@@ -76,12 +82,14 @@ function getLazyInspectorComponent(
 
 function InspectorSuspenseFallback(props: {
   readonly label: string;
+  readonly headerActions?: ReactElement | undefined;
   readonly onClose: () => void;
 }): ReactElement {
   return (
     <DrawerShell
       title={props.label}
       subtitle="Loading inspector..."
+      headerActions={props.headerActions}
       onClose={props.onClose}
       testId="inspector-loading-fallback"
     >
@@ -178,6 +186,13 @@ export function LazyInspectorHost(
 
   const nodeTurnId = node.ui_meta?.turn_id ?? null;
   const graphTurns = resolvedGraph.ui_meta?.turns;
+  const orderedSteps = useMemo<readonly FlowTurnDef[]>(
+    () =>
+      [...(graphTurns ?? [])].sort(
+        (left, right) => left.order_index - right.order_index,
+      ),
+    [graphTurns],
+  );
   const currentTurnTitle = useMemo<string | null>(() => {
     if (nodeTurnId === null) {
       return null;
@@ -224,11 +239,27 @@ export function LazyInspectorHost(
         ? 'replace'
         : 'inspect';
 
-  const nodeKindTag = getNodeKindTag(node.kind);
   const resolvedNodeTitle =
     'Agent' in node.kind || 'Harness' in node.kind
       ? describeNodeAgent(node, resolvedRosterAgents).title
       : node.label;
+
+  const sameAgentTurnCount = countAgentTurnsInGraph(
+    node,
+    resolvedGraph,
+    resolvedRosterAgents,
+  );
+  const sameAgentTurnLabel = `Same agent · ${String(sameAgentTurnCount)} turns`;
+  const sameAgentTurnBadge =
+    sameAgentTurnCount >= 2 ? (
+      <span
+        data-testid="same-agent-multi-turn-badge"
+        title={sameAgentTurnLabel}
+        className="inline-block h-5 max-w-36 truncate rounded-sm bg-status-warning/14 px-1.5 text-[11px] leading-5 font-medium tabular-nums text-status-warning"
+      >
+        {sameAgentTurnLabel}
+      </span>
+    ) : undefined;
 
   return (
     <div
@@ -304,7 +335,7 @@ export function LazyInspectorHost(
           ) : null}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           {effectiveMode === 'inspect' && matchingInspectors.length > 1 ? (
             <select
               aria-label="Inspector plugin"
@@ -325,7 +356,22 @@ export function LazyInspectorHost(
 
           <Button
             variant="ghost"
-            size="xs"
+            size="icon-sm"
+            onClick={(): void => {
+              useFlowGraphStore
+                .getState()
+                .quickConnectNewAgent(node.id, resolvedRosterAgents[0]);
+            }}
+            ariaLabel="Add connected agent"
+            title="Add connected agent"
+            testId="inspector-connect-agent"
+          >
+            <Plus aria-hidden="true" />
+          </Button>
+
+          <Button
+            variant="ghost"
+            size="icon-sm"
             onClick={(): void => {
               if (onDuplicateNode !== undefined) {
                 onDuplicateNode(node.id);
@@ -337,13 +383,13 @@ export function LazyInspectorHost(
             title="Duplicate node in flow"
             testId="inspector-duplicate-node"
           >
-            <Copy className="h-3 w-3" aria-hidden="true" />
-            <span>Duplicate</span>
+            <Copy aria-hidden="true" />
           </Button>
 
           {onDeleteNode !== undefined ? (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon-sm"
               onClick={(): void => {
                 onDeleteNode(node.id);
                 toast.info('Node deleted', {
@@ -355,14 +401,13 @@ export function LazyInspectorHost(
                   },
                 });
               }}
-              aria-label="Delete node"
+              ariaLabel="Delete node"
               title="Remove node from flow"
-              data-testid="inspector-delete-node"
-              className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-sm px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              testId="inspector-delete-node"
+              className="hover:bg-destructive/12 hover:text-destructive"
             >
-              <Trash2 className="h-3 w-3" aria-hidden="true" />
-              <span>Delete</span>
-            </button>
+              <Trash2 aria-hidden="true" />
+            </Button>
           ) : null}
         </div>
       </div>
@@ -371,7 +416,7 @@ export function LazyInspectorHost(
         {effectiveMode === 'replace' && isReplaceableNode ? (
           <DrawerShell
             title={`Replace · ${resolvedNodeTitle}`}
-            subtitle={`${nodeKindTag} · ${node.id}`}
+            headerActions={sameAgentTurnBadge}
             onClose={onClose}
             testId="node-replace-drawer"
           >
@@ -388,21 +433,24 @@ export function LazyInspectorHost(
         ) : effectiveMode === 'config' && ConfigEditor !== undefined ? (
           <DrawerShell
             title={`Configure · ${resolvedNodeTitle}`}
-            subtitle={`${nodeKindTag} · ${node.id}`}
+            headerActions={sameAgentTurnBadge}
             onClose={onClose}
             testId="node-config-drawer"
           >
-            <ConfigEditor
-              node={node}
-              onChange={onUpdateNode}
-              rosterAgents={resolvedRosterAgents}
-            />
+            <FlowStepsProvider steps={orderedSteps}>
+              <ConfigEditor
+                node={node}
+                onChange={onUpdateNode}
+                rosterAgents={resolvedRosterAgents}
+              />
+            </FlowStepsProvider>
           </DrawerShell>
         ) : activeInspector !== undefined ? (
           <Suspense
             fallback={
               <InspectorSuspenseFallback
                 label={resolvedNodeTitle}
+                headerActions={sameAgentTurnBadge}
                 onClose={onClose}
               />
             }
@@ -423,7 +471,7 @@ export function LazyInspectorHost(
         ) : (
           <DrawerShell
             title={resolvedNodeTitle}
-            subtitle={`${nodeKindTag} · ${node.id}`}
+            headerActions={sameAgentTurnBadge}
             onClose={onClose}
             testId="node-inspector-empty"
           >

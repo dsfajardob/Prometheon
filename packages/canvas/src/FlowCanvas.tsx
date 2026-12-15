@@ -28,6 +28,8 @@ import type {
   PluginRegistry,
 } from '@prometheon/contracts';
 import {
+  LOOP_PACKAGE_MIN_HEIGHT,
+  LOOP_PACKAGE_MIN_WIDTH,
   deriveEndTerminationTurnId,
   detectLoopExecutionGroups,
   formatFlowStepOutputBadge,
@@ -68,6 +70,7 @@ import {
 import {
   Background,
   BackgroundVariant,
+  BaseEdge,
   Controls,
   Handle,
   MarkerType,
@@ -80,6 +83,8 @@ import type {
   BuiltInEdge,
   Connection,
   Edge,
+  EdgeProps,
+  EdgeTypes,
   Node,
   NodeProps,
   NodeTypes,
@@ -98,7 +103,6 @@ import {
   Bot,
   Check,
   ChevronDown,
-  Copy,
   CornerDownRight,
   Diamond,
   Eye,
@@ -531,8 +535,8 @@ function AgentDataInputsFooter(
   const upstreamOutputCandidates = candidates.filter(
     (c) => c.group === 'outputs',
   );
-  const visibleInputs = inputs.slice(0, 2);
-  const overflowCount = Math.max(0, inputs.length - visibleInputs.length);
+  const showCountOnly = compact || inputs.length > 1;
+  const singleInput = !showCountOnly && inputs.length === 1 ? inputs[0] : undefined;
 
   const renderCandidateRow = (
     option: NodeWirelessDataCandidate,
@@ -588,6 +592,8 @@ function AgentDataInputsFooter(
     </button>
   );
 
+  const inputNamesTooltip = inputs.map((entry) => entry.label).join(', ');
+
   return (
     <div
       data-testid={`node-data-in-bar-${nodeId}`}
@@ -599,63 +605,37 @@ function AgentDataInputsFooter(
       }}
       className="flex h-[16px] min-w-0 items-center gap-0.5"
     >
-      {inputs.length > 0 ? (
+      {singleInput !== undefined ? (
         <div className="flex min-w-0 items-center gap-0.5 overflow-hidden">
           <ArrowDownRight
             className="h-2.5 w-2.5 shrink-0 text-status-running/80"
             aria-hidden="true"
           />
-          {visibleInputs.map((entry, idx) => {
-            const displayLabel =
-              entry.isStepOutput === true
-                ? `${entry.label} · ${entry.dataKindLabel}`
-                : entry.isWorkspace || visibleInputs.length >= 2
-                  ? entry.label
-                  : `${entry.label} · ${entry.dataKindLabel}`;
-            const tooltip =
-              entry.turnBadge !== null
-                ? `Data input: ${entry.label} (${entry.dataKindLabel} · ${entry.turnBadge})`
-                : `Data input: ${entry.label} (${entry.dataKindLabel})`;
-            return (
-              <span
-                key={entry.nodeId}
-                className="inline-flex min-w-0 items-center"
-              >
-                {idx > 0 ? (
-                  <span
-                    aria-hidden="true"
-                    className="pr-0.5 text-[9px] text-muted-foreground/60"
-                  >
-                    ,
-                  </span>
-                ) : null}
-                <button
-                  type="button"
-                  data-testid={`node-data-in-source-${nodeId}-${entry.nodeId}`}
-                  title={tooltip}
-                  onClick={(event): void => {
-                    event.stopPropagation();
-                    onFocusDataNode?.(
-                      entry.nodeId,
-                      `Data input: ${entry.label} (${entry.dataKindLabel}) → ${nodeLabel}`,
-                    );
-                  }}
-                  className={cn(
-                    'inline-flex h-[15px] min-w-0 cursor-pointer items-center truncate rounded px-0.5 font-mono text-[9.5px] leading-none text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
-                    compact
-                      ? visibleInputs.length === 1
-                        ? 'max-w-[92px]'
-                        : 'max-w-[44px]'
-                      : visibleInputs.length === 1
-                        ? 'max-w-[144px]'
-                        : 'max-w-[70px]',
-                  )}
-                >
-                  <span className="min-w-0 truncate">{displayLabel}</span>
-                </button>
-              </span>
-            );
-          })}
+          <button
+            type="button"
+            data-testid={`node-data-in-source-${nodeId}-${singleInput.nodeId}`}
+            title={
+              singleInput.turnBadge !== null
+                ? `Data input: ${singleInput.label} (${singleInput.dataKindLabel} · ${singleInput.turnBadge})`
+                : `Data input: ${singleInput.label} (${singleInput.dataKindLabel})`
+            }
+            onClick={(event): void => {
+              event.stopPropagation();
+              onFocusDataNode?.(
+                singleInput.nodeId,
+                `Data input: ${singleInput.label} (${singleInput.dataKindLabel}) → ${nodeLabel}`,
+              );
+            }}
+            className="inline-flex h-[15px] max-w-[144px] min-w-0 cursor-pointer items-center truncate rounded px-0.5 font-mono text-[9.5px] leading-none text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <span className="min-w-0 truncate">
+              {singleInput.isStepOutput === true
+                ? `${singleInput.label} · ${singleInput.dataKindLabel}`
+                : singleInput.isWorkspace
+                  ? singleInput.label
+                  : `${singleInput.label} · ${singleInput.dataKindLabel}`}
+            </span>
+          </button>
         </div>
       ) : null}
 
@@ -670,8 +650,8 @@ function AgentDataInputsFooter(
           testId={`node-data-in-trigger-${nodeId}`}
           ariaLabel={`Configure data inputs for ${nodeLabel}`}
           className={
-            inputs.length === 0
-              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-foreground'
+            inputs.length === 0 || showCountOnly
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground hover:!bg-accent hover:text-foreground'
               : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
           }
         >
@@ -683,8 +663,8 @@ function AgentDataInputsFooter(
               />
               <span>inputs</span>
             </>
-          ) : overflowCount > 0 ? (
-            <span>{`+${String(overflowCount)}`}</span>
+          ) : showCountOnly ? (
+            <span title={`Data inputs: ${inputNamesTooltip}`}>{`⇥ ${String(inputs.length)}`}</span>
           ) : (
             <Plus className="h-2.5 w-2.5" aria-hidden="true" />
           )}
@@ -1036,6 +1016,10 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
 
   const visiblePartners = partners.slice(0, 2);
   const overflowCount = Math.max(0, partners.length - visiblePartners.length);
+  const hasHighlightedPartner = partners.some((partner) => partner.highlighted);
+  const partnerNamesTooltip = partners
+    .map((partner) => partner.agentName)
+    .join(', ');
 
   return (
     <div
@@ -1048,7 +1032,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
       }}
       className="flex h-[16px] min-w-0 items-center gap-0.5"
     >
-      {partners.length > 0 ? (
+      {partners.length > 0 && !compact ? (
         <div className="flex min-w-0 items-center gap-0.5 overflow-hidden">
           <MessageCircle
             className="h-2.5 w-2.5 shrink-0 text-status-accent/80"
@@ -1087,13 +1071,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                 }}
                 className={cn(
                   'inline-flex h-[15px] min-w-0 cursor-pointer items-center truncate rounded px-0.5 text-[9.5px] leading-none transition-colors',
-                  compact
-                    ? visiblePartners.length === 1
-                      ? 'max-w-[54px]'
-                      : 'max-w-[30px]'
-                    : visiblePartners.length === 1
-                      ? 'max-w-[116px]'
-                      : 'max-w-[58px]',
+                  visiblePartners.length === 1 ? 'max-w-[116px]' : 'max-w-[58px]',
                   partner.highlighted
                     ? 'bg-status-accent/15 font-medium text-status-accent ring-1 ring-status-accent/55'
                     : 'text-status-accent/90 hover:bg-status-accent/12 hover:text-status-accent',
@@ -1119,7 +1097,14 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           className={
             partners.length === 0
               ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-status-accent'
-              : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-status-accent'
+              : compact
+                ? cn(
+                    '!border-0 !shadow-none h-[15px] gap-0.5 rounded px-1 text-[9.5px] font-normal leading-none tabular-nums',
+                    hasHighlightedPartner
+                      ? '!bg-status-accent/15 font-medium text-status-accent ring-1 ring-status-accent/55'
+                      : '!bg-transparent text-status-accent/90 hover:!bg-status-accent/12 hover:text-status-accent',
+                  )
+                : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-status-accent'
           }
         >
           {partners.length === 0 ? (
@@ -1130,6 +1115,8 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
               />
               <span>talk</span>
             </>
+          ) : compact ? (
+            <span title={`Can talk to: ${partnerNamesTooltip}`}>{`Talks to ${String(partners.length)}`}</span>
           ) : overflowCount > 0 ? (
             <span>{`+${String(overflowCount)}`}</span>
           ) : (
@@ -1349,6 +1336,8 @@ const PrometheonLoopPackageNode: ComponentType<
       selected={selected}
       runtime={runtime}
       packagedStepCount={data.packagedStepCount}
+      minWidth={LOOP_PACKAGE_MIN_WIDTH}
+      minHeight={LOOP_PACKAGE_MIN_HEIGHT}
       onAddStepInsideLoop={data.onAddStepInsideLoop}
     />
   );
@@ -1417,7 +1406,18 @@ function StepOutputEditorPopover(
           <span className="font-sans text-[9.5px] font-normal text-muted-foreground">
             Out:
           </span>
-          <span className="max-w-[140px] truncate">{badgeText}</span>
+          <span
+            title={badgeText}
+            className="inline-flex max-w-[164px] min-w-0 items-center"
+          >
+            <span className="min-w-0 truncate">{resolvedOutput.name}</span>
+            <span aria-hidden="true" className="shrink-0 px-1">
+              {' · '}
+            </span>
+            <span className="shrink-0 whitespace-nowrap">
+              {resolvedOutput.kind}
+            </span>
+          </span>
           <span aria-hidden="true" className="text-muted-foreground">
             →
           </span>
@@ -1728,6 +1728,47 @@ const PrometheonVisualLoopRouterNode: ComponentType<
     </div>
   );
 });
+
+const PrometheonLoopBackEdge: ComponentType<EdgeProps> = memo(
+  function PrometheonLoopBackEdgeInner(props: EdgeProps): ReactElement {
+    const { sourceX, sourceY, targetX, targetY, style, markerEnd, data } = props;
+    const rawRailY =
+      typeof data === 'object' &&
+      data !== null &&
+      'returnRailY' in data &&
+      typeof data['returnRailY'] === 'number'
+        ? data['returnRailY']
+        : undefined;
+    const railY = Math.max(
+      sourceY + 18,
+      targetY + 18,
+      rawRailY ?? Math.max(sourceY, targetY) + 72,
+    );
+    const rightX = sourceX + 14;
+    const radius = 8;
+    const path = [
+      `M ${String(sourceX)} ${String(sourceY)}`,
+      `L ${String(rightX - radius)} ${String(sourceY)}`,
+      `Q ${String(rightX)} ${String(sourceY)} ${String(rightX)} ${String(sourceY + radius)}`,
+      `L ${String(rightX)} ${String(railY - radius)}`,
+      `Q ${String(rightX)} ${String(railY)} ${String(rightX - radius)} ${String(railY)}`,
+      `L ${String(targetX + radius)} ${String(railY)}`,
+      `Q ${String(targetX)} ${String(railY)} ${String(targetX)} ${String(railY - radius)}`,
+      `L ${String(targetX)} ${String(targetY)}`,
+    ].join(' ');
+    return (
+      <BaseEdge
+        path={path}
+        {...(style !== undefined ? { style } : {})}
+        {...(markerEnd !== undefined ? { markerEnd } : {})}
+      />
+    );
+  },
+);
+
+const EDGE_TYPES: EdgeTypes = {
+  'prometheon-loop-back': PrometheonLoopBackEdge,
+};
 
 const NODE_TYPES: NodeTypes = {
   'prometheon-node': PrometheonCanvasNode,
@@ -2086,7 +2127,10 @@ function getMiniMapNodeColor(node: Node): string {
     return 'var(--secondary)';
   }
   if (node.id.startsWith(VISUAL_LOOP_ROUTER_PREFIX)) {
-    return 'var(--edge-internal)';
+    return 'var(--edge-default)';
+  }
+  if (node.selected === true) {
+    return 'var(--primary)';
   }
   const flowNode = useFlowGraphStore
     .getState()
@@ -2097,16 +2141,13 @@ function getMiniMapNodeColor(node: Node): string {
   const kindTag = getNodeKindTag(flowNode.kind);
   switch (kindTag) {
     case 'Start':
-      return 'var(--muted-foreground)';
     case 'End':
-      return 'var(--status-success)';
+      return 'var(--muted-foreground)';
     case 'Input':
-      return 'var(--status-running)';
     case 'Agent':
-      return 'var(--primary)';
+      return 'var(--edge-internal)';
     case 'LoopController':
-      // A loop package is a container: keep it a soft wash so the agents inside read.
-      return 'color-mix(in oklab, var(--status-warning) 32%, transparent)';
+      return 'color-mix(in oklab, var(--muted-foreground) 18%, transparent)';
     default:
       return kindTag satisfies never;
   }
@@ -3609,7 +3650,7 @@ function buildMacroSpineEdges(params: {
         : undefined;
     let payloadLabel: string | undefined;
     if (currStepOutput !== undefined) {
-      payloadLabel = formatFlowStepOutputBadge(currStepOutput);
+      payloadLabel = currStepOutput.kind;
     } else if (curr.blockKind !== 'inputs') {
       const crossingPayloadKinds: string[] = [];
       for (const edge of edges) {
@@ -4223,12 +4264,21 @@ export function buildFlowCanvasTopology(
         visualRouterLoopIds.has(edge.target_node)
       ) {
         const stroke = 'var(--status-warning)';
+        const targetGroup = loopGroupByControllerId.get(edge.target_node);
+        const returnRailY =
+          targetGroup !== undefined
+            ? targetGroup.bounds.y + targetGroup.bounds.height - 10
+            : undefined;
         return {
           ...base,
           target: `${VISUAL_LOOP_ROUTER_PREFIX}${edge.target_node}`,
           targetHandle: 'router-feedback',
-          type: 'smoothstep',
+          type: 'prometheon-loop-back',
           animated: false,
+          data: {
+            ...(base.data ?? {}),
+            ...(returnRailY !== undefined ? { returnRailY } : {}),
+          },
           style: {
             stroke,
             strokeOpacity: isSelected ? 1 : 0.5,
@@ -4384,7 +4434,6 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const updateNodePositions = useFlowGraphStore(
     (state) => state.updateNodePositions,
   );
-  const duplicateNode = useFlowGraphStore((state) => state.duplicateNode);
   const removeNode = useFlowGraphStore((state) => state.removeNode);
   const removeNodes = useFlowGraphStore((state) => state.removeNodes);
   const undoGraphMutation = useFlowGraphStore(
@@ -4599,11 +4648,6 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     () => deriveEndTerminationTurnId(currentGraph),
     [currentGraph],
   );
-
-  const orderedTurns = useMemo<readonly FlowTurnDef[]>(() => {
-    const turns = flowUiMeta?.turns ?? [];
-    return [...turns].sort((a, b) => a.order_index - b.order_index);
-  }, [flowUiMeta]);
 
   const activeRound = useMemo<FlowRoundDef | null>(() => {
     if (activeRoundFilter === undefined || activeRoundFilter === null) {
@@ -5108,8 +5152,6 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     () => [...topology.rfEdges],
     [topology],
   );
-
-  const appearancesByAgentId = topology.appearancesByAgentId;
 
   const onNodesChange = useCallback<OnNodesChange<PrometheonFlowNode>>(
     (changes) => {
@@ -6078,15 +6120,6 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     [edges, selectedEdgeId],
   );
 
-  const selectedAgentTurnCount = useMemo<number>(() => {
-    const agentId =
-      selectedFlowNode !== null ? (getFlowNodeAgentId(selectedFlowNode) ?? '') : '';
-    if (agentId.length === 0) {
-      return 0;
-    }
-    return appearancesByAgentId.get(agentId)?.size ?? 0;
-  }, [selectedFlowNode, appearancesByAgentId]);
-
   const nodeLabelById = useMemo<ReadonlyMap<string, string>>(() => {
     const map = new Map<string, string>();
     for (const node of nodes) {
@@ -6789,95 +6822,6 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         </div>
       ) : null}
 
-      {/* Floating Selected Node Quick-Actions Bar */}
-      {selectedFlowNode !== null &&
-      selectedEdge === null &&
-      !('Start' in selectedFlowNode.kind) &&
-      !('End' in selectedFlowNode.kind) ? (
-        <div
-          data-testid="flow-node-quick-bar"
-          className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-1 rounded-xl border border-border bg-popover/90 p-1 pl-3 text-popover-foreground shadow-pop backdrop-blur-md"
-        >
-          <span className="max-w-44 truncate text-xs font-semibold text-popover-foreground">
-            {selectedFlowNode.label}
-          </span>
-
-          {selectedAgentTurnCount >= 2 ? (
-            <span
-              data-testid="same-agent-multi-turn-badge"
-              className="inline-flex h-6 items-center rounded-sm bg-status-warning/14 px-1.5 text-[11px] font-medium text-status-warning"
-            >
-              {`Same agent · ${String(selectedAgentTurnCount)} turns`}
-            </span>
-          ) : null}
-
-          <button
-            type="button"
-            data-testid="node-quick-connect-agent"
-            onClick={(): void => {
-              useFlowGraphStore
-                .getState()
-                .quickConnectNewAgent(
-                  selectedFlowNode.id,
-                  availableAgents[0],
-                );
-            }}
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-secondary px-2.5 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-          >
-            <Plus className="h-3 w-3" aria-hidden="true" />
-            <span>Add connected agent</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="node-quick-duplicate"
-            title="Duplicate selected node (⌘D)"
-            onClick={(): void => {
-              duplicateNode(selectedFlowNode.id);
-            }}
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-          >
-            <Copy className="h-3 w-3" aria-hidden="true" />
-            <span>Duplicate</span>
-          </button>
-
-          <select
-            aria-label={`Quick turn for ${selectedFlowNode.label}`}
-            data-testid="node-quick-turn-select"
-            value={selectedFlowNode.ui_meta?.turn_id ?? ''}
-            onChange={(event): void => {
-              const nextTurnId = event.currentTarget.value;
-              useFlowGraphStore
-                .getState()
-                .assignNodeToTurn(
-                  selectedFlowNode.id,
-                  nextTurnId.length > 0 ? nextTurnId : null,
-                );
-            }}
-            className="h-7 rounded-md border border-input bg-field px-2 text-[11px] text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
-          >
-            <option value="">No step</option>
-            {orderedTurns.map((turn) => (
-              <option key={turn.id} value={turn.id}>
-                {turn.title}
-              </option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            data-testid="node-quick-delete"
-            onClick={(): void => {
-              deleteSingleWorkingNode(selectedFlowNode.id);
-            }}
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
-          >
-            <Trash2 className="h-3 w-3" aria-hidden="true" />
-            <span>Delete node</span>
-          </button>
-        </div>
-      ) : null}
-
       {/* Safe Multi-Node Deletion Confirmation AlertDialog */}
       <AlertDialog
         open={pendingMultiDeleteIds.length >= 2}
@@ -6942,6 +6886,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         nodes={rfNodes}
         edges={rfEdges}
         nodeTypes={NODE_TYPES}
+        edgeTypes={EDGE_TYPES}
         onInit={handleInitInstance}
         onMove={handleViewportMove}
         onNodesChange={onNodesChange}

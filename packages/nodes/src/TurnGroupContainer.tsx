@@ -4,7 +4,7 @@ import type { FlowTurnDef } from '@prometheon/contracts';
 import { Pencil, Plus } from 'lucide-react';
 import { joinClassNames } from './classNames';
 
-export type TurnGroupTone = 'slate' | 'violet' | 'emerald' | 'amber' | 'sky';
+export type TurnGroupTone = 'slate' | 'violet';
 
 export interface TurnGroupContainerProps {
   readonly turn: FlowTurnDef;
@@ -45,33 +45,15 @@ function getToneStyles(tone: TurnGroupTone): ToneStyles {
   switch (tone) {
     case 'slate':
       return {
-        surfaceClass: 'bg-secondary/55 border-border',
+        surfaceClass: 'bg-secondary/45 border-border',
         checkClass: 'text-status-success',
         dotClass: 'text-muted-foreground',
       };
     case 'violet':
       return {
-        surfaceClass: 'bg-status-accent/6 border-status-accent/25',
+        surfaceClass: 'bg-card/55 border-border',
         checkClass: 'text-status-success',
-        dotClass: 'text-status-accent',
-      };
-    case 'emerald':
-      return {
-        surfaceClass: 'bg-status-success/6 border-status-success/25',
-        checkClass: 'text-status-success',
-        dotClass: 'text-status-success',
-      };
-    case 'amber':
-      return {
-        surfaceClass: 'bg-status-warning/6 border-status-warning/25',
-        checkClass: 'text-status-success',
-        dotClass: 'text-status-warning',
-      };
-    case 'sky':
-      return {
-        surfaceClass: 'bg-status-running/6 border-status-running/25',
-        checkClass: 'text-status-success',
-        dotClass: 'text-status-running',
+        dotClass: 'text-muted-foreground',
       };
     default:
       return tone satisfies never;
@@ -229,7 +211,7 @@ export function TurnGroupContainer(
         height: `${String(height)}px`,
       }}
       className={joinClassNames(
-        'pointer-events-none select-none flex flex-col justify-between rounded-2xl border px-3.5 py-2.5 backdrop-blur-xs transition-[border-color,box-shadow,background-color]',
+        'pointer-events-none select-none flex flex-col justify-between rounded-2xl border px-3.5 pt-2.5 pb-2 backdrop-blur-xs transition-[border-color,box-shadow,background-color]',
         getContainerSurfaceClass(
           toneStyles,
           isCompleted,

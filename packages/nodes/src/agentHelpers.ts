@@ -479,11 +479,10 @@ export function getAgentIconColorMeta(
     return matched;
   }
   return {
-    id: 'rose',
-    label: 'Rose',
-    boxClassName:
-      'border-status-error/35 bg-status-error/14 text-status-error',
-    swatchClassName: 'bg-status-error',
+    id: 'neutral',
+    label: 'Neutral',
+    boxClassName: 'border-border bg-secondary text-foreground',
+    swatchClassName: 'bg-status-idle',
   };
 }
 

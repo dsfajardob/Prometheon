@@ -121,8 +121,8 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
   ];
 
   return (
-    <main data-testid="harness-screen-shell" data-harness-id={descriptor.harness_id} className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background text-foreground">
-      <PageContainer>
+    <main data-testid="harness-screen-shell" data-harness-id={descriptor.harness_id} className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground">
+      <PageContainer width="wide">
         <PageHeader
           title={descriptor.display_name}
           titleTestId="harness-screen-title"
@@ -198,14 +198,14 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
                 const isPending = entry?.pending ?? false;
                 const CustomDisplay = activeModule?.commandDisplays[spec.command];
                 return (
-                  <li key={spec.command} data-testid={`harness-command-${spec.command}`} className="space-y-2.5">
+                  <li key={spec.command} data-testid={`harness-command-${spec.command}`} className="max-w-2xl space-y-2.5">
                     <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex flex-wrap items-baseline gap-2">
                           <span className="font-mono text-[13px] font-medium text-foreground">{spec.command}</span>
                           <span className="text-[13px] font-medium text-foreground">{spec.label}</span>
                         </div>
-                        <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">{spec.description}</p>
+                        <p className="text-xs leading-relaxed text-muted-foreground">{spec.description}</p>
                       </div>
                       {isRunnable ? (
                         detection.installed ? (

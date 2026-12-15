@@ -269,7 +269,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
   return (
     <main
       data-testid="project-home-page"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background text-foreground"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
     >
       <PageContainer width="default">
         <PageHeader
