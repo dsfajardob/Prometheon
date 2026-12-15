@@ -214,13 +214,30 @@ describe('Redesigned Agents Page & InsideAgentEditor', () => {
     fireEvent.click(screen.getByTestId('agents-open-library-link'));
     expect(onOpenLibrary).toHaveBeenCalledTimes(1);
 
-    // New agent by chat opens modal, maps description, and launches InsideAgentEditor pre-populated
+    // New agent by chat starts from a blank draft for free-form text, and pre-fills when picking a definition template
     fireEvent.click(screen.getByTestId('new-agent-by-chat-button'));
     const chatModal = screen.getByTestId('new-agent-by-chat-modal');
     fireEvent.change(within(chatModal).getByTestId('new-agent-chat-input'), {
       target: { value: '3D asset artist' },
     });
     fireEvent.click(within(chatModal).getByTestId('new-agent-chat-submit'));
+
+    const blankEditor = screen.getByTestId('inside-agent-editor');
+    expect(
+      within(blankEditor)
+        .getByTestId('agent-category-pill-None')
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    fireEvent.click(within(blankEditor).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByTestId('new-agent-by-chat-button'));
+    const templateModal = screen.getByTestId('new-agent-by-chat-modal');
+    fireEvent.click(
+      within(templateModal).getByTestId(
+        'new-agent-chat-template-agt_starter_artist',
+      ),
+    );
+    fireEvent.click(within(templateModal).getByTestId('new-agent-chat-submit'));
 
     const editor = screen.getByTestId('inside-agent-editor');
     expect(editor).toBeTruthy();
@@ -230,7 +247,10 @@ describe('Redesigned Agents Page & InsideAgentEditor', () => {
         .getAttribute('aria-pressed'),
     ).toBe('true');
 
-    // Submit pre-populated InsideAgentEditor -> calls onCreateAgent with ui_meta
+    // Submit pre-populated InsideAgentEditor with a unique name -> calls onCreateAgent with ui_meta
+    fireEvent.change(within(editor).getByPlaceholderText('Agent name'), {
+      target: { value: '3D asset artist' },
+    });
     fireEvent.click(within(editor).getByTestId('agent-form-submit'));
     await waitFor(() => {
       expect(onCreateAgent).toHaveBeenCalledWith(

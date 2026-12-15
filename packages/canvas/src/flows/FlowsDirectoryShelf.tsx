@@ -338,8 +338,7 @@ export function FlowsDirectoryShelf(
               Templates
             </h2>
             <span className="text-xs text-muted-foreground">
-              Pre-configured turn-based multi-agent flows (Software Factory,
-              Nano Banana, QA loops)
+              Pre-configured turn-based multi-agent flows
             </span>
           </div>
         </div>

@@ -1016,11 +1016,47 @@ mod tests {
         assert!(escaped.starts_with(base.join(AGENTS_SUBDIR)));
     }
 
+    struct AgentDefinitionCounts {
+        total: usize,
+        raw_cli: usize,
+        config_file: usize,
+    }
+
+    fn count_agent_definitions_on_disk()
+    -> Result<AgentDefinitionCounts, Box<dyn std::error::Error>> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions/agents");
+        let mut total = 0usize;
+        let mut raw_cli = 0usize;
+        for entry_res in std::fs::read_dir(&dir)? {
+            let entry = entry_res?;
+            let path = entry.path();
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
+                total += 1;
+                let raw = std::fs::read_to_string(&path)?;
+                let cfg: AgentConfigFile = serde_json::from_str(&raw)?;
+                if cfg.backing_kind == Some(AgentBackingKind::CliHarnessClass) {
+                    raw_cli += 1;
+                }
+            }
+        }
+        Ok(AgentDefinitionCounts {
+            total,
+            raw_cli,
+            config_file: total.saturating_sub(raw_cli),
+        })
+    }
+
     #[test]
-    fn preconfigured_agents_contain_5_raw_and_9_config_file_presets() {
+    fn preconfigured_agents_match_definitions_raw_and_config_file_presets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let expected = count_agent_definitions_on_disk()?;
+        assert!(expected.total > 0);
         let registry = build_harness_registry(None);
         let presets = preconfigured_agent_profiles();
-        assert_eq!(presets.len(), 14);
+        assert_eq!(presets.len(), expected.total);
 
         let raw_count = presets
             .iter()
@@ -1031,8 +1067,8 @@ mod tests {
             .filter(|p| backing_kind_for_profile(p) == AgentBackingKind::ConfigFile)
             .count();
 
-        assert_eq!(raw_count, 5);
-        assert_eq!(file_count, 9);
+        assert_eq!(raw_count, expected.raw_cli);
+        assert_eq!(file_count, expected.config_file);
 
         for preset in &presets {
             if backing_kind_for_profile(preset) == AgentBackingKind::CliHarnessClass {
@@ -1044,6 +1080,7 @@ mod tests {
                 assert!(cfg.is_some());
             }
         }
+        Ok(())
     }
 
     fn node_card_dimensions(node: &FlowNode) -> (f64, f64) {

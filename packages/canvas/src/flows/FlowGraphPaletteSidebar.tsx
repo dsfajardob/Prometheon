@@ -6,7 +6,7 @@ import type {
   OutputContract,
   OutputKind,
 } from '@prometheon/contracts';
-import { createStarterAgents, useFlowGraphStore } from '@prometheon/domain';
+import { useFlowGraphStore } from '@prometheon/domain';
 import {
   Bot,
   Diamond,
@@ -200,10 +200,7 @@ export function FlowGraphPaletteSidebar(
   const activeTurnCountByAgentId =
     usedTurnCountByAgentId ?? derivedTurnCountByAgentId;
 
-  const availableAgents = useMemo<readonly AgentProfile[]>(
-    () => (rosterAgents.length > 0 ? rosterAgents : createStarterAgents()),
-    [rosterAgents],
-  );
+  const availableAgents = rosterAgents;
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -413,7 +410,9 @@ export function FlowGraphPaletteSidebar(
 
           {cliHarnesses.length === 0 && roleAndCustomAgents.length === 0 ? (
             <p className="px-2 py-2 text-[13px] text-muted-foreground">
-              No agents match &ldquo;{searchQuery.trim()}&rdquo;.
+              {availableAgents.length === 0
+                ? 'No agents defined yet.'
+                : `No agents match "${searchQuery.trim()}".`}
             </p>
           ) : null}
         </div>
