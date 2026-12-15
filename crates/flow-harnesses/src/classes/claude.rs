@@ -5,13 +5,9 @@ use flow_contracts::{
 use serde_json::{Map, Value};
 
 use super::{
-    command_spec, ev_conversation, ev_reasoning, ev_text, impl_cli_harness_backend,
-    parse_structured_or_text_line, push_optional_flags,
+    command_spec, impl_cli_harness_backend, parse_structured_or_text_line, push_optional_flags,
 };
-use crate::parser::{
-    extract_json_usage_event, first_non_empty_str, parse_generic_json_events, result_events,
-    value_summary,
-};
+use crate::parser::{map_usage_fields, parse_generic_json_events, result_events};
 
 /// Concrete `CliHarnessBackend` implementation for Claude Code (`claude`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -119,63 +115,20 @@ fn parse_claude_json(
     source: StreamSource,
 ) -> Vec<HarnessStreamEvent> {
     match map.get("type").and_then(Value::as_str) {
-        Some("system") => ev_conversation(first_non_empty_str(map, &["session_id"])),
-        Some("assistant") => {
-            let mut events = Vec::new();
-            if let Some(blocks) = map
-                .get("message")
-                .and_then(Value::as_object)
-                .and_then(|msg| msg.get("content"))
-                .and_then(Value::as_array)
-            {
-                for block in blocks.iter().filter_map(Value::as_object) {
-                    match block.get("type").and_then(Value::as_str) {
-                        Some("thinking") => {
-                            events.extend(ev_reasoning(first_non_empty_str(block, &["thinking", "text"])));
-                        }
-                        Some("text") => events.extend(ev_text(first_non_empty_str(block, &["text"]))),
-                        Some("tool_use") => events.push(HarnessStreamEvent::ToolCall {
-                            name: first_non_empty_str(block, &["name"]).unwrap_or("tool").to_owned(),
-                            summary: value_summary(block.get("input")),
-                            call_id: first_non_empty_str(block, &["id"]).map(str::to_owned),
-                        }),
-                        Some(other) => events.push(HarnessStreamEvent::Unknown {
-                            kind: format!("assistant.{other}"),
-                        }),
-                        None => {}
-                    }
-                }
-            }
-            events.extend(extract_json_usage_event(map, UsageScope::Delta));
-            events
+        Some("result") => {
+            let cost_usd = map.get("total_cost_usd").and_then(Value::as_f64);
+            let usage_event = map.get("usage").and_then(Value::as_object).and_then(|u| {
+                map_usage_fields(
+                    u,
+                    UsageScope::Total,
+                    ("input_tokens", "output_tokens"),
+                    u.get("cache_read_input_tokens").and_then(Value::as_u64),
+                    None,
+                    cost_usd,
+                )
+            });
+            result_events(map, trimmed, source, usage_event)
         }
-        Some("user") => {
-            let mut events = Vec::new();
-            if let Some(blocks) = map
-                .get("message")
-                .and_then(Value::as_object)
-                .and_then(|msg| msg.get("content"))
-                .and_then(Value::as_array)
-            {
-                for block in blocks.iter().filter_map(Value::as_object) {
-                    match block.get("type").and_then(Value::as_str) {
-                        Some("tool_result") => events.push(HarnessStreamEvent::ToolResult {
-                            name: first_non_empty_str(block, &["name"]).unwrap_or("tool").to_owned(),
-                            ok: !block.get("is_error").and_then(Value::as_bool).unwrap_or(false),
-                            summary: value_summary(block.get("content")),
-                            call_id: first_non_empty_str(block, &["tool_use_id", "id"])
-                                .map(str::to_owned),
-                        }),
-                        Some("text") | None => {}
-                        Some(other) => events.push(HarnessStreamEvent::Unknown {
-                            kind: format!("user.{other}"),
-                        }),
-                    }
-                }
-            }
-            events
-        }
-        Some("result") => result_events(map, trimmed, source, UsageScope::Total),
-        _ => parse_generic_json_events(map, trimmed, source),
+        Some(_) | None => parse_generic_json_events(map, trimmed, source),
     }
 }

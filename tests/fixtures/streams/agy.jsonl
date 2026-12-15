@@ -1,8 +1,1 @@
-{"type":"session","session_id":"ses_agy_rec_01"}
-{"type":"thinking","thinking":"Generating banner asset with Nano Banana."}
-{"type":"tool_call","id":"call_agy_01","name":"image-generator","summary":"hero-banner.png"}
-{"type":"tool_result","id":"call_agy_01","name":"image-generator","ok":true,"summary":"saved assets/hero-banner.png"}
-{"type":"asset","path":"assets/hero-banner.png","kind":"image"}
-{"type":"unmapped_agy_notice","detail":"preview"}
-Generated hero banner asset.
-{"type":"usage","usage":{"input_tokens":190,"output_tokens":60}}
+{"conversation_id":"ses_agy_rec_01","status":"SUCCESS","response":"Generated hero banner asset.","duration_seconds":12.3,"num_turns":4,"usage":{"input_tokens":190,"output_tokens":60,"thinking_tokens":25,"cache_read_tokens":40,"total_tokens":315}}

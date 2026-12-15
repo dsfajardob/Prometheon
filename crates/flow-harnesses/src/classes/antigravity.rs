@@ -1,16 +1,14 @@
-use std::path::PathBuf;
-
 use flow_contracts::{
-    AgentInvocation, AssetKind, CliHarnessBackend, CliProviderId, HarnessCommandLine,
-    HarnessCommandSpec, HarnessStreamEvent, StreamSource,
+    AgentInvocation, CliHarnessBackend, CliProviderId, HarnessCommandLine, HarnessCommandSpec,
+    HarnessStreamEvent, StreamSource, UsageScope,
 };
 use serde_json::{Map, Value};
 
 use super::{
-    command_spec, impl_cli_harness_backend, parse_common_agent_json_event,
-    parse_structured_or_text_line, push_optional_flags,
+    command_spec, ev_conversation, impl_cli_harness_backend, parse_structured_or_text_line,
+    push_optional_flags,
 };
-use crate::parser::{first_non_empty_str, parse_generic_json_events};
+use crate::parser::{error_events, first_non_empty_str, map_usage_fields, parse_generic_json_events};
 
 /// Concrete `CliHarnessBackend` implementation for Antigravity (`agy`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -92,7 +90,11 @@ impl_cli_harness_backend! {
         }
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
-            let mut args = vec!["--print".to_owned()];
+            let mut args = vec![
+                "--print".to_owned(),
+                "--output-format".to_owned(),
+                "json".to_owned(),
+            ];
             push_optional_flags(&mut args, invocation, "--effort", "--system-prompt");
             args.push(invocation.prompt.clone());
 
@@ -114,37 +116,42 @@ fn parse_antigravity_json(
     trimmed: &str,
     source: StreamSource,
 ) -> Vec<HarnessStreamEvent> {
-    match map.get("type").and_then(Value::as_str) {
-        Some("asset") => first_non_empty_str(map, &["path", "file"])
-            .map(|path| HarnessStreamEvent::Asset {
-                path: PathBuf::from(path),
-                kind: map.get("kind").and_then(Value::as_str).and_then(parse_asset_kind),
-            })
-            .into_iter()
-            .collect(),
-        Some("assistant") => first_non_empty_str(map, &["text", "content"])
-            .map(|text| HarnessStreamEvent::Text {
-                text: text.to_owned(),
-            })
-            .into_iter()
-            .collect(),
-        Some(kind) => {
-            parse_common_agent_json_event(kind, map)
-                .unwrap_or_else(|| parse_generic_json_events(map, trimmed, source))
-        }
-        None => parse_generic_json_events(map, trimmed, source),
+    if map.contains_key("type")
+        || (!map.contains_key("status")
+            && !map.contains_key("response")
+            && !map.contains_key("conversation_id"))
+    {
+        return parse_generic_json_events(map, trimmed, source);
     }
-}
 
-fn parse_asset_kind(raw: &str) -> Option<AssetKind> {
-    match raw.to_ascii_lowercase().as_str() {
-        "image" => Some(AssetKind::Image),
-        "video" => Some(AssetKind::Video),
-        "model3d" | "model_3d" => Some(AssetKind::Model3d),
-        "text" => Some(AssetKind::Text),
-        "code" => Some(AssetKind::Code),
-        "log" => Some(AssetKind::Log),
-        "binary" => Some(AssetKind::Binary),
-        _ => None,
+    let mut events = ev_conversation(first_non_empty_str(map, &["conversation_id"]));
+    if let Some(u) = map.get("usage").and_then(Value::as_object) {
+        events.extend(map_usage_fields(
+            u,
+            UsageScope::Total,
+            ("input_tokens", "output_tokens"),
+            u.get("cache_read_tokens").and_then(Value::as_u64),
+            u.get("thinking_tokens").and_then(Value::as_u64),
+            None,
+        ));
     }
+
+    if map
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| status != "SUCCESS")
+    {
+        events.extend(error_events(map, trimmed));
+    } else if source == StreamSource::Stdout {
+        let text = map
+            .get("response")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        events.push(HarnessStreamEvent::Result {
+            text,
+            json: Some(Value::Object(map.clone())),
+        });
+    }
+    events
 }

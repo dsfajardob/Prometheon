@@ -9,8 +9,7 @@ use super::{
     impl_cli_harness_backend, parse_structured_or_text_line, trimmed_model,
 };
 use crate::parser::{
-    error_events, extract_json_usage_event, first_non_empty_str, parse_generic_json_events,
-    value_summary,
+    error_events, first_non_empty_str, map_usage_fields, parse_generic_json_events, value_summary,
 };
 
 /// Concrete `CliHarnessBackend` implementation for Codex (`codex`).
@@ -127,9 +126,28 @@ fn parse_codex_json(
         Some("turn.started" | "item.updated") => Vec::new(),
         Some("item.started") => parse_codex_item(map, trimmed, false),
         Some("item.completed") => parse_codex_item(map, trimmed, true),
-        Some("turn.completed") => extract_json_usage_event(map, UsageScope::Delta).into_iter().collect(),
+        Some("turn.completed") => map
+            .get("usage")
+            .and_then(Value::as_object)
+            .and_then(|u| {
+                let cached = u.get("cached_input_tokens").and_then(Value::as_u64);
+                let mut ev = map_usage_fields(
+                    u,
+                    UsageScope::Delta,
+                    ("input_tokens", "output_tokens"),
+                    cached,
+                    None,
+                    None,
+                )?;
+                if let HarnessStreamEvent::Usage { ref mut usage, .. } = ev {
+                    usage.input_tokens = usage.input_tokens.saturating_sub(cached.unwrap_or(0));
+                }
+                Some(ev)
+            })
+            .into_iter()
+            .collect(),
         Some("turn.failed") => error_events(map, trimmed),
-        _ => parse_generic_json_events(map, trimmed, source),
+        Some(_) | None => parse_generic_json_events(map, trimmed, source),
     }
 }
 
@@ -147,7 +165,9 @@ fn parse_codex_item(
         Some("reasoning") if completed => ev_reasoning(first_non_empty_str(item, &["text"])),
         Some("agent_message" | "reasoning" | "todo_list") => Vec::new(),
         Some(kind @ ("command_execution" | "mcp_tool_call" | "file_change" | "web_search")) => {
-            let name = first_non_empty_str(item, &["tool", "name"]).unwrap_or(kind).to_owned();
+            let name = first_non_empty_str(item, &["tool", "name"])
+                .unwrap_or(kind)
+                .to_owned();
             let summary = first_non_empty_str(item, &["command"])
                 .map(str::to_owned)
                 .unwrap_or_else(|| {

@@ -1,7 +1,0 @@
-{"type":"session","session_id":"ses_hermes_rec_01"}
-{"type":"reasoning","text":"Checking invariant checklist."}
-{"type":"tool_call","call_id":"call_hm_01","tool":"grep","summary":"CliHarnessBackend"}
-{"type":"tool_result","call_id":"call_hm_01","tool":"grep","ok":true,"output":"1 match"}
-{"type":"custom_hermes_hook","hook":"post_tool"}
-Hermes verification finished cleanly.
-{"type":"usage","usage":{"prompt_tokens":175,"completion_tokens":48}}

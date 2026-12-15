@@ -1,5 +1,4 @@
 {"type":"step_start","sessionID":"ses_opencode_rec_01","part":{"type":"step-start"}}
-{"type":"reasoning","sessionID":"ses_opencode_rec_01","part":{"type":"reasoning","text":"Evaluating JSON event envelopes."}}
 {"type":"tool_use","sessionID":"ses_opencode_rec_01","part":{"type":"tool","tool":"bash","callID":"call_oc_01","state":{"status":"completed","title":"cargo check","output":"Finished"}}}
 {"type":"telemetry_heartbeat","sessionID":"ses_opencode_rec_01"}
 {"type":"text","sessionID":"ses_opencode_rec_01","part":{"type":"text","text":"OpenCode stream parsed."}}

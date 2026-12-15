@@ -2,13 +2,9 @@ use flow_contracts::{
     AgentInvocation, CliHarnessBackend, CliProviderId, HarnessCommandLine, HarnessCommandSpec,
     HarnessStreamEvent, StreamSource,
 };
-use serde_json::{Map, Value};
 
-use super::{
-    command_spec, impl_cli_harness_backend, parse_common_agent_json_event,
-    parse_structured_or_text_line, push_optional_flags,
-};
-use crate::parser::parse_generic_json_events;
+use super::{command_spec, impl_cli_harness_backend, push_optional_flags};
+use crate::parser::parse_generic_stream_line;
 
 /// Concrete `CliHarnessBackend` implementation for Hermes (`hermes`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,19 +72,7 @@ impl_cli_harness_backend! {
         }
 
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
-            parse_structured_or_text_line(line, source, parse_hermes_json)
+            parse_generic_stream_line(line, source)
         }
-    }
-}
-
-fn parse_hermes_json(
-    map: &Map<String, Value>,
-    trimmed: &str,
-    source: StreamSource,
-) -> Vec<HarnessStreamEvent> {
-    match map.get("type").and_then(Value::as_str) {
-        Some(kind) => parse_common_agent_json_event(kind, map)
-            .unwrap_or_else(|| parse_generic_json_events(map, trimmed, source)),
-        None => parse_generic_json_events(map, trimmed, source),
     }
 }
