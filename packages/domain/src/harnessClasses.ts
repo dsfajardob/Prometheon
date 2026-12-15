@@ -11,6 +11,7 @@ import type {
   HarnessClassDescriptor,
   HarnessCommandSpec,
 } from '@prometheon/contracts';
+import { defaultDefinitionRegistry } from './definitionRegistry';
 
 export interface CliHarnessInvocationOptions {
   readonly model: string;
@@ -34,22 +35,6 @@ export interface CliHarnessBackendInterface {
     agentId: AgentId,
     req: ExecuteHarnessCommandRequest,
   ): ExecuteHarnessCommandResponse;
-}
-
-function cmdSpec(
-  command: string,
-  label: string,
-  description: string,
-  cliArgsPreview: string,
-  supportsInlineRun: boolean = true,
-): HarnessCommandSpec {
-  return {
-    command,
-    label,
-    description,
-    cli_args_preview: cliArgsPreview,
-    supports_inline_run: supportsInlineRun,
-  };
 }
 
 function formatEffortFlag(effort: EffortLevel | null): string | null {
@@ -77,10 +62,16 @@ export abstract class BaseCliHarness implements CliHarnessBackendInterface {
   abstract readonly className: string;
   abstract readonly displayName: string;
   abstract readonly binaryName: string;
-  abstract readonly defaultModel: string;
   abstract readonly capabilities: readonly string[];
 
-  abstract getPersonalizedCommands(): readonly HarnessCommandSpec[];
+  get defaultModel(): string {
+    const def = defaultDefinitionRegistry.getHarness(this.provider);
+    return def?.default_model ?? def?.models[0]?.id ?? '';
+  }
+
+  getPersonalizedCommands(): readonly HarnessCommandSpec[] {
+    return defaultDefinitionRegistry.listHarnessCommands(this.provider);
+  }
 
   abstract buildInvocationArgs(options: CliHarnessInvocationOptions): string[];
 
@@ -121,8 +112,12 @@ export abstract class BaseCliHarness implements CliHarnessBackendInterface {
       };
     }
 
-    const invokedCli =
-      `${this.binaryName} ${matched.cli_args_preview}${extraSuffix}`.trim();
+    const baseCli =
+      matched.cli_args_preview === this.binaryName ||
+      matched.cli_args_preview.startsWith(`${this.binaryName} `)
+        ? matched.cli_args_preview
+        : `${this.binaryName} ${matched.cli_args_preview}`;
+    const invokedCli = `${baseCli}${extraSuffix}`.trim();
 
     return {
       agent_id: agentId,
@@ -142,16 +137,7 @@ export abstract class BaseCliHarness implements CliHarnessBackendInterface {
     extraArgs: string,
   ): string {
     const argsSuffix = extraArgs.length > 0 ? ` (args: ${extraArgs})` : '';
-    if (spec.command === '/status') {
-      return `${this.displayName} (${this.binaryName}) status: offline preview — default model ${this.defaultModel}, capabilities [${this.capabilities.join(', ')}].${argsSuffix}`;
-    }
-    if (spec.command === '/usage') {
-      return `${this.displayName} usage: offline preview — live subscription quota windows require host daemon execution.${argsSuffix}`;
-    }
-    if (spec.command === '/nano-banana') {
-      return `Nano Banana asset pipeline ready on ${this.displayName} (${this.binaryName})${argsSuffix}.`;
-    }
-    return `[${this.displayName}] ${spec.command} (${spec.label}): ${spec.description}${argsSuffix}`;
+    return `[${this.displayName} (${this.binaryName})] ${spec.command} (${spec.label}): ${spec.description}${argsSuffix}`;
   }
 }
 
@@ -160,7 +146,6 @@ export class AntigravityHarnessClass extends BaseCliHarness {
   readonly className: string = 'AntigravityHarness';
   readonly displayName: string = 'Antigravity';
   readonly binaryName: string = 'agy';
-  readonly defaultModel: string = 'gemini-4-carbon';
   readonly capabilities: readonly string[] = [
     'raw-cli',
     'slash-commands',
@@ -168,55 +153,6 @@ export class AntigravityHarnessClass extends BaseCliHarness {
     'worktree-aware',
     'subagents',
   ];
-
-  private readonly commands: readonly HarnessCommandSpec[] = [
-    cmdSpec(
-      '/status',
-      'Status',
-      'Show Antigravity workspace, model, and session status.',
-      '--status',
-      true,
-    ),
-    cmdSpec(
-      '/usage',
-      'Usage',
-      'Inspect active Antigravity quota and rate-limit windows.',
-      '--usage',
-      true,
-    ),
-    cmdSpec(
-      '/nano-banana',
-      'Nano Banana',
-      'Generate visual assets, sprites, textures, and concepts via Nano Banana.',
-      '--nano-banana',
-      true,
-    ),
-    cmdSpec(
-      '/compact',
-      'Compact',
-      'Compact conversation context window for long-running sessions.',
-      '--compact',
-      true,
-    ),
-    cmdSpec(
-      '/plan',
-      'Plan',
-      'Enter structured step-by-step planning mode before editing.',
-      '--plan',
-      true,
-    ),
-    cmdSpec(
-      '/boost',
-      'Boost',
-      'Enable multi-perspective deep verification mode.',
-      '--boost',
-      true,
-    ),
-  ];
-
-  getPersonalizedCommands(): readonly HarnessCommandSpec[] {
-    return this.commands;
-  }
 
   buildInvocationArgs(options: CliHarnessInvocationOptions): string[] {
     const model =
@@ -244,62 +180,12 @@ export class ClaudeCodeHarnessClass extends BaseCliHarness {
   readonly className: string = 'ClaudeCodeHarness';
   readonly displayName: string = 'Claude Code';
   readonly binaryName: string = 'claude';
-  readonly defaultModel: string = 'claude-opus-4-6';
   readonly capabilities: readonly string[] = [
     'raw-cli',
     'slash-commands',
     'mcp',
     'worktree-aware',
   ];
-
-  private readonly commands: readonly HarnessCommandSpec[] = [
-    cmdSpec(
-      '/status',
-      'Status',
-      'Show Claude Code account, model, and workspace status.',
-      '--status',
-      true,
-    ),
-    cmdSpec(
-      '/usage',
-      'Usage',
-      'Inspect active Claude Code subscription usage windows.',
-      '--usage',
-      true,
-    ),
-    cmdSpec(
-      '/cost',
-      'Cost',
-      'Report token and API-equivalent cost breakdown for the session.',
-      '--cost',
-      true,
-    ),
-    cmdSpec(
-      '/doctor',
-      'Doctor',
-      'Run Claude Code installation and MCP health diagnostics.',
-      '--doctor',
-      true,
-    ),
-    cmdSpec(
-      '/compact',
-      'Compact',
-      'Summarize and compact active conversation history.',
-      '--compact',
-      true,
-    ),
-    cmdSpec(
-      '/mcp',
-      'MCP',
-      'List connected Model Context Protocol servers and tools.',
-      '--mcp',
-      true,
-    ),
-  ];
-
-  getPersonalizedCommands(): readonly HarnessCommandSpec[] {
-    return this.commands;
-  }
 
   buildInvocationArgs(options: CliHarnessInvocationOptions): string[] {
     const model =
@@ -324,55 +210,12 @@ export class CodexHarnessClass extends BaseCliHarness {
   readonly className: string = 'CodexHarness';
   readonly displayName: string = 'Codex';
   readonly binaryName: string = 'codex';
-  readonly defaultModel: string = 'gpt-5.4';
   readonly capabilities: readonly string[] = [
     'raw-cli',
     'slash-commands',
     'sandbox-exec',
     'worktree-aware',
   ];
-
-  private readonly commands: readonly HarnessCommandSpec[] = [
-    cmdSpec(
-      '/status',
-      'Status',
-      'Show Codex model, sandbox mode, and workspace status.',
-      'status',
-      true,
-    ),
-    cmdSpec(
-      '/usage',
-      'Usage',
-      'Inspect Codex subscription quota and rolling limits.',
-      'usage',
-      true,
-    ),
-    cmdSpec(
-      '/diff',
-      'Diff',
-      'Inspect uncommitted git diff in the current worktree.',
-      'diff',
-      true,
-    ),
-    cmdSpec(
-      '/approvals',
-      'Approvals',
-      'Review or change Codex command approval policy.',
-      'approvals',
-      true,
-    ),
-    cmdSpec(
-      '/compact',
-      'Compact',
-      'Compact Codex conversation context.',
-      'compact',
-      true,
-    ),
-  ];
-
-  getPersonalizedCommands(): readonly HarnessCommandSpec[] {
-    return this.commands;
-  }
 
   buildInvocationArgs(options: CliHarnessInvocationOptions): string[] {
     const model =
@@ -400,54 +243,11 @@ export class PiHarnessClass extends BaseCliHarness {
   readonly className: string = 'PiHarness';
   readonly displayName: string = 'Pi';
   readonly binaryName: string = 'pi';
-  readonly defaultModel: string = 'pi-default';
   readonly capabilities: readonly string[] = [
     'raw-cli',
     'slash-commands',
     'minimal-agent',
   ];
-
-  private readonly commands: readonly HarnessCommandSpec[] = [
-    cmdSpec(
-      '/status',
-      'Status',
-      'Show Pi agent session status and active model.',
-      '--status',
-      true,
-    ),
-    cmdSpec(
-      '/usage',
-      'Usage',
-      'Inspect Pi token and provider usage.',
-      '--usage',
-      true,
-    ),
-    cmdSpec(
-      '/model',
-      'Model',
-      'Inspect or switch active Pi model target.',
-      '--model',
-      true,
-    ),
-    cmdSpec(
-      '/session',
-      'Session',
-      'Inspect Pi session metadata and persisted history.',
-      '--session',
-      true,
-    ),
-    cmdSpec(
-      '/tree',
-      'Tree',
-      'Show Pi conversation branch tree.',
-      '--tree',
-      true,
-    ),
-  ];
-
-  getPersonalizedCommands(): readonly HarnessCommandSpec[] {
-    return this.commands;
-  }
 
   buildInvocationArgs(options: CliHarnessInvocationOptions): string[] {
     const model =
@@ -468,55 +268,12 @@ export class OpenCodeHarnessClass extends BaseCliHarness {
   readonly className: string = 'OpenCodeHarness';
   readonly displayName: string = 'OpenCode';
   readonly binaryName: string = 'opencode';
-  readonly defaultModel: string = 'qwen3.5-4b-agentic-coder-v4-mlx';
   readonly capabilities: readonly string[] = [
     'raw-cli',
     'slash-commands',
     'local-models',
     'sessions',
   ];
-
-  private readonly commands: readonly HarnessCommandSpec[] = [
-    cmdSpec(
-      '/status',
-      'Status',
-      'Show OpenCode server, local model, and workspace status.',
-      'status',
-      true,
-    ),
-    cmdSpec(
-      '/usage',
-      'Usage',
-      'Inspect OpenCode token and provider usage.',
-      'usage',
-      true,
-    ),
-    cmdSpec(
-      '/models',
-      'Models',
-      'List configured OpenCode and local MLX/Ollama models.',
-      'models',
-      true,
-    ),
-    cmdSpec(
-      '/sessions',
-      'Sessions',
-      'List OpenCode persisted sessions.',
-      'sessions',
-      true,
-    ),
-    cmdSpec(
-      '/share',
-      'Share',
-      'Export OpenCode session transcript summary.',
-      'share',
-      false,
-    ),
-  ];
-
-  getPersonalizedCommands(): readonly HarnessCommandSpec[] {
-    return this.commands;
-  }
 
   buildInvocationArgs(options: CliHarnessInvocationOptions): string[] {
     const model =
@@ -537,36 +294,7 @@ export class HermesHarnessClass extends BaseCliHarness {
   readonly className: string = 'HermesHarness';
   readonly displayName: string = 'Hermes';
   readonly binaryName: string = 'hermes';
-  readonly defaultModel: string = 'hermes-default';
   readonly capabilities: readonly string[] = ['raw-cli', 'slash-commands'];
-
-  private readonly commands: readonly HarnessCommandSpec[] = [
-    cmdSpec(
-      '/status',
-      'Status',
-      'Show Hermes CLI harness status.',
-      '--status',
-      true,
-    ),
-    cmdSpec(
-      '/usage',
-      'Usage',
-      'Inspect Hermes token usage.',
-      '--usage',
-      true,
-    ),
-    cmdSpec(
-      '/doctor',
-      'Doctor',
-      'Verify Hermes binary and environment health.',
-      '--doctor',
-      true,
-    ),
-  ];
-
-  getPersonalizedCommands(): readonly HarnessCommandSpec[] {
-    return this.commands;
-  }
 
   buildInvocationArgs(options: CliHarnessInvocationOptions): string[] {
     const model =

@@ -12,12 +12,13 @@ use std::{
 };
 
 use flow_contracts::{
-    AssetKind, AssetStore, Blake3Hash, ContractError, GitSnapshot, NodeId, RunId, WorktreeDriver,
+    AssetKind, AssetStore, Blake3Hash, ContractError, GitSnapshot, NodeId, RunId, WorkspacePaths,
+    WorktreeDriver,
 };
 use flow_git_cas::{
     FsAssetStore, GitWorktreeDriver, WorktreeLease, get_lease, init_worktree_leases_schema,
     list_expired_leases, list_leases_for_run, now_unix_ms, parse_producer_node_from_ref,
-    sanitize_path_segment, upsert_lease, validate_blake3_hash, validate_hidden_ref,
+    upsert_lease, validate_blake3_hash, validate_hidden_ref,
 };
 use sqlx::{
     SqlitePool,
@@ -273,7 +274,6 @@ async fn parallel_worktree_isolation_and_hidden_ref_checkpoints() -> TestResult 
     let pool = create_wal_sqlite_pool(&data_dir.path().join("flow.db")).await?;
     let store = Arc::new(FsAssetStore::new(data_dir.path()));
     let driver = Arc::new(GitWorktreeDriver::new(
-        data_dir.path().to_path_buf(),
         pool.clone(),
         Arc::clone(&store) as Arc<dyn AssetStore>,
     ));
@@ -281,6 +281,15 @@ async fn parallel_worktree_isolation_and_hidden_ref_checkpoints() -> TestResult 
     let run_id = RunId::from("run1");
     let node_a = NodeId::from("branch_a");
     let node_b = NodeId::from("branch_b");
+
+    let ws_paths = WorkspacePaths::of(repo_dir.path());
+    let dest_a = ws_paths
+        .run_worktree(&run_id, &node_a)
+        .ok_or("invalid worktree path for branch_a")?;
+    let dest_b = ws_paths
+        .run_worktree(&run_id, &node_b)
+        .ok_or("invalid worktree path for branch_b")?;
+    let dest_a_reuse = dest_a.clone();
 
     let driver_a = Arc::clone(&driver);
     let driver_b = Arc::clone(&driver);
@@ -292,7 +301,9 @@ async fn parallel_worktree_isolation_and_hidden_ref_checkpoints() -> TestResult 
     let id_b = node_b.clone();
 
     let task_a = async move {
-        let wt = driver_a.acquire(&run_a, &id_a, &base_a, false).await?;
+        let wt = driver_a
+            .acquire(&run_a, &id_a, &base_a, &dest_a, false)
+            .await?;
         tokio::fs::write(
             wt.join("src/lib.rs"),
             "pub fn value() -> i32 {\n    101\n}\n",
@@ -305,7 +316,9 @@ async fn parallel_worktree_isolation_and_hidden_ref_checkpoints() -> TestResult 
     };
 
     let task_b = async move {
-        let wt = driver_b.acquire(&run_b, &id_b, &base_b, false).await?;
+        let wt = driver_b
+            .acquire(&run_b, &id_b, &base_b, &dest_b, false)
+            .await?;
         tokio::fs::write(
             wt.join("src/lib.rs"),
             "pub fn value() -> i32 {\n    202\n}\n",
@@ -378,7 +391,7 @@ async fn parallel_worktree_isolation_and_hidden_ref_checkpoints() -> TestResult 
     upsert_lease(&pool, &expired_hand).await?;
 
     let reused = driver
-        .acquire(&run_id, &node_a, &base_snapshot, true)
+        .acquire(&run_id, &node_a, &base_snapshot, &dest_a_reuse, true)
         .await?;
     assert_eq!(reused, wt_a);
     assert_eq!(
@@ -401,7 +414,7 @@ async fn checkpoint_and_rollback_restores_exact_iteration_state() -> TestResult 
 
     let pool = create_wal_sqlite_pool(&data_dir.path().join("flow.db")).await?;
     let store: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(data_dir.path()));
-    let driver = GitWorktreeDriver::new(data_dir.path().to_path_buf(), pool, store);
+    let driver = GitWorktreeDriver::new(pool, store);
 
     let run_id = RunId::from("run_rollback");
     let node_id = NodeId::from("coder");
@@ -412,8 +425,11 @@ async fn checkpoint_and_rollback_restores_exact_iteration_state() -> TestResult 
         hidden_ref: String::new(),
         diff_asset: None,
     };
+    let dest = WorkspacePaths::of(repo_dir.path())
+        .run_worktree(&run_id, &node_id)
+        .ok_or("invalid worktree path")?;
     let wt = driver
-        .acquire(&run_id, &node_id, &head_snapshot, false)
+        .acquire(&run_id, &node_id, &head_snapshot, &dest, false)
         .await?;
     let _ = base_snapshot;
 
@@ -466,8 +482,7 @@ async fn lease_persistence_release_and_prune_expired_leases() -> TestResult {
     init_worktree_leases_schema(&pool).await?;
 
     let store: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(data_dir.path()));
-    let driver = GitWorktreeDriver::new(data_dir.path().to_path_buf(), pool.clone(), store)
-        .with_lease_ttl_ms(60_000);
+    let driver = GitWorktreeDriver::new(pool.clone(), store).with_lease_ttl_ms(60_000);
 
     let run_id = RunId::from("run_leases");
     let node_a = NodeId::from("node_a");
@@ -475,17 +490,30 @@ async fn lease_persistence_release_and_prune_expired_leases() -> TestResult {
     let node_c = NodeId::from("node_c");
     let node_keep = NodeId::from("node_keep");
 
+    let ws_paths = WorkspacePaths::of(repo_dir.path());
+    let dest_for = |node: &NodeId| -> TestResult<PathBuf> {
+        Ok(ws_paths
+            .run_worktree(&run_id, node)
+            .ok_or("invalid worktree path")?)
+    };
+
     let wt_a = driver
-        .acquire(&run_id, &node_a, &base_snapshot, false)
+        .acquire(&run_id, &node_a, &base_snapshot, &dest_for(&node_a)?, false)
         .await?;
     let wt_b = driver
-        .acquire(&run_id, &node_b, &base_snapshot, false)
+        .acquire(&run_id, &node_b, &base_snapshot, &dest_for(&node_b)?, false)
         .await?;
     let wt_c = driver
-        .acquire(&run_id, &node_c, &base_snapshot, false)
+        .acquire(&run_id, &node_c, &base_snapshot, &dest_for(&node_c)?, false)
         .await?;
     let wt_keep = driver
-        .acquire(&run_id, &node_keep, &base_snapshot, false)
+        .acquire(
+            &run_id,
+            &node_keep,
+            &base_snapshot,
+            &dest_for(&node_keep)?,
+            false,
+        )
         .await?;
 
     assert_eq!(list_leases_for_run(&pool, &run_id).await?.len(), 4);
@@ -498,8 +526,11 @@ async fn lease_persistence_release_and_prune_expired_leases() -> TestResult {
         diff_asset: None,
     };
     let bad_node = NodeId::from("bad_node");
+    let bad_dest = dest_for(&bad_node)?;
     assert!(matches!(
-        driver.acquire(&run_id, &bad_node, &bad_base, false).await,
+        driver
+            .acquire(&run_id, &bad_node, &bad_base, &bad_dest, false)
+            .await,
         Err(ContractError::Git(_))
     ));
     assert!(get_lease(&pool, &run_id, &bad_node).await?.is_none());
@@ -550,23 +581,7 @@ async fn lease_persistence_release_and_prune_expired_leases() -> TestResult {
 }
 
 #[test]
-fn pure_helpers_sanitize_and_validate_inputs() {
-    assert_eq!(sanitize_path_segment("run-1"), "run-1");
-    assert_eq!(sanitize_path_segment("branch_a.v2"), "branch_a.v2");
-
-    let escaped = sanitize_path_segment("../escape/path");
-    assert!(!escaped.contains(".."));
-    assert!(!escaped.contains('/'));
-    assert!(!escaped.contains('\\'));
-
-    // Distinct unsafe IDs must not collide.
-    assert_ne!(
-        sanitize_path_segment("a/b"),
-        sanitize_path_segment("a:b")
-    );
-    assert!(!sanitize_path_segment("").is_empty());
-    assert!(!sanitize_path_segment("..").contains(".."));
-
+fn pure_helpers_validate_inputs() {
     assert!(validate_hidden_ref("refs/flows/run1/node_a/iter_1").is_ok());
     assert!(validate_hidden_ref("refs/heads/main").is_err());
     assert!(validate_hidden_ref("heads/main").is_err());

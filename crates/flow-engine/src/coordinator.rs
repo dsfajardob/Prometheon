@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    path::PathBuf,
     sync::Arc,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -11,7 +10,8 @@ use flow_contracts::{
     FlowNode, FlowValue, GitSnapshot, HarnessAdapter, LoopPolicy, NodeExecutionRequest,
     NodeExecutionResult, NodeExecutionSnapshot, NodeExecutor, NodeExecutorRegistry, NodeId,
     NodeRunStatus, PortId, QuotaStatus, RunEvent, RunEventSink, RunId, RunStatus, TokenUsage,
-    ValidationError, WorktreeDriver, default_ports_for_kind, ports, traits::NodeExecutionFailure,
+    ValidationError, WorkspacePaths, WorktreeDriver, default_ports_for_kind, ports,
+    traits::NodeExecutionFailure,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -31,16 +31,12 @@ use crate::{
 /// Runtime configuration for [`FlowCoordinator`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoordinatorConfig {
-    pub data_dir: PathBuf,
     pub max_concurrency: usize,
 }
 
 impl Default for CoordinatorConfig {
     fn default() -> Self {
-        Self {
-            data_dir: PathBuf::from(".flow-data"),
-            max_concurrency: 4,
-        }
+        Self { max_concurrency: 4 }
     }
 }
 
@@ -103,7 +99,6 @@ impl FlowCoordinator {
             &services.worktree_driver,
         )));
         let executor_registry = Arc::new(DefaultNodeExecutorRegistry::with_defaults(
-            config.data_dir.clone(),
             Arc::clone(&lease_tracker),
             Arc::clone(&services.asset_store),
             Arc::clone(&services.harness_adapter),
@@ -138,6 +133,7 @@ impl FlowCoordinator {
     pub async fn execute_flow(
         &self,
         run_id: RunId,
+        workspace: WorkspacePaths,
         graph: FlowGraph,
         cancel: CancellationToken,
     ) -> Result<RunExecutionReport, EngineError> {
@@ -176,6 +172,7 @@ impl FlowCoordinator {
                 match self
                     .advance_scheduler(
                         &run_id,
+                        &workspace,
                         &topology,
                         &mut scheduler,
                         total_tokens,
@@ -285,6 +282,7 @@ impl FlowCoordinator {
     async fn advance_scheduler(
         &self,
         run_id: &RunId,
+        workspace: &WorkspacePaths,
         topology: &GraphTopology,
         scheduler: &mut SchedulerState,
         run_tokens: TokenUsage,
@@ -357,14 +355,15 @@ impl FlowCoordinator {
                             ));
                         };
 
-                        let req = NodeExecutionRequest {
-                            run_id: run_id.clone(),
-                            node: node.clone(),
-                            iteration: exec_step.iteration,
-                            inputs: exec_step.inputs,
-                            cancel: run_cancel.child_token(),
-                            prev_clean_snapshot: exec_step.prev_clean_snapshot,
-                        };
+                        let req = NodeExecutionRequest::new(
+                            run_id.clone(),
+                            workspace.clone(),
+                            node.clone(),
+                            exec_step.iteration,
+                            exec_step.inputs,
+                            run_cancel.child_token(),
+                            exec_step.prev_clean_snapshot,
+                        );
 
                         let spawn_params = ExecutorSpawnParams {
                             executor,
@@ -1905,7 +1904,7 @@ mod tests {
     use std::{
         ffi::OsStr,
         num::NonZeroU32,
-        path::Path,
+        path::{Path, PathBuf},
         sync::atomic::{AtomicUsize, Ordering},
         time::Duration,
     };
@@ -1972,13 +1971,10 @@ mod tests {
             run_id: &RunId,
             node_id: &NodeId,
             base: &GitSnapshot,
+            dest: &Path,
             exclusive_handoff: bool,
         ) -> ContractResult<PathBuf> {
-            let wt_path = self
-                .root
-                .join("worktrees")
-                .join(run_id.as_str())
-                .join(node_id.as_str());
+            let wt_path = dest.to_path_buf();
             tokio::fs::create_dir_all(&wt_path).await?;
             self.acquires.lock().await.push(AcquireCall {
                 run_id: run_id.clone(),
@@ -2299,7 +2295,6 @@ mod tests {
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
-                data_dir: tmp.path().join("data"),
                 max_concurrency: 2,
             },
             CoordinatorServices {
@@ -2355,7 +2350,12 @@ mod tests {
         };
 
         let report = coordinator
-            .execute_flow(RunId::from("run-fanout"), graph, CancellationToken::new())
+            .execute_flow(
+                RunId::from("run-fanout"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
             .await?;
 
         assert_eq!(report.status, RunStatus::Succeeded);
@@ -2466,7 +2466,6 @@ mod tests {
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
-                data_dir: tmp.path().join("data"),
                 max_concurrency: 4,
             },
             CoordinatorServices {
@@ -2542,7 +2541,12 @@ mod tests {
         };
 
         let report = coordinator
-            .execute_flow(RunId::from("run-loop-ok"), graph, CancellationToken::new())
+            .execute_flow(
+                RunId::from("run-loop-ok"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
             .await?;
 
         assert_eq!(report.status, RunStatus::Succeeded);
@@ -2647,7 +2651,6 @@ mod tests {
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
-                data_dir: tmp.path().join("data"),
                 max_concurrency: 4,
             },
             CoordinatorServices {
@@ -2724,7 +2727,12 @@ mod tests {
 
         let run_id = RunId::from("run-quota");
         let report = coordinator
-            .execute_flow(run_id.clone(), graph, CancellationToken::new())
+            .execute_flow(
+                run_id.clone(),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
             .await?;
 
         assert_eq!(report.status, RunStatus::Succeeded);
@@ -2814,7 +2822,6 @@ mod tests {
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
-                data_dir: tmp.path().join("data"),
                 max_concurrency: 2,
             },
             CoordinatorServices {
@@ -2870,7 +2877,12 @@ mod tests {
         });
 
         let result = coordinator
-            .execute_flow(RunId::from("run-cancel"), graph, cancel)
+            .execute_flow(
+                RunId::from("run-cancel"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                cancel,
+            )
             .await;
 
         let _ = trigger_task.await;
@@ -2933,7 +2945,6 @@ mod tests {
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
-                data_dir: tmp.path().join("data"),
                 max_concurrency: 2,
             },
             CoordinatorServices {
@@ -2980,7 +2991,12 @@ mod tests {
         };
 
         let report = coordinator
-            .execute_flow(RunId::from("run-skip"), graph, CancellationToken::new())
+            .execute_flow(
+                RunId::from("run-skip"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
             .await?;
 
         assert_eq!(report.status, RunStatus::Succeeded);
@@ -3043,7 +3059,6 @@ mod tests {
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
-                data_dir: tmp.path().join("data"),
                 max_concurrency: 2,
             },
             CoordinatorServices {
@@ -3079,7 +3094,12 @@ mod tests {
         };
 
         let report = coordinator
-            .execute_flow(RunId::from("run-asset"), graph, CancellationToken::new())
+            .execute_flow(
+                RunId::from("run-asset"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
             .await?;
 
         assert_eq!(report.status, RunStatus::Succeeded);
@@ -3146,7 +3166,6 @@ mod tests {
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
-                data_dir: tmp.path().join("data"),
                 max_concurrency: 2,
             },
             CoordinatorServices {
@@ -3227,7 +3246,12 @@ mod tests {
         };
 
         let report = coordinator
-            .execute_flow(RunId::from("run-timeout"), graph, CancellationToken::new())
+            .execute_flow(
+                RunId::from("run-timeout"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
             .await?;
 
         assert_eq!(report.status, RunStatus::Succeeded);
@@ -3294,7 +3318,6 @@ mod tests {
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
-                data_dir: tmp.path().join("data"),
                 max_concurrency: 2,
             },
             CoordinatorServices {
@@ -3324,6 +3347,7 @@ mod tests {
         let result = coordinator
             .execute_flow(
                 RunId::from("run-invalid"),
+                WorkspacePaths::of(tmp.path()),
                 invalid_graph,
                 CancellationToken::new(),
             )
@@ -3368,7 +3392,6 @@ mod tests {
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
-                data_dir: tmp.path().join("data"),
                 max_concurrency: 2,
             },
             CoordinatorServices {
@@ -3421,7 +3444,12 @@ mod tests {
         };
 
         let report = coordinator
-            .execute_flow(RunId::from("run-with-end"), graph, CancellationToken::new())
+            .execute_flow(
+                RunId::from("run-with-end"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
             .await?;
 
         assert_eq!(report.status, RunStatus::Succeeded);
@@ -3496,10 +3524,7 @@ mod tests {
             },
         ));
 
-        let config = CoordinatorConfig {
-            data_dir: tmp.path().join("data"),
-            max_concurrency: 2,
-        };
+        let config = CoordinatorConfig { max_concurrency: 2 };
         let lease_tracker = Arc::new(LeaseTrackingWorktreeDriver::new(
             Arc::clone(&worktrees) as Arc<dyn WorktreeDriver>
         ));
@@ -3528,7 +3553,6 @@ mod tests {
             wrap(
                 NodeKindKey::Agent,
                 Arc::new(AgentExecutor::new(
-                    config.data_dir.clone(),
                     Arc::clone(&lease_tracker),
                     Arc::clone(&assets) as Arc<dyn AssetStore>,
                     harness,
@@ -3619,6 +3643,7 @@ mod tests {
         let report = coordinator
             .execute_flow(
                 RunId::from("run-registry-dispatch"),
+                WorkspacePaths::of(tmp.path()),
                 graph,
                 CancellationToken::new(),
             )
@@ -3653,7 +3678,6 @@ mod tests {
 
         let coordinator = FlowCoordinator {
             config: CoordinatorConfig {
-                data_dir: tmp.path().join("data"),
                 max_concurrency: 2,
             },
             lease_tracker: Arc::new(LeaseTrackingWorktreeDriver::new(worktrees)),
@@ -3684,6 +3708,7 @@ mod tests {
         let result = coordinator
             .execute_flow(
                 RunId::from("run-unregistered"),
+                WorkspacePaths::of(tmp.path()),
                 graph,
                 CancellationToken::new(),
             )
@@ -3729,7 +3754,6 @@ mod tests {
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
-                data_dir: tmp.path().join("data"),
                 max_concurrency: 2,
             },
             CoordinatorServices {
@@ -3751,7 +3775,12 @@ mod tests {
 
         assert!(
             coordinator
-                .execute_flow(RunId::from("run-failed-usage"), graph, CancellationToken::new())
+                .execute_flow(
+                    RunId::from("run-failed-usage"),
+                    WorkspacePaths::of(tmp.path()),
+                    graph,
+                    CancellationToken::new(),
+                )
                 .await
                 .is_err()
         );
@@ -3813,7 +3842,6 @@ mod tests {
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
-                data_dir: tmp.path().join("data"),
                 max_concurrency: 2,
             },
             CoordinatorServices {
@@ -3856,7 +3884,12 @@ mod tests {
 
         assert!(
             coordinator
-                .execute_flow(RunId::from("run-ckpt-fail"), graph, CancellationToken::new())
+                .execute_flow(
+                    RunId::from("run-ckpt-fail"),
+                    WorkspacePaths::of(tmp.path()),
+                    graph,
+                    CancellationToken::new(),
+                )
                 .await
                 .is_err()
         );

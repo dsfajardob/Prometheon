@@ -12,12 +12,12 @@ use std::{
 };
 
 use flow_contracts::{
-    ALL_CLI_PROVIDERS, CliProviderDetector, CliProviderId, DetectedProvider, EffortLevel,
-    HarnessAdapter, HarnessRequest, NodeId, QuotaStatus, RawLogChunk, RunId, TokenUsage,
-    static_catalog_models,
+    ALL_CLI_PROVIDERS, AgentInvocation, CliHarnessBackend, CliProviderDetector, CliProviderId,
+    ConversationMode, DetectedProvider, EffortLevel, HarnessAdapter, HarnessRequest, NodeId,
+    QuotaStatus, RawLogChunk, RunId, TokenUsage, ToolPermissions,
 };
 use flow_harnesses::{
-    DEFAULT_CACHE_TTL, HeadlessHarnessAdapter, HostCliProviderDetector, build_cli_invocation_args,
+    ClaudeCodeHarness, DEFAULT_CACHE_TTL, HeadlessHarnessAdapter, HostCliProviderDetector,
     is_process_alive,
 };
 use tempfile::TempDir;
@@ -273,7 +273,7 @@ async fn caches_detection_results_for_ttl_and_honors_force_refresh()
 }
 
 #[tokio::test]
-async fn all_six_providers_expose_metadata_and_expected_catalog_models()
+async fn all_six_providers_expose_metadata_in_provider_order()
 -> Result<(), Box<dyn std::error::Error>> {
     let tmp = TempDir::new()?;
     let empty_dir = tmp.path().join("empty");
@@ -294,58 +294,8 @@ async fn all_six_providers_expose_metadata_and_expected_catalog_models()
     for entry in &detected {
         assert_eq!(entry.display_name, entry.id.display_name());
         assert_eq!(entry.binary_name, entry.id.binary_name());
-        assert!(
-            !entry.catalog_models.is_empty(),
-            "provider {:?} must expose a non-empty model catalog",
-            entry.id
-        );
-        assert_eq!(entry.catalog_models, static_catalog_models(entry.id));
+        assert!(entry.catalog_models.is_empty());
     }
-
-    // Spot-check expected effort matrices on flagship vs lightweight models.
-    let claude = find_provider(&detected, CliProviderId::ClaudeCode)?;
-    let opus = claude
-        .catalog_models
-        .iter()
-        .find(|m| m.id == "claude-opus-4-6")
-        .ok_or("missing claude-opus-4-6 in catalog")?;
-    assert_eq!(
-        opus.supported_efforts,
-        vec![
-            EffortLevel::Low,
-            EffortLevel::Medium,
-            EffortLevel::High,
-            EffortLevel::Max,
-        ]
-    );
-    let haiku = claude
-        .catalog_models
-        .iter()
-        .find(|m| m.id == "claude-haiku-4-5")
-        .ok_or("missing claude-haiku-4-5 in catalog")?;
-    assert!(haiku.supported_efforts.is_empty());
-
-    let codex = find_provider(&detected, CliProviderId::Codex)?;
-    let gpt54 = codex
-        .catalog_models
-        .iter()
-        .find(|m| m.id == "gpt-5.4")
-        .ok_or("missing gpt-5.4 in catalog")?;
-    assert!(gpt54.supported_efforts.contains(&EffortLevel::Max));
-    let codex_mini = codex
-        .catalog_models
-        .iter()
-        .find(|m| m.id == "gpt-5.3-codex-mini")
-        .ok_or("missing gpt-5.3-codex-mini in catalog")?;
-    assert!(codex_mini.supported_efforts.is_empty());
-
-    let agy = find_provider(&detected, CliProviderId::Antigravity)?;
-    let gemini_pro = agy
-        .catalog_models
-        .iter()
-        .find(|m| m.id == "gemini-3.1-pro")
-        .ok_or("missing gemini-3.1-pro in catalog")?;
-    assert!(gemini_pro.supported_efforts.contains(&EffortLevel::Max));
 
     Ok(())
 }
@@ -374,20 +324,32 @@ async fn single_agent_invocation_against_fake_cli_writes_deliverable_and_reports
         ],
     )?;
 
-    let args = build_cli_invocation_args(
-        CliProviderId::ClaudeCode,
-        "claude-sonnet-4-6",
-        Some(EffortLevel::High),
-        "You are a disciplined Rust engineer.",
-        "Generate a concise summary deliverable.",
-    );
+    let invocation = AgentInvocation {
+        model: Some("claude-sonnet-4-6".to_owned()),
+        effort: Some(EffortLevel::High),
+        system_prompt: "You are a disciplined Rust engineer.".to_owned(),
+        prompt: "Generate a concise summary deliverable.".to_owned(),
+        conversation: ConversationMode::Fresh,
+        permissions: ToolPermissions {
+            read: true,
+            edit: true,
+            shell: false,
+            web: false,
+            library_item_ids: Vec::new(),
+        },
+        working_dir: workdir.clone(),
+        extra_dirs: Vec::new(),
+        mcp_servers: Vec::new(),
+        scratch_dir: scratch_dir.clone(),
+        extra_args: Vec::new(),
+    };
 
     let req = HarnessRequest {
         run_id: RunId::from("run-single-agent"),
         node_id: NodeId::from("worker"),
         iteration: 1,
         cli_bin: claude_bin.to_string_lossy().into_owned(),
-        args_template: args,
+        args_template: ClaudeCodeHarness.build_invocation(&invocation).args,
         prompt_template: String::new(),
         output_globs: vec!["outputs/**/*.md".to_owned()],
         workdir: workdir.clone(),
@@ -412,7 +374,10 @@ async fn single_agent_invocation_against_fake_cli_writes_deliverable_and_reports
         }
     );
     assert_eq!(outcome.quota_status, QuotaStatus::Healthy);
-    assert_eq!(outcome.captured_files, vec![workdir.join("outputs/summary.md")]);
+    assert_eq!(
+        outcome.captured_files,
+        vec![workdir.join("outputs/summary.md")]
+    );
 
     let deliverable_text = tokio::fs::read_to_string(workdir.join("outputs/summary.md")).await?;
     assert!(deliverable_text.contains("claude-sonnet-4-6"));

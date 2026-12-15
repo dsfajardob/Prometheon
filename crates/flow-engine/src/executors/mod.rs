@@ -151,7 +151,6 @@ impl DefaultNodeExecutorRegistry {
     /// and `LoopController`.
     #[must_use]
     pub fn with_defaults(
-        data_dir: PathBuf,
         worktree_driver: Arc<LeaseTrackingWorktreeDriver>,
         asset_store: Arc<dyn AssetStore>,
         harness_adapter: Arc<dyn HarnessAdapter>,
@@ -163,7 +162,6 @@ impl DefaultNodeExecutorRegistry {
         registry.register(
             NodeKindKey::Agent,
             Arc::new(AgentExecutor::new(
-                data_dir,
                 worktree_driver,
                 asset_store,
                 harness_adapter,
@@ -262,11 +260,12 @@ impl WorktreeDriver for LeaseTrackingWorktreeDriver {
         run_id: &RunId,
         node_id: &NodeId,
         base: &GitSnapshot,
+        dest: &Path,
         exclusive_handoff: bool,
     ) -> ContractResult<PathBuf> {
         let path = self
             .inner
-            .acquire(run_id, node_id, base, exclusive_handoff)
+            .acquire(run_id, node_id, base, dest, exclusive_handoff)
             .await?;
         self.leases
             .lock()

@@ -81,16 +81,21 @@ describe('OOP CLI harness classes & config serializer', () => {
     }
 
     const agy = getHarnessClass('Antigravity');
-    const agyCommands = new Set(
-      agy.getPersonalizedCommands().map((c) => c.command),
-    );
+    const agyCommandList = agy.getPersonalizedCommands();
+    const agyCommands = new Set(agyCommandList.map((c) => c.command));
     expect(agyCommands.has('/nano-banana')).toBe(true);
+    const agyUsage = agyCommandList.find((c) => c.command === '/usage');
+    expect(agyUsage?.args).toEqual(['usage']);
+    expect(agyUsage?.supports_inline_run).toBe(true);
+    const agyNano = agyCommandList.find((c) => c.command === '/nano-banana');
+    expect(agyNano?.args).toBeUndefined();
+    expect(agyNano?.supports_inline_run).toBe(false);
     const nanoRes = agy.executeOfflineCommand('agt_starter_artist', {
       command: '/nano-banana',
       extra_args: '--asset-kind sprite',
     });
     expect(nanoRes.exit_code).toBe(0);
-    expect(nanoRes.invoked_cli).toContain('--nano-banana');
+    expect(nanoRes.invoked_cli).toBe('agy /nano-banana --asset-kind sprite');
     expect(nanoRes.stdout).toContain('Nano Banana');
   });
 
