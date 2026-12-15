@@ -1302,7 +1302,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     const lostConfigNotice = screen.getByTestId(
       'replace-lost-config-agent:agt_starter_frontend',
     );
-    expect(lostConfigNotice.textContent).toContain('prompt template');
+    expect(lostConfigNotice.textContent).not.toContain('prompt template');
     expect(lostConfigNotice.textContent).toContain('crates/**/*.rs');
 
     // Expand incompatible candidates and verify Workspace Input is disabled with upstream/downstream explanations
@@ -1340,6 +1340,11 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
         'Agent' in replacedNode.kind &&
         replacedNode.kind.Agent.agent_id,
     ).toBe('agt_starter_frontend');
+    expect(
+      replacedNode !== undefined &&
+        'Agent' in replacedNode.kind &&
+        replacedNode.kind.Agent.overrides?.main_prompt,
+    ).toBe('Implement backend crates cleanly with zero unsafe code.');
 
     const replacedIncomingIds = stateAfterReplace.edges
       .filter((e) => e.target_node === 'agent-backend-dev')
