@@ -1016,7 +1016,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     fireEvent.click(screen.getByTestId('node-card-agent-pm'));
     const drawer = screen.getByTestId('lazy-inspector-host');
     expect(screen.queryByTestId('flow-node-quick-bar')).toBeNull();
-    fireEvent.click(within(drawer).getByTestId('inspector-connect-agent'));
+    fireEvent.click(
+      within(drawer).getByRole('button', { name: 'Add connected agent' }),
+    );
     expect(useFlowGraphStore.getState().nodes).toHaveLength(
       countBeforeQuickConnect + 1,
     );
@@ -2497,7 +2499,21 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     const drawer = screen.getByTestId('lazy-inspector-host');
     expect(screen.queryByTestId('flow-node-quick-bar')).toBeNull();
 
-    fireEvent.click(within(drawer).getByTestId('inspector-connect-agent'));
+    const addConnectedButton = within(drawer).getByRole('button', {
+      name: 'Add connected agent',
+    });
+    const duplicateButton = within(drawer).getByRole('button', {
+      name: 'Duplicate node',
+    });
+    const deleteButton = within(drawer).getByRole('button', {
+      name: 'Delete node',
+    });
+    for (const button of [addConnectedButton, duplicateButton, deleteButton]) {
+      expect(button.textContent).toBe('');
+      expect(button.getAttribute('title')).toBeTruthy();
+    }
+
+    fireEvent.click(addConnectedButton);
 
     expect(useFlowGraphStore.getState().nodes).toHaveLength(nodesBefore + 1);
     expect(useFlowGraphStore.getState().edges).toHaveLength(edgesBefore + 1);

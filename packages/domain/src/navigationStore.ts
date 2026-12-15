@@ -15,7 +15,6 @@ export interface ProjectEntry {
   readonly name: string;
   readonly repoPath: string;
   readonly description: string;
-  readonly isDefault: boolean;
   readonly createdAtMs: number;
 }
 
@@ -71,7 +70,6 @@ function parseProjectEntry(value: unknown): ProjectEntry | null {
   const name = value['name'];
   const repoPath = value['repoPath'];
   const description = value['description'];
-  const isDefault = value['isDefault'];
   const createdAtMs = value['createdAtMs'];
 
   if (
@@ -82,7 +80,6 @@ function parseProjectEntry(value: unknown): ProjectEntry | null {
     typeof repoPath !== 'string' ||
     repoPath.trim().length === 0 ||
     typeof description !== 'string' ||
-    typeof isDefault !== 'boolean' ||
     typeof createdAtMs !== 'number' ||
     !Number.isFinite(createdAtMs)
   ) {
@@ -94,7 +91,6 @@ function parseProjectEntry(value: unknown): ProjectEntry | null {
     name: name.trim(),
     repoPath: repoPath.trim(),
     description: description.trim(),
-    isDefault,
     createdAtMs,
   };
 }
@@ -122,11 +118,7 @@ export function parseStoredProjects(
 
   for (const item of parsed) {
     const entry = parseProjectEntry(item);
-    if (
-      entry === null ||
-      (entry.isDefault && entry.repoPath === '.') ||
-      seenIds.has(entry.id)
-    ) {
+    if (entry === null || entry.repoPath === '.' || seenIds.has(entry.id)) {
       continue;
     }
     seenIds.add(entry.id);
@@ -302,7 +294,6 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
         name,
         repoPath,
         description,
-        isDefault: false,
         createdAtMs: Date.now(),
       };
       const nextProjects = [...state.projects, entry];

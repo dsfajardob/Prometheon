@@ -117,7 +117,6 @@ describe('useNavigationStore', () => {
     expect(added.name).toBe('Prometheon Core');
     expect(added.repoPath).toBe('/Users/dev/prometheon');
     expect(added.description).toBe('Main Rust + TS monorepo');
-    expect(added.isDefault).toBe(false);
     expect(useNavigationStore.getState().activeProjectId).toBe(added.id);
     expect(selectActiveProject(useNavigationStore.getState())).toEqual(added);
 
@@ -191,6 +190,13 @@ describe('useNavigationStore', () => {
             isDefault: true,
             createdAtMs: 0,
           },
+          {
+            id: 'project-dot',
+            name: 'Dot Repo',
+            repoPath: '.',
+            description: '',
+            createdAtMs: 1,
+          },
         ]),
       ),
     ).toEqual([]);
@@ -211,7 +217,6 @@ describe('useNavigationStore', () => {
         name: 'Alpha Repo',
         repoPath: '/Users/dev/alpha',
         description: 'Hydrated project',
-        isDefault: false,
         createdAtMs: 1_700_000_000_000,
       },
       {
@@ -219,7 +224,6 @@ describe('useNavigationStore', () => {
         name: 'Beta Repo',
         repoPath: '/Users/dev/beta',
         description: '',
-        isDefault: false,
         createdAtMs: 1_700_000_000_100,
       },
     ];

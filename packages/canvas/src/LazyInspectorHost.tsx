@@ -249,13 +249,15 @@ export function LazyInspectorHost(
     resolvedGraph,
     resolvedRosterAgents,
   );
+  const sameAgentTurnLabel = `Same agent · ${String(sameAgentTurnCount)} turns`;
   const sameAgentTurnBadge =
     sameAgentTurnCount >= 2 ? (
       <span
         data-testid="same-agent-multi-turn-badge"
-        className="inline-flex h-5 items-center rounded-sm bg-status-warning/14 px-1.5 text-[11px] font-medium tabular-nums text-status-warning"
+        title={sameAgentTurnLabel}
+        className="inline-block h-5 max-w-36 truncate rounded-sm bg-status-warning/14 px-1.5 text-[11px] leading-5 font-medium tabular-nums text-status-warning"
       >
-        {`Same agent · ${String(sameAgentTurnCount)} turns`}
+        {sameAgentTurnLabel}
       </span>
     ) : undefined;
 
@@ -333,7 +335,7 @@ export function LazyInspectorHost(
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           {effectiveMode === 'inspect' && matchingInspectors.length > 1 ? (
             <select
               aria-label="Inspector plugin"
@@ -354,7 +356,7 @@ export function LazyInspectorHost(
 
           <Button
             variant="ghost"
-            size="xs"
+            size="icon-sm"
             onClick={(): void => {
               useFlowGraphStore
                 .getState()
@@ -364,13 +366,12 @@ export function LazyInspectorHost(
             title="Add connected agent"
             testId="inspector-connect-agent"
           >
-            <Plus className="h-3 w-3" aria-hidden="true" />
-            <span>Add connected agent</span>
+            <Plus aria-hidden="true" />
           </Button>
 
           <Button
             variant="ghost"
-            size="xs"
+            size="icon-sm"
             onClick={(): void => {
               if (onDuplicateNode !== undefined) {
                 onDuplicateNode(node.id);
@@ -382,13 +383,13 @@ export function LazyInspectorHost(
             title="Duplicate node in flow"
             testId="inspector-duplicate-node"
           >
-            <Copy className="h-3 w-3" aria-hidden="true" />
-            <span>Duplicate</span>
+            <Copy aria-hidden="true" />
           </Button>
 
           {onDeleteNode !== undefined ? (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon-sm"
               onClick={(): void => {
                 onDeleteNode(node.id);
                 toast.info('Node deleted', {
@@ -400,14 +401,13 @@ export function LazyInspectorHost(
                   },
                 });
               }}
-              aria-label="Delete node"
+              ariaLabel="Delete node"
               title="Remove node from flow"
-              data-testid="inspector-delete-node"
-              className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-sm px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              testId="inspector-delete-node"
+              className="hover:bg-destructive/12 hover:text-destructive"
             >
-              <Trash2 className="h-3 w-3" aria-hidden="true" />
-              <span>Delete</span>
-            </button>
+              <Trash2 aria-hidden="true" />
+            </Button>
           ) : null}
         </div>
       </div>
