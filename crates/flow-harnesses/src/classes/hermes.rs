@@ -1,8 +1,10 @@
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, CliProviderId, HarnessCommandLine, HarnessCommandSpec,
+    HarnessStreamEvent, StreamSource,
 };
 
 use super::{impl_cli_harness_backend, push_optional_flags};
+use crate::parser::parse_generic_stream_line;
 
 /// Concrete `CliHarnessBackend` implementation for Hermes (`hermes`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,6 +47,10 @@ impl_cli_harness_backend! {
                 args,
                 ..HarnessCommandLine::default()
             }
+        }
+
+        fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
+            parse_generic_stream_line(line, source)
         }
     }
 }
