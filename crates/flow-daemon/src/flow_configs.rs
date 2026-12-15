@@ -24,9 +24,11 @@ use flow_engine::{TurnRoundFlowEngine, validate_flow};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
-    agent_configs::preconfigured_flow_graph_templates_from,
+    agent_configs::preconfigured_flow_template_configs_from,
     db::DaemonDb,
-    definitions::detect_secret_pattern,
+    definitions::{
+        definition_sort_key, detect_secret_pattern, embedded_flow_definition_entries,
+    },
     error::DaemonError,
     routes::AppState,
 };
@@ -34,14 +36,8 @@ use crate::{
 pub const FLOWS_SUBDIR: &str = "flows";
 pub const FLOW_TEMPLATES_SUBDIR: &str = "flow-templates";
 const FLOW_TEMPLATES_SEEDED_MARKER: &str = ".seeded";
+const FLOW_TEMPLATES_SEEDED_V2_HEADER: &str = "seeded-v2";
 const FLOW_TEMPLATES_LAYOUT_V5_MARKER: &str = ".layout-v5";
-
-const CANONICAL_TEMPLATE_ORDER: [&str; 4] = [
-    "tpl_software_factory",
-    "tpl_nano_banana_studio",
-    "tpl_code_qa_loop",
-    "tpl_direct_cli_harness",
-];
 
 /// Validates that `flow_id` contains only safe ASCII alphanumeric, `_`, or `-` characters,
 /// preventing directory traversal in config file paths.
@@ -197,9 +193,64 @@ pub async fn load_flow_config_document(
     })
 }
 
-/// Seeds `{data_dir}/flow-templates/*.json` once when `.seeded` is absent (using
-/// `custom_definitions_root` when provided), and migrates existing template files once when
-/// `.layout-v4` is absent without restoring deleted templates.
+fn parse_seeded_marker(contents: &str) -> Option<HashSet<String>> {
+    let mut lines = contents.lines().map(str::trim).filter(|l| !l.is_empty());
+    if lines.next()? != FLOW_TEMPLATES_SEEDED_V2_HEADER {
+        return None;
+    }
+    Some(lines.map(str::to_owned).collect())
+}
+
+fn format_seeded_marker(seeded_ids: &HashSet<String>) -> String {
+    let mut sorted: Vec<&str> = seeded_ids.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    let mut out = String::from(FLOW_TEMPLATES_SEEDED_V2_HEADER);
+    out.push('\n');
+    for id in sorted {
+        out.push_str(id);
+        out.push('\n');
+    }
+    out
+}
+
+async fn collect_legacy_seeded_template_ids(templates_dir: &Path) -> HashSet<String> {
+    let mut ids = HashSet::new();
+
+    for (_name, raw_json) in embedded_flow_definition_entries() {
+        if let Ok(config) = serde_json::from_str::<FlowConfigFile>(raw_json) {
+            ids.insert(config.flow_id.as_str().to_owned());
+        }
+    }
+
+    if let Ok(mut entries) = tokio::fs::read_dir(templates_dir).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let path = entry.path();
+            let file_name = entry.file_name();
+            let name_str = file_name.to_string_lossy();
+            if name_str.starts_with('.') {
+                continue;
+            }
+            if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(raw_json) = tokio::fs::read_to_string(&path).await
+                && let Ok(config) = serde_json::from_str::<FlowConfigFile>(&raw_json)
+            {
+                ids.insert(config.flow_id.as_str().to_owned());
+            } else if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                ids.insert(stem.to_owned());
+            }
+        }
+    }
+
+    ids
+}
+
+/// Seeds `{data_dir}/flow-templates/*.json` from `custom_definitions_root` (or the resolved
+/// definitions root / build-time embedded fallback). Records seeded template IDs in `.seeded` so
+/// user-deleted templates are never restored while newly dropped files in `definitions/flows/`
+/// appear automatically after a restart, and runs the one-time `.layout-v5` refresh on existing
+/// templates without restoring deleted ones.
 pub async fn ensure_flow_templates_seeded_from(
     data_dir: &Path,
     custom_definitions_root: Option<&Path>,
@@ -207,32 +258,65 @@ pub async fn ensure_flow_templates_seeded_from(
     let templates_dir = data_dir.join(FLOW_TEMPLATES_SUBDIR);
     let marker_path = templates_dir.join(FLOW_TEMPLATES_SEEDED_MARKER);
     let layout_v5_path = templates_dir.join(FLOW_TEMPLATES_LAYOUT_V5_MARKER);
-    let engine = TurnRoundFlowEngine;
+    let templates = preconfigured_flow_template_configs_from(custom_definitions_root);
 
     if !marker_path.exists() {
         tokio::fs::create_dir_all(&templates_dir).await?;
-        for template in preconfigured_flow_graph_templates_from(custom_definitions_root) {
-            let path = flow_template_config_path(data_dir, &template.id);
-            let config = engine.extract_config_file(&template, true);
-            let pretty = serde_json::to_string_pretty(&config)?;
-            atomic_write_text(&path, &format!("{pretty}\n")).await?;
+        let mut seeded_ids = HashSet::with_capacity(templates.len());
+        for (config, _graph) in &templates {
+            if resolve_existing_flow_template_path(data_dir, &config.flow_id)
+                .await?
+                .is_none()
+            {
+                let path = flow_template_config_path(data_dir, &config.flow_id);
+                let pretty = serde_json::to_string_pretty(config)?;
+                atomic_write_text(&path, &format!("{pretty}\n")).await?;
+            }
+            seeded_ids.insert(config.flow_id.as_str().to_owned());
         }
 
-        atomic_write_text(&marker_path, "seeded\n").await?;
+        atomic_write_text(&marker_path, &format_seeded_marker(&seeded_ids)).await?;
         atomic_write_text(&layout_v5_path, "layout-v5\n").await?;
         return Ok(());
     }
 
+    let raw_marker = tokio::fs::read_to_string(&marker_path)
+        .await
+        .unwrap_or_default();
+    let (mut seeded_ids, mut marker_dirty) = match parse_seeded_marker(&raw_marker) {
+        Some(ids) => (ids, false),
+        None => (collect_legacy_seeded_template_ids(&templates_dir).await, true),
+    };
+
+    for (config, _graph) in &templates {
+        let id_str = config.flow_id.as_str();
+        if !seeded_ids.contains(id_str) {
+            if resolve_existing_flow_template_path(data_dir, &config.flow_id)
+                .await?
+                .is_none()
+            {
+                let path = flow_template_config_path(data_dir, &config.flow_id);
+                let pretty = serde_json::to_string_pretty(config)?;
+                atomic_write_text(&path, &format!("{pretty}\n")).await?;
+            }
+            seeded_ids.insert(id_str.to_owned());
+            marker_dirty = true;
+        }
+    }
+
     if !layout_v5_path.exists() {
-        for template in preconfigured_flow_graph_templates_from(custom_definitions_root) {
-            let path = flow_template_config_path(data_dir, &template.id);
+        for (config, _graph) in &templates {
+            let path = flow_template_config_path(data_dir, &config.flow_id);
             if path.exists() {
-                let config = engine.extract_config_file(&template, true);
-                let pretty = serde_json::to_string_pretty(&config)?;
+                let pretty = serde_json::to_string_pretty(config)?;
                 atomic_write_text(&path, &format!("{pretty}\n")).await?;
             }
         }
         atomic_write_text(&layout_v5_path, "layout-v5\n").await?;
+    }
+
+    if marker_dirty {
+        atomic_write_text(&marker_path, &format_seeded_marker(&seeded_ids)).await?;
     }
 
     Ok(())
@@ -461,13 +545,14 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
         if name_str.starts_with('.') {
             continue;
         }
-        if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
+        if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("json") {
             paths.push(path);
         }
     }
     paths.sort();
 
     let engine = TurnRoundFlowEngine;
+    let mut parsed_flows: Vec<(Option<u32>, FlowGraph)> = Vec::new();
     for path in paths {
         let Ok(raw_json) = tokio::fs::read_to_string(&path).await else {
             continue;
@@ -492,6 +577,7 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
             continue;
         }
         config.is_template = false;
+        let sort_index = config.sort_index;
         let Ok(graph) = engine.compile_config_to_graph(&config) else {
             tracing::warn!(path = %path.display(), "ignoring disk flow json that failed compilation");
             continue;
@@ -500,6 +586,15 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
             tracing::warn!(path = %path.display(), "ignoring disk flow json that failed validation");
             continue;
         }
+        parsed_flows.push((sort_index, graph));
+    }
+
+    parsed_flows.sort_by(|(sort_a, graph_a), (sort_b, graph_b)| {
+        definition_sort_key(*sort_a, graph_a.id.as_str())
+            .cmp(&definition_sort_key(*sort_b, graph_b.id.as_str()))
+    });
+
+    for (_, graph) in parsed_flows {
         if db.get_flow(&graph.id).await?.is_none() {
             let _ = db.upsert_flow(&graph).await?;
         }
@@ -508,16 +603,55 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
     Ok(())
 }
 
-fn canonical_template_rank(flow_id: &FlowId) -> (usize, &str) {
-    let rank = CANONICAL_TEMPLATE_ORDER
-        .iter()
-        .position(|candidate| *candidate == flow_id.as_str())
-        .unwrap_or(CANONICAL_TEMPLATE_ORDER.len());
-    (rank, flow_id.as_str())
+async fn resolve_existing_flow_template_path(
+    data_dir: &Path,
+    template_id: &FlowId,
+) -> Result<Option<PathBuf>, DaemonError> {
+    let direct = flow_template_config_path(data_dir, template_id);
+    if direct.is_file() {
+        return Ok(Some(direct));
+    }
+
+    let templates_dir = data_dir.join(FLOW_TEMPLATES_SUBDIR);
+    if !templates_dir.is_dir() {
+        return Ok(None);
+    }
+
+    let mut entries = tokio::fs::read_dir(&templates_dir).await?;
+    let mut paths = Vec::new();
+    while let Some(entry) = entries.next_entry().await? {
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let name_str = file_name.to_string_lossy();
+        if name_str.starts_with('.') {
+            continue;
+        }
+        if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("json") {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+
+    for path in paths {
+        let Ok(raw_json) = tokio::fs::read_to_string(&path).await else {
+            continue;
+        };
+        if detect_secret_pattern(&raw_json).is_some() {
+            continue;
+        }
+        if let Ok(config) = serde_json::from_str::<FlowConfigFile>(&raw_json)
+            && config.flow_id == *template_id
+        {
+            return Ok(Some(path));
+        }
+    }
+
+    Ok(None)
 }
 
 /// Reads and compiles all `{data_dir}/flow-templates/*.json` files via [`TurnRoundFlowEngine`],
-/// seeding from `custom_definitions_root` if provided, sorted deterministically.
+/// seeding from `custom_definitions_root` if provided, ordered by optional `sort_index` then
+/// ascending `flow_id`.
 pub async fn list_flow_template_graphs_from(
     data_dir: &Path,
     custom_definitions_root: Option<&Path>,
@@ -527,7 +661,7 @@ pub async fn list_flow_template_graphs_from(
     let templates_dir = data_dir.join(FLOW_TEMPLATES_SUBDIR);
     let mut entries = tokio::fs::read_dir(&templates_dir).await?;
     let engine = TurnRoundFlowEngine;
-    let mut graphs = Vec::new();
+    let mut graphs: Vec<(Option<u32>, FlowGraph)> = Vec::new();
 
     while let Some(entry) = entries.next_entry().await? {
         let path = entry.path();
@@ -536,26 +670,50 @@ pub async fn list_flow_template_graphs_from(
         if name_str.starts_with('.') {
             continue;
         }
-        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+        if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("json") {
             continue;
         }
         let raw_json = tokio::fs::read_to_string(&path).await?;
-        let config: FlowConfigFile = serde_json::from_str(&raw_json)?;
-        let graph = engine.compile_config_to_graph(&config)?;
-        graphs.push(graph);
+        if let Some(pattern) = detect_secret_pattern(&raw_json) {
+            tracing::warn!(
+                path = %path.display(),
+                pattern,
+                "skipping flow template json containing forbidden secret pattern"
+            );
+            continue;
+        }
+        let config: FlowConfigFile = match serde_json::from_str(&raw_json) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                tracing::warn!(path = %path.display(), error = %err, "skipping malformed flow template json");
+                continue;
+            }
+        };
+        let sort_index = config.sort_index;
+        let graph = match engine.compile_config_to_graph(&config) {
+            Ok(compiled) => compiled,
+            Err(err) => {
+                tracing::warn!(path = %path.display(), error = %err, "skipping invalid flow template json");
+                continue;
+            }
+        };
+        graphs.push((sort_index, graph));
     }
 
-    graphs.sort_by(|a, b| canonical_template_rank(&a.id).cmp(&canonical_template_rank(&b.id)));
-    Ok(graphs)
+    graphs.sort_by(|(sort_a, graph_a), (sort_b, graph_b)| {
+        definition_sort_key(*sort_a, graph_a.id.as_str())
+            .cmp(&definition_sort_key(*sort_b, graph_b.id.as_str()))
+    });
+    Ok(graphs.into_iter().map(|(_, graph)| graph).collect())
 }
 
 /// Reads and compiles all `{data_dir}/flow-templates/*.json` files via [`TurnRoundFlowEngine`],
-/// sorted deterministically.
+/// ordered by optional `sort_index` then ascending `flow_id`.
 pub async fn list_flow_template_graphs(data_dir: &Path) -> Result<Vec<FlowGraph>, DaemonError> {
     list_flow_template_graphs_from(data_dir, None).await
 }
 
-/// Loads the [`FlowConfigFileDocument`] for a template under `{data_dir}/flow-templates/{id}.json`.
+/// Loads the [`FlowConfigFileDocument`] for a template under `{data_dir}/flow-templates/`.
 pub async fn load_flow_template_config_document(
     data_dir: &Path,
     template_id: &FlowId,
@@ -564,24 +722,23 @@ pub async fn load_flow_template_config_document(
     let safe_id = validate_safe_flow_id(template_id)
         .map_err(map_safe_id_err)?
         .to_owned();
-    let path = flow_template_config_path(data_dir, template_id);
-
-    let raw_json = match tokio::fs::read_to_string(&path).await {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(DaemonError::NotFound(format!(
-                "flow template '{template_id}' not found"
-            )));
-        }
-        Err(err) => return Err(DaemonError::Io(err)),
+    let Some(path) = resolve_existing_flow_template_path(data_dir, template_id).await? else {
+        return Err(DaemonError::NotFound(format!(
+            "flow template '{template_id}' not found"
+        )));
     };
 
+    let raw_json = tokio::fs::read_to_string(&path).await?;
     let config: FlowConfigFile = serde_json::from_str(&raw_json)?;
+    let relative_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map_or_else(|| format!("{safe_id}.json"), str::to_owned);
     Ok(FlowConfigFileDocument {
         flow_id: template_id.clone(),
         is_template: true,
         engine_class: config.engine_class.clone(),
-        file_path: format!("{FLOW_TEMPLATES_SUBDIR}/{safe_id}.json"),
+        file_path: format!("{FLOW_TEMPLATES_SUBDIR}/{relative_name}"),
         config,
         raw_json,
     })
@@ -595,17 +752,14 @@ pub async fn duplicate_flow_template_on_disk(
 ) -> Result<FlowGraph, DaemonError> {
     ensure_flow_templates_seeded(data_dir).await?;
     let _ = validate_safe_flow_id(template_id).map_err(map_safe_id_err)?;
-    let source_path = flow_template_config_path(data_dir, template_id);
-
-    let raw_json = match tokio::fs::read_to_string(&source_path).await {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(DaemonError::NotFound(format!(
-                "flow template '{template_id}' not found"
-            )));
-        }
-        Err(err) => return Err(DaemonError::Io(err)),
+    let Some(source_path) = resolve_existing_flow_template_path(data_dir, template_id).await?
+    else {
+        return Err(DaemonError::NotFound(format!(
+            "flow template '{template_id}' not found"
+        )));
     };
+
+    let raw_json = tokio::fs::read_to_string(&source_path).await?;
 
     let mut config: FlowConfigFile = serde_json::from_str(&raw_json)?;
     let copy_id = FlowId::new(generate_prefixed_ulid("tpl"));
@@ -621,14 +775,20 @@ pub async fn duplicate_flow_template_on_disk(
     Ok(compiled)
 }
 
-/// Deletes `{data_dir}/flow-templates/{id}.json` permanently.
-pub async fn delete_flow_template_on_disk(
+/// Deletes a template file under `{data_dir}/flow-templates/` permanently, seeding first from
+/// `custom_definitions_root` when provided.
+pub async fn delete_flow_template_on_disk_from(
     data_dir: &Path,
     template_id: &FlowId,
+    custom_definitions_root: Option<&Path>,
 ) -> Result<(), DaemonError> {
-    ensure_flow_templates_seeded(data_dir).await?;
+    ensure_flow_templates_seeded_from(data_dir, custom_definitions_root).await?;
     let _ = validate_safe_flow_id(template_id).map_err(map_safe_id_err)?;
-    let path = flow_template_config_path(data_dir, template_id);
+    let Some(path) = resolve_existing_flow_template_path(data_dir, template_id).await? else {
+        return Err(DaemonError::NotFound(format!(
+            "flow template '{template_id}' not found"
+        )));
+    };
     match tokio::fs::remove_file(&path).await {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(DaemonError::NotFound(
@@ -636,6 +796,14 @@ pub async fn delete_flow_template_on_disk(
         )),
         Err(err) => Err(DaemonError::Io(err)),
     }
+}
+
+/// Deletes a template file under `{data_dir}/flow-templates/` permanently.
+pub async fn delete_flow_template_on_disk(
+    data_dir: &Path,
+    template_id: &FlowId,
+) -> Result<(), DaemonError> {
+    delete_flow_template_on_disk_from(data_dir, template_id, None).await
 }
 
 // ─── REST ROUTER & HANDLERS ─────────────────────────────────────────────────
@@ -918,6 +1086,155 @@ mod tests {
             .find(|t| t.id.as_str() == "tpl_software_factory")
             .ok_or("missing tpl_software_factory")?;
         assert!(sf.nodes.iter().any(|n| n.position.x >= 640.0));
+
+        Ok(())
+    }
+
+    fn test_flow_template_json(flow_id: &str, sort_index: Option<u32>) -> serde_json::Value {
+        let mut obj = serde_json::json!({
+            "schema_version": 1,
+            "flow_id": flow_id,
+            "name": format!("Template {flow_id}"),
+            "description": "Flow template for directory-scan ordering test",
+            "is_template": true,
+            "template_badge": null,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": { "node_id": "node-start", "label": "Start", "position": { "x": 20.0, "y": 100.0 } },
+            "end_node": { "node_id": "node-end", "label": "End", "position": { "x": 620.0, "y": 100.0 } },
+            "rounds": [],
+            "turns": [
+                {
+                    "id": "turn_1",
+                    "order_index": 1,
+                    "title": "1 Step",
+                    "description": "Single step",
+                    "output_name": "notes",
+                    "output_kind": "Text"
+                }
+            ],
+            "inputs": [],
+            "agents": [
+                {
+                    "node_id": "node-worker",
+                    "label": "Worker",
+                    "agent_id": null,
+                    "agent_name": "Worker",
+                    "agent_role": "Dev",
+                    "cli_bin": "codex",
+                    "args_template": [],
+                    "prompt_template": "Test",
+                    "output_kind": "Text",
+                    "turn_id": "turn_1",
+                    "position": { "x": 300.0, "y": 100.0 }
+                }
+            ],
+            "loops": [],
+            "connections": [
+                {
+                    "id": "e_start_worker",
+                    "from_node": "node-start",
+                    "from_port": "out",
+                    "to_node": "node-worker",
+                    "to_port": "prompt",
+                    "kind": "Forward",
+                    "interaction": "OutputHandoff"
+                }
+            ]
+        });
+        if let Some(idx) = sort_index {
+            obj["sort_index"] = serde_json::json!(idx);
+        }
+        obj
+    }
+
+    #[tokio::test]
+    async fn flow_templates_order_by_sort_index_then_id_and_preserve_sort_index_on_seed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let defs = TempDir::new()?;
+        let data_dir = TempDir::new()?;
+        let defs_flows = defs.path().join("flows");
+        tokio::fs::create_dir_all(&defs_flows).await?;
+
+        for (id, sort_index) in [
+            ("tpl_no_idx", None),
+            ("tpl_z_first", Some(1)),
+            ("tpl_b_tie", Some(2)),
+            ("tpl_a_tie", Some(2)),
+        ] {
+            tokio::fs::write(
+                defs_flows.join(format!("{id}.json")),
+                serde_json::to_string_pretty(&test_flow_template_json(id, sort_index))?,
+            )
+            .await?;
+        }
+
+        let listed = list_flow_template_graphs_from(data_dir.path(), Some(defs.path())).await?;
+        let ids: Vec<&str> = listed.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, vec!["tpl_z_first", "tpl_a_tie", "tpl_b_tie", "tpl_no_idx"]);
+
+        let seeded_raw = tokio::fs::read_to_string(flow_template_config_path(
+            data_dir.path(),
+            &FlowId::from("tpl_z_first"),
+        ))
+        .await?;
+        let seeded_cfg: FlowConfigFile = serde_json::from_str(&seeded_raw)?;
+        assert_eq!(seeded_cfg.sort_index, Some(1));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dropped_flow_template_in_definitions_or_data_dir_appears_after_restart_without_restoring_deleted()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let defs = TempDir::new()?;
+        let data_dir = TempDir::new()?;
+        let defs_flows = defs.path().join("flows");
+        tokio::fs::create_dir_all(&defs_flows).await?;
+
+        for (id, sort_index) in [("tpl_one", Some(10)), ("tpl_two", Some(20))] {
+            tokio::fs::write(
+                defs_flows.join(format!("{id}.json")),
+                serde_json::to_string_pretty(&test_flow_template_json(id, sort_index))?,
+            )
+            .await?;
+        }
+
+        // Boot 1: seeds tpl_one and tpl_two.
+        let boot1 = list_flow_template_graphs_from(data_dir.path(), Some(defs.path())).await?;
+        assert_eq!(
+            boot1.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(),
+            vec!["tpl_one", "tpl_two"]
+        );
+
+        // User deletes tpl_two.
+        delete_flow_template_on_disk_from(
+            data_dir.path(),
+            &FlowId::from("tpl_two"),
+            Some(defs.path()),
+        )
+        .await?;
+
+        // Drop a new template into definitions/flows and another into {data_dir}/flow-templates.
+        tokio::fs::write(
+            defs_flows.join("tpl_from_defs.json"),
+            serde_json::to_string_pretty(&test_flow_template_json("tpl_from_defs", Some(0)))?,
+        )
+        .await?;
+        tokio::fs::write(
+            data_dir
+                .path()
+                .join(FLOW_TEMPLATES_SUBDIR)
+                .join("custom_filename.json"),
+            serde_json::to_string_pretty(&test_flow_template_json("tpl_from_data", Some(1)))?,
+        )
+        .await?;
+
+        // Boot 2 (restart): both dropped templates appear in sort_index order; deleted tpl_two stays deleted.
+        let boot2 = list_flow_template_graphs_from(data_dir.path(), Some(defs.path())).await?;
+        assert_eq!(
+            boot2.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(),
+            vec!["tpl_from_defs", "tpl_from_data", "tpl_one"]
+        );
 
         Ok(())
     }

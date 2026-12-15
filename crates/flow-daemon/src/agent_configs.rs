@@ -20,7 +20,7 @@ use flow_contracts::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ContractError, ExecuteHarnessCommandRequest,
     ExecuteHarnessCommandResponse, FieldValidationError, FlowConfigFile, FlowEngineBackend,
-    FlowGraph, FlowId, HarnessClassDescriptor, OutputContract, now_utc_ms,
+    FlowGraph, HarnessClassDescriptor, OutputContract, now_utc_ms,
 };
 use flow_engine::TurnRoundFlowEngine;
 use flow_harnesses::{all_harness_descriptors, harness_backend_for};
@@ -29,20 +29,14 @@ use tokio::io::AsyncWriteExt;
 use crate::{
     db::DaemonDb,
     definitions::{
-        detect_secret_pattern, load_agent_definition_entries_from, load_flow_definition_entries_from,
+        definition_sort_key, detect_secret_pattern, load_agent_definition_entries_from,
+        load_flow_definition_entries_from,
     },
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
 };
 
 const AGENTS_SUBDIR: &str = "agents";
-
-const CANONICAL_FLOW_TEMPLATE_ORDER: [&str; 4] = [
-    "tpl_software_factory",
-    "tpl_nano_banana_studio",
-    "tpl_code_qa_loop",
-    "tpl_direct_cli_harness",
-];
 
 // ─── AGENT CONFIG FILE STORE ────────────────────────────────────────────────
 
@@ -497,26 +491,16 @@ pub async fn load_agent_config_document(
 
 // ─── EXTERNAL DEFINITION LOADERS (AGENTS & FLOW TEMPLATES) ─────────────────
 
-fn agent_sort_key(agent_id: &AgentId) -> (u8, &str) {
-    let raw = agent_id.as_str();
-    let group = if raw.starts_with("agt_cli_") {
-        0
-    } else if raw.starts_with("agt_starter_") {
-        1
-    } else {
-        2
-    };
-    (group, raw)
-}
-
 /// Loads all pre-configured global agents from an explicit `custom_definitions_root`
-/// (or resolved definitions root / embedded fallback), placing `agt_cli_*` raw CLI harness
-/// agents before `agt_starter_*` role presets.
+/// (or resolved definitions root / embedded fallback) as `(config, profile)` pairs,
+/// ordered by optional `sort_index` then ascending `agent_id`.
 #[must_use]
-pub fn preconfigured_agent_profiles_from(custom_definitions_root: Option<&Path>) -> Vec<AgentProfile> {
+pub fn preconfigured_agent_configs_from(
+    custom_definitions_root: Option<&Path>,
+) -> Vec<(AgentConfigFile, AgentProfile)> {
     let ts_ms = now_utc_ms();
     let entries = load_agent_definition_entries_from(custom_definitions_root);
-    let mut profiles = Vec::with_capacity(entries.len());
+    let mut loaded: Vec<(AgentConfigFile, AgentProfile)> = Vec::with_capacity(entries.len());
 
     for (file_name, raw_json) in entries {
         if let Some(pattern) = detect_secret_pattern(&raw_json) {
@@ -535,19 +519,33 @@ pub fn preconfigured_agent_profiles_from(custom_definitions_root: Option<&Path>)
             }
         };
         match agent_profile_from_config_file(&cfg, ts_ms) {
-            Ok(profile) => profiles.push(profile),
+            Ok(profile) => loaded.push((cfg, profile)),
             Err(err) => {
                 tracing::warn!(file = %file_name, error = %err, "invalid agent definition json");
             }
         }
     }
 
-    profiles.sort_by(|a, b| agent_sort_key(&a.id).cmp(&agent_sort_key(&b.id)));
-    profiles
+    loaded.sort_by(|(cfg_a, prof_a), (cfg_b, prof_b)| {
+        definition_sort_key(cfg_a.sort_index, prof_a.id.as_str())
+            .cmp(&definition_sort_key(cfg_b.sort_index, prof_b.id.as_str()))
+    });
+    loaded
+}
+
+/// Loads all pre-configured global agents from an explicit `custom_definitions_root`
+/// (or resolved definitions root / embedded fallback), ordered by optional `sort_index`
+/// then ascending `agent_id`.
+#[must_use]
+pub fn preconfigured_agent_profiles_from(custom_definitions_root: Option<&Path>) -> Vec<AgentProfile> {
+    preconfigured_agent_configs_from(custom_definitions_root)
+        .into_iter()
+        .map(|(_, profile)| profile)
+        .collect()
 }
 
 /// Loads all pre-configured global agents from `definitions/agents/*.json` (or embedded fallback),
-/// placing `agt_cli_*` raw CLI harness agents before `agt_starter_*` role presets.
+/// ordered by optional `sort_index` then ascending `agent_id`.
 #[must_use]
 pub fn preconfigured_agent_profiles() -> Vec<AgentProfile> {
     preconfigured_agent_profiles_from(None)
@@ -581,13 +579,14 @@ pub async fn sync_disk_agents_into_db(db: &DaemonDb, data_dir: &Path) -> Result<
         if name_str.starts_with('.') {
             continue;
         }
-        if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
+        if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("json") {
             paths.push(path);
         }
     }
     paths.sort();
 
     let ts_ms = now_utc_ms();
+    let mut parsed_profiles: Vec<(Option<u32>, AgentProfile)> = Vec::new();
     for path in paths {
         let Ok(raw_json) = tokio::fs::read_to_string(&path).await else {
             continue;
@@ -607,6 +606,15 @@ pub async fn sync_disk_agents_into_db(db: &DaemonDb, data_dir: &Path) -> Result<
             tracing::warn!(path = %path.display(), "ignoring invalid agent config file");
             continue;
         };
+        parsed_profiles.push((cfg.sort_index, profile));
+    }
+
+    parsed_profiles.sort_by(|(sort_a, prof_a), (sort_b, prof_b)| {
+        definition_sort_key(*sort_a, prof_a.id.as_str())
+            .cmp(&definition_sort_key(*sort_b, prof_b.id.as_str()))
+    });
+
+    for (_, profile) in parsed_profiles {
         let id_str = profile.id.as_str().to_owned();
         let name_lower = profile.name.to_lowercase();
         if !existing_ids.contains(&id_str) && !existing_names_lower.contains(&name_lower) {
@@ -645,7 +653,7 @@ pub async fn seed_preconfigured_agents_from_dir(
         existing_names_lower.insert(agent.name.to_lowercase());
     }
 
-    for preset in preconfigured_agent_profiles_from(custom_definitions_root) {
+    for (mut cfg, preset) in preconfigured_agent_configs_from(custom_definitions_root) {
         let id_str = preset.id.as_str().to_owned();
         let name_lower = preset.name.to_lowercase();
 
@@ -657,7 +665,21 @@ pub async fn seed_preconfigured_agents_from_dir(
             if inserted {
                 existing_ids.insert(id_str);
                 existing_names_lower.insert(name_lower);
-                let _ = sync_agent_config_file_on_disk(data_dir, &preset).await?;
+                if backing_kind_for_profile(&preset) == AgentBackingKind::ConfigFile {
+                    let path = agent_config_path(data_dir, &preset.id);
+                    if !path.exists() {
+                        if cfg.capabilities.is_empty() {
+                            cfg.capabilities = harness_backend_for(cfg.provider).capabilities();
+                        }
+                        cfg.backing_kind = Some(AgentBackingKind::ConfigFile);
+                        let pretty = serde_json::to_string_pretty(&cfg).map_err(|err| {
+                            std::io::Error::new(std::io::ErrorKind::InvalidData, err)
+                        })?;
+                        atomic_write_json(&path, &format!("{pretty}\n")).await?;
+                    }
+                } else {
+                    let _ = sync_agent_config_file_on_disk(data_dir, &preset).await?;
+                }
             }
         } else if let Some(existing_profile) = existing.iter().find(|agent| agent.id == preset.id)
             && backing_kind_for_profile(existing_profile) == AgentBackingKind::ConfigFile
@@ -677,23 +699,16 @@ pub async fn seed_preconfigured_agents(db: &DaemonDb, data_dir: &Path) -> Result
     seed_preconfigured_agents_from_dir(db, data_dir, None).await
 }
 
-fn canonical_flow_template_rank(flow_id: &FlowId) -> (usize, &str) {
-    let rank = CANONICAL_FLOW_TEMPLATE_ORDER
-        .iter()
-        .position(|candidate| *candidate == flow_id.as_str())
-        .unwrap_or(CANONICAL_FLOW_TEMPLATE_ORDER.len());
-    (rank, flow_id.as_str())
-}
-
-/// Loads all pre-configured flow graph templates from an explicit `custom_definitions_root`
-/// (or default definitions root / embedded fallback) and compiles them via [`TurnRoundFlowEngine`].
+/// Loads and compiles all pre-configured flow templates from an explicit `custom_definitions_root`
+/// (or default definitions root / embedded fallback) via [`TurnRoundFlowEngine`], returning
+/// `(normalized_config, compiled_graph)` pairs ordered by optional `sort_index` then `flow_id`.
 #[must_use]
-pub fn preconfigured_flow_graph_templates_from(
+pub fn preconfigured_flow_template_configs_from(
     custom_definitions_root: Option<&Path>,
-) -> Vec<FlowGraph> {
+) -> Vec<(FlowConfigFile, FlowGraph)> {
     let engine = TurnRoundFlowEngine;
     let entries = load_flow_definition_entries_from(custom_definitions_root);
-    let mut templates = Vec::with_capacity(entries.len());
+    let mut templates: Vec<(FlowConfigFile, FlowGraph)> = Vec::with_capacity(entries.len());
 
     for (file_name, raw_json) in entries {
         if let Some(pattern) = detect_secret_pattern(&raw_json) {
@@ -713,15 +728,35 @@ pub fn preconfigured_flow_graph_templates_from(
         };
         config.is_template = true;
         match engine.compile_config_to_graph(&config) {
-            Ok(graph) => templates.push(graph),
+            Ok(graph) => {
+                let mut normalized = engine.extract_config_file(&graph, true);
+                normalized.sort_index = config.sort_index;
+                normalized.settings = config.settings;
+                templates.push((normalized, graph));
+            }
             Err(err) => {
                 tracing::warn!(file = %file_name, error = %err, "failed to compile flow template json");
             }
         }
     }
 
-    templates.sort_by(|a, b| canonical_flow_template_rank(&a.id).cmp(&canonical_flow_template_rank(&b.id)));
+    templates.sort_by(|(cfg_a, graph_a), (cfg_b, graph_b)| {
+        definition_sort_key(cfg_a.sort_index, graph_a.id.as_str())
+            .cmp(&definition_sort_key(cfg_b.sort_index, graph_b.id.as_str()))
+    });
     templates
+}
+
+/// Loads all pre-configured flow graph templates from an explicit `custom_definitions_root`
+/// (or default definitions root / embedded fallback) and compiles them via [`TurnRoundFlowEngine`].
+#[must_use]
+pub fn preconfigured_flow_graph_templates_from(
+    custom_definitions_root: Option<&Path>,
+) -> Vec<FlowGraph> {
+    preconfigured_flow_template_configs_from(custom_definitions_root)
+        .into_iter()
+        .map(|(_, graph)| graph)
+        .collect()
 }
 
 /// Loads all pre-configured flow graph templates from `definitions/flows/*.json` (or embedded
@@ -1124,6 +1159,202 @@ mod tests {
         delete_agent_config_file_on_disk(tmp.path(), &artist_agent.id).await?;
         assert!(!agent_config_path(tmp.path(), &artist_agent.id).exists());
 
+        Ok(())
+    }
+
+    fn test_agent_json(agent_id: &str, name: &str, sort_index: Option<u32>) -> serde_json::Value {
+        let mut obj = serde_json::json!({
+            "schema_version": 1,
+            "agent_id": agent_id,
+            "name": name,
+            "role": "Test Role",
+            "category": "Dev",
+            "backing_kind": "ConfigFile",
+            "harness_class": "CodexHarness",
+            "provider": "Codex",
+            "model": "gpt-5.4",
+            "effort": "High",
+            "system_prompt": "Test system prompt.",
+            "main_prompt": "Run {{brief}}",
+            "output_contract": { "kind": "text", "expected_files": [] },
+            "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] },
+            "fallback_models": [],
+            "fallback_when_judging": false,
+            "capabilities": ["slash-commands"],
+            "budgets": { "timeout_secs": 120, "max_turns": 4, "max_consults": 1 },
+            "icon_glyph": "TS",
+            "icon_color": "#38bdf8"
+        });
+        if let Some(idx) = sort_index {
+            obj["sort_index"] = serde_json::json!(idx);
+        }
+        obj
+    }
+
+    fn test_flow_json(flow_id: &str, sort_index: Option<u32>) -> serde_json::Value {
+        let mut obj = serde_json::json!({
+            "schema_version": 1,
+            "flow_id": flow_id,
+            "name": format!("Flow {flow_id}"),
+            "description": "Test flow template",
+            "is_template": true,
+            "template_badge": null,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": { "node_id": "node-start", "label": "Start", "position": { "x": 20.0, "y": 100.0 } },
+            "end_node": { "node_id": "node-end", "label": "End", "position": { "x": 620.0, "y": 100.0 } },
+            "rounds": [],
+            "turns": [
+                {
+                    "id": "turn_1",
+                    "order_index": 1,
+                    "title": "1 Step",
+                    "description": "Single step",
+                    "output_name": "notes",
+                    "output_kind": "Text"
+                }
+            ],
+            "inputs": [],
+            "agents": [
+                {
+                    "node_id": "node-worker",
+                    "label": "Worker",
+                    "agent_id": null,
+                    "agent_name": "Worker",
+                    "agent_role": "Dev",
+                    "cli_bin": "codex",
+                    "args_template": [],
+                    "prompt_template": "Test",
+                    "output_kind": "Text",
+                    "turn_id": "turn_1",
+                    "position": { "x": 300.0, "y": 100.0 }
+                }
+            ],
+            "loops": [],
+            "connections": [
+                {
+                    "id": "e_start_worker",
+                    "from_node": "node-start",
+                    "from_port": "out",
+                    "to_node": "node-worker",
+                    "to_port": "prompt",
+                    "kind": "Forward",
+                    "interaction": "OutputHandoff"
+                }
+            ]
+        });
+        if let Some(idx) = sort_index {
+            obj["sort_index"] = serde_json::json!(idx);
+        }
+        obj
+    }
+
+    #[test]
+    fn preconfigured_agents_and_flows_order_by_sort_index_then_id()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let defs = TempDir::new()?;
+        let agents_dir = defs.path().join("agents");
+        let flows_dir = defs.path().join("flows");
+        std::fs::create_dir_all(&agents_dir)?;
+        std::fs::create_dir_all(&flows_dir)?;
+
+        for (id, name, sort_index) in [
+            ("agt_m_none", "Agent M", None),
+            ("agt_z_first", "Agent Z", Some(1)),
+            ("agt_tie_b", "Agent Tie B", Some(2)),
+            ("agt_b_none", "Agent B", None),
+            ("agt_tie_a", "Agent Tie A", Some(2)),
+        ] {
+            std::fs::write(
+                agents_dir.join(format!("{id}.json")),
+                serde_json::to_string_pretty(&test_agent_json(id, name, sort_index))?,
+            )?;
+        }
+
+        let agent_ids: Vec<String> = preconfigured_agent_profiles_from(Some(defs.path()))
+            .into_iter()
+            .map(|a| a.id.as_str().to_owned())
+            .collect();
+        assert_eq!(
+            agent_ids,
+            vec!["agt_z_first", "agt_tie_a", "agt_tie_b", "agt_b_none", "agt_m_none"]
+        );
+
+        for (id, sort_index) in [
+            ("tpl_c_none", None),
+            ("tpl_z_first", Some(0)),
+            ("tpl_b_tie", Some(5)),
+            ("tpl_0_none", None),
+            ("tpl_a_tie", Some(5)),
+        ] {
+            std::fs::write(
+                flows_dir.join(format!("{id}.json")),
+                serde_json::to_string_pretty(&test_flow_json(id, sort_index))?,
+            )?;
+        }
+
+        let flow_ids: Vec<String> = preconfigured_flow_graph_templates_from(Some(defs.path()))
+            .into_iter()
+            .map(|f| f.id.as_str().to_owned())
+            .collect();
+        assert_eq!(
+            flow_ids,
+            vec!["tpl_z_first", "tpl_a_tie", "tpl_b_tie", "tpl_0_none", "tpl_c_none"]
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dropped_agent_in_definitions_or_data_dir_appears_after_restart()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let defs = TempDir::new()?;
+        let data_dir = TempDir::new()?;
+        let defs_agents = defs.path().join("agents");
+        std::fs::create_dir_all(&defs_agents)?;
+        std::fs::write(
+            defs_agents.join("agt_initial.json"),
+            serde_json::to_string_pretty(&test_agent_json("agt_initial", "Initial Agent", Some(1)))?,
+        )?;
+
+        // Boot 1
+        let db1 = DaemonDb::connect(data_dir.path()).await?;
+        seed_preconfigured_agents_from_dir(&db1, data_dir.path(), Some(defs.path())).await?;
+        let boot1_agents = db1.list_agents(None).await?;
+        assert_eq!(boot1_agents.len(), 1);
+        db1.pool().close().await;
+
+        // Drop one new agent into definitions/agents and one into {data_dir}/agents
+        std::fs::write(
+            defs_agents.join("agt_dropped_def.json"),
+            serde_json::to_string_pretty(&test_agent_json(
+                "agt_dropped_def",
+                "Dropped Def Agent",
+                Some(2),
+            ))?,
+        )?;
+        std::fs::write(
+            data_dir.path().join("agents").join("agt_dropped_data.json"),
+            serde_json::to_string_pretty(&test_agent_json(
+                "agt_dropped_data",
+                "Dropped Data Agent",
+                Some(3),
+            ))?,
+        )?;
+
+        // Boot 2 (restart on same data_dir)
+        let db2 = DaemonDb::connect(data_dir.path()).await?;
+        seed_preconfigured_agents_from_dir(&db2, data_dir.path(), Some(defs.path())).await?;
+        let boot2_ids: HashSet<String> = db2
+            .list_agents(None)
+            .await?
+            .into_iter()
+            .map(|a| a.id.as_str().to_owned())
+            .collect();
+        assert!(boot2_ids.contains("agt_initial"));
+        assert!(boot2_ids.contains("agt_dropped_def"));
+        assert!(boot2_ids.contains("agt_dropped_data"));
+
+        db2.pool().close().await;
         Ok(())
     }
 }
