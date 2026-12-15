@@ -5,6 +5,8 @@ import type {
   AgentConfigFileDocument,
   AgentId,
   AgentProfile,
+  BrowseDirectoryResponse,
+  CheckDirectoryResponse,
   CreateAgentProfileRequest,
   EffortId,
   HarnessCommandReport,
@@ -18,13 +20,19 @@ import type {
 } from '@prometheon/contracts';
 import {
   Spec002ApiError,
+  createSpec003ApiClient,
+  createWorkerApiClient,
   exportAgentProfileJson,
   mapApiErrorsToFields,
   parseAndValidateAgentConfigJson,
   useAgentRosterStore,
   useNavigationStore,
 } from '@prometheon/domain';
-import type { HarnessConfigApiClient } from '@prometheon/domain';
+import type {
+  HarnessConfigApiClient,
+  WorkerApiClient,
+} from '@prometheon/domain';
+import { resolveApiBaseUrl } from '../origin';
 import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
   AgentCard,
@@ -49,11 +57,13 @@ import {
   LayoutGrid,
   List,
   RefreshCw,
+  SlidersHorizontal,
   Sparkles,
   Terminal,
   Upload,
   X,
 } from 'lucide-react';
+import { RuntimeSettingsDrawer } from './RuntimeSettingsDrawer';
 import { extractSubmissionError } from './shared';
 
 export type AgentScopeFilter = 'all' | 'global' | 'project';
@@ -88,6 +98,10 @@ export interface AgentsTabProps {
   readonly onLoadStarterAgents?: (() => void | Promise<void>) | undefined;
   readonly onOpenHarness?: ((harnessId: HarnessId) => void) | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly workerClient?: WorkerApiClient | undefined;
+  readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
+  readonly onCheckDirectory?: ((path: string) => Promise<CheckDirectoryResponse>) | undefined;
+  readonly onCreateDirectory?: ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>) | undefined;
 }
 
 type EditorState =
@@ -451,7 +465,22 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onLoadStarterAgents,
     onOpenHarness,
     harnessClient,
+    workerClient,
+    onBrowseDirectory,
+    onCheckDirectory,
+    onCreateDirectory,
   } = props;
+
+  const resolvedWorkerClient = useMemo<WorkerApiClient>(
+    () => workerClient ?? createWorkerApiClient(resolveApiBaseUrl()),
+    [workerClient],
+  );
+  const fallbackFsClient = useMemo(
+    () => createSpec003ApiClient(resolveApiBaseUrl()),
+    [],
+  );
+  const [isRuntimeSettingsOpen, setIsRuntimeSettingsOpen] =
+    useState<boolean>(false);
 
   const [scopeFilter, setScopeFilter] = useState<AgentScopeFilter>('all');
   const [categoryFilter, setCategoryFilter] =
@@ -1387,6 +1416,15 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           <span>Import agent JSON</span>
           <Upload aria-hidden="true" />
         </DropdownMenuItem>
+        <DropdownMenuItem
+          testId="agents-runtime-settings-button"
+          onSelect={(): void => {
+            setIsRuntimeSettingsOpen(true);
+          }}
+        >
+          <span>Runtime settings</span>
+          <SlidersHorizontal aria-hidden="true" />
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
           testId="agents-show-archived"
@@ -1699,6 +1737,11 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                               key={agent.id}
                               agent={agent}
                               harnesses={resolvedHarnesses}
+                              avatarUrl={
+                                agent.ui_meta?.avatar_file
+                                  ? resolvedWorkerClient.agentAvatarUrl(agent.id)
+                                  : undefined
+                              }
                               viewMode={viewMode}
                               showCategory={false}
                               scopeLabel={
@@ -2000,6 +2043,15 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           </div>
         </div>
       ) : null}
+      <RuntimeSettingsDrawer
+        isOpen={isRuntimeSettingsOpen}
+        onClose={(): void => { setIsRuntimeSettingsOpen(false); }}
+        harnesses={resolvedHarnesses}
+        workerClient={resolvedWorkerClient}
+        onBrowseDirectory={onBrowseDirectory ?? ((p, h) => fallbackFsClient.browseDirectory(p, h))}
+        onCheckDirectory={onCheckDirectory ?? ((p) => fallbackFsClient.checkDirectory(p))}
+        onCreateDirectory={onCreateDirectory ?? ((parent, name) => fallbackFsClient.createDirectory({ parent_path: parent, name }))}
+      />
     </section>
   );
 }

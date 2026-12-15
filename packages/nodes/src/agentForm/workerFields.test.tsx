@@ -1,0 +1,279 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type {
+  AgentId,
+  AgentProfile,
+  CreateAgentProfileRequest,
+  HarnessCapabilities,
+  HarnessOverview,
+  UpdateAgentProfileRequest,
+} from '@prometheon/contracts';
+import { AgentCard } from '../AgentCard';
+import { AgentProfileForm } from '../AgentProfileForm';
+
+const EMPTY_CAPS: HarnessCapabilities = {
+  structured_stream: true,
+  system_prompt: true,
+  resume: true,
+  fork: false,
+  reasoning_stream: false,
+  mcp: false,
+  sub_agents: false,
+  plan_windows: false,
+  list_models: false,
+  asset_generation: false,
+};
+
+const HARNESSES: readonly HarnessOverview[] = [
+  {
+    descriptor: {
+      harness_id: 'ClaudeCode',
+      harness_class: 'ClaudeCodeHarness',
+      display_name: 'Claude Code',
+      binary_name: 'claude',
+      capabilities: EMPTY_CAPS,
+      commands: [],
+      models: [
+        {
+          id: 'claude-sonnet-4-6',
+          label: 'Claude Sonnet 4.6',
+          efforts: ['Low', 'Medium', 'High'],
+        },
+      ],
+    },
+    detection: {
+      harness_id: 'ClaudeCode',
+      installed: true,
+      version: '2.1.12',
+      resolved_path: '/usr/local/bin/claude',
+      login: 'unknown',
+    },
+  },
+];
+
+function makeAgent(overrides: Partial<AgentProfile> = {}): AgentProfile {
+  return {
+    id: 'agt_worker_01',
+    project_id: null,
+    name: 'Data Analyst',
+    role: 'Extracts typed metrics',
+    avatar_cas_hash: null,
+    runtime: {
+      runtime_kind: 'cli_harness',
+      provider: 'ClaudeCode',
+      model: 'claude-sonnet-4-6',
+      effort: 'Medium',
+      system_prompt: 'Be concise.',
+      main_prompt: '{{brief}}',
+      tools: {
+        read: true,
+        edit: false,
+        shell: false,
+        web: false,
+        library_item_ids: [],
+      },
+    },
+    output_contract: {
+      kind: 'data',
+      json_schema: null,
+      fields: [
+        {
+          name: 'score',
+          field_type: 'number',
+          required: true,
+          description: 'Quality score',
+        },
+      ],
+    },
+    budgets: { timeout_secs: 300, max_turns: 10, max_consults: 2 },
+    ui_meta: {
+      category: 'Research',
+      archived: false,
+      icon_glyph: null,
+      icon_color: 'blue',
+      brain_write: false,
+      stop_on_repeat: true,
+      fallback_models: [],
+      fallback_when_judging: false,
+      quota_windows: [],
+      context_mode: 'fresh',
+      env_names: ['NODE_ENV'],
+      avatar_file: null,
+    },
+    created_at_utc_ms: 1700000000000,
+    updated_at_utc_ms: 1700000000000,
+    ...overrides,
+  };
+}
+
+describe('WORKER-03 agent profile v2 fields & avatar (1440x900)', () => {
+  beforeEach(() => {
+    Object.defineProperty(window, 'innerWidth', { writable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { writable: true, value: 900 });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('maps 409/422 server errors inline for name, env_names[0], and output_contract.fields[0]', () => {
+    const agent = makeAgent();
+    render(
+      <AgentProfileForm
+        initialAgent={agent}
+        harnesses={HARNESSES}
+        existingAgents={[agent]}
+        serverErrors={{
+          name: '409: Agent name already exists',
+          'env_names[0]': '422: Invalid environment variable name',
+          'output_contract.fields[0].name': '422: Reserved data field name',
+          'output_contract.fields[0].description': '422: Must be a single line',
+        }}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('409: Agent name already exists')).toBeDefined();
+    expect(screen.getByText('422: Invalid environment variable name')).toBeDefined();
+    expect(screen.getByText('422: Reserved data field name')).toBeDefined();
+    expect(screen.getByText('422: Must be a single line')).toBeDefined();
+    expect(screen.queryByTestId('agent-form-error-banner')).toBeNull();
+  });
+
+  it('enforces names-only env_names chips with zero password/value inputs, edits context_mode & Data fields', () => {
+    const agent = makeAgent();
+    const onSubmit =
+      vi.fn<(payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void>();
+
+    const { container } = render(
+      <AgentProfileForm
+        initialAgent={agent}
+        harnesses={HARNESSES}
+        existingAgents={[agent]}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    // HC2: Zero password inputs in the entire form.
+    expect(container.querySelectorAll('input[type="password"]').length).toBe(0);
+
+    // Reject KEY=value and case-insensitive duplicates; accept valid name.
+    const envInput = screen.getByTestId('agent-env-name-input');
+    fireEvent.change(envInput, { target: { value: 'SECRET=123' } });
+    fireEvent.click(screen.getByTestId('agent-env-name-add-btn'));
+    expect(screen.getByText(/variable name only/i)).toBeDefined();
+
+    fireEvent.change(envInput, { target: { value: 'node_env' } });
+    fireEvent.click(screen.getByTestId('agent-env-name-add-btn'));
+    expect(screen.getByText(/already listed/i)).toBeDefined();
+
+    fireEvent.change(envInput, { target: { value: 'RUST_LOG' } });
+    fireEvent.click(screen.getByTestId('agent-env-name-add-btn'));
+    expect(screen.getByTestId('env-name-chip-RUST_LOG')).toBeDefined();
+
+    // Switch context_mode to resume and add a second data field.
+    fireEvent.click(screen.getByTestId('agent-context-mode-resume'));
+    fireEvent.click(screen.getByTestId('data-field-add-btn'));
+    fireEvent.change(screen.getByTestId('data-field-name-1'), {
+      target: { value: 'passed' },
+    });
+    fireEvent.change(screen.getByTestId('data-field-type-1'), {
+      target: { value: 'yes_no' },
+    });
+    fireEvent.change(screen.getByTestId('data-field-description-1'), {
+      target: { value: 'Whether checks passed' },
+    });
+
+    fireEvent.submit(screen.getByTestId('agent-profile-form'));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const submitted = onSubmit.mock.calls[0]?.[0];
+    expect(submitted?.ui_meta?.context_mode).toBe('resume');
+    expect(submitted?.ui_meta?.env_names).toEqual(['NODE_ENV', 'RUST_LOG']);
+    expect(submitted?.output_contract).toEqual({
+      kind: 'data',
+      json_schema: null,
+      fields: [
+        {
+          name: 'score',
+          field_type: 'number',
+          required: true,
+          description: 'Quality score',
+        },
+        {
+          name: 'passed',
+          field_type: 'yes_no',
+          required: true,
+          description: 'Whether checks passed',
+        },
+      ],
+    });
+  });
+
+  it('uploads and removes avatar picture in form and falls back to identicon on AgentCard', async () => {
+    const baseAgent = makeAgent();
+    const baseUiMeta = baseAgent.ui_meta;
+    if (baseUiMeta === undefined || baseUiMeta === null) {
+      throw new Error('Expected ui_meta on baseAgent fixture');
+    }
+    const withAvatar = makeAgent({
+      ui_meta: {
+        ...baseUiMeta,
+        avatar_file: 'agt_worker_01.avatar.png',
+      },
+    });
+    const onUploadAvatar = vi
+      .fn<(id: AgentId, file: File) => Promise<AgentProfile>>()
+      .mockResolvedValue(withAvatar);
+    const onDeleteAvatar = vi
+      .fn<(id: AgentId) => Promise<void>>()
+      .mockResolvedValue(undefined);
+
+    render(
+      <AgentProfileForm
+        initialAgent={baseAgent}
+        harnesses={HARNESSES}
+        existingAgents={[baseAgent]}
+        onUploadAvatar={onUploadAvatar}
+        onDeleteAvatar={onDeleteAvatar}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'pic.png', {
+      type: 'image/png',
+    });
+    fireEvent.change(screen.getByTestId('agent-avatar-file-input'), {
+      target: { files: [pngFile] },
+    });
+
+    await waitFor(() => {
+      expect(onUploadAvatar).toHaveBeenCalledWith('agt_worker_01', pngFile);
+    });
+    const previewImg = screen.getByTestId('agent-identity-icon-preview');
+    expect(previewImg.tagName).toBe('IMG');
+    expect(previewImg.getAttribute('src')).toContain('/api/agents/agt_worker_01/avatar');
+
+    fireEvent.click(screen.getByTestId('agent-avatar-remove-btn'));
+    await waitFor(() => {
+      expect(onDeleteAvatar).toHaveBeenCalledWith('agt_worker_01');
+    });
+    expect(screen.getByTestId('agent-identity-icon-preview').tagName).not.toBe('IMG');
+
+    // AgentCard: shows <img> when ui_meta.avatar_file is set, falls back to identicon on error or when unset.
+    cleanup();
+    const { rerender } = render(<AgentCard agent={withAvatar} harnesses={HARNESSES} />);
+    const cardAvatar = screen.getByTestId('agent-avatar-agt_worker_01');
+    expect(cardAvatar.tagName).toBe('IMG');
+    expect(cardAvatar.getAttribute('src')).toBe('/api/agents/agt_worker_01/avatar');
+
+    fireEvent.error(cardAvatar);
+    expect(screen.getByTestId('agent-avatar-agt_worker_01').tagName).not.toBe('IMG');
+
+    rerender(<AgentCard agent={baseAgent} harnesses={HARNESSES} />);
+    expect(screen.getByTestId('agent-avatar-agt_worker_01').tagName).not.toBe('IMG');
+  });
+});

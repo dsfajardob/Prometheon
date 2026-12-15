@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import type {
   AgentConfigFileDocument,
+  AgentId,
   AgentProfile,
   CreateAgentProfileRequest,
   EffortId,
@@ -27,11 +28,11 @@ import { joinClassNames } from './classNames';
 import {
   COMMAND_PREVIEW_DEBOUNCE_MS,
   INITIAL_COMMAND_PREVIEW_STATE,
-  KNOWN_INLINE_ERROR_FIELDS,
   buildSubmissionPayload,
   classifyCommandPreviewError,
   createInitialFormValues,
   getEffectiveModel,
+  isKnownInlineErrorField,
   validateFormValues,
 } from './agentForm/helpers';
 import type { CommandPreviewState } from './agentForm/helpers';
@@ -72,6 +73,13 @@ export interface AgentProfileFormProps {
   ) => void | Promise<void>;
   readonly onCancel: () => void;
   readonly onDelete?: ((agent: AgentProfile) => void) | undefined;
+  readonly resolveAvatarUrl?: ((agentId: AgentId) => string) | undefined;
+  readonly onUploadAvatar?:
+    | ((agentId: AgentId, file: File) => Promise<AgentProfile | null | void>)
+    | undefined;
+  readonly onDeleteAvatar?:
+    | ((agentId: AgentId) => Promise<boolean | void>)
+    | undefined;
   readonly onExecuteHarnessCommand?:
     | ((
         harnessId: HarnessId,
@@ -105,6 +113,9 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     onSubmit,
     onCancel,
     onDelete,
+    resolveAvatarUrl,
+    onUploadAvatar,
+    onDeleteAvatar,
     onExecuteHarnessCommand,
     onPreviewHarnessInvocation,
     configDocument,
@@ -135,6 +146,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
   // Rich editor UI state
   const [isPicturePickerOpen, setIsPicturePickerOpen] = useState<boolean>(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState<boolean>(false);
+  const [avatarRevision, setAvatarRevision] = useState<number>(0);
   const [isAddingFallback, setIsAddingFallback] = useState<boolean>(false);
   const [customFallbackInput, setCustomFallbackInput] = useState<string>('');
   const [isPromptLabOpen, setIsPromptLabOpen] = useState<boolean>(false);
@@ -189,6 +202,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     setValues(createInitialFormValues(initialAgent, projectId, harnesses));
     setLocalErrors({});
     setIsPicturePickerOpen(false);
+    setUploadingAvatar(false);
+    setAvatarRevision(0);
     setIsAddingFallback(false);
     setIsPromptLabOpen(false);
     setIsBuilderOpen(false);
@@ -274,7 +289,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   if (serverErrors !== undefined) {
     for (const [field, message] of Object.entries(serverErrors)) {
       if (
-        !KNOWN_INLINE_ERROR_FIELDS.has(field) &&
+        !isKnownInlineErrorField(field) &&
         message.trim().length > 0
       ) {
         unmatchedServerErrors.push(message.trim());
@@ -452,6 +467,62 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     onPreviewHarnessInvocation,
   ]);
 
+  const activeAgentId: AgentId | null = isEditing ? initialAgent.id : null;
+  const baseAvatarUrl =
+    activeAgentId !== null
+      ? (resolveAvatarUrl?.(activeAgentId) ?? `/api/agents/${encodeURIComponent(activeAgentId)}/avatar`)
+      : null;
+  const resolvedAvatarUrl: string | null =
+    baseAvatarUrl !== null && values.avatarFile !== null && values.avatarFile.trim().length > 0
+      ? `${baseAvatarUrl}${avatarRevision > 0 ? `?v=${String(avatarRevision)}` : ''}`
+      : null;
+
+  async function handleUploadAvatarFile(file: File): Promise<void> {
+    if (activeAgentId === null || uploadingAvatar) return;
+    setUploadingAvatar(true);
+    clearLocalErrors(['avatar']);
+    try {
+      let nextFile: string | null = file.name;
+      if (onUploadAvatar !== undefined) {
+        const updated = await onUploadAvatar(activeAgentId, file);
+        if (updated === null) return;
+        nextFile = updated?.ui_meta?.avatar_file ?? file.name;
+      } else {
+        const res = await fetch(`/api/agents/${encodeURIComponent(activeAgentId)}/avatar`, {
+          method: 'POST',
+          headers: file.type.length > 0 ? { 'Content-Type': file.type } : {},
+          body: file,
+        });
+        if (!res.ok) throw new Error((await res.text()).trim() || `Upload failed (${String(res.status)}).`);
+      }
+      setValues((prev) => ({ ...prev, avatarFile: nextFile }));
+      setAvatarRevision((prev) => prev + 1);
+    } catch (err: unknown) {
+      setLocalErrors((prev) => ({ ...prev, avatar: err instanceof Error ? err.message : 'Failed to upload picture.' }));
+    } finally {
+      setUploadingAvatar(false);
+    }
+  }
+
+  async function handleRemoveAvatar(): Promise<void> {
+    if (activeAgentId === null || uploadingAvatar) return;
+    setUploadingAvatar(true);
+    clearLocalErrors(['avatar']);
+    try {
+      if (onDeleteAvatar !== undefined) {
+        if ((await onDeleteAvatar(activeAgentId)) === false) return;
+      } else {
+        const res = await fetch(`/api/agents/${encodeURIComponent(activeAgentId)}/avatar`, { method: 'DELETE' });
+        if (!res.ok) throw new Error(`Failed to remove picture (${String(res.status)}).`);
+      }
+      setValues((prev) => ({ ...prev, avatarFile: null }));
+    } catch (err: unknown) {
+      setLocalErrors((prev) => ({ ...prev, avatar: err instanceof Error ? err.message : 'Failed to remove picture.' }));
+    } finally {
+      setUploadingAvatar(false);
+    }
+  }
+
   async function handleRunPersonalizedCommand(command: string): Promise<void> {
     if (
       activeProvider === null ||
@@ -531,11 +602,21 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
       {/* Identity Section */}
       <IdentitySection
+        agentId={activeAgentId}
+        avatarUrl={resolvedAvatarUrl}
         values={values}
         submitting={submitting}
+        uploadingAvatar={uploadingAvatar}
         isPicturePickerOpen={isPicturePickerOpen}
+        avatarError={getFieldError('avatar')}
         nameError={nameError}
         roleError={roleError}
+        onUploadAvatarFile={(file): void => {
+          void handleUploadAvatarFile(file);
+        }}
+        onRemoveAvatar={(): void => {
+          void handleRemoveAvatar();
+        }}
         setValues={setValues}
         setIsPicturePickerOpen={setIsPicturePickerOpen}
         clearLocalErrors={clearLocalErrors}
@@ -616,6 +697,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         expectedFilesError={expectedFilesError}
         checkCommandError={checkCommandError}
         acceptedMimesError={acceptedMimesError}
+        getFieldError={getFieldError}
         setValues={setValues}
         clearLocalErrors={clearLocalErrors}
       />
@@ -627,6 +709,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         timeoutError={timeoutError}
         maxTurnsError={maxTurnsError}
         maxConsultsError={maxConsultsError}
+        getFieldError={getFieldError}
         setValues={setValues}
         clearLocalErrors={clearLocalErrors}
       />

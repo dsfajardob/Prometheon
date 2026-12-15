@@ -1,22 +1,29 @@
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
+import type { AgentId } from '@prometheon/contracts';
 import { Button, FieldErrorText } from '@prometheon/ui';
 import {
   AGENT_CATEGORIES_META,
   AGENT_ICON_COLORS,
   AGENT_ICON_GLYPHS,
   getAgentCategoryMeta,
-  getAgentIconColorMeta,
 } from '../agentHelpers';
 import { joinClassNames } from '../classNames';
+import { AvatarField } from './AvatarField';
 import { INPUT_BASE_CLASS } from './shared';
 import type { AgentFormValues } from './shared';
 
 export interface IdentitySectionProps {
+  readonly agentId: AgentId | null;
+  readonly avatarUrl: string | null;
   readonly values: AgentFormValues;
   readonly submitting: boolean;
+  readonly uploadingAvatar: boolean;
   readonly isPicturePickerOpen: boolean;
+  readonly avatarError: string | undefined;
   readonly nameError: string | undefined;
   readonly roleError: string | undefined;
+  readonly onUploadAvatarFile: (file: File) => void;
+  readonly onRemoveAvatar: () => void;
   readonly setValues: Dispatch<SetStateAction<AgentFormValues>>;
   readonly setIsPicturePickerOpen: Dispatch<SetStateAction<boolean>>;
   readonly clearLocalErrors: (fields: readonly string[]) => void;
@@ -24,18 +31,23 @@ export interface IdentitySectionProps {
 
 export function IdentitySection(props: IdentitySectionProps): ReactElement {
   const {
+    agentId,
+    avatarUrl,
     values,
     submitting,
+    uploadingAvatar,
     isPicturePickerOpen,
+    avatarError,
     nameError,
     roleError,
+    onUploadAvatarFile,
+    onRemoveAvatar,
     setValues,
     setIsPicturePickerOpen,
     clearLocalErrors,
   } = props;
 
   const selectedCategoryMeta = getAgentCategoryMeta(values.category);
-  const iconColorMeta = getAgentIconColorMeta(values.iconColor);
 
   return (
     <section className="space-y-4">
@@ -44,15 +56,19 @@ export function IdentitySection(props: IdentitySectionProps): ReactElement {
       <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
         {/* Square Icon Preview + Choose picture */}
         <div className="flex shrink-0 flex-col items-center gap-2">
-          <div
-            data-testid="agent-identity-icon-preview"
-            className={joinClassNames(
-              'flex h-14 w-14 items-center justify-center rounded-lg font-mono text-xl font-semibold select-none',
-              iconColorMeta.boxClassName,
-            )}
-          >
-            <span>{values.iconGlyph || '*'}</span>
-          </div>
+          <AvatarField
+            agentId={agentId}
+            agentName={values.name}
+            avatarFile={values.avatarFile}
+            avatarUrl={avatarUrl}
+            iconGlyph={values.iconGlyph}
+            iconColor={values.iconColor}
+            submitting={submitting}
+            uploadingAvatar={uploadingAvatar}
+            avatarError={avatarError}
+            onUploadFile={onUploadAvatarFile}
+            onRemoveAvatar={onRemoveAvatar}
+          />
 
           <Button
             type="button"
