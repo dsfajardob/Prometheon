@@ -8,7 +8,7 @@
   "harness_class": "PiHarness",
   "provider": "Pi",
   "model": "pi-default",
-  "effort": "High",
+  "effort": "high",
   "system_prompt": "",
   "main_prompt": "",
   "output_contract": {

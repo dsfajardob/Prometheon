@@ -8,7 +8,7 @@
   "harness_class": "ClaudeCodeHarness",
   "provider": "ClaudeCode",
   "model": "claude-opus-4-6",
-  "effort": "High",
+  "effort": "high",
   "system_prompt": "You are a principal software architect. Commit shared traits and specta contracts first, partition work into conflict-free parallel git worktree slices, guard rolling quota below 95%, and keep interfaces minimal and strictly typed.",
   "main_prompt": "Produce an architecture specification for {{project.name}} in `docs/architecture.md` addressing:\n\n{{brief}}",
   "output_contract": {

@@ -11,22 +11,31 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
 import type {
+  AgentConfigFileDocument,
   AgentId,
   AgentProfile,
   CreateAgentProfileRequest,
   DetectedProvider,
+  FlowGraph,
   FlowTemplateId,
+  HarnessCommandReport,
+  HarnessId,
+  HarnessOverview,
   LinkedFolder,
   Project,
   ProjectFlowView,
   ProjectSpecSummary,
+  RunHarnessCommandRequest,
   RunId,
   RunSingleAgentFlowRequest,
   StartRunResponse,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import { Spec002ApiError } from '@prometheon/domain';
-import type { ProjectWorkspaceTab } from '@prometheon/domain';
+import type {
+  HarnessConfigApiClient,
+  ProjectWorkspaceTab,
+} from '@prometheon/domain';
 import {
   AgentsTab,
   FlowsTab,
@@ -109,6 +118,48 @@ function makeProviders(): readonly DetectedProvider[] {
       catalog_models: [],
     },
   ];
+}
+
+function makeHarnesses(): readonly HarnessOverview[] {
+  return makeProviders().map((p) => ({
+    descriptor: {
+      harness_id: p.id,
+      harness_class: `${p.id}Harness`,
+      display_name: p.display_name,
+      binary_name: p.binary_name,
+      capabilities: {
+        structured_stream: true,
+        system_prompt: true,
+        resume: false,
+        fork: false,
+        reasoning_stream: false,
+        mcp: false,
+        sub_agents: false,
+        plan_windows: false,
+        list_models: false,
+        asset_generation: false,
+      },
+      commands: [],
+      models: p.catalog_models.map((m) => ({
+        id: m.id,
+        label: m.label,
+        efforts: m.supported_efforts,
+        context_window: null,
+        max_output_tokens: null,
+        price: null,
+      })),
+      default_model: p.catalog_models[0]?.id ?? null,
+      install_hint: p.installed ? null : `Install ${p.binary_name}`,
+      checked_versions: null,
+    },
+    detection: {
+      harness_id: p.id,
+      installed: p.installed,
+      version: p.version ?? null,
+      resolved_path: p.resolved_path ?? null,
+      login: 'unknown',
+    },
+  }));
 }
 
 function makeProject(overrides: Partial<Project> = {}): Project {
@@ -777,7 +828,7 @@ describe('AgentsTab', () => {
   });
 
   it('renders detected host CLI pills, triggers Refresh CLIs, displays CLI Missing badge, filters scopes, creates via drawer with zero credentials, and surfaces 409 agent_in_use on delete', async () => {
-    const providers = makeProviders();
+    const harnesses = makeHarnesses();
     const globalInstalledAgent = makeAgent({
       id: 'agt_global_ok',
       project_id: null,
@@ -822,8 +873,8 @@ describe('AgentsTab', () => {
     });
 
     const onRefreshProviders = vi
-      .fn<() => Promise<readonly DetectedProvider[]>>()
-      .mockResolvedValue(providers);
+      .fn<() => Promise<void>>()
+      .mockResolvedValue(undefined);
     const onCreateAgent = vi
       .fn<(req: CreateAgentProfileRequest) => Promise<AgentProfile | null>>()
       .mockRejectedValueOnce(
@@ -875,24 +926,56 @@ describe('AgentsTab', () => {
         ),
       );
 
+    const harnessClient: HarnessConfigApiClient = {
+      listHarnesses: (): Promise<HarnessOverview[]> =>
+        Promise.resolve([...harnesses]),
+      seedDefaultAgents: (): Promise<AgentProfile[]> => Promise.resolve([]),
+      getAgentConfigFile: (agentId: AgentId): Promise<AgentConfigFileDocument> =>
+        Promise.resolve({
+          agent_id: agentId,
+          backing_kind: 'ConfigFile',
+          harness_class: 'ClaudeCodeHarness',
+          file_path: `agents/${agentId}.json`,
+          config: null,
+          raw_json: '{}',
+        }),
+      runHarnessCommand: (
+        harnessId: HarnessId,
+        req: RunHarnessCommandRequest,
+      ): Promise<HarnessCommandReport> =>
+        Promise.resolve({
+          harness_id: harnessId,
+          command: req.command,
+          invoked: `${harnessId} ${req.command}`,
+          exit_code: 0,
+          timed_out: false,
+          executed_at_utc_ms: 1_765_000_000_000,
+          sections: [],
+          raw: '',
+        }),
+      listFlowGraphTemplates: (): Promise<FlowGraph[]> => Promise.resolve([]),
+    };
+
     const { container } = render(
       <AgentsTab
         projectId="prj_01J_WORK"
         projectName="Prometheon App"
         agents={[globalInstalledAgent, projectMissingCliAgent]}
-        providers={providers}
         onRefreshProviders={onRefreshProviders}
         onCreateAgent={onCreateAgent}
         onUpdateAgent={onUpdateAgent}
         onDuplicateAgent={onDuplicateAgent}
         onDeleteAgent={onDeleteAgent}
+        harnessClient={harnessClient}
       />,
     );
 
-    // All 6 Host CLI pills rendered
-    expect(screen.getByTestId('provider-pill-ClaudeCode').textContent).toContain(
-      'Claude Code',
-    );
+    // All 6 Host CLI pills rendered once listHarnesses resolves
+    await waitFor(() => {
+      expect(screen.getByTestId('provider-pill-ClaudeCode').textContent).toContain(
+        'Claude Code',
+      );
+    });
     expect(screen.getByTestId('provider-pill-ClaudeCode').textContent).toContain(
       '2.1.0',
     );
@@ -1009,7 +1092,6 @@ describe('AgentsTab', () => {
   });
 
   it('reuses AgentsTab cleanly in Global Agent Library mode (projectId === null)', () => {
-    const providers = makeProviders();
     const globalAgent = makeAgent({ id: 'agt_g1', project_id: null });
     const projectOnlyAgent = makeAgent({
       id: 'agt_p1',
@@ -1021,7 +1103,6 @@ describe('AgentsTab', () => {
       <AgentsTab
         projectId={null}
         agents={[globalAgent, projectOnlyAgent]}
-        providers={providers}
         onRefreshProviders={vi.fn()}
         onCreateAgent={vi.fn().mockResolvedValue(null)}
         onUpdateAgent={vi.fn().mockResolvedValue(null)}

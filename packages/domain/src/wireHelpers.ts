@@ -1,6 +1,8 @@
 import type {
   ApiErrorEnvelope,
   FieldValidationError,
+  HarnessModelDef,
+  ModelPrice,
   OutputKind,
 } from '@prometheon/contracts';
 
@@ -113,6 +115,36 @@ export function parseNullableOutputKind(
     return null;
   }
   return parseOutputKind(value, field);
+}
+
+export function parseModelPrice(value: unknown, field: string): ModelPrice {
+  const rec = expectRecord(value, field);
+  return {
+    input: expectNumber(rec['input'], `${field}.input`),
+    output: expectNumber(rec['output'], `${field}.output`),
+    ...(rec['cached_input'] !== undefined
+      ? { cached_input: expectNullableNumber(rec['cached_input'], `${field}.cached_input`) }
+      : {}),
+  };
+}
+
+export function parseHarnessModelDef(
+  value: unknown,
+  field: string,
+): HarnessModelDef {
+  const rec = expectRecord(value, field);
+  const price = rec['price_per_mtok'];
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    label: expectString(rec['label'], `${field}.label`),
+    efforts: expectStringArray(rec['efforts'], `${field}.efforts`),
+    ...(rec['default_effort'] !== undefined
+      ? { default_effort: expectNullableString(rec['default_effort'], `${field}.default_effort`) }
+      : {}),
+    ...(price !== undefined
+      ? { price_per_mtok: price === null ? null : parseModelPrice(price, `${field}.price_per_mtok`) }
+      : {}),
+  };
 }
 
 export function parseFieldValidationError(

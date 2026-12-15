@@ -11,9 +11,9 @@ import type {
   CreateAgentProfileRequest,
   DetectedProvider,
   EffortId,
-  HarnessClassDescriptor,
   HarnessCommandReport,
   HarnessId,
+  HarnessOverview,
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
@@ -70,6 +70,42 @@ function makeProvidersFixture(): readonly DetectedProvider[] {
       ],
     },
   ];
+}
+
+function makeHarnessesFixture(): readonly HarnessOverview[] {
+  return makeProvidersFixture().map((provider) => ({
+    descriptor: {
+      harness_id: provider.id,
+      harness_class: `${provider.id}Harness`,
+      display_name: provider.display_name,
+      binary_name: provider.binary_name,
+      capabilities: {
+        structured_stream: false,
+        system_prompt: false,
+        resume: false,
+        fork: false,
+        reasoning_stream: false,
+        mcp: false,
+        sub_agents: false,
+        plan_windows: false,
+        list_models: false,
+        asset_generation: false,
+      },
+      commands: [],
+      models: provider.catalog_models.map((model) => ({
+        id: model.id,
+        label: model.label,
+        efforts: [...model.supported_efforts],
+      })),
+    },
+    detection: {
+      harness_id: provider.id,
+      installed: provider.installed,
+      version: provider.version ?? null,
+      resolved_path: provider.resolved_path ?? null,
+      login: 'unknown',
+    },
+  }));
 }
 
 function makeRichAgentFixture(
@@ -208,7 +244,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
   });
 
   it('InsideAgentEditor edits category, icon, fallbacks, prompts, shell warning, brain_write, stop_on_repeat, and submits ui_meta', () => {
-    const providers = makeProvidersFixture();
+    const harnesses = makeHarnessesFixture();
     const agent = makeRichAgentFixture();
     const onSubmit =
       vi.fn<
@@ -220,7 +256,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     render(
       <InsideAgentEditor
         agent={agent}
-        providers={providers}
+        harnesses={harnesses}
         existingAgents={[agent]}
         onSubmit={onSubmit}
         onCancel={onCancel}
@@ -308,7 +344,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
   });
 
   it('InsideAgentEditor supports Builder presets and Custom Program (Source File) runtime submission', () => {
-    const providers = makeProvidersFixture();
+    const harnesses = makeHarnessesFixture();
     const onSubmit =
       vi.fn<
         (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
@@ -323,7 +359,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
 
     render(
       <InsideAgentEditor
-        providers={providers}
+        harnesses={harnesses}
         existingAgents={[]}
         templateAgents={[qaTemplate]}
         onSubmit={onSubmit}
@@ -364,7 +400,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
   });
 
   it('InsideAgentEditor renders personalized CLI harness commands, executes /status, /usage & /nano-banana, toggles Config JSON, and shows structured Cards notice', async () => {
-    const providers = makeProvidersFixture();
+    const baseHarnesses = makeHarnessesFixture();
     const nanoArtist = makeRichAgentFixture({
       id: 'agt_01JNANOBANANA0000000000001',
       name: 'Nano Banana Artist',
@@ -455,51 +491,51 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
       };
     });
 
-    const harnessDescriptors: readonly HarnessClassDescriptor[] = [
-      {
-        provider: 'Antigravity',
-        class_name: 'AntigravityHarness',
-        display_name: 'Antigravity',
-        binary_name: 'agy',
-        capabilities: ['raw-cli', 'slash-commands', 'nano-banana'],
-        commands: [
-          {
-            command: '/status',
-            label: 'Session & Quota Status',
-            description: 'Inspect active Antigravity workspace status.',
-            cli_args_preview: '/status',
-          },
-          {
-            command: '/usage',
-            label: 'Usage & Rolling Windows',
-            description: 'Show Antigravity usage windows.',
-            cli_args_preview: 'agy usage',
-            args: ['usage'],
-          },
-          {
-            command: '/doctor',
-            label: 'Hanging Check',
-            description: 'Simulates a timed-out subcommand.',
-            cli_args_preview: 'agy doctor',
-            args: ['doctor'],
-          },
-          {
-            command: '/nano-banana',
-            label: 'Nano Banana Asset Gen',
-            description: 'Generate visual assets via Nano Banana.',
-            cli_args_preview: '/nano-banana',
-          },
-        ],
-      },
-    ];
+    const harnesses: readonly HarnessOverview[] = baseHarnesses.map((entry) =>
+      entry.descriptor.harness_id === 'Antigravity'
+        ? {
+            ...entry,
+            descriptor: {
+              ...entry.descriptor,
+              commands: [
+                {
+                  command: '/status',
+                  label: 'Session & Quota Status',
+                  description: 'Inspect active Antigravity workspace status.',
+                  cli_args_preview: '/status',
+                },
+                {
+                  command: '/usage',
+                  label: 'Usage & Rolling Windows',
+                  description: 'Show Antigravity usage windows.',
+                  cli_args_preview: 'agy usage',
+                  args: ['usage'],
+                },
+                {
+                  command: '/doctor',
+                  label: 'Hanging Check',
+                  description: 'Simulates a timed-out subcommand.',
+                  cli_args_preview: 'agy doctor',
+                  args: ['doctor'],
+                },
+                {
+                  command: '/nano-banana',
+                  label: 'Nano Banana Asset Gen',
+                  description: 'Generate visual assets via Nano Banana.',
+                  cli_args_preview: '/nano-banana',
+                },
+              ],
+            },
+          }
+        : entry,
+    );
 
     const { rerender } = render(
       <InsideAgentEditor
         agent={nanoArtist}
-        providers={providers}
+        harnesses={harnesses}
         existingAgents={[nanoArtist]}
         configDocument={configDoc}
-        harnessDescriptors={harnessDescriptors}
         onExecuteHarnessCommand={onExecuteHarnessCommand}
         onSubmit={vi.fn<
           (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
@@ -610,9 +646,8 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     rerender(
       <InsideAgentEditor
         agent={rawAgy}
-        providers={providers}
+        harnesses={harnesses}
         existingAgents={[rawAgy]}
-        harnessDescriptors={harnessDescriptors}
         onSubmit={vi.fn<
           (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
         >()}
@@ -687,12 +722,12 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
   });
 
   it('closes Versions, Builder, Prompt lab, and Choose picture popovers via Escape or Close button with zero placeholder/CustomProgram text', () => {
-    const providers = makeProvidersFixture();
+    const harnesses = makeHarnessesFixture();
     const agent = makeRichAgentFixture();
     const { container } = render(
       <InsideAgentEditor
         agent={agent}
-        providers={providers}
+        harnesses={harnesses}
         existingAgents={[agent]}
         onSubmit={vi.fn<
           (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
@@ -735,10 +770,10 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
   });
 
   it('shows a one-line empty state for plan usage when quota_windows is empty and renders reported windows only when present', () => {
-    const providers = makeProvidersFixture();
+    const harnesses = makeHarnessesFixture();
     const { rerender } = render(
       <InsideAgentEditor
-        providers={providers}
+        harnesses={harnesses}
         existingAgents={[]}
         onSubmit={vi.fn<
           (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
@@ -773,7 +808,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     rerender(
       <InsideAgentEditor
         agent={emptyQuotaAgent}
-        providers={providers}
+        harnesses={harnesses}
         existingAgents={[emptyQuotaAgent]}
         onSubmit={vi.fn<
           (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
@@ -792,7 +827,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     rerender(
       <InsideAgentEditor
         agent={reportedQuotaAgent}
-        providers={providers}
+        harnesses={harnesses}
         existingAgents={[reportedQuotaAgent]}
         onSubmit={vi.fn<
           (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void

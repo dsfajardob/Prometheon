@@ -9,6 +9,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
 import type {
+  AgentConfigFileDocument,
   AgentId,
   AgentProfile,
   CancelRunResponse,
@@ -23,6 +24,9 @@ import type {
   FlowSummary,
   FlowTemplate,
   FlowTemplateId,
+  HarnessCommandReport,
+  HarnessId,
+  HarnessOverview,
   LinkedFolder,
   OutputKind,
   Project,
@@ -32,6 +36,7 @@ import type {
   ProjectSpecSummary,
   RunDetailsResponse,
   RunEvent,
+  RunHarnessCommandRequest,
   RunSingleAgentFlowRequest,
   SlotReadiness,
   SpecId,
@@ -53,6 +58,7 @@ import {
 } from '@prometheon/domain';
 import type {
   FlowApiClient,
+  HarnessConfigApiClient,
   RunEventHandlers,
   Spec002ApiClient,
 } from '@prometheon/domain';
@@ -371,6 +377,7 @@ interface MockSpec002HarnessOptions {
 
 interface MockSpec002Harness {
   readonly client: Spec002ApiClient;
+  readonly harnessClient: HarnessConfigApiClient;
   readonly getProvidersMock: ReturnType<
     typeof vi.fn<(refresh?: boolean) => Promise<DetectedProvider[]>>
   >;
@@ -988,8 +995,71 @@ function createStatefulMockSpec002Client(
     deleteAgent: deleteAgentMock,
   };
 
+  const harnessClient: HarnessConfigApiClient = {
+    listHarnesses: async (): Promise<HarnessOverview[]> =>
+      providers.map((provider) => ({
+        descriptor: {
+          harness_id: provider.id,
+          harness_class: `${provider.id}Harness`,
+          display_name: provider.display_name,
+          binary_name: provider.binary_name,
+          capabilities: {
+            structured_stream: false,
+            system_prompt: false,
+            resume: false,
+            fork: false,
+            reasoning_stream: false,
+            mcp: false,
+            sub_agents: false,
+            plan_windows: false,
+            list_models: false,
+            asset_generation: false,
+          },
+          commands: [],
+          models: provider.catalog_models.map((model) => ({
+            id: model.id,
+            label: model.label,
+            efforts: [...model.supported_efforts],
+          })),
+        },
+        detection: {
+          harness_id: provider.id,
+          installed: provider.installed,
+          version: provider.version ?? null,
+          resolved_path: provider.resolved_path ?? null,
+          login: 'unknown',
+        },
+      })),
+    seedDefaultAgents: async (): Promise<AgentProfile[]> => [...agents],
+    getAgentConfigFile: async (
+      agentId: AgentId,
+    ): Promise<AgentConfigFileDocument> => ({
+      agent_id: agentId,
+      backing_kind: 'ConfigFile',
+      harness_class: 'ClaudeCodeHarness',
+      file_path: `agents/${agentId}.json`,
+      config: null,
+      raw_json: '{}',
+    }),
+    runHarnessCommand: async (
+      harnessId: HarnessId,
+      req: RunHarnessCommandRequest,
+    ): Promise<HarnessCommandReport> => ({
+      harness_id: harnessId,
+      command: req.command,
+      invoked: `${harnessId} ${req.command}`,
+      exit_code: 0,
+      timed_out: false,
+      executed_at_utc_ms: 1_760_000_000_000,
+      sections: [],
+      raw: '',
+    }),
+    listFlowGraphTemplates: async (): Promise<FlowGraph[]> => [],
+  };
+
   return {
     client,
+    harnessClient,
     getProvidersMock,
     listProjectsMock,
     createProjectMock,
@@ -1191,6 +1261,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
         apiBaseUrl="http://127.0.0.1:4310"
         apiClient={flowApi.client}
         spec002Client={spec002.client}
+        harnessClient={spec002.harnessClient}
       />,
     );
 
@@ -1204,6 +1275,11 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
     expect(screen.getByTestId('agents-tab').getAttribute('data-scope')).toBe(
       'global',
     );
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('provider-pill-ClaudeCode').textContent,
+      ).toContain('2.1.0');
+    });
     expect(
       screen.getByTestId('provider-pill-Antigravity').textContent,
     ).toContain('Uninstalled');
