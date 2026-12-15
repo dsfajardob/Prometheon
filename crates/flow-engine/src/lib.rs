@@ -28,8 +28,9 @@ pub use flow_engine_class::{TurnRoundFlowEngine, default_flow_engine};
 pub use loop_eval::evaluate_loop_break;
 pub use project_rules::{
     CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS, FlowBindingEvaluation,
-    SUPPORTED_PROMPT_VARIABLES, compose_system_prompt, estimate_token_count, evaluate_flow_binding,
-    is_effectively_empty_instruction, is_safe_relative_path, render_agent_main_prompt,
-    validate_agent_profile_fields, validate_asset_output_subdir,
+    SUPPORTED_PROMPT_VARIABLES, bind_flow_config, compose_system_prompt, estimate_token_count,
+    evaluate_flow_binding, flow_template_from_config, is_effectively_empty_instruction,
+    is_safe_relative_path, render_agent_main_prompt, validate_agent_profile_fields,
+    validate_asset_output_subdir,
 };
 pub use validator::validate_flow;

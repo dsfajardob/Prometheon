@@ -4,6 +4,7 @@ import type {
   AgentId,
   AgentProfile,
   DetectedProvider,
+  FlowRoleSlot,
   Project,
   ProjectFlowView,
   SlotReadiness,
@@ -183,10 +184,43 @@ export function buildBaseFlowTopology(params: {
     project.asset_output_subdir,
   );
 
+  interface StepColumn {
+    readonly stepBadge: string;
+    readonly slots: FlowRoleSlot[];
+  }
+  const columns: StepColumn[] = [];
+  const columnByTitle = new Map<string, StepColumn>();
+  flowView.template.role_slots.forEach((slot, index) => {
+    const trimmedTitle = slot.turn_title?.trim() ?? '';
+    const stepBadge = trimmedTitle.length > 0 ? trimmedTitle : String(index + 1);
+    if (trimmedTitle.length > 0) {
+      const existing = columnByTitle.get(trimmedTitle);
+      if (existing !== undefined) {
+        existing.slots.push(slot);
+        return;
+      }
+      const created: StepColumn = { stepBadge, slots: [slot] };
+      columnByTitle.set(trimmedTitle, created);
+      columns.push(created);
+    } else {
+      columns.push({ stepBadge, slots: [slot] });
+    }
+  });
+
+  const COL_START_X = 340;
+  const COL_GAP_X = 360;
+  const ROW_START_Y = 40;
+  const ROW_GAP_Y = 230;
+  const maxRows = columns.reduce(
+    (max, col) => Math.max(max, col.slots.length),
+    1,
+  );
+  const terminalY = ROW_START_Y + ((maxRows - 1) * ROW_GAP_Y) / 2 + 80;
+
   const inputNode: BaseFlowTerminalFlowNode = {
     id: 'terminal-input',
     type: 'base-flow-terminal',
-    position: { x: 40, y: 120 },
+    position: { x: 40, y: terminalY },
     draggable: false,
     selectable: false,
     data: {
@@ -197,8 +231,10 @@ export function buildBaseFlowTopology(params: {
     },
   };
 
-  const slotNodes: BaseFlowSlotFlowNode[] = flowView.template.role_slots.map(
-    (slot, index) => {
+  const slotNodes: BaseFlowSlotFlowNode[] = [];
+  columns.forEach((col, colIndex) => {
+    const colOffsetY = ((maxRows - col.slots.length) * ROW_GAP_Y) / 2;
+    col.slots.forEach((slot, rowIndex) => {
       const readiness = readinessBySlot.get(slot.slot_key) ?? null;
       const assignedAgent = resolveAssignedAgent(
         slot.slot_key,
@@ -206,20 +242,17 @@ export function buildBaseFlowTopology(params: {
         readiness,
         availableAgents,
       );
-      const stepBadge =
-        slot.turn_title !== undefined &&
-        slot.turn_title !== null &&
-        slot.turn_title.trim().length > 0
-          ? slot.turn_title
-          : String(index + 1);
-      return {
+      slotNodes.push({
         id: `slot-${slot.slot_key}`,
         type: 'base-flow-slot',
-        position: { x: 340 + index * 380, y: 40 },
+        position: {
+          x: COL_START_X + colIndex * COL_GAP_X,
+          y: ROW_START_Y + colOffsetY + rowIndex * ROW_GAP_Y,
+        },
         draggable: false,
         selectable: false,
         data: {
-          stepBadge,
+          stepBadge: col.stepBadge,
           slot,
           assignedAgent,
           availableAgents,
@@ -229,14 +262,14 @@ export function buildBaseFlowTopology(params: {
           disabled,
           onAssignAgent: onAssignSlot,
         },
-      };
-    },
-  );
+      });
+    });
+  });
 
   const outputNode: BaseFlowTerminalFlowNode = {
     id: 'terminal-output',
     type: 'base-flow-terminal',
-    position: { x: 340 + slotNodes.length * 380, y: 120 },
+    position: { x: COL_START_X + columns.length * COL_GAP_X, y: terminalY },
     draggable: false,
     selectable: false,
     data: {
@@ -247,27 +280,77 @@ export function buildBaseFlowTopology(params: {
     },
   };
 
-  const edges: Edge[] = [];
-  let previousNodeId = inputNode.id;
-  for (const slotNode of slotNodes) {
-    edges.push(
-      createForwardEdge(
-        `edge-${previousNodeId}-${slotNode.id}`,
-        previousNodeId,
-        slotNode.id,
-      ),
-    );
-    previousNodeId = slotNode.id;
-  }
-  edges.push(
-    createForwardEdge(
-      `edge-${previousNodeId}-${outputNode.id}`,
-      previousNodeId,
-      outputNode.id,
-    ),
-  );
-
   const slotNodeIds = new Set<string>(slotNodes.map((node) => node.id));
+  const edges: Edge[] = [];
+  const seenForward = new Set<string>();
+  const pushForward = (source: string, target: string): void => {
+    const key = `${source}->${target}`;
+    if (!seenForward.has(key)) {
+      seenForward.add(key);
+      edges.push(createForwardEdge(`edge-${source}-${target}`, source, target));
+    }
+  };
+
+  const definedEdges = flowView.template.slot_edges;
+  if (definedEdges !== undefined && definedEdges !== null) {
+    const incomingCount = new Map<string, number>();
+    const outgoingCount = new Map<string, number>();
+    for (const node of slotNodes) {
+      incomingCount.set(node.id, 0);
+      outgoingCount.set(node.id, 0);
+    }
+    for (const defEdge of definedEdges) {
+      const sourceId = `slot-${defEdge.from_slot_key}`;
+      const targetId = `slot-${defEdge.to_slot_key}`;
+      if (
+        sourceId !== targetId &&
+        slotNodeIds.has(sourceId) &&
+        slotNodeIds.has(targetId)
+      ) {
+        pushForward(sourceId, targetId);
+        outgoingCount.set(sourceId, (outgoingCount.get(sourceId) ?? 0) + 1);
+        incomingCount.set(targetId, (incomingCount.get(targetId) ?? 0) + 1);
+      }
+    }
+    if (slotNodes.length === 0) {
+      pushForward(inputNode.id, outputNode.id);
+    } else {
+      for (const node of slotNodes) {
+        if ((incomingCount.get(node.id) ?? 0) === 0) {
+          pushForward(inputNode.id, node.id);
+        }
+        if ((outgoingCount.get(node.id) ?? 0) === 0) {
+          pushForward(node.id, outputNode.id);
+        }
+      }
+    }
+  } else if (columns.length === 0) {
+    pushForward(inputNode.id, outputNode.id);
+  } else {
+    const firstCol = columns[0];
+    if (firstCol !== undefined) {
+      for (const slot of firstCol.slots) {
+        pushForward(inputNode.id, `slot-${slot.slot_key}`);
+      }
+    }
+    for (let i = 0; i + 1 < columns.length; i += 1) {
+      const fromCol = columns[i];
+      const toCol = columns[i + 1];
+      if (fromCol !== undefined && toCol !== undefined) {
+        for (const fromSlot of fromCol.slots) {
+          for (const toSlot of toCol.slots) {
+            pushForward(`slot-${fromSlot.slot_key}`, `slot-${toSlot.slot_key}`);
+          }
+        }
+      }
+    }
+    const lastCol = columns[columns.length - 1];
+    if (lastCol !== undefined) {
+      for (const slot of lastCol.slots) {
+        pushForward(`slot-${slot.slot_key}`, outputNode.id);
+      }
+    }
+  }
   for (const lb of loopBacks) {
     const sourceId = `slot-${lb.from_slot_key}`;
     const targetId = `slot-${lb.to_slot_key}`;
@@ -339,6 +422,7 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
         nodesDraggable={false}
         nodesConnectable={false}
         elementsSelectable={false}
+        minZoom={0.2}
         fitView
         colorMode={resolvedTheme}
         proOptions={PRO_OPTIONS}

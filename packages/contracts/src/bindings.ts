@@ -230,8 +230,6 @@ export type AttentionItem = {
 
 export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCard" | "FailedTurn" | "AgentQuestion" | "QuotaWarning";
 
-export type BaseFlowKind = "SingleAgent" | "SoftwareTeam";
-
 export type Blake3Hash = string;
 
 export type BoardColumn = "Backlog" | "InProgress" | "ToTest" | "HumanReview" | "Done" | "Blocked";
@@ -736,6 +734,11 @@ export type FlowSettings = {
 	commit_author_mode?: CommitAuthorMode | null,
 };
 
+export type FlowSlotEdge = {
+	from_slot_key: string,
+	to_slot_key: string,
+};
+
 export type FlowSlotLoopBack = {
 	from_slot_key: string,
 	to_slot_key: string,
@@ -753,11 +756,10 @@ export type FlowSummary = {
 
 export type FlowTemplate = {
 	id: FlowTemplateId,
-	kind: BaseFlowKind,
 	name: string,
 	summary: string,
 	role_slots: FlowRoleSlot[],
-	runnable_in_current_tier: boolean,
+	slot_edges?: FlowSlotEdge[] | null,
 	loop_backs?: FlowSlotLoopBack[] | null,
 };
 

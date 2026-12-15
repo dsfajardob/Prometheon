@@ -15,7 +15,7 @@ import type {
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 
-const TEST_SINGLE_FLOW_ID: FlowTemplateId = 'tpl_single_agent';
+const TEST_SINGLE_FLOW_ID: FlowTemplateId = 'flw_single_agent';
 const TEST_TEAM_FLOW_ID: FlowTemplateId = 'tpl_software_factory';
 import {
   selectAgentsForScope,
@@ -89,7 +89,6 @@ function makeSingleAgentFlowView(
   return {
     template: {
       id: TEST_SINGLE_FLOW_ID,
-      kind: 'SingleAgent',
       name: 'Single Agent Flow',
       summary: 'Single worker flow',
       role_slots: [
@@ -101,7 +100,6 @@ function makeSingleAgentFlowView(
           required: true,
         },
       ],
-      runnable_in_current_tier: true,
     },
     binding: {
       project_id: projectId,

@@ -1437,7 +1437,7 @@ mod tests {
         single_slots.insert("worker".to_owned(), worker.id.clone());
         db.upsert_project_flow_binding(&ProjectFlowBinding {
             project_id: project_a.id.clone(),
-            flow_template_id: FlowTemplateId::new("tpl_single_agent"),
+            flow_template_id: FlowTemplateId::new("flw_single_agent"),
             slot_assignments: single_slots.clone(),
             updated_at_utc_ms: 2_000,
         })
@@ -1455,7 +1455,7 @@ mod tests {
 
         db.upsert_project_flow_binding(&ProjectFlowBinding {
             project_id: project_b.id.clone(),
-            flow_template_id: FlowTemplateId::new("tpl_single_agent"),
+            flow_template_id: FlowTemplateId::new("flw_single_agent"),
             slot_assignments: single_slots,
             updated_at_utc_ms: 2_200,
         })
@@ -1468,7 +1468,7 @@ mod tests {
                 AgentUsageReference {
                     project_id: project_a.id.clone(),
                     project_name: "Core Platform".to_owned(),
-                    flow_template_id: FlowTemplateId::new("tpl_single_agent"),
+                    flow_template_id: FlowTemplateId::new("flw_single_agent"),
                     slot_key: "worker".to_owned(),
                 },
                 AgentUsageReference {
@@ -1480,7 +1480,7 @@ mod tests {
                 AgentUsageReference {
                     project_id: project_b.id.clone(),
                     project_name: "Design Studio".to_owned(),
-                    flow_template_id: FlowTemplateId::new("tpl_single_agent"),
+                    flow_template_id: FlowTemplateId::new("flw_single_agent"),
                     slot_key: "worker".to_owned(),
                 },
             ]
@@ -1488,9 +1488,9 @@ mod tests {
 
         // Unbind all slots -> usages becomes empty.
         for (pid, template_id) in [
-            (&project_a.id, "tpl_single_agent"),
+            (&project_a.id, "flw_single_agent"),
             (&project_a.id, "tpl_software_factory"),
-            (&project_b.id, "tpl_single_agent"),
+            (&project_b.id, "flw_single_agent"),
         ] {
             db.upsert_project_flow_binding(&ProjectFlowBinding {
                 project_id: pid.clone(),

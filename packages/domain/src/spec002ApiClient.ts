@@ -5,7 +5,6 @@ import type {
   AgentProfile,
   AgentRuntimeConfig,
   AgentUiMetadata,
-  BaseFlowKind,
   CatalogModel,
   CliProviderId,
   CopySpecToProjectRequest,
@@ -16,6 +15,7 @@ import type {
   DetectedProvider,
   EffortLevel,
   FlowRoleSlot,
+  FlowSlotEdge,
   FlowSlotLoopBack,
   FlowTemplate,
   FlowTemplateId,
@@ -202,16 +202,6 @@ function parseProjectSpecStatus(
       return value;
     default:
       throw new Error(`Invalid ProjectSpecStatus for ${field}`);
-  }
-}
-
-function parseBaseFlowKind(value: unknown, field: string): BaseFlowKind {
-  switch (value) {
-    case 'SingleAgent':
-    case 'SoftwareTeam':
-      return value;
-    default:
-      throw new Error(`Invalid BaseFlowKind for ${field}`);
   }
 }
 
@@ -404,6 +394,17 @@ function parseFlowRoleSlot(value: unknown, field: string): FlowRoleSlot {
   };
 }
 
+function parseFlowSlotEdge(value: unknown, field: string): FlowSlotEdge {
+  const rec = expectRecord(value, field);
+  return {
+    from_slot_key: expectString(
+      rec['from_slot_key'],
+      `${field}.from_slot_key`,
+    ),
+    to_slot_key: expectString(rec['to_slot_key'], `${field}.to_slot_key`),
+  };
+}
+
 function parseFlowSlotLoopBack(
   value: unknown,
   field: string,
@@ -421,6 +422,12 @@ function parseFlowSlotLoopBack(
 
 function parseFlowTemplate(value: unknown, field: string): FlowTemplate {
   const rec = expectRecord(value, field);
+  const slotEdges =
+    rec['slot_edges'] !== undefined && rec['slot_edges'] !== null
+      ? expectArray(rec['slot_edges'], `${field}.slot_edges`).map((item, idx) =>
+          parseFlowSlotEdge(item, `${field}.slot_edges[${String(idx)}]`),
+        )
+      : null;
   const loopBacks =
     rec['loop_backs'] !== undefined && rec['loop_backs'] !== null
       ? expectArray(rec['loop_backs'], `${field}.loop_backs`).map((item, idx) =>
@@ -429,17 +436,13 @@ function parseFlowTemplate(value: unknown, field: string): FlowTemplate {
       : null;
   return {
     id: expectString(rec['id'], `${field}.id`),
-    kind: parseBaseFlowKind(rec['kind'], `${field}.kind`),
     name: expectString(rec['name'], `${field}.name`),
     summary: expectString(rec['summary'], `${field}.summary`),
     role_slots: expectArray(rec['role_slots'], `${field}.role_slots`).map(
       (item, idx) =>
         parseFlowRoleSlot(item, `${field}.role_slots[${String(idx)}]`),
     ),
-    runnable_in_current_tier: expectBoolean(
-      rec['runnable_in_current_tier'],
-      `${field}.runnable_in_current_tier`,
-    ),
+    ...(slotEdges !== null ? { slot_edges: slotEdges } : {}),
     ...(loopBacks !== null ? { loop_backs: loopBacks } : {}),
   };
 }

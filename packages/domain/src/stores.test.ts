@@ -22,7 +22,7 @@ import {
   selectNodeRuntime,
   useRunTelemetryStore,
 } from './runTelemetryStore';
-import { findBuiltInFlowGraphTemplate } from './templates';
+import { findBuiltInFlowGraphTemplate } from './flowTemplatesLibrary';
 
 function makeNode(id: NodeId, label: string, kind: NodeKind): FlowNode {
   const ports = createDefaultPortsForKind(kind);

@@ -206,13 +206,7 @@ pub struct ProjectSpecVersion {
     pub created_at_utc_ms: i64,
 }
 
-// ─── 2. TWO BASE FLOWS & ROLE SLOTS ─────────────────────────────────────────
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub enum BaseFlowKind {
-    SingleAgent,
-    SoftwareTeam,
-}
+// ─── 2. FLOW DEFINITIONS & ROLE SLOTS ───────────────────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowRoleSlot {
@@ -228,6 +222,12 @@ pub struct FlowRoleSlot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FlowSlotEdge {
+    pub from_slot_key: String,
+    pub to_slot_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowSlotLoopBack {
     pub from_slot_key: String,
     pub to_slot_key: String,
@@ -237,11 +237,11 @@ pub struct FlowSlotLoopBack {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowTemplate {
     pub id: FlowTemplateId,
-    pub kind: BaseFlowKind,
     pub name: String,
     pub summary: String,
     pub role_slots: Vec<FlowRoleSlot>,
-    pub runnable_in_current_tier: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_edges: Option<Vec<FlowSlotEdge>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_backs: Option<Vec<FlowSlotLoopBack>>,
 }

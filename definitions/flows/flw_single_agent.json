@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "flow_id": "tpl_single_agent",
+  "flow_id": "flw_single_agent",
   "sort_index": 50,
   "name": "Single Agent Flow",
   "description": "Run one configured worker agent against a brief or spec and materialize deliverables directly into the project workspace.",
@@ -80,7 +80,7 @@
         "--prompt",
         "{{prompt}}"
       ],
-      "prompt_template": "Executes one-shot tasks and writes code, markdown, or standalone assets into the project workspace.",
+      "prompt_template": "{{prompt}}",
       "output_kind": "Any",
       "turn_id": "turn_1_work",
       "round_id": null,

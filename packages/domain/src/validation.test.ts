@@ -10,7 +10,7 @@ import type {
   NodeId,
   NodeKind,
 } from '@prometheon/contracts';
-import { findBuiltInFlowGraphTemplate } from './templates';
+import { findBuiltInFlowGraphTemplate } from './flowTemplatesLibrary';
 import {
   formatValidationError,
   validateFlowGraph,

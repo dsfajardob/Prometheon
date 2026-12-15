@@ -58,7 +58,7 @@ import type {
 } from '@prometheon/domain';
 import { FlowWorkbench } from './index';
 
-const TEST_SINGLE_FLOW_ID: FlowTemplateId = 'tpl_single_agent';
+const TEST_SINGLE_FLOW_ID: FlowTemplateId = 'flw_single_agent';
 const TEST_TEAM_FLOW_ID: FlowTemplateId = 'tpl_software_factory';
 
 function outputContractKind(agent: AgentProfile): OutputKind {
@@ -86,7 +86,6 @@ function makeDefaultTemplates(): readonly FlowTemplate[] {
   return [
     {
       id: TEST_SINGLE_FLOW_ID,
-      kind: 'SingleAgent',
       name: 'Single Agent Flow',
       summary:
         'Execute a single agent profile on a brief or spec and write deliverables to the project folder.',
@@ -99,11 +98,9 @@ function makeDefaultTemplates(): readonly FlowTemplate[] {
           required: true,
         },
       ],
-      runnable_in_current_tier: true,
     },
     {
       id: TEST_TEAM_FLOW_ID,
-      kind: 'SoftwareTeam',
       name: 'Software Team Flow',
       summary:
         'Four-role engineering pipeline with a bounded Developer <-> QA Reviewer verification loop.',
@@ -137,7 +134,6 @@ function makeDefaultTemplates(): readonly FlowTemplate[] {
           required: true,
         },
       ],
-      runnable_in_current_tier: false,
     },
   ];
 }
@@ -515,9 +511,7 @@ function createStatefulMockSpec002Client(
       };
     });
 
-    const readyToRun =
-      template.runnable_in_current_tier &&
-      readiness.every((entry) => entry.valid);
+    const readyToRun = readiness.every((entry) => entry.valid);
 
     return {
       template,

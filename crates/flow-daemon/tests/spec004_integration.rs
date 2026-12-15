@@ -535,7 +535,7 @@ async fn flow_graph_templates_returns_4_templates_that_all_pass_put_flows_valida
         "tpl_nano_banana_studio",
         "tpl_code_qa_loop",
         "tpl_direct_cli_harness",
-        "tpl_single_agent",
+        "flw_single_agent",
         "tpl_parallel_fanout",
         "tpl_bounded_loop",
     ] {

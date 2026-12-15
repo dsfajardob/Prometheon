@@ -241,7 +241,7 @@ describe('Turn-aware flow templates & store turn actions', () => {
       'tpl_nano_banana_studio',
       'tpl_code_qa_loop',
       'tpl_direct_cli_harness',
-      'tpl_single_agent',
+      'flw_single_agent',
       'tpl_parallel_fanout',
       'tpl_bounded_loop',
     ]) {

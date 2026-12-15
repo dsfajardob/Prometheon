@@ -6,7 +6,7 @@
 )]
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -479,6 +479,15 @@ fn validate_flow_config_structure(
     Ok(())
 }
 
+fn parse_valid_flow_config(config: FlowConfigFile) -> Result<(FlowConfigFile, FlowGraph), String> {
+    validate_flow_config_structure(&config, false).map_err(|err| err.to_string())?;
+    let graph = TurnRoundFlowEngine
+        .compile_config_to_graph(&config)
+        .map_err(|err| err.to_string())?;
+    validate_flow(&graph).map_err(|errs| format!("{errs:?}"))?;
+    Ok((config, graph))
+}
+
 /// Scans `{data_dir}/flows/*.json` on startup and registers any valid disk-defined flows
 /// not yet present in SQLite.
 pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(), DaemonError> {
@@ -487,18 +496,12 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
         return Ok(());
     }
 
-    let engine = TurnRoundFlowEngine;
     let parsed_flows = scan_json_defs(
         &flows_dir,
         |cfg: &FlowConfigFile| cfg.flow_id.as_str(),
         |mut config| {
-            validate_flow_config_structure(&config, false).map_err(|err| err.to_string())?;
             config.is_template = false;
-            let graph = engine
-                .compile_config_to_graph(&config)
-                .map_err(|err| err.to_string())?;
-            validate_flow(&graph).map_err(|errs| format!("{errs:?}"))?;
-            Ok(graph)
+            parse_valid_flow_config(config).map(|(_, graph)| graph)
         },
     );
 
@@ -526,17 +529,12 @@ pub async fn list_flow_template_graphs_from(
 /// [`TurnRoundFlowEngine`], sorted deterministically without writing to disk.
 pub async fn list_flow_template_graphs(data_dir: &Path) -> Result<Vec<FlowGraph>, DaemonError> {
     let templates_dir = data_dir.join(FLOW_TEMPLATES_SUBDIR);
-    let engine = TurnRoundFlowEngine;
     let mut graphs: Vec<(Option<u32>, FlowGraph)> = scan_json_defs(
         &templates_dir,
         |cfg: &FlowConfigFile| cfg.flow_id.as_str(),
         |config| {
-            validate_flow_config_structure(&config, false).map_err(|err| err.to_string())?;
-            let sort_index = config.sort_index;
-            let graph = engine
-                .compile_config_to_graph(&config)
-                .map_err(|err| err.to_string())?;
-            Ok((sort_index, graph))
+            let (cfg, graph) = parse_valid_flow_config(config)?;
+            Ok((cfg.sort_index, graph))
         },
     )
     .into_iter()
@@ -548,6 +546,47 @@ pub async fn list_flow_template_graphs(data_dir: &Path) -> Result<Vec<FlowGraph>
             .cmp(&definition_sort_key(*sort_b, graph_b.id.as_str()))
     });
     Ok(graphs.into_iter().map(|(_, graph)| graph).collect())
+}
+
+/// Lists all structurally and semantically valid [`FlowConfigFile`] definitions from seeded
+/// `{data_dir}/flow-templates/*.json`, `{data_dir}/flows/*.json`, and persisted SQLite flows
+/// without writing to disk.
+pub async fn list_valid_flow_configs(
+    db: &DaemonDb,
+    data_dir: &Path,
+) -> Result<Vec<FlowConfigFile>, DaemonError> {
+    let mut by_id: HashMap<String, FlowConfigFile> = HashMap::new();
+    for (_, cfg, _) in scan_json_defs(
+        &data_dir.join(FLOW_TEMPLATES_SUBDIR),
+        |c: &FlowConfigFile| c.flow_id.as_str(),
+        |config| parse_valid_flow_config(config).map(|(c, _)| c),
+    ) {
+        by_id.insert(cfg.flow_id.as_str().to_owned(), cfg);
+    }
+    for (_, cfg, _) in scan_json_defs(
+        &data_dir.join(FLOWS_SUBDIR),
+        |c: &FlowConfigFile| c.flow_id.as_str(),
+        |config| parse_valid_flow_config(config).map(|(c, _)| c),
+    ) {
+        by_id.entry(cfg.flow_id.as_str().to_owned()).or_insert(cfg);
+    }
+    for summary in db.list_flows().await? {
+        if !by_id.contains_key(summary.id.as_str())
+            && let Some(graph) = db.get_flow(&summary.id).await?
+        {
+            let extracted = TurnRoundFlowEngine.extract_config_file(&graph, false);
+            if let Ok((cfg, _)) = parse_valid_flow_config(extracted) {
+                by_id.insert(cfg.flow_id.as_str().to_owned(), cfg);
+            }
+        }
+    }
+
+    let mut configs: Vec<FlowConfigFile> = by_id.into_values().collect();
+    configs.sort_by(|a, b| {
+        definition_sort_key(a.sort_index, a.flow_id.as_str())
+            .cmp(&definition_sort_key(b.sort_index, b.flow_id.as_str()))
+    });
+    Ok(configs)
 }
 
 /// Loads the [`FlowConfigFileDocument`] for a template under `{data_dir}/flow-templates/{id}.json`

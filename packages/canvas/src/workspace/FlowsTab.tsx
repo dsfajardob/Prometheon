@@ -24,13 +24,7 @@ import {
   SectionHeading,
 } from '@prometheon/ui';
 import type { BadgeTone, NativeSelectOption } from '@prometheon/ui';
-import {
-  CheckCircle2,
-  ExternalLink,
-  Play,
-  Sparkles,
-  Users,
-} from 'lucide-react';
+import { CheckCircle2, ExternalLink, Play } from 'lucide-react';
 import { BaseFlowCanvas } from './BaseFlowCanvas';
 import { extractSubmissionError } from './shared';
 
@@ -68,13 +62,19 @@ interface LaunchedRunState {
 }
 
 function getFlowReadinessBadge(flowView: ProjectFlowView): FlowBadgeMeta {
-  if (!flowView.template.runnable_in_current_tier) {
-    return { label: 'Not Runnable', tone: 'neutral' };
-  }
   if (flowView.ready_to_run) {
     return { label: 'Ready', tone: 'success' };
   }
   return { label: 'Needs Agents', tone: 'warning' };
+}
+
+function countFlowSteps(flowView: ProjectFlowView): number {
+  const stepKeys = new Set<string>();
+  flowView.template.role_slots.forEach((slot, index) => {
+    const trimmed = slot.turn_title?.trim() ?? '';
+    stepKeys.add(trimmed.length > 0 ? trimmed : `step-${String(index + 1)}`);
+  });
+  return Math.max(stepKeys.size, 1);
 }
 
 function collectApiErrorMessages(err: unknown): readonly string[] {
@@ -128,11 +128,12 @@ function collectPropErrorMessages(
   return messages;
 }
 
-function resolveDefaultFlowId(
+function resolveDefaultFlowView(
   projectFlows: readonly ProjectFlowView[],
-): FlowTemplateId | null {
-  const first = projectFlows[0];
-  return first !== undefined ? first.template.id : null;
+): ProjectFlowView | null {
+  return (
+    projectFlows.find((item) => item.ready_to_run) ?? projectFlows[0] ?? null
+  );
 }
 
 export function FlowsTab(props: FlowsTabProps): ReactElement {
@@ -151,9 +152,8 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
     onClearErrors,
   } = props;
 
-  const [selectedFlowId, setSelectedFlowId] = useState<FlowTemplateId | null>(
-    () => resolveDefaultFlowId(projectFlows),
-  );
+  const [selectedFlowId, setSelectedFlowId] =
+    useState<FlowTemplateId | null>(null);
   const [brief, setBrief] = useState<string>('');
   const [selectedSpecId, setSelectedSpecId] = useState<string>('');
   const [assigningSlot, setAssigningSlot] = useState<boolean>(false);
@@ -176,7 +176,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
         return matched;
       }
     }
-    return projectFlows[0] ?? null;
+    return resolveDefaultFlowView(projectFlows);
   }, [projectFlows, selectedFlowId]);
 
   const activeSpecs = useMemo<readonly ProjectSpecSummary[]>(
@@ -271,7 +271,6 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
 
   const canRunSelectedFlow =
     activeFlowView !== null &&
-    activeFlowView.template.runnable_in_current_tier &&
     activeFlowView.ready_to_run &&
     !launching &&
     (brief.trim().length > 0 || effectiveSpecId.length > 0);
@@ -359,17 +358,14 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
               role="group"
               aria-label="Project Flow Definitions"
               data-testid="base-flow-selector-grid"
-              className="grid grid-cols-1 gap-4 md:grid-cols-2"
+              className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-card"
             >
               {projectFlows.map((flowView) => {
                 const isSelected =
                   activeFlowView !== null &&
                   activeFlowView.template.id === flowView.template.id;
                 const badgeMeta = getFlowReadinessBadge(flowView);
-                const totalSlots = flowView.template.role_slots.length;
-                const validSlots = flowView.slot_readiness.filter(
-                  (item) => item.valid,
-                ).length;
+                const stepCount = countFlowSteps(flowView);
 
                 return (
                   <button
@@ -382,33 +378,21 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                     }}
                     className={
                       isSelected
-                        ? 'flex w-full cursor-pointer flex-col gap-2 rounded-lg border border-border bg-card p-4 text-left shadow-card ring-1 ring-primary/50 transition-[border-color,box-shadow] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
-                        : 'flex w-full cursor-pointer flex-col gap-2 rounded-lg border border-border bg-card p-4 text-left shadow-card transition-[border-color,box-shadow] hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+                        ? 'flex w-full cursor-pointer items-center justify-between gap-3 bg-primary/10 px-3.5 py-2.5 text-left text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50'
+                        : 'flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left text-card-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50'
                     }
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex min-w-0 items-start gap-2">
-                        {totalSlots <= 1 ? (
-                          <Sparkles
-                            className="mt-1 h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <Users
-                            className="mt-1 h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                        )}
-                        <div className="min-w-0">
-                          <h3 className="truncate text-sm font-semibold tracking-tight text-card-foreground">
-                            {flowView.template.name}
-                          </h3>
-                          <p className="truncate font-mono text-[11px] text-muted-foreground">
-                            {flowView.template.id}
-                          </p>
-                        </div>
-                      </div>
+                    <span className="truncate text-[13px] font-medium">
+                      {flowView.template.name}
+                    </span>
 
+                    <div className="flex shrink-0 items-center gap-3">
+                      <span
+                        data-testid={`flow-slots-badge-${flowView.template.id}`}
+                        className="text-xs tabular-nums text-muted-foreground"
+                      >
+                        {`${String(stepCount)} step${stepCount === 1 ? '' : 's'}`}
+                      </span>
                       <Badge
                         tone={badgeMeta.tone}
                         testId={`flow-readiness-badge-${flowView.template.id}`}
@@ -416,32 +400,6 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                       >
                         {badgeMeta.label}
                       </Badge>
-                    </div>
-
-                    <p className="text-xs leading-relaxed text-muted-foreground">
-                      {flowView.template.summary}
-                    </p>
-
-                    <div className="mt-auto flex items-center justify-between gap-2 pt-1 text-[11px] tabular-nums text-muted-foreground">
-                      <span
-                        data-testid={`flow-slots-badge-${flowView.template.id}`}
-                        className={
-                          validSlots === totalSlots && totalSlots > 0
-                            ? 'text-status-success'
-                            : 'text-muted-foreground'
-                        }
-                      >
-                        {`${String(validSlots)} / ${String(totalSlots)} role slot${totalSlots === 1 ? '' : 's'} ready`}
-                      </span>
-                      <span
-                        className={
-                          isSelected
-                            ? 'font-medium text-foreground'
-                            : 'font-medium text-primary'
-                        }
-                      >
-                        {isSelected ? 'Showing graph' : 'Inspect & bind'}
-                      </span>
                     </div>
                   </button>
                 );

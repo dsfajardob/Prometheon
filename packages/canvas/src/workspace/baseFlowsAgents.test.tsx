@@ -175,7 +175,7 @@ function makeAgent(overrides: Partial<AgentProfile> = {}): AgentProfile {
   };
 }
 
-const TEST_SINGLE_FLOW_ID: FlowTemplateId = 'tpl_single_agent';
+const TEST_SINGLE_FLOW_ID: FlowTemplateId = 'flw_single_agent';
 const TEST_TEAM_FLOW_ID: FlowTemplateId = 'tpl_software_factory';
 
 function makeFlowsFixture(
@@ -204,7 +204,6 @@ function makeFlowsFixture(
     {
       template: {
         id: TEST_SINGLE_FLOW_ID,
-        kind: 'SingleAgent',
         name: 'Single Agent Flow',
         summary:
           'Run one configured worker agent against a brief or spec into the project workspace.',
@@ -219,7 +218,7 @@ function makeFlowsFixture(
             turn_title: '1 Execute',
           },
         ],
-        runnable_in_current_tier: true,
+        slot_edges: [],
       },
       binding: {
         project_id: projectId,
@@ -248,7 +247,6 @@ function makeFlowsFixture(
     {
       template: {
         id: TEST_TEAM_FLOW_ID,
-        kind: 'SoftwareTeam',
         name: 'Software Factory',
         summary:
           'Multi-step product engineering pipeline with output-contract handoffs and review rounds.',
@@ -292,7 +290,11 @@ function makeFlowsFixture(
             is_loop_member: true,
           },
         ],
-        runnable_in_current_tier: true,
+        slot_edges: [
+          { from_slot_key: 'spec_writer', to_slot_key: 'planner' },
+          { from_slot_key: 'planner', to_slot_key: 'developer' },
+          { from_slot_key: 'developer', to_slot_key: 'qa_reviewer' },
+        ],
         loop_backs: [
           {
             from_slot_key: 'qa_reviewer',
@@ -670,6 +672,102 @@ describe('FlowsTab & BaseFlowCanvas', () => {
         'run_01J_FACTORY',
       );
     });
+  });
+
+  it('defaults to first ready flow, hides raw ids in compact rows, and stacks parallel step branches with definition edges', () => {
+    const project = makeProject();
+    const providers = makeProviders();
+    const [single, team] = makeFlowsFixture(project.id, {
+      singleReady: true,
+      teamReady: false,
+    });
+    if (single === undefined || team === undefined) {
+      throw new Error('Missing fixture flows');
+    }
+
+    render(
+      <FlowsTab
+        project={project}
+        projectFlows={[team, single]}
+        agents={[makeAgent()]}
+        providers={providers}
+        specs={[]}
+        onAssignSlot={vi.fn()}
+        onRunSingleAgentFlow={vi.fn().mockResolvedValue(null)}
+      />,
+    );
+
+    const singleRow = screen.getByTestId(
+      `flow-selector-card-${TEST_SINGLE_FLOW_ID}`,
+    );
+    const teamRow = screen.getByTestId(
+      `flow-selector-card-${TEST_TEAM_FLOW_ID}`,
+    );
+    expect(singleRow.getAttribute('aria-pressed')).toBe('true');
+    expect(teamRow.getAttribute('aria-pressed')).toBe('false');
+    expect(singleRow.textContent).not.toContain(TEST_SINGLE_FLOW_ID);
+    expect(teamRow.textContent).not.toContain(TEST_TEAM_FLOW_ID);
+    expect(
+      screen.getByTestId(`flow-slots-badge-${TEST_SINGLE_FLOW_ID}`).textContent,
+    ).toBe('1 step');
+    expect(
+      screen.getByTestId(`flow-slots-badge-${TEST_TEAM_FLOW_ID}`).textContent,
+    ).toBe('3 steps');
+
+    const parallelTopology = buildBaseFlowTopology({
+      project,
+      flowView: {
+        template: {
+          id: 'tpl_parallel_fanout',
+          name: 'Parallel Worktree Branches',
+          summary: 'Two parallel branches in one step',
+          role_slots: [
+            {
+              slot_key: 'branch_a',
+              label: 'Branch A',
+              description: 'Execute branch A',
+              required_output: 'Code',
+              required: true,
+              turn_title: '1 Parallel Branches',
+            },
+            {
+              slot_key: 'branch_b',
+              label: 'Branch B',
+              description: 'Execute branch B',
+              required_output: 'Code',
+              required: true,
+              turn_title: '1 Parallel Branches',
+            },
+          ],
+          slot_edges: [],
+        },
+        binding: {
+          project_id: project.id,
+          flow_template_id: 'tpl_parallel_fanout',
+          slot_assignments: {},
+          updated_at_utc_ms: 1,
+        },
+        ready_to_run: false,
+        slot_readiness: [],
+      },
+      availableAgents: [],
+      providers,
+      disabled: false,
+      onAssignSlot: vi.fn(),
+    });
+
+    const nodeA = parallelTopology.nodes.find((n) => n.id === 'slot-branch_a');
+    const nodeB = parallelTopology.nodes.find((n) => n.id === 'slot-branch_b');
+    expect(nodeA?.position.x).toBe(nodeB?.position.x);
+    expect(nodeA?.position.y).toBeLessThan(nodeB?.position.y ?? 0);
+    expect(
+      parallelTopology.edges.map((e) => `${e.source}->${e.target}`),
+    ).toEqual([
+      'terminal-input->slot-branch_a',
+      'slot-branch_a->terminal-output',
+      'terminal-input->slot-branch_b',
+      'slot-branch_b->terminal-output',
+    ]);
   });
 });
 

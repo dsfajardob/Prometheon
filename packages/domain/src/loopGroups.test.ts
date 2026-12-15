@@ -24,7 +24,7 @@ import {
   LOOP_PACKAGE_PADDING_X,
   LOOP_PACKAGE_ROUTER_LANE_WIDTH,
 } from './loopGroups';
-import { findBuiltInFlowGraphTemplate } from './templates';
+import { findBuiltInFlowGraphTemplate } from './flowTemplatesLibrary';
 import { validateFlowGraph } from './validation';
 
 function makeNode(
