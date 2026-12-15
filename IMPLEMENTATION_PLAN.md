@@ -25,6 +25,7 @@ The target feature set comes from `product-decomposition/`, a catalog of the **r
 | HC5 | **Interface-first.** | Main components are interfaces; sub-components implement them and keep room for their own particularities. Each harness CLI gets **its own screen** implementing the shared harness-screen interface, including that harness's own command display (`/usage` in one, `/status` in Codex). Building those command displays is in scope. | New extension points are declared as a trait/interface in `crates/flow-contracts` or `packages/contracts` *before* implementations. No `match`/`switch` on a concrete harness or node kind outside its implementing class or a registry. |
 | HC6 | **Keep the existing UI component architecture.** | pnpm workspace packages `contracts → domain → ui → nodes/inspectors → canvas`, typed `PluginRegistry` (`NodePlugin`, `InspectorPlugin`, `PortSchema`), Zustand stores in `domain`, shared primitives in `@prometheon/ui`, lazy inspectors. New screens plug into this; no new framework, no micro-frontends, no iframes. | Imports respect the package direction; new UI is built from `@prometheon/ui` primitives. |
 | HC7 | **Mainly functional programming.** | Pure functions, composition, immutable data, strong typing. Aim for little code; let types and architecture carry the structure. Mutable I/O stays in thin boundary adapters (functional core, imperative shell). | Decision logic is pure and unit-tested; no `any`/`as` in TS, no `unwrap`/`expect`/wildcard match arms in Rust engine/contract crates. |
+| HC8 | **Prometheon manages no code, assets or outputs.** (added by the user on 2026-12-15) | Agents work inside the target project/workspace folder. Everything they produce and everything that records their work lives in that workspace: under `<workspace>/.prometheon/` (worktrees, assets, outputs, turn and session records, run logs, the event log) or as the user's own files where the flow puts them. The app's own folder (`FLOW_DATA_DIR`) keeps only app-level config: agent, flow, harness and session-template definitions, settings, and the list of known workspaces. A run or a session cannot start without a workspace folder. See §2.8. | Search the diff for paths built from `data_dir` / `FLOW_DATA_DIR`: only definitions, settings and the workspace list may be written there. Paths inside a workspace come from `WorkspacePaths`, never from string joins in feature code. A test that runs a flow asserts the data directory is unchanged afterwards. |
 
 ### 1.3 Standing rules of this repository (from `AGENTS.md` and `DESIGN.md`; still binding)
 
@@ -181,7 +182,7 @@ All definitions are JSON with `schema_version`, validated in Rust (authority) an
 
 | File | Purpose | Key fields |
 |---|---|---|
-| `definitions/harnesses/<harness_id>.json` (**new**) | Everything about a CLI that is data: the model catalog and its personalized commands. | `harness_id`, `harness_class`, `display_name`, `binary_name`, `install_hint`, `checked_versions`, `capabilities`, `commands[] {name, label, description, args[], output_parser, supports_inline_run}`, `models[] {id, label, efforts[], default_effort, price_per_mtok? {input, output, cached}}`, `default_model`, `login_probe`, `clean_run {env, flags}` |
+| `definitions/harnesses/<harness_id>.json` (**new**) | Everything about a CLI that is data: the model catalog and its personalized commands. | `harness_id`, `harness_class`, `display_name`, `binary_name`, `install_hint`, `checked_versions`, `commands[] {name, label, description, args[], output_parser, supports_inline_run}`, `models[] {id, label, efforts[], default_effort, price_per_mtok? {input, output, cached}}`, `default_model`, `sort_index`. Capabilities, the sign-in probe and the clean-run environment are code in the harness class (D-036). |
 | `definitions/agents/<agent_id>.json` (exists; v1 → v2 additive) | An agent. | existing: `name`, `role`, `category`, `harness_class`, `provider` (becomes an open `HarnessId` checked against the registry), `model`, `effort`, `system_prompt`, `main_prompt`, `output_contract`, `tools`, `fallback_models`, `budgets`. Added, all optional: `runtime_kind` (`cli_harness` \| `custom_program`), `program {language, source_path, timeout_secs}`, `output_contract.data.fields[]`, `context_mode` (`resume` \| `fresh`), `env_names[]` (**names only**), `consult {max_per_run, depth}`, `sub_agents` (`off` \| `allowed`), `brain_write` |
 | `definitions/flows/<flow_id>.json` (exists; additive) | A flow. | `steps[] {id, title, output_name, output_kind, conversation_turns, gate {kind}, check_by?, requires[]}`; `nodes[]` of kind `start \| end \| input \| agent \| loop \| code \| gate \| router \| subflow` — an **agent node references `agent_id`** plus a per-step task override, it never embeds a copy of the agent's CLI or prompt; `edges[] {kind: forward \| loop_back, interaction: output_handoff \| conversation \| next_round, handoff_mode: brief \| pass_through, when?}`; `talk[] {between, direction, max_messages, purpose, steps{…}}`; loop `policy`; `settings {yolo {auto_select, auto_approve_cards, auto_approve_fixes, auto_answer}, max_rounds, delivery_timing, card_commits}`; custom flows: `repeat`, `rules[]`, `limits`, `pins[]` |
 | `definitions/sessions/<template_id>.json` (exists) | A session template (turns with `None \| Optional \| Required` outputs). | unchanged |
@@ -195,7 +196,7 @@ All definitions are JSON with `schema_version`, validated in Rust (authority) an
 
 | Layer | Owns | Must not |
 |---|---|---|
-| `crates/flow-contracts` | Branded ids, wire structs, tagged enums, traits, `specta` export. New modules: `harness.rs`, `session_runtime.rs` (events, commands, gates, card lifecycle), `delivery.rs`, `tools.rs`, `catalog.rs`, `overrides.rs`. | contain logic or I/O |
+| `crates/flow-contracts` | Branded ids, wire structs, tagged enums, traits, `specta` export. New modules: `harness.rs`, `session_runtime.rs` (events, commands, gates, card lifecycle), `delivery.rs`, `tools.rs`, `catalog.rs`, `overrides.rs`, `flow_schema.rs`, `workspace.rs`. | contain logic or I/O |
 | `crates/flow-engine` | Pure functions only: graph validation, scheduling decisions, loop breaks, `session_engine/`, `output_checks/`, prompt composition with origins, override resolution, estimates, waves. | touch the filesystem, git, SQLite, network or processes |
 | `crates/flow-harnesses` | One module per harness class, `registry.rs`, the subprocess adapter, stream coalescing, tool transports, platform services. | know about sessions, cards or HTTP |
 | `crates/flow-git-cas` | Worktrees, hidden refs, CAS, `delivery.rs`. | know about harnesses |
@@ -219,9 +220,27 @@ All definitions are JSON with `schema_version`, validated in Rust (authority) an
 
 Ids: `FlowId`, `NodeId`, `PortId`, `RunId`, `AgentId`, `ProjectId`, `SpecId`, `SessionId`, `TurnId`, `CardId`, **`HarnessId`** (new, open string validated against the registry; replaces the closed `CliProviderId` enum on the wire), `Blake3Hash`.
 Values and contracts: `FlowValue`, `PortDataType`, `OutputKind`, `OutputContract`, `LoopPolicy`, `BreakReason`, `EdgeKind`, `EdgeInteraction`.
-Session runtime (new, `session_runtime.rs`): `SessionEvent` (tagged: turn/card/run/gate/question/delivery/limit events, each with `seq`, `ts`, ids), `SessionCommand`, `GateKind`, `CardColumn`, `CutRunReason`, `PauseReason`.
+Session runtime (new, `session_runtime.rs`): `SessionEvent` (tagged: turn/card/run/gate/question/delivery/limit events, each with `seq`, `ts`, ids), `SessionCommand`, `GateKind`, `CutRunReason`, `PauseReason`, `StoredEvent` (the envelope with `seq` and time), `NewEvent`. Card columns are the existing `BoardColumn`.
 Harness (new, `harness.rs`): `HarnessDescriptor`, `HarnessCapabilities`, `HarnessCommandSpec`, `HarnessCommandReport`, `HarnessStreamEvent`, `AgentInvocation`, `HarnessCommandLine`.
 All of them are `specta` types; TypeScript never redeclares them.
+
+### 2.8 Where things are stored (HC8)
+
+Prometheon orchestrates; it does not keep the work. The work and its record travel with the project folder.
+
+| Place | Holds | Never holds |
+|---|---|---|
+| `FLOW_DATA_DIR` (the app's own folder) | Definition files: `agents/`, `flows/`, `flow-templates/`, `session-templates/`, `harnesses/`. App settings. The list of known workspaces (project id, name, root folder). An index for screens that span workspaces, which can be deleted and rebuilt without loss. | Code, assets, outputs, logs, worktrees, sessions, turns, cards, runs, events. |
+| `<workspace>/.prometheon/` (inside the target project folder) | `store.db`: SQLite with sessions, turns, cards, runs and the event log, with its own `seq`. `worktrees/`: every Git worktree agents work in. `runs/<run_id>/{scratch,logs}/`. `assets/`: content-addressed blobs (logs, pictures, artifacts, the flow snapshot of each session). `settings.json`: the project settings file of §2.4. Specs and project instructions. | Credentials (HC2). |
+| The workspace itself | The user's code, and whatever a flow puts there as real files: delivered code, exported assets, documents of record when the project turns them on. | — |
+
+Rules:
+- `WorkspacePaths::of(workspace_root)` in `crates/flow-contracts/src/workspace.rs` is the only definition of this layout. Feature code never joins these paths by hand.
+- `.prometheon/` is kept out of the user's Git status by one line in `.git/info/exclude`. The app never edits the user's `.gitignore` or tracked files for this.
+- A project has one root folder, and that folder is its workspace. Its other linked folders are worked on through Git worktrees that live under the root's `.prometheon/worktrees/`.
+- A run or a session always has a workspace. The daemon's current directory is never used implicitly; without a folder the UI asks for one.
+- Screens that span workspaces (Home, Dashboard, usage) read each known workspace's store. Removing a workspace from the list deletes nothing in its folder; moving or copying the folder moves its whole history.
+- Stores open lazily, one per workspace, and a missing folder shows its project as unavailable instead of failing the request.
 
 ## 3. Reconciled inventory
 
@@ -608,6 +627,60 @@ Kept 1 of 6. Epic page: `product-decomposition/epics/EPC-022 Assisted oversight/
 | D-029 | **CON-011, 012, 013, 014, 016, 017, 018, 019, 020, 021, 022, 024** are moot: their features are discarded (§4). **CON-015:** native Windows runtime. **CON-023:** the breaker ships as a disabled config agent. | Follows from §4 and D-007. |
 | D-030 | A feature whose hard dependency is built in a later epic is split: the dependent tasks are carried over to that later epic (listed there in §6). | Keeps the stack linear (D-005). |
 | D-031 | Antigravity capacity measured in Phase 1: 13 M tokens used 4% of the weekly Gemini quota and 17% of a five-hour window. The build is paced by the five-hour window; the orchestrator checks `agy usage` at every feature merge and pauses dispatch below 15% of a window. | Keeps the unattended run from stalling mid-task. |
+| D-032 | **HC8 (user, 2026-12-15):** "store almost anything on top of code, assets, worktrees and turns inside Prometheon folders, all the work done by the agents should be tackled inside the target project/workspace folder, we manage no code, assets nor outputs". Read as: agents work in the target workspace, and what they produce and what records their work lives in a Prometheon folder inside that workspace; the app's own folder holds no code, assets or outputs. | The user's instruction; both possible readings of the first clause lead to the layout of §2.8. |
+| D-033 | Storage layout of §2.8. Today's `{data_dir}/cas`, `{data_dir}/worktrees`, `{data_dir}/runs` and the session, card and run tables of `{data_dir}/state.db` move into `<workspace>/.prometheon/` (FND-80 to FND-83). Data already in an old data directory is not migrated: the product is pre-release. | HC8. |
+| D-034 | Every run and every session has a workspace folder. This replaces the folderless-session part of D-020: a flow that returns no code still records its turns in a workspace. | HC8. |
+| D-035 | **HC8 overrides locations in §6.** Wherever a task names `{FLOW_DATA_DIR}`, the daemon database or `crates/flow-daemon/migrations/` for sessions, turns, cards, runs, events, logs, assets, artifacts, worktrees, specs, project settings or backups, read "the workspace store of §2.8". Definitions, app settings and the workspace list stay in the app's folder. The orchestrator applies this in every brief. | The 527 epic tasks were planned before HC8. |
+| D-036 | A harness's capabilities, sign-in probe and clean-run environment are code in its harness class, not fields of its definition file: each one promises an implementation. The definition file holds the model catalog, prices, personalized commands, install hint and checked versions. | HC1 (behavior is code), review of FND-01. |
+| D-037 | The contracts feature of E00 defines the cross-cutting schema only. Schema that belongs to one feature (program agents, data-output fields, code / gate / router / sub-flow nodes, talk rules, custom-flow rules, step checks) is added by the contract task of that feature, additively. | Avoids speculative types; HC7. |
+| D-038 | Who may change contracts: a sub-agent may add wire types, optional fields (`serde(default, skip_serializing_if)`) and trait methods that have a default. Changing or removing an existing trait method or required field is an orchestrator decision: the sub-agent reports it as an open question and does not do it. | Keeps the interfaces stable while 500 tasks build on them. |
+| D-039 | The planners' questions are answered in §5.1. A task that repeats something already built (checked against its acceptance items before dispatch) is skipped and marked done. | Phase 1, stage 2. |
+
+### 5.1 Answers to the planners' questions
+
+General rulings (they answer most questions; a sub-agent checks these before asking):
+
+| # | Ruling |
+|---|---|
+| G1 | Definition and settings files are the authority; SQLite indexes them and is never the only copy. Runtime records (sessions, cards, runs, events) live in the workspace store (§2.8). |
+| G2 | The nine session views are fixed. Anything that asks for another tab mounts as a section inside an existing view (rounds and per-session dashboards inside Usage or Timeline; factories and all-boards inside Graph or Board). |
+| G3 | There is one Settings page made of sections. The first feature that needs a setting screen creates `packages/canvas/src/settings/SettingsPage.tsx` with a section list; later features add a section. No per-feature settings pages. |
+| G4 | CON answers are D-026 to D-029: sessions wait after a restart, continuing is opt-in; Pause / Resume stays visible in the session header beside the one primary action; YOLO never passes a failed check; a pause lets a child session finish its current turn; agents outside the round's team are dimmed and can still be consulted. |
+| G5 | A feature that needs something from a later epic ships its core now; the dependent part is carried over (D-030). |
+| G6 | No new third-party dependency without an orchestrator decision; worktrees are offline. Decided: no Mermaid, axe-core, Playwright, PDF-extraction or tokenizer packages. Diagrams export as text, accessibility checks use the existing testing tools, context files are text formats only, token counts without a harness figure are labelled Estimated. |
+| G7 | Leftovers of discarded features are omitted entirely: no stub endpoints, no "available: false" placeholders, no dead event variants, no settings (embedding model, retrieval strategies, per-picture engine prices, academy links). |
+| G8 | Catalog items marked Uncertain are not built unless a kept feature cannot work without them. |
+| G9 | Fake CLIs and recorded fixtures are sufficient verification. Nothing in the gate calls a real CLI. |
+| G10 | "Retrospective" never appears in UI copy; the section is "Coach proposals". |
+
+By epic, where a general ruling does not settle it:
+
+| Epic | Answers |
+|---|---|
+| EPC-001 | E00 (FND-10) already splits the harness classes into `classes/<harness>.rs`. Harness screens and real command execution are E00 (FND-14, FND-60 to FND-64), not EPC-005. `legacy_code_check_command` is not shown; unknown keys are preserved. Coach and Prompt lab stay in EPC-014. |
+| EPC-002 | A loop cap above 10 is a warning; only a missing cap is an error. EPC-001 owns the versions table and history UI. Builder runs on the agent picked in its panel until FTR-ORCHESTRATOR sets a default. Ship the three templates Small fix, Review my code, Research and report. Code-node output is validated by a pure function now; unification with `OutputCheck` comes in EPC-005. |
+| EPC-003 | Project tabs: the existing five plus Sessions and Settings; context files sit in the Instruction tab; no Knowledge tab. No spec-specific flag: a step may be marked optional (skippable when a session starts) and any gated step can be sent back. No retrieval-strategy endpoint. |
+| EPC-004 | Outputs of kind code refuse manual text replacement; they change through commits. |
+| EPC-005 | User harness files merge key by key over the shipped ones. `write_brief` and `list_agents` stay out of the tool service. |
+| EPC-006 | The four GAP-TREE-V5 extras are omitted. Reserving the protocol roots plus flow-local uniqueness is enough for step ids. A sub-flow node pinned to an older version is read-only until unpinned. |
+| EPC-007 | Keep the id `tpl_software_factory`, display name "Standard product team". Size-to-token estimate defaults live in one shared file `definitions/estimates.json`; prices stay in the harness files. |
+| EPC-008 | A folder with no preview command is opened directly through `PlatformServices::open_path`; no built-in web server. Parallel cards default to 2 and automatic grouping is off; both are flow settings. Comments stay drafts until Send back, which is allowed with only inline drafts. Pasting screenshots waits for FTR-MEDIA. |
+| EPC-009 | Keep the two `CommitAuthorMode` values; wording is a UI label. `DeliveryPolicy` gains `AfterEachCard` as the new default and keeps its other values without aliasing. Git is required only when a flow returns code. The commit identity is the repository's own Git identity; when it is missing, code flows are blocked with instructions, and the app stores no name or address. |
+| EPC-010 | No retrieval section: unpinned context files are opened by name through `open_context`. Undo marks the latest write undone and answers 409 when a newer write exists. A replacement that exceeds the pinned-text limit is rejected with 422. |
+| EPC-011 | ORCHESTRATOR-04 moves Builder runs onto the orchestrator setting. Quick add keeps `/` only. The question cap per batch is a flow setting with default 5. |
+| EPC-012 | Core FTR-PINS ships here; repeating-flow hooks are carried to EPC-006. "Write it as text" waits for EPC-011. Redaction may read current environment values in memory as needles and never stores or logs them. The companion table stays and shows "not reported" until EPC-013. |
+| EPC-013 | A non-secret `billing_mode` (`auto`, `plan`, `billed`) may be set in the user's harness file. Per-picture engine pricing is dropped. Dashboard filters sync through `history.replaceState` and `popstate`. |
+| EPC-014 | Host-native isolation of the Coach is enough (read-only permissions, read-only ticket, empty scratch folder, check for changes after the run). `coach_agent_id` starts unset. Any configured agent may judge in Prompt lab through a wrapper prompt. |
+| EPC-015 | Scenes open in a separate browser tab. Local picture generators outside the harnesses are out of scope. Local Library MCP tools stay in scope. |
+| EPC-016 | Term hints link to the Glossary. Language coverage is checked by catalog parity only. |
+| EPC-017 | Help also offers "Try the demo". The demo binds to the shipped standard team template. |
+| EPC-018 | Backups are a BLAKE3-verified single-file bundle with no new dependency, one per workspace. Environment name patterns live in `definitions/environment.json` and can be overridden by the user. `RunStatus::Interrupted` is added by FTR-RECOVERY (EPC-004) and reused. |
+| EPC-019 | The installed launcher is named `prometheon`. Bundles are unsigned by default; signing is optional and outside the epic. `update` takes a local archive path only and never checks the network. Browser end-to-end tests are not added; coverage is the daemon integration tests plus the UI tests. |
+| EPC-020 | OS-fencing refusal messages are omitted. `PlatformServices` may gain data-folder resolution and permission probes as methods with defaults (D-038). |
+| EPC-021 | No per-source split on agent cards or the global Dashboard; the run inspector and a compact Usage breakdown are enough. |
+| EPC-022 | The tester sits as a node that is off by default inside the Implementation step's loop. A node that is off by default carries `enabled: false` in the flow file; the project's `disabled_nodes` are applied on top. Prompt-only blind guidance with a brief handoff and a fresh context is enough. |
+
+---
 
 ## 6. Work breakdown
 
@@ -619,6 +692,7 @@ Rationale: contracts and config-driven foundations first; then who can act (Work
 **Naming.** Epic branch `epic/<EPIC>-<name>`; feature branch `feature/<EPIC>-<FTR short name>`; task branch `task/<task id>` (one worktree per task: `scripts/orchestration/wt-new.sh <task id> task/<task id> <feature branch>`). A task is done when its acceptance items hold, `scripts/orchestration/gate.sh` passes and the review verdict is Ship (§1.6).
 **Models.** `neon-xhigh` = `gemini-4-neon-xhigh` (default); `carbon-high` = `gemini-4-carbon-high` (heavy); `orchestrator` = written by Fable.
 **Kinds.** contract (wire types, schemas) · engine (pure logic, `crates/flow-engine`) · daemon (routes, SQLite, drivers) · harness (`crates/flow-harnesses`) · git (`crates/flow-git-cas`) · ui · config (definition files) · test.
+**HC8 applies to every task below (D-035).** The epic tasks were planned before HC8: wherever one names `{FLOW_DATA_DIR}`, the daemon database or `crates/flow-daemon/migrations/` for sessions, turns, cards, runs, events, logs, assets, artifacts, worktrees, specs, project settings or backups, it means the workspace store of §2.8. The brief for the task says so explicitly.
 **Carried-over tasks** are parts of an earlier epic's feature that need something built later; they are listed under the epic where they become possible and get their files and acceptance criteria written when reached.
 
 ### E00 Foundation — branch `epic/E00-foundation`
@@ -633,7 +707,7 @@ The orchestrator writes the core traits, shared types, config schema structs and
 |---|---|---|---|---|---|---|
 | **FND-01** | Write harness contracts and the extended harness trait | contract | orchestrator | `crates/flow-contracts/src/harness.rs (new)`, `crates/flow-contracts/src/traits.rs`, `crates/flow-contracts/src/lib.rs` | — | CliHarnessBackend gains build_invocation, parse_stream_line, command_invocation, parse_command_output, capabilities as typed struct, clean_run_env and login_probe with default impls that keep the six classes compiling · HarnessRegistry trait exposes get and all · All new types derive specta::Type and serde; cargo clippy passes with -D warnings |
 | **FND-02** | Write session runtime, delivery, tool and event contracts | contract | orchestrator | `crates/flow-contracts/src/session_runtime.rs (new)`, `crates/flow-contracts/src/delivery.rs (new)`, `crates/flow-contracts/src/tools.rs (new)`, `crates/flow-contracts/src/traits.rs`, `crates/flow-contracts/src/lib.rs` | FND-01 | Every trait of plan section 2.3 that is marked new exists with documented methods · SessionEvent and SessionCommand are tagged enums with seq, timestamp and ids, exported through specta · No logic and no I/O in flow-contracts; clippy passes |
-| **FND-03** | Write the config schema structs for harnesses, agents v2, flows and project settings | contract | orchestrator | `crates/flow-contracts/src/catalog.rs (new)`, `crates/flow-contracts/src/overrides.rs (new)`, `crates/flow-contracts/src/projects_agents.rs`, `crates/flow-contracts/src/lib.rs` | FND-01 | HarnessDefinitionFile models models, efforts, prices, commands, capabilities, checked versions · AgentConfigFile additions are optional with serde default and skip_serializing_if so existing files still load · FlowConfigFile models steps with gate and check_by, the node kinds of plan section 2.4, talk rules and settings; env fields are names only |
+| **FND-03** | Write the config schema structs for harnesses, agents v2, flows and project settings | contract | orchestrator | `crates/flow-contracts/src/catalog.rs (new)`, `crates/flow-contracts/src/overrides.rs (new)`, `crates/flow-contracts/src/workspace.rs (new)`, `crates/flow-contracts/src/projects_agents.rs`, `crates/flow-contracts/src/lib.rs` | FND-01 | HarnessDefinitionFile models models, efforts, prices, commands, capabilities, checked versions · AgentConfigFile additions are optional with serde default and skip_serializing_if so existing files still load · FlowConfigFile models steps with gate and check_by, the node kinds of plan section 2.4, talk rules and settings; env fields are names only |
 | **FND-04** | Write the TypeScript plugin interfaces and regenerate bindings | contract | orchestrator | `packages/contracts/src/plugins.ts`, `packages/contracts/src/bindings.ts`, `packages/contracts/src/index.ts` | FND-01, FND-02, FND-03 | PluginRegistry gains getHarnessScreen, listSessionViews and getOutputRenderer with typed defaults · pnpm run types:verify passes after regenerating bindings.ts · tsc --build and oxlint pass |
 
 #### FND-HARNESS Interface-first harness layer — branch `feature/E00-FND-HARNESS`
@@ -675,7 +749,7 @@ Every runtime event is persisted with a sequence number before it is broadcast, 
 
 | Task | Title | Kind | Model | Files | Depends on | Acceptance |
 |---|---|---|---|---|---|---|
-| **FND-40** | Persist events before broadcast and replay by sequence | daemon | carbon-high | `crates/flow-daemon/src/event_store.rs (new)`, `crates/flow-daemon/migrations/ (new migration)`, `crates/flow-daemon/src/run_manager.rs`, `crates/flow-daemon/src/routes.rs`, `crates/flow-daemon/src/db.rs`, `packages/domain/src/apiClient.ts` | FND-02 | An events table stores seq, scope ids, type, timestamp and payload; an event is committed before any subscriber sees it · The WebSocket accepts since_seq and replays without gaps or duplicates (test with a forced reconnect) · node_runs keeps one row per run, node and iteration so loop iterations no longer overwrite each other · High-frequency log deltas stay coalesced and are stored compacted |
+| **FND-40** | Persist events before broadcast and replay by sequence | daemon | carbon-high | `crates/flow-daemon/src/event_store.rs (new)`, `crates/flow-daemon/migrations/ (new migration)`, `crates/flow-daemon/src/run_manager.rs`, `crates/flow-daemon/src/routes.rs`, `crates/flow-daemon/src/db.rs`, `packages/domain/src/apiClient.ts` | FND-02, FND-82 | The events table lives in the workspace store (§2.8) and stores seq, scope ids, type, timestamp and payload; an event is committed before any subscriber sees it · The WebSocket accepts since_seq and replays without gaps or duplicates (test with a forced reconnect) · node_runs keeps one row per run, node and iteration so loop iterations no longer overwrite each other · High-frequency log deltas stay coalesced and are stored compacted |
 
 #### FND-BOUNDARY Local boundary — branch `feature/E00-FND-BOUNDARY`
 
@@ -707,6 +781,17 @@ AGENTS.md and README describe the operating model, branch model and status of th
 | Task | Title | Kind | Model | Files | Depends on | Acceptance |
 |---|---|---|---|---|---|---|
 | **FND-70** | Update AGENTS.md section 8 and the README status | config | orchestrator | `AGENTS.md`, `README.md` | — | AGENTS.md section 8 states the task > feature > epic branch model, the roles and the merge gate of plan section 1.5 and 1.6, and points to IMPLEMENTATION_PLAN.md · The README status paragraph no longer claims session features that are a facade |
+
+#### FND-WORKSPACE Work lives in the workspace (HC8) — branch `feature/E00-FND-WORKSPACE`
+
+Worktrees, run scratch and logs, assets and the session, card, run and event records move from the app's folder into `<workspace>/.prometheon/` (§2.8). The layout type `WorkspacePaths` is written with FND-03. Built before FND-40, whose event log lives in the workspace store.
+
+| Task | Title | Kind | Model | Files | Depends on | Acceptance |
+|---|---|---|---|---|---|---|
+| **FND-80** | Put run scratch, logs and worktrees in the workspace | git | carbon-high | `crates/flow-git-cas/src/worktree.rs`, `crates/flow-engine/src/coordinator.rs`, `crates/flow-daemon/src/run_manager.rs`, `crates/flow-daemon/src/projects_routes.rs`, `crates/flow-daemon/tests/` | FND-03 | A run's worktrees, scratch folders and log files are created under `<workspace>/.prometheon/` through `WorkspacePaths` · A test runs a flow with the fake CLI and asserts nothing was written under the data directory · `.prometheon/` is added once to `.git/info/exclude` and never to `.gitignore` · A run without a workspace folder is refused with a clear error; the daemon's current directory is never used implicitly · Worktree leases still prune correctly |
+| **FND-81** | Put the asset store in the workspace | git | neon-xhigh | `crates/flow-git-cas/src/cas.rs`, `crates/flow-daemon/src/lib.rs`, `crates/flow-daemon/src/routes.rs`, `crates/flow-daemon/src/run_manager.rs` | FND-80 | Blobs are written to `<workspace>/.prometheon/assets/` and asset routes resolve a blob by workspace and hash · No `cas` folder is created in the data directory · The existing integrity tests pass against the new root |
+| **FND-82** | Store sessions, cards and runs per workspace | daemon | carbon-high | `crates/flow-daemon/src/db.rs`, `crates/flow-daemon/src/workspace_stores.rs (new)`, `crates/flow-daemon/src/sessions_routes.rs`, `crates/flow-daemon/src/projects_routes.rs`, `crates/flow-daemon/src/run_manager.rs`, `crates/flow-daemon/migrations/` | FND-80 | Sessions, turns, cards, runs, node runs, specs and project instructions are stored in `<workspace>/.prometheon/store.db`; the data directory keeps only the workspace list and the definition files · Stores open lazily and are cached per workspace; a missing or moved folder shows its project as unavailable and deletes nothing · Routes behave the same for the client and the existing tests pass · Removing a project from the list leaves its folder untouched |
+| **FND-83** | Read across workspaces for Home and usage | daemon | neon-xhigh | `crates/flow-daemon/src/workspace_stores.rs`, `crates/flow-daemon/src/sessions_routes.rs`, `crates/flow-daemon/src/routes.rs`, `packages/domain/src/sessionStore.ts` | FND-82 | Listing sessions, attention items and usage reads every known workspace's store and merges the results · An unavailable workspace is reported for its project and does not fail the request · Any cross-workspace cache in the data directory can be deleted without loss (a test deletes it and reads again) |
 
 ### EPC-001 Workers — branch `epic/EPC-001-workers`
 
@@ -2464,21 +2549,20 @@ Planner questions (answered in §5 where they needed a decision): Should agent-b
 
 ### 7.1 Resume notes (update after every merged task; commit with the merge)
 
-**This file is about 750 KB. Do not read it whole.** Read §1, §2, §5 (lines 1 to about 612) and this §7.1; for a task, search for its id (`| **FND-10** |`).
+**This file is about 770 KB. Do not read it whole.** Read §1, §2 and §5 (the first 700 lines or so) and this §7.1; for a task, search for its id (`| **FND-10** |`).
 
-- **Phase 1:** complete except the three leftovers below. §6 holds 554 tasks (E00: 27, the 22 epics: 527).
-- **Phase 2:** started. Branch checked out in the main checkout: `epic/E00-foundation`.
+- **Phase 1:** complete. §6 holds 558 tasks (E00: 31, the 22 epics: 527). The planners' questions are answered in §5.1.
+- **HC8 (user, 2026-12-15):** Prometheon manages no code, assets or outputs; work and its record live in `<workspace>/.prometheon/` (§1.2, §2.8, D-032 to D-035). The epic tasks were planned before it: apply D-035 in every brief.
+- **Phase 2:** in progress. Main checkout is on `epic/E00-foundation`.
 - **Merged into `feature/E00-FND-CONTRACTS` (tip `60b0535`), each reviewed by Opus with ponytail-review, verdict Ship:** FND-01 (harness contracts), FND-02 (session runtime, delivery, tools, event store).
-- **In progress: FND-03** on `task/FND-03`, worktree `.worktrees/FND-03`, one WIP commit: `catalog.rs` (`HarnessDefinitionFile`, `HarnessModelDef`, `ModelPrice`), `overrides.rs` (`AgentOverride`, `ResolvedAgent`, `ProjectSettingsFile`), additive optional fields on `FlowTurnDef` (`gate`, `requires`, `tools`), `FlowAgentBindingDef` (`task`, `overrides`), `FlowConfigFile` (`settings`, `sort_index`), `AgentConfigFile` (`context_mode`, `env_names`, `extra_args`, `sort_index`), `SessionTemplateConfigFile` (`sort_index`); `HarnessDescriptor.models` becomes `Vec<HarnessModelDef>`. Not yet compiled.
+- **In progress: FND-03** on `task/FND-03`, worktree `.worktrees/FND-03`, one WIP commit (`2c3081e`): `catalog.rs`, `overrides.rs`, `flow_schema.rs`, additive optional fields on `FlowTurnDef` (`gate`, `requires`, `tools`), `FlowAgentBindingDef` (`task`, `overrides`), `FlowConfigFile` (`settings`, `sort_index`), `AgentConfigFile` (`context_mode`, `env_names`, `extra_args`, `sort_index`), `SessionTemplateConfigFile` (`sort_index`); `HarnessDescriptor.models` becomes `Vec<HarnessModelDef>`. Still to add: `workspace.rs` with `WorkspacePaths` (§2.8), the project settings path under the workspace, and the wording of two FND-02 doc comments that still say "asset store" / "per data directory".
 - **Exact next step:**
-  1. In `.worktrees/FND-03`: `git merge feature/E00-FND-CONTRACTS`. Expect one conflict in `crates/flow-contracts/src/export.rs`: keep the imports and `.register::<…>()` lines of both sides, without duplicating `FlowSettings` / `StepGateDef`. If `flow_schema.rs` conflicts, take the feature branch's copy.
-  2. `cargo fmt -p flow-contracts`, regenerate bindings (`cargo run --manifest-path crates/flow-contracts/Cargo.toml --bin export-types -- packages/contracts/src/bindings.ts`), `scripts/orchestration/gate.sh "$PWD" --rust`, commit, Opus review, merge `--no-ff` into the feature branch, remove worktree and task branch.
-  3. FND-04 (TypeScript plugin interfaces), then merge the feature into `epic/E00-foundation`, then dispatch FND-10, FND-12, FND-20, FND-23, FND-30, FND-40, FND-50, FND-51 to Antigravity (they depend only on the contracts).
-- **Phase 1 leftovers (do before dispatching sub-agents):**
-  1. Answer the planners' questions in §5. They are in the `questions` arrays of `.worktrees/wt-plan-analysis/_plan_extract/TASKS-EPC-*.json` and at the end of each epic in §6. Rulings already taken: definition and settings files are the authority and SQLite only indexes them; the nine session views are fixed, so anything asking for another tab mounts inside an existing view; one Settings page with sections, created by the first feature that needs it; CON answers as in D-026 to D-029; catalog items marked Uncertain are not built unless a kept feature cannot work without them; no new third-party dependency without an orchestrator decision (no Mermaid, axe-core, Playwright, PDF or tokenizer crates: text only, existing test tools, counts labelled Estimated); leftovers of discarded features are omitted entirely, with no stubs; "Retrospective" never appears in UI copy; fake CLIs and recorded fixtures are enough for verification; harness screens and real command execution belong to E00 (FND-14, FND-60 to FND-64), so later tasks that repeat them are skipped; a default-disabled flow node is `enabled: false` on the node, with the project's `disabled_nodes` on top; delivery adds an `AfterEachCard` policy as the new default and keeps the other values.
-  2. Add decisions: capabilities, sign-in probe and clean-run environment are code in the harness class, not fields of the harness file (update the §2.4 table and FND-12); FND-03 covers only the cross-cutting schema, and feature-specific parts (program agents, data fields, code / gate / router / sub-flow nodes, talk rules, custom-flow rules) are added by the contract task of their feature; sub-agents may add wire types, optional fields and trait methods with defaults, while a breaking trait change goes to the orchestrator. In §2.5 add `flow_schema.rs`; in §2.7 `CardColumn` is the existing `BoardColumn`.
-  3. Write `scripts/orchestration/brief.py <task id>`: builds a self-contained brief from the task's row in §6 plus §1.2, §1.3 and the return format of §1.7.
-- **Do not** run `render_plan.py --tracker` again: it rebuilds §7.2 and wipes the marks. Chain a Python edit script to the next command with `&&`, so a failed edit stops the chain (one follow-up commit was needed because of this).
+  1. In `.worktrees/FND-03`: `git merge feature/E00-FND-CONTRACTS`. Expect one conflict in `crates/flow-contracts/src/export.rs`: keep the imports and `.register::<…>()` lines of both sides without duplicating `FlowSettings` / `StepGateDef`. If `flow_schema.rs` conflicts, take the feature branch's copy.
+  2. Add `workspace.rs`, then `cargo fmt -p flow-contracts`, regenerate bindings (`cargo run --manifest-path crates/flow-contracts/Cargo.toml --bin export-types -- packages/contracts/src/bindings.ts`), `scripts/orchestration/gate.sh "$PWD" --rust`, commit, Opus review, merge `--no-ff` into the feature branch, remove worktree and task branch.
+  3. FND-04 (TypeScript plugin interfaces), then merge the feature into `epic/E00-foundation` (Opus review of the feature diff).
+  4. Write `scripts/orchestration/brief.py <task id>`: builds a self-contained brief from the task's row in §6 plus §1.2, §1.3, D-035, D-038, §5.1 and the return format of §1.7.
+  5. Dispatch to Antigravity, in parallel worktrees: FND-80 first (then FND-81, FND-82, FND-83, FND-40), and independently FND-10, FND-12, FND-20, FND-23, FND-30, FND-50, FND-51.
+- **Do not** run `render_plan.py` again: the plan is now edited directly (the renderer would overwrite §5.1, FND-WORKSPACE and the tracker marks). Chain a Python edit script to the next command with `&&`, so a failed edit stops the chain.
 - **Waiting for review:** nothing. **Open decisions:** none.
 
 ### 7.2 Epic tracker
@@ -2515,6 +2599,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - FND-CONTRACTS: [x]FND-01 [x]FND-02 [~]FND-03 [ ]FND-04
 - FND-HARNESS: [ ]FND-10 [ ]FND-11 [ ]FND-12 [ ]FND-13 [ ]FND-14 [ ]FND-15
 - FND-DEFINITIONS: [ ]FND-20 [ ]FND-21 [ ]FND-22 [ ]FND-23 [ ]FND-24
+- FND-WORKSPACE: [ ]FND-80 [ ]FND-81 [ ]FND-82 [ ]FND-83
 - FND-EXECUTORS: [ ]FND-30
 - FND-EVENTS: [ ]FND-40
 - FND-BOUNDARY: [ ]FND-50 [ ]FND-51
