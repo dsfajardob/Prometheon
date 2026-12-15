@@ -844,12 +844,25 @@ impl RunManager {
                 .filter(|p| p.installed)
                 .filter_map(|p| Some((p.id, p.resolved_path?)))
                 .collect();
+            let mut static_vars = BTreeMap::from([(
+                "project.root_path".to_owned(),
+                workspace.workspace_root.to_string_lossy().into_owned(),
+            )]);
+            if let Some(name) = workspace
+                .workspace_root
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|n| !n.is_empty())
+            {
+                static_vars.insert("project.name".to_owned(), name.to_owned());
+            }
             flow = bind_agent_nodes(
                 &flow,
                 &agents,
                 self.harness_registry.as_ref(),
                 &binaries,
                 None,
+                &static_vars,
             )
             .map_err(DaemonError::Validation)?;
         }

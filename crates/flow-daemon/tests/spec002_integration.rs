@@ -1593,6 +1593,12 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
             .ok_or_else(|| format!("missing branch snapshot '{expected_branch}'"))?;
         assert_eq!(snap.status, NodeRunStatus::Succeeded);
     }
+    let fanout_deliverable =
+        tokio::fs::read_to_string(project.root_path.join("agent-output.md")).await?;
+    assert!(
+        fanout_deliverable.contains("Execute parallel definition branches"),
+        "expected project run brief delivered to fake CLI even when template step task has no placeholder:\n{fanout_deliverable}"
+    );
 
     let (unbind_fanout_status, _): (StatusCode, ProjectFlowView) = send_json(
         &daemon,

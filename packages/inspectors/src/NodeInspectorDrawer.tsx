@@ -50,7 +50,6 @@ function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
       return 'End';
     case 'Input':
       return 'Input';
-    case 'Agent':
     case 'Harness':
       return 'Agent';
     case 'LoopController':
@@ -121,6 +120,29 @@ function formatDataPredicate(predicate: DataPredicate): string {
   return predicate satisfies never;
 }
 
+function renderOutputGlobsRow(outputGlobs: readonly string[]): ReactElement {
+  return (
+    <div>
+      <dt className="text-muted-foreground">Output Globs</dt>
+      <dd className="mt-1 flex flex-wrap gap-1.5">
+        {outputGlobs.length > 0 ? (
+          outputGlobs.map((glob, index) => (
+            <Badge
+              key={`glob-${String(index)}-${glob}`}
+              tone="neutral"
+              className="font-mono"
+            >
+              {glob}
+            </Badge>
+          ))
+        ) : (
+          <span className="font-mono text-muted-foreground">(none)</span>
+        )}
+      </dd>
+    </div>
+  );
+}
+
 function renderNodeKindMetadata(
   node: FlowNode,
   rosterAgents: readonly AgentProfile[] | undefined,
@@ -157,8 +179,7 @@ function renderNodeKindMetadata(
   }
 
   if ('Agent' in kind) {
-    const { agent_id, overrides, output_globs } = kind.Agent;
-    const trimmedId = agent_id?.trim() ?? '';
+    const trimmedId = kind.Agent.agent_id?.trim() ?? '';
     const matchedAgent =
       trimmedId.length > 0
         ? rosterAgents?.find((entry) => entry.id === trimmedId)
@@ -169,7 +190,6 @@ function renderNodeKindMetadata(
           node.ui_meta?.agent_name?.trim() ??
           trimmedId)
         : 'No agent chosen';
-    const stepTask = overrides?.main_prompt?.trim() ?? '';
     return (
       <dl className="space-y-2 text-xs">
         <div>
@@ -181,38 +201,7 @@ function renderNodeKindMetadata(
             {resolvedName}
           </dd>
         </div>
-        <div>
-          <dt className="text-muted-foreground">Task for this step</dt>
-          <dd className="mt-0.5">
-            {stepTask.length > 0 ? (
-              <pre className="max-h-36 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] leading-5 text-foreground whitespace-pre-wrap break-words">
-                {stepTask}
-              </pre>
-            ) : (
-              <span className="text-muted-foreground">
-                Uses agent&apos;s own prompt
-              </span>
-            )}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-muted-foreground">Output Globs</dt>
-          <dd className="mt-1 flex flex-wrap gap-1.5">
-            {output_globs.length > 0 ? (
-              output_globs.map((glob, index) => (
-                <Badge
-                  key={`glob-${String(index)}-${glob}`}
-                  tone="neutral"
-                  className="font-mono"
-                >
-                  {glob}
-                </Badge>
-              ))
-            ) : (
-              <span className="font-mono text-muted-foreground">(none)</span>
-            )}
-          </dd>
-        </div>
+        {renderOutputGlobsRow(kind.Agent.output_globs)}
       </dl>
     );
   }
@@ -240,24 +229,7 @@ function renderNodeKindMetadata(
             </pre>
           </dd>
         </div>
-        <div>
-          <dt className="text-muted-foreground">Output Globs</dt>
-          <dd className="mt-1 flex flex-wrap gap-1.5">
-            {output_globs.length > 0 ? (
-              output_globs.map((glob, index) => (
-                <Badge
-                  key={`glob-${String(index)}-${glob}`}
-                  tone="neutral"
-                  className="font-mono"
-                >
-                  {glob}
-                </Badge>
-              ))
-            ) : (
-              <span className="font-mono text-muted-foreground">(none)</span>
-            )}
-          </dd>
-        </div>
+        {renderOutputGlobsRow(output_globs)}
       </dl>
     );
   }

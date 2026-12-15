@@ -231,7 +231,6 @@ impl NodeExecutor for AgentExecutor {
             &node_id,
             iteration,
             &workdir,
-            &req.workspace.workspace_root,
             &req.inputs,
             cli_bin,
             &args_template,
@@ -520,7 +519,6 @@ fn build_node_command_line(
     node_id: &NodeId,
     iteration: u32,
     workdir: &Path,
-    workspace_root: &Path,
     inputs: &BTreeMap<PortId, FlowValue>,
     cli_bin: String,
     args_template: &[String],
@@ -549,16 +547,6 @@ fn build_node_command_line(
             .or_insert_with(|| prompt_text.clone());
         vars.entry("requirement")
             .or_insert_with(|| prompt_text.clone());
-    }
-    vars.entry("project.root_path")
-        .or_insert_with(|| workspace_root.to_string_lossy().into_owned());
-    if let Some(name) = workspace_root
-        .file_name()
-        .and_then(OsStr::to_str)
-        .filter(|n| !n.is_empty())
-    {
-        vars.entry("project.name")
-            .or_insert_with(|| name.to_owned());
     }
 
     vars.insert("iteration", iteration.to_string());
@@ -621,7 +609,6 @@ mod tests {
             &NodeId::from("coder"),
             2,
             Path::new("/tmp/work"),
-            Path::new("/tmp/workspace"),
             &inputs,
             "fake-harness".to_owned(),
             &args,

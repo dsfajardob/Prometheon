@@ -337,13 +337,17 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
         }),
     };
     let (w_in, w_out) = default_ports_for_kind(&ws_kind);
+    let text_kind = NodeKind::Input {
+        value: FlowValue::Text("UPSTREAM_STEP_INPUT_PAYLOAD".to_owned()),
+    };
+    let (t_in, t_out) = default_ports_for_kind(&text_kind);
     let harness_kind = NodeKind::Agent {
         agent_id: Some(AgentId::new("agt_cli_claude")),
         overrides: Some(AgentOverride {
             main_prompt: Some("Execute Start -> Agent -> End".to_owned()),
             ..Default::default()
         }),
-        output_globs: Vec::new(),
+        output_globs: vec!["agent-output.md".to_owned()],
     };
     let (h_in, h_out) = default_ports_for_kind(&harness_kind);
     let end_kind = NodeKind::End {};
@@ -373,6 +377,15 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
                 ui_meta: None,
             },
             FlowNode {
+                id: NodeId::from("input_brief"),
+                label: "Brief".to_owned(),
+                position: NodePosition { x: 180.0, y: 260.0 },
+                kind: text_kind,
+                inputs: t_in,
+                outputs: t_out,
+                ui_meta: None,
+            },
+            FlowNode {
                 id: NodeId::from("node_worker"),
                 label: "Worker".to_owned(),
                 position: NodePosition { x: 340.0, y: 200.0 },
@@ -399,9 +412,9 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
             },
         ],
         edges: vec![FlowEdge {
-            id: "e_start_worker".to_owned(),
-            source_node: NodeId::from("node_start"),
-            source_port: PortId::from(ports::START_OUT),
+            id: "e_brief_worker".to_owned(),
+            source_node: NodeId::from("input_brief"),
+            source_port: PortId::from(ports::INPUT_OUT),
             target_node: NodeId::from("node_worker"),
             target_port: PortId::from(ports::HARNESS_IN_PROMPT),
             kind: EdgeKind::Forward,
@@ -462,6 +475,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
     assert_eq!(cfg_doc.config.agents.len(), 1);
     assert_eq!(cfg_doc.config.turns.len(), 1);
     assert_eq!(cfg_doc.config.rounds.len(), 1);
+    assert_eq!(cfg_doc.config.inputs.len(), 2);
     assert_eq!(cfg_doc.config.connections.len(), 1);
 
     // Run Start -> Harness (with non-executable End node) end-to-end and verify Start + Worker succeed and End is not executed.
@@ -497,6 +511,16 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
     };
 
     assert_eq!(final_details.summary.status, RunStatus::Succeeded);
+    let worker_scratch = flow_contracts::WorkspacePaths::of(workspace_dir.path())
+        .run_scratch_dir(&started.run_id, &NodeId::from("node_worker"))
+        .ok_or("missing scratch_dir for node_worker")?;
+    let worker_deliverable =
+        tokio::fs::read_to_string(worker_scratch.join("agent-output.md")).await?;
+    assert!(
+        worker_deliverable.contains("Execute Start -> Agent -> End")
+            && worker_deliverable.contains("UPSTREAM_STEP_INPUT_PAYLOAD"),
+        "expected step task AND upstream text input in fake CLI deliverable when task has no placeholder:\n{worker_deliverable}"
+    );
     for expected_node in ["node_start", "node_worker"] {
         let snap = final_details
             .nodes

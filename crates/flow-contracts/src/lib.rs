@@ -643,6 +643,13 @@ pub struct FlowSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum AgentNotRunnableReason {
+    HarnessNotInstalled { harness_id: HarnessId },
+    UnknownHarness { harness_id: HarnessId },
+    CustomProgram,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum ValidationError {
     DuplicateNodeId {
         node_id: NodeId,
@@ -687,7 +694,7 @@ pub enum ValidationError {
     AgentNotRunnable {
         node_id: NodeId,
         agent_id: AgentId,
-        reason: String,
+        reason: AgentNotRunnableReason,
     },
 }
 

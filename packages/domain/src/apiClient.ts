@@ -1,4 +1,5 @@
 import type {
+  AgentNotRunnableReason,
   AgentOverride,
   ApiErrorResponse,
   AssetHandle,
@@ -10,7 +11,6 @@ import type {
   DataPredicate,
   EdgeInteraction,
   EdgeKind,
-  EnvChanges,
   FlowEdge,
   FlowGateRole,
   FlowGraph,
@@ -40,7 +40,6 @@ import type {
   RunId,
   RunStatus,
   RunSummary,
-  ScratchFile,
   StartRunRequest,
   StartRunResponse,
   TokenUsage,
@@ -511,33 +510,6 @@ export function parseAgentOverride(
   };
 }
 
-function parseEnvChanges(value: unknown, field: string): EnvChanges {
-  const rec = expectRecord(value, field);
-  const out: EnvChanges = {};
-  if (rec.set !== undefined && rec.set !== null) {
-    const setRec = expectRecord(rec.set, `${field}.set`);
-    const setMap: Record<string, string> = {};
-    for (const [k, v] of Object.entries(setRec)) {
-      if (v !== undefined) {
-        setMap[k] = expectString(v, `${field}.set.${k}`);
-      }
-    }
-    out.set = setMap;
-  }
-  if (rec.remove !== undefined && rec.remove !== null) {
-    out.remove = expectStringArray(rec.remove, `${field}.remove`);
-  }
-  return out;
-}
-
-function parseScratchFile(value: unknown, field: string): ScratchFile {
-  const rec = expectRecord(value, field);
-  return {
-    relative_path: expectString(rec.relative_path, `${field}.relative_path`),
-    contents: expectString(rec.contents, `${field}.contents`),
-  };
-}
-
 function parseNodeKind(value: unknown, field: string): NodeKind {
   const rec = expectRecord(value, field);
   if (Object.hasOwn(rec, 'Start')) {
@@ -593,49 +565,6 @@ function parseNodeKind(value: unknown, field: string): NodeKind {
           payload.output_globs,
           `${field}.Harness.output_globs`,
         ),
-        ...(payload.harness_id !== undefined
-          ? {
-              harness_id:
-                payload.harness_id === null
-                  ? null
-                  : parseHarnessId(
-                      payload.harness_id,
-                      `${field}.Harness.harness_id`,
-                    ),
-            }
-          : {}),
-        ...(payload.env !== undefined
-          ? {
-              env:
-                payload.env === null
-                  ? null
-                  : parseEnvChanges(payload.env, `${field}.Harness.env`),
-            }
-          : {}),
-        ...(payload.scratch_files !== undefined
-          ? {
-              scratch_files:
-                payload.scratch_files === null
-                  ? null
-                  : expectArray(
-                      payload.scratch_files,
-                      `${field}.Harness.scratch_files`,
-                    ).map((item, idx) =>
-                      parseScratchFile(
-                        item,
-                        `${field}.Harness.scratch_files[${String(idx)}]`,
-                      ),
-                    ),
-            }
-          : {}),
-        ...(payload.stdin !== undefined
-          ? {
-              stdin: expectNullableString(
-                payload.stdin,
-                `${field}.Harness.stdin`,
-              ),
-            }
-          : {}),
       },
     };
   }
@@ -1115,7 +1044,7 @@ function parseValidationError(value: unknown, field: string): ValidationError {
           payload.agent_id,
           `${field}.AgentNotRunnable.agent_id`,
         ),
-        reason: expectString(
+        reason: parseAgentNotRunnableReason(
           payload.reason,
           `${field}.AgentNotRunnable.reason`,
         ),
@@ -1123,6 +1052,45 @@ function parseValidationError(value: unknown, field: string): ValidationError {
     };
   }
   throw new Error(`Invalid ValidationError for ${field}`);
+}
+
+function parseAgentNotRunnableReason(
+  value: unknown,
+  field: string,
+): AgentNotRunnableReason {
+  if (value === 'CustomProgram') {
+    return 'CustomProgram';
+  }
+  const rec = expectRecord(value, field);
+  if (Object.hasOwn(rec, 'HarnessNotInstalled')) {
+    const payload = expectRecord(
+      rec.HarnessNotInstalled,
+      `${field}.HarnessNotInstalled`,
+    );
+    return {
+      HarnessNotInstalled: {
+        harness_id: parseHarnessId(
+          payload.harness_id,
+          `${field}.HarnessNotInstalled.harness_id`,
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'UnknownHarness')) {
+    const payload = expectRecord(
+      rec.UnknownHarness,
+      `${field}.UnknownHarness`,
+    );
+    return {
+      UnknownHarness: {
+        harness_id: parseHarnessId(
+          payload.harness_id,
+          `${field}.UnknownHarness.harness_id`,
+        ),
+      },
+    };
+  }
+  throw new Error(`Invalid AgentNotRunnableReason for ${field}`);
 }
 
 function tryParseApiErrorResponse(value: unknown): ApiErrorResponse | null {

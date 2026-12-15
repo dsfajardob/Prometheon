@@ -384,7 +384,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     expect(screen.queryByLabelText('Args Template (one per line)')).toBeNull();
     expect(screen.queryByLabelText('Prompt Template')).toBeNull();
     expect(agentContainer.textContent).toContain(
-      "Leave empty to use the agent's own prompt.",
+      "Leave empty to use the agent's own prompt. The step's input is added after your text unless you place {{prompt}} yourself.",
     );
 
     fireEvent.change(screen.getByLabelText('Task for this step'), {
@@ -1190,8 +1190,14 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     const agentWithId: FlowNode = {
       ...baseAgent,
       label: 'Backend Dev',
+      kind: {
+        Agent: {
+          agent_id: 'agt_shared_backend',
+          overrides: null,
+          output_globs: [],
+        },
+      },
       ui_meta: {
-        agent_id: 'agt_shared_backend',
         agent_role: 'Backend Engineer',
         agent_output_kind: 'Code',
         turn_id: 'turn_impl',

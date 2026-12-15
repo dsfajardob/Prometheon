@@ -1,7 +1,6 @@
 import {
   CANONICAL_PORTS,
   createDefaultPortsForKind,
-  getFlowNodeAgentId,
   getNodeKindTag,
   getOutputContractKind,
   isPortCompatible,
@@ -21,6 +20,7 @@ import type {
   PortSpec,
   ValidationError,
 } from '@prometheon/contracts';
+import { getFlowNodeAgentId } from './flowEngineClass';
 import { formatValidationError, validateFlowGraph } from './validation';
 
 export interface LostConfigWarning {
@@ -134,10 +134,18 @@ function buildAgentReplacementNode(
     agent.output_contract.kind === 'text'
       ? [...agent.output_contract.expected_files]
       : [];
+  const existingTask =
+    'Agent' in targetNode.kind
+      ? (targetNode.kind.Agent.overrides?.main_prompt ?? null)
+      : null;
+  const preservedOverrides =
+    existingTask !== null && existingTask.trim().length > 0
+      ? { main_prompt: existingTask }
+      : null;
   const kind: NodeKind = {
     Agent: {
       agent_id: agent.id,
-      overrides: null,
+      overrides: preservedOverrides,
       output_globs: outputGlobs,
     },
   };
@@ -445,79 +453,41 @@ function computeLostConfigWarnings(
 ): readonly LostConfigWarning[] {
   const warnings: LostConfigWarning[] = [];
 
-  if ('Agent' in targetNode.kind) {
-    const customPrompt =
-      targetNode.kind.Agent.overrides?.main_prompt?.trim() ?? '';
-    const isDefaultPrompt =
-      customPrompt.length === 0 || customPrompt === '{{prompt}}';
-    if (!isDefaultPrompt) {
-      const nextPrompt =
-        'Agent' in replacementNode.kind
-          ? (replacementNode.kind.Agent.overrides?.main_prompt?.trim() ?? null)
-          : null;
-      if (nextPrompt !== customPrompt) {
-        warnings.push({
-          field: 'prompt_template',
-          summary:
-            'Custom node prompt template will be replaced by the new selection.',
-        });
+  if ('Agent' in targetNode.kind || 'Harness' in targetNode.kind) {
+    if ('Harness' in targetNode.kind) {
+      const customPrompt = targetNode.kind.Harness.prompt_template.trim();
+      const isDefaultPrompt =
+        customPrompt.length === 0 || customPrompt === '{{prompt}}';
+      if (!isDefaultPrompt) {
+        const nextPrompt =
+          'Harness' in replacementNode.kind
+            ? replacementNode.kind.Harness.prompt_template.trim()
+            : 'Agent' in replacementNode.kind
+              ? (replacementNode.kind.Agent.overrides?.main_prompt?.trim() ??
+                null)
+              : null;
+        if (nextPrompt !== customPrompt) {
+          warnings.push({
+            field: 'prompt_template',
+            summary:
+              'Custom node prompt template will be replaced by the new selection.',
+          });
+        }
       }
     }
 
-    const oldGlobs = targetNode.kind.Agent.output_globs;
+    const oldGlobs =
+      'Agent' in targetNode.kind
+        ? targetNode.kind.Agent.output_globs
+        : 'Harness' in targetNode.kind
+          ? targetNode.kind.Harness.output_globs
+          : [];
     if (oldGlobs.length > 0) {
       const newGlobs =
         'Agent' in replacementNode.kind
           ? replacementNode.kind.Agent.output_globs
           : 'Harness' in replacementNode.kind
             ? replacementNode.kind.Harness.output_globs
-            : [];
-      const globsEqual =
-        oldGlobs.length === newGlobs.length &&
-        oldGlobs.every((g, idx) => g === newGlobs[idx]);
-      if (!globsEqual) {
-        warnings.push({
-          field: 'output_globs',
-          summary: `Output globs (${oldGlobs.join(', ')}) will be replaced.`,
-        });
-      }
-    }
-
-    const gateRole = targetNode.ui_meta?.gate_role ?? null;
-    if (gateRole !== null) {
-      warnings.push({
-        field: 'gate_role',
-        summary: `Gate role "${gateRole}" will be removed.`,
-      });
-    }
-  }
-
-  if ('Harness' in targetNode.kind) {
-    const customPrompt = targetNode.kind.Harness.prompt_template.trim();
-    const isDefaultPrompt = customPrompt.length === 0 || customPrompt === '{{prompt}}';
-    if (!isDefaultPrompt) {
-      const nextPrompt =
-        'Harness' in replacementNode.kind
-          ? replacementNode.kind.Harness.prompt_template.trim()
-          : 'Agent' in replacementNode.kind
-            ? (replacementNode.kind.Agent.overrides?.main_prompt?.trim() ?? null)
-            : null;
-      if (nextPrompt !== customPrompt) {
-        warnings.push({
-          field: 'prompt_template',
-          summary:
-            'Custom node prompt template will be replaced by the new selection.',
-        });
-      }
-    }
-
-    const oldGlobs = targetNode.kind.Harness.output_globs;
-    if (oldGlobs.length > 0) {
-      const newGlobs =
-        'Harness' in replacementNode.kind
-          ? replacementNode.kind.Harness.output_globs
-          : 'Agent' in replacementNode.kind
-            ? replacementNode.kind.Agent.output_globs
             : [];
       const globsEqual =
         oldGlobs.length === newGlobs.length &&
@@ -704,7 +674,7 @@ function evaluateCandidate(params: {
         targetPort.data_type === 'Asset';
       if (
         isAssetSourceOrTarget &&
-        (replacementTag === 'Agent' || replacementTag === 'Harness') &&
+        replacementTag === 'Harness' &&
         outputKind !== 'Asset' &&
         outputKind !== 'Any'
       ) {
@@ -722,7 +692,7 @@ function evaluateCandidate(params: {
         downstreamNode.kind.LoopController.policy.until_data.length > 0
       ) {
         const supportsJsonPredicate =
-          (replacementTag === 'Agent' || replacementTag === 'Harness') &&
+          replacementTag === 'Harness' &&
           isStructuredVerdictOrDataOutput(outputKind);
         if (!supportsJsonPredicate) {
           reasons.push(
@@ -737,7 +707,7 @@ function evaluateCandidate(params: {
         downstreamNode.ui_meta?.gate_role === 'AutoDecision'
       ) {
         const supportsAutoDecision =
-          (replacementTag === 'Agent' || replacementTag === 'Harness') &&
+          replacementTag === 'Harness' &&
           isStructuredVerdictOrDataOutput(outputKind);
         if (!supportsAutoDecision) {
           reasons.push(

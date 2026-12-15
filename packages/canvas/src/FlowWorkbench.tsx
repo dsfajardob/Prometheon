@@ -588,9 +588,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           }
         }
         if (sourceGraph !== null) {
-          duplicated = turnRoundFlowEngine.duplicateFlowGraph(sourceGraph, {
-            asTemplate: false,
-          });
+          try {
+            duplicated = turnRoundFlowEngine.duplicateFlowGraph(sourceGraph, {
+              asTemplate: false,
+            });
+          } catch (err: unknown) {
+            setApiErrors([err instanceof Error ? err.message : String(err)]);
+            duplicated = null;
+          }
         }
       }
 
@@ -651,12 +656,19 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         }
       }
       if (duplicated === null) {
-        duplicated = turnRoundFlowEngine.duplicateFlowGraph(template, {
-          asTemplate: true,
-        });
+        try {
+          duplicated = turnRoundFlowEngine.duplicateFlowGraph(template, {
+            asTemplate: true,
+          });
+        } catch (err: unknown) {
+          setApiErrors([err instanceof Error ? err.message : String(err)]);
+          duplicated = null;
+        }
       }
-      const nextTemplate = duplicated;
-      setFlowTemplates((prev) => [...prev, nextTemplate]);
+      if (duplicated !== null) {
+        const nextTemplate = duplicated;
+        setFlowTemplates((prev) => [...prev, nextTemplate]);
+      }
     },
     [resolvedHarnessClient],
   );

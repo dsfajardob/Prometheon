@@ -199,7 +199,7 @@ async fn send_json<T: DeserializeOwned>(
     Ok((status, parsed))
 }
 
-fn make_custom_flow_json(flow_id: &str, repo_root: &Path, _fake_bin: &str) -> serde_json::Value {
+fn make_custom_flow_json(flow_id: &str, repo_root: &Path) -> serde_json::Value {
     serde_json::json!({
         "schema_version": 1,
         "flow_id": flow_id,
@@ -387,7 +387,6 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
     let bin_dir = tmp.path().join("fake-cli-bin");
     init_git_repo(&repo_dir).await?;
     install_stub_cli_shims(&bin_dir)?;
-    let fake_bin = String::new();
 
     // Drop a brand-new declarative agent JSON and declarative flow JSON onto disk BEFORE daemon boot.
     let custom_agent_cfg = make_custom_agent_config("agt_custom_planner", "Custom Planner");
@@ -402,7 +401,7 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
     .await?;
 
     let custom_flow_id = FlowId::from("flw_custom_factory");
-    let custom_flow_value = make_custom_flow_json(custom_flow_id.as_str(), &repo_dir, &fake_bin);
+    let custom_flow_value = make_custom_flow_json(custom_flow_id.as_str(), &repo_dir);
     let custom_flow_cfg: FlowConfigFile = serde_json::from_value(custom_flow_value.clone())?;
     let custom_flow_path = flow_config_path(&data_dir, &custom_flow_id);
     if let Some(parent) = custom_flow_path.parent() {
@@ -466,7 +465,7 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
 
     // 3. Also verify POST /api/flows/import accepts a declarative FlowConfigFile and round-trips losslessly.
     let imported_flow_id = FlowId::from("flw_imported_factory");
-    let imported_flow_val = make_custom_flow_json(imported_flow_id.as_str(), &repo_dir, &fake_bin);
+    let imported_flow_val = make_custom_flow_json(imported_flow_id.as_str(), &repo_dir);
     let imported_flow_expected: FlowConfigFile = serde_json::from_value(imported_flow_val.clone())?;
     let (import_status, imported_graph): (_, FlowGraph) = send_json(
         &daemon,
@@ -560,7 +559,6 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
     let data_dir = tmp.path().join("flow-data");
     let repo_dir = tmp.path().join("repo");
     tokio::fs::create_dir_all(&repo_dir).await?;
-    let fake_bin = String::new();
 
     let daemon = start_daemon(DaemonConfig {
         data_dir,
@@ -573,7 +571,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
     .await?;
 
     // 1. Flow import with edge touching node-end -> 422 containing InvalidEndConnection.
-    let mut end_connected_flow = make_custom_flow_json("flw_bad_end", &repo_dir, &fake_bin);
+    let mut end_connected_flow = make_custom_flow_json("flw_bad_end", &repo_dir);
     if let Some(conns) = end_connected_flow
         .get_mut("connections")
         .and_then(|v| v.as_array_mut())
@@ -608,7 +606,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
     );
 
     // 2. Flow import with dangling turn_id -> 422 naming turn_nonexistent.
-    let mut bad_turn_flow = make_custom_flow_json("flw_bad_turn", &repo_dir, &fake_bin);
+    let mut bad_turn_flow = make_custom_flow_json("flw_bad_turn", &repo_dir);
     bad_turn_flow["agents"][0]["turn_id"] = serde_json::json!("turn_nonexistent");
     let (turn_status, turn_err): (_, ApiErrorResponse) = send_json(
         &daemon,
@@ -625,7 +623,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
     );
 
     // 3. Flow import with unknown engine_class -> 422 naming the unknown engine_class.
-    let mut bad_engine_flow = make_custom_flow_json("flw_bad_engine", &repo_dir, &fake_bin);
+    let mut bad_engine_flow = make_custom_flow_json("flw_bad_engine", &repo_dir);
     bad_engine_flow["engine_class"] = serde_json::json!("LegacyEngineClass");
     let (engine_status, engine_err): (_, ApiErrorResponse) = send_json(
         &daemon,
@@ -642,7 +640,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
     );
 
     // 4. Flow import with dangling round_id, parent_loop_id, and loop member_node_ids -> 422.
-    let mut bad_round_flow = make_custom_flow_json("flw_bad_round", &repo_dir, &fake_bin);
+    let mut bad_round_flow = make_custom_flow_json("flw_bad_round", &repo_dir);
     bad_round_flow["agents"][0]["round_id"] = serde_json::json!("round_ghost");
     let (round_status, round_err): (_, ApiErrorResponse) = send_json(
         &daemon,
@@ -654,7 +652,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
     assert_eq!(round_status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(round_err.message.contains("round_ghost"));
 
-    let mut bad_loop_ref_flow = make_custom_flow_json("flw_bad_loop_ref", &repo_dir, &fake_bin);
+    let mut bad_loop_ref_flow = make_custom_flow_json("flw_bad_loop_ref", &repo_dir);
     bad_loop_ref_flow["agents"][0]["parent_loop_id"] = serde_json::json!("loop_ghost");
     let (loop_ref_status, loop_ref_err): (_, ApiErrorResponse) = send_json(
         &daemon,

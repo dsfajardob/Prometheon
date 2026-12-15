@@ -627,13 +627,7 @@ async fn put_flow(
     }
 
     state.db.upsert_flow(&graph).await?;
-    if !graph
-        .nodes
-        .iter()
-        .any(|n| matches!(n.kind, flow_contracts::NodeKind::Harness { .. }))
-    {
-        let _ = sync_flow_config_file_on_disk(&state.data_dir, &graph).await?;
-    }
+    sync_flow_config_file_on_disk(&state.data_dir, &graph).await?;
     Ok(Json(graph))
 }
 

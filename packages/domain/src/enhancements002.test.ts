@@ -1281,7 +1281,14 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
     ]);
     expect(
       systemsCandidate?.lostConfigWarnings.some((w) => w.field === 'prompt_template'),
-    ).toBe(true);
+    ).toBe(false);
+    expect(
+      systemsCandidate !== undefined &&
+        'Agent' in systemsCandidate.replacementNode.kind &&
+        systemsCandidate.replacementNode.kind.Agent.overrides?.main_prompt,
+    ).toBe(
+      "Implement the current round's independent backend cards in an isolated git worktree.",
+    );
     expect(
       systemsCandidate?.lostConfigWarnings.some((w) => w.field === 'output_globs'),
     ).toBe(true);
@@ -1627,7 +1634,10 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
     );
     if (replacedNode !== undefined && 'Agent' in replacedNode.kind) {
       expect(replacedNode.kind.Agent.agent_id).toBe('agt_unknown_harness');
-      expect(replacedNode.kind.Agent.overrides).toBeNull();
+      expect(replacedNode.kind.Agent.overrides).toEqual({
+        main_prompt:
+          "Implement the current round's independent backend cards in an isolated git worktree.",
+      });
     }
   });
 });

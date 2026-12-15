@@ -1,6 +1,5 @@
 import type { ComponentType, ReactNode } from 'react';
 import type {
-  AgentId,
   AgentProfile,
   AssetHandle,
   BreakReason,
@@ -33,7 +32,6 @@ export type NodeKindTag =
   | 'Start'
   | 'End'
   | 'Input'
-  | 'Agent'
   | 'Harness'
   | 'LoopController';
 
@@ -276,30 +274,13 @@ export function getNodeKindTag(kind: NodeKind): NodeKindTag {
   if ('Input' in kind) {
     return 'Input';
   }
-  if ('Agent' in kind) {
-    return 'Agent';
-  }
-  if ('Harness' in kind) {
+  if ('Agent' in kind || 'Harness' in kind) {
     return 'Harness';
   }
   if ('LoopController' in kind) {
     return 'LoopController';
   }
   return kind satisfies never;
-}
-
-export function getFlowNodeAgentId(node: FlowNode): AgentId | null {
-  if ('Agent' in node.kind) {
-    const raw = node.kind.Agent.agent_id;
-    if (raw !== undefined && raw !== null && raw.trim().length > 0) {
-      return raw.trim();
-    }
-  }
-  const metaId = node.ui_meta?.agent_id;
-  if (metaId !== undefined && metaId !== null && metaId.trim().length > 0) {
-    return metaId.trim();
-  }
-  return null;
 }
 
 export function getFlowValueDataType(value: FlowValue): PortDataType | null {
@@ -488,7 +469,6 @@ export function createPluginRegistry(
   let startPlugin: NodePlugin | undefined;
   let endPlugin: NodePlugin | undefined;
   let inputPlugin: NodePlugin | undefined;
-  let agentPlugin: NodePlugin | undefined;
   let harnessPlugin: NodePlugin | undefined;
   let loopPlugin: NodePlugin | undefined;
 
@@ -503,9 +483,6 @@ export function createPluginRegistry(
       case 'Input':
         inputPlugin = plugin;
         break;
-      case 'Agent':
-        agentPlugin = plugin;
-        break;
       case 'Harness':
         harnessPlugin = plugin;
         break;
@@ -519,17 +496,7 @@ export function createPluginRegistry(
     }
   }
 
-  const resolvedAgentPlugin = agentPlugin ?? harnessPlugin;
-  const resolvedHarnessPlugin = harnessPlugin ?? agentPlugin;
-
-  if (
-    !startPlugin ||
-    !endPlugin ||
-    !inputPlugin ||
-    !resolvedAgentPlugin ||
-    !resolvedHarnessPlugin ||
-    !loopPlugin
-  ) {
+  if (!startPlugin || !endPlugin || !inputPlugin || !harnessPlugin || !loopPlugin) {
     throw new Error(
       'PluginRegistry requires Start, End, Input, Harness, and LoopController plugins.',
     );
@@ -539,8 +506,7 @@ export function createPluginRegistry(
     Start: startPlugin,
     End: endPlugin,
     Input: inputPlugin,
-    Agent: resolvedAgentPlugin,
-    Harness: resolvedHarnessPlugin,
+    Harness: harnessPlugin,
     LoopController: loopPlugin,
   };
 

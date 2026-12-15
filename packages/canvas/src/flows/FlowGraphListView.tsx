@@ -108,7 +108,6 @@ function getNodeKindBadgeInfo(node: FlowNode): NodeKindBadgeInfo {
         className: 'bg-status-running/14 text-status-running',
       };
     }
-    case 'Agent':
     case 'Harness':
       if (node.ui_meta?.gate_role === 'AutoDecision') {
         return {

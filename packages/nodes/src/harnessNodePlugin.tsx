@@ -3,9 +3,9 @@ import type { ReactElement } from 'react';
 import {
   ALL_OUTPUT_KINDS,
   createDefaultPortsForKind,
-  getFlowNodeAgentId,
 } from '@prometheon/contracts';
 import type {
+  AgentId,
   AgentOverride,
   FlowGateRole,
   FlowNode,
@@ -192,6 +192,22 @@ function renderGateHandles(
   );
 }
 
+function resolveNodeAgentId(node: FlowNode): AgentId | null {
+  if ('Agent' in node.kind) {
+    const raw = node.kind.Agent.agent_id;
+    return raw !== undefined && raw !== null && raw.trim().length > 0
+      ? raw.trim()
+      : null;
+  }
+  if ('Harness' in node.kind) {
+    const metaId = node.ui_meta?.agent_id;
+    return metaId !== undefined && metaId !== null && metaId.trim().length > 0
+      ? metaId.trim()
+      : null;
+  }
+  return null;
+}
+
 function GateVariantCard(props: GateVariantCardProps): ReactElement {
   const {
     node,
@@ -204,7 +220,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
     turnId,
   } = props;
   const outputStyle = getOutputKindBadgeStyle(outputKind);
-  const trimmedAgentId = getFlowNodeAgentId(node) ?? '';
+  const trimmedAgentId = resolveNodeAgentId(node) ?? '';
 
   let wrapperClass: string;
   let handleTopClass: string;
@@ -398,7 +414,7 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
         runtime={runtime}
         inputs={ports.inputs}
         outputs={ports.outputs}
-        agentId={getFlowNodeAgentId(node)}
+        agentId={resolveNodeAgentId(node)}
       >
         <p className="text-status-error">
           Mismatched node kind for Agent plugin.
@@ -409,7 +425,7 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
 
   const agentKind = 'Agent' in node.kind ? node.kind.Agent : null;
   const harnessKind = 'Harness' in node.kind ? node.kind.Harness : null;
-  const chosenAgentId = getFlowNodeAgentId(node);
+  const chosenAgentId = resolveNodeAgentId(node);
   const outputGlobs =
     agentKind !== null
       ? agentKind.output_globs
@@ -824,7 +840,9 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
             className={EDITOR_MONO_TEXTAREA_CLASS}
           />
           <p className="text-[11px] text-muted-foreground">
-            Leave empty to use the agent&apos;s own prompt.
+            {
+              "Leave empty to use the agent's own prompt. The step's input is added after your text unless you place {{prompt}} yourself."
+            }
           </p>
         </div>
       ) : harness !== null ? (

@@ -1,13 +1,12 @@
 import { useMemo, useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
-import { getFlowNodeAgentId } from '@prometheon/contracts';
 import type {
   AgentProfile,
   NodeKindTag,
   OutputContract,
   OutputKind,
 } from '@prometheon/contracts';
-import { useFlowGraphStore } from '@prometheon/domain';
+import { getFlowNodeAgentId, useFlowGraphStore } from '@prometheon/domain';
 import {
   Bot,
   Diamond,

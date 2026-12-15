@@ -374,11 +374,35 @@ describe('flow graph validation', () => {
           AgentNotRunnable: {
             node_id: 'slot_arch',
             agent_id: 'agt_starter_architect',
-            reason: "harness 'ClaudeCode' is not installed",
+            reason: { HarnessNotInstalled: { harness_id: 'ClaudeCode' } },
           },
         },
         graph,
       ),
-    ).toBe("Architect cannot run: harness 'ClaudeCode' is not installed");
+    ).toBe('Architect cannot run: its CLI ClaudeCode is not installed');
+    expect(
+      formatValidationError(
+        {
+          AgentNotRunnable: {
+            node_id: 'slot_arch',
+            agent_id: 'agt_starter_architect',
+            reason: { UnknownHarness: { harness_id: 'GhostCli' } },
+          },
+        },
+        graph,
+      ),
+    ).toBe('Architect cannot run: unknown CLI harness GhostCli');
+    expect(
+      formatValidationError(
+        {
+          AgentNotRunnable: {
+            node_id: 'slot_arch',
+            agent_id: 'agt_starter_architect',
+            reason: 'CustomProgram',
+          },
+        },
+        graph,
+      ),
+    ).toBe('Architect cannot run: custom-program agents cannot run in a flow yet');
   });
 });

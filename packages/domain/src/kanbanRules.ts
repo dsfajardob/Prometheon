@@ -1,4 +1,3 @@
-import { getFlowNodeAgentId } from '@prometheon/contracts';
 import type {
   AgentProfile,
   CardId,
@@ -13,6 +12,7 @@ import type {
   TurnId,
   TurnOutputRecord,
 } from '@prometheon/contracts';
+import { getFlowNodeAgentId } from './flowEngineClass';
 import { isRecord } from './wireHelpers';
 
 export type ParseStructuredCardsResult =

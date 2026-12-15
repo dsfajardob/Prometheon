@@ -83,6 +83,12 @@ export type AgentInvocation = {
 	scratch_dir: string,
 };
 
+export type AgentNotRunnableReason = ({ HarnessNotInstalled: {
+	harness_id: HarnessId,
+} }) & { UnknownHarness?: never } | ({ UnknownHarness: {
+	harness_id: HarnessId,
+} }) & { HarnessNotInstalled?: never } | "CustomProgram";
+
 /**
  *  One layer's changes to an agent. A field left out is inherited from the layer below; a
  *  field that is present replaces the value below it, lists included. The one exception is
@@ -1966,7 +1972,7 @@ export type ValidationError = ({ DuplicateNodeId: {
 } }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never } | ({ AgentNotRunnable: {
 	node_id: NodeId,
 	agent_id: AgentId,
-	reason: string,
+	reason: AgentNotRunnableReason,
 } }) & { AgentNotChosen?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never; UnknownAgent?: never };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };

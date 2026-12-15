@@ -4,10 +4,13 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use flow_contracts::{
-    AgentId, AgentInvocation, AgentOverride, AgentProfile, AgentRuntimeConfig, ContextMode,
-    ConversationMode, FlowGraph, FlowNode, HarnessId, HarnessRegistry, NodeKind, OverrideLayer,
-    ResolvedAgent, SettingOrigins, ToolPermissions, ValidationError,
+    AgentId, AgentInvocation, AgentNotRunnableReason, AgentOverride, AgentProfile,
+    AgentRuntimeConfig, ContextMode, ConversationMode, FlowGraph, FlowNode, FlowNodeUiMeta,
+    HarnessId, HarnessRegistry, NodeKind, OverrideLayer, PortDataType, PortSpec, ResolvedAgent,
+    SettingOrigins, ToolPermissions, ValidationError,
 };
+
+use crate::project_rules::{render_static_vars, render_template_with_lookup};
 
 /// Folds scoped [`AgentOverride`] layers over an [`AgentProfile`] into a [`ResolvedAgent`],
 /// recording in [`SettingOrigins`] which [`OverrideLayer`] each field came from. Later layers win
@@ -131,9 +134,37 @@ pub fn resolve_agent(
     }
 }
 
+/// Ensures `main_prompt` delivers the step's text input: returns `"{{prompt}}"` when empty, keeps
+/// `main_prompt` unchanged if it already names `"prompt"`, `"brief"`, `"requirement"`, or any of
+/// the node's `PortDataType::Text` input ports, and otherwise appends a blank line and
+/// `"{{prompt}}"`.
+#[must_use]
+pub fn ensure_prompt_input_placeholder(main_prompt: &str, inputs: &[PortSpec]) -> String {
+    if main_prompt.trim().is_empty() {
+        return "{{prompt}}".to_owned();
+    }
+    let mut has_input_placeholder = false;
+    let _ = render_template_with_lookup(main_prompt, |key| {
+        if matches!(key, "prompt" | "brief" | "requirement")
+            || inputs
+                .iter()
+                .any(|port| port.data_type == PortDataType::Text && port.id.as_str() == key)
+        {
+            has_input_placeholder = true;
+        }
+        None
+    });
+    if has_input_placeholder {
+        main_prompt.to_owned()
+    } else {
+        format!("{}\n\n{{{{prompt}}}}", main_prompt.trim_end())
+    }
+}
+
 /// Pure run-start binder rewriting every [`NodeKind::Agent`] in `graph` into a bound
-/// [`NodeKind::Harness`] via its [`HarnessRegistry`] class and detected binary path, while
-/// leaving prompt variables (`{{prompt}}`, `{{iteration}}`, `{{workdir}}`, etc.) unrendered for
+/// [`NodeKind::Harness`] via its [`HarnessRegistry`] class and detected binary path, rendering
+/// `static_vars` (known at run start) into the resolved system and main prompts while leaving
+/// runtime variables (`{{prompt}}`, `{{iteration}}`, `{{workdir}}`, etc.) unrendered for
 /// per-execution expansion in `AgentExecutor`. Collects all validation errors across all nodes.
 pub fn bind_agent_nodes(
     graph: &FlowGraph,
@@ -141,6 +172,7 @@ pub fn bind_agent_nodes(
     registry: &dyn HarnessRegistry,
     binaries: &BTreeMap<HarnessId, PathBuf>,
     system_prompt_prefix: Option<&str>,
+    static_vars: &BTreeMap<String, String>,
 ) -> Result<FlowGraph, Vec<ValidationError>> {
     let mut errors = Vec::new();
     let mut bound_nodes = Vec::with_capacity(graph.nodes.len());
@@ -173,7 +205,7 @@ pub fn bind_agent_nodes(
                     errors.push(ValidationError::AgentNotRunnable {
                         node_id: node.id.clone(),
                         agent_id: chosen_id.clone(),
-                        reason: "CustomProgram execution arrives in SPEC-003".to_owned(),
+                        reason: AgentNotRunnableReason::CustomProgram,
                     });
                     continue;
                 }
@@ -188,7 +220,9 @@ pub fn bind_agent_nodes(
                     errors.push(ValidationError::AgentNotRunnable {
                         node_id: node.id.clone(),
                         agent_id: chosen_id.clone(),
-                        reason: format!("unknown CLI harness '{}'", resolved.harness_id),
+                        reason: AgentNotRunnableReason::UnknownHarness {
+                            harness_id: resolved.harness_id,
+                        },
                     });
                     continue;
                 };
@@ -197,22 +231,21 @@ pub fn bind_agent_nodes(
                     errors.push(ValidationError::AgentNotRunnable {
                         node_id: node.id.clone(),
                         agent_id: chosen_id.clone(),
-                        reason: format!(
-                            "CLI harness '{}' ({}) is not installed",
-                            harness.display_name(),
-                            harness.binary_name()
-                        ),
+                        reason: AgentNotRunnableReason::HarnessNotInstalled {
+                            harness_id: resolved.harness_id,
+                        },
                     });
                     continue;
                 };
 
                 let trimmed_sys = resolved.system_prompt.trim();
-                let effective_system_prompt = match (trimmed_prefix, trimmed_sys.is_empty()) {
-                    (Some(prefix), true) => prefix.to_owned(),
-                    (Some(prefix), false) => format!("{prefix}\n\n{trimmed_sys}"),
-                    (None, true) => String::new(),
-                    (None, false) => resolved.system_prompt.clone(),
+                let combined_sys = match (trimmed_sys.is_empty(), trimmed_prefix) {
+                    (true, Some(extra)) => extra.to_owned(),
+                    (false, Some(extra)) => format!("{trimmed_sys}\n\n{extra}"),
+                    (true, None) => String::new(),
+                    (false, None) => resolved.system_prompt.clone(),
                 };
+                let effective_system_prompt = render_static_vars(&combined_sys, static_vars);
 
                 let invocation = AgentInvocation {
                     model: resolved.model.clone(),
@@ -228,20 +261,19 @@ pub fn bind_agent_nodes(
                 };
                 let cmd = harness.build_invocation(&invocation);
 
-                let prompt_template = if resolved.main_prompt.trim().is_empty() {
-                    "{{prompt}}".to_owned()
-                } else {
-                    resolved.main_prompt
-                };
+                let prompt_with_input =
+                    ensure_prompt_input_placeholder(&resolved.main_prompt, &node.inputs);
+                let prompt_template = render_static_vars(&prompt_with_input, static_vars);
 
                 let env = (!cmd.env.set.is_empty() || !cmd.env.remove.is_empty()).then_some(cmd.env);
                 let scratch_files =
                     (!cmd.scratch_files.is_empty()).then_some(cmd.scratch_files);
 
                 let mut bound_node: FlowNode = node.clone();
-                if let Some(meta) = &mut bound_node.ui_meta {
-                    meta.agent_id = None;
-                }
+                bound_node
+                    .ui_meta
+                    .get_or_insert_with(FlowNodeUiMeta::default)
+                    .agent_id = Some(chosen_id.clone());
                 bound_node.kind = NodeKind::Harness {
                     cli_bin: binary_path.to_string_lossy().into_owned(),
                     args_template: cmd.args,
@@ -279,23 +311,27 @@ pub fn bind_agent_nodes(
 }
 
 /// Normalizes an authored [`FlowGraph`]: any legacy [`NodeKind::Harness`] carrying
-/// `ui_meta.agent_id` becomes [`NodeKind::Agent`] with `ui_meta.agent_id` cleared, and any
-/// [`NodeKind::Agent`] also has `ui_meta.agent_id` cleared. Raw [`NodeKind::Harness`] nodes
-/// without `ui_meta.agent_id` stay unchanged.
+/// `ui_meta.agent_id` or an empty `cli_bin` becomes [`NodeKind::Agent`] with `ui_meta.agent_id`
+/// cleared, and any [`NodeKind::Agent`] also has `ui_meta.agent_id` cleared. Raw
+/// [`NodeKind::Harness`] nodes with a non-empty `cli_bin` and no `ui_meta.agent_id` stay raw.
 #[must_use]
 pub fn authored_graph(mut graph: FlowGraph) -> FlowGraph {
     for node in &mut graph.nodes {
         match &mut node.kind {
-            NodeKind::Harness { output_globs, .. } => {
+            NodeKind::Harness {
+                cli_bin,
+                output_globs,
+                ..
+            } => {
                 let legacy_id = node
                     .ui_meta
                     .as_mut()
                     .and_then(|meta| meta.agent_id.take())
                     .filter(|id| !id.as_str().trim().is_empty());
-                if let Some(id) = legacy_id {
+                if legacy_id.is_some() || cli_bin.trim().is_empty() {
                     let globs = std::mem::take(output_globs);
                     node.kind = NodeKind::Agent {
-                        agent_id: Some(id),
+                        agent_id: legacy_id,
                         overrides: None,
                         output_globs: globs,
                     };
@@ -531,8 +567,57 @@ mod tests {
     }
 
     #[test]
+    fn ensure_prompt_input_placeholder_appends_prompt_only_when_no_input_placeholder_is_present() {
+        let mut inputs = default_ports_for_kind(&NodeKind::Agent {
+            agent_id: None,
+            overrides: None,
+            output_globs: Vec::new(),
+        })
+        .0;
+        inputs.push(PortSpec {
+            id: flow_contracts::PortId::from("topic"),
+            label: "Topic".to_owned(),
+            data_type: PortDataType::Text,
+            required: false,
+            is_loop_feedback: false,
+        });
+
+        let cases = [
+            ("", "{{prompt}}"),
+            ("   \n ", "{{prompt}}"),
+            (
+                "Review the code and emit findings.",
+                "Review the code and emit findings.\n\n{{prompt}}",
+            ),
+            (
+                "Verify round {{iteration}} in {{workdir}}",
+                "Verify round {{iteration}} in {{workdir}}\n\n{{prompt}}",
+            ),
+            ("Handle {{prompt}} cleanly", "Handle {{prompt}} cleanly"),
+            ("Implement {{ brief }}", "Implement {{ brief }}"),
+            ("Audit {{requirement}} now", "Audit {{requirement}} now"),
+            ("Summarize {{topic}}", "Summarize {{topic}}"),
+            (
+                "Inspect {{workspace}}",
+                "Inspect {{workspace}}\n\n{{prompt}}",
+            ),
+        ];
+
+        for (raw, expected) in cases {
+            assert_eq!(
+                ensure_prompt_input_placeholder(raw, &inputs),
+                expected,
+                "case raw={raw:?}"
+            );
+        }
+    }
+
+    #[test]
     fn bind_agent_nodes_binds_with_overrides_leaves_runtime_vars_unrendered_and_passes_bound_harness() {
-        let profile = base_profile("agt_1", "FakeCli");
+        let mut profile = base_profile("agt_1", "FakeCli");
+        if let AgentRuntimeConfig::CliHarness { system_prompt, .. } = &mut profile.runtime {
+            *system_prompt = "Base system for {{project.name}}".to_owned();
+        }
         let agents = BTreeMap::from([(profile.id.clone(), profile)]);
         let registry = FakeRegistry(Some(Arc::new(FakeHarness)));
         let binaries =
@@ -542,7 +627,10 @@ mod tests {
             agent_id: Some(AgentId::new("agt_1")),
             overrides: Some(AgentOverride {
                 model: Some("step-model".to_owned()),
-                main_prompt: Some("Verify round {{iteration}} in {{workdir}}".to_owned()),
+                main_prompt: Some(
+                    "Verify {{project.name}} ({{project.root_path}}) round {{iteration}} in {{workdir}}"
+                        .to_owned(),
+                ),
                 ..AgentOverride::default()
             }),
             output_globs: vec!["out/*.json".to_owned()],
@@ -588,12 +676,29 @@ mod tests {
             ui_meta: None,
         };
 
-        let Ok(bound) = bind_agent_nodes(&graph, &agents, &registry, &binaries, Some("Prefix"))
-        else {
+        let static_vars = BTreeMap::from([
+            ("project.name".to_owned(), "Apollo".to_owned()),
+            ("project.root_path".to_owned(), "/ws/apollo".to_owned()),
+        ]);
+        let Ok(bound) = bind_agent_nodes(
+            &graph,
+            &agents,
+            &registry,
+            &binaries,
+            Some("Project rules for {{project.name}}"),
+            &static_vars,
+        ) else {
             panic!("expected successful bind");
         };
 
         assert_eq!(bound.nodes[1].kind, raw_harness_kind);
+        assert_eq!(
+            bound.nodes[0]
+                .ui_meta
+                .as_ref()
+                .and_then(|m| m.agent_id.as_ref()),
+            Some(&AgentId::new("agt_1"))
+        );
         match &bound.nodes[0].kind {
             NodeKind::Harness {
                 cli_bin,
@@ -612,12 +717,15 @@ mod tests {
                         "--model".to_owned(),
                         "step-model".to_owned(),
                         "--sys".to_owned(),
-                        "Prefix\n\nBase system".to_owned(),
+                        "Base system for Apollo\n\nProject rules for Apollo".to_owned(),
                         "--prompt".to_owned(),
                         "{{prompt}}".to_owned(),
                     ]
                 );
-                assert_eq!(prompt_template, "Verify round {{iteration}} in {{workdir}}");
+                assert_eq!(
+                    prompt_template,
+                    "Verify Apollo (/ws/apollo) round {{iteration}} in {{workdir}}\n\n{{prompt}}"
+                );
                 assert_eq!(output_globs, &vec!["out/*.json".to_owned()]);
                 assert_eq!(harness_id.as_ref(), Some(&HarnessId::new("FakeCli")));
                 assert_eq!(
@@ -691,7 +799,9 @@ mod tests {
             ui_meta: None,
         };
 
-        let Err(errors) = bind_agent_nodes(&graph, &agents, &registry, &binaries, None) else {
+        let Err(errors) =
+            bind_agent_nodes(&graph, &agents, &registry, &binaries, None, &BTreeMap::new())
+        else {
             panic!("expected collected validation errors");
         };
         assert_eq!(errors.len(), 5);
@@ -708,25 +818,38 @@ mod tests {
                 agent_id: AgentId::new("agt_missing"),
             }
         );
-        assert!(matches!(
-            &errors[2],
-            ValidationError::AgentNotRunnable { node_id, reason, .. }
-                if node_id == &NodeId::from("n_uninstalled") && reason.contains("not installed")
-        ));
-        assert!(matches!(
-            &errors[3],
-            ValidationError::AgentNotRunnable { node_id, reason, .. }
-                if node_id == &NodeId::from("n_unknown_harness") && reason.contains("unknown")
-        ));
-        assert!(matches!(
-            &errors[4],
-            ValidationError::AgentNotRunnable { node_id, .. }
-                if node_id == &NodeId::from("n_custom")
-        ));
+        assert_eq!(
+            errors[2],
+            ValidationError::AgentNotRunnable {
+                node_id: NodeId::from("n_uninstalled"),
+                agent_id: AgentId::new("agt_uninstalled"),
+                reason: AgentNotRunnableReason::HarnessNotInstalled {
+                    harness_id: HarnessId::new("FakeCli"),
+                },
+            }
+        );
+        assert_eq!(
+            errors[3],
+            ValidationError::AgentNotRunnable {
+                node_id: NodeId::from("n_unknown_harness"),
+                agent_id: AgentId::new("agt_bad_harness"),
+                reason: AgentNotRunnableReason::UnknownHarness {
+                    harness_id: HarnessId::new("GhostHarness"),
+                },
+            }
+        );
+        assert_eq!(
+            errors[4],
+            ValidationError::AgentNotRunnable {
+                node_id: NodeId::from("n_custom"),
+                agent_id: AgentId::new("agt_custom"),
+                reason: AgentNotRunnableReason::CustomProgram,
+            }
+        );
     }
 
     #[test]
-    fn authored_graph_migrates_legacy_agent_backed_harness_and_preserves_raw_harness() {
+    fn authored_graph_migrates_legacy_agent_backed_or_blank_harness_and_preserves_raw_harness() {
         let legacy_kind = NodeKind::Harness {
             cli_bin: "claude".to_owned(),
             args_template: vec!["--print".to_owned()],
@@ -749,6 +872,17 @@ mod tests {
             stdin: None,
         };
         let (in2, out2) = default_ports_for_kind(&raw_kind);
+        let blank_kind = NodeKind::Harness {
+            cli_bin: "   ".to_owned(),
+            args_template: Vec::new(),
+            prompt_template: String::new(),
+            output_globs: vec!["draft/*.txt".to_owned()],
+            harness_id: None,
+            env: None,
+            scratch_files: None,
+            stdin: None,
+        };
+        let (in3, out3) = default_ports_for_kind(&blank_kind);
 
         let graph = FlowGraph {
             id: FlowId::from("flw_legacy"),
@@ -777,6 +911,15 @@ mod tests {
                     outputs: out2,
                     ui_meta: None,
                 },
+                FlowNode {
+                    id: NodeId::from("blank_legacy"),
+                    label: "Blank Draft".to_owned(),
+                    position: NodePosition::default(),
+                    kind: blank_kind,
+                    inputs: in3,
+                    outputs: out3,
+                    ui_meta: None,
+                },
             ],
             edges: Vec::new(),
             ui_meta: None,
@@ -796,5 +939,13 @@ mod tests {
             None
         );
         assert_eq!(migrated.nodes[1].kind, raw_kind);
+        assert_eq!(
+            migrated.nodes[2].kind,
+            NodeKind::Agent {
+                agent_id: None,
+                overrides: None,
+                output_globs: vec!["draft/*.txt".to_owned()],
+            }
+        );
     }
 }

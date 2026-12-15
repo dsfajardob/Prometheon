@@ -78,7 +78,6 @@ function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
       return 'End';
     case 'Input':
       return 'Input';
-    case 'Agent':
     case 'Harness':
       return 'Agent';
     case 'LoopController':

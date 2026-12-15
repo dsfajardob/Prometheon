@@ -5,11 +5,11 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, CatalogModel, ComposedPromptPart,
-    ComposedSystemPrompt, DetectedProvider, EdgeInteraction, EdgeKind, EffortId,
-    FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph, FlowRoleSlot, FlowSlotEdge,
-    FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode, HarnessId,
-    HarnessRegistry, NodeId, NodeKind, OutputContract, OutputKind, Project, ProjectFlowBinding,
+    AgentId, AgentNotRunnableReason, AgentProfile, AgentRuntimeConfig, CatalogModel,
+    ComposedPromptPart, ComposedSystemPrompt, DetectedProvider, EdgeInteraction, EdgeKind,
+    EffortId, FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph, FlowRoleSlot,
+    FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode,
+    HarnessId, HarnessRegistry, NodeId, OutputContract, OutputKind, Project, ProjectFlowBinding,
     PromptPartOrigin, SlotReadiness, ValidationError, ports,
 };
 
@@ -161,6 +161,21 @@ fn render_project_folders_summary(project: &Project) -> String {
 /// values.
 #[must_use]
 pub fn render_agent_main_prompt(template: &str, vars: &HashMap<&str, String>) -> String {
+    render_template_with_lookup(template, |key| vars.get(key).map(String::as_str))
+}
+
+#[must_use]
+pub(crate) fn render_static_vars(template: &str, vars: &BTreeMap<String, String>) -> String {
+    if vars.is_empty() {
+        return template.to_owned();
+    }
+    render_template_with_lookup(template, |key| vars.get(key).map(String::as_str))
+}
+
+pub(crate) fn render_template_with_lookup<'a>(
+    template: &str,
+    mut lookup: impl FnMut(&str) -> Option<&'a str>,
+) -> String {
     let mut output = String::with_capacity(template.len());
     let mut pos = 0;
 
@@ -205,7 +220,7 @@ pub fn render_agent_main_prompt(template: &str, vars: &HashMap<&str, String>) ->
 
             let key = inner.trim();
             if !key.is_empty()
-                && let Some(value) = vars.get(key)
+                && let Some(value) = lookup(key)
             {
                 output.push_str(value);
             } else if let Some(raw_placeholder) = template.get(open..close + 2) {
@@ -831,18 +846,6 @@ pub fn bind_flow_config(
                         .collect(),
                 );
             }
-            if let AgentRuntimeConfig::CliHarness { system_prompt, .. } = &profile.runtime {
-                let effective_sys = agent_def
-                    .overrides
-                    .as_ref()
-                    .and_then(|ov| ov.system_prompt.as_deref())
-                    .unwrap_or(system_prompt.as_str());
-                let composed = compose_system_prompt(effective_sys, project);
-                agent_def
-                    .overrides
-                    .get_or_insert_with(AgentOverride::default)
-                    .system_prompt = Some(composed.rendered);
-            }
         }
     }
 
@@ -892,88 +895,80 @@ pub fn bind_flow_config(
         .filter_map(|p| Some((p.id.clone(), p.resolved_path.clone()?)))
         .collect();
 
-    let mut bound_graph = bind_agent_nodes(&authored, &agents_btree, registry, &binaries, None)
-        .map_err(|errs| {
-            errs.into_iter()
-                .map(|err| match err {
-                    ValidationError::AgentNotChosen { node_id } => FieldValidationError {
-                        field: format!("slot_assignments.{node_id}"),
-                        code: "unassigned_slot".to_owned(),
-                        message: format!("Required role slot '{node_id}' has no assigned agent"),
-                    },
-                    ValidationError::UnknownAgent { node_id, agent_id } => FieldValidationError {
-                        field: format!("slot_assignments.{node_id}"),
-                        code: "agent_not_found".to_owned(),
-                        message: format!("Assigned agent '{agent_id}' does not exist"),
-                    },
-                    ValidationError::AgentNotRunnable {
-                        node_id, reason, ..
-                    } => FieldValidationError {
-                        field: format!("slot_assignments.{node_id}"),
-                        code: if reason.contains("unknown CLI harness") {
-                            "unknown_harness".to_owned()
-                        } else if reason.contains("not installed") {
-                            "provider_not_installed".to_owned()
-                        } else {
-                            "unsupported_runtime_kind".to_owned()
-                        },
-                        message: reason,
-                    },
-                    ValidationError::DuplicateNodeId { .. }
-                    | ValidationError::DuplicateEdgeId { .. }
-                    | ValidationError::MissingNode { .. }
-                    | ValidationError::MissingPort { .. }
-                    | ValidationError::IncompatiblePortTypes { .. }
-                    | ValidationError::InvalidLoopBackTarget { .. }
-                    | ValidationError::InvalidEndConnection { .. }
-                    | ValidationError::UnguardedCycle { .. } => FieldValidationError {
-                        field: "flow".to_owned(),
-                        code: "validation_failed".to_owned(),
-                        message: format!("{err:?}"),
-                    },
-                })
-                .collect::<Vec<_>>()
-        })?;
+    let project_system_prompt = compose_system_prompt("", project);
+    let static_vars = BTreeMap::from([
+        ("project.name".to_owned(), project.name.clone()),
+        (
+            "project.root_path".to_owned(),
+            project.root_path.to_string_lossy().into_owned(),
+        ),
+    ]);
 
-    let loop_max_by_member: HashMap<NodeId, u32> = staged
-        .loops
-        .iter()
-        .flat_map(|lp| {
-            let cap = lp.policy.max_iterations.get();
-            lp.member_node_ids.iter().cloned().map(move |m| (m, cap))
-        })
-        .collect();
-    let root_str = project.root_path.to_string_lossy().into_owned();
-    for node in &mut bound_graph.nodes {
-        if let NodeKind::Harness {
-            prompt_template, ..
-        } = &mut node.kind
-        {
-            let has_prompt_edge = staged.connections.iter().any(|conn| {
-                conn.to_node == node.id && conn.to_port.as_str() == ports::HARNESS_IN_PROMPT
-            });
-            if prompt_template == "{{prompt}}" && !has_prompt_edge && !brief.trim().is_empty() {
-                *prompt_template = brief.trim().to_owned();
-                continue;
-            }
-            let max_iters = loop_max_by_member.get(&node.id).copied().unwrap_or(1);
-            let project_vars: HashMap<&str, String> = HashMap::from([
-                ("brief", brief.to_owned()),
-                ("requirement", brief.to_owned()),
-                ("project.name", project.name.clone()),
-                ("project.root_path", root_str.clone()),
-                ("max_iterations", max_iters.to_string()),
-            ]);
-            let rendered = render_agent_main_prompt(prompt_template, &project_vars);
-            *prompt_template = if rendered.trim().is_empty() {
-                "{{prompt}}".to_owned()
-            } else {
-                rendered
-            };
-        }
-    }
-
-    Ok(bound_graph)
+    bind_agent_nodes(
+        &authored,
+        &agents_btree,
+        registry,
+        &binaries,
+        Some(project_system_prompt.rendered.as_str()),
+        &static_vars,
+    )
+    .map_err(|errs| {
+        errs.into_iter()
+            .map(|err| match err {
+                ValidationError::AgentNotChosen { node_id } => FieldValidationError {
+                    field: format!("slot_assignments.{node_id}"),
+                    code: "unassigned_slot".to_owned(),
+                    message: format!("Required role slot '{node_id}' has no assigned agent"),
+                },
+                ValidationError::UnknownAgent { node_id, agent_id } => FieldValidationError {
+                    field: format!("slot_assignments.{node_id}"),
+                    code: "agent_not_found".to_owned(),
+                    message: format!("Assigned agent '{agent_id}' does not exist"),
+                },
+                ValidationError::AgentNotRunnable {
+                    node_id,
+                    agent_id,
+                    reason,
+                } => {
+                    let (code, message) = match reason {
+                        AgentNotRunnableReason::UnknownHarness { harness_id } => (
+                            "unknown_harness",
+                            format!(
+                                "Agent '{agent_id}' references unknown CLI harness '{harness_id}'"
+                            ),
+                        ),
+                        AgentNotRunnableReason::HarnessNotInstalled { harness_id } => (
+                            "provider_not_installed",
+                            format!(
+                                "Agent '{agent_id}' requires CLI harness '{harness_id}' which is not installed"
+                            ),
+                        ),
+                        AgentNotRunnableReason::CustomProgram => (
+                            "unsupported_runtime_kind",
+                            "CustomProgram execution arrives in SPEC-003".to_owned(),
+                        ),
+                    };
+                    FieldValidationError {
+                        field: format!("slot_assignments.{node_id}"),
+                        code: code.to_owned(),
+                        message,
+                    }
+                }
+                ValidationError::DuplicateNodeId { .. }
+                | ValidationError::DuplicateEdgeId { .. }
+                | ValidationError::MissingNode { .. }
+                | ValidationError::MissingPort { .. }
+                | ValidationError::IncompatiblePortTypes { .. }
+                | ValidationError::InvalidLoopBackTarget { .. }
+                | ValidationError::InvalidEndConnection { .. }
+                | ValidationError::UnguardedCycle { .. } => FieldValidationError {
+                    field: "flow".to_owned(),
+                    code: "validation_failed".to_owned(),
+                    message: format!("{err:?}"),
+                },
+            })
+            .collect::<Vec<_>>()
+    })
 }
 
 #[cfg(test)]
@@ -983,7 +978,7 @@ mod tests {
     use flow_contracts::{
         AgentInvocation, CliHarnessBackend, DEFAULT_CORE_INSTRUCTION, EffortId, FlowRoleSlot,
         FlowTemplateId, GitSnapshot, HarnessCommandLine, HarnessDescriptor, HarnessId,
-        InvocationBudgets, LinkedFolder, OutputKind, ProjectId, ToolPermissions,
+        InvocationBudgets, LinkedFolder, NodeKind, OutputKind, ProjectId, ToolPermissions,
     };
 
     use crate::validate_flow;

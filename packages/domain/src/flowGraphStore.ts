@@ -1816,7 +1816,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       };
       const errors = validateProposedEdge(currentGraph, proposedEdge);
       if (errors.length > 0) {
-        const message = errors.map(formatValidationError).join(' ');
+        const message = errors.map((err) => formatValidationError(err)).join(' ');
         set({ lastConnectionError: message });
         return { ok: false, errors };
       }
@@ -1856,7 +1856,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       };
       const errors = validateProposedEdge(currentGraph, proposedEdge);
       if (errors.length > 0) {
-        const message = errors.map(formatValidationError).join(' ');
+        const message = errors.map((err) => formatValidationError(err)).join(' ');
         set({ lastConnectionError: message });
         return { ok: false, errors };
       }
@@ -1941,7 +1941,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       );
 
       if (newEdgeErrors.length > 0) {
-        const message = newEdgeErrors.map(formatValidationError).join(' ');
+        const message = newEdgeErrors.map((err) => formatValidationError(err)).join(' ');
         set({ lastConnectionError: message });
         return { ok: false, errors: newEdgeErrors };
       }
@@ -2178,7 +2178,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         isValidationErrorForStep(error, placedNode.id, createdEdgeIds),
       );
       if (stepErrors.length > 0) {
-        const message = stepErrors.map(formatValidationError).join(' ');
+        const message = stepErrors.map((err) => formatValidationError(err)).join(' ');
         set({ lastConnectionError: message });
         return { ok: false, errors: stepErrors };
       }
@@ -2258,7 +2258,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           !beforeErrorKeys.has(JSON.stringify(error)),
       );
       if (introducedErrors.length > 0) {
-        const message = introducedErrors.map(formatValidationError).join(' ');
+        const message = introducedErrors.map((err) => formatValidationError(err)).join(' ');
         set({ lastConnectionError: message });
         return { ok: false, errors: introducedErrors };
       }

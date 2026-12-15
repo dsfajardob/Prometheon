@@ -1,5 +1,6 @@
 import { createDefaultPortsForKind } from '@prometheon/contracts';
 import type {
+  AgentId,
   AgentOverride,
   EdgeInteraction,
   FlowAgentBindingDef,
@@ -303,56 +304,28 @@ function cloneLoopPolicy(policy: LoopPolicy): LoopPolicy {
   };
 }
 
+export function getFlowNodeAgentId(node: FlowNode): AgentId | null {
+  if ('Agent' in node.kind) {
+    const raw = node.kind.Agent.agent_id;
+    return raw !== undefined && raw !== null && raw.trim().length > 0
+      ? raw.trim()
+      : null;
+  }
+  if ('Harness' in node.kind) {
+    const metaId = node.ui_meta?.agent_id;
+    return metaId !== undefined && metaId !== null && metaId.trim().length > 0
+      ? metaId.trim()
+      : null;
+  }
+  return null;
+}
+
 function cloneAgentOverride(
   overrides: AgentOverride | null | undefined,
 ): AgentOverride | null {
-  if (overrides === undefined || overrides === null) {
-    return null;
-  }
-  return {
-    ...(overrides.model !== undefined ? { model: overrides.model } : {}),
-    ...(overrides.effort !== undefined ? { effort: overrides.effort } : {}),
-    ...(overrides.system_prompt !== undefined
-      ? { system_prompt: overrides.system_prompt }
-      : {}),
-    ...(overrides.main_prompt !== undefined
-      ? { main_prompt: overrides.main_prompt }
-      : {}),
-    ...(overrides.tools !== undefined
-      ? {
-          tools:
-            overrides.tools !== null
-              ? {
-                  ...overrides.tools,
-                  library_item_ids: [...overrides.tools.library_item_ids],
-                }
-              : null,
-        }
-      : {}),
-    ...(overrides.budgets !== undefined
-      ? {
-          budgets:
-            overrides.budgets !== null ? { ...overrides.budgets } : null,
-        }
-      : {}),
-    ...(overrides.fallback_models !== undefined
-      ? {
-          fallback_models:
-            overrides.fallback_models !== null
-              ? [...overrides.fallback_models]
-              : null,
-        }
-      : {}),
-    ...(overrides.context_mode !== undefined
-      ? { context_mode: overrides.context_mode }
-      : {}),
-    ...(overrides.env_names !== undefined
-      ? {
-          env_names:
-            overrides.env_names !== null ? [...overrides.env_names] : null,
-        }
-      : {}),
-  };
+  return overrides !== undefined && overrides !== null
+    ? structuredClone(overrides)
+    : null;
 }
 
 function inferInputMediaKind(

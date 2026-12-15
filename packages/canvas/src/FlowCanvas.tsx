@@ -5,11 +5,7 @@ import type {
   MouseEvent as ReactMouseEvent,
   ReactElement,
 } from 'react';
-import {
-  getFlowNodeAgentId,
-  getNodeKindTag,
-  isPortCompatible,
-} from '@prometheon/contracts';
+import { getNodeKindTag, isPortCompatible } from '@prometheon/contracts';
 import type {
   AgentId,
   AgentProfile,
@@ -30,6 +26,7 @@ import {
   deriveEndTerminationTurnId,
   detectLoopExecutionGroups,
   formatFlowStepOutputBadge,
+  getFlowNodeAgentId,
   getLoopParentMap,
   getNodeCardDimensions,
   resolveFlowStepOutputSpec,
@@ -2098,7 +2095,6 @@ function getMiniMapNodeColor(node: Node): string {
       return 'var(--status-success)';
     case 'Input':
       return 'var(--status-running)';
-    case 'Agent':
     case 'Harness':
       return 'var(--primary)';
     case 'LoopController':
@@ -6620,8 +6616,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                           className="h-3.5 w-3.5 shrink-0 text-status-running"
                           aria-hidden="true"
                         />
-                      ) : item.nodeKind === 'Agent' ||
-                        item.nodeKind === 'Harness' ? (
+                      ) : item.nodeKind === 'Harness' ? (
                         <Bot
                           className="h-3.5 w-3.5 shrink-0 text-primary"
                           aria-hidden="true"

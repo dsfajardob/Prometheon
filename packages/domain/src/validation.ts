@@ -287,19 +287,10 @@ export function validateProposedEdge(
   );
 }
 
-export function formatValidationError(error: ValidationError): string;
 export function formatValidationError(
   error: ValidationError,
-  graph: FlowGraph | null | undefined,
-): string;
-export function formatValidationError(
-  error: ValidationError,
-  graphOrIndex?: FlowGraph | null | number,
+  graph?: FlowGraph | null,
 ): string {
-  const graph =
-    typeof graphOrIndex === 'object' && graphOrIndex !== null
-      ? graphOrIndex
-      : null;
   if ('DuplicateNodeId' in error) {
     return `Duplicate node ID "${error.DuplicateNodeId.node_id}".`;
   }
@@ -340,7 +331,16 @@ export function formatValidationError(
     const matched = graph?.nodes.find((n) => n.id === nodeId);
     const agentLabel =
       matched?.ui_meta?.agent_name?.trim() || matched?.label.trim() || agentId;
-    return `${agentLabel} cannot run: ${reason}`;
+    if (reason === 'CustomProgram') {
+      return `${agentLabel} cannot run: custom-program agents cannot run in a flow yet`;
+    }
+    if ('HarnessNotInstalled' in reason) {
+      return `${agentLabel} cannot run: its CLI ${reason.HarnessNotInstalled.harness_id} is not installed`;
+    }
+    if ('UnknownHarness' in reason) {
+      return `${agentLabel} cannot run: unknown CLI harness ${reason.UnknownHarness.harness_id}`;
+    }
+    return reason satisfies never;
   }
   return error satisfies never;
 }
