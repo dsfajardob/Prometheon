@@ -25,8 +25,6 @@ import type {
   CreateSessionRequest,
   CreateSessionTurnInput,
   DetectedProvider,
-  ExecuteHarnessCommandRequest,
-  ExecuteHarnessCommandResponse,
   FlowConfigFile,
   FlowConfigFileDocument,
   FlowGraph,
@@ -35,12 +33,15 @@ import type {
   FlowTemplate,
   FlowTemplateId,
   HarnessClassDescriptor,
+  HarnessCommandReport,
+  HarnessId,
   Project,
   ProjectFlowView,
   ProjectId,
   ProjectSpecDetail,
   ProjectSpecSummary,
   RunDetailsResponse,
+  RunHarnessCommandRequest,
   RunSingleAgentFlowRequest,
   Session,
   SessionCard,
@@ -66,7 +67,6 @@ import {
   defaultDefinitionRegistry,
   deriveEndTerminationTurnId,
   findBuiltInFlowGraphTemplate,
-  getHarnessClass,
   listBuiltInFlowGraphTemplates,
   listBuiltInSessionTemplates,
   listCliHarnessClasses,
@@ -728,21 +728,19 @@ function createE2EClientsBundle(): E2EClientsBundle {
       }
       return buildAgentConfigFileDocument(target);
     },
-    executeAgentCommand: async (
-      agentId: AgentId,
-      req: ExecuteHarnessCommandRequest,
-    ): Promise<ExecuteHarnessCommandResponse> => {
-      const target = agents.find((a) => a.id === agentId);
-      const provider =
-        target !== undefined && target.runtime.runtime_kind === 'cli_harness'
-          ? target.runtime.provider
-          : 'ClaudeCode';
-      const harness = getHarnessClass(provider);
-      if (harness === undefined) {
-        throw new Error(`Unknown harness (${provider})`);
-      }
-      return harness.executeOfflineCommand(agentId, req);
-    },
+    runHarnessCommand: async (
+      harnessId: HarnessId,
+      req: RunHarnessCommandRequest,
+    ): Promise<HarnessCommandReport> => ({
+      harness_id: harnessId,
+      command: req.command,
+      invoked: `${harnessId} ${req.command}`,
+      exit_code: 0,
+      timed_out: false,
+      executed_at_utc_ms: 1_765_000_000_000,
+      sections: [],
+      raw: `ok ${req.command}`,
+    }),
     listFlowGraphTemplates: async (): Promise<FlowGraph[]> => [
       ...flowTemplates,
     ],

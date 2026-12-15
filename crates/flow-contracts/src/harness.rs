@@ -392,6 +392,14 @@ pub enum HarnessReportSection {
     },
 }
 
+/// Request body to run one personalized command of a harness for real.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RunHarnessCommandRequest {
+    pub command: String,
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+}
+
 /// The outcome of running one personalized command of a harness for real.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct HarnessCommandReport {

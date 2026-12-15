@@ -4,6 +4,7 @@
   "harness_class": "OpenCodeHarness",
   "display_name": "OpenCode",
   "binary_name": "opencode",
+  "checked_versions": "2.5.1",
   "default_model": "qwen3.5-4b-agentic-coder-v4-mlx",
   "sort_index": 60,
   "commands": [
@@ -20,12 +21,14 @@
     {
       "command": "/models",
       "label": "Available Models",
-      "description": "List OpenCode local and host-configured models"
+      "description": "List OpenCode local and host-configured models",
+      "args": ["models"]
     },
     {
       "command": "/sessions",
       "label": "List Sessions",
-      "description": "Inspect stored OpenCode sessions"
+      "description": "Inspect stored OpenCode sessions",
+      "args": ["session", "list"]
     },
     {
       "command": "/share",

@@ -387,9 +387,6 @@ pub struct HarnessCommandSpec {
     pub label: String,
     pub description: String,
     pub cli_args_preview: String,
-    /// Whether the command can run outside the CLI's interactive session. The registry sets
-    /// it to "has `args`"; the field goes away in task FND-14.
-    pub supports_inline_run: bool,
     /// Arguments that run this command without a terminal, from the harness definition file.
     /// `None` means the command only exists inside the CLI's interactive session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -409,27 +406,6 @@ pub struct HarnessClassDescriptor {
     pub binary_name: String,
     pub capabilities: Vec<String>,
     pub commands: Vec<HarnessCommandSpec>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct ExecuteHarnessCommandRequest {
-    pub command: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub extra_args: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct ExecuteHarnessCommandResponse {
-    pub agent_id: AgentId,
-    pub provider: HarnessId,
-    pub harness_class: String,
-    pub command: String,
-    pub invoked_cli: String,
-    pub live_host_output: bool,
-    pub exit_code: i32,
-    pub stdout: String,
-    #[specta(type = specta_typescript::Number)]
-    pub executed_at_utc_ms: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

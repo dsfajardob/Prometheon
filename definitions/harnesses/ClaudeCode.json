@@ -4,6 +4,7 @@
   "harness_class": "ClaudeCodeHarness",
   "display_name": "Claude Code",
   "binary_name": "claude",
+  "checked_versions": "2.1.332",
   "default_model": "claude-opus-4-6",
   "sort_index": 10,
   "commands": [
@@ -25,7 +26,8 @@
     {
       "command": "/doctor",
       "label": "Environment Doctor",
-      "description": "Run Claude Code host environment and CLI health diagnostics"
+      "description": "Run Claude Code host environment and CLI health diagnostics",
+      "args": ["doctor"]
     },
     {
       "command": "/compact",
@@ -35,7 +37,8 @@
     {
       "command": "/mcp",
       "label": "MCP Servers",
-      "description": "Inspect connected Model Context Protocol servers"
+      "description": "Inspect connected Model Context Protocol servers",
+      "args": ["mcp", "list"]
     }
   ],
   "models": [

@@ -509,23 +509,6 @@ export type EventPayload =
 /**  Graph execution: node states, telemetry, logs, loop breaks. */
 { stream: "run"; event: RunEvent } | { stream: "session"; event: SessionEvent };
 
-export type ExecuteHarnessCommandRequest = {
-	command: string,
-	extra_args?: string | null,
-};
-
-export type ExecuteHarnessCommandResponse = {
-	agent_id: AgentId,
-	provider: HarnessId,
-	harness_class: string,
-	command: string,
-	invoked_cli: string,
-	live_host_output: boolean,
-	exit_code: number,
-	stdout: string,
-	executed_at_utc_ms: number,
-};
-
 export type ExecutionContext = {
 	iteration: number,
 	elapsed_ms: number,
@@ -940,11 +923,6 @@ export type HarnessCommandSpec = {
 	label: string,
 	description: string,
 	cli_args_preview: string,
-	/**
-	 *  Whether the command can run outside the CLI's interactive session. The registry sets
-	 *  it to "has `args`"; the field goes away in task FND-14.
-	 */
-	supports_inline_run: boolean,
 	/**
 	 *  Arguments that run this command without a terminal, from the harness definition file.
 	 *  `None` means the command only exists inside the CLI's interactive session.
@@ -1438,6 +1416,12 @@ export type RunEvent = ({ RunStateChanged: {
 	node_id: NodeId,
 	log_asset: AssetHandle,
 } }) & { LoopBreakTriggered?: never; NodeLogChunk?: never; NodeOutputProduced?: never; NodeStateChanged?: never; NodeTelemetry?: never; RunStateChanged?: never };
+
+/**  Request body to run one personalized command of a harness for real. */
+export type RunHarnessCommandRequest = {
+	command: string,
+	extra_args?: string[],
+};
 
 export type RunId = string;
 

@@ -5,6 +5,7 @@ import type {
   AgentProfile,
   FlowGraph,
   HarnessClassDescriptor,
+  HarnessCommandReport,
 } from '@prometheon/contracts';
 import { useFlowGraphStore } from './flowGraphStore';
 import {
@@ -56,20 +57,6 @@ describe('OOP CLI harness classes & config serializer', () => {
       expect(cmdNames.has('/status')).toBe(true);
       expect(cmdNames.has('/usage')).toBe(true);
 
-      const statusRes = harness.executeOfflineCommand('agt_test', {
-        command: '/status',
-      });
-      expect(statusRes.exit_code).toBe(0);
-      expect(statusRes.live_host_output).toBe(false);
-      expect(statusRes.harness_class).toBe(harness.className);
-      expect(statusRes.stdout).toContain(harness.binaryName);
-
-      const badRes = harness.executeOfflineCommand('agt_test', {
-        command: '/nonexistent-cmd',
-      });
-      expect(badRes.exit_code).not.toBe(0);
-      expect(badRes.stdout).toContain('Unknown command');
-
       const args = harness.buildInvocationArgs({
         model: harness.defaultModel,
         effort: 'high',
@@ -92,17 +79,9 @@ describe('OOP CLI harness classes & config serializer', () => {
     expect(agyCommands.has('/nano-banana')).toBe(true);
     const agyUsage = agyCommandList.find((c) => c.command === '/usage');
     expect(agyUsage?.args).toEqual(['usage']);
-    expect(agyUsage?.supports_inline_run).toBe(true);
+    expect(agyUsage?.output_parser).toBe('usage');
     const agyNano = agyCommandList.find((c) => c.command === '/nano-banana');
     expect(agyNano?.args).toBeUndefined();
-    expect(agyNano?.supports_inline_run).toBe(false);
-    const nanoRes = agy.executeOfflineCommand('agt_starter_artist', {
-      command: '/nano-banana',
-      extra_args: '--asset-kind sprite',
-    });
-    expect(nanoRes.exit_code).toBe(0);
-    expect(nanoRes.invoked_cli).toBe('agy /nano-banana --asset-kind sprite');
-    expect(nanoRes.stdout).toContain('Nano Banana');
   });
 
   it('creates 15 starter agents and differentiates CliHarnessClass vs ConfigFile documents', () => {
@@ -330,14 +309,30 @@ describe('HarnessConfigApiClient wire parsing', () => {
     )!;
     const configDoc: AgentConfigFileDocument =
       buildAgentConfigFileDocument(architect);
-    const agyHarness = getHarnessClass('Antigravity');
-    if (agyHarness === undefined) {
-      throw new Error('expected Antigravity harness class');
-    }
-    const cmdResp = agyHarness.executeOfflineCommand(
-      'agt_starter_artist',
-      { command: '/nano-banana' },
-    );
+    const cmdReport: HarnessCommandReport = {
+      harness_id: 'Antigravity',
+      command: '/usage',
+      invoked: 'agy usage',
+      exit_code: 0,
+      timed_out: false,
+      executed_at_utc_ms: 1_765_000_000_000,
+      sections: [
+        {
+          kind: 'meters',
+          title: 'Usage',
+          meters: [
+            {
+              label: 'Gemini Models · Weekly Limit',
+              used_percent: 51,
+              resets_at_utc_ms: 1_797_730_349_000,
+              note: '49% remaining',
+              tone: 'good',
+            },
+          ],
+        },
+      ],
+      raw: 'Gemini Models\tWeekly Limit Remaining\t49%\t2026-12-20T01:32:29Z\n',
+    };
     const templates: FlowGraph[] = [
       findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'),
     ];
@@ -372,11 +367,11 @@ describe('HarnessConfigApiClient wire parsing', () => {
           );
         }
         if (
-          url.endsWith('/api/agents/agt_starter_artist/commands') &&
+          url.endsWith('/api/harnesses/Antigravity/commands') &&
           method === 'POST'
         ) {
           return Promise.resolve(
-            new Response(JSON.stringify(cmdResp), { status: 200 }),
+            new Response(JSON.stringify(cmdReport), { status: 200 }),
           );
         }
         if (url.endsWith('/api/flow-graph-templates') && method === 'GET') {
@@ -394,13 +389,11 @@ describe('HarnessConfigApiClient wire parsing', () => {
     expect((await client.getAgentConfigFile(architect.id)).backing_kind).toBe(
       'ConfigFile',
     );
-    expect(
-      (
-        await client.executeAgentCommand('agt_starter_artist', {
-          command: '/nano-banana',
-        })
-      ).command,
-    ).toBe('/nano-banana');
+    const report = await client.runHarnessCommand('Antigravity', {
+      command: '/usage',
+    });
+    expect(report.command).toBe('/usage');
+    expect(report.sections).toHaveLength(1);
     const fetchedTemplates = await client.listFlowGraphTemplates();
     expect(fetchedTemplates).toHaveLength(1);
     expect(fetchedTemplates[0]?.ui_meta?.turns).toHaveLength(5);

@@ -707,9 +707,18 @@ mod tests {
                 entry.definition.install_hint.is_none(),
                 "{id} must not ship install_hint"
             );
+            let expected_version = match id {
+                "ClaudeCode" => Some("2.1.332"),
+                "Codex" => Some("0.177.1"),
+                "Antigravity" => Some("1.5.31"),
+                "Pi" => Some("1.8.0"),
+                "OpenCode" => Some("2.5.1"),
+                _ => None,
+            };
             assert_eq!(
                 entry.definition.checked_versions.as_deref(),
-                (id == "Antigravity").then_some("1.5.30"),
+                expected_version,
+                "{id} unexpected checked_versions"
             );
             for model in &entry.definition.models {
                 assert!(
@@ -724,15 +733,25 @@ mod tests {
                 );
             }
             for cmd in &entry.definition.commands {
-                assert!(
-                    cmd.output_parser.is_none(),
-                    "{id}/{} must not ship output_parser",
+                let expected_parser =
+                    (id == "Antigravity" && cmd.command == "/usage").then_some("usage");
+                assert_eq!(
+                    cmd.output_parser.as_deref(),
+                    expected_parser,
+                    "{id}/{} unexpected output_parser",
                     cmd.command
                 );
-                let expected_args = (id == "Antigravity" && cmd.command == "/usage")
-                    .then(|| vec!["usage".to_owned()]);
+                let expected_args: Option<&[&str]> = match (id, cmd.command.as_str()) {
+                    ("Antigravity", "/usage") => Some(&["usage"]),
+                    ("ClaudeCode", "/doctor") => Some(&["doctor"]),
+                    ("ClaudeCode", "/mcp") => Some(&["mcp", "list"]),
+                    ("OpenCode", "/models") => Some(&["models"]),
+                    ("OpenCode", "/sessions") => Some(&["session", "list"]),
+                    _ => None,
+                };
                 assert_eq!(
-                    cmd.args, expected_args,
+                    cmd.args,
+                    expected_args.map(|items| items.iter().map(|s| (*s).to_owned()).collect()),
                     "{id}/{} unexpected args",
                     cmd.command
                 );

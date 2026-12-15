@@ -3,8 +3,6 @@ import type {
   AgentConfigFileDocument,
   AgentId,
   AgentProfile,
-  ExecuteHarnessCommandRequest,
-  ExecuteHarnessCommandResponse,
   FlowAgentBindingDef,
   FlowConfigFile,
   FlowConfigFileDocument,
@@ -15,7 +13,14 @@ import type {
   FlowInputBindingDef,
   FlowLoopBindingDef,
   HarnessClassDescriptor,
+  HarnessCommandReport,
   HarnessCommandSpec,
+  HarnessId,
+  HarnessReportSection,
+  ReportFact,
+  ReportMeter,
+  ReportTone,
+  RunHarnessCommandRequest,
 } from '@prometheon/contracts';
 import {
   parseEdgeInteraction,
@@ -43,6 +48,7 @@ import {
 import {
   expectArray,
   expectBoolean,
+  expectNullableNumber,
   expectNullableString,
   expectNumber,
   expectRecord,
@@ -59,10 +65,10 @@ export interface HarnessConfigApiClient {
   listHarnesses(): Promise<HarnessClassDescriptor[]>;
   seedDefaultAgents(): Promise<AgentProfile[]>;
   getAgentConfigFile(agentId: AgentId): Promise<AgentConfigFileDocument>;
-  executeAgentCommand(
-    agentId: AgentId,
-    req: ExecuteHarnessCommandRequest,
-  ): Promise<ExecuteHarnessCommandResponse>;
+  runHarnessCommand(
+    harnessId: HarnessId,
+    req: RunHarnessCommandRequest,
+  ): Promise<HarnessCommandReport>;
   listFlowGraphTemplates(): Promise<FlowGraph[]>;
   readonly getFlowConfigFile?: (
     flowId: FlowId,
@@ -116,14 +122,13 @@ function parseHarnessCommandSpec(
     command: expectString(rec['command'], `${field}.command`),
     label: expectString(rec['label'], `${field}.label`),
     description: expectString(rec['description'], `${field}.description`),
-    cli_args_preview: expectString(
-      rec['cli_args_preview'],
-      `${field}.cli_args_preview`,
-    ),
-    supports_inline_run: expectBoolean(
-      rec['supports_inline_run'],
-      `${field}.supports_inline_run`,
-    ),
+    cli_args_preview: expectString(rec['cli_args_preview'], `${field}.cli_args_preview`),
+    ...(rec['args'] !== undefined
+      ? { args: rec['args'] === null ? null : expectStringArray(rec['args'], `${field}.args`) }
+      : {}),
+    ...(rec['output_parser'] !== undefined
+      ? { output_parser: expectNullableString(rec['output_parser'], `${field}.output_parser`) }
+      : {}),
   };
 }
 
@@ -239,27 +244,101 @@ function parseAgentConfigFileDocument(
   };
 }
 
-function parseExecuteHarnessCommandResponse(
-  value: unknown,
-  field: string,
-): ExecuteHarnessCommandResponse {
+function parseReportTone(value: unknown, field: string): ReportTone {
+  if (
+    value === 'neutral' ||
+    value === 'good' ||
+    value === 'warning' ||
+    value === 'critical'
+  ) {
+    return value;
+  }
+  throw new Error(`Invalid ReportTone for ${field}`);
+}
+
+function parseReportFact(value: unknown, field: string): ReportFact {
   const rec = expectRecord(value, field);
   return {
-    agent_id: expectString(rec['agent_id'], `${field}.agent_id`),
-    provider: parseHarnessId(rec['provider'], `${field}.provider`),
-    harness_class: expectString(rec['harness_class'], `${field}.harness_class`),
+    label: expectString(rec['label'], `${field}.label`),
+    value: expectString(rec['value'], `${field}.value`),
+    tone: parseReportTone(rec['tone'], `${field}.tone`),
+  };
+}
+
+function parseReportMeter(value: unknown, field: string): ReportMeter {
+  const rec = expectRecord(value, field);
+  return {
+    label: expectString(rec['label'], `${field}.label`),
+    used_percent: expectNumber(rec['used_percent'], `${field}.used_percent`),
+    ...(rec['resets_at_utc_ms'] !== undefined
+      ? { resets_at_utc_ms: expectNullableNumber(rec['resets_at_utc_ms'], `${field}.resets_at_utc_ms`) }
+      : {}),
+    ...(rec['note'] !== undefined
+      ? { note: expectNullableString(rec['note'], `${field}.note`) }
+      : {}),
+    tone: parseReportTone(rec['tone'], `${field}.tone`),
+  };
+}
+
+function parseHarnessReportSection(
+  value: unknown,
+  field: string,
+): HarnessReportSection {
+  const rec = expectRecord(value, field);
+  const title = expectString(rec['title'], `${field}.title`);
+  switch (rec['kind']) {
+    case 'facts':
+      return {
+        kind: 'facts',
+        title,
+        items: expectArray(rec['items'], `${field}.items`).map((item, idx) =>
+          parseReportFact(item, `${field}.items[${String(idx)}]`),
+        ),
+      };
+    case 'meters':
+      return {
+        kind: 'meters',
+        title,
+        meters: expectArray(rec['meters'], `${field}.meters`).map((item, idx) =>
+          parseReportMeter(item, `${field}.meters[${String(idx)}]`),
+        ),
+      };
+    case 'table':
+      return {
+        kind: 'table',
+        title,
+        columns: expectStringArray(rec['columns'], `${field}.columns`),
+        rows: expectArray(rec['rows'], `${field}.rows`).map((row, idx) =>
+          expectStringArray(row, `${field}.rows[${String(idx)}]`),
+        ),
+      };
+    case 'diff':
+      return { kind: 'diff', title, patch: expectString(rec['patch'], `${field}.patch`) };
+    case 'text':
+      return { kind: 'text', title, body: expectString(rec['body'], `${field}.body`) };
+    default:
+      throw new Error(`Invalid HarnessReportSection kind for ${field}`);
+  }
+}
+
+export function parseHarnessCommandReport(
+  value: unknown,
+  field: string = 'HarnessCommandReport',
+): HarnessCommandReport {
+  const rec = expectRecord(value, field);
+  return {
+    harness_id: parseHarnessId(rec['harness_id'], `${field}.harness_id`),
     command: expectString(rec['command'], `${field}.command`),
-    invoked_cli: expectString(rec['invoked_cli'], `${field}.invoked_cli`),
-    live_host_output: expectBoolean(
-      rec['live_host_output'],
-      `${field}.live_host_output`,
+    invoked: expectString(rec['invoked'], `${field}.invoked`),
+    ...(rec['exit_code'] !== undefined
+      ? { exit_code: expectNullableNumber(rec['exit_code'], `${field}.exit_code`) }
+      : {}),
+    timed_out: expectBoolean(rec['timed_out'], `${field}.timed_out`),
+    executed_at_utc_ms: expectNumber(rec['executed_at_utc_ms'], `${field}.executed_at_utc_ms`),
+    sections: expectArray(rec['sections'], `${field}.sections`).map((item, idx) =>
+      parseHarnessReportSection(item, `${field}.sections[${String(idx)}]`),
     ),
-    exit_code: expectNumber(rec['exit_code'], `${field}.exit_code`),
-    stdout: expectString(rec['stdout'], `${field}.stdout`),
-    executed_at_utc_ms: expectNumber(
-      rec['executed_at_utc_ms'],
-      `${field}.executed_at_utc_ms`,
-    ),
+    raw: expectString(rec['raw'], `${field}.raw`),
   };
 }
 
@@ -444,6 +523,26 @@ export function parseFlowConfigFileDocument(
   };
 }
 
+export function runHarnessCommand(
+  baseUrl: string,
+  harnessId: HarnessId,
+  req: RunHarnessCommandRequest,
+): Promise<HarnessCommandReport> {
+  const normalizedBase = normalizeBaseUrl(baseUrl);
+  return fetchJson(
+    `${normalizedBase}/api/harnesses/${encodeURIComponent(harnessId)}/commands`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        command: req.command,
+        extra_args: req.extra_args ?? [],
+      }),
+    },
+    (raw) => parseHarnessCommandReport(raw, 'HarnessCommandReport'),
+  );
+}
+
 export function createHarnessConfigApiClient(
   baseUrl: string,
 ): FullHarnessConfigApiClient {
@@ -484,26 +583,11 @@ export function createHarnessConfigApiClient(
       );
     },
 
-    executeAgentCommand(
-      agentId: AgentId,
-      req: ExecuteHarnessCommandRequest,
-    ): Promise<ExecuteHarnessCommandResponse> {
-      return fetchJson(
-        `${normalizedBase}/api/agents/${encodeURIComponent(agentId)}/commands`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            command: req.command,
-            extra_args: req.extra_args ?? null,
-          }),
-        },
-        (raw) =>
-          parseExecuteHarnessCommandResponse(
-            raw,
-            'ExecuteHarnessCommandResponse',
-          ),
-      );
+    runHarnessCommand(
+      harnessId: HarnessId,
+      req: RunHarnessCommandRequest,
+    ): Promise<HarnessCommandReport> {
+      return runHarnessCommand(normalizedBase, harnessId, req);
     },
 
     listFlowGraphTemplates(): Promise<FlowGraph[]> {

@@ -13,12 +13,13 @@ use std::{
 
 use flow_contracts::{
     AgentInvocation, CliHarnessBackend, CliProviderDetector, ConversationMode, DetectedProvider,
-    EffortId, HarnessAdapter, HarnessId, HarnessRegistry, HarnessRequest, NodeId, QuotaStatus,
-    RawLogChunk, RunId, TokenUsage, ToolPermissions,
+    EffortId, HarnessAdapter, HarnessCommandOutput, HarnessCommandSpec, HarnessId,
+    HarnessRegistry, HarnessReportSection, HarnessRequest, NodeId, QuotaStatus, RawLogChunk,
+    ReportMeter, ReportTone, RunId, TokenUsage, ToolPermissions,
 };
 use flow_harnesses::{
-    ClaudeCodeHarness, DEFAULT_CACHE_TTL, DefaultHarnessRegistry, HeadlessHarnessAdapter,
-    HostCliProviderDetector, is_process_alive,
+    AntigravityHarness, ClaudeCodeHarness, DEFAULT_CACHE_TTL, DefaultHarnessRegistry,
+    HeadlessHarnessAdapter, HostCliProviderDetector, is_process_alive,
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -381,6 +382,90 @@ async fn single_agent_invocation_against_fake_cli_writes_deliverable_and_reports
     assert!(deliverable_text.contains("high"));
     assert!(deliverable_text.contains("You are a disciplined Rust engineer."));
     assert!(deliverable_text.contains("Generate a concise summary deliverable."));
+
+    Ok(())
+}
+
+#[test]
+fn antigravity_usage_parser_extracts_meters_and_flags_unparsed_output()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/command-output/agy-usage.txt");
+    let raw_fixture = std::fs::read_to_string(fixture_path)?;
+    assert_eq!(AntigravityHarness.output_parsers(), &["usage"]);
+
+    let usage_spec = HarnessCommandSpec {
+        command: "/usage".to_owned(),
+        label: "Usage & Rolling Windows".to_owned(),
+        description: "Show 5h and weekly token/quota usage windows".to_owned(),
+        cli_args_preview: "agy usage".to_owned(),
+        args: Some(vec!["usage".to_owned()]),
+        output_parser: Some("usage".to_owned()),
+    };
+
+    let sections = AntigravityHarness.parse_command_output(
+        &usage_spec,
+        &HarnessCommandOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: raw_fixture,
+            stderr: String::new(),
+        },
+    );
+    assert_eq!(
+        sections,
+        vec![HarnessReportSection::Meters {
+            title: "Usage".to_owned(),
+            meters: vec![
+                ReportMeter {
+                    label: "Gemini Models · Weekly Limit".to_owned(),
+                    used_percent: 51,
+                    resets_at_utc_ms: Some(1_797_730_349_000),
+                    note: Some("49% remaining".to_owned()),
+                    tone: ReportTone::Good,
+                },
+                ReportMeter {
+                    label: "Gemini Models · Five Hour Limit".to_owned(),
+                    used_percent: 27,
+                    resets_at_utc_ms: Some(1_797_336_833_000),
+                    note: Some("73% remaining".to_owned()),
+                    tone: ReportTone::Good,
+                },
+                ReportMeter {
+                    label: "Claude and GPT models · Weekly Limit".to_owned(),
+                    used_percent: 0,
+                    resets_at_utc_ms: None,
+                    note: Some("100% remaining".to_owned()),
+                    tone: ReportTone::Good,
+                },
+                ReportMeter {
+                    label: "Claude and GPT models · Five Hour Limit".to_owned(),
+                    used_percent: 0,
+                    resets_at_utc_ms: None,
+                    note: Some("100% remaining".to_owned()),
+                    tone: ReportTone::Good,
+                },
+            ],
+        }]
+    );
+
+    let unparsed_cases = [
+        (&usage_spec, Some(0), false, "unrecognized plain text line\n"),
+        (&usage_spec, Some(1), false, "Gemini Models\tWeekly Limit Remaining\t50%\t\n"),
+        (&usage_spec, None, true, "Gemini Models\tWeekly Limit Remaining\t50%\t\n"),
+    ];
+    for (spec, exit_code, timed_out, stdout) in unparsed_cases {
+        let out = AntigravityHarness.parse_command_output(
+            spec,
+            &HarnessCommandOutput {
+                exit_code,
+                timed_out,
+                stdout: stdout.to_owned(),
+                stderr: String::new(),
+            },
+        );
+        assert!(out.is_empty(), "expected unparsed empty sections for {stdout:?}");
+    }
 
     Ok(())
 }

@@ -15,10 +15,11 @@ import type {
   AgentProfile,
   CreateAgentProfileRequest,
   DetectedProvider,
-  ExecuteHarnessCommandRequest,
-  ExecuteHarnessCommandResponse,
   FlowGraph,
   HarnessClassDescriptor,
+  HarnessCommandReport,
+  HarnessId,
+  RunHarnessCommandRequest,
 } from '@prometheon/contracts';
 import {
   Spec002ApiError,
@@ -119,20 +120,19 @@ function makeMockHarnessClient(
         config: null,
         raw_json: '{}',
       }),
-    executeAgentCommand: (
-      agentId: AgentId,
-      req: ExecuteHarnessCommandRequest,
-    ): Promise<ExecuteHarnessCommandResponse> =>
+    runHarnessCommand: (
+      harnessId: HarnessId,
+      req: RunHarnessCommandRequest,
+    ): Promise<HarnessCommandReport> =>
       Promise.resolve({
-        agent_id: agentId,
-        provider: 'ClaudeCode',
-        harness_class: 'ClaudeCodeHarness',
+        harness_id: harnessId,
         command: req.command,
-        invoked_cli: `claude ${req.command}`,
-        live_host_output: false,
+        invoked: `claude ${req.command}`,
         exit_code: 0,
-        stdout: 'ok',
+        timed_out: false,
         executed_at_utc_ms: 1_765_000_000_000,
+        sections: [],
+        raw: 'ok',
       }),
     listFlowGraphTemplates: (): Promise<FlowGraph[]> => Promise.resolve([]),
     importAgentConfig: importImpl,
@@ -529,14 +529,12 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
                 label: 'Team Quota Override',
                 description: 'Relabeled by user harness file',
                 cli_args_preview: '/usage',
-                supports_inline_run: false,
               },
               {
                 command: '/team-check',
                 label: 'Team Check',
                 description: 'Added in user harness file',
                 cli_args_preview: '/team-check',
-                supports_inline_run: false,
               },
             ],
           },
@@ -559,10 +557,11 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
 
     fireEvent.click(screen.getByTestId('agent-edit-agt_custom_sprint_planner'));
     await waitFor(() => {
-      expect(screen.getByTestId('harness-cmd-/team-check')).toBeTruthy();
-      expect(screen.getByTestId('harness-cmd-/usage').textContent).toContain(
-        'Team Quota Override',
-      );
+      expect(screen.getByTestId('harness-cmd-info-/team-check')).toBeTruthy();
+      expect(screen.queryByTestId('harness-cmd-/usage')).toBeNull();
+      expect(
+        screen.getByTestId('harness-cmd-info-/usage').textContent,
+      ).toContain('Team Quota Override');
     });
   });
 });
