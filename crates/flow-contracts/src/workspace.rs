@@ -122,6 +122,13 @@ impl WorkspacePaths {
         }
     }
 
+    /// Where "export the specification to the project" writes: `docs/product-spec.md` among the
+    /// user's own files, outside `.prometheon/` on purpose.
+    #[must_use]
+    pub fn exported_spec_file(&self) -> PathBuf {
+        self.workspace_root.join("docs").join("product-spec.md")
+    }
+
     /// `runs/<run_id>`. `None` when the id is not a plain path segment.
     #[must_use]
     pub fn run_dir(&self, run_id: &RunId) -> Option<PathBuf> {

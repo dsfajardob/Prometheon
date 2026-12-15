@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use flow_contracts::FieldValidationError;
+use flow_contracts::{FieldValidationError, WorkspacePaths};
 use tokio::{fs::OpenOptions, io::AsyncWriteExt, process::Command};
 
 const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -304,16 +304,15 @@ pub async fn detect_git_branch(dir: &Path) -> Option<String> {
     }
 }
 
-/// Atomically writes `markdown` to `{root_path}/docs/product-spec.md`, creating `docs/` if needed
-/// and staging through a sibling temp file before `rename`.
+/// Atomically writes `markdown` to [`WorkspacePaths::exported_spec_file`], creating its folder if
+/// needed and staging through a sibling temp file before `rename`.
 pub async fn atomic_write_spec_to_project(
     root_path: &Path,
     markdown: &str,
 ) -> Result<(PathBuf, u64), std::io::Error> {
-    let docs_dir = root_path.join("docs");
+    let dest_path = WorkspacePaths::of(root_path).exported_spec_file();
+    let docs_dir = dest_path.parent().map_or_else(|| root_path.to_path_buf(), Path::to_path_buf);
     tokio::fs::create_dir_all(&docs_dir).await?;
-
-    let dest_path = docs_dir.join("product-spec.md");
     let temp_path = docs_dir.join(format!(".product-spec.{}.tmp", uuid::Uuid::new_v4()));
 
     let mut file = OpenOptions::new()
