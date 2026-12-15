@@ -232,6 +232,7 @@ hard_timeout=$((timeout_secs + 120))
 run_once() {
   use_conv="$1"
   use_brief="$2"
+  shift 2 # what is left in "$@" are the caller's extra agy arguments
   prompt_body="$(cat "$use_brief")"
   if [ -n "$agy_effort" ] && [ -n "$use_conv" ]; then
     timeout "$hard_timeout" agy --prompt="$prompt_body" --model "$agy_model" --effort "$agy_effort" --conversation "$use_conv" --mode auto --output-format json --print-timeout "${timeout_secs}s" "$@" < /dev/null > "$round_out" 2> "$round_err"
