@@ -1,0 +1,335 @@
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use async_trait::async_trait;
+use flow_contracts::{
+    AssetHandle, AssetKind, AssetStore, ContractError, ContractResult, FlowValue, GitSnapshot,
+    HarnessAdapter, HarnessRequest, NodeExecutionRequest, NodeExecutionResult, NodeExecutor,
+    NodeId, NodeKind, PortId, QuotaStatus, RawLogChunk, RunEvent, RunEventSink, RunId,
+    WorktreeDriver, ports,
+};
+use tokio::sync::mpsc;
+
+/// [`NodeExecutor`] for CLI harness-backed `Agent` (`NodeKind::Harness`) nodes.
+pub struct AgentExecutor {
+    data_dir: PathBuf,
+    worktree_driver: Arc<dyn WorktreeDriver>,
+    asset_store: Arc<dyn AssetStore>,
+    harness_adapter: Arc<dyn HarnessAdapter>,
+    event_sink: Arc<dyn RunEventSink>,
+}
+
+impl AgentExecutor {
+    #[must_use]
+    pub fn new(
+        data_dir: PathBuf,
+        worktree_driver: Arc<dyn WorktreeDriver>,
+        asset_store: Arc<dyn AssetStore>,
+        harness_adapter: Arc<dyn HarnessAdapter>,
+        event_sink: Arc<dyn RunEventSink>,
+    ) -> Self {
+        Self {
+            data_dir,
+            worktree_driver,
+            asset_store,
+            harness_adapter,
+            event_sink,
+        }
+    }
+}
+
+#[async_trait]
+impl NodeExecutor for AgentExecutor {
+    async fn execute(&self, req: NodeExecutionRequest) -> ContractResult<NodeExecutionResult> {
+        let (cli_bin, args_template, prompt_template, output_globs) = match &req.node.kind {
+            NodeKind::Harness {
+                cli_bin,
+                args_template,
+                prompt_template,
+                output_globs,
+            } => (
+                cli_bin.clone(),
+                args_template.clone(),
+                prompt_template.clone(),
+                output_globs.clone(),
+            ),
+            NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::LoopController { .. } => {
+                return Err(ContractError::InvalidInput(format!(
+                    "AgentExecutor cannot execute non-Harness node '{}'",
+                    req.node.id
+                )));
+            }
+        };
+
+        let node_id = req.node.id.clone();
+        let iteration = req.iteration;
+
+        let run_root = self.data_dir.join("runs").join(req.run_id.as_str());
+        let scratch_dir = run_root.join("scratch").join(node_id.as_str());
+        let logs_dir = run_root.join("logs");
+        let log_file = logs_dir.join(format!("{}.log", node_id.as_str()));
+
+        tokio::fs::create_dir_all(&scratch_dir).await?;
+        tokio::fs::create_dir_all(&logs_dir).await?;
+
+        let base_workspace = extract_workspace_input(&req.inputs);
+        let mut worktree_path: Option<PathBuf> = None;
+
+        let workdir = if let Some(base_snap) = base_workspace {
+            let reuse_existing = iteration > 1 && req.reuse_worktree.unwrap_or(false);
+            let path = self
+                .worktree_driver
+                .acquire(&req.run_id, &node_id, &base_snap, reuse_existing)
+                .await?;
+            worktree_path = Some(path.clone());
+            path
+        } else {
+            scratch_dir.clone()
+        };
+
+        // Materialize any `FlowValue::Asset` inputs into `{workdir}/.flow-inputs/{port_id}/{filename}`.
+        for (port_id, value) in &req.inputs {
+            match value {
+                FlowValue::Asset(handle) => {
+                    let dest_dir = workdir.join(".flow-inputs").join(port_id.as_str());
+                    tokio::fs::create_dir_all(&dest_dir).await?;
+                    let safe_filename = Path::new(&handle.filename)
+                        .file_name()
+                        .unwrap_or_else(|| OsStr::new("asset.bin"));
+                    let dest_path = dest_dir.join(safe_filename);
+                    self.asset_store
+                        .materialize(&handle.hash, &dest_path)
+                        .await?;
+                }
+                FlowValue::Text(_)
+                | FlowValue::Json(_)
+                | FlowValue::Workspace(_)
+                | FlowValue::Skip => {}
+            }
+        }
+
+        let (log_tx, mut log_rx) = mpsc::channel::<RawLogChunk>(256);
+        let log_sink = Arc::clone(&self.event_sink);
+        let log_run_id = req.run_id.clone();
+        let log_forwarder = tokio::spawn(async move {
+            while let Some(chunk) = log_rx.recv().await {
+                let text = String::from_utf8_lossy(&chunk.bytes).into_owned();
+                log_sink
+                    .emit(RunEvent::NodeLogChunk {
+                        run_id: log_run_id.clone(),
+                        node_id: chunk.node_id,
+                        stream: chunk.stream,
+                        text,
+                        timestamp_unix_ms: chunk.timestamp_unix_ms,
+                    })
+                    .await;
+            }
+        });
+
+        let harness_req = HarnessRequest {
+            run_id: req.run_id.clone(),
+            node_id: node_id.clone(),
+            iteration,
+            cli_bin,
+            args_template,
+            prompt_template,
+            output_globs,
+            workdir,
+            scratch_dir,
+            log_file: log_file.clone(),
+            inputs: req.inputs.clone(),
+            env_overrides: BTreeMap::new(),
+        };
+
+        let exec_result = self
+            .harness_adapter
+            .execute(harness_req, log_tx, req.cancel.clone())
+            .await;
+
+        // Ensure all emitted log chunks are flushed before sealing or reporting state transitions.
+        let _ = log_forwarder.await;
+
+        let log_asset = seal_log_file_if_present(
+            self.asset_store.as_ref(),
+            self.event_sink.as_ref(),
+            &req.run_id,
+            &node_id,
+            &log_file,
+        )
+        .await;
+
+        let outcome = exec_result?;
+        let quota_exhausted = is_quota_exhausted(&outcome.quota_status);
+
+        // Treat a non-zero exit code without quota exhaustion and without structured JSON as failure.
+        if outcome.exit_code != 0 && !quota_exhausted && outcome.stdout_json.is_none() {
+            return Err(ContractError::Harness(format!(
+                "harness node {} exited with status {}",
+                node_id, outcome.exit_code
+            )));
+        }
+
+        let mut outputs = BTreeMap::new();
+        let mut checkpoint_ref: Option<String> = None;
+        let mut rolled_back_to_ref: Option<String> = None;
+
+        if let Some(wt_path) = worktree_path.as_deref() {
+            if quota_exhausted && let Some(prev_snap) = req.prev_clean_snapshot.clone() {
+                self.worktree_driver
+                    .rollback(wt_path, &prev_snap.hidden_ref)
+                    .await?;
+                rolled_back_to_ref = Some(prev_snap.hidden_ref.clone());
+                outputs.insert(
+                    PortId::from(ports::HARNESS_OUT_WORKSPACE),
+                    FlowValue::Workspace(prev_snap),
+                );
+            } else {
+                let hidden_ref = format!(
+                    "refs/flows/{}/{}/iter_{}",
+                    req.run_id, node_id, iteration
+                );
+                let snap = self
+                    .worktree_driver
+                    .checkpoint(wt_path, &hidden_ref)
+                    .await?;
+                checkpoint_ref = Some(hidden_ref);
+                outputs.insert(
+                    PortId::from(ports::HARNESS_OUT_WORKSPACE),
+                    FlowValue::Workspace(snap),
+                );
+            }
+        }
+
+        let mut first_captured_asset: Option<AssetHandle> = None;
+        for captured_path in &outcome.captured_files {
+            let (kind, mime) = classify_captured_file(captured_path);
+            let handle = self
+                .asset_store
+                .put_file(captured_path, kind, mime, &node_id)
+                .await?;
+            if first_captured_asset.is_none() {
+                first_captured_asset = Some(handle);
+            }
+        }
+        if let Some(asset_handle) = first_captured_asset {
+            outputs.insert(
+                PortId::from(ports::HARNESS_OUT_ASSET),
+                FlowValue::Asset(asset_handle),
+            );
+        }
+
+        if let Some(json_val) = outcome.stdout_json {
+            outputs.insert(
+                PortId::from(ports::HARNESS_OUT_RESULT),
+                FlowValue::Json(json_val),
+            );
+        }
+        outputs.insert(
+            PortId::from(ports::HARNESS_OUT_TEXT),
+            FlowValue::Text(outcome.stdout_text),
+        );
+
+        Ok(NodeExecutionResult {
+            outputs,
+            token_usage: outcome.token_usage,
+            quota_status: outcome.quota_status,
+            log_asset,
+            worktree_path,
+            checkpoint_ref,
+            rolled_back_to_ref,
+            break_reason: None,
+        })
+    }
+}
+
+async fn seal_log_file_if_present(
+    asset_store: &dyn AssetStore,
+    event_sink: &dyn RunEventSink,
+    run_id: &RunId,
+    node_id: &NodeId,
+    log_file: &Path,
+) -> Option<AssetHandle> {
+    if !tokio::fs::try_exists(log_file).await.unwrap_or(false) {
+        return None;
+    }
+    match asset_store
+        .put_file(log_file, AssetKind::Log, "text/plain", node_id)
+        .await
+    {
+        Ok(log_asset) => {
+            event_sink
+                .emit(RunEvent::NodeLogSealed {
+                    run_id: run_id.clone(),
+                    node_id: node_id.clone(),
+                    log_asset: log_asset.clone(),
+                })
+                .await;
+            Some(log_asset)
+        }
+        Err(err) => {
+            tracing::warn!(
+                %run_id,
+                %node_id,
+                error = %err,
+                "failed to seal node log file into CAS"
+            );
+            None
+        }
+    }
+}
+
+#[must_use]
+fn extract_workspace_input(inputs: &BTreeMap<PortId, FlowValue>) -> Option<GitSnapshot> {
+    if let Some(FlowValue::Workspace(snap)) =
+        inputs.get(&PortId::from(ports::HARNESS_IN_WORKSPACE))
+    {
+        return Some(snap.clone());
+    }
+    if let Some(FlowValue::Workspace(snap)) =
+        inputs.get(&PortId::from(ports::HARNESS_IN_FEEDBACK))
+    {
+        return Some(snap.clone());
+    }
+    None
+}
+
+#[must_use]
+const fn is_quota_exhausted(status: &QuotaStatus) -> bool {
+    match status {
+        QuotaStatus::Exhausted { .. } => true,
+        QuotaStatus::Healthy | QuotaStatus::Warning { .. } => false,
+    }
+}
+
+#[must_use]
+pub(crate) fn classify_captured_file(path: &Path) -> (AssetKind, &'static str) {
+    let ext = path
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(str::to_ascii_lowercase);
+
+    match ext.as_deref() {
+        Some("png") => (AssetKind::Image, "image/png"),
+        Some("jpg" | "jpeg") => (AssetKind::Image, "image/jpeg"),
+        Some("webp") => (AssetKind::Image, "image/webp"),
+        Some("svg") => (AssetKind::Image, "image/svg+xml"),
+        Some("mp4") => (AssetKind::Video, "video/mp4"),
+        Some("webm") => (AssetKind::Video, "video/webm"),
+        Some("glb") => (AssetKind::Model3d, "model/gltf-binary"),
+        Some("gltf") => (AssetKind::Model3d, "model/gltf+json"),
+        Some("rs" | "ts" | "tsx" | "js" | "py" | "toml" | "yaml" | "yml" | "diff" | "patch") => {
+            (AssetKind::Code, "text/plain")
+        }
+        Some("json") => (AssetKind::Code, "application/json"),
+        Some("txt" | "md") => (AssetKind::Text, "text/plain"),
+        Some("log") => (AssetKind::Log, "text/plain"),
+        Some(_) | None => (AssetKind::Binary, "application/octet-stream"),
+    }
+}

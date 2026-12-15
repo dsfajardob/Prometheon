@@ -11,12 +11,14 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AssetStore, CancelRunResponse, ContractResult, FlowGraph, HarnessAdapter, HarnessOutcome,
-    HarnessRequest, LogStream, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, QuotaStatus,
-    RawLogChunk, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, StartRunResponse,
-    TokenUsage, WorktreeDriver,
+    HarnessRequest, LogStream, NodeExecutionSnapshot, NodeExecutorRegistry, NodeId, NodeRunStatus,
+    QuotaStatus, RawLogChunk, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus,
+    StartRunResponse, TokenUsage, WorktreeDriver,
 };
 use flow_engine::{
-    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, validate_flow,
+    CoordinatorConfig, DefaultNodeExecutorRegistry, EngineError, FlowCoordinator,
+    LeaseTrackingWorktreeDriver, executors::is_visual_only_kind,
+    format_unregistered_executor_errors, validate_flow, validate_registered_executors,
 };
 use flow_git_cas::list_leases_for_run;
 use flow_harnesses::LOG_COALESCE_INTERVAL_MS;
@@ -314,7 +316,7 @@ impl RunProjection {
     fn from_flow(flow: &FlowGraph) -> Self {
         let mut nodes = BTreeMap::new();
         for node in &flow.nodes {
-            if matches!(node.kind, NodeKind::End {}) {
+            if is_visual_only_kind(&node.kind) {
                 continue;
             }
             nodes.insert(
@@ -668,8 +670,25 @@ impl RunManager {
     /// Validates `flow`, persists a `Queued` snapshot in SQLite, spawns [`FlowCoordinator`], and
     /// immediately returns [`StartRunResponse`].
     pub async fn start_run(&self, flow: FlowGraph) -> Result<StartRunResponse, DaemonError> {
-        self.start_run_with_adapter(flow, Arc::clone(&self.harness_adapter))
+        self.start_run_with_options(flow, Arc::clone(&self.harness_adapter), None)
             .await
+    }
+
+    /// Starts a validated [`FlowGraph`] using an explicit [`NodeExecutorRegistry`].
+    ///
+    /// Fails validation with [`DaemonError::Unprocessable`] before persisting any run record when
+    /// any executable node in `flow` lacks a registered executor.
+    pub async fn start_run_with_registry(
+        &self,
+        flow: FlowGraph,
+        executor_registry: Arc<dyn NodeExecutorRegistry>,
+    ) -> Result<StartRunResponse, DaemonError> {
+        self.start_run_with_options(
+            flow,
+            Arc::clone(&self.harness_adapter),
+            Some(executor_registry),
+        )
+        .await
     }
 
     /// Starts a validated [`FlowGraph`] whose harness executions materialize deliverables directly
@@ -684,13 +703,14 @@ impl RunManager {
             inner: Arc::clone(&self.harness_adapter),
             target_workdir,
         });
-        self.start_run_with_adapter(flow, adapter).await
+        self.start_run_with_options(flow, adapter, None).await
     }
 
-    async fn start_run_with_adapter(
+    async fn start_run_with_options(
         &self,
         flow: FlowGraph,
         harness_adapter: Arc<dyn HarnessAdapter>,
+        custom_registry: Option<Arc<dyn NodeExecutorRegistry>>,
     ) -> Result<StartRunResponse, DaemonError> {
         if let Err(errors) = validate_flow(&flow) {
             return Err(DaemonError::Validation(errors));
@@ -698,10 +718,6 @@ impl RunManager {
 
         let run_id = RunId::new(uuid::Uuid::new_v4().to_string());
         let started_at_ms = now_unix_ms();
-
-        self.db
-            .insert_run(&run_id, &flow, RunStatus::Queued, started_at_ms)
-            .await?;
 
         let cancel = CancellationToken::new();
         let (broadcast_tx, _) = broadcast::channel::<SequencedRunEvent>(BROADCAST_CAPACITY);
@@ -716,6 +732,33 @@ impl RunManager {
             broadcast_tx.clone(),
             Arc::clone(&history),
         ));
+
+        let lease_tracker = Arc::new(LeaseTrackingWorktreeDriver::new(Arc::clone(
+            &self.worktree_driver,
+        )));
+
+        let executor_registry: Arc<dyn NodeExecutorRegistry> = match custom_registry {
+            Some(registry) => registry,
+            None => Arc::new(DefaultNodeExecutorRegistry::with_defaults(
+                self.data_dir.clone(),
+                Arc::clone(&lease_tracker) as Arc<dyn WorktreeDriver>,
+                Arc::clone(&self.asset_store),
+                harness_adapter,
+                Arc::clone(&sink) as Arc<dyn RunEventSink>,
+            )),
+        };
+
+        if let Err(unregistered) =
+            validate_registered_executors(&flow, executor_registry.as_ref())
+        {
+            return Err(DaemonError::Unprocessable(
+                format_unregistered_executor_errors(&unregistered),
+            ));
+        }
+
+        self.db
+            .insert_run(&run_id, &flow, RunStatus::Queued, started_at_ms)
+            .await?;
 
         {
             let mut reg = self.registry.write().await;
@@ -737,17 +780,14 @@ impl RunManager {
             status: RunStatus::Queued,
         };
 
-        let coordinator = FlowCoordinator::new(
+        let coordinator = FlowCoordinator::with_leased_executor_registry(
             CoordinatorConfig {
                 data_dir: self.data_dir.clone(),
                 max_concurrency: self.max_concurrency,
             },
-            CoordinatorServices {
-                worktree_driver: Arc::clone(&self.worktree_driver),
-                asset_store: Arc::clone(&self.asset_store),
-                harness_adapter,
-                event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
-            },
+            lease_tracker,
+            Arc::clone(&sink) as Arc<dyn RunEventSink>,
+            executor_registry,
         );
 
         let db = self.db.clone();
@@ -1024,5 +1064,90 @@ mod tests {
                 timestamp_unix_ms: 103,
             })
         );
+    }
+
+    #[tokio::test]
+    async fn start_run_with_registry_rejects_unregistered_node_kind_before_persisting_run()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use flow_contracts::{FlowId, FlowNode, NodeKind, NodePosition, default_ports_for_kind};
+        use flow_git_cas::GitWorktreeDriver;
+        use flow_harnesses::HeadlessHarnessAdapter;
+        use tempfile::TempDir;
+
+        use crate::db::PersistingAssetStore;
+
+        let tmp = TempDir::new()?;
+        let data_dir = tmp.path().join("data");
+        let db = DaemonDb::connect(&data_dir).await?;
+        let asset_store = Arc::new(PersistingAssetStore::new(&data_dir, db.clone()));
+        let worktree_driver = Arc::new(GitWorktreeDriver::new(
+            data_dir.clone(),
+            db.pool().clone(),
+            Arc::clone(&asset_store) as Arc<dyn AssetStore>,
+        ));
+        let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(HeadlessHarnessAdapter::default());
+
+        let manager = RunManager::new(
+            data_dir,
+            2,
+            db.clone(),
+            worktree_driver,
+            asset_store,
+            harness_adapter,
+        );
+
+        let kind = NodeKind::Harness {
+            cli_bin: "fake-cli".to_owned(),
+            args_template: Vec::new(),
+            prompt_template: "hello".to_owned(),
+            output_globs: Vec::new(),
+        };
+        let (inputs, outputs) = default_ports_for_kind(&kind);
+        let flow = FlowGraph {
+            id: FlowId::from("unregistered-flow"),
+            name: "Unregistered Flow".to_owned(),
+            description: String::new(),
+            nodes: vec![FlowNode {
+                id: NodeId::from("agent_1"),
+                label: "Agent".to_owned(),
+                position: NodePosition::default(),
+                kind,
+                inputs,
+                outputs,
+                ui_meta: None,
+            }],
+            edges: Vec::new(),
+            ui_meta: None,
+        };
+        db.upsert_flow(&flow).await?;
+
+        let empty_registry = Arc::new(DefaultNodeExecutorRegistry::empty());
+        let result = manager.start_run_with_registry(flow, empty_registry).await;
+
+        let message = match result {
+            Err(DaemonError::Unprocessable(msg)) => msg,
+            Ok(_)
+            | Err(
+                DaemonError::Validation(_)
+                | DaemonError::NotFound(_)
+                | DaemonError::BadRequest(_)
+                | DaemonError::Database(_)
+                | DaemonError::Contract(_)
+                | DaemonError::Engine(_)
+                | DaemonError::Io(_)
+                | DaemonError::Serialization(_)
+                | DaemonError::Internal(_),
+            ) => panic!("expected DaemonError::Unprocessable for unregistered node kind"),
+        };
+
+        assert!(message.contains("no executor registered for node 'agent_1' of kind 'Agent'"));
+
+        let persisted_runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs")
+            .fetch_one(db.pool())
+            .await?;
+        assert_eq!(persisted_runs, 0);
+
+        db.pool().close().await;
+        Ok(())
     }
 }
