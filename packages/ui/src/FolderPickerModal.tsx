@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent, KeyboardEvent, ReactElement } from 'react';
 import type {
   BrowseDirectoryResponse,
+  CheckDirectoryResponse,
   FsDirectoryEntry,
   FsShortcut,
 } from '@prometheon/contracts';
@@ -18,6 +19,9 @@ export interface FolderPickerModalProps {
     path?: string,
     includeHidden?: boolean,
   ) => Promise<BrowseDirectoryResponse>;
+  readonly onCheckFolder?:
+    | ((path: string) => Promise<CheckDirectoryResponse>)
+    | undefined;
   readonly onCreateFolder?:
     | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
     | undefined;
@@ -100,6 +104,7 @@ function FolderPickerDialogContent(
     initialPath,
     requireWritable = false,
     onBrowse,
+    onCheckFolder,
     onCreateFolder,
     onSelect,
     onClose,
@@ -115,12 +120,26 @@ function FolderPickerDialogContent(
   const [filterQuery, setFilterQuery] = useState<string>('');
   const [pathInput, setPathInput] = useState<string>(initialPath ?? '');
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isChecking, setIsChecking] = useState<boolean>(false);
+  const [checkedNonWritablePath, setCheckedNonWritablePath] = useState<
+    string | null
+  >(null);
   const [isCreating, setIsCreating] = useState<boolean>(false);
   const [isNewFolderOpen, setIsNewFolderOpen] = useState<boolean>(false);
   const [newFolderName, setNewFolderName] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const browseSeqRef = useRef<number>(0);
+  const checkSeqRef = useRef<number>(0);
+  const targetPathRef = useRef<string>('');
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return (): void => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadDirectory = useCallback(
     async (
@@ -130,6 +149,7 @@ function FolderPickerDialogContent(
       const requestId = browseSeqRef.current + 1;
       browseSeqRef.current = requestId;
       setIsLoading(true);
+      setIsChecking(false);
       setErrorMessage(null);
 
       try {
@@ -140,6 +160,7 @@ function FolderPickerDialogContent(
         setResponse(nextResponse);
         setPathInput(nextResponse.current_path);
         setSelectedEntry(null);
+        setCheckedNonWritablePath(null);
       } catch (err: unknown) {
         if (browseSeqRef.current !== requestId) {
           return;
@@ -167,6 +188,7 @@ function FolderPickerDialogContent(
         setResponse(nextResponse);
         setPathInput(nextResponse.current_path);
         setSelectedEntry(null);
+        setCheckedNonWritablePath(null);
         setIsLoading(false);
       },
       (err: unknown) => {
@@ -208,15 +230,22 @@ function FolderPickerDialogContent(
     response !== null ? buildBreadcrumbSegments(response.current_path) : [];
 
   const targetPath = selectedEntry?.path ?? response?.current_path ?? '';
+
+  useEffect(() => {
+    targetPathRef.current = targetPath;
+  }, [targetPath]);
   const targetWritable =
     selectedEntry !== null
       ? selectedEntry.is_writable_on_disk
       : (response?.is_writable_on_disk ?? false);
   const blockedByReadOnly =
-    requireWritable && response !== null && !targetWritable;
+    requireWritable &&
+    response !== null &&
+    (!targetWritable || checkedNonWritablePath === targetPath);
   const canConfirm =
     !isLoading &&
     !isCreating &&
+    !isChecking &&
     targetPath.length > 0 &&
     !blockedByReadOnly;
 
@@ -272,7 +301,14 @@ function FolderPickerDialogContent(
       const createdEntry = nextResponse.entries.find(
         (entry) => entry.name === trimmedName,
       );
-      setSelectedEntry(createdEntry ?? null);
+      if (createdEntry !== undefined) {
+        handleSelectEntry(createdEntry);
+      } else {
+        targetPathRef.current = nextResponse.current_path;
+        checkSeqRef.current += 1;
+        setSelectedEntry(null);
+        setIsChecking(false);
+      }
       setIsNewFolderOpen(false);
       setNewFolderName('');
     } catch (err: unknown) {
@@ -296,8 +332,54 @@ function FolderPickerDialogContent(
     }
   }
 
-  function handleConfirmSelection(): void {
+  function handleSelectEntry(entry: FsDirectoryEntry): void {
+    targetPathRef.current = entry.path;
+    checkSeqRef.current += 1;
+    setSelectedEntry(entry);
+    setIsChecking(false);
+  }
+
+  async function handleConfirmSelection(): Promise<void> {
     if (!canConfirm) {
+      return;
+    }
+    if (requireWritable && onCheckFolder !== undefined) {
+      const candidatePath = targetPath;
+      const requestId = browseSeqRef.current;
+      const checkId = checkSeqRef.current + 1;
+      checkSeqRef.current = checkId;
+      setIsChecking(true);
+      setErrorMessage(null);
+      const isCurrent = (): boolean =>
+        mountedRef.current &&
+        browseSeqRef.current === requestId &&
+        checkSeqRef.current === checkId &&
+        targetPathRef.current === candidatePath;
+      try {
+        const checked = await onCheckFolder(candidatePath);
+        if (!isCurrent()) {
+          return;
+        }
+        if (!checked.is_writable_on_disk) {
+          setCheckedNonWritablePath(candidatePath);
+          return;
+        }
+        const confirmedPath = checked.canonical_path;
+        onSelect(confirmedPath, deriveFolderBasename(confirmedPath));
+      } catch (err: unknown) {
+        if (!isCurrent()) {
+          return;
+        }
+        setErrorMessage(formatErrorMessage(err));
+      } finally {
+        if (
+          mountedRef.current &&
+          browseSeqRef.current === requestId &&
+          checkSeqRef.current === checkId
+        ) {
+          setIsChecking(false);
+        }
+      }
       return;
     }
     const suggestedName = deriveFolderBasename(targetPath);
@@ -611,7 +693,7 @@ function FolderPickerDialogContent(
                           tabIndex={0}
                           aria-pressed={isSelected}
                           onClick={(): void => {
-                            setSelectedEntry(entry);
+                            handleSelectEntry(entry);
                           }}
                           onDoubleClick={(): void => {
                             void loadDirectory(entry.path, includeHidden);
@@ -622,7 +704,7 @@ function FolderPickerDialogContent(
                               void loadDirectory(entry.path, includeHidden);
                             } else if (event.key === ' ') {
                               event.preventDefault();
-                              setSelectedEntry(entry);
+                              handleSelectEntry(entry);
                             }
                           }}
                           className={cn(
@@ -729,9 +811,11 @@ function FolderPickerDialogContent(
               size="md"
               disabled={!canConfirm}
               testId="folder-picker-confirm"
-              onClick={handleConfirmSelection}
+              onClick={(): void => {
+                void handleConfirmSelection();
+              }}
             >
-              Select Folder
+              {isChecking ? 'Checking...' : 'Select Folder'}
             </Button>
           </div>
         </footer>

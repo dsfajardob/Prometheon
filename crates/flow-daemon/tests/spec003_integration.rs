@@ -20,7 +20,8 @@ use axum::{
 use flow_contracts::{
     ALL_CLI_PROVIDERS, AgentCategory, AgentProfile, AgentRuntimeConfig, AgentUiMetadata,
     ApiErrorEnvelope, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardSize,
-    CliProviderDetector, CliProviderId, CreateAgentProfileRequest, CreateDirectoryRequest,
+    CheckDirectoryRequest, CheckDirectoryResponse, CliProviderDetector, CliProviderId,
+    CreateAgentProfileRequest, CreateDirectoryRequest,
     CreateProjectRequest, CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput,
     DetectedProvider, EffortLevel, InvocationBudgets, OutputContract, OutputKind, PlanQuotaWindow,
     Project, Session, SessionStatus, ToolPermissions, TurnConversationItem,
@@ -272,6 +273,24 @@ async fn fs_browse_and_mkdir_detects_git_hidden_folders_and_validates() -> TestR
             .iter()
             .any(|f| f.field == "path" && f.code == "invalid_directory")
     );
+
+    // 3b. POST /api/fs/check verifies writability and git branch on picked directories.
+    let (check_status, checked): (_, CheckDirectoryResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/fs/check",
+        Some(serde_json::to_value(CheckDirectoryRequest {
+            path: git_repo_dir.clone(),
+        })?),
+    )
+    .await?;
+    assert_eq!(check_status, StatusCode::OK);
+    assert_eq!(
+        checked.canonical_path,
+        tokio::fs::canonicalize(&git_repo_dir).await?
+    );
+    assert!(checked.is_writable_on_disk);
+    assert_eq!(checked.git_branch.as_deref(), Some("feat/fs-browser"));
 
     // 4. POST /api/fs/mkdir creates a new directory and returns BrowseDirectoryResponse.
     let mkdir_req = CreateDirectoryRequest {

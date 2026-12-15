@@ -34,17 +34,106 @@ pub struct FolderInspection {
     pub git_branch: Option<String>,
 }
 
-/// Canonicalizes `raw_path`, verifies it is a directory, probes write capability without
-/// leaving any files behind, and detects its current Git branch (if inside a Git repository).
-pub async fn inspect_folder(raw_path: &Path) -> Result<FolderInspection, FieldValidationError> {
-    inspect_folder_for_field(raw_path, "root_path").await
+/// Checks OS-level directory write access for the current user without creating files or
+/// spawning processes.
+#[must_use]
+pub fn is_path_writable_readonly(path: &Path, metadata: &Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        let _ = metadata;
+        rustix::fs::access(path, rustix::fs::Access::WRITE_OK).is_ok()
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        !metadata.permissions().readonly()
+    }
 }
 
-/// Same as [`inspect_folder`], mapping validation errors to the specified request `field`.
-pub async fn inspect_folder_for_field(
+/// Parses a Git `HEAD` file body into an active branch name or short commit hash.
+#[must_use]
+pub fn parse_git_head_content(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
+        let branch_trimmed = branch.trim();
+        return if branch_trimmed.is_empty() {
+            None
+        } else {
+            Some(branch_trimmed.to_owned())
+        };
+    }
+
+    if let Some(other_ref) = trimmed.strip_prefix("ref:") {
+        let ref_trimmed = other_ref.trim();
+        return if ref_trimmed.is_empty() {
+            None
+        } else {
+            Some(ref_trimmed.to_owned())
+        };
+    }
+
+    let short_hash: String = trimmed.chars().take(7).collect();
+    if short_hash.is_empty() {
+        None
+    } else {
+        Some(short_hash)
+    }
+}
+
+/// Lightweight Git branch detection for a single directory without spawning subprocesses
+/// or walking ancestor directories.
+pub async fn detect_git_branch_in_dir(entry_path: &Path) -> Option<String> {
+    let dot_git = entry_path.join(".git");
+    let Ok(dot_git_meta) = tokio::fs::metadata(&dot_git).await else {
+        return None;
+    };
+
+    let head_path = if dot_git_meta.is_dir() {
+        dot_git.join("HEAD")
+    } else if dot_git_meta.is_file() {
+        let Ok(dot_git_body) = tokio::fs::read_to_string(&dot_git).await else {
+            return None;
+        };
+        let gitdir_raw = dot_git_body.trim().strip_prefix("gitdir:")?;
+        let gitdir_trimmed = gitdir_raw.trim();
+        if gitdir_trimmed.is_empty() {
+            return None;
+        }
+        let gitdir = Path::new(gitdir_trimmed);
+        if gitdir.is_absolute() {
+            gitdir.join("HEAD")
+        } else {
+            entry_path.join(gitdir).join("HEAD")
+        }
+    } else {
+        return None;
+    };
+
+    let Ok(head_body) = tokio::fs::read_to_string(&head_path).await else {
+        return None;
+    };
+    parse_git_head_content(&head_body)
+}
+
+/// Detects the current Git branch for `dir` (walking ancestors for `.git`) using file reads only.
+pub async fn detect_git_branch_readonly(dir: &Path) -> Option<String> {
+    for ancestor in dir.ancestors() {
+        if let Some(branch) = detect_git_branch_in_dir(ancestor).await {
+            return Some(branch);
+        }
+    }
+    None
+}
+
+async fn validate_directory_path(
     raw_path: &Path,
     field: &str,
-) -> Result<FolderInspection, FieldValidationError> {
+) -> Result<(PathBuf, Metadata), FieldValidationError> {
     let is_blank = raw_path.as_os_str().is_empty()
         || raw_path.to_str().is_some_and(|text| text.trim().is_empty());
     if is_blank {
@@ -87,8 +176,40 @@ pub async fn inspect_folder_for_field(
         });
     }
 
+    Ok((canonical_path, metadata))
+}
+
+/// Canonicalizes `raw_path`, verifies it is a directory, probes write capability without
+/// leaving any files behind, and detects its current Git branch (if inside a Git repository).
+pub async fn inspect_folder(raw_path: &Path) -> Result<FolderInspection, FieldValidationError> {
+    inspect_folder_for_field(raw_path, "root_path").await
+}
+
+/// Same as [`inspect_folder`], mapping validation errors to the specified request `field`.
+pub async fn inspect_folder_for_field(
+    raw_path: &Path,
+    field: &str,
+) -> Result<FolderInspection, FieldValidationError> {
+    let (canonical_path, metadata) = validate_directory_path(raw_path, field).await?;
     let is_writable_on_disk = probe_directory_writable(&canonical_path, &metadata).await;
     let git_branch = detect_git_branch(&canonical_path).await;
+
+    Ok(FolderInspection {
+        canonical_path,
+        is_writable_on_disk,
+        git_branch,
+    })
+}
+
+/// Read-only equivalent of [`inspect_folder_for_field`] for GET routes: writes no probe file
+/// and spawns no subprocesses.
+pub async fn inspect_folder_readonly_for_field(
+    raw_path: &Path,
+    field: &str,
+) -> Result<FolderInspection, FieldValidationError> {
+    let (canonical_path, metadata) = validate_directory_path(raw_path, field).await?;
+    let is_writable_on_disk = is_path_writable_readonly(&canonical_path, &metadata);
+    let git_branch = detect_git_branch_readonly(&canonical_path).await;
 
     Ok(FolderInspection {
         canonical_path,

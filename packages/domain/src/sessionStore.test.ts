@@ -698,6 +698,13 @@ describe('Spec003ApiClient & Spec002ApiClient ui_meta wire parsing', () => {
         ) {
           return jsonOk(browseResp);
         }
+        if (url.endsWith('/api/fs/check') && method === 'POST') {
+          return jsonOk({
+            canonical_path: '/Users/dev/calculadora',
+            is_writable_on_disk: true,
+            git_branch: 'main',
+          });
+        }
         if (url.endsWith('/api/fs/mkdir') && method === 'POST') {
           return Promise.resolve(
             new Response(JSON.stringify(envelope), {
@@ -762,6 +769,9 @@ describe('Spec003ApiClient & Spec002ApiClient ui_meta wire parsing', () => {
     expect(
       (await client.browseDirectory('/Users/dev', true)).current_path,
     ).toBe('/Users/dev/calculadora');
+    const checked = await client.checkDirectory('/Users/dev/calculadora');
+    expect(checked.is_writable_on_disk).toBe(true);
+    expect(checked.canonical_path).toBe('/Users/dev/calculadora');
 
     let caught: unknown = null;
     try {

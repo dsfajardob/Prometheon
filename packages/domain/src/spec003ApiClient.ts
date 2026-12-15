@@ -6,6 +6,7 @@ import type {
   BrowseDirectoryResponse,
   CardId,
   CardSize,
+  CheckDirectoryResponse,
   CommitAuthorMode,
   CreateDirectoryRequest,
   CreateSessionCardRequest,
@@ -67,6 +68,7 @@ export interface Spec003ApiClient {
     path?: string,
     includeHidden?: boolean,
   ): Promise<BrowseDirectoryResponse>;
+  checkDirectory(path: string): Promise<CheckDirectoryResponse>;
   createDirectory(
     req: CreateDirectoryRequest,
   ): Promise<BrowseDirectoryResponse>;
@@ -296,6 +298,24 @@ export function parseBrowseDirectoryResponse(
       (item, idx) =>
         parseFsDirectoryEntry(item, `${field}.entries[${String(idx)}]`),
     ),
+  };
+}
+
+export function parseCheckDirectoryResponse(
+  value: unknown,
+  field: string = 'CheckDirectoryResponse',
+): CheckDirectoryResponse {
+  const rec = expectRecord(value, field);
+  return {
+    canonical_path: expectString(
+      rec['canonical_path'],
+      `${field}.canonical_path`,
+    ),
+    is_writable_on_disk: expectBoolean(
+      rec['is_writable_on_disk'],
+      `${field}.is_writable_on_disk`,
+    ),
+    git_branch: expectNullableString(rec['git_branch'], `${field}.git_branch`),
   };
 }
 
@@ -658,6 +678,18 @@ export function createSpec003ApiClient(baseUrl: string): Spec003ApiClient {
         `${normalizedBase}/api/fs/browse${query}`,
         { method: 'GET' },
         (raw) => parseBrowseDirectoryResponse(raw, 'BrowseDirectoryResponse'),
+      );
+    },
+
+    checkDirectory(path: string): Promise<CheckDirectoryResponse> {
+      return fetchJson(
+        `${normalizedBase}/api/fs/check`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path }),
+        },
+        (raw) => parseCheckDirectoryResponse(raw, 'CheckDirectoryResponse'),
       );
     },
 

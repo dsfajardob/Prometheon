@@ -21,14 +21,16 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    ApiErrorResponse, AssetStore, Blake3Hash, CancelRunResponse, CliProviderDetector, FlowGraph,
-    FlowId, FlowSummary, RunDetailsResponse, RunEvent, RunId, StartRunResponse,
+    ApiErrorResponse, AssetStore, Blake3Hash, CancelRunResponse, CliProviderDetector,
+    DetectedProvider, FlowGraph, FlowId, FlowSummary, RunDetailsResponse, RunEvent, RunId,
+    StartRunResponse,
 };
 use flow_engine::validate_flow;
 use flow_git_cas::validate_blake3_hash;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast::error::RecvError, watch};
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use tower_http::{
     cors::{AllowOrigin, CorsLayer},
@@ -423,6 +425,71 @@ async fn enforce_origin_boundary(
     }
 }
 
+/// Ensures the warm-up cache slot is always populated (with an empty list on panic or cancellation)
+/// so callers waiting in [`ProviderCache::get`] always wake.
+struct WarmupSlotGuard(Arc<watch::Sender<Option<Vec<DetectedProvider>>>>);
+
+impl WarmupSlotGuard {
+    fn fill_if_empty(&self, detected: Vec<DetectedProvider>) {
+        self.0.send_if_modified(|slot| {
+            if slot.is_none() {
+                *slot = Some(detected);
+                true
+            } else {
+                false
+            }
+        });
+    }
+}
+
+impl Drop for WarmupSlotGuard {
+    fn drop(&mut self) {
+        self.fill_if_empty(Vec::new());
+    }
+}
+
+/// In-memory cache of the last detected CLI providers so GET endpoints never spawn probes.
+#[derive(Clone)]
+pub struct ProviderCache {
+    providers: Arc<watch::Sender<Option<Vec<DetectedProvider>>>>,
+}
+
+impl ProviderCache {
+    /// Spawns a one-time daemon-boot probe on `detector` (cancelled via `shutdown`) so initial GET
+    /// requests see detected providers without ever spawning probes themselves.
+    #[must_use]
+    pub fn spawn_warmup(
+        detector: Arc<dyn CliProviderDetector>,
+        shutdown: CancellationToken,
+    ) -> Self {
+        let (tx, _) = watch::channel(None);
+        let cache = Self {
+            providers: Arc::new(tx),
+        };
+        let guard = WarmupSlotGuard(Arc::clone(&cache.providers));
+        tokio::spawn(async move {
+            let detected = tokio::select! {
+                () = shutdown.cancelled() => return,
+                found = detector.detect_providers(false) => found,
+            };
+            guard.fill_if_empty(detected);
+        });
+        cache
+    }
+
+    /// Returns the last cached provider list, waiting only while the boot warm-up is in flight.
+    pub async fn get(&self) -> Vec<DetectedProvider> {
+        let mut rx = self.providers.subscribe();
+        let _ = rx.wait_for(Option::is_some).await;
+        rx.borrow().clone().unwrap_or_default()
+    }
+
+    /// Replaces the cached provider list after an explicit refresh or state-changing check.
+    pub fn set(&self, providers: Vec<DetectedProvider>) {
+        self.providers.send_replace(Some(providers));
+    }
+}
+
 /// Shared Axum application state injected into every HTTP and WebSocket handler.
 #[derive(Clone)]
 pub struct AppState {
@@ -432,6 +499,7 @@ pub struct AppState {
     pub asset_store: Arc<PersistingAssetStore>,
     pub run_manager: Arc<RunManager>,
     pub provider_detector: Arc<dyn CliProviderDetector>,
+    pub provider_cache: ProviderCache,
 }
 
 #[derive(Serialize)]
@@ -767,11 +835,20 @@ async fn get_asset(
 
 #[cfg(test)]
 mod tests {
-    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::{
+        net::{IpAddr, Ipv4Addr, SocketAddr},
+        sync::Arc,
+        time::Duration,
+    };
 
+    use async_trait::async_trait;
     use axum::http::Method;
+    use flow_contracts::{CliProviderDetector, DetectedProvider};
+    use tokio_util::sync::CancellationToken;
 
-    use super::{OriginDecision, OriginPolicy, TAURI_APP_ORIGINS, evaluate_origin_request};
+    use super::{
+        OriginDecision, OriginPolicy, ProviderCache, TAURI_APP_ORIGINS, evaluate_origin_request,
+    };
 
     #[test]
     fn evaluate_origin_request_enforces_host_origin_and_fetch_site() {
@@ -832,5 +909,46 @@ mod tests {
                 "case '{label}' produced unexpected decision: {decision:?}"
             );
         }
+    }
+
+    struct PanickingDetector;
+
+    #[async_trait]
+    impl CliProviderDetector for PanickingDetector {
+        async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
+            tokio::task::yield_now().await;
+            panic!("simulated provider warmup panic");
+        }
+    }
+
+    struct PendingDetector;
+
+    #[async_trait]
+    impl CliProviderDetector for PendingDetector {
+        async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_cache_get_wakes_with_empty_list_on_warmup_panic_or_cancellation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let panicking_cache =
+            ProviderCache::spawn_warmup(Arc::new(PanickingDetector), CancellationToken::new());
+        let providers = tokio::time::timeout(Duration::from_secs(2), panicking_cache.get()).await?;
+        assert!(providers.is_empty());
+
+        let shutdown = CancellationToken::new();
+        let cancelled_cache =
+            ProviderCache::spawn_warmup(Arc::new(PendingDetector), shutdown.clone());
+        let waiter = tokio::spawn({
+            let cache = cancelled_cache.clone();
+            async move { cache.get().await }
+        });
+        tokio::task::yield_now().await;
+        shutdown.cancel();
+        let cancelled = tokio::time::timeout(Duration::from_secs(2), waiter).await??;
+        assert!(cancelled.is_empty());
+        Ok(())
     }
 }
