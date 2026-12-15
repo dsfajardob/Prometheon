@@ -18,15 +18,15 @@ use axum::{
 };
 use flow_contracts::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
-    AgentInvocation, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ConversationMode,
-    DetectedProvider, FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph,
-    HarnessCommandReport, HarnessDescriptor, HarnessDetection, HarnessId, HarnessOverview,
-    HarnessRegistry, InvocationPreview, InvocationPreviewRequest, LoginState, OutputContract,
-    RunHarnessCommandRequest, ToolPermissions, now_utc_ms,
+    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, DetectedProvider, FieldValidationError,
+    FlowConfigFile, FlowEngineBackend, FlowGraph, HarnessCommandReport, HarnessDescriptor,
+    HarnessDetection, HarnessId, HarnessOverview, HarnessRegistry, InvocationPreview,
+    InvocationPreviewRequest, LoginState, OutputContract, RunHarnessCommandRequest, now_utc_ms,
 };
 use flow_engine::TurnRoundFlowEngine;
 use flow_harnesses::{
-    DEFAULT_COMMAND_TIMEOUT, RunHarnessCommandError, known_harness_ids, run_harness_command,
+    DEFAULT_COMMAND_TIMEOUT, RunHarnessCommandError, known_harness_ids, preview_invocation,
+    run_harness_command,
 };
 use tokio::io::AsyncWriteExt;
 
@@ -946,24 +946,7 @@ async fn preview_harness_invocation_handler(
             known.join(", ")
         )));
     };
-    let invocation = AgentInvocation {
-        model: req.model,
-        effort: req.effort,
-        system_prompt: req.system_prompt,
-        prompt: req.prompt,
-        conversation: ConversationMode::Fresh,
-        permissions: ToolPermissions {
-            read: false,
-            edit: false,
-            shell: false,
-            web: false,
-            library_item_ids: Vec::new(),
-        },
-        working_dir: PathBuf::new(),
-        extra_dirs: Vec::new(),
-        mcp_servers: Vec::new(),
-        scratch_dir: PathBuf::new(),
-    };
+    let invocation = preview_invocation(req.model, req.effort, req.system_prompt, req.prompt);
     let cmd = backend.build_invocation(&invocation);
     Ok(Json(InvocationPreview {
         program: cmd.program,

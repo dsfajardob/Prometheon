@@ -18,7 +18,6 @@ import type {
   FlowGraph,
   FlowId,
   FlowSummary,
-  HarnessCapabilities,
   HarnessCommandReport,
   HarnessId,
   HarnessOverview,
@@ -35,7 +34,6 @@ import {
   findBuiltInFlowGraphTemplate,
   getLoopParentMap,
   listBuiltInFlowGraphTemplates,
-  parseAgentConfigFile,
   parseFlowConfigFile,
   turnRoundFlowEngine,
   useAgentRosterStore,
@@ -44,6 +42,10 @@ import {
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
+import {
+  makeHarnessOverviewsFromDefinitions,
+  makeMockAgentConfigDocument,
+} from '@prometheon/domain/testing';
 import type {
   FlowApiClient,
   HarnessConfigApiClient,
@@ -226,45 +228,6 @@ function createMockHarnessClient(
       return result.profile;
     });
 
-  const emptyCapabilities: HarnessCapabilities = {
-    structured_stream: false,
-    system_prompt: false,
-    resume: false,
-    fork: false,
-    reasoning_stream: false,
-    mcp: false,
-    sub_agents: false,
-    plan_windows: false,
-    list_models: false,
-    asset_generation: false,
-  };
-
-  function makeMockAgentConfigDoc(target: AgentProfile): AgentConfigFileDocument {
-    const exported = defaultDefinitionRegistry.exportAgentJson(target);
-    const isClass =
-      target.ui_meta?.backing_kind === 'CliHarnessClass' || exported === null;
-    const harnessClass = target.ui_meta?.harness_class ?? 'UnknownHarness';
-    return {
-      agent_id: target.id,
-      backing_kind: isClass ? 'CliHarnessClass' : 'ConfigFile',
-      harness_class: harnessClass,
-      file_path: isClass ? null : `agents/${target.id}.json`,
-      config:
-        exported !== null ? parseAgentConfigFile(JSON.parse(exported)) : null,
-      raw_json:
-        exported ??
-        JSON.stringify(
-          {
-            agent_id: target.id,
-            backing_kind: 'CliHarnessClass',
-            harness_class: harnessClass,
-          },
-          null,
-          2,
-        ),
-    };
-  }
-
   const exportAgentConfigMock = vi
     .fn<(agentId: AgentId) => Promise<AgentConfigFile>>()
     .mockImplementation(async (agentId) => {
@@ -272,7 +235,7 @@ function createMockHarnessClient(
       if (target === undefined) {
         throw new Error(`Unknown agent ${agentId}`);
       }
-      const doc = makeMockAgentConfigDoc(target);
+      const doc = makeMockAgentConfigDocument(target);
       if (doc.config === null || doc.config === undefined) {
         throw new Error(`Agent ${agentId} has no exportable config`);
       }
@@ -280,37 +243,9 @@ function createMockHarnessClient(
     });
 
   const client: HarnessConfigApiClient = {
-    listHarnesses: vi.fn<() => Promise<HarnessOverview[]>>().mockResolvedValue(
-      defaultDefinitionRegistry.listHarnesses().map((def) => ({
-        descriptor: {
-          harness_id: def.harness_id,
-          harness_class: def.harness_class,
-          display_name: def.display_name,
-          binary_name: def.binary_name,
-          capabilities: emptyCapabilities,
-          commands: [
-            ...defaultDefinitionRegistry.listHarnessCommands(def.harness_id),
-          ],
-          models: def.models.map((m) => ({ ...m, efforts: [...m.efforts] })),
-          ...(def.default_model !== undefined
-            ? { default_model: def.default_model }
-            : {}),
-          ...(def.install_hint !== undefined
-            ? { install_hint: def.install_hint }
-            : {}),
-          ...(def.checked_versions !== undefined
-            ? { checked_versions: def.checked_versions }
-            : {}),
-        },
-        detection: {
-          harness_id: def.harness_id,
-          installed: true,
-          version: '1.0.0',
-          resolved_path: `/usr/local/bin/${def.binary_name}`,
-          login: 'unknown',
-        },
-      })),
-    ),
+    listHarnesses: vi
+      .fn<() => Promise<HarnessOverview[]>>()
+      .mockResolvedValue(makeHarnessOverviewsFromDefinitions()),
     seedDefaultAgents: seedDefaultAgentsMock,
     getAgentConfigFile: vi
       .fn<(agentId: AgentId) => Promise<AgentConfigFileDocument>>()
@@ -319,7 +254,7 @@ function createMockHarnessClient(
         if (target === undefined) {
           throw new Error(`Unknown agent ${agentId}`);
         }
-        return makeMockAgentConfigDoc(target);
+        return makeMockAgentConfigDocument(target);
       }),
     runHarnessCommand: runHarnessCommandMock,
     listFlowGraphTemplates: vi

@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -746,106 +747,179 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     ).toBe('Generates assets');
   });
 
-  it('InsideAgentEditor fetches debounced command preview from daemon (last answer wins) and shows offline state when unreachable', async () => {
-    const harnesses = makeHarnessesFixture();
-    const agent = makeRichAgentFixture();
+  it('InsideAgentEditor toggles debounced command preview, keeps last preview while loading, ignores stale answers, and distinguishes daemon vs network errors', async () => {
+    vi.useFakeTimers();
+    try {
+      const harnesses = makeHarnessesFixture();
+      const agent = makeRichAgentFixture();
 
-    type DeferredPreview = {
-      readonly req: InvocationPreviewRequest;
-      readonly resolve: (value: InvocationPreview) => void;
-      readonly reject: (err: Error) => void;
-    };
-    const pending: DeferredPreview[] = [];
-    const onPreview = vi.fn<
-      (
-        harnessId: HarnessId,
-        req: InvocationPreviewRequest,
-      ) => Promise<InvocationPreview>
-    >(
-      (_harnessId, req) =>
-        new Promise<InvocationPreview>((resolve, reject) => {
-          pending.push({ req, resolve, reject });
-        }),
-    );
+      type DeferredPreview = {
+        readonly req: InvocationPreviewRequest;
+        readonly resolve: (value: InvocationPreview) => void;
+        readonly reject: (err: Error) => void;
+      };
+      const pending: DeferredPreview[] = [];
+      const onPreview = vi.fn<
+        (
+          harnessId: HarnessId,
+          req: InvocationPreviewRequest,
+        ) => Promise<InvocationPreview>
+      >(
+        (_harnessId, req) =>
+          new Promise<InvocationPreview>((resolve, reject) => {
+            pending.push({ req, resolve, reject });
+          }),
+      );
 
-    const { rerender } = render(
-      <InsideAgentEditor
-        agent={agent}
-        harnesses={harnesses}
-        existingAgents={[agent]}
-        onPreviewHarnessInvocation={onPreview}
-        onSubmit={vi.fn<
-          (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
-        >()}
-        onCancel={vi.fn<() => void>()}
-      />,
-    );
+      const { rerender } = render(
+        <InsideAgentEditor
+          agent={agent}
+          harnesses={harnesses}
+          existingAgents={[agent]}
+          onPreviewHarnessInvocation={onPreview}
+          onSubmit={vi.fn<
+            (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
+          >()}
+          onCancel={vi.fn<() => void>()}
+        />,
+      );
 
-    await waitFor(() => {
+      // Collapsed by default: no preview box and no daemon request even after debounce elapses.
+      expect(screen.queryByTestId('agent-invocation-preview')).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(pending).toHaveLength(0);
+
+      // Opening the toggle renders the loading state inside the preview box and fetches after debounce.
+      fireEvent.click(screen.getByTestId('agent-toggle-command-preview'));
+      expect(screen.getByTestId('agent-invocation-preview-loading')).toBeTruthy();
+      expect(pending).toHaveLength(0);
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
       expect(pending).toHaveLength(1);
-    });
-    expect(onPreview).toHaveBeenCalledWith(
-      'ClaudeCode',
-      expect.objectContaining({ model: 'claude-opus-4-6' }),
-    );
+      expect(onPreview).toHaveBeenCalledWith(
+        'ClaudeCode',
+        expect.objectContaining({ model: 'claude-opus-4-6' }),
+      );
 
-    // Change model before the first preview settles -> second request fires; resolve newer first, older later.
-    fireEvent.change(screen.getByLabelText(/^Model/i), {
-      target: { value: 'claude-sonnet-4-6' },
-    });
-    await waitFor(() => {
-      expect(pending).toHaveLength(2);
-    });
-
-    pending[1]?.resolve({
-      program: 'claude',
-      args: ['--print', '--model', 'claude-sonnet-4-6', 'Build {{brief}}'],
-    });
-    await waitFor(() => {
+      await act(async () => {
+        pending[0]?.resolve({
+          program: 'claude',
+          args: ['--print', '--model', 'claude-opus-4-6', 'Build {{brief}}'],
+        });
+      });
       expect(
         screen.getByTestId('agent-invocation-preview-command').textContent,
-      ).toBe('claude --print --model claude-sonnet-4-6 "Build {{brief}}"');
-    });
+      ).toBe('claude --print --model claude-opus-4-6 "Build {{brief}}"');
 
-    // Stale first response must not overwrite the newer preview.
-    pending[0]?.resolve({
-      program: 'claude',
-      args: ['--print', '--model', 'claude-opus-4-6', 'STALE'],
-    });
-    await Promise.resolve();
-    expect(
-      screen.getByTestId('agent-invocation-preview-command').textContent,
-    ).toBe('claude --print --model claude-sonnet-4-6 "Build {{brief}}"');
+      // One burst of typing sends ONE request after debounce while keeping the last preview visible.
+      const mainPromptInput = screen.getByLabelText(/^Main prompt/i);
+      fireEvent.change(mainPromptInput, { target: { value: 'Draft 1' } });
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+      fireEvent.change(mainPromptInput, { target: { value: 'Draft 12' } });
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+      fireEvent.change(mainPromptInput, { target: { value: 'Draft 123' } });
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(pending).toHaveLength(1);
+      expect(
+        screen.getByTestId('agent-invocation-preview-command').textContent,
+      ).toBe('claude --print --model claude-opus-4-6 "Build {{brief}}"');
 
-    // Daemon error -> switches to offline state instead of guessing locally.
-    fireEvent.change(screen.getByLabelText(/^Model/i), {
-      target: { value: 'claude-haiku-4-5' },
-    });
-    await waitFor(() => {
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+      expect(pending).toHaveLength(2);
+      expect(pending[1]?.req.prompt).toBe('Draft 123');
+      expect(
+        screen.getByTestId('agent-invocation-preview-command').textContent,
+      ).toBe('claude --print --model claude-opus-4-6 "Build {{brief}}"');
+
+      // Change model before the in-flight request settles -> resolve newer first, stale later inside act.
+      fireEvent.change(screen.getByLabelText(/^Model/i), {
+        target: { value: 'claude-sonnet-4-6' },
+      });
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
       expect(pending).toHaveLength(3);
-    });
-    pending[2]?.reject(new Error('Daemon offline'));
-    await waitFor(() => {
+
+      await act(async () => {
+        pending[2]?.resolve({
+          program: 'claude',
+          args: ['--print', '--model', 'claude-sonnet-4-6', 'Draft 123'],
+        });
+      });
+      expect(
+        screen.getByTestId('agent-invocation-preview-command').textContent,
+      ).toBe('claude --print --model claude-sonnet-4-6 "Draft 123"');
+
+      // Resolving the stale request inside act must not overwrite the newer preview.
+      await act(async () => {
+        pending[1]?.resolve({
+          program: 'claude',
+          args: ['--print', '--model', 'claude-opus-4-6', 'STALE'],
+        });
+      });
+      expect(
+        screen.getByTestId('agent-invocation-preview-command').textContent,
+      ).toBe('claude --print --model claude-sonnet-4-6 "Draft 123"');
+
+      // Daemon HTTP error (404/400) shows the daemon's own message, not the offline text.
+      fireEvent.change(screen.getByLabelText(/^Model/i), {
+        target: { value: 'claude-haiku-4-5' },
+      });
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(pending).toHaveLength(4);
+      await act(async () => {
+        pending[3]?.reject(new Error("Unknown harness 'MysteryCli'"));
+      });
+      expect(
+        screen.getByTestId('agent-invocation-preview-error').textContent,
+      ).toBe("Unknown harness 'MysteryCli'");
+      expect(screen.queryByTestId('agent-invocation-preview-offline')).toBeNull();
+
+      // Network error (TypeError from fetch) shows the offline text.
+      fireEvent.change(mainPromptInput, { target: { value: 'Retry offline' } });
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(pending).toHaveLength(5);
+      await act(async () => {
+        pending[4]?.reject(new TypeError('Failed to fetch'));
+      });
       expect(
         screen.getByTestId('agent-invocation-preview-offline').textContent,
       ).toContain('offline');
-    });
 
-    // Without a preview callback -> shows offline state immediately.
-    rerender(
-      <InsideAgentEditor
-        agent={agent}
-        harnesses={harnesses}
-        existingAgents={[agent]}
-        onSubmit={vi.fn<
-          (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
-        >()}
-        onCancel={vi.fn<() => void>()}
-      />,
-    );
-    expect(
-      screen.getByTestId('agent-invocation-preview-offline').textContent,
-    ).toContain('offline');
+      // Without a preview callback -> shows offline state immediately inside the open box.
+      rerender(
+        <InsideAgentEditor
+          agent={agent}
+          harnesses={harnesses}
+          existingAgents={[agent]}
+          onSubmit={vi.fn<
+            (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
+          >()}
+          onCancel={vi.fn<() => void>()}
+        />,
+      );
+      expect(
+        screen.getByTestId('agent-invocation-preview-offline').textContent,
+      ).toContain('offline');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('closes Versions, Builder, Prompt lab, and Choose picture popovers via Escape or Close button with zero placeholder/CustomProgram text', () => {

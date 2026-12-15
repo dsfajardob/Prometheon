@@ -672,6 +672,9 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       true,
     );
 
+    expect(screen.queryByTestId('agent-invocation-preview')).toBeNull();
+    expect(previewInvocationSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('agent-toggle-command-preview'));
     await waitFor(() => {
       expect(
         screen.getByTestId('agent-invocation-preview-command').textContent,

@@ -69,11 +69,11 @@ macro_rules! impl_cli_harness_backend {
                 rendered_main_prompt: &str,
                 _capabilities: &[String],
             ) -> Vec<String> {
-                self.build_invocation(&$crate::classes::legacy_invocation(
-                    model,
+                self.build_invocation(&$crate::classes::preview_invocation(
+                    Some(model.to_owned()),
                     effort,
-                    system_prompt,
-                    rendered_main_prompt,
+                    system_prompt.to_owned(),
+                    rendered_main_prompt.to_owned(),
                 ))
                 .args
             }
@@ -83,17 +83,17 @@ macro_rules! impl_cli_harness_backend {
 
 pub(crate) use impl_cli_harness_backend;
 
-pub(crate) fn legacy_invocation(
-    model: &str,
+pub fn preview_invocation(
+    model: Option<String>,
     effort: Option<EffortId>,
-    system_prompt: &str,
-    rendered_main_prompt: &str,
+    system_prompt: String,
+    prompt: String,
 ) -> AgentInvocation {
     AgentInvocation {
-        model: Some(model.to_owned()),
+        model,
         effort,
-        system_prompt: system_prompt.to_owned(),
-        prompt: rendered_main_prompt.to_owned(),
+        system_prompt,
+        prompt,
         conversation: ConversationMode::Fresh,
         permissions: ToolPermissions {
             read: false,
@@ -187,11 +187,11 @@ mod tests {
     fn all_harness_classes_build_credential_free_invocations_and_match_legacy_wrapper() {
         let registry = DefaultHarnessRegistry::default();
         for backend in registry.all() {
-            let invocation = legacy_invocation(
-                "custom-model-1",
+            let invocation = preview_invocation(
+                Some("custom-model-1".to_owned()),
                 Some(EffortId::new("High")),
-                "Follow strict typing.",
-                "Implement feature X.",
+                "Follow strict typing.".to_owned(),
+                "Implement feature X.".to_owned(),
             );
             let cmd = backend.build_invocation(&invocation);
 
@@ -407,11 +407,11 @@ mod tests {
         assert_eq!(cases.len(), DefaultHarnessRegistry::default().all().len());
 
         for case in cases {
-            let full_cmd = case.backend.build_invocation(&legacy_invocation(
-                case.model,
+            let full_cmd = case.backend.build_invocation(&preview_invocation(
+                Some(case.model.to_owned()),
                 Some(EffortId::new(case.effort)),
-                case.system_prompt,
-                case.prompt,
+                case.system_prompt.to_owned(),
+                case.prompt.to_owned(),
             ));
             let expected_full: Vec<String> = case
                 .expected_full_args
@@ -431,11 +431,11 @@ mod tests {
                 case.backend.class_name()
             );
 
-            let minimal_cmd = case.backend.build_invocation(&legacy_invocation(
-                case.blank_model,
+            let minimal_cmd = case.backend.build_invocation(&preview_invocation(
+                Some(case.blank_model.to_owned()),
                 None,
-                case.blank_system_prompt,
-                case.prompt,
+                case.blank_system_prompt.to_owned(),
+                case.prompt.to_owned(),
             ));
             let expected_minimal: Vec<String> = case
                 .expected_minimal_args
@@ -587,9 +587,10 @@ mod tests {
         stream_fixture: &str,
         command_fixtures: &[(&str, &str)],
     ) {
-        let base = legacy_invocation("", None, "", "task");
+        let base = preview_invocation(None, None, String::new(), "task".to_owned());
         let cmd = h.build_invocation(&base);
-        let sys = h.build_invocation(&legacy_invocation("", None, "rules", "task"));
+        let sys =
+            h.build_invocation(&preview_invocation(None, None, "rules".to_owned(), "task".to_owned()));
         let resume = h.build_invocation(&AgentInvocation {
             conversation: ConversationMode::Resume { conversation_id: "c1".into() },
             ..base.clone()
