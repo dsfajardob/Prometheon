@@ -40,7 +40,7 @@ use crate::{
     error::DaemonError,
     event_store::{WorkspaceEventStore, event_matches_filter},
     flow_configs::{
-        delete_flow_handler, flow_configs_router, validate_flow_for_write, write_flow_config_file,
+        delete_flow_handler, flow_configs_router, persist_flow_file_first, validate_flow_for_write,
     },
     fs_browse::fs_browse_router,
     lock::DirectoryLock,
@@ -626,8 +626,7 @@ async fn put_flow(
     validate_flow_for_write(&graph)?;
     graph = flow_engine::authored_graph(graph);
 
-    state.db.upsert_flow(&graph).await?;
-    write_flow_config_file(&state.data_dir, &graph).await?;
+    persist_flow_file_first(&state.db, &state.data_dir, &graph).await?;
     Ok(Json(graph))
 }
 

@@ -225,8 +225,24 @@ impl DaemonDb {
         }
     }
 
-    /// Inserts or updates a validated [`FlowGraph`] and returns its updated [`FlowSummary`].
-    pub async fn upsert_flow(&self, graph: &FlowGraph) -> Result<FlowSummary, DaemonError> {
+    /// Lists persisted `(flow_id, content_hash)` pairs for definition-index reconciliation.
+    pub async fn list_flow_hashes(&self) -> Result<BTreeMap<String, Option<String>>, DaemonError> {
+        let rows = sqlx::query("SELECT id, content_hash FROM flows")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            out.insert(row.try_get("id")?, row.try_get("content_hash")?);
+        }
+        Ok(out)
+    }
+
+    /// Inserts or updates a validated [`FlowGraph`] alongside its source file `content_hash`.
+    pub async fn upsert_flow_with_hash(
+        &self,
+        graph: &FlowGraph,
+        content_hash: &str,
+    ) -> Result<FlowSummary, DaemonError> {
         let graph_json = serde_json::to_string(graph)?;
         let node_count = usize_to_u32(graph.nodes.len());
         let edge_count = usize_to_u32(graph.edges.len());
@@ -234,15 +250,16 @@ impl DaemonDb {
 
         sqlx::query(
             "INSERT INTO flows (
-                id, name, description, graph_json, node_count, edge_count, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                id, name, description, graph_json, node_count, edge_count, updated_at_ms, content_hash
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 description = excluded.description,
                 graph_json = excluded.graph_json,
                 node_count = excluded.node_count,
                 edge_count = excluded.edge_count,
-                updated_at_ms = excluded.updated_at_ms",
+                updated_at_ms = excluded.updated_at_ms,
+                content_hash = excluded.content_hash",
         )
         .bind(graph.id.as_str())
         .bind(&graph.name)
@@ -251,6 +268,7 @@ impl DaemonDb {
         .bind(i64::from(node_count))
         .bind(i64::from(edge_count))
         .bind(u64_to_i64(updated_at_ms))
+        .bind(content_hash)
         .execute(&self.pool)
         .await?;
 
@@ -262,6 +280,20 @@ impl DaemonDb {
             edge_count,
             updated_at_ms,
         })
+    }
+
+    /// Stamps `content_hash` on an existing flow row without altering `graph_json` or timestamps.
+    pub async fn set_flow_content_hash(
+        &self,
+        flow_id: &FlowId,
+        content_hash: &str,
+    ) -> Result<(), DaemonError> {
+        sqlx::query("UPDATE flows SET content_hash = ?1 WHERE id = ?2")
+            .bind(content_hash)
+            .bind(flow_id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Deletes a persisted flow by [`FlowId`], returning `true` if a row was removed.
@@ -690,7 +722,8 @@ async fn run_daemon_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
             graph_json TEXT NOT NULL,
             node_count INTEGER NOT NULL,
             edge_count INTEGER NOT NULL,
-            updated_at_ms INTEGER NOT NULL
+            updated_at_ms INTEGER NOT NULL,
+            content_hash TEXT
         )",
     )
     .execute(pool)
@@ -703,6 +736,22 @@ async fn run_daemon_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
     sqlx::raw_sql(MIGRATION_0003_SESSIONS_TURNS)
         .execute(pool)
         .await?;
+
+    for (probe_sql, alter_sql) in [
+        (
+            "SELECT 1 FROM pragma_table_info('flows') WHERE name = 'content_hash'",
+            "ALTER TABLE flows ADD COLUMN content_hash TEXT",
+        ),
+        (
+            "SELECT 1 FROM pragma_table_info('agent_profiles') WHERE name = 'content_hash'",
+            "ALTER TABLE agent_profiles ADD COLUMN content_hash TEXT",
+        ),
+    ] {
+        let present: Option<i64> = sqlx::query_scalar(probe_sql).fetch_optional(pool).await?;
+        if present.is_none() {
+            sqlx::query(alter_sql).execute(pool).await?;
+        }
+    }
 
     Ok(())
 }
@@ -1052,7 +1101,7 @@ mod tests {
             ui_meta: None,
         };
 
-        let summary = db.upsert_flow(&graph).await?;
+        let summary = db.upsert_flow_with_hash(&graph, "hash_v1").await?;
         assert_eq!(summary.node_count, 1);
         assert_eq!(db.list_flows().await?.len(), 1);
         assert_eq!(db.get_flow(&graph.id).await?, Some(graph.clone()));

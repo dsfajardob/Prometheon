@@ -34,7 +34,7 @@ use flow_engine::{
 use serde::Deserialize;
 
 use crate::{
-    agent_configs::{delete_agent_config_file_on_disk, sync_agent_config_file_on_disk},
+    agent_configs::{delete_agent_config_file_on_disk, persist_global_agent_profile_file_first},
     definitions::{agent_runtime_cli_id_errors, ensure_no_secret, harness_model_to_catalog_model},
     error::{DaemonError, Spec002ApiError},
     flow_configs::list_valid_flow_configs,
@@ -1270,15 +1270,17 @@ async fn create_agent(
 
     let created = match target_store {
         Some(store) => store.db().create_agent(&profile).await?,
-        None => state.db.create_agent(&profile).await?,
+        None => {
+            persist_global_agent_profile_file_first(
+                &state.db,
+                &state.data_dir,
+                &profile,
+                state.harness_registry.as_ref(),
+                false,
+            )
+            .await?
+        }
     };
-    if created.project_id.is_none() {
-        sync_agent_config_file_on_disk(&state.data_dir, &created, state.harness_registry.as_ref())
-            .await
-            .map_err(|err| {
-                Spec002ApiError::internal(format!("Failed to write agent config file: {err}"))
-            })?;
-    }
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -1341,30 +1343,33 @@ async fn update_agent(
         budgets: req.budgets,
         ui_meta: req.ui_meta.or(existing.ui_meta),
         created_at_utc_ms: existing.created_at_utc_ms,
-        updated_at_utc_ms: now_utc_ms(),
+        updated_at_utc_ms: now_utc_ms().max(existing.created_at_utc_ms.saturating_add(1)),
     };
 
-    let saved_opt = match store_opt {
-        Some(store) => store.db().update_agent(&updated_profile).await?,
-        None => state.db.update_agent(&updated_profile).await?,
+    let saved = match store_opt {
+        Some(store) => store
+            .db()
+            .update_agent(&updated_profile)
+            .await?
+            .ok_or_else(|| Spec002ApiError::not_found(format!("Agent '{agent_id}' not found")))?,
+        None => {
+            persist_global_agent_profile_file_first(
+                &state.db,
+                &state.data_dir,
+                &updated_profile,
+                state.harness_registry.as_ref(),
+                true,
+            )
+            .await?
+        }
     };
-    let Some(saved) = saved_opt else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Agent '{agent_id}' not found"
-        )));
-    };
-
-    if saved.project_id.is_none() {
-        sync_agent_config_file_on_disk(&state.data_dir, &saved, state.harness_registry.as_ref())
-            .await
-            .map_err(|err| {
-                Spec002ApiError::internal(format!("Failed to write agent config file: {err}"))
-            })?;
-    }
 
     Ok(Json(saved))
 }
 
+/// Deletes an agent profile. For global agents, removes `{data_dir}/agents/{id}.json` first and
+/// then the SQLite index row; a shipped definition in `definitions/agents/` deleted through this
+/// route comes back at the next daemon start.
 async fn delete_agent(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -1431,6 +1436,14 @@ async fn delete_agent(
         ));
     }
 
+    if existing.project_id.is_none() {
+        delete_agent_config_file_on_disk(&state.data_dir, &agent_id)
+            .await
+            .map_err(|err| {
+                Spec002ApiError::internal(format!("Failed to delete agent config file: {err}"))
+            })?;
+    }
+
     let deleted = match store_opt {
         Some(store) => store.db().delete_agent(&agent_id).await?,
         None => state.db.delete_agent(&agent_id).await?,
@@ -1439,14 +1452,6 @@ async fn delete_agent(
         return Err(Spec002ApiError::not_found(format!(
             "Agent '{agent_id}' not found"
         )));
-    }
-
-    if existing.project_id.is_none() {
-        delete_agent_config_file_on_disk(&state.data_dir, &agent_id)
-            .await
-            .map_err(|err| {
-                Spec002ApiError::internal(format!("Failed to delete agent config file: {err}"))
-            })?;
     }
 
     Ok(StatusCode::NO_CONTENT)
