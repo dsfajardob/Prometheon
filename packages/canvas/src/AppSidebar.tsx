@@ -482,6 +482,9 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                       type="button"
                       data-testid={`workspace-switcher-item-${workspaceProject.id}`}
                       data-active={isWorkspaceActive ? 'true' : 'false'}
+                      data-available={
+                        workspaceProject.available === false ? 'false' : 'true'
+                      }
                       onClick={(): void => {
                         handleOpenWorkspaceProject(workspaceProject.id);
                       }}
@@ -543,6 +546,14 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                       >
                         {workspaceProject.root_path}
                       </span>
+                      {workspaceProject.available === false ? (
+                        <span
+                          data-testid={`workspace-switcher-unavailable-${workspaceProject.id}`}
+                          className="block truncate pl-[26px] text-[10px] text-muted-foreground"
+                        >
+                          Folder unavailable
+                        </span>
+                      ) : null}
                     </button>
                   );
                 })}

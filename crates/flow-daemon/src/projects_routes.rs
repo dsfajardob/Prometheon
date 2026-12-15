@@ -29,7 +29,7 @@ use flow_contracts::{
 };
 use flow_engine::{
     TurnRoundFlowEngine, bind_flow_config, evaluate_flow_binding, flow_template_from_config,
-    validate_agent_profile_fields, validate_asset_output_subdir,
+    validate_agent_profile_fields, validate_asset_output_subdir, validate_flow,
 };
 use serde::Deserialize;
 
@@ -1127,6 +1127,7 @@ async fn run_project_flow(
         .compile_config_to_graph(&bound_config)
         .map_err(|err| Spec002ApiError::internal(format!("Failed to compile bound flow: {err}")))?;
     flow_graph.id = FlowId::from(format!("{}_{}", bound_config.flow_id, project.id));
+    validate_flow(&flow_graph).map_err(DaemonError::Validation)?;
 
     let effective_output_kind = if !bound_config.agents.is_empty()
         && bound_config

@@ -310,6 +310,15 @@ export function ProjectWorkspaceView(
               <span className="truncate">{project.root_path}</span>
             </span>
 
+            {project.available === false ? (
+              <span
+                data-testid="workspace-project-unavailable"
+                className="text-xs text-muted-foreground"
+              >
+                Folder unavailable
+              </span>
+            ) : null}
+
             <span
               data-testid="workspace-git-branch-pill"
               className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"

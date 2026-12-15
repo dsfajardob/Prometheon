@@ -31,6 +31,7 @@ import {
   createSpec003ApiClient,
   createStarterAgents,
   defaultDefinitionRegistry,
+  forgetFlowWorkspace,
   formatValidationError,
   instantiateFlowFromTemplate,
   listBuiltInFlowGraphTemplates,
@@ -878,31 +879,49 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       });
   }, [loadFlow, resolvedApiClient, selectNode]);
 
-  const handleRun = useCallback((): void => {
-    const graphState = useFlowGraphStore.getState();
-    if (graphState.validationErrors.length > 0) {
-      setApiErrors(
-        graphState.validationErrors.map((err) => formatValidationError(err)),
-      );
-      return;
-    }
+  const handleRun = useCallback(
+    (workspaceRoot?: string): void => {
+      const graphState = useFlowGraphStore.getState();
+      if (graphState.validationErrors.length > 0) {
+        setApiErrors(
+          graphState.validationErrors.map((err) => formatValidationError(err)),
+        );
+        return;
+      }
 
-    disconnectRunStream();
-    setIsStartingRun(true);
-    setApiErrors([]);
+      disconnectRunStream();
+      setIsStartingRun(true);
+      setApiErrors([]);
 
-    void resolvedApiClient
-      .startRun(graphState.flowId)
-      .then((started) => {
-        attachRunStream(started);
-      })
-      .catch((err: unknown) => {
-        setApiErrors(formatApiErrorMessages(err, 'Failed to start flow run.'));
-      })
-      .finally(() => {
-        setIsStartingRun(false);
-      });
-  }, [attachRunStream, disconnectRunStream, resolvedApiClient]);
+      const startPromise =
+        workspaceRoot !== undefined
+          ? resolvedApiClient.startRun(graphState.flowId, {
+              workspace_root: workspaceRoot,
+            })
+          : resolvedApiClient.startRun(graphState.flowId);
+
+      void startPromise
+        .then((started) => {
+          attachRunStream(started);
+        })
+        .catch((err: unknown) => {
+          if (
+            workspaceRoot !== undefined &&
+            err instanceof FlowApiError &&
+            (err.status === 422 || err.status === 409)
+          ) {
+            forgetFlowWorkspace(graphState.flowId);
+          }
+          setApiErrors(
+            formatApiErrorMessages(err, 'Failed to start flow run.'),
+          );
+        })
+        .finally(() => {
+          setIsStartingRun(false);
+        });
+    },
+    [attachRunStream, disconnectRunStream, resolvedApiClient],
+  );
 
   const handleCancel = useCallback((): void => {
     const activeRunId = useRunTelemetryStore.getState().activeRunId;
@@ -1111,6 +1130,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   onSave={handleSave}
                   onRun={handleRun}
                   onCancel={handleCancel}
+                  onBrowseDirectory={handleBrowseDirectory}
+                  onCheckDirectory={handleCheckDirectory}
+                  onCreateDirectory={handleCreateDirectory}
                   onCloseInspector={handleCloseInspector}
                   onUpdateNode={updateNode}
                   onDeleteNode={removeNode}

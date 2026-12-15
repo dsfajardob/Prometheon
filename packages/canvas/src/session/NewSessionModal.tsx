@@ -148,9 +148,17 @@ function NewSessionModalBody(
     useState<readonly SessionTemplateDocument[]>(initialTemplates);
   const firstTemplate = templates[0];
 
-  const [projectId, setProjectId] = useState<string>(
-    defaultProjectId ?? projects[0]?.id ?? '',
-  );
+  const [projectId, setProjectId] = useState<string>(() => {
+    if (defaultProjectId !== undefined && defaultProjectId !== null) {
+      const matched = projects.find(
+        (p) => p.id === defaultProjectId && p.available !== false,
+      );
+      if (matched !== undefined) {
+        return matched.id;
+      }
+    }
+    return projects.find((p) => p.available !== false)?.id ?? '';
+  });
   const [title, setTitle] = useState<string>('');
   const [brief, setBrief] = useState<string>('');
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
@@ -304,16 +312,20 @@ function NewSessionModalBody(
     );
   };
 
+  const chosenProject = projects.find(
+    (p) => p.id === projectId && p.available !== false,
+  );
+  const hasChosenProject = chosenProject !== undefined;
+
   const handleSubmit = async (
     event: FormEvent<HTMLFormElement>,
   ): Promise<void> => {
     event.preventDefault();
     const trimmedTitle = title.trim();
-    if (trimmedTitle.length === 0 || submitting) {
+    if (trimmedTitle.length === 0 || chosenProject === undefined || submitting) {
       return;
     }
 
-    const chosenProject = projects.find((p) => p.id === projectId);
     const turnInputs: CreateSessionTurnInput[] = turns
       .filter((t) => t.title.trim().length > 0)
       .map((t) => ({
@@ -334,9 +346,9 @@ function NewSessionModalBody(
       }));
 
     const req: CreateSessionRequest = {
-      project_id: chosenProject?.id ?? null,
+      project_id: chosenProject.id,
       flow_id: selectedFlowId,
-      project_name: chosenProject?.name ?? 'Workspace',
+      project_name: chosenProject.name,
       title: trimmedTitle,
       brief: brief.trim() || trimmedTitle,
       yolo_enabled: yoloEnabled,
@@ -418,15 +430,18 @@ function NewSessionModalBody(
                     }}
                     className={`${FIELD_CLASS} mt-1 w-full`}
                   >
-                    {projects.length === 0 ? (
-                      <option value="">Workspace</option>
-                    ) : (
-                      projects.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))
-                    )}
+                    <option value="">Choose a project</option>
+                    {projects.map((p) => (
+                      <option
+                        key={p.id}
+                        value={p.id}
+                        disabled={p.available === false}
+                      >
+                        {p.available === false
+                          ? `${p.name} — Folder unavailable`
+                          : p.name}
+                      </option>
+                    ))}
                   </select>
                 </label>
 
@@ -758,6 +773,14 @@ function NewSessionModalBody(
               {yoloEnabled ? 'YOLO on' : 'YOLO off'}
             </Button>
             <div className="flex items-center gap-2">
+              {!hasChosenProject ? (
+                <span
+                  data-testid="new-session-project-hint"
+                  className="text-xs text-muted-foreground"
+                >
+                  Choose a project
+                </span>
+              ) : null}
               <Button
                 variant="ghost"
                 onClick={onClose}
@@ -769,7 +792,9 @@ function NewSessionModalBody(
                 type="submit"
                 variant="primary"
                 testId="new-session-submit"
-                disabled={submitting || title.trim().length === 0}
+                disabled={
+                  submitting || !hasChosenProject || title.trim().length === 0
+                }
               >
                 Start session
               </Button>
@@ -788,6 +813,9 @@ export function NewSessionModal(
   if (!isOpen) {
     return null;
   }
-  const instanceKey = rest.defaultProjectId ?? rest.projects[0]?.id ?? 'default';
+  const instanceKey =
+    rest.defaultProjectId ??
+    rest.projects.find((p) => p.available !== false)?.id ??
+    'default';
   return <NewSessionModalBody key={instanceKey} {...rest} />;
 }

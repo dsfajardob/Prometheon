@@ -1111,6 +1111,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                   gitBranch !== null && gitBranch.trim().length > 0;
                 const isActive = activeProjectId === project.id;
                 const isDeleting = deletingProjectId === project.id;
+                const isUnavailable = project.available === false;
                 const latestSession = findLatestSessionForProject(
                   project,
                   sessions,
@@ -1120,6 +1121,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                   <article
                     key={project.id}
                     data-testid={`project-card-${project.id}`}
+                    data-available={isUnavailable ? 'false' : 'true'}
                     className={
                       isActive
                         ? 'relative flex flex-col gap-1.5 rounded-lg border border-border bg-card px-4 py-3.5 shadow-card ring-1 ring-primary/50 transition-[box-shadow,border-color]'
@@ -1190,12 +1192,19 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       {project.root_path}
                     </p>
 
-                    <p className="truncate text-xs text-muted-foreground">
-                      {latestSession !== null
-                        ? `${latestSession.title} · ${describeSessionStand(latestSession)}`
-                        : project.description.trim().length > 0
-                          ? project.description
-                          : 'No sessions yet'}
+                    <p
+                      {...(isUnavailable
+                        ? { 'data-testid': `project-unavailable-${project.id}` }
+                        : {})}
+                      className="truncate text-xs text-muted-foreground"
+                    >
+                      {isUnavailable
+                        ? 'Folder unavailable'
+                        : latestSession !== null
+                          ? `${latestSession.title} · ${describeSessionStand(latestSession)}`
+                          : project.description.trim().length > 0
+                            ? project.description
+                            : 'No sessions yet'}
                     </p>
                   </article>
                 );

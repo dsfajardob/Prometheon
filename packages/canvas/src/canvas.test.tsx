@@ -5,27 +5,38 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CANONICAL_PORTS } from '@prometheon/contracts';
 import type {
+  BrowseDirectoryResponse,
   CancelRunResponse,
+  CheckDirectoryResponse,
   FlowGraph,
   FlowSummary,
   RunDetailsResponse,
   RunEvent,
+  StartRunRequest,
   StartRunResponse,
 } from '@prometheon/contracts';
 import {
+  FLOW_WORKSPACES_STORAGE_KEY,
   FlowApiError,
+  createSpec003ApiClient,
   detectLoopExecutionGroups,
   findBuiltInFlowGraphTemplate,
+  getRememberedFlowWorkspace,
   useFlowGraphStore,
   useNavigationStore,
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { FlowApiClient, RunEventHandlers } from '@prometheon/domain';
+import type {
+  FlowApiClient,
+  RunEventHandlers,
+  Spec003ApiClient,
+} from '@prometheon/domain';
 import {
   CANVAS_READY,
   FlowWorkbench,
@@ -44,7 +55,9 @@ interface MockApiHarness {
     typeof vi.fn<(graph: FlowGraph) => Promise<FlowGraph>>
   >;
   readonly startRunMock: ReturnType<
-    typeof vi.fn<(flowId: string) => Promise<StartRunResponse>>
+    typeof vi.fn<
+      (flowId: string, req?: StartRunRequest) => Promise<StartRunResponse>
+    >
   >;
   readonly cancelRunMock: ReturnType<
     typeof vi.fn<(runId: string) => Promise<CancelRunResponse>>
@@ -72,7 +85,7 @@ function createMockApiClient(
     .mockImplementation((graph) => Promise.resolve(graph));
 
   const startRunMock = vi
-    .fn<(flowId: string) => Promise<StartRunResponse>>()
+    .fn<(flowId: string, req?: StartRunRequest) => Promise<StartRunResponse>>()
     .mockImplementation((flowId) =>
       Promise.resolve({
         run_id: 'run-test-001',
@@ -136,6 +149,7 @@ function createMockApiClient(
 }
 
 beforeEach(() => {
+  window.localStorage.removeItem(FLOW_WORKSPACES_STORAGE_KEY);
   useNavigationStore.getState().resetNavigation();
   useFlowGraphStore.getState().loadFlow(findBuiltInFlowGraphTemplate('tpl_parallel_fanout'));
   useRunTelemetryStore.getState().reset();
@@ -488,6 +502,11 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
   });
 
   it('5) clicking Save, Run (with streamed RunEvents), and Cancel updates telemetry badges and invokes API endpoints', async () => {
+    useFlowGraphStore
+      .getState()
+      .loadFlow(
+        findBuiltInFlowGraphTemplate('tpl_parallel_fanout', '/tmp/demo-repo'),
+      );
     const mockApi = createMockApiClient();
     render(
       <FlowWorkbench
@@ -945,5 +964,73 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     expect(feedbackEdge?.style?.stroke).toBe('var(--status-warning)');
     expect(feedbackEdge?.style?.strokeOpacity).toBe(0.5);
     expect(feedbackEdge?.style?.strokeDasharray).toBe('4 4');
+  });
+
+  it('9) Run asks for a folder via FolderPickerModal when a flow has no Workspace input, sends workspace_root, and remembers it', async () => {
+    const base = findBuiltInFlowGraphTemplate('tpl_parallel_fanout');
+    const noWsFlow: FlowGraph = {
+      ...base,
+      id: 'flow-no-ws-ui',
+      nodes: base.nodes.filter((n) => n.id !== 'input-workspace'),
+      edges: base.edges.filter((e) => e.source_node !== 'input-workspace'),
+    };
+    useFlowGraphStore.getState().loadFlow(noWsFlow);
+
+    const mockApi = createMockApiClient();
+    const browseDirectory = vi
+      .fn<(path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>>()
+      .mockImplementation((path) =>
+        Promise.resolve(
+          path === '/Users/dev/picked-repo'
+            ? { current_path: path, parent_path: '/Users/dev', is_writable_on_disk: true, git_branch: 'main', shortcuts: [], entries: [] }
+            : {
+                current_path: '/Users/dev',
+                parent_path: '/Users',
+                is_writable_on_disk: true,
+                git_branch: null,
+                shortcuts: [],
+                entries: [{ name: 'picked-repo', path: '/Users/dev/picked-repo', is_writable_on_disk: true, git_branch: 'main', is_hidden: false }],
+              },
+        ),
+      );
+    const spec003Client: Spec003ApiClient = {
+      ...createSpec003ApiClient('http://127.0.0.1:4310'),
+      browseDirectory,
+      checkDirectory: vi
+        .fn<(path: string) => Promise<CheckDirectoryResponse>>()
+        .mockImplementation((path) => Promise.resolve({ canonical_path: path, is_writable_on_disk: true, git_branch: 'main' })),
+    };
+
+    render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" apiClient={mockApi.client} spec003Client={spec003Client} />);
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    fireEvent.click(screen.getByTestId('flows-open-active-graph'));
+
+    fireEvent.click(screen.getByTestId('toolbar-run'));
+    const picker = await screen.findByTestId('folder-picker-modal');
+    expect(mockApi.startRunMock).not.toHaveBeenCalled();
+
+    fireEvent.click(await within(picker).findByTestId('folder-picker-enter-picked-repo'));
+    await waitFor(() => {
+      expect(browseDirectory).toHaveBeenCalledWith('/Users/dev/picked-repo', false);
+      expect(within(picker).getByTestId('folder-picker-confirm').hasAttribute('disabled')).toBe(false);
+    });
+    fireEvent.click(within(picker).getByTestId('folder-picker-confirm'));
+
+    await waitFor(() => {
+      expect(mockApi.startRunMock).toHaveBeenCalledWith('flow-no-ws-ui', { workspace_root: '/Users/dev/picked-repo' });
+    });
+    expect(screen.queryByTestId('folder-picker-modal')).toBeNull();
+    expect(getRememberedFlowWorkspace('flow-no-ws-ui')).toBe('/Users/dev/picked-repo');
+
+    act(() => {
+      useRunTelemetryStore.getState().applyRunEvent({
+        RunStateChanged: { run_id: 'run-test-001', status: 'Succeeded', timestamp_unix_ms: Date.now(), error: null },
+      });
+    });
+    fireEvent.click(screen.getByTestId('toolbar-run'));
+    await waitFor(() => {
+      expect(mockApi.startRunMock).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByTestId('folder-picker-modal')).toBeNull();
   });
 });

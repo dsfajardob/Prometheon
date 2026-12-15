@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AgentProfile,
+  BrowseDirectoryResponse,
+  CheckDirectoryResponse,
   EdgeInteraction,
   EdgeKind,
   FlowGraph,
@@ -12,8 +14,17 @@ import type {
   NodeId,
   PluginRegistry,
 } from '@prometheon/contracts';
-import { useFlowGraphStore } from '@prometheon/domain';
-import { ErrorBanner, isEditableElementFocused } from '@prometheon/ui';
+import {
+  flowHasExplicitWorkspaceInput,
+  getRememberedFlowWorkspace,
+  rememberFlowWorkspace,
+  useFlowGraphStore,
+} from '@prometheon/domain';
+import {
+  ErrorBanner,
+  FolderPickerModal,
+  isEditableElementFocused,
+} from '@prometheon/ui';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { FlowCanvas } from '../FlowCanvas';
 import { LazyInspectorHost } from '../LazyInspectorHost';
@@ -54,8 +65,20 @@ export interface DedicatedFlowGraphViewProps {
   readonly onSelectSavedFlow: (flowId: FlowId) => void;
   readonly onRefreshSavedFlows: () => void;
   readonly onSave: () => void;
-  readonly onRun: () => void;
+  readonly onRun: (workspaceRoot?: string) => void;
   readonly onCancel: () => void;
+  readonly onBrowseDirectory?:
+    | ((
+        path?: string,
+        includeHidden?: boolean,
+      ) => Promise<BrowseDirectoryResponse>)
+    | undefined;
+  readonly onCheckDirectory?:
+    | ((path: string) => Promise<CheckDirectoryResponse>)
+    | undefined;
+  readonly onCreateDirectory?:
+    | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
+    | undefined;
   readonly onCloseInspector: () => void;
   readonly onUpdateNode: (updated: FlowNode) => void;
   readonly onDeleteNode: (nodeId: string) => void;
@@ -92,6 +115,9 @@ export function DedicatedFlowGraphView(
     onSave,
     onRun,
     onCancel,
+    onBrowseDirectory,
+    onCheckDirectory,
+    onCreateDirectory,
     onCloseInspector,
     onUpdateNode,
     onDeleteNode,
@@ -99,6 +125,8 @@ export function DedicatedFlowGraphView(
   } = props;
 
   const [isConfigModalOpen, setIsConfigModalOpen] = useState<boolean>(false);
+  const [isWorkspacePickerOpen, setIsWorkspacePickerOpen] =
+    useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'graph' | 'list'>('graph');
   const [isPaletteCollapsed, setIsPaletteCollapsed] = useState<boolean>(false);
   const [activeRoundFilter, setActiveRoundFilter] = useState<string | null>(
@@ -344,6 +372,35 @@ export function DedicatedFlowGraphView(
     [],
   );
 
+  const browseHandler = useMemo(
+    () =>
+      onBrowseDirectory ??
+      ((): Promise<BrowseDirectoryResponse> =>
+        Promise.reject(
+          new Error(
+            'Unable to reach the local daemon to browse folders. Start the daemon or enter a folder path directly.',
+          ),
+        )),
+    [onBrowseDirectory],
+  );
+
+  const handleToolbarRun = useCallback((): void => {
+    const graphState = useFlowGraphStore.getState();
+    if (
+      graphState.validationErrors.length > 0 ||
+      flowHasExplicitWorkspaceInput(graphState.nodes)
+    ) {
+      onRun();
+      return;
+    }
+    const remembered = getRememberedFlowWorkspace(graphState.flowId);
+    if (remembered !== null) {
+      onRun(remembered);
+      return;
+    }
+    setIsWorkspacePickerOpen(true);
+  }, [onRun]);
+
   return (
     <div
       data-testid="dedicated-flow-graph-view"
@@ -370,7 +427,7 @@ export function DedicatedFlowGraphView(
           handleAddPaletteNodeKind(kind);
         }}
         onSave={onSave}
-        onRun={onRun}
+        onRun={handleToolbarRun}
         onCancel={onCancel}
       />
 
@@ -505,6 +562,24 @@ export function DedicatedFlowGraphView(
         graph={currentGraph}
         onClose={(): void => {
           setIsConfigModalOpen(false);
+        }}
+      />
+
+      <FolderPickerModal
+        isOpen={isWorkspacePickerOpen}
+        title="Select workspace folder"
+        initialPath={getRememberedFlowWorkspace(flowId) ?? undefined}
+        requireWritable={true}
+        onBrowse={browseHandler}
+        onCheckFolder={onCheckDirectory}
+        onCreateFolder={onCreateDirectory}
+        onSelect={(selectedPath): void => {
+          rememberFlowWorkspace(flowId, selectedPath);
+          setIsWorkspacePickerOpen(false);
+          onRun(selectedPath);
+        }}
+        onClose={(): void => {
+          setIsWorkspacePickerOpen(false);
         }}
       />
     </div>

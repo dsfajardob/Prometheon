@@ -171,6 +171,7 @@ fn classify_io_reason(err: &std::io::Error) -> String {
     }
 }
 
+// An Unprocessable here only comes from validate_workspace_dir; do not raise another one inside the open path.
 fn unavailable_reason_on_open(err: &DaemonError) -> Option<String> {
     match err {
         DaemonError::Locked(DirLockError::AlreadyLocked { holder, .. }) => Some(match holder {

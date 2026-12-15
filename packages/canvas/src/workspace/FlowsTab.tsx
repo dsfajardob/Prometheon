@@ -269,7 +269,10 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
     [activeFlowView, onAssignSlot, onClearErrors],
   );
 
+  const isProjectUnavailable = project.available === false;
+
   const canRunSelectedFlow =
+    !isProjectUnavailable &&
     activeFlowView !== null &&
     activeFlowView.ready_to_run &&
     !launching &&
@@ -479,7 +482,14 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                         />
 
                         <div className="flex flex-wrap items-center justify-end gap-2">
-                          {!activeFlowView.ready_to_run ? (
+                          {isProjectUnavailable ? (
+                            <span
+                              data-testid="single-agent-unavailable-hint"
+                              className="text-[11px] text-muted-foreground"
+                            >
+                              Folder unavailable
+                            </span>
+                          ) : !activeFlowView.ready_to_run ? (
                             <span
                               data-testid="single-agent-not-ready-hint"
                               className="text-[11px] text-status-warning"

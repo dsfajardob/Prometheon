@@ -568,11 +568,13 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                   const accessMeta = getFolderAccessMeta(primaryAccess);
                   const isActive = activeProjectId === project.id;
                   const isDeleting = deletingProjectId === project.id;
+                  const isUnavailable = project.available === false;
 
                   return (
                     <article
                       key={project.id}
                       data-testid={`project-card-${project.id}`}
+                      data-available={isUnavailable ? 'false' : 'true'}
                       className={
                         isActive
                           ? 'rounded-lg border border-border bg-card p-4 shadow-card ring-1 ring-primary/50 transition-[border-color,box-shadow]'
@@ -587,6 +589,14 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
                             </h2>
                             {isActive ? (
                               <Badge tone="info">Active</Badge>
+                            ) : null}
+                            {isUnavailable ? (
+                              <span
+                                data-testid={`project-unavailable-${project.id}`}
+                                className="text-xs text-muted-foreground"
+                              >
+                                Folder unavailable
+                              </span>
                             ) : null}
                           </div>
 
