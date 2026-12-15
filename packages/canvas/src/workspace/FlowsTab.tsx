@@ -14,11 +14,8 @@ import type {
   RunStatus,
   StartRunResponse,
 } from '@prometheon/contracts';
-import {
-  createFlowApiClient,
-  Spec002ApiError,
-  useRunTelemetryStore,
-} from '@prometheon/domain';
+import { Spec002ApiError, useRunTelemetryStore } from '@prometheon/domain';
+import type { FlowApiClient } from '@prometheon/domain';
 import {
   Badge,
   Button,
@@ -32,7 +29,6 @@ import type { BadgeTone, NativeSelectOption } from '@prometheon/ui';
 import { CheckCircle2, ExternalLink, Play } from 'lucide-react';
 import { BaseFlowCanvas } from './BaseFlowCanvas';
 import { FolderUnavailableNote } from './FolderUnavailableNote';
-import { resolveApiBaseUrl } from '../origin';
 import { extractSubmissionError } from './shared';
 
 export interface FlowsTabProps {
@@ -56,6 +52,7 @@ export interface FlowsTabProps {
   ) => Promise<StartRunResponse | null | void>;
   readonly onOpenRun?: ((runId: RunId) => void) | undefined;
   readonly onClearErrors?: (() => void) | undefined;
+  readonly apiClient?: Pick<FlowApiClient, 'getRun'> | undefined;
 }
 
 interface FlowBadgeMeta {
@@ -157,6 +154,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
     onRunSingleAgentFlow,
     onOpenRun,
     onClearErrors,
+    apiClient,
   } = props;
 
   const [selectedFlowId, setSelectedFlowId] =
@@ -245,11 +243,11 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
     liveLaunchedStatus === 'Cancelled';
 
   useEffect((): (() => void) | undefined => {
-    if (displayedRunId === null || !isFinishedRun) {
+    if (apiClient === undefined || displayedRunId === null || !isFinishedRun) {
       return undefined;
     }
     let cancelled = false;
-    void createFlowApiClient(resolveApiBaseUrl())
+    void apiClient
       .getRun(displayedRunId)
       .then((details): void => {
         if (!cancelled) {
@@ -263,7 +261,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
     return (): void => {
       cancelled = true;
     };
-  }, [displayedRunId, isFinishedRun]);
+  }, [apiClient, displayedRunId, isFinishedRun]);
 
   const resultBranchNames: readonly string[] =
     isFinishedRun &&

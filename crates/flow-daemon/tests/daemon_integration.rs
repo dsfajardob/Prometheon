@@ -4124,3 +4124,140 @@ async fn cancelled_run_publishes_no_branch() -> TestResult {
     daemon.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn agent_prompt_includes_scratch_input_file_paths_only_when_asset_inputs_exist() -> TestResult
+{
+    use flow_contracts::WorkspacePaths;
+
+    let tmp = TempDir::new()?;
+    let (data_dir, repo_dir) = (tmp.path().join("data"), tmp.path().join("asset-prompt-repo"));
+    let ws_snap = init_temp_git_repo(&repo_dir).await?;
+    let daemon = start_test_daemon(&data_dir, None).await?;
+    let ws_paths = WorkspacePaths::of(&tokio::fs::canonicalize(&repo_dir).await?);
+    let repo_store = daemon.state().workspaces.open(&ws_paths.workspace_root).await?;
+    let asset_a = repo_store
+        .asset_store()
+        .put_bytes(
+            b"spec-bytes",
+            "spec.txt",
+            flow_contracts::AssetKind::Text,
+            "text/plain",
+            &NodeId::from("in_asset_a"),
+        )
+        .await?;
+    let asset_b = repo_store
+        .asset_store()
+        .put_bytes(
+            b"note-bytes",
+            "note.txt",
+            flow_contracts::AssetKind::Text,
+            "text/plain",
+            &NodeId::from("in_asset_b"),
+        )
+        .await?;
+
+    let flow = FlowGraph {
+        id: FlowId::from("flw_asset_prompt_paths"),
+        name: "Asset Input Prompt Paths".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap) }),
+            make_node("in_asset_a", NodeKind::Input { value: FlowValue::Asset(asset_a) }),
+            make_node("in_asset_b", NodeKind::Input { value: FlowValue::Asset(asset_b) }),
+            make_agent_node("with_assets", Some("review inputs"), &[]),
+            make_agent_node("with_template_var", Some("read from {{inputs_dir}}"), &[]),
+            make_agent_node("without_asset", Some("plain task {{inputs_dir}}"), &[]),
+        ],
+        edges: vec![
+            make_edge("e1", "ws_in", ports::INPUT_OUT, "with_assets", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge("e1a", "in_asset_a", ports::INPUT_OUT, "with_assets", ports::HARNESS_IN_ASSET, EdgeKind::Forward),
+            make_edge("e1b", "in_asset_b", ports::INPUT_OUT, "with_assets", ports::HARNESS_IN_FEEDBACK, EdgeKind::Forward),
+            make_edge("e2", "ws_in", ports::INPUT_OUT, "with_template_var", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge("e2a", "in_asset_a", ports::INPUT_OUT, "with_template_var", ports::HARNESS_IN_ASSET, EdgeKind::Forward),
+            make_edge("e3", "ws_in", ports::INPUT_OUT, "without_asset", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+        ],
+        ui_meta: None,
+    };
+    assert_eq!(
+        send_json::<FlowGraph>(
+            &daemon,
+            Method::PUT,
+            "/api/flows/flw_asset_prompt_paths",
+            Some(serde_json::to_value(&flow)?),
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    let (st, started): (StatusCode, StartRunResponse) =
+        send_json(&daemon, Method::POST, "/api/flows/flw_asset_prompt_paths/runs", None).await?;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let events = collect_ws_run_events(
+        &daemon,
+        &format!("/api/runs/{}/ws", started.run_id),
+        Duration::from_secs(15),
+    )
+    .await?;
+    assert!(matches!(
+        events.last(),
+        Some(RunEvent::RunStateChanged { status: RunStatus::Succeeded, .. })
+    ));
+
+    let (_, details): (StatusCode, RunDetailsResponse) =
+        send_json(&daemon, Method::GET, &format!("/api/runs/{}", started.run_id), None).await?;
+    let node_stdout = |id: &str| -> TestResult<String> {
+        match find_node(&details, id)?.outputs.get(&PortId::from(ports::HARNESS_OUT_TEXT)) {
+            Some(FlowValue::Text(text)) => Ok(text.clone()),
+            other => Err(format!("expected Text output for {id}, got {other:?}").into()),
+        }
+    };
+
+    let scratch_with_assets = ws_paths
+        .run_scratch_dir(&started.run_id, &NodeId::from("with_assets"))
+        .ok_or("scratch_with_assets")?;
+    let expected_a = scratch_with_assets
+        .join(".flow-inputs")
+        .join(ports::HARNESS_IN_ASSET)
+        .join("spec.txt");
+    let expected_b = scratch_with_assets
+        .join(".flow-inputs")
+        .join(ports::HARNESS_IN_FEEDBACK)
+        .join("note.txt");
+    assert!(expected_a.is_absolute() && expected_a.is_file());
+    assert!(expected_b.is_absolute() && expected_b.is_file());
+    let with_assets_out = node_stdout("with_assets")?;
+    let expected_line = format!("Input files: {}, {}", expected_a.display(), expected_b.display());
+    assert!(
+        with_assets_out.contains(&expected_line),
+        "expected '{expected_line}' in with_assets stdout: {with_assets_out}"
+    );
+
+    let expected_tpl_dir = ws_paths
+        .run_scratch_dir(&started.run_id, &NodeId::from("with_template_var"))
+        .ok_or("scratch_tpl")?
+        .join(".flow-inputs");
+    let with_tpl_out = node_stdout("with_template_var")?;
+    assert!(
+        with_tpl_out.contains(&format!("read from {}", expected_tpl_dir.display())),
+        "expected expanded inputs_dir in with_template_var stdout: {with_tpl_out}"
+    );
+    assert!(
+        !with_tpl_out.contains("Input files:"),
+        "template using inputs_dir must not get duplicate Input files line: {with_tpl_out}"
+    );
+
+    let without_out = node_stdout("without_asset")?;
+    assert!(
+        !without_out.contains("Input files:"),
+        "node without asset inputs must not get Input files line: {without_out}"
+    );
+    assert!(
+        without_out.contains("plain task {{inputs_dir}}"),
+        "node without asset inputs must not receive inputs_dir var: {without_out}"
+    );
+
+    daemon.shutdown().await;
+    Ok(())
+}

@@ -25,6 +25,7 @@ import type {
   Project,
   ProjectFlowView,
   ProjectSpecSummary,
+  RunDetailsResponse,
   RunHarnessCommandRequest,
   RunId,
   RunProjectFlowRequest,
@@ -821,33 +822,31 @@ describe('FlowsTab & BaseFlowCanvas', () => {
     ]);
   });
 
-  it('shows workspace output copy for Git/non-Git folders and fetches finished run result_branches through the typed client', async () => {
+  it('shows workspace output copy for Git/non-Git folders and fetches finished run result_branches through the given apiClient', async () => {
     const gitProject = makeProject();
     const providers = makeProviders();
     const flows = makeFlowsFixture(gitProject.id, { singleReady: true });
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          summary: {
-            run_id: 'run_89abcdef0123',
-            flow_id: TEST_SINGLE_FLOW_ID,
-            status: 'Succeeded',
-            started_at_ms: 1_760_000_000_000,
-            finished_at_ms: 1_760_000_001_000,
-            total_tokens: { input_tokens: 10, output_tokens: 5 },
+    const getRunMock = vi
+      .fn<(runId: RunId) => Promise<RunDetailsResponse>>()
+      .mockResolvedValue({
+        summary: {
+          run_id: 'run_89abcdef0123',
+          flow_id: TEST_SINGLE_FLOW_ID,
+          status: 'Succeeded',
+          started_at_ms: 1_760_000_000_000,
+          finished_at_ms: 1_760_000_001_000,
+          total_tokens: { input_tokens: 10, output_tokens: 5 },
+        },
+        nodes: [],
+        result_branches: [
+          {
+            node_id: 'worker',
+            branch: 'prometheon/run-run_89ab',
+            commit: 'abc1234',
           },
-          nodes: [],
-          result_branches: [
-            {
-              node_id: 'worker',
-              branch: 'prometheon/run-run_89ab',
-              commit: 'abc1234',
-            },
-          ],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
-    );
+        ],
+      });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
 
     try {
       render(
@@ -857,6 +856,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
           agents={[makeAgent()]}
           providers={providers}
           specs={[]}
+          apiClient={{ getRun: getRunMock }}
           onAssignSlot={vi.fn()}
           onRunSingleAgentFlow={vi.fn().mockResolvedValue({
             run_id: 'run_89abcdef0123',
@@ -883,10 +883,8 @@ describe('FlowsTab & BaseFlowCanvas', () => {
           screen.getByTestId('launched-run-result-branches').textContent,
         ).toContain('prometheon/run-run_89ab');
       });
-      expect(fetchSpy).toHaveBeenCalledWith(
-        expect.stringContaining('/api/runs/run_89abcdef0123'),
-        expect.objectContaining({ method: 'GET' }),
-      );
+      expect(getRunMock).toHaveBeenCalledWith('run_89abcdef0123');
+      expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
     }

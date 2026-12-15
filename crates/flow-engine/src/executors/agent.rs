@@ -288,10 +288,12 @@ impl NodeExecutor for AgentExecutor {
             base_dir
         };
 
+        let inputs_dir = scratch_dir.join(".flow-inputs");
+        let mut materialized_inputs = Vec::new();
         for (port_id, value) in &req.inputs {
             match value {
                 FlowValue::Asset(handle) => {
-                    let dest_dir = scratch_dir.join(".flow-inputs").join(port_id.as_str());
+                    let dest_dir = inputs_dir.join(port_id.as_str());
                     tokio::fs::create_dir_all(&dest_dir).await?;
                     let safe_filename = Path::new(&handle.filename)
                         .file_name()
@@ -300,6 +302,7 @@ impl NodeExecutor for AgentExecutor {
                     self.asset_store
                         .materialize(&handle.hash, &dest_path)
                         .await?;
+                    materialized_inputs.push(dest_path);
                 }
                 FlowValue::Text(_)
                 | FlowValue::Json(_)
@@ -332,6 +335,8 @@ impl NodeExecutor for AgentExecutor {
             iteration,
             &workdir,
             &req.inputs,
+            (!materialized_inputs.is_empty())
+                .then_some((inputs_dir.as_path(), materialized_inputs.as_slice())),
             cli_bin,
             &args_template,
             &prompt_template,
@@ -632,6 +637,7 @@ fn build_node_command_line(
     iteration: u32,
     workdir: &Path,
     inputs: &BTreeMap<PortId, FlowValue>,
+    materialized_inputs: Option<(&Path, &[PathBuf])>,
     cli_bin: String,
     args_template: &[String],
     prompt_template: &str,
@@ -675,10 +681,34 @@ fn build_node_command_line(
     vars.insert("node_id", node_id.as_str().to_owned());
     vars.insert("run_id", run_id.as_str().to_owned());
 
-    let rendered_prompt = render_agent_main_prompt(prompt_template, &vars);
-    if !rendered_prompt.is_empty() || !vars.contains_key("prompt") {
-        vars.insert("prompt", rendered_prompt);
+    let copied_inputs = materialized_inputs.filter(|(_, files)| !files.is_empty());
+    let inputs_dir_str = copied_inputs.map(|(dir, _)| {
+        let dir_str = dir.to_string_lossy().into_owned();
+        vars.insert("inputs_dir", dir_str.clone());
+        dir_str
+    });
+
+    let mut rendered_prompt = render_agent_main_prompt(prompt_template, &vars);
+    if rendered_prompt.is_empty()
+        && let Some(input_prompt) = vars.get("prompt")
+    {
+        rendered_prompt = input_prompt.clone();
     }
+    if let (Some(dir_str), Some((_, files))) = (inputs_dir_str.as_deref(), copied_inputs)
+        && !rendered_prompt.contains(dir_str)
+    {
+        let paths = files
+            .iter()
+            .map(|path| path.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !rendered_prompt.is_empty() && !rendered_prompt.ends_with('\n') {
+            rendered_prompt.push('\n');
+        }
+        rendered_prompt.push_str("Input files: ");
+        rendered_prompt.push_str(&paths);
+    }
+    vars.insert("prompt", rendered_prompt);
 
     let args = args_template
         .iter()
@@ -731,6 +761,7 @@ mod tests {
             2,
             Path::new("/tmp/work"),
             &inputs,
+            None,
             "fake-harness".to_owned(),
             &args,
             "Task: {{prompt}} about {{topic}} (iter {{iteration}})",
@@ -778,6 +809,7 @@ mod tests {
             3,
             Path::new("/tmp/ws"),
             &inputs,
+            None,
             "fake-harness".to_owned(),
             &args,
             "Round {{iteration}}/{{max_iterations}} on {{topic}}: {{brief}}",

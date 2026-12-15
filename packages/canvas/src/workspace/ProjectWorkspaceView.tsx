@@ -78,6 +78,7 @@ export interface ProjectWorkspaceViewProps {
   readonly onCheckDirectory?: FoldersTabProps['onCheckDirectory'];
   readonly onCreateDirectory?: FoldersTabProps['onCreateDirectory'];
   readonly onOpenLibrary?: (() => void) | undefined;
+  readonly apiClient?: FlowsTabProps['apiClient'];
   readonly harnessClient?: HarnessConfigApiClient | undefined;
 }
 
@@ -163,6 +164,7 @@ export function ProjectWorkspaceView(
     onCheckDirectory,
     onCreateDirectory,
     onOpenLibrary,
+    apiClient,
     harnessClient,
   } = props;
 
@@ -199,6 +201,7 @@ export function ProjectWorkspaceView(
             onRunSingleAgentFlow={onRunSingleAgentFlow}
             onOpenRun={onOpenRun}
             onClearErrors={onClearProjectErrors}
+            apiClient={apiClient}
           />
         );
       case 'agents':

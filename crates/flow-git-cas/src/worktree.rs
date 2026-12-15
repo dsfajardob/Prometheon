@@ -738,14 +738,6 @@ impl WorktreeDriver for GitWorktreeDriver {
     async fn checkpoint(&self, worktree: &Path, hidden_ref: &str) -> ContractResult<GitSnapshot> {
         validate_hidden_ref(hidden_ref)?;
         let git_info = resolve_git_workspace(worktree).await?;
-        let repo_root = if git_info.common_dir.file_name().is_some_and(|n| n == ".git") {
-            git_info
-                .common_dir
-                .parent()
-                .map_or_else(|| git_info.common_dir.clone(), Path::to_path_buf)
-        } else {
-            git_info.common_dir.clone()
-        };
         let toplevel = &git_info.toplevel;
 
         run_git(toplevel, ["add", "-A"]).await?;
@@ -800,7 +792,7 @@ impl WorktreeDriver for GitWorktreeDriver {
         }
 
         debug!(
-            repo_root = %repo_root.display(),
+            repo_root = %toplevel.display(),
             worktree = %worktree.display(),
             hidden_ref,
             commit_sha,
@@ -809,7 +801,7 @@ impl WorktreeDriver for GitWorktreeDriver {
         );
 
         Ok(GitSnapshot {
-            repo_root,
+            repo_root: git_info.toplevel,
             commit_sha,
             hidden_ref: hidden_ref.to_owned(),
             diff_asset,
