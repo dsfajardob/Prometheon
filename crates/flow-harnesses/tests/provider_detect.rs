@@ -12,12 +12,12 @@ use std::{
 };
 
 use flow_contracts::{
-    ALL_CLI_PROVIDERS, CliProviderDetector, CliProviderId, DetectedProvider, EffortLevel,
-    HarnessAdapter, HarnessRequest, NodeId, QuotaStatus, RawLogChunk, RunId, TokenUsage,
-    static_catalog_models,
+    ALL_CLI_PROVIDERS, AgentInvocation, CliHarnessBackend, CliProviderDetector, CliProviderId,
+    ConversationMode, DetectedProvider, EffortLevel, HarnessAdapter, HarnessRequest, NodeId,
+    QuotaStatus, RawLogChunk, RunId, TokenUsage, ToolPermissions, static_catalog_models,
 };
 use flow_harnesses::{
-    DEFAULT_CACHE_TTL, HeadlessHarnessAdapter, HostCliProviderDetector, build_cli_invocation_args,
+    ClaudeCodeHarness, DEFAULT_CACHE_TTL, HeadlessHarnessAdapter, HostCliProviderDetector,
     is_process_alive,
 };
 use tempfile::TempDir;
@@ -374,20 +374,32 @@ async fn single_agent_invocation_against_fake_cli_writes_deliverable_and_reports
         ],
     )?;
 
-    let args = build_cli_invocation_args(
-        CliProviderId::ClaudeCode,
-        "claude-sonnet-4-6",
-        Some(EffortLevel::High),
-        "You are a disciplined Rust engineer.",
-        "Generate a concise summary deliverable.",
-    );
+    let invocation = AgentInvocation {
+        model: Some("claude-sonnet-4-6".to_owned()),
+        effort: Some(EffortLevel::High),
+        system_prompt: "You are a disciplined Rust engineer.".to_owned(),
+        prompt: "Generate a concise summary deliverable.".to_owned(),
+        conversation: ConversationMode::Fresh,
+        permissions: ToolPermissions {
+            read: true,
+            edit: true,
+            shell: false,
+            web: false,
+            library_item_ids: Vec::new(),
+        },
+        working_dir: workdir.clone(),
+        extra_dirs: Vec::new(),
+        mcp_servers: Vec::new(),
+        scratch_dir: scratch_dir.clone(),
+        extra_args: Vec::new(),
+    };
 
     let req = HarnessRequest {
         run_id: RunId::from("run-single-agent"),
         node_id: NodeId::from("worker"),
         iteration: 1,
         cli_bin: claude_bin.to_string_lossy().into_owned(),
-        args_template: args,
+        args_template: ClaudeCodeHarness.build_invocation(&invocation).args,
         prompt_template: String::new(),
         output_globs: vec!["outputs/**/*.md".to_owned()],
         workdir: workdir.clone(),
@@ -412,7 +424,10 @@ async fn single_agent_invocation_against_fake_cli_writes_deliverable_and_reports
         }
     );
     assert_eq!(outcome.quota_status, QuotaStatus::Healthy);
-    assert_eq!(outcome.captured_files, vec![workdir.join("outputs/summary.md")]);
+    assert_eq!(
+        outcome.captured_files,
+        vec![workdir.join("outputs/summary.md")]
+    );
 
     let deliverable_text = tokio::fs::read_to_string(workdir.join("outputs/summary.md")).await?;
     assert!(deliverable_text.contains("claude-sonnet-4-6"));

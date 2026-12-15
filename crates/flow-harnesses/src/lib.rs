@@ -18,8 +18,8 @@ pub mod provider_detect;
 pub mod runner;
 
 pub use classes::{
-    AntigravityHarness, ClaudeCodeHarness, CodexHarness, HermesHarness, OpenCodeHarness,
-    PiHarness, all_harness_backends, all_harness_descriptors, harness_backend_for,
+    AntigravityHarness, ClaudeCodeHarness, CodexHarness, HermesHarness, OpenCodeHarness, PiHarness,
+    all_harness_backends, all_harness_descriptors, harness_backend_for,
 };
 
 pub use coalescer::{CoalescedLogFrame, LOG_COALESCE_INTERVAL_MS, spawn_log_coalescer};
@@ -29,6 +29,6 @@ pub use platform::{
 };
 pub use provider_detect::{
     DEFAULT_CACHE_TTL, DEFAULT_CACHE_TTL_SECS, DEFAULT_PROBE_TIMEOUT, DEFAULT_PROBE_TIMEOUT_MS,
-    HostCliProviderDetector, build_cli_invocation_args, extract_version_line,
+    HostCliProviderDetector, extract_version_line,
 };
 pub use runner::{DEFAULT_GRACE_PERIOD_MS, HarnessError, HeadlessHarnessAdapter};
