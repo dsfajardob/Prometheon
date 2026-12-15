@@ -497,6 +497,7 @@ export function DedicatedFlowGraphView(
         onSelectTurn={handleTimelineSelectStep}
         activeRoundFilter={effectiveRoundFilter}
         onSelectRound={handleSelectRoundFilter}
+        rosterAgents={rosterAgents}
         onShowAllSteps={handleShowAllSteps}
         onStepAdded={handleSelectStep}
       />

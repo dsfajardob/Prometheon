@@ -73,8 +73,6 @@
       "node_id": "harness-branch-a",
       "label": "Branch A Worker",
       "agent_id": "agt_starter_backend",
-      "agent_name": "Backend Dev",
-      "agent_role": "Backend Engineer",
       "output_kind": "Code",
       "overrides": {
         "main_prompt": "Apply branch A edits in an isolated git worktree and report JSON status."
@@ -96,8 +94,6 @@
       "node_id": "harness-branch-b",
       "label": "Branch B Worker",
       "agent_id": "agt_starter_frontend",
-      "agent_name": "Frontend Dev",
-      "agent_role": "Frontend Engineer",
       "output_kind": "Code",
       "overrides": {
         "main_prompt": "Apply branch B edits in an isolated git worktree and report JSON status."

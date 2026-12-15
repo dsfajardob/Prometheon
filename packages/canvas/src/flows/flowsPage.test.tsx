@@ -17,6 +17,7 @@ import type {
   FlowConfigFile,
   FlowGraph,
   FlowId,
+  FlowNode,
   FlowSummary,
   HarnessCommandReport,
   HarnessId,
@@ -1394,9 +1395,6 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
           node_id: 'agent-architect',
           label: 'Architect',
           agent_id: 'agt_starter_architect',
-          agent_name: 'Architect',
-          agent_role: 'System Architect',
-          output_kind: 'Text',
           overrides: { main_prompt: 'Audit module boundaries.' },
           turn_id: 'turn_1_arch',
           round_id: 'round_1',
@@ -1410,9 +1408,6 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
           node_id: 'agent-qa',
           label: 'QA',
           agent_id: 'agt_starter_qa',
-          agent_name: 'QA',
-          agent_role: 'Quality Assurance',
-          output_kind: 'Verdict',
           overrides: {
             main_prompt: 'Verify architecture and emit verdict.',
           },
@@ -2439,5 +2434,40 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     const errorEl = within(configModal).getByTestId('flow-config-json-error');
     expect(errorEl.textContent).toContain('harness-branch-a');
     expect(errorEl.textContent).toContain('Raw Harness node');
+  });
+
+  it('StepInspectorDrawer reads agent metadata from roster across live, unassigned, unknown, and bound snapshot nodes', () => {
+    const backend = createStarterAgents(1_765_000_000_000).find((a) => a.id === 'agt_starter_backend');
+    expect(backend).toBeDefined();
+    if (backend === undefined) {
+      return;
+    }
+    const renamed: AgentProfile = { ...backend, name: 'Principal Rust Engineer', role: 'Core Systems', output_contract: { kind: 'verdict' } };
+    const step = { id: 'turn_1', order_index: 1, title: '1 Build', description: 'Build step' };
+    const mk = (id: string, kind: FlowNode['kind']): FlowNode => ({
+      id, label: 'Stale', position: { x: 0, y: 0 }, kind, inputs: [], outputs: [], ui_meta: { turn_id: 'turn_1' },
+    });
+    const nodes: readonly FlowNode[] = [
+      mk('n_live', { Agent: { agent_id: backend.id, overrides: null, output_globs: [] } }),
+      mk('n_unassigned', { Agent: { agent_id: null, overrides: null, output_globs: [] } }),
+      mk('n_unknown', { Agent: { agent_id: 'agt_deleted_9', overrides: null, output_globs: [] } }),
+      mk('n_bound', { Harness: { cli_bin: '/usr/bin/codex', args_template: ['exec'], prompt_template: 'run', output_globs: [], agent_id: backend.id } }),
+    ];
+
+    render(
+      <StepInspectorDrawer
+        step={step} orderedSteps={[step]} nodes={nodes} edges={[]} rosterAgents={[renamed]}
+        onClose={(): void => undefined} onSelectStep={(): void => undefined}
+        onSelectNode={(): void => undefined} onAddAgentToStep={(): void => undefined} onDeleteStep={(): void => undefined}
+      />,
+    );
+
+    expect(screen.getByTestId('step-inspector-member-n_live').textContent).toContain('Principal Rust Engineer');
+    expect(screen.getByTestId('step-inspector-member-n_live').textContent).toContain('Core Systems');
+    expect(screen.getByTestId('step-inspector-member-n_unassigned').textContent).toContain('No agent chosen');
+    expect(screen.getByTestId('step-inspector-member-n_unknown').textContent).toContain('Unknown agent');
+    expect(screen.getByTestId('step-inspector-member-n_unknown').textContent).toContain('agt_deleted_9');
+    expect(screen.getByTestId('step-inspector-member-n_bound').textContent).toContain('Principal Rust Engineer');
+    expect(screen.getByTestId('step-inspector-member-n_bound').textContent).not.toContain('/usr/bin/codex');
   });
 });

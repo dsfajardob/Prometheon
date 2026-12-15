@@ -109,8 +109,6 @@
       "node_id": "agent-architect",
       "label": "Architect",
       "agent_id": "agt_starter_architect",
-      "agent_name": "Architect",
-      "agent_role": "System Architect",
       "output_kind": "Text",
       "overrides": {
         "main_prompt": "Co-author and refine docs/spec.md with PM: define system boundaries, data contracts, and invariants."
@@ -132,8 +130,6 @@
       "node_id": "agent-pm-spec",
       "label": "PM",
       "agent_id": "agt_starter_pm",
-      "agent_name": "PM",
-      "agent_role": "Product Manager",
       "output_kind": "Text",
       "overrides": {
         "main_prompt": "Co-author and refine docs/spec.md with Architect: clarify user journeys, scope, and acceptance criteria."
@@ -155,8 +151,6 @@
       "node_id": "agent-pm",
       "label": "PM",
       "agent_id": "agt_starter_pm",
-      "agent_name": "PM",
-      "agent_role": "Product Manager",
       "output_kind": "Cards",
       "overrides": {
         "main_prompt": "Translate docs/spec.md (spec) into dependency-ordered Kanban cards grouping parallelizable slices."
@@ -178,8 +172,6 @@
       "node_id": "agent-backend-dev",
       "label": "Backend Dev",
       "agent_id": "agt_starter_backend",
-      "agent_name": "Backend Dev",
-      "agent_role": "Backend Engineer",
       "output_kind": "Code",
       "overrides": {
         "main_prompt": "Implement the current round's independent backend cards in an isolated git worktree."
@@ -204,8 +196,6 @@
       "node_id": "agent-frontend-dev",
       "label": "Frontend Dev",
       "agent_id": "agt_starter_frontend",
-      "agent_name": "Frontend Dev",
-      "agent_role": "Frontend Engineer",
       "output_kind": "Code",
       "overrides": {
         "main_prompt": "Implement the current round's independent UI cards in parallel with Backend Dev."
@@ -230,8 +220,6 @@
       "node_id": "agent-qa",
       "label": "QA",
       "agent_id": "agt_starter_qa",
-      "agent_name": "QA",
-      "agent_role": "Quality Assurance",
       "output_kind": "Verdict",
       "overrides": {
         "main_prompt": "Verify the current round's implemented cards and emit /tests_passed when all cards are complete."
@@ -253,8 +241,6 @@
       "node_id": "agent-review-gate",
       "label": "You · auto",
       "agent_id": "agt_starter_qa",
-      "agent_name": "You · auto",
-      "agent_role": "Human Review Gate",
       "output_kind": "Verdict",
       "overrides": {
         "main_prompt": "Present verified card diffs and test evidence for human review sign-off."
@@ -276,8 +262,6 @@
       "node_id": "agent-writer",
       "label": "Technical Writer",
       "agent_id": "agt_starter_writer",
-      "agent_name": "Technical Writer",
-      "agent_role": "Technical Writer",
       "output_kind": "Text",
       "overrides": {
         "main_prompt": "Synthesize architecture changelog and delivery documentation from the approved implementation."

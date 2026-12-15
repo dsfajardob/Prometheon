@@ -1,6 +1,9 @@
 import { useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
-import { getFlowNodeAgentId, getNodeKindTag } from '@prometheon/contracts';
+import {
+  describeNodeAgent,
+  getNodeKindTag,
+} from '@prometheon/contracts';
 import type {
   AgentProfile,
   BreakReason,
@@ -50,7 +53,7 @@ function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
       return 'End';
     case 'Input':
       return 'Input';
-    case 'Harness':
+    case 'Agent':
       return 'Agent';
     case 'LoopController':
       return 'Loop';
@@ -178,18 +181,13 @@ function renderNodeKindMetadata(
     );
   }
 
-  if ('Agent' in kind) {
-    const trimmedId = getFlowNodeAgentId(node) ?? '';
-    const matchedAgent =
-      trimmedId.length > 0
-        ? rosterAgents?.find((entry) => entry.id === trimmedId)
-        : undefined;
-    const resolvedName =
-      trimmedId.length > 0
-        ? (matchedAgent?.name ??
-          node.ui_meta?.agent_name?.trim() ??
-          trimmedId)
-        : 'No agent chosen';
+  if ('Agent' in kind || 'Harness' in kind) {
+    const described = describeNodeAgent(node, rosterAgents);
+    const outputGlobs =
+      'Agent' in kind && kind.Agent !== undefined
+        ? kind.Agent.output_globs
+        : (kind.Harness?.output_globs ?? []);
+
     return (
       <dl className="space-y-2 text-xs">
         <div>
@@ -198,38 +196,18 @@ function renderNodeKindMetadata(
             data-testid="inspector-agent-name"
             className="mt-0.5 font-medium text-card-foreground"
           >
-            {resolvedName}
+            {described.agentName}
+            {described.state === 'unknown' && described.agentId !== null ? (
+              <span
+                data-testid="inspector-agent-unknown-id"
+                className="ml-1.5 font-mono font-normal text-muted-foreground"
+              >
+                {described.agentId}
+              </span>
+            ) : null}
           </dd>
         </div>
-        {renderOutputGlobsRow(kind.Agent.output_globs)}
-      </dl>
-    );
-  }
-
-  if ('Harness' in kind) {
-    const { cli_bin, args_template, prompt_template, output_globs } =
-      kind.Harness;
-    return (
-      <dl className="space-y-2 text-xs">
-        <div>
-          <dt className="text-muted-foreground">CLI Harness Binary</dt>
-          <dd className="mt-0.5 font-mono text-status-running">{cli_bin}</dd>
-        </div>
-        <div>
-          <dt className="text-muted-foreground">Arguments Template</dt>
-          <dd className="mt-0.5 font-mono text-card-foreground">
-            {args_template.length > 0 ? args_template.join(' ') : '(none)'}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-muted-foreground">Prompt Template</dt>
-          <dd className="mt-0.5">
-            <pre className="max-h-36 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] leading-5 text-foreground whitespace-pre-wrap break-words">
-              {prompt_template.length > 0 ? prompt_template : '(empty)'}
-            </pre>
-          </dd>
-        </div>
-        {renderOutputGlobsRow(output_globs)}
+        {renderOutputGlobsRow(outputGlobs)}
       </dl>
     );
   }
@@ -310,6 +288,10 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
 
   const nodeKindTag = getNodeKindTag(node.kind);
   const nodeKindLabel = formatNodeKindDisplayLabel(nodeKindTag);
+  const drawerTitle =
+    'Agent' in node.kind || 'Harness' in node.kind
+      ? describeNodeAgent(node, rosterAgents).title
+      : node.label;
   const snapshots = extractWorkspaceSnapshots(runtime);
   const assets = extractAssetHandles(runtime);
   const artifactCount = snapshots.length + assets.length;
@@ -573,7 +555,7 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
 
   return (
     <DrawerShell
-      title={node.label}
+      title={drawerTitle}
       subtitle={`${nodeKindLabel} · ${node.id}`}
       onClose={onClose}
       headerActions={headerActions}

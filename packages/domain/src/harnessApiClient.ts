@@ -65,7 +65,7 @@ import {
   fetchVoid,
   normalizeBaseUrl,
   parseHarnessModelDef,
-  parseOutputKind,
+  parseNullableOutputKind,
   Spec002ApiError,
 } from './wireHelpers';
 
@@ -506,6 +506,7 @@ function parseFlowAgentBindingDef(
   field: string,
 ): FlowAgentBindingDef {
   const rec = expectRecord(value, field);
+  const rawOutputKind = rec['output_kind'];
   const rawConsults = rec['consult_agent_names'];
   const rawOutputGlobs = rec['output_globs'];
   const rawOverrides = rec['overrides'];
@@ -513,9 +514,14 @@ function parseFlowAgentBindingDef(
     node_id: expectString(rec['node_id'], `${field}.node_id`),
     label: expectString(rec['label'], `${field}.label`),
     agent_id: expectNullableString(rec['agent_id'], `${field}.agent_id`),
-    agent_name: expectString(rec['agent_name'], `${field}.agent_name`),
-    agent_role: expectString(rec['agent_role'], `${field}.agent_role`),
-    output_kind: parseOutputKind(rec['output_kind'], `${field}.output_kind`),
+    ...(rawOutputKind !== undefined
+      ? {
+          output_kind: parseNullableOutputKind(
+            rawOutputKind,
+            `${field}.output_kind`,
+          ),
+        }
+      : {}),
     turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
     round_id: expectNullableString(rec['round_id'], `${field}.round_id`),
     parent_loop_id: expectNullableString(

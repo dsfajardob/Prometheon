@@ -82,8 +82,6 @@
       "node_id": "harness-loop-body",
       "label": "Iterative Worker",
       "agent_id": "agt_starter_backend",
-      "agent_name": "Backend Dev",
-      "agent_role": "Backend Engineer",
       "output_kind": "Code",
       "overrides": {
         "main_prompt": "Iterate on fixes until tests_passed is true in the JSON result output."
@@ -105,8 +103,6 @@
       "node_id": "harness-exit",
       "label": "Exit Summary",
       "agent_id": "agt_starter_writer",
-      "agent_name": "Technical Writer",
-      "agent_role": "Technical Writer",
       "output_kind": "Text",
       "overrides": {
         "main_prompt": "Summarize final round exit status and deliverables."

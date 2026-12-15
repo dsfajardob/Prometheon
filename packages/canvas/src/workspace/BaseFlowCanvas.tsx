@@ -291,63 +291,35 @@ export function buildBaseFlowTopology(params: {
     }
   };
 
-  const definedEdges = flowView.template.slot_edges;
-  if (definedEdges !== undefined && definedEdges !== null) {
-    const incomingCount = new Map<string, number>();
-    const outgoingCount = new Map<string, number>();
-    for (const node of slotNodes) {
-      incomingCount.set(node.id, 0);
-      outgoingCount.set(node.id, 0);
+  const definedEdges = flowView.template.slot_edges ?? [];
+  const incomingCount = new Map<string, number>();
+  const outgoingCount = new Map<string, number>();
+  for (const node of slotNodes) {
+    incomingCount.set(node.id, 0);
+    outgoingCount.set(node.id, 0);
+  }
+  for (const defEdge of definedEdges) {
+    const sourceId = `slot-${defEdge.from_slot_key}`;
+    const targetId = `slot-${defEdge.to_slot_key}`;
+    if (
+      sourceId !== targetId &&
+      slotNodeIds.has(sourceId) &&
+      slotNodeIds.has(targetId)
+    ) {
+      pushForward(sourceId, targetId);
+      outgoingCount.set(sourceId, (outgoingCount.get(sourceId) ?? 0) + 1);
+      incomingCount.set(targetId, (incomingCount.get(targetId) ?? 0) + 1);
     }
-    for (const defEdge of definedEdges) {
-      const sourceId = `slot-${defEdge.from_slot_key}`;
-      const targetId = `slot-${defEdge.to_slot_key}`;
-      if (
-        sourceId !== targetId &&
-        slotNodeIds.has(sourceId) &&
-        slotNodeIds.has(targetId)
-      ) {
-        pushForward(sourceId, targetId);
-        outgoingCount.set(sourceId, (outgoingCount.get(sourceId) ?? 0) + 1);
-        incomingCount.set(targetId, (incomingCount.get(targetId) ?? 0) + 1);
-      }
-    }
-    if (slotNodes.length === 0) {
-      pushForward(inputNode.id, outputNode.id);
-    } else {
-      for (const node of slotNodes) {
-        if ((incomingCount.get(node.id) ?? 0) === 0) {
-          pushForward(inputNode.id, node.id);
-        }
-        if ((outgoingCount.get(node.id) ?? 0) === 0) {
-          pushForward(node.id, outputNode.id);
-        }
-      }
-    }
-  } else if (columns.length === 0) {
+  }
+  if (slotNodes.length === 0) {
     pushForward(inputNode.id, outputNode.id);
   } else {
-    const firstCol = columns[0];
-    if (firstCol !== undefined) {
-      for (const slot of firstCol.slots) {
-        pushForward(inputNode.id, `slot-${slot.slot_key}`);
+    for (const node of slotNodes) {
+      if ((incomingCount.get(node.id) ?? 0) === 0) {
+        pushForward(inputNode.id, node.id);
       }
-    }
-    for (let i = 0; i + 1 < columns.length; i += 1) {
-      const fromCol = columns[i];
-      const toCol = columns[i + 1];
-      if (fromCol !== undefined && toCol !== undefined) {
-        for (const fromSlot of fromCol.slots) {
-          for (const toSlot of toCol.slots) {
-            pushForward(`slot-${fromSlot.slot_key}`, `slot-${toSlot.slot_key}`);
-          }
-        }
-      }
-    }
-    const lastCol = columns[columns.length - 1];
-    if (lastCol !== undefined) {
-      for (const slot of lastCol.slots) {
-        pushForward(`slot-${slot.slot_key}`, outputNode.id);
+      if ((outgoingCount.get(node.id) ?? 0) === 0) {
+        pushForward(node.id, outputNode.id);
       }
     }
   }

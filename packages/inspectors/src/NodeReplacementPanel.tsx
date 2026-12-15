@@ -1,7 +1,11 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import { getNodeKindTag } from '@prometheon/contracts';
+import {
+  describeNodeAgent,
+  getNodeKindTag,
+} from '@prometheon/contracts';
 import type {
+  AgentProfile,
   FlowEdge,
   FlowNode,
   NodeId,
@@ -54,6 +58,7 @@ export interface NodeReplacementEvaluationView {
 export interface NodeReplacementPanelProps {
   readonly node: FlowNode;
   readonly evaluation: NodeReplacementEvaluationView;
+  readonly rosterAgents?: readonly AgentProfile[] | undefined;
   readonly currentTurnTitle?: string | null | undefined;
   readonly incidentUpstreamCount?: number | undefined;
   readonly incidentDownstreamCount?: number | undefined;
@@ -78,7 +83,7 @@ function formatNodeKindDisplayLabel(tag: NodeKindTag): string {
       return 'End';
     case 'Input':
       return 'Input';
-    case 'Harness':
+    case 'Agent':
       return 'Agent';
     case 'LoopController':
       return 'Loop';
@@ -189,6 +194,7 @@ function NodeReplacementPanelBody(
   const {
     node,
     evaluation,
+    rosterAgents,
     currentTurnTitle,
     incidentUpstreamCount,
     incidentDownstreamCount,
@@ -205,7 +211,16 @@ function NodeReplacementPanelBody(
   const nodeKindTag = getNodeKindTag(node.kind);
   const nodeKindLabel = formatNodeKindDisplayLabel(nodeKindTag);
   const assignedTurnLabel = resolveAssignedTurnLabel(node, currentTurnTitle);
-  const currentOutputKind = node.ui_meta?.agent_output_kind ?? null;
+  const describedAgent =
+    'Agent' in node.kind || 'Harness' in node.kind
+      ? describeNodeAgent(node, rosterAgents)
+      : null;
+  const currentOutputKind: OutputKind | null =
+    describedAgent !== null &&
+    (describedAgent.state === 'resolved' ||
+      (node.ui_meta?.gate_role ?? null) !== null)
+      ? describedAgent.outputKind
+      : null;
   const incidentCounts = useMemo(
     () =>
       resolveIncidentCounts({
@@ -239,7 +254,7 @@ function NodeReplacementPanelBody(
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="truncate text-sm font-semibold text-card-foreground">
-            {node.label}
+            {describedAgent !== null ? describedAgent.title : node.label}
           </span>
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge tone="neutral">{nodeKindLabel}</Badge>

@@ -77,9 +77,6 @@ export function isFlowCardProducing(
   }
 
   for (const node of graph.nodes) {
-    if (node.ui_meta?.agent_output_kind === 'Cards') {
-      return true;
-    }
     const agentId = getFlowNodeAgentId(node);
     if (agentId !== null) {
       const profile = agentById.get(agentId);
