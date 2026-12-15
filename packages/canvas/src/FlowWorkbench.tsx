@@ -326,7 +326,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       .getState()
       .loadSessions(resolvedSpec003Client)
       .catch((): void => {
-        // Silent fallback on boot; store seeds starter sessions when offline.
+        // loadSessions records errorMessage and leaves sessions empty when the daemon is unreachable.
       });
   }, [resolvedSpec003Client]);
 
