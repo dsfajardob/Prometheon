@@ -562,12 +562,13 @@ pub fn preconfigured_agent_profiles() -> Vec<AgentProfile> {
 }
 
 /// Pure merge preserving app-owned state (`avatar_cas_hash`, `avatar_file`, `archived`,
-/// `brain_write`, and `quota_windows`) from `existing` when rebuilding a row from an updated
-/// definition file.
+/// `quota_windows`, and `brain_write` when the definition file does not state it) from `existing`
+/// when rebuilding a row from an updated definition file.
 #[must_use]
 pub fn preserve_agent_app_state(
     existing: &AgentProfile,
     mut rebuilt: AgentProfile,
+    file_brain_write: Option<bool>,
 ) -> AgentProfile {
     rebuilt
         .avatar_cas_hash
@@ -575,7 +576,7 @@ pub fn preserve_agent_app_state(
     rebuilt.created_at_utc_ms = existing.created_at_utc_ms;
     if let (Some(prev_meta), Some(next_meta)) = (&existing.ui_meta, &mut rebuilt.ui_meta) {
         next_meta.archived = prev_meta.archived;
-        next_meta.brain_write = prev_meta.brain_write;
+        next_meta.brain_write = file_brain_write.unwrap_or(prev_meta.brain_write);
         next_meta.quota_windows.clone_from(&prev_meta.quota_windows);
         next_meta.avatar_file.clone_from(&prev_meta.avatar_file);
     }
@@ -712,17 +713,21 @@ pub async fn seed_preconfigured_agents_from_dir(
         if existing.get(&stem).and_then(Option::as_deref) == Some(hash.as_str()) {
             continue;
         }
-        let Some(mut profile) = validate_definition_source(
+        let Some((mut profile, file_brain_write)) = validate_definition_source(
             &stem,
             &label,
             &raw_json,
             |cfg: &AgentConfigFile| cfg.agent_id.as_str(),
-            |cfg| agent_profile_from_config_file(&cfg, registry, ts_ms),
+            |cfg| {
+                let file_brain_write = cfg.brain_write;
+                agent_profile_from_config_file(&cfg, registry, ts_ms)
+                    .map(|profile| (profile, file_brain_write))
+            },
         ) else {
             continue;
         };
         if let Some(prev) = db.get_agent(&profile.id).await.map_err(db_err)? {
-            profile = preserve_agent_app_state(&prev, profile);
+            profile = preserve_agent_app_state(&prev, profile, file_brain_write);
         }
         match db.upsert_indexed_agent(&profile, &hash).await {
             Ok(()) => {}
@@ -1500,7 +1505,7 @@ mod tests {
         assert!(rebuilt_meta.brain_write);
         assert_eq!(rebuilt_meta.avatar_file, None);
 
-        let merged = preserve_agent_app_state(&profile, rebuilt);
+        let merged = preserve_agent_app_state(&profile, rebuilt.clone(), parsed.brain_write);
         assert_eq!(
             merged
                 .ui_meta
@@ -1508,6 +1513,29 @@ mod tests {
                 .and_then(|m| m.avatar_file.as_deref()),
             Some("agt_starter_frontend.avatar.png")
         );
+
+        // Table: explicit file brain_write wins over row; None keeps row's brain_write.
+        for (row_bw, file_bw, expected) in [
+            (false, Some(true), true),
+            (true, Some(false), false),
+            (true, None, true),
+            (false, None, false),
+        ] {
+            let mut row = profile.clone();
+            if let Some(m) = row.ui_meta.as_mut() {
+                m.brain_write = row_bw;
+            }
+            let mut cfg_case = parsed.clone();
+            cfg_case.brain_write = file_bw;
+            let rebuilt_case = agent_profile_from_config_file(&cfg_case, registry.as_ref(), 42)
+                .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg))?;
+            let out = preserve_agent_app_state(&row, rebuilt_case, cfg_case.brain_write);
+            assert_eq!(
+                out.ui_meta.as_ref().is_some_and(|m| m.brain_write),
+                expected,
+                "row={row_bw} file={file_bw:?}"
+            );
+        }
 
         let mut off_cfg = parsed;
         off_cfg.brain_write = Some(false);

@@ -10,7 +10,7 @@ use std::{collections::BTreeSet, num::NonZeroU32, path::Path, sync::Arc};
 use async_trait::async_trait;
 use axum::{
     body::{Body, to_bytes},
-    http::{Method, Request, StatusCode, header},
+    http::{HeaderMap, Method, Request, StatusCode, header},
 };
 use flow_contracts::{
     AgentConfigFile, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ApiErrorEnvelope,
@@ -62,13 +62,13 @@ async fn boot_daemon(data_dir: &Path) -> TestResult<RunningDaemon> {
     Ok(daemon)
 }
 
-async fn send_bytes(
+async fn send_raw(
     daemon: &RunningDaemon,
     method: Method,
     uri: &str,
     content_type: Option<&str>,
     body: Vec<u8>,
-) -> TestResult<(StatusCode, Option<String>, Vec<u8>)> {
+) -> TestResult<(StatusCode, HeaderMap, Vec<u8>)> {
     let mut builder = Request::builder()
         .method(method)
         .uri(uri)
@@ -80,12 +80,23 @@ async fn send_bytes(
     let req = builder.body(Body::from(body))?;
     let resp = daemon.router().oneshot(req).await?;
     let status = resp.status();
-    let ct = resp
-        .headers()
+    let headers = resp.headers().clone();
+    let bytes = to_bytes(resp.into_body(), 2 * 1024 * 1024).await?.to_vec();
+    Ok((status, headers, bytes))
+}
+
+async fn send_bytes(
+    daemon: &RunningDaemon,
+    method: Method,
+    uri: &str,
+    content_type: Option<&str>,
+    body: Vec<u8>,
+) -> TestResult<(StatusCode, Option<String>, Vec<u8>)> {
+    let (status, headers, bytes) = send_raw(daemon, method, uri, content_type, body).await?;
+    let ct = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let bytes = to_bytes(resp.into_body(), 2 * 1024 * 1024).await?.to_vec();
     Ok((status, ct, bytes))
 }
 
@@ -506,5 +517,176 @@ async fn v2_agent_config_sync_and_env_names_validation() -> TestResult {
     assert!(upd_err.fields.iter().any(|f| f.code == "invalid_env_name"));
 
     daemon.shutdown().await;
+    Ok(())
+}
+
+async fn create_global_agent(daemon: &RunningDaemon, name: &str) -> TestResult<AgentProfile> {
+    let payload = serde_json::to_value(sample_agent_req(None, name, None))?;
+    let (st, agent): (_, AgentProfile) =
+        send_json(daemon, Method::POST, "/api/agents", Some(payload)).await?;
+    assert_eq!(st, StatusCode::CREATED);
+    Ok(agent)
+}
+
+#[tokio::test]
+async fn profile_put_preserves_avatar_file_and_avatar_get_sets_no_cache() -> TestResult {
+    let tmp = TempDir::new()?;
+    let daemon = boot_daemon(&tmp.path().join("data")).await?;
+    let agent = create_global_agent(&daemon, "Keep Avatar").await?;
+    let profile_uri = format!("/api/agents/{}", agent.id);
+    let avatar_uri = format!("{profile_uri}/avatar");
+    let put_avatar_meta = |avatar_file: Option<&str>| UpdateAgentProfileRequest {
+        name: agent.name.clone(),
+        role: agent.role.clone(),
+        avatar_cas_hash: None,
+        runtime: agent.runtime.clone(),
+        output_contract: agent.output_contract.clone(),
+        budgets: agent.budgets.clone(),
+        ui_meta: Some(AgentUiMetadata {
+            avatar_file: avatar_file.map(str::to_owned),
+            ..AgentUiMetadata::default()
+        }),
+    };
+
+    // PUT cannot set avatar_file before upload.
+    let (st, spoofed): (_, AgentProfile) = send_json(
+        &daemon,
+        Method::PUT,
+        &profile_uri,
+        Some(serde_json::to_value(put_avatar_meta(Some("spoof.png")))?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        spoofed
+            .ui_meta
+            .as_ref()
+            .and_then(|m| m.avatar_file.as_deref()),
+        None
+    );
+
+    // Upload PNG -> GET serves it with Cache-Control: no-cache.
+    let (st, _, _) = send_bytes(
+        &daemon,
+        Method::POST,
+        &avatar_uri,
+        None,
+        SAMPLE_PNG.to_vec(),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, hdrs, got) = send_raw(&daemon, Method::GET, &avatar_uri, None, vec![]).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert_eq!(
+        hdrs.get(header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        hdrs.get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-cache")
+    );
+    assert_eq!(got, SAMPLE_PNG);
+
+    // PUT without avatar_file (or with a different one) preserves the uploaded avatar_file.
+    let expected = format!("{}.avatar.png", agent.id);
+    for attempted in [None, Some("other.jpg")] {
+        let (st, updated): (_, AgentProfile) = send_json(
+            &daemon,
+            Method::PUT,
+            &profile_uri,
+            Some(serde_json::to_value(put_avatar_meta(attempted))?),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            updated
+                .ui_meta
+                .as_ref()
+                .and_then(|m| m.avatar_file.as_deref()),
+            Some(expected.as_str())
+        );
+    }
+    let (st, _, got_after) = send_bytes(&daemon, Method::GET, &avatar_uri, None, vec![]).await?;
+    assert_eq!((st, got_after.as_slice()), (StatusCode::OK, SAMPLE_PNG));
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn settings_put_refuses_secret_in_existing_unknown_key_without_modifying_file() -> TestResult
+{
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let daemon = boot_daemon(&data_dir).await?;
+    let settings_path = data_dir.join("settings.json");
+    let original = format!(r#"{{"custom_unknown": "sk-{}"}}"#, "a1".repeat(12));
+    std::fs::write(&settings_path, &original)?;
+
+    let (st, err): (_, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/settings",
+        Some(json!({ "default_max_parallel_cards": 2 })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(err.fields.iter().any(|f| f.code == "forbidden_secret"));
+    assert_eq!(std::fs::read(&settings_path)?, original.as_bytes());
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn delete_agent_succeeds_when_avatar_removal_fails() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let daemon = boot_daemon(&data_dir).await?;
+    let agent = create_global_agent(&daemon, "Unremovable Avatar").await?;
+    std::fs::create_dir_all(
+        data_dir
+            .join("agents")
+            .join(format!("{}.avatar.png", agent.id)),
+    )?;
+
+    let uri = format!("/api/agents/{}", agent.id);
+    let (st, _, _) = send_bytes(&daemon, Method::DELETE, &uri, None, vec![]).await?;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _, _) = send_bytes(&daemon, Method::GET, &uri, None, vec![]).await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn rebuild_honors_explicit_brain_write_in_definition_file() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let daemon = boot_daemon(&data_dir).await?;
+    let agent = create_global_agent(&daemon, "Brain Write Rebuild").await?;
+    daemon.shutdown().await;
+
+    let cfg_path = agent_config_path(&data_dir, &agent.id);
+    for expected in [true, false] {
+        let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(&cfg_path)?)?;
+        if let Some(obj) = cfg.as_object_mut() {
+            obj.insert("brain_write".to_owned(), json!(expected));
+        }
+        std::fs::write(&cfg_path, serde_json::to_string_pretty(&cfg)?)?;
+        let daemon = boot_daemon(&data_dir).await?;
+        let uri = format!("/api/agents/{}", agent.id);
+        let (st, reloaded): (_, AgentProfile) = send_json(&daemon, Method::GET, &uri, None).await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            reloaded.ui_meta.as_ref().is_some_and(|m| m.brain_write),
+            expected
+        );
+        daemon.shutdown().await;
+    }
     Ok(())
 }
