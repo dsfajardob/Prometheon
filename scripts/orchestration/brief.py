@@ -94,9 +94,9 @@ Paths marked "(new)" do not exist yet. Stay within these files plus their tests;
 - `{ROOT}/.worktrees/_orchestration/phase1/ARCH-digest.md`: a map of the current code with path:line.
 
 ## Before you finish
-1. Run `{ROOT}/{gate}` from the worktree root and fix what it reports until it passes. Run it in the foreground and wait for it to end (with Rust it takes up to 20 minutes: give the command a timeout of at least 30 minutes). Never start it in the background, and never send your final reply while a command is still running: a reply that says you are waiting for the gate ends your run with nothing committed.
-2. Commit everything on `task/{task['id']}` with a message like `feat(<area>): <what> ({task['id']})`.
-3. You are not finished until `git status --short` shows no modified files and `git log -1` shows your commit. Never end with a note about what you will do next: do it, then send the final reply. If you run out of room, commit what passes the gate and say what is missing.
+1. Commit FIRST: as soon as your change compiles and your own new tests pass, commit everything on `task/{task['id']}` with a message like `feat(<area>): <what> ({task['id']})`. Do this before the long gate run, so your work is never lost if your run ends early.
+2. Then run `{ROOT}/{gate}` from the worktree root (with Rust it takes up to 20 minutes). If it reports something, fix it and commit again (a new commit, never an amend).
+3. Write your final reply only when no command of yours is still running. If the gate is still running when you must stop, say exactly that in STATUS ("gate not finished") instead of a note about waiting: your commit is already there and the orchestrator runs the gate again anyway.
 
 ## Your final reply (short, no long report)
 STATUS: DONE | DONE-ALREADY | BLOCKED

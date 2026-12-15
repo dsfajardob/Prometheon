@@ -37,6 +37,7 @@ import type {
   RunId,
   RunStatus,
   RunSummary,
+  StartRunRequest,
   StartRunResponse,
   TokenUsage,
   ValidationError,
@@ -53,7 +54,7 @@ export interface FlowApiClient {
   listFlows(): Promise<FlowSummary[]>;
   getFlow(id: FlowId): Promise<FlowGraph>;
   saveFlow(graph: FlowGraph): Promise<FlowGraph>;
-  startRun(flowId: FlowId): Promise<StartRunResponse>;
+  startRun(flowId: FlowId, req?: StartRunRequest): Promise<StartRunResponse>;
   getRun(runId: RunId): Promise<RunDetailsResponse>;
   cancelRun(runId: RunId): Promise<CancelRunResponse>;
   assetUrl(hash: Blake3Hash): string;
@@ -1281,10 +1282,22 @@ export function createFlowApiClient(baseUrl: string): FlowApiClient {
       );
     },
 
-    startRun(flowId: FlowId): Promise<StartRunResponse> {
+    startRun(
+      flowId: FlowId,
+      req?: StartRunRequest,
+    ): Promise<StartRunResponse> {
+      const workspaceRoot = req?.workspace_root?.trim();
+      const init: RequestInit =
+        workspaceRoot !== undefined && workspaceRoot.length > 0
+          ? {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ workspace_root: workspaceRoot }),
+            }
+          : { method: 'POST' };
       return fetchJson(
         `${normalizedBase}/api/flows/${encodeURIComponent(flowId)}/runs`,
-        { method: 'POST' },
+        init,
         parseStartRunResponse,
       );
     },

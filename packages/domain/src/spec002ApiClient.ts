@@ -290,6 +290,14 @@ function parseProject(value: unknown, field: string): Project {
       rec['updated_at_utc_ms'],
       `${field}.updated_at_utc_ms`,
     ),
+    ...(rec['available'] !== undefined
+      ? {
+          available:
+            rec['available'] === null
+              ? null
+              : expectBoolean(rec['available'], `${field}.available`),
+        }
+      : {}),
   };
 }
 

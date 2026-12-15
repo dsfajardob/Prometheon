@@ -43,7 +43,8 @@ use crate::{
     Session, SessionAssetRecord,
     SessionBranch, SessionCard, SessionCommand, SessionEvent, SessionId, SessionStatus,
     SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
-    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecId, StartRunResponse,
+    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecId, StartRunRequest,
+    StartRunResponse,
     StepGateDef, StepId, StoredEvent, StreamSource, StructuredCardDraft, SyncTurnCardsRequest,
     TakeBackOutcome, TimelineSpanKind, TokenUsage, ToolCaller, ToolEndpoint, ToolPermissions,
     TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord,
@@ -87,6 +88,7 @@ pub fn collect_types() -> Types {
         .register::<LogStream>()
         .register::<NodeExecutionSnapshot>()
         .register::<RunSummary>()
+        .register::<StartRunRequest>()
         .register::<StartRunResponse>()
         .register::<CancelRunResponse>()
         .register::<RunDetailsResponse>()

@@ -1706,6 +1706,10 @@ export type SlotReadiness = {
 
 export type SpecId = string;
 
+export type StartRunRequest = {
+	workspace_root?: string | null,
+};
+
 export type StartRunResponse = {
 	run_id: RunId,
 	flow_id: FlowId,
