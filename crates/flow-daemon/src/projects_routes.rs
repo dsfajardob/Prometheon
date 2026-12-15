@@ -1317,6 +1317,18 @@ async fn update_agent(
         None => None,
     };
 
+    let existing_avatar_file = existing
+        .ui_meta
+        .as_ref()
+        .and_then(|meta| meta.avatar_file.clone());
+    let ui_meta = match req.ui_meta {
+        Some(mut next) => {
+            next.avatar_file = existing_avatar_file;
+            Some(next)
+        }
+        None => existing.ui_meta,
+    };
+
     let updated_profile = AgentProfile {
         id: existing.id,
         project_id: existing.project_id,
@@ -1326,7 +1338,7 @@ async fn update_agent(
         runtime: normalize_runtime_config(req.runtime),
         output_contract: req.output_contract,
         budgets: req.budgets,
-        ui_meta: req.ui_meta.or(existing.ui_meta),
+        ui_meta,
         created_at_utc_ms: existing.created_at_utc_ms,
         updated_at_utc_ms: now_utc_ms().max(existing.created_at_utc_ms.saturating_add(1)),
     };
@@ -1439,13 +1451,19 @@ async fn delete_agent(
         )));
     }
 
-    crate::avatar::remove_agent_avatar_files(
+    if let Err(err) = crate::avatar::remove_agent_avatar_files(
         &state.data_dir,
         entry_opt.as_ref().map(|entry| entry.root_path.as_path()),
         &agent_id,
     )
     .await
-    .map_err(|err| Spec002ApiError::internal(format!("Failed to delete agent avatar: {err}")))?;
+    {
+        tracing::warn!(
+            agent_id = %agent_id,
+            error = %err,
+            "agent deleted, but failed to remove avatar file"
+        );
+    }
 
     Ok(StatusCode::NO_CONTENT)
 }

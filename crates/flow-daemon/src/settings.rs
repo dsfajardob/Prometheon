@@ -162,3 +162,29 @@ async fn put_settings(
         })?;
     Ok(Json(settings))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn known_keys_match_all_app_settings_fields() -> Result<(), Box<dyn std::error::Error>> {
+        let full = AppSettings {
+            default_orchestrator_harness: Some(HarnessId::new("ClaudeCode")),
+            workspace_root: Some(PathBuf::from("/tmp/workspaces")),
+            default_max_parallel_cards: Some(NonZeroU32::MIN),
+            skill_library_path: Some(PathBuf::from("/tmp/skills")),
+            legacy_code_check_command: Some("cargo test".to_owned()),
+        };
+        let value = serde_json::to_value(&full)?;
+        let obj = value
+            .as_object()
+            .ok_or("AppSettings must serialize as a JSON object")?;
+        let serialized_keys: BTreeSet<&str> = obj.keys().map(String::as_str).collect();
+        let known_keys: BTreeSet<&str> = KNOWN_KEYS.into_iter().collect();
+        assert_eq!(serialized_keys, known_keys);
+        Ok(())
+    }
+}

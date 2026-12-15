@@ -13,10 +13,10 @@ use axum::{
     routing::get,
 };
 use flow_contracts::{AgentId, AgentProfile, FieldValidationError, WorkspacePaths, now_utc_ms};
-use tokio::io::AsyncWriteExt;
 
 use crate::{
     agent_configs::{persist_global_agent_profile_file_first, validate_safe_agent_id},
+    definitions::atomic_write_bytes,
     error::Spec002ApiError,
     projects_db::WorkspaceListEntry,
     projects_routes::{find_agent_location, open_project_store_for_write},
@@ -101,30 +101,6 @@ fn avatar_path(
             .join("agents")
             .join(format!("{safe_id}.avatar.{ext}"))),
     }
-}
-
-async fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("avatar");
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .await?;
-    file.write_all(bytes).await?;
-    file.sync_all().await?;
-    drop(file);
-    if let Err(err) = tokio::fs::rename(&tmp, path).await {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(err);
-    }
-    Ok(())
 }
 
 async fn remove_avatar_files_except(
@@ -283,6 +259,7 @@ async fn get_agent_avatar(
                     [
                         (header::CONTENT_TYPE, fmt.content_type()),
                         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                        (header::CACHE_CONTROL, "no-cache"),
                     ],
                     bytes,
                 ));
