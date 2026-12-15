@@ -20,6 +20,7 @@ import {
   Spec002ApiError,
   buildAgentConfigFileDocument,
   defaultDefinitionRegistry,
+  formatUnknownHarnessLabel,
   getHarnessClass,
   listCliHarnessClasses,
   mapApiErrorsToFields,
@@ -270,43 +271,37 @@ function filterAgentsByScope(
   }
 }
 
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function providerMatchesDescription(
-  lowerText: string,
+  description: string,
   provider: DetectedProvider,
 ): boolean {
-  const rawTokens = new Set<string>([
-    provider.id.toLowerCase(),
-    provider.display_name.toLowerCase(),
-    provider.binary_name.toLowerCase(),
-    ...provider.display_name.toLowerCase().split(/[\s_-]+/),
-    ...provider.catalog_models.flatMap((m) =>
-      m.id.toLowerCase().split(/[\s_-]+/),
-    ),
+  const candidates = new Set<string>([
+    provider.id.trim(),
+    provider.binary_name.trim(),
+    provider.display_name.trim(),
   ]);
 
-  for (const token of rawTokens) {
-    const trimmed = token.trim();
-    if (trimmed.length === 0 || /^\d/.test(trimmed)) {
+  for (const candidate of candidates) {
+    if (candidate.length === 0) {
       continue;
     }
-    if (trimmed.length < 3) {
-      const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (new RegExp(`\\b${escaped}\\b`).test(lowerText)) {
-        return true;
-      }
-    } else if (lowerText.includes(trimmed)) {
+    if (new RegExp(`(?<!\\w)${escapeRegExp(candidate)}(?!\\w)`, 'i').test(description)) {
       return true;
     }
   }
   return false;
 }
 
-function resolveProviderFromDescription(
-  lowerText: string,
+export function resolveProviderFromDescription(
+  description: string,
   providers: readonly DetectedProvider[],
 ): HarnessId {
   for (const provider of providers) {
-    if (provider.installed && providerMatchesDescription(lowerText, provider)) {
+    if (provider.installed && providerMatchesDescription(description, provider)) {
       return provider.id;
     }
   }
@@ -725,7 +720,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     const provider: HarnessId =
       targetAgent.runtime.runtime_kind === 'cli_harness'
         ? targetAgent.runtime.provider
-        : (providers[0]?.id ?? resolvedHarnessDescriptors[0]?.provider ?? '');
+        : '';
     return async (
       agentId: AgentId,
       req: ExecuteHarnessCommandRequest,
@@ -737,9 +732,24 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           // Fallback to deterministic offline harness execution when daemon is offline.
         }
       }
-      return getHarnessClass(provider).executeOfflineCommand(agentId, req);
+      const harness = getHarnessClass(provider);
+      if (harness === undefined) {
+        const unknownLabel = formatUnknownHarnessLabel(provider);
+        return {
+          agent_id: agentId,
+          provider,
+          harness_class: unknownLabel,
+          command: req.command,
+          invoked_cli: req.command,
+          live_host_output: false,
+          exit_code: 1,
+          stdout: `${unknownLabel}.`,
+          executed_at_utc_ms: Date.now(),
+        };
+      }
+      return harness.executeOfflineCommand(agentId, req);
     };
-  }, [editorState, harnessClient, providers, resolvedHarnessDescriptors]);
+  }, [editorState, harnessClient]);
 
   const isProjectContext = projectId !== null && projectId.trim().length > 0;
   const effectiveScopeFilter: AgentScopeFilter = isProjectContext

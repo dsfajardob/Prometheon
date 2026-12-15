@@ -41,7 +41,7 @@ function formatEffortFlag(effort: EffortId | null): string | null {
   if (effort === null) {
     return null;
   }
-  const trimmed = effort.trim().toLowerCase();
+  const trimmed = effort.trim();
   return trimmed.length > 0 ? trimmed : null;
 }
 
@@ -314,47 +314,17 @@ const ALL_CLI_HARNESS_CLASSES: readonly CliHarnessBackendInterface[] = [
   hermesHarness,
 ];
 
-class GenericCliHarness extends BaseCliHarness {
-  readonly provider: HarnessId;
-  readonly className: string;
-  readonly displayName: string;
-  readonly binaryName: string;
-  readonly capabilities: readonly string[] = [];
-
-  constructor(provider: HarnessId) {
-    super();
-    const def = defaultDefinitionRegistry.getHarness(provider);
-    this.provider = provider;
-    this.className = def?.harness_class ?? provider;
-    this.displayName = def?.display_name ?? provider;
-    this.binaryName = def?.binary_name ?? provider;
-  }
-
-  buildInvocationArgs(options: CliHarnessInvocationOptions): string[] {
-    const model =
-      options.model.trim().length > 0 ? options.model.trim() : this.defaultModel;
-    const args: string[] = [];
-    if (model.length > 0) {
-      args.push('--model', model);
-    }
-    const effort = formatEffortFlag(options.effort);
-    if (effort !== null) {
-      args.push('--effort', effort);
-    }
-    if (options.mainPrompt.trim().length > 0) {
-      args.push(options.mainPrompt);
-    }
-    return args;
-  }
+export function formatUnknownHarnessLabel(provider: HarnessId): string {
+  const trimmed = provider.trim();
+  return trimmed.length > 0 ? `Unknown harness (${trimmed})` : 'Unknown harness';
 }
 
 export function getHarnessClass(
   provider: HarnessId,
-): CliHarnessBackendInterface {
-  const matched = ALL_CLI_HARNESS_CLASSES.find(
+): CliHarnessBackendInterface | undefined {
+  return ALL_CLI_HARNESS_CLASSES.find(
     (harness) => harness.provider === provider,
   );
-  return matched ?? new GenericCliHarness(provider);
 }
 
 export function listCliHarnessClasses(): readonly CliHarnessBackendInterface[] {
@@ -372,10 +342,11 @@ export function buildAgentConfigFile(
   }
 
   const harness = getHarnessClass(agent.runtime.provider);
-  const harnessClass = agent.ui_meta?.harness_class ?? harness.className;
-  const capabilities = agent.ui_meta?.capabilities
-    ? [...agent.ui_meta.capabilities]
-    : [...harness.capabilities];
+  const harnessClass =
+    agent.ui_meta?.harness_class ??
+    harness?.className ??
+    formatUnknownHarnessLabel(agent.runtime.provider);
+  const capabilities = [...(agent.ui_meta?.capabilities ?? harness?.capabilities ?? [])];
 
   return {
     schema_version: 1,
@@ -439,7 +410,10 @@ export function buildAgentConfigFileDocument(
   const harness = getHarnessClass(agent.runtime.provider);
   const backingKind: AgentBackingKind =
     agent.ui_meta?.backing_kind ?? 'ConfigFile';
-  const harnessClass = agent.ui_meta?.harness_class ?? harness.className;
+  const harnessClass =
+    agent.ui_meta?.harness_class ??
+    harness?.className ??
+    formatUnknownHarnessLabel(agent.runtime.provider);
   const config = buildAgentConfigFile(agent);
 
   if (backingKind === 'CliHarnessClass' || config === null) {
@@ -448,9 +422,9 @@ export function buildAgentConfigFileDocument(
       backing_kind: 'CliHarnessClass',
       harness_class: harnessClass,
       provider: agent.runtime.provider,
-      binary_name: harness.binaryName,
+      binary_name: harness?.binaryName ?? agent.runtime.provider,
       model: agent.runtime.model,
-      capabilities: agent.ui_meta?.capabilities ?? [...harness.capabilities],
+      capabilities: [...(agent.ui_meta?.capabilities ?? harness?.capabilities ?? [])],
     };
     return {
       agent_id: agent.id,

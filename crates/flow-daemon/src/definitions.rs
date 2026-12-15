@@ -11,7 +11,9 @@ use std::{
     sync::Arc,
 };
 
-use flow_contracts::{CatalogModel, HarnessDefinitionFile, HarnessModelDef, HarnessRegistry};
+use flow_contracts::{
+    CatalogModel, ContractResult, HarnessDefinitionFile, HarnessModelDef, HarnessRegistry,
+};
 use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
 
@@ -480,15 +482,15 @@ pub fn load_harness_definitions(data_dir: Option<&Path>) -> Vec<LoadedHarnessDef
     load_harness_definitions_from(None, data_dir)
 }
 
-/// Builds the [`HarnessRegistry`] from the six concrete harness classes and the merged harness
-/// definition files loaded from `definitions/harnesses/*.json` + `{data_dir}/harnesses/*.json`.
-#[must_use]
-pub fn build_harness_registry(data_dir: Option<&Path>) -> Arc<dyn HarnessRegistry> {
+/// Builds the [`HarnessRegistry`] once at daemon start from the six concrete harness classes and
+/// the merged harness definition files loaded from `definitions/harnesses/*.json` +
+/// `{data_dir}/harnesses/*.json`. Changes to harness definition files take effect on restart.
+pub fn build_harness_registry(data_dir: Option<&Path>) -> ContractResult<Arc<dyn HarnessRegistry>> {
     let definitions = load_harness_definitions(data_dir)
         .into_iter()
         .map(|entry| entry.definition)
         .collect();
-    Arc::new(DefaultHarnessRegistry::new(definitions))
+    Ok(Arc::new(DefaultHarnessRegistry::new(definitions)?))
 }
 
 pub(crate) fn harness_model_to_catalog_model(model: &HarnessModelDef) -> CatalogModel {

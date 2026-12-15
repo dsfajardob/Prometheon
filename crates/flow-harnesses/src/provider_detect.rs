@@ -15,9 +15,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flow_contracts::{
-    CatalogModel, CliProviderDetector, DetectedProvider, HarnessDescriptor, HarnessRegistry,
-};
+use flow_contracts::{CliProviderDetector, DetectedProvider, HarnessDescriptor, HarnessRegistry};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
@@ -205,17 +203,6 @@ impl CliProviderDetector for HostCliProviderDetector {
     }
 }
 
-fn catalog_models_from_descriptor(desc: &HarnessDescriptor) -> Vec<CatalogModel> {
-    desc.models
-        .iter()
-        .map(|model| CatalogModel {
-            id: model.id.clone(),
-            label: model.label.clone(),
-            supported_efforts: model.efforts.clone(),
-        })
-        .collect()
-}
-
 fn missing_provider(desc: &HarnessDescriptor) -> DetectedProvider {
     DetectedProvider {
         id: desc.harness_id.clone(),
@@ -224,7 +211,7 @@ fn missing_provider(desc: &HarnessDescriptor) -> DetectedProvider {
         installed: false,
         version: None,
         resolved_path: None,
-        catalog_models: catalog_models_from_descriptor(desc),
+        catalog_models: Vec::new(),
     }
 }
 
@@ -245,7 +232,7 @@ async fn probe_single_provider(
             installed: true,
             version,
             resolved_path: Some(resolved_path),
-            catalog_models: catalog_models_from_descriptor(desc),
+            catalog_models: Vec::new(),
         },
         None => missing_provider(desc),
     }

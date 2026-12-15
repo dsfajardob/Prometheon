@@ -190,7 +190,7 @@ impl AssetStore for UnboundAssetStore {
 /// `127.0.0.1:0`), warms the CLI provider cache in the background, and spawns the Axum HTTP/WS
 /// server using the default host-native [`HostCliProviderDetector`].
 pub async fn start_daemon(config: DaemonConfig) -> Result<RunningDaemon, DaemonError> {
-    let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
+    let harness_registry = definitions::build_harness_registry(Some(&config.data_dir))?;
     let detector = Arc::new(HostCliProviderDetector::from_registry(Arc::clone(
         &harness_registry,
     )));
@@ -204,7 +204,7 @@ pub async fn start_daemon_with_detector(
     config: DaemonConfig,
     provider_detector: Arc<dyn CliProviderDetector>,
 ) -> Result<RunningDaemon, DaemonError> {
-    let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
+    let harness_registry = definitions::build_harness_registry(Some(&config.data_dir))?;
     start_daemon_inner(config, harness_registry, provider_detector, false).await
 }
 

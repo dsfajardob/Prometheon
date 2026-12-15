@@ -1147,7 +1147,7 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
         "expected provider_not_installed, got {uninst_err:?}"
     );
 
-    // 2. Catalog model without Max (`claude-sonnet-4-6`) rejects EffortLevel::Max with 422 on runtime.effort
+    // 2. Catalog model without "max" (`claude-sonnet-4-6`) rejects effort "max" with 422 on runtime.effort
     let (effort_status, effort_err): (StatusCode, ApiErrorEnvelope) = send_json(
         &daemon,
         Method::POST,
@@ -1179,7 +1179,7 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
         "expected unsupported_effort, got {effort_err:?}"
     );
 
-    // 3. Custom free-text model allows EffortLevel::Max
+    // 3. Custom free-text model allows effort "max"
     let (custom_status, custom_agent): (StatusCode, AgentProfile) = send_json(
         &daemon,
         Method::POST,

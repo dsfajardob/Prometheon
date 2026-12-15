@@ -17,6 +17,7 @@ import {
 } from '@prometheon/ui';
 import { Copy, Pencil, Terminal, Trash2, TriangleAlert } from 'lucide-react';
 import {
+  formatEffortLabel,
   getAgentCategoryMeta,
   getAgentIconColorMeta,
   getAvailableEffortsForProvider,
@@ -25,7 +26,7 @@ import {
   getSupportedEffortsForModel,
   isAgentCliMissing,
   matchSupportedEffort,
-  parseEffortLevel,
+  parseEffortId,
   resolveProviderDisplayName,
 } from './agentHelpers';
 import { joinClassNames } from './classNames';
@@ -279,7 +280,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     if (cliRuntime === null || onQuickModelChange === undefined) {
       return;
     }
-    const nextEffort = parseEffortLevel(event.currentTarget.value);
+    const nextEffort = parseEffortId(event.currentTarget.value);
     onQuickModelChange(agent, cliRuntime.model, nextEffort);
   }
 
@@ -482,7 +483,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           <option value="">Default</option>
           {availableEfforts.map((level) => (
             <option key={level} value={level}>
-              {level}
+              {formatEffortLabel(level)}
             </option>
           ))}
         </select>

@@ -72,7 +72,7 @@ describe('OOP CLI harness classes & config serializer', () => {
 
       const args = harness.buildInvocationArgs({
         model: harness.defaultModel,
-        effort: 'High',
+        effort: 'high',
         systemPrompt: 'Sys prompt',
         mainPrompt: 'Main prompt',
         capabilities: harness.capabilities,
@@ -80,7 +80,13 @@ describe('OOP CLI harness classes & config serializer', () => {
       expect(args.length).toBeGreaterThan(0);
     }
 
+    expect(getHarnessClass('MysteryCli')).toBeUndefined();
+    expect(getHarnessClass('')).toBeUndefined();
+
     const agy = getHarnessClass('Antigravity');
+    if (agy === undefined) {
+      throw new Error('expected Antigravity harness class');
+    }
     const agyCommandList = agy.getPersonalizedCommands();
     const agyCommands = new Set(agyCommandList.map((c) => c.command));
     expect(agyCommands.has('/nano-banana')).toBe(true);
@@ -324,7 +330,11 @@ describe('HarnessConfigApiClient wire parsing', () => {
     )!;
     const configDoc: AgentConfigFileDocument =
       buildAgentConfigFileDocument(architect);
-    const cmdResp = getHarnessClass('Antigravity').executeOfflineCommand(
+    const agyHarness = getHarnessClass('Antigravity');
+    if (agyHarness === undefined) {
+      throw new Error('expected Antigravity harness class');
+    }
+    const cmdResp = agyHarness.executeOfflineCommand(
       'agt_starter_artist',
       { command: '/nano-banana' },
     );

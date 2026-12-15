@@ -18,7 +18,7 @@ use axum::{
 };
 use flow_contracts::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
-    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ContractError, EffortId,
+    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ContractError,
     ExecuteHarnessCommandRequest, ExecuteHarnessCommandResponse, FieldValidationError,
     FlowConfigFile, FlowEngineBackend, FlowGraph, HarnessClassDescriptor, HarnessRegistry,
     OutputContract, now_utc_ms,
@@ -294,26 +294,6 @@ pub fn agent_profile_from_config_file(
         ));
     }
 
-    if let Some(desc) = registry.descriptor(&cfg.provider)
-        && let Some(model_def) = desc.models.iter().find(|m| m.id == trimmed_model)
-        && let Some(ref requested_effort) = cfg.effort
-    {
-        if model_def.efforts.is_empty() {
-            return Err(format!(
-                "model '{}' does not support effort selection",
-                model_def.id
-            ));
-        } else if !model_def.efforts.contains(requested_effort) {
-            let accepted: Vec<&str> = model_def.efforts.iter().map(EffortId::as_str).collect();
-            return Err(format!(
-                "effort '{}' is not accepted by model '{}' (accepted efforts: {})",
-                requested_effort,
-                model_def.id,
-                accepted.join(", ")
-            ));
-        }
-    }
-
     check_agent_config_secrets(cfg)?;
 
     let backing_kind = cfg.backing_kind.unwrap_or(AgentBackingKind::ConfigFile);
@@ -570,7 +550,8 @@ pub async fn load_agent_config_document(
 pub fn preconfigured_agent_profiles_from(
     custom_definitions_root: Option<&Path>,
 ) -> Vec<AgentProfile> {
-    let registry = build_harness_registry(None);
+    let registry = build_harness_registry(None)
+        .unwrap_or_else(|_| std::sync::Arc::new(flow_harnesses::DefaultHarnessRegistry::default()));
     preconfigured_agent_profiles_with_registry(custom_definitions_root, registry.as_ref())
 }
 
@@ -1017,7 +998,7 @@ async fn execute_agent_command(
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::{FlowGateRole, FlowNode, NodeKind};
+    use flow_contracts::{EffortId, FlowGateRole, FlowNode, NodeKind};
     use flow_engine::validate_flow;
     use tempfile::TempDir;
 
@@ -1037,8 +1018,9 @@ mod tests {
     }
 
     #[test]
-    fn preconfigured_agents_contain_5_raw_and_9_config_file_presets() {
-        let registry = build_harness_registry(None);
+    fn preconfigured_agents_contain_5_raw_and_9_config_file_presets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let registry = build_harness_registry(None)?;
         let presets = preconfigured_agent_profiles();
         assert_eq!(presets.len(), 14);
 
@@ -1064,6 +1046,7 @@ mod tests {
                 assert!(cfg.is_some());
             }
         }
+        Ok(())
     }
 
     fn node_card_dimensions(node: &FlowNode) -> (f64, f64) {
@@ -1164,7 +1147,7 @@ mod tests {
     async fn sync_and_load_agent_config_document_handles_both_backing_kinds()
     -> Result<(), Box<dyn std::error::Error>> {
         let tmp = TempDir::new()?;
-        let registry = build_harness_registry(None);
+        let registry = build_harness_registry(None)?;
         let presets = preconfigured_agent_profiles();
 
         let raw_agent = presets
@@ -1218,7 +1201,7 @@ mod tests {
     async fn legacy_capitalized_effort_and_stored_row_load_and_write_lowercase()
     -> Result<(), Box<dyn std::error::Error>> {
         let tmp = TempDir::new()?;
-        let registry = build_harness_registry(None);
+        let registry = build_harness_registry(None)?;
 
         let raw_legacy_file = r#"{
           "schema_version": 1,
@@ -1280,9 +1263,9 @@ mod tests {
     }
 
     #[test]
-    fn agent_config_rejects_unknown_harness_and_unlisted_effort_with_known_lists()
+    fn agent_config_rejects_unknown_harness_with_known_list_and_loads_unlisted_effort()
     -> Result<(), Box<dyn std::error::Error>> {
-        let registry = build_harness_registry(None);
+        let registry = build_harness_registry(None)?;
         let base_profile = preconfigured_agent_profiles()
             .into_iter()
             .find(|p| p.id.as_str() == "agt_starter_frontend")
@@ -1303,14 +1286,10 @@ mod tests {
             );
         }
 
-        let mut bad_effort = base_cfg;
-        bad_effort.model = "claude-sonnet-4-6".to_owned();
-        bad_effort.effort = Some(EffortId::new("xhigh"));
-        let err_effort = agent_profile_from_config_file(&bad_effort, registry.as_ref(), 0)
-            .err()
-            .ok_or("expected unlisted effort error")?;
-        assert!(err_effort.contains("xhigh"));
-        assert!(err_effort.contains("low, medium, high"));
+        let mut unlisted_effort = base_cfg;
+        unlisted_effort.model = "claude-sonnet-4-6".to_owned();
+        unlisted_effort.effort = Some(EffortId::new("xhigh"));
+        assert!(agent_profile_from_config_file(&unlisted_effort, registry.as_ref(), 0).is_ok());
 
         Ok(())
     }

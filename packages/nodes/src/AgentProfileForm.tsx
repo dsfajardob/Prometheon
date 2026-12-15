@@ -56,6 +56,7 @@ import {
   AGENT_ICON_GLYPHS,
   buildPreviewAgentConfigJson,
   createDefaultAgentUiMetadata,
+  formatEffortLabel,
   getAgentCategoryMeta,
   getAgentIconColorMeta,
   getAllProviderEntries,
@@ -66,9 +67,9 @@ import {
   getSupportedEffortsForModel,
   isSafeRelativePath,
   matchSupportedEffort,
-  parseCliProviderId,
   parseDelimitedList,
-  parseEffortLevel,
+  parseEffortId,
+  parseHarnessId,
   resolveProviderDisplayName,
   runFallbackHarnessCommand,
 } from './agentHelpers';
@@ -1052,14 +1053,14 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
             { value: '', label: 'Default' },
             ...catalogSupportedEfforts.map((level) => ({
               value: level,
-              label: level,
+              label: formatEffortLabel(level),
             })),
           ]
         : [
             { value: '', label: 'Default' },
             ...customModelEfforts.map((level) => ({
               value: level,
-              label: level,
+              label: formatEffortLabel(level),
             })),
           ];
 
@@ -1086,7 +1087,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   );
 
   function handleProviderChange(raw: string): void {
-    const nextProvider = parseCliProviderId(raw);
+    const nextProvider = parseHarnessId(raw);
     const nextModels =
       nextProvider !== ''
         ? getCatalogModelsForProvider(providers, nextProvider)
@@ -1172,7 +1173,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   function handleEffortChange(raw: string): void {
     setValues((prev) => ({
       ...prev,
-      effort: parseEffortLevel(raw),
+      effort: parseEffortId(raw),
     }));
     clearLocalErrors(['runtime.effort']);
   }

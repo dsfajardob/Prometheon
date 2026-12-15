@@ -138,17 +138,22 @@ export function getSupportedEffortsForModel(
   return catalogModel.supported_efforts;
 }
 
+export function formatEffortLabel(effort: EffortId): string {
+  return effort.length > 0
+    ? `${effort.charAt(0).toUpperCase()}${effort.slice(1)}`
+    : effort;
+}
+
 export function getAvailableEffortsForProvider(
   providers: readonly DetectedProvider[],
   providerId: HarnessId,
   currentEffort?: EffortId | null,
 ): readonly EffortId[] {
-  const seen = new Set<string>();
+  const seen = new Set<EffortId>();
   const collected: EffortId[] = [];
   const pushUnique = (effort: EffortId): void => {
-    const key = effort.toLowerCase();
-    if (effort.trim().length > 0 && !seen.has(key)) {
-      seen.add(key);
+    if (effort.trim().length > 0 && !seen.has(effort)) {
+      seen.add(effort);
       collected.push(effort);
     }
   };
@@ -156,13 +161,6 @@ export function getAvailableEffortsForProvider(
   for (const model of getCatalogModelsForProvider(providers, providerId)) {
     for (const effort of model.supported_efforts) {
       pushUnique(effort);
-    }
-  }
-  for (const provider of providers) {
-    for (const model of provider.catalog_models) {
-      for (const effort of model.supported_efforts) {
-        pushUnique(effort);
-      }
     }
   }
   if (currentEffort !== undefined && currentEffort !== null) {
@@ -178,12 +176,7 @@ export function matchSupportedEffort(
   if (effort === undefined || effort === null || effort.trim().length === 0) {
     return null;
   }
-  const exact = supported.find((item) => item === effort);
-  if (exact !== undefined) {
-    return exact;
-  }
-  const lower = effort.trim().toLowerCase();
-  return supported.find((item) => item.toLowerCase() === lower) ?? null;
+  return supported.find((item) => item === effort) ?? null;
 }
 
 export function getOutputKindBadgeStyle(
@@ -490,11 +483,11 @@ export function createDefaultAgentUiMetadata(): AgentUiMetadata {
   };
 }
 
-export function parseCliProviderId(raw: string): HarnessId {
+export function parseHarnessId(raw: string): HarnessId {
   return raw.trim();
 }
 
-export function parseEffortLevel(raw: string): EffortId | null {
+export function parseEffortId(raw: string): EffortId | null {
   const trimmed = raw.trim();
   return trimmed.length > 0 ? trimmed : null;
 }

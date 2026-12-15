@@ -157,6 +157,11 @@ function makeInitialProviders(options?: {
           supported_efforts: ['Low', 'Medium', 'High'],
         },
         {
+          id: 'claude-opus-4-6',
+          label: 'Claude Opus 4.6',
+          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
+        },
+        {
           id: 'claude-haiku-3-5',
           label: 'Claude Haiku 3.5',
           supported_efforts: [],
@@ -174,7 +179,7 @@ function makeInitialProviders(options?: {
         {
           id: 'gpt-5.4',
           label: 'GPT-5.4',
-          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
+          supported_efforts: ['Low', 'Medium', 'High', 'xhigh'],
         },
       ],
     },

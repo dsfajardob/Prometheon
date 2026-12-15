@@ -429,18 +429,12 @@ export function validateAgentDraft(
           errors['runtime.effort'] =
             `Model "${trimmedModel}" does not support effort levels.`;
         }
-      } else if (draft.effort !== null) {
-        const requestedEffort = draft.effort;
-        if (
-          !supportedEfforts.some(
-            (item) =>
-              item === requestedEffort ||
-              item.toLowerCase() === requestedEffort.toLowerCase(),
-          )
-        ) {
-          errors['runtime.effort'] =
-            `Model "${trimmedModel}" does not support effort "${requestedEffort}". Supported: ${supportedEfforts.join(', ')}.`;
-        }
+      } else if (
+        draft.effort !== null &&
+        !supportedEfforts.includes(draft.effort)
+      ) {
+        errors['runtime.effort'] =
+          `Model "${trimmedModel}" does not support effort "${draft.effort}". Supported: ${supportedEfforts.join(', ')}.`;
       }
     }
   }
