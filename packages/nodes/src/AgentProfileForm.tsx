@@ -10,11 +10,10 @@ import type {
   AgentRuntimeConfig,
   AgentUiMetadata,
   CreateAgentProfileRequest,
-  DetectedProvider,
   EffortId,
-  HarnessClassDescriptor,
   HarnessCommandReport,
   HarnessId,
+  HarnessOverview,
   OutputContract,
   OutputKind,
   PlanQuotaWindow,
@@ -55,10 +54,10 @@ import {
   AGENT_ICON_GLYPHS,
   buildPreviewAgentConfigJson,
   createDefaultAgentUiMetadata,
+  findHarnessOverview,
   formatEffortLabel,
   getAgentCategoryMeta,
   getAgentIconColorMeta,
-  getAllProviderEntries,
   getAvailableEffortsForProvider,
   getCatalogModelsForProvider,
   getDefaultProviderBinaryName,
@@ -70,6 +69,7 @@ import {
   parseDelimitedList,
   parseEffortId,
   parseHarnessId,
+  pickDefaultHarnessModel,
   resolveProviderDisplayName,
 } from './agentHelpers';
 import { joinClassNames } from './classNames';
@@ -182,7 +182,7 @@ export interface AgentFormValues {
 export interface AgentProfileFormProps {
   readonly initialAgent?: AgentProfile | null | undefined;
   readonly projectId?: ProjectId | null | undefined;
-  readonly providers: readonly DetectedProvider[];
+  readonly harnesses: readonly HarnessOverview[];
   readonly existingAgents: readonly AgentProfile[];
   readonly templateAgents?: readonly AgentProfile[] | undefined;
   readonly serverErrors?: Readonly<Record<string, string>> | undefined;
@@ -200,7 +200,6 @@ export interface AgentProfileFormProps {
       ) => Promise<HarnessCommandReport>)
     | undefined;
   readonly configDocument?: AgentConfigFileDocument | null | undefined;
-  readonly harnessDescriptors?: readonly HarnessClassDescriptor[] | undefined;
   readonly availableFallbackModels?: readonly string[] | undefined;
   readonly librarySkills?: readonly AgentNamedItem[] | undefined;
   readonly mcpServers?: readonly AgentNamedItem[] | undefined;
@@ -278,11 +277,9 @@ function renderSamplePrompt(template: string): string {
 function createInitialFormValues(
   initialAgent: AgentProfile | null | undefined,
   projectId: ProjectId | null | undefined,
-  providers: readonly DetectedProvider[],
-  harnessDescriptors?: readonly HarnessClassDescriptor[],
+  harnesses: readonly HarnessOverview[],
 ): AgentFormValues {
-  const allProviders = getAllProviderEntries(providers, harnessDescriptors);
-  const firstInstalled = allProviders.find((entry) => entry.installed);
+  const firstInstalled = harnesses.find((entry) => entry.detection.installed);
   const hasProjectContext =
     projectId !== undefined &&
     projectId !== null &&
@@ -292,10 +289,10 @@ function createInitialFormValues(
 
   if (initialAgent === undefined || initialAgent === null) {
     const initialProvider: HarnessId =
-      firstInstalled !== undefined ? firstInstalled.id : '';
+      firstInstalled !== undefined ? firstInstalled.descriptor.harness_id : '';
     const firstModel =
-      initialProvider !== ''
-        ? getCatalogModelsForProvider(providers, initialProvider)[0]
+      firstInstalled !== undefined
+        ? pickDefaultHarnessModel(firstInstalled.descriptor)
         : undefined;
 
     return {
@@ -342,7 +339,7 @@ function createInitialFormValues(
   let customEnabled = false;
   let customApprovedHash: string | null = null;
   let provider: HarnessId =
-    firstInstalled !== undefined ? firstInstalled.id : '';
+    firstInstalled !== undefined ? firstInstalled.descriptor.harness_id : '';
   let isCustomModel = false;
   let catalogModelId = '';
   let customModel = '';
@@ -356,7 +353,7 @@ function createInitialFormValues(
     case 'cli_harness': {
       agentKind = 'cli_harness';
       provider = runtime.provider;
-      const models = getCatalogModelsForProvider(providers, runtime.provider);
+      const models = getCatalogModelsForProvider(harnesses, runtime.provider);
       const matchedCatalog = models.find((item) => item.id === runtime.model);
       if (matchedCatalog !== undefined) {
         isCustomModel = false;
@@ -386,8 +383,8 @@ function createInitialFormValues(
       customEnabled = runtime.enabled;
       customApprovedHash = runtime.approved_hash ?? null;
       const firstModel =
-        provider !== ''
-          ? getCatalogModelsForProvider(providers, provider)[0]
+        firstInstalled !== undefined
+          ? pickDefaultHarnessModel(firstInstalled.descriptor)
           : undefined;
       isCustomModel = firstModel === undefined;
       catalogModelId = firstModel !== undefined ? firstModel.id : '';
@@ -498,7 +495,7 @@ function getEffectiveModel(values: AgentFormValues): string {
 function validateFormValues(
   values: AgentFormValues,
   effectiveProjectId: ProjectId | null,
-  providers: readonly DetectedProvider[],
+  harnesses: readonly HarnessOverview[],
   existingAgents: readonly AgentProfile[],
   editingAgentId: AgentId | undefined,
 ): Record<string, string> {
@@ -533,8 +530,8 @@ function validateFormValues(
     if (values.provider === '') {
       errors['runtime.provider'] = 'Select an installed CLI provider.';
     } else {
-      const detected = providers.find((item) => item.id === values.provider);
-      if (detected === undefined || !detected.installed) {
+      const detected = findHarnessOverview(harnesses, values.provider);
+      if (detected === undefined || !detected.detection.installed) {
         errors['runtime.provider'] =
           'Selected CLI provider is not installed on this machine.';
       }
@@ -545,7 +542,7 @@ function validateFormValues(
       errors['runtime.model'] = 'Model name is required.';
     } else if (values.provider !== '') {
       const supportedEfforts = getSupportedEffortsForModel(
-        providers,
+        harnesses,
         values.provider,
         trimmedModel,
       );
@@ -557,7 +554,7 @@ function validateFormValues(
           }
         } else if (
           values.effort !== null &&
-          !supportedEfforts.includes(values.effort)
+          matchSupportedEffort(supportedEfforts, values.effort) === null
         ) {
           errors['runtime.effort'] =
             `Model "${trimmedModel}" does not support effort "${values.effort}". Supported: ${supportedEfforts.join(', ')}.`;
@@ -812,7 +809,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const {
     initialAgent,
     projectId,
-    providers,
+    harnesses,
     existingAgents,
     templateAgents,
     serverErrors,
@@ -823,7 +820,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     onDelete,
     onExecuteHarnessCommand,
     configDocument,
-    harnessDescriptors,
     availableFallbackModels,
     librarySkills = [],
     mcpServers = [],
@@ -842,11 +838,10 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     : `create:${projectId ?? '__global__'}`;
 
   const [lastTrackedKey, setLastTrackedKey] = useState<string>(trackedKey);
-  const [hadProvidersOnInit, setHadProvidersOnInit] = useState<boolean>(
-    providers.length > 0,
-  );
+  const [lastHarnesses, setLastHarnesses] =
+    useState<readonly HarnessOverview[]>(harnesses);
   const [values, setValues] = useState<AgentFormValues>(() =>
-    createInitialFormValues(initialAgent, projectId, providers),
+    createInitialFormValues(initialAgent, projectId, harnesses),
   );
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
 
@@ -898,8 +893,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
   if (lastTrackedKey !== trackedKey) {
     setLastTrackedKey(trackedKey);
-    setHadProvidersOnInit(providers.length > 0);
-    setValues(createInitialFormValues(initialAgent, projectId, providers));
+    setLastHarnesses(harnesses);
+    setValues(createInitialFormValues(initialAgent, projectId, harnesses));
     setLocalErrors({});
     setIsPicturePickerOpen(false);
     setIsAddingFallback(false);
@@ -911,13 +906,10 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     setRunningHarnessCmd(null);
     setHarnessCommandOutput(null);
     setHarnessCommandError(null);
-  } else if (!hadProvidersOnInit && providers.length > 0) {
-    setHadProvidersOnInit(true);
+  } else if (lastHarnesses !== harnesses) {
+    setLastHarnesses(harnesses);
     if (isEditing && values.provider !== '' && values.isCustomModel) {
-      const loadedModels = getCatalogModelsForProvider(
-        providers,
-        values.provider,
-      );
+      const loadedModels = getCatalogModelsForProvider(harnesses, values.provider);
       const matchedCatalog = loadedModels.find(
         (item) => item.id === values.customModel.trim(),
       );
@@ -932,19 +924,22 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     }
   }
 
-  // If providers finish loading after mount on a fresh create form with no provider selected yet,
-  // auto-select the first installed provider and its first catalog model.
-  const allProviders = getAllProviderEntries(providers, harnessDescriptors);
-  const firstInstalledProvider = allProviders.find((item) => item.installed);
+  // If harnesses finish loading after mount on a fresh create form with no provider selected yet,
+  // auto-select the first installed harness and its default catalog model.
+  const firstInstalledHarness = harnesses.find(
+    (item) => item.detection.installed,
+  );
   if (
     !isEditing &&
     values.provider === '' &&
-    firstInstalledProvider !== undefined
+    firstInstalledHarness !== undefined
   ) {
-    const firstModel = firstInstalledProvider.catalog_models[0];
+    const firstModel = pickDefaultHarnessModel(
+      firstInstalledHarness.descriptor,
+    );
     setValues((prev) => ({
       ...prev,
-      provider: firstInstalledProvider.id,
+      provider: firstInstalledHarness.descriptor.harness_id,
       isCustomModel: firstModel === undefined,
       catalogModelId: firstModel !== undefined ? firstModel.id : '',
       effort: null,
@@ -993,23 +988,28 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     }
   }
 
-  const providerOptions: readonly NativeSelectOption[] = allProviders.map(
-    (provider) => ({
-      value: provider.id,
-      label: provider.installed
-        ? provider.version !== undefined &&
-          provider.version !== null &&
-          provider.version.trim().length > 0
-          ? `${provider.display_name} (${provider.version.trim()})`
-          : provider.display_name
-        : `${provider.display_name} (Not installed)`,
-      disabled: !provider.installed,
-    }),
+  const providerOptions: readonly NativeSelectOption[] = harnesses.map(
+    (entry) => {
+      const name =
+        entry.descriptor.display_name.trim().length > 0
+          ? entry.descriptor.display_name
+          : entry.descriptor.harness_id;
+      const version = entry.detection.version?.trim() ?? '';
+      return {
+        value: entry.descriptor.harness_id,
+        label: entry.detection.installed
+          ? version.length > 0
+            ? `${name} (${version})`
+            : name
+          : `${name} (Not installed)`,
+        disabled: !entry.detection.installed,
+      };
+    },
   );
 
   const catalogModels =
     values.provider !== ''
-      ? getCatalogModelsForProvider(providers, values.provider)
+      ? getCatalogModelsForProvider(harnesses, values.provider)
       : [];
 
   const modelOptions: readonly NativeSelectOption[] = [
@@ -1033,14 +1033,18 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const effectiveModel = getEffectiveModel(values);
   const catalogSupportedEfforts =
     values.provider !== ''
-      ? getSupportedEffortsForModel(providers, values.provider, effectiveModel)
+      ? getSupportedEffortsForModel(
+          harnesses,
+          values.provider,
+          effectiveModel,
+        )
       : null;
 
   const effortNotSupportedByCatalog =
     catalogSupportedEfforts !== null && catalogSupportedEfforts.length === 0;
 
   const customModelEfforts = getAvailableEffortsForProvider(
-    providers,
+    harnesses,
     values.provider,
     values.effort,
   );
@@ -1088,19 +1092,22 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
   function handleProviderChange(raw: string): void {
     const nextProvider = parseHarnessId(raw);
-    const nextModels =
+    const nextHarness =
       nextProvider !== ''
-        ? getCatalogModelsForProvider(providers, nextProvider)
-        : [];
-    const firstModel = nextModels[0];
+        ? findHarnessOverview(harnesses, nextProvider)
+        : undefined;
+    const firstModel =
+      nextHarness !== undefined
+        ? pickDefaultHarnessModel(nextHarness.descriptor)
+        : undefined;
 
     setValues((prev) => {
       let nextEffort = prev.effort;
       if (firstModel !== undefined) {
         nextEffort =
-          firstModel.supported_efforts.length === 0
+          firstModel.efforts.length === 0
             ? null
-            : matchSupportedEffort(firstModel.supported_efforts, nextEffort);
+            : matchSupportedEffort(firstModel.efforts, nextEffort);
       }
 
       return {
@@ -1130,7 +1137,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     setValues((prev) => {
       const supported =
         prev.provider !== ''
-          ? getSupportedEffortsForModel(providers, prev.provider, raw)
+          ? getSupportedEffortsForModel(harnesses, prev.provider, raw)
           : null;
       let nextEffort = prev.effort;
       if (supported !== null) {
@@ -1154,7 +1161,11 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     setValues((prev) => {
       const supported =
         prev.provider !== ''
-          ? getSupportedEffortsForModel(providers, prev.provider, nextCustom)
+          ? getSupportedEffortsForModel(
+              harnesses,
+              prev.provider,
+              nextCustom,
+            )
           : null;
       let nextEffort = prev.effort;
       if (supported !== null) {
@@ -1256,7 +1267,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     const errs = validateFormValues(
       normalizedValues,
       effectiveProjectId,
-      providers,
+      harnesses,
       existingAgents,
       isEditing ? initialAgent.id : undefined,
     );
@@ -1280,7 +1291,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
     const runtimeLabel =
       values.agentKind === 'cli_harness' && values.provider !== ''
-        ? `${resolveProviderDisplayName(providers, values.provider)} · ${getEffectiveModel(values).trim()}`
+        ? `${resolveProviderDisplayName(harnesses, values.provider)} · ${getEffectiveModel(values).trim()}`
         : `Custom (${values.customRecognizedFramework})`;
     setTestResult({
       ok: true,
@@ -1302,7 +1313,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     const validationErrors = validateFormValues(
       normalizedValues,
       effectiveProjectId,
-      providers,
+      harnesses,
       existingAgents,
       isEditing ? initialAgent.id : undefined,
     );
@@ -1346,7 +1357,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const iconColorMeta = getAgentIconColorMeta(values.iconColor);
   const providerDisplayName =
     values.provider !== ''
-      ? resolveProviderDisplayName(providers, values.provider)
+      ? resolveProviderDisplayName(harnesses, values.provider)
       : 'Selected Provider';
 
   const quotaWindowsToRender: readonly PlanQuotaWindow[] = values.quotaWindows;
@@ -1379,20 +1390,30 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     initialAgent?.ui_meta?.backing_kind ??
     'ConfigFile';
 
+  const selectedHarness =
+    activeProvider !== null
+      ? findHarnessOverview(harnesses, activeProvider)
+      : undefined;
+
+  const selectedInstallHint: string | null =
+    selectedHarness !== undefined &&
+    !selectedHarness.detection.installed &&
+    selectedHarness.descriptor.install_hint !== undefined &&
+    selectedHarness.descriptor.install_hint !== null &&
+    selectedHarness.descriptor.install_hint.trim().length > 0
+      ? selectedHarness.descriptor.install_hint.trim()
+      : null;
+
   const resolvedHarnessClass: string | null =
     activeProvider !== null
       ? (configDocument?.harness_class ??
         initialAgent?.ui_meta?.harness_class ??
-        getHarnessClassNameForProvider(activeProvider, harnessDescriptors))
+        getHarnessClassNameForProvider(activeProvider, harnesses))
       : null;
 
   const resolvedBinaryName: string | null =
     activeProvider !== null
-      ? getDefaultProviderBinaryName(
-          activeProvider,
-          providers,
-          harnessDescriptors,
-        )
+      ? getDefaultProviderBinaryName(activeProvider, harnesses)
       : null;
 
   const resolvedConfigPath: string =
@@ -1400,11 +1421,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     initialAgent?.ui_meta?.config_file_path ??
     (isEditing ? `agents/${initialAgent.id}.json` : 'agents/draft-agent.json');
 
-  const personalizedCommands =
-    activeProvider !== null
-      ? (harnessDescriptors?.find((desc) => desc.provider === activeProvider)
-          ?.commands ?? [])
-      : [];
+  const personalizedCommands = selectedHarness?.descriptor.commands ?? [];
 
   async function handleRunPersonalizedCommand(command: string): Promise<void> {
     if (
@@ -1446,8 +1463,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
               effectiveProjectId,
               resolvedEffortValue,
             ),
-            providers,
-            harnessDescriptors,
+            harnesses,
           )
         : '';
 
@@ -2127,7 +2143,11 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
               value={values.provider}
               placeholder="Select an installed CLI provider"
               options={providerOptions}
-              hint="Inherits active host CLI login — no API keys stored."
+              hint={
+                selectedInstallHint !== null
+                  ? `Inherits active host CLI login — no API keys stored. Install: ${selectedInstallHint}`
+                  : 'Inherits active host CLI login — no API keys stored.'
+              }
               error={providerError}
               onChange={handleProviderChange}
             />

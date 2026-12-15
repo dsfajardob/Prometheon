@@ -318,6 +318,13 @@ pub struct HarnessDetection {
     pub login: LoginState,
 }
 
+/// One harness's descriptor paired with its detected state on this computer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct HarnessOverview {
+    pub descriptor: HarnessDescriptor,
+    pub detection: HarnessDetection,
+}
+
 /// Result of a harness's sign-in probe.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]

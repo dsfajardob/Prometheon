@@ -16,6 +16,7 @@ import type {
   CreateAgentProfileRequest,
   DetectedProvider,
   FlowTemplateId,
+  HarnessOverview,
   LinkedFolder,
   Project,
   ProjectFlowView,
@@ -109,6 +110,48 @@ function makeProviders(): readonly DetectedProvider[] {
       catalog_models: [],
     },
   ];
+}
+
+function makeHarnesses(): readonly HarnessOverview[] {
+  return makeProviders().map((p) => ({
+    descriptor: {
+      harness_id: p.id,
+      harness_class: `${p.id}Harness`,
+      display_name: p.display_name,
+      binary_name: p.binary_name,
+      capabilities: {
+        structured_stream: true,
+        system_prompt: true,
+        resume: false,
+        fork: false,
+        reasoning_stream: false,
+        mcp: false,
+        sub_agents: false,
+        plan_windows: false,
+        list_models: false,
+        asset_generation: false,
+      },
+      commands: [],
+      models: p.catalog_models.map((m) => ({
+        id: m.id,
+        label: m.label,
+        efforts: m.supported_efforts,
+        context_window: null,
+        max_output_tokens: null,
+        price: null,
+      })),
+      default_model: p.catalog_models[0]?.id ?? null,
+      install_hint: p.installed ? null : `Install ${p.binary_name}`,
+      checked_versions: null,
+    },
+    detection: {
+      harness_id: p.id,
+      installed: p.installed,
+      version: p.version ?? null,
+      resolved_path: p.resolved_path ?? null,
+      login: 'unknown',
+    },
+  }));
 }
 
 function makeProject(overrides: Partial<Project> = {}): Project {
@@ -777,7 +820,7 @@ describe('AgentsTab', () => {
   });
 
   it('renders detected host CLI pills, triggers Refresh CLIs, displays CLI Missing badge, filters scopes, creates via drawer with zero credentials, and surfaces 409 agent_in_use on delete', async () => {
-    const providers = makeProviders();
+    const harnesses = makeHarnesses();
     const globalInstalledAgent = makeAgent({
       id: 'agt_global_ok',
       project_id: null,
@@ -822,8 +865,8 @@ describe('AgentsTab', () => {
     });
 
     const onRefreshProviders = vi
-      .fn<() => Promise<readonly DetectedProvider[]>>()
-      .mockResolvedValue(providers);
+      .fn<() => Promise<void>>()
+      .mockResolvedValue(undefined);
     const onCreateAgent = vi
       .fn<(req: CreateAgentProfileRequest) => Promise<AgentProfile | null>>()
       .mockRejectedValueOnce(
@@ -880,7 +923,7 @@ describe('AgentsTab', () => {
         projectId="prj_01J_WORK"
         projectName="Prometheon App"
         agents={[globalInstalledAgent, projectMissingCliAgent]}
-        providers={providers}
+        harnesses={harnesses}
         onRefreshProviders={onRefreshProviders}
         onCreateAgent={onCreateAgent}
         onUpdateAgent={onUpdateAgent}
@@ -1009,7 +1052,7 @@ describe('AgentsTab', () => {
   });
 
   it('reuses AgentsTab cleanly in Global Agent Library mode (projectId === null)', () => {
-    const providers = makeProviders();
+    const harnesses = makeHarnesses();
     const globalAgent = makeAgent({ id: 'agt_g1', project_id: null });
     const projectOnlyAgent = makeAgent({
       id: 'agt_p1',
@@ -1021,7 +1064,7 @@ describe('AgentsTab', () => {
       <AgentsTab
         projectId={null}
         agents={[globalAgent, projectOnlyAgent]}
-        providers={providers}
+        harnesses={harnesses}
         onRefreshProviders={vi.fn()}
         onCreateAgent={vi.fn().mockResolvedValue(null)}
         onUpdateAgent={vi.fn().mockResolvedValue(null)}
