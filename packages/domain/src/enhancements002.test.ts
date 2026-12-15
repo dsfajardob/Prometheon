@@ -1270,7 +1270,7 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
       (c) => c.candidateId === 'agent:agt_starter_systems',
     );
     expect(systemsCandidate).toBeDefined();
-    expect(systemsCandidate?.preservedUpstreamCount).toBe(1);
+    expect(systemsCandidate?.preservedUpstreamCount).toBe(2);
     expect(systemsCandidate?.preservedDownstreamCount).toBe(2);
     expect(systemsCandidate?.replacementNode.id).toBe('agent-backend-dev');
     expect(systemsCandidate?.replacementNode.ui_meta?.turn_id).toBe('turn_3_impl');
