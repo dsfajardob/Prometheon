@@ -128,7 +128,7 @@ export function parseStoredProjects(
   return validProjects;
 }
 
-export function getStorage(): Storage | null {
+export function getLocalStorage(): Storage | null {
   try {
     const storage = globalThis.localStorage;
     if (
@@ -147,7 +147,7 @@ export function getStorage(): Storage | null {
 }
 
 function hydrateProjectsFromStorage(): readonly ProjectEntry[] {
-  const storage = getStorage();
+  const storage = getLocalStorage();
   if (storage === null) {
     return [];
   }
@@ -159,7 +159,7 @@ function hydrateProjectsFromStorage(): readonly ProjectEntry[] {
 }
 
 function persistProjectsToStorage(projects: readonly ProjectEntry[]): void {
-  const storage = getStorage();
+  const storage = getLocalStorage();
   if (storage === null) {
     return;
   }
@@ -171,7 +171,7 @@ function persistProjectsToStorage(projects: readonly ProjectEntry[]): void {
 }
 
 function clearProjectsStorage(): void {
-  const storage = getStorage();
+  const storage = getLocalStorage();
   if (storage === null) {
     return;
   }

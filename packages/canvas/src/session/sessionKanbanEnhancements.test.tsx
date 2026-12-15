@@ -17,13 +17,17 @@ import type {
   OutputContract,
   Project,
   Session,
+  SessionTemplateConfigFile,
+  SessionTemplateDocument,
   SessionViewTab,
 } from '@prometheon/contracts';
 import {
+  createSpec003ApiClient,
   createStarterAgents,
   defaultDefinitionRegistry,
   useSessionStore,
 } from '@prometheon/domain';
+import type { Spec003ApiClient } from '@prometheon/domain';
 import { NewSessionModal, SessionWorkspace } from './index';
 
 const NOW_MS = 1_765_000_000_000;
@@ -929,5 +933,118 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
     expect(created?.yolo_enabled).toBe(true);
     expect(created?.turns).toHaveLength(2);
     expect(created?.turns[0]?.output_spec.expected_kind).toBe('Cards');
+  });
+
+  it('reads session templates from the daemon client rather than the bundle and sends imported templates to the daemon', async () => {
+    const project = makeProject();
+    const daemonTemplateConfig: SessionTemplateConfigFile = {
+      schema_version: 1,
+      template_id: 'tpl_daemon_only',
+      name: 'Daemon Exclusive Template',
+      description: 'Served live by daemon',
+      flow_id: null,
+      delivery_policy: 'Manual',
+      commit_author_mode: 'KeepAgentName',
+      yolo_default: false,
+      turns: [
+        {
+          id: 'trn_d1',
+          order_index: 1,
+          round: 1,
+          title: 'Daemon Turn',
+          requires: 'Brief',
+          output_spec: { requirement: 'Optional', expected_kind: 'Text', description: 'Notes' },
+          human_gate: false,
+          loop_label: null,
+          agent_ids: [],
+        },
+      ],
+    };
+    const daemonTemplate: SessionTemplateDocument = {
+      template_id: daemonTemplateConfig.template_id,
+      file_path: 'session-templates/tpl_daemon_only.json',
+      has_cards_contract: false,
+      config: daemonTemplateConfig,
+      raw_json: JSON.stringify(daemonTemplateConfig),
+    };
+    const importSpy = vi
+      .fn<(config: SessionTemplateConfigFile) => Promise<SessionTemplateDocument>>()
+      .mockImplementation((config) =>
+        Promise.resolve({
+          template_id: config.template_id,
+          file_path: `session-templates/${config.template_id}.json`,
+          has_cards_contract: false,
+          config,
+          raw_json: JSON.stringify(config),
+        }),
+      );
+    const daemonClient: Spec003ApiClient = {
+      ...createSpec003ApiClient('http://127.0.0.1:4310'),
+      listSessionTemplates: vi.fn<() => Promise<SessionTemplateDocument[]>>().mockResolvedValue([daemonTemplate]),
+      importSessionTemplate: importSpy,
+    };
+
+    render(
+      <NewSessionModal
+        isOpen
+        projects={[project]}
+        defaultProjectId={project.id}
+        agents={[]}
+        spec003Client={daemonClient}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />,
+    );
+
+    const select = screen.getByTestId('new-session-template-select');
+    await waitFor(() => {
+      expect(select.textContent).toContain('Daemon Exclusive Template');
+    });
+    expect(select.textContent).not.toContain('Software Factory Session');
+
+    const importedConfig: SessionTemplateConfigFile = {
+      ...daemonTemplateConfig,
+      template_id: 'tpl_imported_live',
+      name: 'Live Imported Template',
+    };
+    fireEvent.click(screen.getByTestId('new-session-import-template-toggle'));
+    fireEvent.change(screen.getByTestId('new-session-import-template-input'), {
+      target: { value: JSON.stringify(importedConfig) },
+    });
+    fireEvent.click(screen.getByTestId('new-session-import-template-submit'));
+
+    await waitFor(() => {
+      expect(importSpy).toHaveBeenCalledWith(importedConfig);
+      expect(select.textContent).toContain('Live Imported Template');
+    });
+
+    cleanup();
+
+    // When the daemon fails to load session templates, show the error and do not fall back to the bundle.
+    const failingClient: Spec003ApiClient = {
+      ...createSpec003ApiClient('http://127.0.0.1:4310'),
+      listSessionTemplates: vi
+        .fn<() => Promise<SessionTemplateDocument[]>>()
+        .mockRejectedValue(new TypeError('session templates offline')),
+    };
+    render(
+      <NewSessionModal
+        isOpen
+        projects={[project]}
+        defaultProjectId={project.id}
+        agents={[]}
+        spec003Client={failingClient}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('new-session-templates-error').textContent).toContain(
+        'session templates offline',
+      );
+    });
+    expect(
+      screen.getByTestId('new-session-template-select').textContent,
+    ).not.toContain('Software Factory Session');
   });
 });

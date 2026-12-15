@@ -124,12 +124,7 @@ function getNodeKindBadgeInfo(
       }
       const described = describeNodeAgent(node, rosterAgents);
       return {
-        label:
-          described.state === 'resolved'
-            ? (described.role ?? described.agentName)
-            : described.state === 'unknown' && described.agentId !== null
-              ? `${described.agentName} · ${described.agentId}`
-              : described.agentName,
+        label: described.subtitle,
         className: 'bg-secondary text-secondary-foreground',
       };
     }

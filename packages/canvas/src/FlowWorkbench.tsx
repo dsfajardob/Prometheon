@@ -29,11 +29,8 @@ import {
   createHarnessConfigApiClient,
   createSpec002ApiClient,
   createSpec003ApiClient,
-  createStarterAgents,
-  defaultDefinitionRegistry,
   formatValidationError,
   instantiateFlowFromTemplate,
-  listBuiltInFlowGraphTemplates,
   selectActiveProject,
   turnRoundFlowEngine,
   useAgentRosterStore,
@@ -109,31 +106,6 @@ function normalizeLoadedFlowLayout(graph: FlowGraph): FlowGraph {
     return turnRoundFlowEngine.autoLayoutFlowGraph(withAnchors);
   }
   return withAnchors;
-}
-
-function normalizeLoadedTemplates(
-  remoteTemplates: readonly FlowGraph[],
-): readonly FlowGraph[] {
-  const builtInsById = new Map<string, FlowGraph>(
-    listBuiltInFlowGraphTemplates().map((tpl) => [tpl.id, tpl]),
-  );
-  return remoteTemplates.map((remote) => {
-    const builtIn = builtInsById.get(remote.id);
-    if (builtIn !== undefined) {
-      const hasLegacyRounds = (remote.ui_meta?.rounds?.length ?? 0) > 0;
-      const hasStepOutputs =
-        remote.ui_meta?.turns.some(
-          (turn) =>
-            turn.output_name !== undefined &&
-            turn.output_name !== null &&
-            turn.output_name.trim().length > 0,
-        ) ?? false;
-      if (hasLegacyRounds || !hasStepOutputs) {
-        return builtIn;
-      }
-    }
-    return normalizeLoadedFlowLayout(remote);
-  });
 }
 
 export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
@@ -224,9 +196,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const [deletedFlowIds, setDeletedFlowIds] = useState<ReadonlySet<FlowId>>(
     () => new Set<FlowId>(),
   );
-  const [flowTemplates, setFlowTemplates] = useState<readonly FlowGraph[]>(() =>
-    listBuiltInFlowGraphTemplates(),
-  );
+  const [flowTemplates, setFlowTemplates] = useState<readonly FlowGraph[]>([]);
   const [savedFlows, setSavedFlows] = useState<readonly FlowSummary[]>([]);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isStartingRun, setIsStartingRun] = useState<boolean>(false);
@@ -313,12 +283,17 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     void resolvedHarnessClient
       .listFlowGraphTemplates()
       .then((templates) => {
-        if (!cancelled && templates.length > 0) {
-          setFlowTemplates(normalizeLoadedTemplates(templates));
+        if (!cancelled) {
+          setFlowTemplates(templates.map(normalizeLoadedFlowLayout));
         }
       })
-      .catch((): void => {
-        // Keep built-in fallback templates when daemon is offline.
+      .catch((err: unknown): void => {
+        if (!cancelled) {
+          setFlowTemplates([]);
+          setApiErrors(
+            formatApiErrorMessages(err, 'Failed to load flow templates.'),
+          );
+        }
       });
     return (): void => {
       cancelled = true;
@@ -421,21 +396,18 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         ) {
           try {
             const seeded = await resolvedHarnessClient.seedDefaultAgents();
-            if (seeded.length > 0) {
-              useAgentRosterStore.setState({
-                agents: seeded,
-                errorMessage: null,
-                fieldErrors: {},
-              });
-              return;
-            }
-          } catch {
-            // Offline daemon fallback: seed 14 pre-configured agents locally.
-          }
-          if (useAgentRosterStore.getState().agents.length === 0) {
             useAgentRosterStore.setState({
-              agents: [...createStarterAgents()],
+              agents: seeded,
               errorMessage: null,
+              fieldErrors: {},
+            });
+          } catch (err: unknown) {
+            const message =
+              err instanceof Error && err.message.trim().length > 0
+                ? err.message
+                : 'Failed to load starter agents.';
+            useAgentRosterStore.setState({
+              errorMessage: message,
               fieldErrors: {},
             });
           }
@@ -858,45 +830,48 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [attachRunStream, resolvedSpec002Client],
   );
 
-  const handleSave = useCallback((): void => {
+  const saveCurrentFlow = useCallback(async (): Promise<FlowGraph | null> => {
     const graph = useFlowGraphStore.getState().toFlowGraph();
     const previouslySelected = useFlowGraphStore.getState().selectedNodeId;
     setIsSaving(true);
     setApiErrors([]);
-    void resolvedApiClient
-      .saveFlow(graph)
-      .then((saved) => {
-        loadFlow(saved);
-        setCreatedFlows((prev) =>
-          prev.some((item) => item.id === saved.id)
-            ? prev.map((item) => (item.id === saved.id ? saved : item))
-            : prev,
-        );
-        if (
-          previouslySelected !== null &&
-          saved.nodes.some((node) => node.id === previouslySelected)
-        ) {
-          selectNode(previouslySelected);
-        }
-        return resolvedApiClient
-          .listFlows()
-          .then((flows) => {
-            setSavedFlows(flows);
-          })
-          .catch((): void => {
-            // Save succeeded; ignore optional list refresh errors.
-          });
-      })
-      .catch((err: unknown) => {
-        setApiErrors(formatApiErrorMessages(err, 'Failed to save flow.'));
-      })
-      .finally(() => {
-        setIsSaving(false);
-      });
+    try {
+      const saved = await resolvedApiClient.saveFlow(graph);
+      loadFlow(saved);
+      setCreatedFlows((prev) =>
+        prev.some((item) => item.id === saved.id)
+          ? prev.map((item) => (item.id === saved.id ? saved : item))
+          : prev,
+      );
+      if (
+        previouslySelected !== null &&
+        saved.nodes.some((node) => node.id === previouslySelected)
+      ) {
+        selectNode(previouslySelected);
+      }
+      void resolvedApiClient
+        .listFlows()
+        .then((flows) => {
+          setSavedFlows(flows);
+        })
+        .catch((): void => {
+          // Save succeeded; ignore optional list refresh errors.
+        });
+      return saved;
+    } catch (err: unknown) {
+      setApiErrors(formatApiErrorMessages(err, 'Failed to save flow.', graph));
+      return null;
+    } finally {
+      setIsSaving(false);
+    }
   }, [loadFlow, resolvedApiClient, selectNode]);
 
+  const handleSave = useCallback((): void => {
+    void saveCurrentFlow();
+  }, [saveCurrentFlow]);
+
   const handleRun = useCallback(
-    (workspaceRoot?: string): Promise<void> => {
+    async (workspaceRoot?: string): Promise<void> => {
       const graphState = useFlowGraphStore.getState();
       if (graphState.validationErrors.length > 0) {
         const snapshotGraph = graphState.toFlowGraph();
@@ -905,39 +880,44 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             formatValidationError(err, snapshotGraph),
           ),
         );
-        return Promise.resolve();
+        return;
       }
 
-      disconnectRunStream();
       setIsStartingRun(true);
       setApiErrors([]);
 
-      const startPromise =
-        workspaceRoot !== undefined
-          ? resolvedApiClient.startRun(graphState.flowId, {
-              workspace_root: workspaceRoot,
-            })
-          : resolvedApiClient.startRun(graphState.flowId);
+      try {
+        let targetFlowId = graphState.flowId;
+        if (graphState.isDirty) {
+          const saved = await saveCurrentFlow();
+          if (saved === null) {
+            return;
+          }
+          targetFlowId = saved.id;
+        }
 
-      return startPromise
-        .then((started) => {
-          attachRunStream(started);
-        })
-        .catch((err: unknown) => {
-          setApiErrors(
-            formatApiErrorMessages(
-              err,
-              'Failed to start flow run.',
-              graphState.toFlowGraph(),
-            ),
-          );
-          throw err;
-        })
-        .finally(() => {
-          setIsStartingRun(false);
-        });
+        disconnectRunStream();
+        const started =
+          workspaceRoot !== undefined
+            ? await resolvedApiClient.startRun(targetFlowId, {
+                workspace_root: workspaceRoot,
+              })
+            : await resolvedApiClient.startRun(targetFlowId);
+        attachRunStream(started);
+      } catch (err: unknown) {
+        setApiErrors(
+          formatApiErrorMessages(
+            err,
+            'Failed to start flow run.',
+            useFlowGraphStore.getState().toFlowGraph(),
+          ),
+        );
+        throw err;
+      } finally {
+        setIsStartingRun(false);
+      }
     },
-    [attachRunStream, disconnectRunStream, resolvedApiClient],
+    [attachRunStream, disconnectRunStream, resolvedApiClient, saveCurrentFlow],
   );
 
   const handleCancel = useCallback((): void => {
@@ -1006,12 +986,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
   const knownFlows = useMemo<readonly FlowGraph[]>(() => {
     const byId = new Map<FlowId, FlowGraph>();
-    for (const flow of defaultDefinitionRegistry.listFlowTemplates()) {
-      byId.set(flow.id, flow);
-    }
-    for (const flow of defaultDefinitionRegistry.listCreatedFlows()) {
-      byId.set(flow.id, flow);
-    }
     for (const flow of flowTemplates) {
       byId.set(flow.id, flow);
     }
@@ -1115,6 +1089,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   onDuplicateTemplate={handleDuplicateTemplate}
                   onDeleteTemplate={handleDeleteTemplate}
                   onImportFlow={handleImportFlow}
+                  errorMessages={apiErrors}
+                  onDismissErrors={handleDismissBanner}
                 />
               ) : (
                 <DedicatedFlowGraphView
@@ -1182,6 +1158,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             projects={workspaceProjects}
             defaultProjectId={activeBackendProjectId}
             agents={rosterAgents}
+            flows={knownFlows}
             spec003Client={resolvedSpec003Client}
             onClose={(): void => {
               setIsNewSessionModalOpen(false);

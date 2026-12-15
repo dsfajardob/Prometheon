@@ -19,7 +19,7 @@ import {
   endNodePlugin,
   extractQuotaUiProps,
   formatBreakReason,
-  harnessNodePlugin,
+  agentNodePlugin,
   inputNodePlugin,
   loopControllerNodePlugin,
   startNodePlugin,
@@ -308,11 +308,11 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
   });
 
   it('renders HarnessNode card with handles and RolledBack + QuotaStatus.Exhausted telemetry', () => {
-    const node = harnessNodePlugin.createDefaultNode('harness_1', {
+    const node = agentNodePlugin.createDefaultNode('harness_1', {
       x: 300,
       y: 80,
     });
-    const ports = harnessNodePlugin.getPorts(node);
+    const ports = agentNodePlugin.getPorts(node);
 
     expect(ports.inputs).toHaveLength(4);
     expect(ports.outputs).toHaveLength(4);
@@ -337,12 +337,12 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       error: 'Rolled back to iter_2 snapshot after 429 quota exhaustion',
     };
 
-    const HarnessCard = harnessNodePlugin.CardComponent;
+    const HarnessCard = agentNodePlugin.CardComponent;
     const { container } = renderInReactFlow(
       <HarnessCard node={node} selected={false} runtime={runtime} />,
     );
 
-    expect(screen.getByTestId('harness-profile-harness_1').textContent).toBe(
+    expect(screen.getByTestId('agent-node-subtitle-harness_1').textContent).toBe(
       'No agent chosen',
     );
     expect('Agent' in node.kind).toBe(true);
@@ -394,7 +394,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       { kind: 'code', check_command: null },
     );
     const agentNode: FlowNode = {
-      ...harnessNodePlugin.createDefaultNode('agent_edit', {
+      ...agentNodePlugin.createDefaultNode('agent_edit', {
         x: 0,
         y: 0,
       }),
@@ -407,7 +407,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       },
     };
     const onAgentChange = vi.fn<(updated: FlowNode) => void>();
-    const ConfigEditor = harnessNodePlugin.ConfigEditorComponent;
+    const ConfigEditor = agentNodePlugin.ConfigEditorComponent;
 
     expect(ConfigEditor).toBeDefined();
     if (ConfigEditor === undefined) {
@@ -474,8 +474,8 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
   });
 
   it('reads current name, role, and output kind from the roster across live updates, unknown, and bound snapshot cards', () => {
-    const AgentCardComp = harnessNodePlugin.CardComponent;
-    const baseAgent = harnessNodePlugin.createDefaultNode('agent_roster', { x: 0, y: 0 });
+    const AgentCardComp = agentNodePlugin.CardComponent;
+    const baseAgent = agentNodePlugin.createDefaultNode('agent_roster', { x: 0, y: 0 });
     const initialAgent = makeRosterAgent('agt_live', 'Original Name', 'Original Role', { kind: 'code', check_command: null });
     const updatedAgent = makeRosterAgent('agt_live', 'Renamed Architect', 'Principal Systems', { kind: 'verdict' });
     const liveNode: FlowNode = {
@@ -501,9 +501,9 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     expect(screen.getByTestId('node-card-agent_roster').textContent).not.toContain('Original Name');
     expect(screen.getByTestId('agent-node-output-kind').textContent).toBe('Output: Verdict');
 
-    const extraCases: readonly { id: string; label: string; kind: FlowNode['kind']; expectedTitle: string; expectedSubtitle: string; expectedTrailing?: string; forbidden?: string }[] = [
+    const extraCases: readonly { id: string; label: string; kind: FlowNode['kind']; expectedTitle: string; expectedSubtitle: string; forbidden?: string }[] = [
       { id: 'agent_empty_label', label: '', kind: liveNode.kind, expectedTitle: 'Renamed Architect', expectedSubtitle: 'Principal Systems' },
-      { id: 'agent_unknown', label: 'Branch A Worker', kind: { Agent: { agent_id: 'agt_removed_99', overrides: null, output_globs: [] } }, expectedTitle: 'Branch A Worker', expectedSubtitle: 'Unknown agent', expectedTrailing: 'agt_removed_99' },
+      { id: 'agent_unknown', label: 'Branch A Worker', kind: { Agent: { agent_id: 'agt_removed_99', overrides: null, output_globs: [] } }, expectedTitle: 'Branch A Worker', expectedSubtitle: 'Unknown agent agt_removed_99' },
       { id: 'agent_bound', label: 'Worker', kind: { Harness: { cli_bin: '/opt/bin/claude', args_template: ['--print'], prompt_template: 'Run', output_globs: [], agent_id: 'agt_live' } }, expectedTitle: 'Worker', expectedSubtitle: 'Renamed Architect · Principal Systems', forbidden: '/opt/bin/claude' },
     ];
     for (const c of extraCases) {
@@ -514,9 +514,6 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       );
       expect(screen.getByTestId(`node-card-${c.id}`).textContent).toContain(c.expectedTitle);
       expect(screen.getByTestId(`agent-node-subtitle-${c.id}`).textContent).toBe(c.expectedSubtitle);
-      if (c.expectedTrailing !== undefined) {
-        expect(screen.getByTestId(`harness-profile-${c.id}`).textContent).toBe(c.expectedTrailing);
-      }
       if (c.forbidden !== undefined) {
         expect(screen.getByTestId(`node-card-${c.id}`).textContent).not.toContain(c.forbidden);
       }
@@ -815,11 +812,11 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
   });
 
   it('Agent node card renders visible OutputKind badges (Code, Asset, Any, Cards, Verdict, Text) and Turn badge', () => {
-    const baseAgent = harnessNodePlugin.createDefaultNode('agent_card_1', {
+    const baseAgent = agentNodePlugin.createDefaultNode('agent_card_1', {
       x: 100,
       y: 100,
     });
-    const AgentCardComp = harnessNodePlugin.CardComponent;
+    const AgentCardComp = agentNodePlugin.CardComponent;
 
     const cases: Array<{
       readonly contract: OutputContract;
@@ -899,9 +896,9 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
   });
 
   it('Agent ConfigEditor updates Step ID without a legacy OutputKind select', () => {
-    const node = harnessNodePlugin.createDefaultNode('agent_cfg', { x: 0, y: 0 });
+    const node = agentNodePlugin.createDefaultNode('agent_cfg', { x: 0, y: 0 });
     const onChange = vi.fn<(updated: FlowNode) => void>();
-    const ConfigEditor = harnessNodePlugin.ConfigEditorComponent;
+    const ConfigEditor = agentNodePlugin.ConfigEditorComponent;
 
     expect(ConfigEditor).toBeDefined();
     if (ConfigEditor === undefined) {
@@ -1103,12 +1100,12 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
   });
 
   it('renders HarnessNode AutoDecision, LoopRouter, and HumanReview gate_role variants with canonical ports and supports gate_role ConfigEditor updates', () => {
-    const baseNode = harnessNodePlugin.createDefaultNode('gate_agent', {
+    const baseNode = agentNodePlugin.createDefaultNode('gate_agent', {
       x: 200,
       y: 120,
     });
-    const ports = harnessNodePlugin.getPorts(baseNode);
-    const AgentCardComp = harnessNodePlugin.CardComponent;
+    const ports = agentNodePlugin.getPorts(baseNode);
+    const AgentCardComp = agentNodePlugin.CardComponent;
 
     const gateCases: Array<{
       readonly gateRole: FlowGateRole;
@@ -1192,7 +1189,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       unmount();
     }
 
-    const ConfigEditor = harnessNodePlugin.ConfigEditorComponent;
+    const ConfigEditor = agentNodePlugin.ConfigEditorComponent;
     expect(ConfigEditor).toBeDefined();
     if (ConfigEditor === undefined) {
       return;
@@ -1316,11 +1313,11 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
   });
 
   it('renders compact sober matte-carbon cards, diamond AutoDecision gate, and data-agent-id exposure', () => {
-    const baseAgent = harnessNodePlugin.createDefaultNode('agent_sober', {
+    const baseAgent = agentNodePlugin.createDefaultNode('agent_sober', {
       x: 0,
       y: 0,
     });
-    const AgentCardComp = harnessNodePlugin.CardComponent;
+    const AgentCardComp = agentNodePlugin.CardComponent;
 
     const agentWithId: FlowNode = {
       ...baseAgent,

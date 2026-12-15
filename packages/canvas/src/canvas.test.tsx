@@ -23,6 +23,7 @@ import type {
 import {
   FLOW_WORKSPACES_STORAGE_KEY,
   FlowApiError,
+  createHarnessConfigApiClient,
   createSpec003ApiClient,
   detectLoopExecutionGroups,
   findBuiltInFlowGraphTemplate,
@@ -34,6 +35,7 @@ import {
 } from '@prometheon/domain';
 import type {
   FlowApiClient,
+  HarnessConfigApiClient,
   RunEventHandlers,
   Spec003ApiClient,
 } from '@prometheon/domain';
@@ -49,6 +51,7 @@ import { buildFlowCanvasTopology } from './FlowCanvas';
 
 interface MockApiHarness {
   readonly client: FlowApiClient;
+  readonly harnessClient: HarnessConfigApiClient;
   readonly listFlowsMock: ReturnType<typeof vi.fn<() => Promise<FlowSummary[]>>>;
   readonly getFlowMock: ReturnType<typeof vi.fn<(id: string) => Promise<FlowGraph>>>;
   readonly saveFlowMock: ReturnType<
@@ -136,8 +139,15 @@ function createMockApiClient(
     },
   };
 
+  const harnessClient: HarnessConfigApiClient = {
+    ...createHarnessConfigApiClient('http://127.0.0.1:4310'),
+    listFlowGraphTemplates: vi.fn<() => Promise<FlowGraph[]>>().mockResolvedValue([]),
+    seedDefaultAgents: vi.fn().mockResolvedValue([]),
+  };
+
   return {
     client,
+    harnessClient,
     listFlowsMock,
     getFlowMock,
     saveFlowMock,
@@ -241,6 +251,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       <FlowWorkbench
         apiBaseUrl="http://127.0.0.1:4310"
         apiClient={mockApi.client}
+        harnessClient={mockApi.harnessClient}
       />,
     );
     await waitFor(() => {
@@ -337,6 +348,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       <FlowWorkbench
         apiBaseUrl="http://127.0.0.1:4310"
         apiClient={mockApi.client}
+        harnessClient={mockApi.harnessClient}
       />,
     );
     await waitFor(() => {
@@ -451,6 +463,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       <FlowWorkbench
         apiBaseUrl="http://127.0.0.1:4310"
         apiClient={mockApi.client}
+        harnessClient={mockApi.harnessClient}
       />,
     );
     fireEvent.click(screen.getByTestId('nav-item-flows'));
@@ -511,6 +524,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       <FlowWorkbench
         apiBaseUrl="http://127.0.0.1:4310"
         apiClient={mockApi.client}
+        harnessClient={mockApi.harnessClient}
       />,
     );
     fireEvent.click(screen.getByTestId('nav-item-flows'));
@@ -798,6 +812,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       <FlowWorkbench
         apiBaseUrl="http://127.0.0.1:4310"
         apiClient={mockApi.client}
+        harnessClient={mockApi.harnessClient}
       />,
     );
     await waitFor(() => {
@@ -884,6 +899,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       <FlowWorkbench
         apiBaseUrl="http://127.0.0.1:4310"
         apiClient={mockApi.client}
+        harnessClient={mockApi.harnessClient}
       />,
     );
     await waitFor(() => {

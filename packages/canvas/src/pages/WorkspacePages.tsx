@@ -33,7 +33,6 @@ import type {
 import {
   computeLast30DaysOverview,
   computeSessionUsage,
-  defaultDefinitionRegistry,
   describeSessionStand,
   formatBreakReason,
   selectActiveProjectRecord,
@@ -43,6 +42,7 @@ import {
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
+import { getOfflineBundledAgents } from '../offlineDefinitions';
 import type {
   AppPage,
   AttentionResolutionDecision,
@@ -884,7 +884,6 @@ function AgentsPage(props: {
 
   const activeHarnessId = useNavigationStore((state) => state.activeHarnessId);
   const agents = useAgentRosterStore((state) => state.agents);
-  const providers = useAgentRosterStore((state) => state.providers);
   const loadingProviders = useAgentRosterStore(
     (state) => state.loadingProviders,
   );
@@ -893,42 +892,33 @@ function AgentsPage(props: {
   const fieldErrors = useAgentRosterStore((state) => state.fieldErrors);
 
   const handleLoadStarterAgents = async (): Promise<void> => {
-    const starterList = defaultDefinitionRegistry.listAgents();
-    const installedProviders = new Set(
-      providers.filter((item) => item.installed).map((item) => item.id),
-    );
-    let createdCount = 0;
-    for (const preset of starterList) {
-      if (
-        preset.runtime.runtime_kind === 'cli_harness' &&
-        installedProviders.size > 0 &&
-        !installedProviders.has(preset.runtime.provider)
-      ) {
-        continue;
-      }
-      const created = await useAgentRosterStore
-        .getState()
-        .createAgent(spec002Client, {
-          project_id: null,
-          name: preset.name,
-          role: preset.role,
-          avatar_cas_hash: preset.avatar_cas_hash ?? null,
-          runtime: preset.runtime,
-          output_contract: preset.output_contract,
-          budgets: preset.budgets,
-          ui_meta: preset.ui_meta ?? null,
+    if (harnessClient !== undefined) {
+      try {
+        const seeded = await harnessClient.seedDefaultAgents();
+        useAgentRosterStore.setState({
+          agents: seeded,
+          errorMessage: null,
+          fieldErrors: {},
         });
-      if (created !== null) {
-        createdCount += 1;
+      } catch (err: unknown) {
+        const message =
+          err instanceof Error && err.message.trim().length > 0
+            ? err.message
+            : 'Failed to load starter agents.';
+        useAgentRosterStore.setState({
+          errorMessage: message,
+          fieldErrors: {},
+        });
       }
+      return;
     }
-    if (createdCount === 0 && useAgentRosterStore.getState().agents.length === 0) {
-      useAgentRosterStore.setState({
-        agents: [...starterList],
-        errorMessage: null,
-        fieldErrors: {},
-      });
-    }
+
+    const starterList = getOfflineBundledAgents(harnessClient);
+    useAgentRosterStore.setState({
+      agents: [...starterList],
+      errorMessage: null,
+      fieldErrors: {},
+    });
   };
 
   if (activeHarnessId !== null) {
@@ -1006,10 +996,15 @@ const LIBRARY_PACK_CARD =
   'flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-card';
 
 function LibraryPage(props: {
+  readonly harnessClient: HarnessConfigApiClient | undefined;
   readonly onOpenFlows: () => void;
   readonly onOpenNewSession?: (() => void) | undefined;
 }): ReactElement {
-  const agentDefinitions = defaultDefinitionRegistry.listAgents();
+  const rosterAgents = useAgentRosterStore((state) => state.agents);
+  const agentDefinitions =
+    props.harnessClient !== undefined
+      ? rosterAgents
+      : getOfflineBundledAgents(props.harnessClient);
   const cliDefinitionCount = agentDefinitions.filter(
     (agent) => agent.ui_meta?.category === 'Cli',
   ).length;
@@ -1226,6 +1221,7 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
     case 'library':
       return (
         <LibraryPage
+          harnessClient={harnessClient}
           onOpenFlows={onOpenFlows}
           onOpenNewSession={onOpenNewSessionModal}
         />

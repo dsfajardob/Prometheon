@@ -216,9 +216,7 @@ function NodeReplacementPanelBody(
       ? describeNodeAgent(node, rosterAgents)
       : null;
   const currentOutputKind: OutputKind | null =
-    describedAgent !== null &&
-    (describedAgent.state === 'resolved' ||
-      (node.ui_meta?.gate_role ?? null) !== null)
+    describedAgent !== null && describedAgent.outputKindKnown
       ? describedAgent.outputKind
       : null;
   const incidentCounts = useMemo(
