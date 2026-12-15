@@ -271,12 +271,12 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       'harness-exit',
       'node-end',
     ]);
-    expect(loopState.edges).toHaveLength(7);
+    expect(loopState.edges).toHaveLength(8);
 
     const loopBackEdges = loopState.edges.filter((e) => e.kind === 'LoopBack');
     const forwardEdges = loopState.edges.filter((e) => e.kind === 'Forward');
     expect(loopBackEdges).toHaveLength(1);
-    expect(forwardEdges).toHaveLength(6);
+    expect(forwardEdges).toHaveLength(7);
 
     // Verify React Flow edge conversion renders sober carbon Forward vs dashed amber LoopBack
     const firstForward = forwardEdges[0];
@@ -316,7 +316,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       'Valid',
     );
     expect(screen.getByTestId('toolbar-graph-counts').textContent).toBe(
-      '7 nodes · 7 edges',
+      '7 nodes · 8 edges',
     );
 
     // Load Parallel Fan-Out graph

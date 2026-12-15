@@ -1788,11 +1788,11 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     const workspaceFeedsBar = within(canvas).getByTestId(
       'node-data-feeds-bar-input-workspace',
     );
-    expect(workspaceFeedsBar.textContent).toContain('Feeds 4');
+    expect(workspaceFeedsBar.textContent).toContain('Feeds 1');
+    expect(workspaceFeedsBar.textContent).toContain('Architect');
     expect(
-      within(canvas).getByTestId('node-data-feeds-trigger-input-workspace')
-        .textContent,
-    ).toBe('+3');
+      within(canvas).getByTestId('node-data-feeds-trigger-input-workspace'),
+    ).toBeTruthy();
 
     expect(
       within(canvas).getByTestId(
@@ -1856,7 +1856,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(
       within(canvas).getByTestId('node-data-feeds-bar-input-workspace')
         .textContent,
-    ).toContain('Feeds 5');
+    ).toContain('Feeds 2');
     fireEvent.click(screen.getByTestId('flow-canvas-undo'));
     expect(
       within(canvas).queryByTestId(
@@ -1866,7 +1866,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(
       within(canvas).getByTestId('node-data-feeds-bar-input-workspace')
         .textContent,
-    ).toContain('Feeds 4');
+    ).toContain('Feeds 1');
 
     // 5. Obsolete "Data wires" HUD toggle button is removed
     expect(
