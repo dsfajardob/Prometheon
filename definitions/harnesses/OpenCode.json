@@ -38,12 +38,12 @@
     {
       "id": "qwen3.5-4b-agentic-coder-v4-mlx",
       "label": "qwen3.5-4b-agentic-coder-v4-mlx",
-      "efforts": ["low", "medium", "high"]
+      "efforts": []
     },
     {
       "id": "opencode-default",
       "label": "OpenCode Default",
-      "efforts": ["low", "medium", "high"]
+      "efforts": []
     },
     {
       "id": "opencode-fast",

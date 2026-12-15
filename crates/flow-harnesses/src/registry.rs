@@ -466,7 +466,6 @@ mod tests {
             agy.capabilities,
             HarnessCapabilities {
                 structured_stream: true,
-                system_prompt: true,
                 plan_windows: true,
                 ..HarnessCapabilities::default()
             }

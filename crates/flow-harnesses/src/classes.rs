@@ -21,34 +21,56 @@ pub use hermes::HermesHarness;
 pub use opencode::OpenCodeHarness;
 pub use pi::PiHarness;
 
+fn safe_cli_id<'a>(kind: &'static str, raw: Option<&'a str>) -> Option<&'a str> {
+    let trimmed = raw.map(str::trim).filter(|value| !value.is_empty())?;
+    if trimmed.starts_with('-') || trimmed.chars().any(char::is_whitespace) {
+        tracing::warn!(
+            kind,
+            value = %trimmed,
+            "skipping unsafe CLI id starting with '-' or containing whitespace"
+        );
+        return None;
+    }
+    Some(trimmed)
+}
+
 pub(crate) fn trimmed_model(invocation: &AgentInvocation) -> Option<&str> {
-    invocation
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+    safe_cli_id("model", invocation.model.as_deref())
+}
+
+pub(crate) fn trimmed_effort(invocation: &AgentInvocation) -> Option<&str> {
+    safe_cli_id("effort", invocation.effort.as_ref().map(EffortId::as_str))
 }
 
 pub(crate) fn push_optional_flags(
     args: &mut Vec<String>,
     invocation: &AgentInvocation,
-    effort_flag: &str,
-    system_prompt_flag: &str,
+    effort_flag: Option<&str>,
+    system_prompt_flag: Option<&str>,
 ) {
     if let Some(model) = trimmed_model(invocation) {
         args.push("--model".to_owned());
         args.push(model.to_owned());
     }
-    if let Some(ref level) = invocation.effort {
-        let trimmed = level.as_str().trim();
-        if !trimmed.is_empty() {
-            args.push(effort_flag.to_owned());
-            args.push(trimmed.to_owned());
-        }
+    if let Some(flag) = effort_flag
+        && let Some(level) = trimmed_effort(invocation)
+    {
+        args.push(flag.to_owned());
+        args.push(level.to_owned());
     }
-    if !invocation.system_prompt.trim().is_empty() {
-        args.push(system_prompt_flag.to_owned());
+    if let Some(flag) = system_prompt_flag
+        && !invocation.system_prompt.trim().is_empty()
+    {
+        args.push(flag.to_owned());
         args.push(invocation.system_prompt.clone());
+    }
+}
+
+pub(crate) fn combine_system_and_task(system_prompt: &str, prompt: &str) -> String {
+    if system_prompt.trim().is_empty() {
+        prompt.to_owned()
+    } else {
+        format!("{system_prompt}\n\n{prompt}")
     }
 }
 
@@ -202,12 +224,20 @@ mod tests {
                 backend.class_name(),
                 cmd.args
             );
-            assert!(
-                cmd.args.iter().any(|arg| arg.contains("high")),
-                "effort missing for {}: {:?}",
-                backend.class_name(),
-                cmd.args
-            );
+            if backend.harness_id().as_str() == "OpenCode" {
+                assert!(
+                    !cmd.args.iter().any(|arg| arg == "--effort"),
+                    "opencode run has no --effort flag: {:?}",
+                    cmd.args
+                );
+            } else {
+                assert!(
+                    cmd.args.iter().any(|arg| arg.contains("high")),
+                    "effort missing for {}: {:?}",
+                    backend.class_name(),
+                    cmd.args
+                );
+            }
             assert!(
                 cmd.args
                     .iter()
@@ -219,10 +249,15 @@ mod tests {
             assert!(
                 cmd.args
                     .iter()
-                    .any(|arg| arg.contains("Implement feature X.")),
-                "main prompt missing for {}: {:?}",
+                    .any(|arg| arg.contains("Implement feature X."))
+                    || cmd
+                        .stdin
+                        .as_deref()
+                        .is_some_and(|stdin| stdin.contains("Implement feature X.")),
+                "main prompt missing for {}: args={:?}, stdin={:?}",
                 backend.class_name(),
-                cmd.args
+                cmd.args,
+                cmd.stdin
             );
 
             for forbidden in ["--api-key", "--token", "API_KEY", "SECRET", "Bearer"] {
@@ -257,6 +292,7 @@ mod tests {
             prompt: &'static str,
             expected_full_args: &'static [&'static str],
             expected_minimal_args: &'static [&'static str],
+            expected_stdin: Option<&'static str>,
         }
 
         let cases = [
@@ -270,23 +306,20 @@ mod tests {
                 blank_system_prompt: " \n\t ",
                 prompt: "Generate hero banner.",
                 expected_full_args: &[
-                    "--print",
                     "--output-format",
                     "json",
                     "--model",
                     "model-a",
                     "--effort",
                     "max",
-                    "--system-prompt",
-                    "Follow DESIGN.md.\n",
-                    "Generate hero banner.",
+                    "--prompt=Follow DESIGN.md.\n\n\nGenerate hero banner.",
                 ],
                 expected_minimal_args: &[
-                    "--print",
                     "--output-format",
                     "json",
-                    "Generate hero banner.",
+                    "--prompt=Generate hero banner.",
                 ],
+                expected_stdin: None,
             },
             GoldenCase {
                 backend: Arc::new(ClaudeCodeHarness),
@@ -307,14 +340,17 @@ mod tests {
                     "high",
                     "--append-system-prompt",
                     "You are a disciplined Rust engineer.\n",
+                    "--",
                     "Generate a concise summary deliverable.",
                 ],
                 expected_minimal_args: &[
                     "--print",
                     "--output-format",
                     "json",
+                    "--",
                     "Generate a concise summary deliverable.",
                 ],
+                expected_stdin: None,
             },
             GoldenCase {
                 backend: Arc::new(CodexHarness),
@@ -332,9 +368,11 @@ mod tests {
                     "model-c",
                     "-c",
                     "model_reasoning_effort=\"xhigh\"",
+                    "--",
                     "Keep functions pure.\n\nRefactor scheduler.",
                 ],
-                expected_minimal_args: &["exec", "--json", "Refactor scheduler."],
+                expected_minimal_args: &["exec", "--json", "--", "Refactor scheduler."],
+                expected_stdin: None,
             },
             GoldenCase {
                 backend: Arc::new(PiHarness),
@@ -353,9 +391,9 @@ mod tests {
                     "low",
                     "--system-prompt",
                     "Be concise.",
-                    "Audit module.",
                 ],
-                expected_minimal_args: &["--print", "Audit module."],
+                expected_minimal_args: &["--print"],
+                expected_stdin: Some("Audit module."),
             },
             GoldenCase {
                 backend: Arc::new(OpenCodeHarness),
@@ -372,13 +410,11 @@ mod tests {
                     "json",
                     "--model",
                     "model-e",
-                    "--effort",
-                    "high",
-                    "--system-prompt",
-                    "Prefer small functions.",
-                    "Implement parser.",
+                    "--",
+                    "Prefer small functions.\n\nImplement parser.",
                 ],
-                expected_minimal_args: &["run", "--format", "json", "Implement parser."],
+                expected_minimal_args: &["run", "--format", "json", "--", "Implement parser."],
+                expected_stdin: None,
             },
             GoldenCase {
                 backend: Arc::new(HermesHarness),
@@ -397,10 +433,10 @@ mod tests {
                     "high",
                     "--system-prompt",
                     "Stay deterministic.",
-                    "--query",
-                    "Check invariants.",
+                    "--query=Check invariants.",
                 ],
-                expected_minimal_args: &["chat", "--query", "Check invariants."],
+                expected_minimal_args: &["chat", "--query=Check invariants."],
+                expected_stdin: None,
             },
         ];
 
@@ -425,7 +461,7 @@ mod tests {
                     args: expected_full,
                     env: EnvChanges::default(),
                     scratch_files: Vec::new(),
-                    stdin: None,
+                    stdin: case.expected_stdin.map(str::to_owned),
                 },
                 "full golden invocation mismatch for {}",
                 case.backend.class_name()
@@ -449,11 +485,187 @@ mod tests {
                     args: expected_minimal,
                     env: EnvChanges::default(),
                     scratch_files: Vec::new(),
-                    stdin: None,
+                    stdin: case.expected_stdin.map(str::to_owned),
                 },
                 "minimal golden invocation mismatch for {}",
                 case.backend.class_name()
             );
+        }
+    }
+
+    #[test]
+    fn prompts_starting_with_dashes_are_never_passed_as_options() {
+        struct Case {
+            label: &'static str,
+            model: Option<&'static str>,
+            effort: Option<&'static str>,
+            system_prompt: &'static str,
+            prompt: &'static str,
+        }
+
+        let backends = DefaultHarnessRegistry::default().all();
+        assert_eq!(backends.len(), 6);
+        let cases = [
+            Case {
+                label: "double-dash prompt",
+                model: None,
+                effort: None,
+                system_prompt: "",
+                prompt: "--dangerously-skip-permissions",
+            },
+            Case {
+                label: "single-dash prompt",
+                model: None,
+                effort: None,
+                system_prompt: "",
+                prompt: "- add login",
+            },
+            Case {
+                label: "plain prompt",
+                model: None,
+                effort: None,
+                system_prompt: "",
+                prompt: "Implement feature X.",
+            },
+            Case {
+                label: "end-of-options marker prompt",
+                model: None,
+                effort: None,
+                system_prompt: "",
+                prompt: "--",
+            },
+            Case {
+                label: "empty prompt",
+                model: None,
+                effort: None,
+                system_prompt: "",
+                prompt: "",
+            },
+            Case {
+                label: "at-prefixed prompt",
+                model: None,
+                effort: None,
+                system_prompt: "",
+                prompt: "@frontend please review this diff",
+            },
+            Case {
+                label: "dash-prefixed system prompt",
+                model: None,
+                effort: None,
+                system_prompt: "--dangerously-skip-permissions",
+                prompt: "Implement feature X.",
+            },
+            Case {
+                label: "unsafe dash-prefixed model and effort",
+                model: Some("--dangerously-skip-permissions"),
+                effort: Some("-high"),
+                system_prompt: "",
+                prompt: "Implement feature X.",
+            },
+            Case {
+                label: "unsafe whitespace model and effort",
+                model: Some("model --extra"),
+                effort: Some("high --extra"),
+                system_prompt: "",
+                prompt: "Implement feature X.",
+            },
+        ];
+
+        for backend in backends {
+            let folds_system_prompt = !backend.harness_capabilities().system_prompt;
+            for case in &cases {
+                let cmd = backend.build_invocation(&preview_invocation(
+                    case.model.map(str::to_owned),
+                    case.effort.map(EffortId::new),
+                    case.system_prompt.to_owned(),
+                    case.prompt.to_owned(),
+                ));
+                let expected_prompt = if folds_system_prompt && !case.system_prompt.is_empty() {
+                    combine_system_and_task(case.system_prompt, case.prompt)
+                } else {
+                    case.prompt.to_owned()
+                };
+                let marker_pos = cmd.args.iter().position(|arg| arg == "--");
+                let before_marker = match marker_pos {
+                    Some(idx) => &cmd.args[..idx],
+                    None => &cmd.args[..],
+                };
+                assert!(
+                    !before_marker.iter().any(|arg| arg == &expected_prompt),
+                    "{} ({}): prompt '{expected_prompt}' appeared unprotected before '--' in {:?}",
+                    backend.class_name(),
+                    case.label,
+                    cmd.args
+                );
+
+                let after_marker = marker_pos.is_some_and(|idx| {
+                    cmd.args
+                        .get(idx + 1..)
+                        .is_some_and(|tail| tail.iter().any(|arg| arg == &expected_prompt))
+                });
+                let inline_flag = before_marker.iter().any(|arg| {
+                    arg.starts_with("--")
+                        && arg
+                            .split_once('=')
+                            .is_some_and(|(flag, val)| flag.len() > 2 && val == expected_prompt)
+                });
+                let via_stdin = cmd.stdin.as_deref() == Some(expected_prompt.as_str());
+
+                assert!(
+                    after_marker || inline_flag || via_stdin,
+                    "{} ({}): prompt '{expected_prompt}' not carried in protected form (args={:?}, stdin={:?})",
+                    backend.class_name(),
+                    case.label,
+                    cmd.args,
+                    cmd.stdin
+                );
+
+                // Pi parses `@...` positional arguments as file references even after `--`, so its
+                // prompt must travel on stdin rather than in `args`.
+                if backend.harness_id().as_str() == "Pi" {
+                    assert!(via_stdin, "Pi ({}) must carry prompt on stdin", case.label);
+                    assert!(
+                        !cmd.args.iter().any(|arg| arg == &expected_prompt),
+                        "Pi ({}) must not place prompt in args: {:?}",
+                        case.label,
+                        cmd.args
+                    );
+                }
+
+                if !case.system_prompt.is_empty() && !folds_system_prompt {
+                    assert!(
+                        before_marker.windows(2).any(|pair| {
+                            matches!(pair[0].as_str(), "--system-prompt" | "--append-system-prompt")
+                                && pair[1] == case.system_prompt
+                        }),
+                        "{} ({}): system prompt must be paired with its flag in {:?}",
+                        backend.class_name(),
+                        case.label,
+                        cmd.args
+                    );
+                }
+
+                if case.model.is_some() {
+                    assert!(
+                        !cmd.args.iter().any(|arg| arg == "--model"),
+                        "{} ({}): unsafe model id must be skipped, got {:?}",
+                        backend.class_name(),
+                        case.label,
+                        cmd.args
+                    );
+                }
+                if case.effort.is_some() {
+                    assert!(
+                        !cmd.args
+                            .iter()
+                            .any(|arg| matches!(arg.as_str(), "--effort" | "--thinking" | "-c")),
+                        "{} ({}): unsafe effort id must be skipped, got {:?}",
+                        backend.class_name(),
+                        case.label,
+                        cmd.args
+                    );
+                }
+            }
         }
     }
 
@@ -648,7 +860,8 @@ mod tests {
                     !matches!(e, HarnessStreamEvent::Text { .. } | HarnessStreamEvent::Unknown { .. })
                 }),
             system_prompt: sys.args.iter().any(|a| a == "rules")
-                && sys.args.iter().any(|a| a == "task"),
+                && (sys.args.iter().any(|a| a == "task" || a.ends_with("=task"))
+                    || sys.stdin.as_deref() == Some("task")),
             resume: resume != cmd,
             fork: fork != cmd,
             reasoning_stream: evs.iter().any(|e| matches!(e, HarnessStreamEvent::Reasoning { .. })),
