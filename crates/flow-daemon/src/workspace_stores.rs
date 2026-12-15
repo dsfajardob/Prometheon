@@ -20,7 +20,6 @@ use tokio::sync::{Mutex, RwLock};
 use crate::{
     db::{DaemonDb, PersistingAssetStore, WorkspaceDb},
     error::{DaemonError, Spec002ApiError},
-    folder_probe::is_path_writable_readonly,
     lock::{DirLockError, DirectoryLock, acquire_dir_lock},
 };
 
@@ -160,36 +159,6 @@ impl WorkspaceStore {
     }
 }
 
-fn path_is_writable(path: &Path, metadata: &std::fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if (metadata.permissions().mode() & 0o222) == 0 {
-            return false;
-        }
-    }
-    is_path_writable_readonly(path, metadata)
-}
-
-async fn ensure_store_writable(workspace: &WorkspacePaths) -> Result<(), DaemonError> {
-    let ws_meta = tokio::fs::metadata(&workspace.workspace_root).await?;
-    for (path, meta) in [
-        (&workspace.workspace_root, Some(ws_meta)),
-        (&workspace.root, tokio::fs::metadata(&workspace.root).await.ok()),
-        (&workspace.store_db, tokio::fs::metadata(&workspace.store_db).await.ok()),
-    ] {
-        if let Some(m) = meta
-            && !path_is_writable(path, &m)
-        {
-            return Err(DaemonError::Io(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("'{}' is not writable", path.display()),
-            )));
-        }
-    }
-    Ok(())
-}
-
 fn classify_io_reason(err: &std::io::Error) -> String {
     if err.kind() == std::io::ErrorKind::NotFound {
         "folder is missing".to_owned()
@@ -202,43 +171,21 @@ fn classify_io_reason(err: &std::io::Error) -> String {
     }
 }
 
-fn classify_unavailable_reason(err: &DaemonError) -> String {
+fn unavailable_reason_on_open(err: &DaemonError) -> Option<String> {
     match err {
-        DaemonError::Locked(DirLockError::AlreadyLocked { holder, .. }) => match holder {
+        DaemonError::Locked(DirLockError::AlreadyLocked { holder, .. }) => Some(match holder {
             Some(owner) => format!("in use by another Prometheon instance ({owner})"),
             None => "in use by another Prometheon instance".to_owned(),
-        },
-        DaemonError::Locked(DirLockError::Io { source, .. }) => classify_io_reason(source),
+        }),
+        DaemonError::Locked(DirLockError::Io { source, .. }) => Some(classify_io_reason(source)),
         DaemonError::Io(io_err) | DaemonError::Contract(ContractError::Io(io_err)) => {
-            classify_io_reason(io_err)
+            Some(classify_io_reason(io_err))
         }
-        DaemonError::Database(msg) => {
-            let lower = msg.to_ascii_lowercase();
-            if lower.contains("readonly")
-                || lower.contains("read-only")
-                || lower.contains("permission denied")
-            {
-                format!("folder is not writable ({msg})")
-            } else {
-                format!("store database cannot be opened ({msg})")
-            }
-        }
-        DaemonError::Unprocessable(msg) => {
-            let lower = msg.to_ascii_lowercase();
-            if lower.contains("is missing")
-                || lower.contains("does not exist")
-                || lower.contains("no such file")
-            {
-                "folder is missing".to_owned()
-            } else if lower.contains("not writable") || lower.contains("permission denied") {
-                "folder is not writable".to_owned()
-            } else {
-                msg.clone()
-            }
-        }
+        DaemonError::Unprocessable(msg) => Some(msg.clone()),
         DaemonError::Validation(_)
         | DaemonError::NotFound(_)
         | DaemonError::BadRequest(_)
+        | DaemonError::Database(_)
         | DaemonError::Contract(
             ContractError::InvalidInput(_)
             | ContractError::Git(_)
@@ -250,7 +197,7 @@ fn classify_unavailable_reason(err: &DaemonError) -> String {
         )
         | DaemonError::Engine(_)
         | DaemonError::Serialization(_)
-        | DaemonError::Internal(_) => err.to_string(),
+        | DaemonError::Internal(_) => None,
     }
 }
 
@@ -268,7 +215,7 @@ impl WorkspaceUnavailable {
     pub fn from_error(root_path: &Path, err: &DaemonError) -> Self {
         Self {
             root_path: root_path.to_path_buf(),
-            reason: classify_unavailable_reason(err),
+            reason: unavailable_reason_on_open(err).unwrap_or_else(|| err.to_string()),
         }
     }
 
@@ -307,6 +254,21 @@ impl WorkspaceUnavailable {
                 message,
             }],
         )
+    }
+}
+
+/// Maps workspace-open availability failures (lock contention, I/O errors, or folder validation
+/// failures on open) to 409 Conflict (`workspace_unavailable`), passing all other errors through
+/// unchanged.
+#[must_use]
+pub(crate) fn workspace_open_error(root_path: &Path, err: DaemonError) -> Spec002ApiError {
+    match unavailable_reason_on_open(&err) {
+        Some(reason) => WorkspaceUnavailable {
+            root_path: root_path.to_path_buf(),
+            reason,
+        }
+        .into_api_error(),
+        None => err.into(),
     }
 }
 
@@ -431,10 +393,6 @@ impl WorkspaceStores {
         workspace: WorkspacePaths,
         for_write: bool,
     ) -> Result<Arc<WorkspaceStore>, DaemonError> {
-        if for_write && let Err(err) = ensure_store_writable(&workspace).await {
-            self.evict_key(&workspace.workspace_root).await;
-            return Err(err);
-        }
         {
             let cache = self.stores.read().await;
             if let Some(existing) = cache.get(&workspace.workspace_root)
@@ -589,6 +547,33 @@ impl WorkspaceStores {
         };
         for store in drained {
             store.close().await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+
+    #[test]
+    fn workspace_open_error_maps_only_availability_errors_to_409() {
+        let root = Path::new("/tmp/ws");
+        let cases = [
+            (DaemonError::Locked(DirLockError::AlreadyLocked { dir: root.join(".prometheon"), holder: None }), StatusCode::CONFLICT),
+            (DaemonError::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied")), StatusCode::CONFLICT),
+            (DaemonError::Unprocessable("workspace folder '/tmp/ws' is missing".to_owned()), StatusCode::CONFLICT),
+            (DaemonError::Database("migration failed".to_owned()), StatusCode::INTERNAL_SERVER_ERROR),
+            (DaemonError::Contract(ContractError::Git("git error".to_owned())), StatusCode::INTERNAL_SERVER_ERROR),
+            (DaemonError::Internal("bug".to_owned()), StatusCode::INTERNAL_SERVER_ERROR),
+        ];
+        for (err, expected) in cases {
+            let api = workspace_open_error(root, err);
+            assert_eq!(api.0.status, expected.as_u16());
+            assert_eq!(
+                api.0.fields.iter().any(|f| f.code == "workspace_unavailable"),
+                expected == StatusCode::CONFLICT
+            );
         }
     }
 }

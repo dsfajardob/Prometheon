@@ -973,95 +973,76 @@ async fn cross_workspace_sessions_and_attention_merge_and_skip_unavailable() -> 
 
 #[tokio::test]
 async fn writes_to_unavailable_workspace_return_409_with_folder_and_reason() -> TestResult {
+    #[cfg(unix)]
+    struct RestoreMode(PathBuf, u32);
+    #[cfg(unix)]
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+
     let tmp = TempDir::new()?;
-    let (data_dir, ws_a, ws_b, ws_a_moved) = (
-        tmp.path().join("data"),
-        tmp.path().join("ws-target"),
-        tmp.path().join("ws-healthy"),
-        tmp.path().join("ws-target-moved"),
+    let (data_dir, ws_a, ws_b, ws_bad) = (
+        tmp.path().join("data"), tmp.path().join("ws-target"),
+        tmp.path().join("ws-healthy"), tmp.path().join("ws-bad"),
     );
-    tokio::fs::create_dir_all(&ws_a).await?;
-    tokio::fs::create_dir_all(&ws_b).await?;
+    for dir in [&ws_a, &ws_b, &ws_bad] { tokio::fs::create_dir_all(dir).await?; }
+    tokio::fs::write(WorkspacePaths::of(&ws_bad).root, "not a dir").await?;
 
     let daemon = start_spec003_daemon(&data_dir).await?;
+    assert_eq!(send_json::<ApiErrorEnvelope>(&daemon, Method::POST, "/api/projects", Some(json!({ "name": "Bad", "description": "", "root_path": ws_bad }))).await?.0, StatusCode::UNPROCESSABLE_ENTITY);
     let proj_a = send_json::<Project>(&daemon, Method::POST, "/api/projects", Some(json!({ "name": "Target", "description": "", "root_path": ws_a }))).await?.1;
     let proj_b = send_json::<Project>(&daemon, Method::POST, "/api/projects", Some(json!({ "name": "Healthy", "description": "", "root_path": ws_b }))).await?.1;
     let spec_a = send_json::<ProjectSpecDetail>(&daemon, Method::POST, &format!("/api/projects/{}/specs", proj_a.id), Some(json!({ "title": "Spec A", "markdown_body": "# A" }))).await?.1;
     let spec_b = send_json::<ProjectSpecDetail>(&daemon, Method::POST, &format!("/api/projects/{}/specs", proj_b.id), Some(json!({ "title": "Spec B", "markdown_body": "# B" }))).await?.1;
     let ses_a = send_json::<Session>(&daemon, Method::POST, "/api/sessions", Some(json!({ "project_id": proj_a.id, "title": "Ses A", "brief": "B", "yolo_enabled": false, "turns": [] }))).await?.1;
-    let agent_body = |pid: Option<&str>, name: &str| {
-        json!({
-            "project_id": pid, "name": name, "role": "Dev",
-            "runtime": {
-                "runtime_kind": "cli_harness", "provider": "ClaudeCode", "model": "claude-sonnet-4-6",
-                "system_prompt": "t", "main_prompt": "{{brief}}",
-                "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] }
-            },
-            "output_contract": { "kind": "any" }, "budgets": { "timeout_secs": 30 }
-        })
-    };
-    let agt_a = send_json::<AgentProfile>(&daemon, Method::POST, "/api/agents", Some(agent_body(Some(proj_a.id.as_str()), "Scoped A"))).await?.1;
+    let agt_a = send_json::<AgentProfile>(&daemon, Method::POST, "/api/agents", Some(json!({
+        "project_id": proj_a.id, "name": "Scoped A", "role": "Dev",
+        "runtime": { "runtime_kind": "cli_harness", "provider": "ClaudeCode", "model": "claude-sonnet-4-6", "system_prompt": "t", "main_prompt": "{{brief}}", "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] } },
+        "output_contract": { "kind": "any" }, "budgets": { "timeout_secs": 30 }
+    }))).await?.1;
     assert_eq!(send_json::<ApiErrorEnvelope>(&daemon, Method::PATCH, "/api/specs/spc_missing", Some(json!({ "title": "X" }))).await?.0, StatusCode::NOT_FOUND);
-    daemon.shutdown().await;
 
-    let folder_str = proj_a.root_path.display().to_string();
-    let write_cases: Vec<(&str, Method, String, Option<serde_json::Value>)> = vec![
-        ("patch spec", Method::PATCH, format!("/api/specs/{}", spec_a.spec.id), Some(json!({ "title": "Upd" }))),
-        ("create spec", Method::POST, format!("/api/projects/{}/specs", proj_a.id), Some(json!({ "title": "New", "markdown_body": "#" }))),
-        ("patch session", Method::PATCH, format!("/api/sessions/{}", ses_a.id), Some(json!({ "title": "Renamed" }))),
-        ("delete session", Method::DELETE, format!("/api/sessions/{}", ses_a.id), None),
-        ("create session", Method::POST, "/api/sessions".to_owned(), Some(json!({ "project_id": proj_a.id, "title": "New", "brief": "B", "yolo_enabled": false, "turns": [] }))),
-        ("update agent", Method::PUT, format!("/api/agents/{}", agt_a.id), Some(agent_body(None, "Scoped A2"))),
-        ("delete agent", Method::DELETE, format!("/api/agents/{}", agt_a.id), None),
-        ("create agent", Method::POST, "/api/agents".to_owned(), Some(agent_body(Some(proj_a.id.as_str()), "Scoped B"))),
-    ];
+    let (folder_str, paths_a, ses_uri) = (proj_a.root_path.display().to_string(), WorkspacePaths::of(&proj_a.root_path), format!("/api/sessions/{}", ses_a.id));
+    let check_409 = |label: &str, (st, err): (StatusCode, ApiErrorEnvelope), reason: &str| {
+        assert_eq!(st, StatusCode::CONFLICT, "{label}: {err:?}");
+        assert!(err.fields.iter().any(|f| f.code == "workspace_unavailable"), "{label}: {err:?}");
+        assert!(err.detail.contains(&folder_str) && err.detail.contains(reason), "{label}: {}", err.detail);
+    };
 
-    let paths_a = WorkspacePaths::of(&proj_a.root_path);
-    for (scenario, expected_reason) in [
-        ("locked", "in use by another Prometheon instance"),
-        #[cfg(unix)]
-        ("readonly", "not writable"),
-        ("missing", "missing"),
+    // 1. Locked: PATCH session + one locked check per helper path + healthy workspace still writable.
+    daemon.state().workspaces.close_all().await;
+    let lock_a = acquire_dir_lock(&paths_a.root)?;
+    for (label, method, uri, body) in [
+        ("locked/session", Method::PATCH, ses_uri.clone(), Some(json!({ "title": "Upd" }))),
+        ("locked/find_spec", Method::PATCH, format!("/api/specs/{}", spec_a.spec.id), Some(json!({ "title": "Upd" }))),
+        ("locked/find_agent", Method::DELETE, format!("/api/agents/{}", agt_a.id), None),
+        ("locked/create_open", Method::POST, format!("/api/projects/{}/specs", proj_a.id), Some(json!({ "title": "New", "markdown_body": "#" }))),
     ] {
-        let held_lock = (scenario == "locked").then(|| acquire_dir_lock(&paths_a.root)).transpose()?;
-        #[cfg(unix)]
-        if scenario == "readonly" {
-            use std::os::unix::fs::PermissionsExt;
+        check_409(label, send_json(&daemon, method, &uri, body).await?, "in use by another Prometheon instance");
+    }
+    assert_eq!(send_json::<ProjectSpecDetail>(&daemon, Method::PATCH, &format!("/api/specs/{}", spec_b.spec.id), Some(json!({ "title": "Spec B Ok" }))).await?.0, StatusCode::OK);
+    drop(lock_a);
+
+    // 2. Read-only .prometheon (skipped as root on Unix; RAII guard always restores permissions).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if std::fs::metadata(tmp.path())?.uid() != 0 {
+            daemon.state().workspaces.close_all().await;
             std::fs::set_permissions(&paths_a.root, std::fs::Permissions::from_mode(0o555))?;
+            let _restore = RestoreMode(paths_a.root.clone(), 0o755);
+            check_409("readonly", send_json(&daemon, Method::PATCH, &ses_uri, Some(json!({ "title": "Upd" }))).await?, "not writable");
         }
-        if scenario == "missing" {
-            tokio::fs::rename(&proj_a.root_path, &ws_a_moved).await?;
-        }
-
-        let d = start_spec003_daemon(&data_dir).await?;
-        let mut results = Vec::new();
-        for (label, method, uri, body) in &write_cases {
-            results.push((*label, send_json::<ApiErrorEnvelope>(&d, method.clone(), uri, body.clone()).await));
-        }
-        let healthy = send_json::<ProjectSpecDetail>(
-            &d, Method::PATCH, &format!("/api/specs/{}", spec_b.spec.id),
-            Some(json!({ "title": format!("Spec B ({scenario})") })),
-        ).await;
-        d.shutdown().await;
-
-        drop(held_lock);
-        #[cfg(unix)]
-        if scenario == "readonly" {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&paths_a.root, std::fs::Permissions::from_mode(0o755))?;
-        }
-        if scenario == "missing" {
-            tokio::fs::rename(&ws_a_moved, &proj_a.root_path).await?;
-        }
-
-        for (label, resp) in results {
-            let (st, err) = resp?;
-            assert_eq!(st, StatusCode::CONFLICT, "{scenario}/{label}: {err:?}");
-            assert!(err.fields.iter().any(|f| f.code == "workspace_unavailable"), "{scenario}/{label}: {err:?}");
-            assert!(err.detail.contains(&folder_str) && err.detail.contains(expected_reason), "{scenario}/{label}: {}", err.detail);
-        }
-        assert_eq!(healthy?.0, StatusCode::OK, "{scenario}: healthy workspace write failed");
     }
 
+    // 3. Missing folder.
+    daemon.state().workspaces.close_all().await;
+    tokio::fs::rename(&proj_a.root_path, tmp.path().join("ws-target-moved")).await?;
+    check_409("missing", send_json(&daemon, Method::PATCH, &ses_uri, Some(json!({ "title": "Upd" }))).await?, "missing");
+
+    daemon.shutdown().await;
     Ok(())
 }

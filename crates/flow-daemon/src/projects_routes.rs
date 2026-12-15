@@ -44,7 +44,10 @@ use crate::{
     },
     projects_db::{WorkspaceListEntry, WorkspaceProjectRecord},
     routes::AppState,
-    workspace_stores::{WorkspaceLookup, WorkspaceSearch, WorkspaceStore, WorkspaceUnavailable},
+    workspace_stores::{
+        WorkspaceLookup, WorkspaceSearch, WorkspaceStore, validate_workspace_dir,
+        workspace_open_error,
+    },
 };
 
 #[derive(Debug, Deserialize)]
@@ -148,7 +151,7 @@ pub(crate) async fn open_project_store_for_write(
         .workspaces
         .open(root_path)
         .await
-        .map_err(|err| WorkspaceUnavailable::from_error(root_path, &err).into_api_error())
+        .map_err(|err| workspace_open_error(root_path, err))
 }
 
 async fn hydrate_project_readonly(
@@ -369,6 +372,17 @@ async fn create_project(
                         "Project root folder '{}' is not writable on disk",
                         inspection.canonical_path.display()
                     ),
+                });
+            } else if let Err(err) = validate_workspace_dir(&inspection.canonical_path).await {
+                let message = if let DaemonError::Unprocessable(msg) = err {
+                    msg
+                } else {
+                    err.to_string()
+                };
+                errors.push(FieldValidationError {
+                    field: "root_path".to_owned(),
+                    code: "invalid_directory".to_owned(),
+                    message,
                 });
             }
             Some(inspection)
@@ -811,7 +825,6 @@ async fn copy_spec_to_project(
     let (entry, detail) = find_spec_across_workspaces(&state, &spec_id)
         .await?
         .into_write_result(format!("Spec '{spec_id}' not found"))?;
-    let _ = open_project_store_for_write(&state, &entry.root_path).await?;
 
     let target_version = body
         .and_then(|Json(req)| req.version)
@@ -1179,27 +1192,15 @@ async fn run_project_flow(
     };
 
     let workspace_root = inspected_root.canonical_path;
+    let _ = open_project_store_for_write(&state, &workspace_root).await?;
     let response = state
         .run_manager
         .start_run_with_workdir(
             flow_graph,
-            workspace_root.clone(),
+            workspace_root,
             inspected_workdir.canonical_path,
         )
-        .await
-        .map_err(|err| match err {
-            DaemonError::Locked(_) | DaemonError::Io(_) | DaemonError::Database(_) => {
-                WorkspaceUnavailable::from_error(&workspace_root, &err).into_api_error()
-            }
-            DaemonError::Validation(_)
-            | DaemonError::Unprocessable(_)
-            | DaemonError::NotFound(_)
-            | DaemonError::BadRequest(_)
-            | DaemonError::Contract(_)
-            | DaemonError::Engine(_)
-            | DaemonError::Serialization(_)
-            | DaemonError::Internal(_) => err.into(),
-        })?;
+        .await?;
 
     Ok((StatusCode::ACCEPTED, Json(response)))
 }
