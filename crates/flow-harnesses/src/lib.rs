@@ -18,17 +18,17 @@ pub mod provider_detect;
 pub mod runner;
 
 pub use classes::{
-    AntigravityHarness, ClaudeCodeHarness, CodexHarness, HermesHarness, OpenCodeHarness,
-    PiHarness, all_harness_backends, all_harness_descriptors, harness_backend_for,
+    AntigravityHarness, ClaudeCodeHarness, CodexHarness, HermesHarness, OpenCodeHarness, PiHarness,
+    all_harness_backends, all_harness_descriptors, execute_harness_command, harness_backend_for,
 };
 
 pub use coalescer::{CoalescedLogFrame, LOG_COALESCE_INTERVAL_MS, spawn_log_coalescer};
-pub use parser::{ParsedLine, merge_quota_status, parse_telemetry_line, render_template};
+pub use parser::{merge_quota_status, render_template};
 pub use platform::{
     ProcessTreeGuard, configure_process_group, is_process_alive, terminate_process_tree,
 };
 pub use provider_detect::{
     DEFAULT_CACHE_TTL, DEFAULT_CACHE_TTL_SECS, DEFAULT_PROBE_TIMEOUT, DEFAULT_PROBE_TIMEOUT_MS,
-    HostCliProviderDetector, build_cli_invocation_args, extract_version_line,
+    HostCliProviderDetector, extract_version_line,
 };
 pub use runner::{DEFAULT_GRACE_PERIOD_MS, HarnessError, HeadlessHarnessAdapter};

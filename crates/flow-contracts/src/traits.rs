@@ -19,7 +19,7 @@ use crate::{
     HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
     OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent,
     RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource,
-    TakeBackOutcome, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring,
+    TakeBackOutcome, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring, WorkspacePaths,
 };
 
 #[derive(Debug, Error)]
@@ -46,11 +46,14 @@ pub type ContractResult<T> = Result<T, ContractError>;
 
 #[async_trait]
 pub trait WorktreeDriver: Send + Sync {
+    /// Acquires an isolated detached checkout at `dest` (computed by the caller via
+    /// [`WorkspacePaths::run_worktree`]), so the driver never decides where work is kept.
     async fn acquire(
         &self,
         run_id: &RunId,
         node_id: &NodeId,
         base: &GitSnapshot,
+        dest: &Path,
         exclusive_handoff: bool,
     ) -> ContractResult<PathBuf>;
 
@@ -132,11 +135,35 @@ pub trait HarnessAdapter: Send + Sync {
 #[derive(Clone, Debug)]
 pub struct NodeExecutionRequest {
     pub run_id: RunId,
+    pub workspace: WorkspacePaths,
     pub node: FlowNode,
     pub iteration: u32,
     pub inputs: BTreeMap<PortId, FlowValue>,
     pub cancel: CancellationToken,
     pub prev_clean_snapshot: Option<GitSnapshot>,
+}
+
+impl NodeExecutionRequest {
+    #[must_use]
+    pub fn new(
+        run_id: RunId,
+        workspace: WorkspacePaths,
+        node: FlowNode,
+        iteration: u32,
+        inputs: BTreeMap<PortId, FlowValue>,
+        cancel: CancellationToken,
+        prev_clean_snapshot: Option<GitSnapshot>,
+    ) -> Self {
+        Self {
+            run_id,
+            workspace,
+            node,
+            iteration,
+            inputs,
+            cancel,
+            prev_clean_snapshot,
+        }
+    }
 }
 
 /// Why a node failed after its executor had results worth keeping (the tokens it spent, its

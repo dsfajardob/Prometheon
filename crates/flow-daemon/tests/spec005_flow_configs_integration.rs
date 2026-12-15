@@ -270,11 +270,21 @@ async fn duplicate_and_delete_flow_template_persists_on_disk_and_stays_deleted()
 #[tokio::test]
 async fn created_flow_config_file_duplicate_delete_and_start_harness_end_execution() -> TestResult {
     let data_dir = TempDir::new()?;
+    let workspace_dir = TempDir::new()?;
     let daemon = start_spec005_daemon(data_dir.path()).await?;
     let fake_bin = fake_harness_bin()?;
 
     let start_kind = NodeKind::Start {};
     let (s_in, s_out) = default_ports_for_kind(&start_kind);
+    let ws_kind = NodeKind::Input {
+        value: flow_contracts::FlowValue::Workspace(flow_contracts::GitSnapshot {
+            repo_root: workspace_dir.path().to_path_buf(),
+            commit_sha: String::new(),
+            hidden_ref: String::new(),
+            diff_asset: None,
+        }),
+    };
+    let (w_in, w_out) = default_ports_for_kind(&ws_kind);
     let harness_kind = NodeKind::Harness {
         cli_bin: fake_bin,
         args_template: vec![
@@ -302,6 +312,15 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
                 kind: start_kind,
                 inputs: s_in,
                 outputs: s_out,
+                ui_meta: None,
+            },
+            FlowNode {
+                id: NodeId::from("input_workspace"),
+                label: "Workspace".to_owned(),
+                position: NodePosition { x: 180.0, y: 80.0 },
+                kind: ws_kind,
+                inputs: w_in,
+                outputs: w_out,
                 ui_meta: None,
             },
             FlowNode {

@@ -451,7 +451,7 @@ mod tests {
         AgentId, AssetHandle, AssetKind, AssetStore, Blake3Hash, EdgeInteraction, EdgeKind,
         FlowEdge, FlowGateRole, FlowId, FlowRoundDef, FlowTurnDef, GitSnapshot, HarnessAdapter,
         HarnessOutcome, HarnessRequest, LoopPolicy, NodeRunStatus, PortId, QuotaStatus,
-        RawLogChunk, RunId, RunStatus, TokenUsage, WorktreeDriver, ports,
+        RawLogChunk, RunId, RunStatus, TokenUsage, WorkspacePaths, WorktreeDriver, ports,
     };
     use tempfile::TempDir;
     use tokio::sync::mpsc;
@@ -474,9 +474,10 @@ mod tests {
             _run_id: &RunId,
             _node_id: &NodeId,
             _base: &GitSnapshot,
+            dest: &Path,
             _exclusive_handoff: bool,
         ) -> ContractResult<PathBuf> {
-            Ok(self.root.clone())
+            Ok(dest.to_path_buf())
         }
 
         async fn checkpoint(&self, _worktree: &Path, hidden_ref: &str) -> ContractResult<GitSnapshot> {
@@ -918,10 +919,7 @@ mod tests {
         let graph = engine.compile_config_to_graph(&config)?;
 
         let coordinator = FlowCoordinator::new(
-            CoordinatorConfig {
-                data_dir: tmp.path().to_path_buf(),
-                max_concurrency: 2,
-            },
+            CoordinatorConfig { max_concurrency: 2 },
             CoordinatorServices {
                 worktree_driver: Arc::new(StubWorktreeDriver {
                     root: tmp.path().to_path_buf(),
@@ -935,6 +933,7 @@ mod tests {
         let report = coordinator
             .execute_flow(
                 RunId::new("run_start_agent_end"),
+                WorkspacePaths::of(tmp.path()),
                 graph,
                 CancellationToken::new(),
             )

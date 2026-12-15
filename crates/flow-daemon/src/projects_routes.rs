@@ -14,11 +14,12 @@ use axum::{
     routing::{get, post, put},
 };
 use flow_contracts::{
-    AgentId, AgentProfile, AgentRuntimeConfig, CopySpecToProjectRequest,
-    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider,
+    AgentId, AgentInvocation, AgentProfile, AgentRuntimeConfig, ConversationMode,
+    CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
+    CreateProjectRequest, CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider,
     FLOW_TEMPLATE_SINGLE_AGENT, FLOW_TEMPLATE_SOFTWARE_TEAM, FieldValidationError, FlowTemplate,
-    FlowTemplateId, FolderAccessMode, LinkedFolder, OutputKind, Project, ProjectFlowBinding,
+    FlowTemplateId, FolderAccessMode, HarnessId, LinkedFolder, OutputKind, Project,
+    ProjectFlowBinding,
     ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
     ProjectSpecVersion, RunSingleAgentFlowRequest, SpecId, StartRunResponse,
     UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
@@ -29,11 +30,12 @@ use flow_engine::{
     build_single_agent_flow_graph, compose_system_prompt, evaluate_flow_binding,
     render_agent_main_prompt, validate_agent_profile_fields, validate_asset_output_subdir,
 };
-use flow_harnesses::build_cli_invocation_args;
+use flow_harnesses::harness_backend_for;
 use serde::Deserialize;
 
 use crate::{
     agent_configs::{delete_agent_config_file_on_disk, sync_agent_config_file_on_disk},
+    definitions::{harness_model_to_catalog_model, load_harness_definitions},
     error::Spec002ApiError,
     folder_probe::{
         atomic_write_spec_to_project, inspect_folder, inspect_folder_for_field,
@@ -149,14 +151,36 @@ fn normalize_author_label(raw: Option<&str>) -> String {
 
 // ─── PROVIDERS ──────────────────────────────────────────────────────────────
 
+fn apply_harness_catalog(
+    state: &AppState,
+    mut detected: Vec<DetectedProvider>,
+) -> Vec<DetectedProvider> {
+    let harnesses = load_harness_definitions(Some(&state.data_dir));
+    for provider in &mut detected {
+        let target_id = HarnessId::from(provider.id);
+        if let Some(loaded) = harnesses
+            .iter()
+            .find(|entry| entry.definition.harness_id == target_id)
+        {
+            provider.catalog_models = loaded
+                .definition
+                .models
+                .iter()
+                .map(harness_model_to_catalog_model)
+                .collect();
+        }
+    }
+    detected
+}
+
 async fn get_providers(State(state): State<AppState>) -> Json<Vec<DetectedProvider>> {
-    Json(state.provider_cache.get().await)
+    Json(apply_harness_catalog(&state, state.provider_cache.get().await))
 }
 
 async fn refresh_providers(State(state): State<AppState>) -> Json<Vec<DetectedProvider>> {
     let detected = state.provider_detector.detect_providers(true).await;
     state.provider_cache.set(detected.clone());
-    Json(detected)
+    Json(apply_harness_catalog(&state, detected))
 }
 
 // ─── PROJECTS ───────────────────────────────────────────────────────────────
@@ -654,7 +678,7 @@ async fn list_project_flows(
         .map(|agent| (agent.id.clone(), agent))
         .collect();
 
-    let detected_providers = state.provider_cache.get().await;
+    let detected_providers = apply_harness_catalog(&state, state.provider_cache.get().await);
 
     let mut views = Vec::with_capacity(templates.len());
     for template in templates {
@@ -715,7 +739,8 @@ async fn update_project_flow_binding(
         .map(|agent| (agent.id.clone(), agent))
         .collect();
 
-    let detected_providers = resolve_providers_for_mutation(&state).await;
+    let detected_providers =
+        apply_harness_catalog(&state, resolve_providers_for_mutation(&state).await);
 
     let evaluation = evaluate_flow_binding(
         &template,
@@ -811,7 +836,8 @@ async fn run_project_flow(
         .map(|agent| (agent.id.clone(), agent))
         .collect();
 
-    let detected_providers = resolve_providers_for_mutation(&state).await;
+    let detected_providers =
+        apply_harness_catalog(&state, resolve_providers_for_mutation(&state).await);
     let evaluation = evaluate_flow_binding(
         &template,
         &binding.slot_assignments,
@@ -857,15 +883,22 @@ async fn run_project_flow(
         ));
     };
 
-    let (provider, model, effort, system_prompt, main_prompt) = match &worker_agent.runtime {
+    let (provider, model, effort, system_prompt, main_prompt, tools) = match &worker_agent.runtime {
         AgentRuntimeConfig::CliHarness {
             provider,
             model,
             effort,
             system_prompt,
             main_prompt,
-            tools: _,
-        } => (*provider, model.as_str(), *effort, system_prompt.as_str(), main_prompt.as_str()),
+            tools,
+        } => (
+            *provider,
+            model.as_str(),
+            *effort,
+            system_prompt.as_str(),
+            main_prompt.as_str(),
+            tools,
+        ),
         AgentRuntimeConfig::CustomProgram { .. } => {
             return Err(Spec002ApiError::unprocessable(
                 "CustomProgram execution arrives in SPEC-003",
@@ -878,6 +911,7 @@ async fn run_project_flow(
         }
     };
 
+    let harness = harness_backend_for(provider);
     let Some(resolved_cli_path) = detected_providers
         .iter()
         .find(|p| p.id == provider && p.installed)
@@ -891,8 +925,8 @@ async fn run_project_flow(
                 message: format!(
                     "Agent '{}' requires CLI provider '{}' ({}) which is not installed",
                     worker_agent.name,
-                    provider.display_name(),
-                    provider.binary_name()
+                    harness.display_name(),
+                    harness.binary_name()
                 ),
             }],
         ));
@@ -919,43 +953,91 @@ async fn run_project_flow(
         effective_brief.trim()
     };
 
-    let cli_args = build_cli_invocation_args(
-        provider,
-        model,
+    let invocation = AgentInvocation {
+        model: (!model.is_empty()).then(|| model.to_owned()),
         effort,
-        &composed_system.rendered,
-        task_prompt,
-    );
+        system_prompt: composed_system.rendered,
+        prompt: task_prompt.to_owned(),
+        conversation: ConversationMode::Fresh,
+        // Only `args` is used today; FND-16 wires `permissions`, `working_dir` and
+        // `scratch_dir` into the run.
+        permissions: tools.clone(),
+        working_dir: project.root_path.clone(),
+        extra_dirs: Vec::new(),
+        mcp_servers: Vec::new(),
+        scratch_dir: PathBuf::new(),
+        extra_args: Vec::new(),
+    };
+    let command_line = harness.build_invocation(&invocation);
 
     let flow_graph = build_single_agent_flow_graph(
         &project,
         worker_agent,
         &effective_brief,
         &resolved_cli_bin,
-        cli_args,
+        command_line.args,
     );
 
-    let target_workdir = resolve_target_workdir(&project, worker_agent.output_contract.kind()).await?;
-    let inspected_workdir = inspect_folder(&target_workdir).await.map_err(|err| {
-        Spec002ApiError::unprocessable("Project output folder is unavailable", vec![err])
-    })?;
-    if !inspected_workdir.is_writable_on_disk {
+    if project.root_path.as_os_str().is_empty() || !project.root_path.is_absolute() {
         return Err(Spec002ApiError::unprocessable(
-            "Project output folder is not writable",
+            "Project workspace folder must be an explicit absolute path",
+            vec![FieldValidationError {
+                field: "root_path".to_owned(),
+                code: "invalid_directory".to_owned(),
+                message: format!(
+                    "Project workspace directory '{}' must be an explicit absolute path",
+                    project.root_path.display()
+                ),
+            }],
+        ));
+    }
+    let inspected_root = inspect_folder(&project.root_path).await.map_err(|err| {
+        Spec002ApiError::unprocessable("Project workspace folder is unavailable", vec![err])
+    })?;
+    if !inspected_root.is_writable_on_disk {
+        return Err(Spec002ApiError::unprocessable(
+            "Project workspace folder is not writable",
             vec![FieldValidationError {
                 field: "root_path".to_owned(),
                 code: "folder_not_writable".to_owned(),
                 message: format!(
-                    "Target workspace directory '{}' is not writable on disk",
-                    inspected_workdir.canonical_path.display()
+                    "Project workspace directory '{}' is not writable on disk",
+                    inspected_root.canonical_path.display()
                 ),
             }],
         ));
     }
 
+    let target_workdir = resolve_target_workdir(&project, worker_agent.output_contract.kind()).await?;
+    let inspected_workdir = if target_workdir == project.root_path {
+        inspected_root.clone()
+    } else {
+        let inspected = inspect_folder(&target_workdir).await.map_err(|err| {
+            Spec002ApiError::unprocessable("Project output folder is unavailable", vec![err])
+        })?;
+        if !inspected.is_writable_on_disk {
+            return Err(Spec002ApiError::unprocessable(
+                "Project output folder is not writable",
+                vec![FieldValidationError {
+                    field: "root_path".to_owned(),
+                    code: "folder_not_writable".to_owned(),
+                    message: format!(
+                        "Target workspace directory '{}' is not writable on disk",
+                        inspected.canonical_path.display()
+                    ),
+                }],
+            ));
+        }
+        inspected
+    };
+
     let response = state
         .run_manager
-        .start_run_with_workdir(flow_graph, inspected_workdir.canonical_path)
+        .start_run_with_workdir(
+            flow_graph,
+            inspected_root.canonical_path,
+            inspected_workdir.canonical_path,
+        )
         .await?;
 
     Ok((StatusCode::ACCEPTED, Json(response)))
@@ -1118,7 +1200,8 @@ async fn create_agent(
         )));
     }
 
-    let detected_providers = resolve_providers_for_mutation(&state).await;
+    let detected_providers =
+        apply_harness_catalog(&state, resolve_providers_for_mutation(&state).await);
     let validation_errors = validate_agent_profile_fields(
         &req.name,
         &req.role,
@@ -1183,7 +1266,8 @@ async fn update_agent(
         )));
     };
 
-    let detected_providers = resolve_providers_for_mutation(&state).await;
+    let detected_providers =
+        apply_harness_catalog(&state, resolve_providers_for_mutation(&state).await);
     let validation_errors = validate_agent_profile_fields(
         &req.name,
         &req.role,

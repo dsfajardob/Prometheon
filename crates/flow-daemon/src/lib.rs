@@ -122,6 +122,7 @@ impl RunningDaemon {
         }
 
         self.state.db.pool().close().await;
+        self.state.dir_lock.release();
     }
 }
 
@@ -161,7 +162,6 @@ async fn start_daemon_inner(
     let asset_store = Arc::new(PersistingAssetStore::new(&config.data_dir, db.clone()));
 
     let worktree_driver = Arc::new(GitWorktreeDriver::new(
-        config.data_dir.clone(),
         db.pool().clone(),
         Arc::clone(&asset_store) as Arc<dyn AssetStore>,
     ));
@@ -178,7 +178,6 @@ async fn start_daemon_inner(
     let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(HeadlessHarnessAdapter::default());
 
     let run_manager = Arc::new(RunManager::new(
-        config.data_dir.clone(),
         config.max_concurrency,
         db.clone(),
         worktree_driver as Arc<dyn WorktreeDriver>,

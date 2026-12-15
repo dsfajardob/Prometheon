@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "harness_id": "Hermes",
+  "harness_class": "HermesHarness",
+  "display_name": "Hermes",
+  "binary_name": "hermes",
+  "default_model": "hermes-default",
+  "sort_index": 50,
+  "commands": [
+    {
+      "command": "/status",
+      "label": "Hermes Status",
+      "description": "Inspect active Hermes session and model configuration"
+    },
+    {
+      "command": "/usage",
+      "label": "Usage & Quota",
+      "description": "Show Hermes token usage and rate limits"
+    },
+    {
+      "command": "/doctor",
+      "label": "Hermes Doctor",
+      "description": "Check Hermes host binary and workspace prerequisites"
+    }
+  ],
+  "models": [
+    {
+      "id": "hermes-default",
+      "label": "Hermes Default",
+      "efforts": ["low", "medium", "high"]
+    },
+    {
+      "id": "hermes-fast",
+      "label": "Hermes Fast",
+      "efforts": []
+    }
+  ]
+}

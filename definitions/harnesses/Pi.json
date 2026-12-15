@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "harness_id": "Pi",
+  "harness_class": "PiHarness",
+  "display_name": "Pi",
+  "binary_name": "pi",
+  "default_model": "pi-default",
+  "sort_index": 40,
+  "commands": [
+    {
+      "command": "/status",
+      "label": "Pi Session Status",
+      "description": "Inspect active Pi minimal-agent session and model"
+    },
+    {
+      "command": "/usage",
+      "label": "Usage & Tokens",
+      "description": "Show Pi token usage and quota state"
+    },
+    {
+      "command": "/model",
+      "label": "Select Model",
+      "description": "Inspect or switch the active Pi model configuration"
+    },
+    {
+      "command": "/session",
+      "label": "Session Info",
+      "description": "Show active Pi session metadata and checkpoint status"
+    },
+    {
+      "command": "/tree",
+      "label": "Session Tree",
+      "description": "Inspect Pi conversation branching tree"
+    }
+  ],
+  "models": [
+    {
+      "id": "pi-default",
+      "label": "Pi Default",
+      "efforts": ["low", "medium", "high"]
+    },
+    {
+      "id": "pi-fast",
+      "label": "Pi Fast",
+      "efforts": []
+    }
+  ]
+}
