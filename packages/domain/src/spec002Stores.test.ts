@@ -1,9 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  DEFAULT_CORE_INSTRUCTION,
-  FLOW_TEMPLATE_SINGLE_AGENT,
-  FLOW_TEMPLATE_SOFTWARE_TEAM,
-} from '@prometheon/contracts';
+import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
 import type {
   AgentProfile,
   ApiErrorEnvelope,
@@ -11,12 +7,16 @@ import type {
   CreateAgentProfileRequest,
   CreateProjectRequest,
   DetectedProvider,
+  FlowTemplateId,
   Project,
   ProjectFlowView,
   ProjectSpecDetail,
   ProjectSpecSummary,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
+
+const TEST_SINGLE_FLOW_ID: FlowTemplateId = 'tpl_single_agent';
+const TEST_TEAM_FLOW_ID: FlowTemplateId = 'tpl_software_factory';
 import {
   selectAgentsForScope,
   selectInstalledProviders,
@@ -88,7 +88,7 @@ function makeSingleAgentFlowView(
 ): ProjectFlowView {
   return {
     template: {
-      id: FLOW_TEMPLATE_SINGLE_AGENT,
+      id: TEST_SINGLE_FLOW_ID,
       kind: 'SingleAgent',
       name: 'Single Agent Flow',
       summary: 'Single worker flow',
@@ -105,7 +105,7 @@ function makeSingleAgentFlowView(
     },
     binding: {
       project_id: projectId,
-      flow_template_id: FLOW_TEMPLATE_SINGLE_AGENT,
+      flow_template_id: TEST_SINGLE_FLOW_ID,
       slot_assignments:
         assignedAgentId !== null ? { worker: assignedAgentId } : {},
       updated_at_utc_ms: 1_700_000_000_000,
@@ -405,7 +405,7 @@ describe('Spec002ApiClient', () => {
         }
         if (
           url.endsWith(
-            `/api/projects/${project.id}/flows/${FLOW_TEMPLATE_SINGLE_AGENT}`,
+            `/api/projects/${project.id}/flows/${TEST_SINGLE_FLOW_ID}`,
           ) &&
           method === 'PUT'
         ) {
@@ -413,13 +413,13 @@ describe('Spec002ApiClient', () => {
         }
         if (
           url.endsWith(
-            `/api/projects/${project.id}/flows/${FLOW_TEMPLATE_SINGLE_AGENT}/runs`,
+            `/api/projects/${project.id}/flows/${TEST_SINGLE_FLOW_ID}/runs`,
           ) &&
           method === 'POST'
         ) {
           return jsonResponse({
             run_id: 'run_01J1',
-            flow_id: FLOW_TEMPLATE_SINGLE_AGENT,
+            flow_id: TEST_SINGLE_FLOW_ID,
             status: 'Queued',
           });
         }
@@ -474,19 +474,23 @@ describe('Spec002ApiClient', () => {
       (
         await client.updateProjectFlowBinding(
           project.id,
-          FLOW_TEMPLATE_SINGLE_AGENT,
+          TEST_SINGLE_FLOW_ID,
           { slot_assignments: { worker: 'agt_1' } },
         )
       ).ready_to_run,
     ).toBe(true);
     expect(
-      await client.runSingleAgentFlow(project.id, {
-        brief: 'Build feature',
-        spec_id: specDetail.spec.id,
-      }),
+      await client.runSingleAgentFlow(
+        project.id,
+        {
+          brief: 'Build feature',
+          spec_id: specDetail.spec.id,
+        },
+        TEST_SINGLE_FLOW_ID,
+      ),
     ).toEqual({
       run_id: 'run_01J1',
-      flow_id: FLOW_TEMPLATE_SINGLE_AGENT,
+      flow_id: TEST_SINGLE_FLOW_ID,
       status: 'Queued',
     });
     expect(await client.listAgents(project.id)).toHaveLength(4);
@@ -596,7 +600,7 @@ describe('useProjectStore', () => {
 
     const updatedFlow = await useProjectStore
       .getState()
-      .updateFlowBinding(client, project.id, FLOW_TEMPLATE_SINGLE_AGENT, {
+      .updateFlowBinding(client, project.id, TEST_SINGLE_FLOW_ID, {
         worker: 'agt_worker_1',
       });
     expect(updatedFlow?.ready_to_run).toBe(true);
@@ -662,7 +666,7 @@ describe('useProjectStore', () => {
       .updateFlowBinding(
         client,
         'prj_1',
-        FLOW_TEMPLATE_SOFTWARE_TEAM,
+        TEST_TEAM_FLOW_ID,
         { developer: 'agt_text_writer' },
       );
     expect(flowRes).toBeNull();

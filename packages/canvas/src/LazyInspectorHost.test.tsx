@@ -2,8 +2,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlowNode } from '@prometheon/contracts';
 import {
-  createSoftwareFactoryTemplateFlow,
   createStarterAgents,
+  findBuiltInFlowGraphTemplate,
   useAgentRosterStore,
   useFlowGraphStore,
   useRunTelemetryStore,
@@ -21,7 +21,9 @@ function findNodeOrThrow(nodes: readonly FlowNode[], id: string): FlowNode {
 
 beforeEach(() => {
   useRunTelemetryStore.getState().reset();
-  useFlowGraphStore.getState().loadFlow(createSoftwareFactoryTemplateFlow());
+  useFlowGraphStore
+    .getState()
+    .loadFlow(findBuiltInFlowGraphTemplate('tpl_software_factory'));
   useAgentRosterStore.setState({
     agents: [...createStarterAgents(1_700_000_000_000)],
     errorMessage: null,

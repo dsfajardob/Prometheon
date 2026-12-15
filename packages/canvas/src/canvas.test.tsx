@@ -18,9 +18,8 @@ import type {
 } from '@prometheon/contracts';
 import {
   FlowApiError,
-  createBoundedLoopFlow,
-  createParallelFanOutFlow,
   detectLoopExecutionGroups,
+  findBuiltInFlowGraphTemplate,
   useFlowGraphStore,
   useNavigationStore,
   useRunTelemetryStore,
@@ -66,7 +65,7 @@ function createMockApiClient(
 
   const getFlowMock = vi
     .fn<(id: string) => Promise<FlowGraph>>()
-    .mockImplementation(() => Promise.resolve(createParallelFanOutFlow()));
+    .mockImplementation(() => Promise.resolve(findBuiltInFlowGraphTemplate('tpl_parallel_fanout')));
 
   const saveFlowMock = vi
     .fn<(graph: FlowGraph) => Promise<FlowGraph>>()
@@ -138,7 +137,7 @@ function createMockApiClient(
 
 beforeEach(() => {
   useNavigationStore.getState().resetNavigation();
-  useFlowGraphStore.getState().loadFlow(createParallelFanOutFlow());
+  useFlowGraphStore.getState().loadFlow(findBuiltInFlowGraphTemplate('tpl_parallel_fanout'));
   useRunTelemetryStore.getState().reset();
   useSessionStore.getState().reset();
 });
@@ -195,7 +194,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       'Valid',
     );
     expect(screen.getByTestId('toolbar-graph-counts').textContent).toBe(
-      '3 nodes · 2 edges',
+      '6 nodes · 6 edges',
     );
 
     // Starter Parallel Fan-Out nodes are rendered on the canvas
@@ -244,23 +243,26 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
 
     // Load Bounded Loop graph
     act(() => {
-      useFlowGraphStore.getState().loadFlow(createBoundedLoopFlow());
+      useFlowGraphStore.getState().loadFlow(findBuiltInFlowGraphTemplate('tpl_bounded_loop'));
     });
 
     const loopState = useFlowGraphStore.getState();
-    expect(loopState.flowId).toBe('flow-bounded-loop');
+    expect(loopState.flowId).toBe('tpl_bounded_loop');
     expect(loopState.nodes.map((n) => n.id)).toEqual([
+      'node-start',
       'input-workspace',
+      'input-prompt',
       'loop-controller',
       'harness-loop-body',
       'harness-exit',
+      'node-end',
     ]);
-    expect(loopState.edges).toHaveLength(5);
+    expect(loopState.edges).toHaveLength(7);
 
     const loopBackEdges = loopState.edges.filter((e) => e.kind === 'LoopBack');
     const forwardEdges = loopState.edges.filter((e) => e.kind === 'Forward');
     expect(loopBackEdges).toHaveLength(1);
-    expect(forwardEdges).toHaveLength(4);
+    expect(forwardEdges).toHaveLength(6);
 
     // Verify React Flow edge conversion renders sober carbon Forward vs dashed amber LoopBack
     const firstForward = forwardEdges[0];
@@ -300,21 +302,21 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       'Valid',
     );
     expect(screen.getByTestId('toolbar-graph-counts').textContent).toBe(
-      '4 nodes · 5 edges',
+      '7 nodes · 7 edges',
     );
 
     // Load Parallel Fan-Out graph
     act(() => {
-      useFlowGraphStore.getState().loadFlow(createParallelFanOutFlow());
+      useFlowGraphStore.getState().loadFlow(findBuiltInFlowGraphTemplate('tpl_parallel_fanout'));
     });
 
     const fanOutState = useFlowGraphStore.getState();
-    expect(fanOutState.flowId).toBe('flow-parallel-fanout');
-    expect(fanOutState.nodes).toHaveLength(3);
-    expect(fanOutState.edges).toHaveLength(2);
+    expect(fanOutState.flowId).toBe('tpl_parallel_fanout');
+    expect(fanOutState.nodes).toHaveLength(6);
+    expect(fanOutState.edges).toHaveLength(6);
     expect(fanOutState.edges.every((e) => e.kind === 'Forward')).toBe(true);
     expect(screen.getByTestId('toolbar-graph-counts').textContent).toBe(
-      '3 nodes · 2 edges',
+      '6 nodes · 6 edges',
     );
   });
 
@@ -500,7 +502,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       expect(mockApi.saveFlowMock).toHaveBeenCalledTimes(1);
     });
     const savedArg = mockApi.saveFlowMock.mock.calls[0]?.[0];
-    expect(savedArg?.id).toBe('flow-parallel-fanout');
+    expect(savedArg?.id).toBe('tpl_parallel_fanout');
 
     // 2. Verify 422 server validation errors on Save render in ErrorBanner
     mockApi.saveFlowMock.mockRejectedValueOnce(
@@ -522,7 +524,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     // 3. Click Run -> POST /api/flows/{id}/runs -> beginRun -> connectRunEvents -> applyRunEvent
     fireEvent.click(screen.getByTestId('toolbar-run'));
     await waitFor(() => {
-      expect(mockApi.startRunMock).toHaveBeenCalledWith('flow-parallel-fanout');
+      expect(mockApi.startRunMock).toHaveBeenCalledWith('tpl_parallel_fanout');
     });
 
     const handlers = mockApi.getActiveHandlers();
@@ -786,7 +788,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
 
     // Load Bounded Loop graph
     act(() => {
-      useFlowGraphStore.getState().loadFlow(createBoundedLoopFlow());
+      useFlowGraphStore.getState().loadFlow(findBuiltInFlowGraphTemplate('tpl_bounded_loop'));
     });
 
     // LoopPackageContainer renders its execution grid and packages 1 step
@@ -871,7 +873,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     fireEvent.click(screen.getByTestId('flows-open-active-graph'));
 
     act(() => {
-      useFlowGraphStore.getState().loadFlow(createBoundedLoopFlow());
+      useFlowGraphStore.getState().loadFlow(findBuiltInFlowGraphTemplate('tpl_bounded_loop'));
     });
 
     const routerEl = screen.getByTestId('visual-loop-router-loop-controller');

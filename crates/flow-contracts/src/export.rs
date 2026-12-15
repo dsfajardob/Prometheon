@@ -22,7 +22,8 @@ use crate::{
     FlowAgentBindingDef, FlowConfigFile, FlowConfigFileDocument, FlowConnectionDef, FlowEdge,
     FlowEndpointNodeDef, FlowGateRole, FlowGraph, FlowGraphUiMeta, FlowId, FlowInputBindingDef,
     FlowInputMediaKind, FlowLoopBindingDef, FlowNode, FlowNodeUiMeta, FlowRoleSlot, FlowRoundDef,
-    FlowSettings, FlowSummary, FlowTemplate, FlowTemplateId, FlowTurnDef, FlowValue,
+    FlowSettings, FlowSlotLoopBack, FlowSummary, FlowTemplate, FlowTemplateId, FlowTurnDef,
+    FlowValue,
     FolderAccessMode, FsDirectoryEntry, FsShortcut, GateDecision, GateId, GateKind, GitIdentity,
     GitSnapshot, HarnessCapabilities, HarnessClassDescriptor, HarnessCommandDef,
     HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec,
@@ -101,6 +102,7 @@ pub fn collect_types() -> Types {
         .register::<ProjectSpecVersion>()
         .register::<BaseFlowKind>()
         .register::<FlowRoleSlot>()
+        .register::<FlowSlotLoopBack>()
         .register::<FlowTemplate>()
         .register::<ProjectFlowBinding>()
         .register::<CliProviderId>()

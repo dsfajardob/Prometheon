@@ -61,10 +61,10 @@ import type {
 } from '@prometheon/contracts';
 import {
   buildAgentConfigFileDocument,
-  createParallelFanOutFlow,
   createStarterAgents,
   defaultDefinitionRegistry,
   deriveEndTerminationTurnId,
+  findBuiltInFlowGraphTemplate,
   getHarnessClass,
   listBuiltInFlowGraphTemplates,
   listBuiltInSessionTemplates,
@@ -218,7 +218,7 @@ function createE2EClientsBundle(): E2EClientsBundle {
       if (saved !== undefined) {
         return cloneGraph(saved);
       }
-      return createParallelFanOutFlow();
+      return findBuiltInFlowGraphTemplate('tpl_parallel_fanout');
     });
 
   const apiClient: FlowApiClient = {
@@ -1070,7 +1070,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     useNavigationStore.getState().resetNavigation();
     useProjectStore.getState().reset();
     useAgentRosterStore.getState().reset();
-    useFlowGraphStore.getState().loadFlow(createParallelFanOutFlow());
+    useFlowGraphStore.getState().loadFlow(findBuiltInFlowGraphTemplate('tpl_parallel_fanout'));
     useRunTelemetryStore.getState().reset();
     useSessionStore.getState().reset();
   });
@@ -1357,9 +1357,9 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
 
     // Simulate reload via getFlow (switch active store temporarily, then re-select saved flow from toolbar)
     act(() => {
-      useFlowGraphStore.getState().loadFlow(createParallelFanOutFlow());
+      useFlowGraphStore.getState().loadFlow(findBuiltInFlowGraphTemplate('tpl_parallel_fanout'));
     });
-    expect(useFlowGraphStore.getState().flowId).toBe('flow-parallel-fanout');
+    expect(useFlowGraphStore.getState().flowId).toBe('tpl_parallel_fanout');
 
     await waitFor(() => {
       expect(
@@ -1643,7 +1643,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
 
     // Switch active canvas graph to Parallel Fan-Out so flow-linked Kanban resolution relies on knownFlows
     act(() => {
-      useFlowGraphStore.getState().loadFlow(createParallelFanOutFlow());
+      useFlowGraphStore.getState().loadFlow(findBuiltInFlowGraphTemplate('tpl_parallel_fanout'));
     });
 
     // Return Home -> NewSessionModal -> import custom SessionTemplateConfigFile with NO PM & expected_kind: Text

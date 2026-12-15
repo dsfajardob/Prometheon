@@ -5,7 +5,10 @@
     clippy::wildcard_enum_match_arm
 )]
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 use axum::{
     Json, Router,
@@ -14,27 +17,33 @@ use axum::{
     routing::{get, post, put},
 };
 use flow_contracts::{
-    AgentId, AgentProfile, AgentRuntimeConfig, CopySpecToProjectRequest,
+    AgentId, AgentProfile, AgentRuntimeConfig, AssetStore, BaseFlowKind, CopySpecToProjectRequest,
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider,
-    FLOW_TEMPLATE_SINGLE_AGENT, FLOW_TEMPLATE_SOFTWARE_TEAM, FieldValidationError, FlowTemplate,
-    FlowTemplateId, FolderAccessMode, LinkedFolder, OutputKind, Project, ProjectFlowBinding,
+    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider, EdgeInteraction,
+    EdgeKind, FieldValidationError, FlowConfigFile, FlowConnectionDef, FlowEngineBackend, FlowId,
+    FlowRoleSlot, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode,
+    LinkedFolder, NodeId, OutputContract, OutputKind, PortId, Project, ProjectFlowBinding,
     ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
     ProjectSpecVersion, RunSingleAgentFlowRequest, SpecId, StartRunResponse,
     UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
     UpdateProjectSpecRequest, generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
-    seeded_flow_templates,
+    ports,
 };
 use flow_engine::{
-    build_single_agent_flow_graph, compose_system_prompt, evaluate_flow_binding,
+    TurnRoundFlowEngine, compose_system_prompt, evaluate_flow_binding, is_safe_relative_path,
     render_agent_main_prompt, validate_agent_profile_fields, validate_asset_output_subdir,
 };
 use flow_harnesses::build_cli_invocation_args;
 use serde::Deserialize;
 
 use crate::{
-    agent_configs::{delete_agent_config_file_on_disk, sync_agent_config_file_on_disk},
+    agent_configs::{
+        delete_agent_config_file_on_disk, preconfigured_flow_template_configs_from,
+        sync_agent_config_file_on_disk,
+    },
+    definitions::{definition_sort_key, scan_json_defs},
     error::Spec002ApiError,
+    flow_configs::{FLOW_TEMPLATES_SUBDIR, FLOWS_SUBDIR},
     folder_probe::{
         atomic_write_spec_to_project, inspect_folder, inspect_folder_for_field,
         probe_existing_folder_status,
@@ -607,10 +616,158 @@ async fn copy_spec_to_project(
     }))
 }
 
-// ─── BASE FLOWS & SINGLE AGENT EXECUTION ────────────────────────────────────
+// ─── FLOW DEFINITIONS & PROJECT FLOW EXECUTION ──────────────────────────────
 
-async fn list_flow_templates() -> Json<Vec<FlowTemplate>> {
-    Json(seeded_flow_templates())
+async fn load_flow_definition_configs(
+    state: &AppState,
+) -> Result<Vec<FlowConfigFile>, Spec002ApiError> {
+    let engine = TurnRoundFlowEngine;
+    let validate = |cfg: FlowConfigFile| {
+        engine
+            .compile_config_to_graph(&cfg)
+            .map(|_| cfg)
+            .map_err(|err| err.to_string())
+    };
+    let templates_dir = state.data_dir.join(FLOW_TEMPLATES_SUBDIR);
+    let mut by_id: HashMap<String, FlowConfigFile> = HashMap::new();
+
+    if !templates_dir.join(".seeded").exists() {
+        for (config, _) in preconfigured_flow_template_configs_from(None) {
+            by_id.insert(config.flow_id.as_str().to_owned(), config);
+        }
+    }
+    for (_, cfg, _) in scan_json_defs(&templates_dir, |c: &FlowConfigFile| c.flow_id.as_str(), validate) {
+        by_id.insert(cfg.flow_id.as_str().to_owned(), cfg);
+    }
+    for (_, cfg, _) in scan_json_defs(&state.data_dir.join(FLOWS_SUBDIR), |c: &FlowConfigFile| c.flow_id.as_str(), validate) {
+        by_id.entry(cfg.flow_id.as_str().to_owned()).or_insert(cfg);
+    }
+    if let Ok(summaries) = state.db.list_flows().await {
+        for summary in summaries {
+            if !by_id.contains_key(summary.id.as_str())
+                && let Ok(Some(graph)) = state.db.get_flow(&summary.id).await
+            {
+                let cfg = engine.extract_config_file(&graph, false);
+                by_id.insert(cfg.flow_id.as_str().to_owned(), cfg);
+            }
+        }
+    }
+
+    let mut configs: Vec<FlowConfigFile> = by_id.into_values().collect();
+    configs.sort_by(|a, b| {
+        definition_sort_key(a.sort_index, a.flow_id.as_str())
+            .cmp(&definition_sort_key(b.sort_index, b.flow_id.as_str()))
+    });
+    Ok(configs)
+}
+
+fn flow_template_from_config(config: &FlowConfigFile) -> FlowTemplate {
+    let turn_titles: HashMap<&str, &str> = config
+        .turns
+        .iter()
+        .map(|turn| (turn.id.as_str(), turn.title.as_str()))
+        .collect();
+    let loop_members: HashSet<&str> = config
+        .loops
+        .iter()
+        .flat_map(|lp| lp.member_node_ids.iter().map(NodeId::as_str))
+        .collect();
+    let agent_ids: HashSet<&str> = config
+        .agents
+        .iter()
+        .map(|agent| agent.node_id.as_str())
+        .collect();
+
+    let role_slots: Vec<FlowRoleSlot> = config
+        .agents
+        .iter()
+        .map(|agent| {
+            let label = if agent.label.trim().is_empty() {
+                agent.agent_role.clone()
+            } else {
+                agent.label.clone()
+            };
+            let prompt_desc = agent.prompt_template.trim();
+            let description = if prompt_desc.is_empty() || prompt_desc == "{{prompt}}" {
+                agent.agent_role.clone()
+            } else {
+                prompt_desc.to_owned()
+            };
+            let required_output = if agent.output_kind == OutputKind::Any {
+                None
+            } else {
+                Some(agent.output_kind)
+            };
+            let turn_title = agent
+                .turn_id
+                .as_deref()
+                .and_then(|tid| turn_titles.get(tid).copied())
+                .map(str::to_owned);
+            let in_loop = agent.parent_loop_id.is_some()
+                || loop_members.contains(agent.node_id.as_str());
+
+            FlowRoleSlot {
+                slot_key: agent.node_id.as_str().to_owned(),
+                label,
+                description,
+                required_output,
+                required: true,
+                turn_title,
+                is_loop_member: if in_loop { Some(true) } else { None },
+            }
+        })
+        .collect();
+
+    let loop_backs: Vec<FlowSlotLoopBack> = config
+        .loops
+        .iter()
+        .filter_map(|lp| {
+            let members: Vec<&str> = lp
+                .member_node_ids
+                .iter()
+                .map(NodeId::as_str)
+                .filter(|id| agent_ids.contains(id))
+                .collect();
+            let first = *members.first()?;
+            let last = *members.last()?;
+            Some(FlowSlotLoopBack {
+                from_slot_key: last.to_owned(),
+                to_slot_key: first.to_owned(),
+                label: lp.label.clone(),
+            })
+        })
+        .collect();
+
+    let kind = if role_slots.len() <= 1 {
+        BaseFlowKind::SingleAgent
+    } else {
+        BaseFlowKind::SoftwareTeam
+    };
+
+    FlowTemplate {
+        id: FlowTemplateId::new(config.flow_id.as_str()),
+        kind,
+        name: config.name.clone(),
+        summary: config.description.clone(),
+        role_slots,
+        runnable_in_current_tier: true,
+        loop_backs: if loop_backs.is_empty() {
+            None
+        } else {
+            Some(loop_backs)
+        },
+    }
+}
+
+async fn list_flow_templates(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<FlowTemplate>>, Spec002ApiError> {
+    let templates = load_flow_definition_configs(&state)
+        .await?
+        .iter()
+        .map(flow_template_from_config)
+        .collect();
+    Ok(Json(templates))
 }
 
 async fn list_project_flows(
@@ -624,7 +781,11 @@ async fn list_project_flows(
         )));
     };
 
-    let templates = seeded_flow_templates();
+    let templates: Vec<FlowTemplate> = load_flow_definition_configs(&state)
+        .await?
+        .iter()
+        .map(flow_template_from_config)
+        .collect();
     let bindings = state.db.get_project_flow_bindings(&project_id).await?;
     let mut bindings_by_id: HashMap<FlowTemplateId, ProjectFlowBinding> = bindings
         .into_iter()
@@ -683,14 +844,16 @@ async fn update_project_flow_binding(
         )));
     }
 
-    let Some(template) = seeded_flow_templates()
+    let Some(config) = load_flow_definition_configs(&state)
+        .await?
         .into_iter()
-        .find(|candidate| candidate.id.as_str() == flow_id)
+        .find(|candidate| candidate.flow_id.as_str() == flow_id)
     else {
         return Err(Spec002ApiError::not_found(format!(
             "Flow template '{flow_id}' not found"
         )));
     };
+    let template = flow_template_from_config(&config);
 
     let agents_map: HashMap<AgentId, AgentProfile> = state
         .db
@@ -739,48 +902,33 @@ async fn run_project_flow(
     AxumPath((id, flow_id)): AxumPath<(String, String)>,
     Json(req): Json<RunSingleAgentFlowRequest>,
 ) -> Result<(StatusCode, Json<StartRunResponse>), Spec002ApiError> {
-    if flow_id == FLOW_TEMPLATE_SOFTWARE_TEAM {
-        return Err(Spec002ApiError::unprocessable(
-            "Multi-turn Software Team Flow execution arrives in SPEC-003",
-            vec![FieldValidationError {
-                field: "flow_id".to_owned(),
-                code: "flow_not_runnable".to_owned(),
-                message: "Multi-turn Software Team Flow execution arrives in SPEC-003".to_owned(),
-            }],
-        ));
-    }
-
-    if flow_id != FLOW_TEMPLATE_SINGLE_AGENT {
-        return Err(Spec002ApiError::not_found(format!(
-            "Flow template '{flow_id}' not found"
-        )));
-    }
-
     let project_id = ProjectId::new(id);
     let Some(mut project) = state.db.get_project(&project_id).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Project '{project_id}' not found"
         )));
     };
-    refresh_project_folders_live(&mut project).await;
 
-    let effective_brief = resolve_effective_brief(&state, &project_id, &req).await?;
-
-    let Some(template) = seeded_flow_templates()
+    let Some(mut bound_config) = load_flow_definition_configs(&state)
+        .await?
         .into_iter()
-        .find(|candidate| candidate.id.as_str() == FLOW_TEMPLATE_SINGLE_AGENT)
+        .find(|candidate| candidate.flow_id.as_str() == flow_id)
     else {
-        return Err(Spec002ApiError::internal(
-            "Seeded Single Agent Flow template is missing",
-        ));
+        return Err(Spec002ApiError::not_found(format!(
+            "Flow template '{flow_id}' not found"
+        )));
     };
+
+    refresh_project_folders_live(&mut project).await;
+    let effective_brief = resolve_effective_brief(&state, &project_id, &req).await?;
+    let template = flow_template_from_config(&bound_config);
 
     let binding = state
         .db
         .get_project_flow_bindings(&project_id)
         .await?
         .into_iter()
-        .find(|b| b.flow_template_id.as_str() == FLOW_TEMPLATE_SINGLE_AGENT)
+        .find(|b| b.flow_template_id == template.id)
         .unwrap_or_else(|| ProjectFlowBinding {
             project_id: project_id.clone(),
             flow_template_id: template.id.clone(),
@@ -815,112 +963,192 @@ async fn run_project_flow(
             }
         }
         return Err(Spec002ApiError::unprocessable(
-            "Single Agent Flow is not ready to run",
+            format!("Flow '{}' is not ready to run", template.name),
             fields,
         ));
     }
 
-    let Some(worker_id) = binding.slot_assignments.get("worker") else {
-        return Err(Spec002ApiError::unprocessable(
-            "Single Agent Flow is missing its assigned worker agent",
-            vec![FieldValidationError {
-                field: "slot_assignments.worker".to_owned(),
-                code: "unassigned_slot".to_owned(),
-                message: "Required role slot 'Worker Agent' has no assigned agent".to_owned(),
-            }],
-        ));
-    };
+    let loop_max_by_member: HashMap<NodeId, u32> = bound_config
+        .loops
+        .iter()
+        .flat_map(|lp| {
+            let cap = lp.policy.max_iterations.get();
+            lp.member_node_ids.iter().cloned().map(move |m| (m, cap))
+        })
+        .collect();
 
-    let Some(worker_agent) = agents_map.get(worker_id) else {
-        return Err(Spec002ApiError::unprocessable(
-            "Assigned worker agent does not exist",
-            vec![FieldValidationError {
-                field: "slot_assignments.worker".to_owned(),
-                code: "agent_not_found".to_owned(),
-                message: format!("Assigned agent '{worker_id}' does not exist"),
-            }],
-        ));
-    };
-
-    let (provider, model, effort, system_prompt, main_prompt) = match &worker_agent.runtime {
-        AgentRuntimeConfig::CliHarness {
+    let mut bound_output_kinds = Vec::with_capacity(bound_config.agents.len());
+    for agent_def in &mut bound_config.agents {
+        let slot_key = agent_def.node_id.as_str();
+        let assigned_id = binding
+            .slot_assignments
+            .get(slot_key)
+            .ok_or_else(|| Spec002ApiError::internal(format!("Missing bound slot '{slot_key}'")))?;
+        let agent_profile = agents_map.get(assigned_id).ok_or_else(|| {
+            Spec002ApiError::internal(format!("Missing bound agent '{assigned_id}'"))
+        })?;
+        let AgentRuntimeConfig::CliHarness {
             provider,
             model,
             effort,
             system_prompt,
             main_prompt,
             tools: _,
-        } => (*provider, model.as_str(), *effort, system_prompt.as_str(), main_prompt.as_str()),
-        AgentRuntimeConfig::CustomProgram { .. } => {
-            return Err(Spec002ApiError::unprocessable(
-                "CustomProgram execution arrives in SPEC-003",
-                vec![FieldValidationError {
-                    field: "slot_assignments.worker".to_owned(),
-                    code: "unsupported_runtime_kind".to_owned(),
-                    message: "CustomProgram execution arrives in SPEC-003".to_owned(),
-                }],
-            ));
+        } = &agent_profile.runtime
+        else {
+            return Err(Spec002ApiError::internal("Unsupported runtime kind"));
+        };
+        let resolved_cli_path = detected_providers
+            .iter()
+            .find(|p| p.id == *provider && p.installed)
+            .and_then(|p| p.resolved_path.as_ref())
+            .ok_or_else(|| Spec002ApiError::internal("Resolved CLI binary path unavailable"))?;
+
+        let max_iters = loop_max_by_member
+            .get(&agent_def.node_id)
+            .copied()
+            .unwrap_or(1);
+        let prompt_vars: HashMap<&str, String> = HashMap::from([
+            ("brief", effective_brief.clone()),
+            ("requirement", effective_brief.clone()),
+            ("project.name", project.name.clone()),
+            ("project.root_path", project.root_path.to_string_lossy().into_owned()),
+            ("iteration", "1".to_owned()),
+            ("max_iterations", max_iters.to_string()),
+        ]);
+
+        let composed_system = compose_system_prompt(system_prompt, &project);
+        let rendered_main = render_agent_main_prompt(main_prompt, &prompt_vars);
+        let task_prompt = if !rendered_main.trim().is_empty() {
+            rendered_main.trim()
+        } else {
+            effective_brief.trim()
+        };
+
+        agent_def.agent_id = Some(agent_profile.id.clone());
+        agent_def.agent_name = agent_profile.name.clone();
+        agent_def.agent_role = agent_profile.role.clone();
+        agent_def.label = agent_profile.name.clone();
+        agent_def.cli_bin = resolved_cli_path.to_string_lossy().into_owned();
+        agent_def.args_template = build_cli_invocation_args(
+            *provider,
+            model,
+            *effort,
+            &composed_system.rendered,
+            task_prompt,
+        );
+        agent_def.prompt_template = if task_prompt.is_empty() {
+            composed_system.rendered
+        } else {
+            format!("{}\n\n---\n\n{task_prompt}", composed_system.rendered)
+        };
+        agent_def.output_globs = match &agent_profile.output_contract {
+            OutputContract::Text { expected_files } => Some(
+                expected_files
+                    .iter()
+                    .map(|entry| entry.trim())
+                    .filter(|entry| is_safe_relative_path(entry))
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+            OutputContract::Any
+            | OutputContract::Code { .. }
+            | OutputContract::Data { .. }
+            | OutputContract::Verdict
+            | OutputContract::Asset { .. }
+            | OutputContract::Cards { .. } => Some(Vec::new()),
+        };
+        bound_output_kinds.push(agent_profile.output_contract.kind());
+    }
+
+    let mut skipped_input_ids: HashSet<NodeId> = HashSet::new();
+    for input in &mut bound_config.inputs {
+        match &input.value {
+            FlowValue::Text(_) => {
+                input.value = FlowValue::Text(effective_brief.clone());
+            }
+            FlowValue::Workspace(_) => {
+                input.value = FlowValue::Skip;
+                skipped_input_ids.insert(input.node_id.clone());
+            }
+            FlowValue::Asset(handle) => {
+                let exists = state
+                    .asset_store
+                    .blob_path(&handle.hash)
+                    .is_ok_and(|path| path.exists());
+                if !exists {
+                    input.value = FlowValue::Skip;
+                    skipped_input_ids.insert(input.node_id.clone());
+                }
+            }
+            FlowValue::Json(_) | FlowValue::Skip => {}
         }
-    };
+    }
 
-    let Some(resolved_cli_path) = detected_providers
+    let loop_node_ids: HashSet<NodeId> = bound_config
+        .loops
         .iter()
-        .find(|p| p.id == provider && p.installed)
-        .and_then(|p| p.resolved_path.as_ref())
-    else {
-        return Err(Spec002ApiError::unprocessable(
-            "Assigned worker CLI provider is not installed",
-            vec![FieldValidationError {
-                field: "slot_assignments.worker".to_owned(),
-                code: "provider_not_installed".to_owned(),
-                message: format!(
-                    "Agent '{}' requires CLI provider '{}' ({}) which is not installed",
-                    worker_agent.name,
-                    provider.display_name(),
-                    provider.binary_name()
-                ),
-            }],
-        ));
-    };
+        .map(|lp| lp.node_id.clone())
+        .collect();
+    for conn in &mut bound_config.connections {
+        if skipped_input_ids.contains(&conn.from_node) && !loop_node_ids.contains(&conn.to_node) {
+            conn.to_port = PortId::from(ports::HARNESS_IN_FEEDBACK);
+        } else if conn.from_port.as_str() == ports::HARNESS_OUT_WORKSPACE
+            && conn.to_port.as_str() == ports::HARNESS_IN_WORKSPACE
+        {
+            conn.from_port = PortId::from(ports::HARNESS_OUT_TEXT);
+            conn.to_port = PortId::from(ports::HARNESS_IN_FEEDBACK);
+        }
+    }
 
-    let resolved_cli_bin = resolved_cli_path.to_string_lossy().into_owned();
-    let composed_system = compose_system_prompt(system_prompt, &project);
+    let start_id = bound_config.start_node.node_id.clone();
+    let executable_targets: Vec<(NodeId, bool)> = bound_config
+        .agents
+        .iter()
+        .map(|a| (a.node_id.clone(), false))
+        .chain(bound_config.loops.iter().map(|l| (l.node_id.clone(), true)))
+        .collect();
+    for (target_id, is_loop) in executable_targets {
+        let forward_sources: Vec<&NodeId> = bound_config
+            .connections
+            .iter()
+            .filter(|c| c.kind == EdgeKind::Forward && c.to_node == target_id)
+            .map(|c| &c.from_node)
+            .collect();
+        if !forward_sources.is_empty()
+            && forward_sources
+                .iter()
+                .all(|src| skipped_input_ids.contains(*src))
+        {
+            bound_config.connections.push(FlowConnectionDef {
+                id: format!("edge-start-{target_id}"),
+                from_node: start_id.clone(),
+                from_port: PortId::from(ports::START_OUT),
+                to_node: target_id,
+                to_port: PortId::from(if is_loop {
+                    ports::LOOP_IN
+                } else {
+                    ports::HARNESS_IN_PROMPT
+                }),
+                kind: EdgeKind::Forward,
+                interaction: EdgeInteraction::OutputHandoff,
+            });
+        }
+    }
 
-    let mut prompt_vars: HashMap<&str, String> = HashMap::with_capacity(6);
-    prompt_vars.insert("brief", effective_brief.clone());
-    prompt_vars.insert("requirement", effective_brief.clone());
-    prompt_vars.insert("project.name", project.name.clone());
-    prompt_vars.insert(
-        "project.root_path",
-        project.root_path.to_string_lossy().into_owned(),
-    );
-    prompt_vars.insert("iteration", "1".to_owned());
-    prompt_vars.insert("max_iterations", "1".to_owned());
+    let mut flow_graph = TurnRoundFlowEngine
+        .compile_config_to_graph(&bound_config)
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to compile bound flow: {err}")))?;
+    flow_graph.id = FlowId::from(format!("{}_{}", bound_config.flow_id, project.id));
 
-    let rendered_main = render_agent_main_prompt(main_prompt, &prompt_vars);
-    let task_prompt = if !rendered_main.trim().is_empty() {
-        rendered_main.trim()
+    let effective_output_kind = if !bound_output_kinds.is_empty()
+        && bound_output_kinds.iter().all(|&k| k == OutputKind::Asset)
+    {
+        OutputKind::Asset
     } else {
-        effective_brief.trim()
+        OutputKind::Any
     };
-
-    let cli_args = build_cli_invocation_args(
-        provider,
-        model,
-        effort,
-        &composed_system.rendered,
-        task_prompt,
-    );
-
-    let flow_graph = build_single_agent_flow_graph(
-        &project,
-        worker_agent,
-        &effective_brief,
-        &resolved_cli_bin,
-        cli_args,
-    );
-
-    let target_workdir = resolve_target_workdir(&project, worker_agent.output_contract.kind()).await?;
+    let target_workdir = resolve_target_workdir(&project, effective_output_kind).await?;
     let inspected_workdir = inspect_folder(&target_workdir).await.map_err(|err| {
         Spec002ApiError::unprocessable("Project output folder is unavailable", vec![err])
     })?;

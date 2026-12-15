@@ -9,10 +9,7 @@ import type {
 import { useFlowGraphStore } from './flowGraphStore';
 import {
   createBlankTurnAwareFlow,
-  createCodeVerificationLoopTemplateFlow,
-  createDirectCliHarnessTemplateFlow,
-  createNanoBananaStudioTemplateFlow,
-  createSoftwareFactoryTemplateFlow,
+  findBuiltInFlowGraphTemplate,
   instantiateFlowFromTemplate,
   listBuiltInFlowGraphTemplates,
 } from './flowTemplatesLibrary';
@@ -199,7 +196,7 @@ describe('Turn-aware flow templates & store turn actions', () => {
 
   it('validates all 4 built-in templates with 0 errors and verifies Software Factory turns & edge interactions', () => {
     const templates = listBuiltInFlowGraphTemplates('/tmp/prometheon-repo');
-    expect(templates).toHaveLength(4);
+    expect(templates).toHaveLength(7);
 
     for (const tpl of templates) {
       expect(validateFlowGraph(tpl)).toEqual([]);
@@ -207,7 +204,10 @@ describe('Turn-aware flow templates & store turn actions', () => {
       expect((tpl.ui_meta?.turns.length ?? 0) >= 1).toBe(true);
     }
 
-    const sf = createSoftwareFactoryTemplateFlow('/tmp/prometheon-repo');
+    const sf = findBuiltInFlowGraphTemplate(
+      'tpl_software_factory',
+      '/tmp/prometheon-repo',
+    );
     expect(sf.ui_meta?.turns.map((t) => t.id)).toEqual([
       'turn_1_spec',
       'turn_2_plan',
@@ -232,12 +232,18 @@ describe('Turn-aware flow templates & store turn actions', () => {
       'agent-qa',
     ]);
 
-    const nb = createNanoBananaStudioTemplateFlow('/tmp/repo');
-    expect(validateFlowGraph(nb)).toEqual([]);
-    const cv = createCodeVerificationLoopTemplateFlow('/tmp/repo');
-    expect(validateFlowGraph(cv)).toEqual([]);
-    const cli = createDirectCliHarnessTemplateFlow('/tmp/repo');
-    expect(validateFlowGraph(cli)).toEqual([]);
+    for (const id of [
+      'tpl_nano_banana_studio',
+      'tpl_code_qa_loop',
+      'tpl_direct_cli_harness',
+      'tpl_single_agent',
+      'tpl_parallel_fanout',
+      'tpl_bounded_loop',
+    ]) {
+      expect(
+        validateFlowGraph(findBuiltInFlowGraphTemplate(id, '/tmp/repo')),
+      ).toEqual([]);
+    }
 
     const instantiated = instantiateFlowFromTemplate(sf, 'My Factory');
     expect(instantiated.id).not.toBe(sf.id);
@@ -248,7 +254,7 @@ describe('Turn-aware flow templates & store turn actions', () => {
   });
 
   it('preserves ui_meta turns and supports addFlowTurn, removeFlowTurn, assignNodeToTurn, and Conversation edges', () => {
-    const sf = createSoftwareFactoryTemplateFlow('/tmp/repo');
+    const sf = findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo');
     const store = useFlowGraphStore.getState();
     store.loadFlow(sf);
 
@@ -318,7 +324,7 @@ describe('HarnessConfigApiClient wire parsing', () => {
       { command: '/nano-banana' },
     );
     const templates: FlowGraph[] = [
-      createSoftwareFactoryTemplateFlow('/tmp/repo'),
+      findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'),
     ];
 
     vi.stubGlobal(

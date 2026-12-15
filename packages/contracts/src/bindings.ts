@@ -696,6 +696,8 @@ export type FlowRoleSlot = {
 	description: string,
 	required_output?: OutputKind | null,
 	required: boolean,
+	turn_title?: string | null,
+	is_loop_member?: boolean | null,
 };
 
 export type FlowRoundDef = {
@@ -724,6 +726,12 @@ export type FlowSettings = {
 	commit_author_mode?: CommitAuthorMode | null,
 };
 
+export type FlowSlotLoopBack = {
+	from_slot_key: string,
+	to_slot_key: string,
+	label: string,
+};
+
 export type FlowSummary = {
 	id: FlowId,
 	name: string,
@@ -740,6 +748,7 @@ export type FlowTemplate = {
 	summary: string,
 	role_slots: FlowRoleSlot[],
 	runnable_in_current_tier: boolean,
+	loop_backs?: FlowSlotLoopBack[] | null,
 };
 
 export type FlowTemplateId = string;

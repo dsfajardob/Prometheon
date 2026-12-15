@@ -4,7 +4,6 @@ import type {
   AgentId,
   AgentProfile,
   DetectedProvider,
-  FlowRoleSlot,
   Project,
   ProjectFlowView,
   SlotReadiness,
@@ -52,25 +51,8 @@ const BASE_FLOW_NODE_TYPES: NodeTypes = {
   'base-flow-terminal': BaseFlowTerminalNode,
 };
 
-const SOFTWARE_TEAM_SLOT_ORDER: readonly string[] = [
-  'spec_writer',
-  'planner',
-  'developer',
-  'qa_reviewer',
-];
-
-const SOFTWARE_TEAM_LOOP_SLOTS: ReadonlySet<string> = new Set([
-  'developer',
-  'qa_reviewer',
-]);
-
-function createForwardEdge(
-  id: string,
-  source: string,
-  target: string,
-  label?: string,
-): Edge {
-  const edge: Edge = {
+function createForwardEdge(id: string, source: string, target: string): Edge {
+  return {
     id,
     source,
     sourceHandle: 'out',
@@ -90,27 +72,6 @@ function createForwardEdge(
     },
     data: { edgeKind: 'Forward' },
   };
-  if (label !== undefined && label.length > 0) {
-    return {
-      ...edge,
-      label,
-      labelStyle: {
-        fill: 'var(--foreground)',
-        fontSize: 10,
-        fontWeight: 600,
-        fontFamily: 'var(--font-mono)',
-      },
-      labelBgStyle: {
-        fill: 'var(--card)',
-        fillOpacity: 0.94,
-        stroke: 'var(--edge-active)',
-        strokeWidth: 1,
-      },
-      labelBgPadding: [6, 3],
-      labelBgBorderRadius: 4,
-    };
-  }
-  return edge;
 }
 
 function createReviewLoopEdge(
@@ -172,14 +133,6 @@ function resolveAssignedAgent(
   return availableAgents.find((agent) => agent.id === assignedId) ?? null;
 }
 
-function findSlotOrFallback(
-  slots: readonly FlowRoleSlot[],
-  slotKey: string,
-  fallback: FlowRoleSlot,
-): FlowRoleSlot {
-  return slots.find((slot) => slot.slot_key === slotKey) ?? fallback;
-}
-
 function formatOutputSinkSubtitle(assetOutputSubdir: string): string {
   const trimmed = assetOutputSubdir.trim();
   if (trimmed.length === 0 || trimmed === '.') {
@@ -210,6 +163,18 @@ export function buildBaseFlowTopology(params: {
     readinessBySlot.set(item.slot_key, item);
   }
 
+  const loopMemberKeys = new Set<string>();
+  for (const slot of flowView.template.role_slots) {
+    if (slot.is_loop_member === true) {
+      loopMemberKeys.add(slot.slot_key);
+    }
+  }
+  const loopBacks = flowView.template.loop_backs ?? [];
+  for (const lb of loopBacks) {
+    loopMemberKeys.add(lb.from_slot_key);
+    loopMemberKeys.add(lb.to_slot_key);
+  }
+
   const outputSinkPath = resolveOutputSinkPreview(
     project.root_path,
     project.asset_output_subdir,
@@ -218,217 +183,110 @@ export function buildBaseFlowTopology(params: {
     project.asset_output_subdir,
   );
 
-  switch (flowView.template.kind) {
-    case 'SingleAgent': {
-      const workerSlot = findSlotOrFallback(
-        flowView.template.role_slots,
-        'worker',
-        {
-          slot_key: 'worker',
-          label: 'Worker Agent',
-          description:
-            'Executes one-shot tasks and writes deliverables into the project workspace.',
-          required_output: null,
-          required: true,
-        },
-      );
-      const readiness = readinessBySlot.get(workerSlot.slot_key) ?? null;
+  const inputNode: BaseFlowTerminalFlowNode = {
+    id: 'terminal-input',
+    type: 'base-flow-terminal',
+    position: { x: 40, y: 120 },
+    draggable: false,
+    selectable: false,
+    data: {
+      terminalKind: 'input',
+      title: 'Brief / Spec Input',
+      subtitle: 'Task brief or active Project Spec',
+      detail: project.name,
+    },
+  };
+
+  const slotNodes: BaseFlowSlotFlowNode[] = flowView.template.role_slots.map(
+    (slot, index) => {
+      const readiness = readinessBySlot.get(slot.slot_key) ?? null;
       const assignedAgent = resolveAssignedAgent(
-        workerSlot.slot_key,
+        slot.slot_key,
         flowView,
         readiness,
         availableAgents,
       );
-
-      const inputNode: BaseFlowTerminalFlowNode = {
-        id: 'terminal-input',
-        type: 'base-flow-terminal',
-        position: { x: 40, y: 120 },
-        draggable: false,
-        selectable: false,
-        data: {
-          terminalKind: 'input',
-          title: 'Brief / Spec Input',
-          subtitle: 'Task brief or active Project Spec',
-          detail: project.name,
-        },
-      };
-
-      const workerNode: BaseFlowSlotFlowNode = {
-        id: `slot-${workerSlot.slot_key}`,
+      const stepBadge =
+        slot.turn_title !== undefined &&
+        slot.turn_title !== null &&
+        slot.turn_title.trim().length > 0
+          ? slot.turn_title
+          : String(index + 1);
+      return {
+        id: `slot-${slot.slot_key}`,
         type: 'base-flow-slot',
-        position: { x: 340, y: 40 },
+        position: { x: 340 + index * 380, y: 40 },
         draggable: false,
         selectable: false,
         data: {
-          stepBadge: '1',
-          slot: workerSlot,
+          stepBadge,
+          slot,
           assignedAgent,
           availableAgents,
           providers,
           readiness,
-          isLoopMember: false,
+          isLoopMember: loopMemberKeys.has(slot.slot_key),
           disabled,
           onAssignAgent: onAssignSlot,
         },
       };
+    },
+  );
 
-      const outputNode: BaseFlowTerminalFlowNode = {
-        id: 'terminal-output',
-        type: 'base-flow-terminal',
-        position: { x: 730, y: 120 },
-        draggable: false,
-        selectable: false,
-        data: {
-          terminalKind: 'output',
-          title: 'Project Root Folder Assets',
-          subtitle: outputSinkSubtitle,
-          detail: outputSinkPath,
-        },
-      };
+  const outputNode: BaseFlowTerminalFlowNode = {
+    id: 'terminal-output',
+    type: 'base-flow-terminal',
+    position: { x: 340 + slotNodes.length * 380, y: 120 },
+    draggable: false,
+    selectable: false,
+    data: {
+      terminalKind: 'output',
+      title: 'Project Root Folder Assets',
+      subtitle: outputSinkSubtitle,
+      detail: outputSinkPath,
+    },
+  };
 
-      return {
-        nodes: [inputNode, workerNode, outputNode],
-        edges: [
-          createForwardEdge(
-            'edge-input-worker',
-            inputNode.id,
-            workerNode.id,
-          ),
-          createForwardEdge(
-            'edge-worker-output',
-            workerNode.id,
-            outputNode.id,
-          ),
-        ],
-      };
-    }
+  const edges: Edge[] = [];
+  let previousNodeId = inputNode.id;
+  for (const slotNode of slotNodes) {
+    edges.push(
+      createForwardEdge(
+        `edge-${previousNodeId}-${slotNode.id}`,
+        previousNodeId,
+        slotNode.id,
+      ),
+    );
+    previousNodeId = slotNode.id;
+  }
+  edges.push(
+    createForwardEdge(
+      `edge-${previousNodeId}-${outputNode.id}`,
+      previousNodeId,
+      outputNode.id,
+    ),
+  );
 
-    case 'SoftwareTeam': {
-      const slotByKey = new Map<string, FlowRoleSlot>();
-      for (const slot of flowView.template.role_slots) {
-        slotByKey.set(slot.slot_key, slot);
-      }
-
-      const orderedSlots: FlowRoleSlot[] = [];
-      for (const key of SOFTWARE_TEAM_SLOT_ORDER) {
-        const matched = slotByKey.get(key);
-        if (matched !== undefined) {
-          orderedSlots.push(matched);
-        }
-      }
-      for (const slot of flowView.template.role_slots) {
-        if (!SOFTWARE_TEAM_SLOT_ORDER.includes(slot.slot_key)) {
-          orderedSlots.push(slot);
-        }
-      }
-
-      const inputNode: BaseFlowTerminalFlowNode = {
-        id: 'terminal-input',
-        type: 'base-flow-terminal',
-        position: { x: 20, y: 130 },
-        draggable: false,
-        selectable: false,
-        data: {
-          terminalKind: 'input',
-          title: 'Brief / Spec',
-          subtitle: 'Requirements input for engineering team',
-          detail: project.name,
-        },
-      };
-
-      const slotNodes: BaseFlowSlotFlowNode[] = orderedSlots.map(
-        (slot, index) => {
-          const readiness = readinessBySlot.get(slot.slot_key) ?? null;
-          const assignedAgent = resolveAssignedAgent(
-            slot.slot_key,
-            flowView,
-            readiness,
-            availableAgents,
-          );
-          const isLoopMember = SOFTWARE_TEAM_LOOP_SLOTS.has(slot.slot_key);
-          return {
-            id: `slot-${slot.slot_key}`,
-            type: 'base-flow-slot',
-            position: { x: 300 + index * 380, y: 40 },
-            draggable: false,
-            selectable: false,
-            data: {
-              stepBadge: String(index + 1),
-              slot,
-              assignedAgent,
-              availableAgents,
-              providers,
-              readiness,
-              isLoopMember,
-              disabled,
-              onAssignAgent: onAssignSlot,
-            },
-          };
-        },
-      );
-
-      const outputX = 300 + orderedSlots.length * 380;
-      const outputNode: BaseFlowTerminalFlowNode = {
-        id: 'terminal-output',
-        type: 'base-flow-terminal',
-        position: { x: outputX, y: 130 },
-        draggable: false,
-        selectable: false,
-        data: {
-          terminalKind: 'output',
-          title: 'Project Repo',
-          subtitle: outputSinkSubtitle,
-          detail: outputSinkPath,
-        },
-      };
-
-      const edges: Edge[] = [];
-      let previousNodeId = inputNode.id;
-      for (const slotNode of slotNodes) {
-        edges.push(
-          createForwardEdge(
-            `edge-${previousNodeId}-${slotNode.id}`,
-            previousNodeId,
-            slotNode.id,
-          ),
-        );
-        previousNodeId = slotNode.id;
-      }
+  const slotNodeIds = new Set<string>(slotNodes.map((node) => node.id));
+  for (const lb of loopBacks) {
+    const sourceId = `slot-${lb.from_slot_key}`;
+    const targetId = `slot-${lb.to_slot_key}`;
+    if (slotNodeIds.has(sourceId) && slotNodeIds.has(targetId)) {
       edges.push(
-        createForwardEdge(
-          `edge-${previousNodeId}-${outputNode.id}`,
-          previousNodeId,
-          outputNode.id,
+        createReviewLoopEdge(
+          `edge-${lb.from_slot_key}-${lb.to_slot_key}-loop`,
+          sourceId,
+          targetId,
+          lb.label,
         ),
       );
-
-      const hasDeveloper = slotNodes.some(
-        (node) => node.data.slot.slot_key === 'developer',
-      );
-      const hasQaReviewer = slotNodes.some(
-        (node) => node.data.slot.slot_key === 'qa_reviewer',
-      );
-      if (hasDeveloper && hasQaReviewer) {
-        edges.push(
-          createReviewLoopEdge(
-            'edge-qa_reviewer-developer-loop',
-            'slot-qa_reviewer',
-            'slot-developer',
-            'Review Loop',
-          ),
-        );
-      }
-
-      return {
-        nodes: [inputNode, ...slotNodes, outputNode],
-        edges,
-      };
     }
-
-    default:
-      return flowView.template.kind satisfies never;
   }
+
+  return {
+    nodes: [inputNode, ...slotNodes, outputNode],
+    edges,
+  };
 }
 
 function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
@@ -467,7 +325,6 @@ function BaseFlowCanvasInner(props: BaseFlowCanvasProps): ReactElement {
     <div
       data-testid="base-flow-canvas"
       data-flow-template-id={flowView.template.id}
-      data-flow-kind={flowView.template.kind}
       className={
         className !== undefined && className.length > 0
           ? `relative h-[430px] w-full overflow-hidden rounded-lg border border-border bg-canvas ${className}`

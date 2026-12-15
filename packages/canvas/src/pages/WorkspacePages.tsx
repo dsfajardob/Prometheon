@@ -87,6 +87,7 @@ export interface WorkspacePagesProps {
   readonly onRunSingleAgentFlow: (
     projectId: ProjectId,
     req: RunSingleAgentFlowRequest,
+    flowId: FlowTemplateId,
   ) => Promise<StartRunResponse>;
   readonly onBrowseDirectory?:
     | ((
@@ -112,6 +113,7 @@ function HomePage(props: {
   readonly onRunSingleAgentFlow: (
     projectId: ProjectId,
     req: RunSingleAgentFlowRequest,
+    flowId: FlowTemplateId,
   ) => Promise<StartRunResponse>;
   readonly onBrowseDirectory?:
     | ((
@@ -251,7 +253,9 @@ function HomePage(props: {
 
     const handleRunSingleAgent = (
       req: RunSingleAgentFlowRequest,
-    ): Promise<StartRunResponse> => onRunSingleAgentFlow(projectId, req);
+      flowId: FlowTemplateId,
+    ): Promise<StartRunResponse> =>
+      onRunSingleAgentFlow(projectId, req, flowId);
 
     const handleOpenRun = (_runId: RunId): void => {
       onOpenWatch();

@@ -24,7 +24,7 @@ import {
   LOOP_PACKAGE_PADDING_X,
   LOOP_PACKAGE_ROUTER_LANE_WIDTH,
 } from './loopGroups';
-import { createBoundedLoopFlow } from './templates';
+import { findBuiltInFlowGraphTemplate } from './templates';
 import { validateFlowGraph } from './validation';
 
 function makeNode(
@@ -80,7 +80,7 @@ function makeLoopControllerNode(
 
 describe('detectLoopExecutionGroups & getLoopParentMap', () => {
   it('detects Iterative Harness inside Loop Controller in createBoundedLoopFlow and excludes Input and Exit Summary', () => {
-    const flow = createBoundedLoopFlow('/tmp/repo');
+    const flow = findBuiltInFlowGraphTemplate('tpl_bounded_loop', '/tmp/repo');
     expect(validateFlowGraph(flow)).toEqual([]);
 
     const groups = detectLoopExecutionGroups(flow.nodes, flow.edges);
@@ -99,13 +99,12 @@ describe('detectLoopExecutionGroups & getLoopParentMap', () => {
       'edge-loop-feedback',
     ]);
 
-    // Loop Controller sits at (400, 120), Iterative Harness at (460, 240).
-    // With LOOP_PACKAGE_ROUTER_LANE_WIDTH = 136, x = Math.min(400, 460 - 136) = 324.
+    // Loop Controller sits at (472, 120), Iterative Worker at (612, 184).
     expect(group.bounds).toEqual({
-      x: 324,
+      x: 472,
       y: 120,
       width: 380,
-      height: 244,
+      height: 188,
     });
 
     const inputNode = flow.nodes.find((node) => node.id === 'input-workspace');
@@ -357,7 +356,9 @@ describe('detectLoopExecutionGroups & getLoopParentMap', () => {
 
 describe('useFlowGraphStore loop package & project actions', () => {
   beforeEach(() => {
-    useFlowGraphStore.getState().loadFlow(createBoundedLoopFlow('/tmp/initial'));
+    useFlowGraphStore
+      .getState()
+      .loadFlow(findBuiltInFlowGraphTemplate('tpl_bounded_loop', '/tmp/initial'));
   });
 
   it('adds a step inside an existing LoopController with non-overlapping grid placement and valid auto-wired edges', () => {
@@ -494,13 +495,13 @@ describe('useFlowGraphStore loop package & project actions', () => {
       },
     );
     const textInput = makeNode(
-      'input-prompt',
+      'input-prompt-extra',
       'Prompt Input',
       { x: 40, y: 60 },
       { Input: { value: { Text: 'Keep untouched' } } },
     );
 
-    const base = createBoundedLoopFlow('/tmp/initial');
+    const base = findBuiltInFlowGraphTemplate('tpl_bounded_loop', '/tmp/initial');
     useFlowGraphStore.getState().loadFlow({
       ...base,
       nodes: [...base.nodes, secondWorkspace, textInput],
@@ -518,7 +519,7 @@ describe('useFlowGraphStore loop package & project actions', () => {
 
     const ws1 = state.nodes.find((node) => node.id === 'input-workspace');
     const ws2 = state.nodes.find((node) => node.id === 'input-workspace-2');
-    const txt = state.nodes.find((node) => node.id === 'input-prompt');
+    const txt = state.nodes.find((node) => node.id === 'input-prompt-extra');
 
     if (
       ws1 !== undefined &&

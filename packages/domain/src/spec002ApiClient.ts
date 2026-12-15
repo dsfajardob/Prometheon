@@ -1,4 +1,3 @@
-import { FLOW_TEMPLATE_SINGLE_AGENT } from '@prometheon/contracts';
 import type {
   AgentBackingKind,
   AgentCategory,
@@ -17,6 +16,7 @@ import type {
   DetectedProvider,
   EffortLevel,
   FlowRoleSlot,
+  FlowSlotLoopBack,
   FlowTemplate,
   FlowTemplateId,
   FolderAccessMode,
@@ -98,6 +98,7 @@ export interface Spec002ApiClient {
   runSingleAgentFlow(
     projectId: ProjectId,
     req: RunSingleAgentFlowRequest,
+    flowId: FlowTemplateId,
   ): Promise<StartRunResponse>;
   listAgents(projectId?: ProjectId): Promise<AgentProfile[]>;
   createAgent(req: CreateAgentProfileRequest): Promise<AgentProfile>;
@@ -381,6 +382,14 @@ function parseCopySpecToProjectResponse(
 
 function parseFlowRoleSlot(value: unknown, field: string): FlowRoleSlot {
   const rec = expectRecord(value, field);
+  const turnTitle =
+    rec['turn_title'] !== undefined
+      ? expectNullableString(rec['turn_title'], `${field}.turn_title`)
+      : null;
+  const isLoopMember =
+    rec['is_loop_member'] !== undefined && rec['is_loop_member'] !== null
+      ? expectBoolean(rec['is_loop_member'], `${field}.is_loop_member`)
+      : null;
   return {
     slot_key: expectString(rec['slot_key'], `${field}.slot_key`),
     label: expectString(rec['label'], `${field}.label`),
@@ -390,11 +399,34 @@ function parseFlowRoleSlot(value: unknown, field: string): FlowRoleSlot {
       `${field}.required_output`,
     ),
     required: expectBoolean(rec['required'], `${field}.required`),
+    ...(turnTitle !== null ? { turn_title: turnTitle } : {}),
+    ...(isLoopMember !== null ? { is_loop_member: isLoopMember } : {}),
+  };
+}
+
+function parseFlowSlotLoopBack(
+  value: unknown,
+  field: string,
+): FlowSlotLoopBack {
+  const rec = expectRecord(value, field);
+  return {
+    from_slot_key: expectString(
+      rec['from_slot_key'],
+      `${field}.from_slot_key`,
+    ),
+    to_slot_key: expectString(rec['to_slot_key'], `${field}.to_slot_key`),
+    label: expectString(rec['label'], `${field}.label`),
   };
 }
 
 function parseFlowTemplate(value: unknown, field: string): FlowTemplate {
   const rec = expectRecord(value, field);
+  const loopBacks =
+    rec['loop_backs'] !== undefined && rec['loop_backs'] !== null
+      ? expectArray(rec['loop_backs'], `${field}.loop_backs`).map((item, idx) =>
+          parseFlowSlotLoopBack(item, `${field}.loop_backs[${String(idx)}]`),
+        )
+      : null;
   return {
     id: expectString(rec['id'], `${field}.id`),
     kind: parseBaseFlowKind(rec['kind'], `${field}.kind`),
@@ -408,6 +440,7 @@ function parseFlowTemplate(value: unknown, field: string): FlowTemplate {
       rec['runnable_in_current_tier'],
       `${field}.runnable_in_current_tier`,
     ),
+    ...(loopBacks !== null ? { loop_backs: loopBacks } : {}),
   };
 }
 
@@ -914,9 +947,10 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
     runSingleAgentFlow(
       projectId: ProjectId,
       req: RunSingleAgentFlowRequest,
+      flowId: FlowTemplateId,
     ): Promise<StartRunResponse> {
       return fetchJson(
-        `${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/flows/${encodeURIComponent(FLOW_TEMPLATE_SINGLE_AGENT)}/runs`,
+        `${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/flows/${encodeURIComponent(flowId)}/runs`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

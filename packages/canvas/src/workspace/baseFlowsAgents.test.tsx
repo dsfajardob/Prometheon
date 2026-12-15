@@ -9,11 +9,7 @@ import {
   within,
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  DEFAULT_CORE_INSTRUCTION,
-  FLOW_TEMPLATE_SINGLE_AGENT,
-  FLOW_TEMPLATE_SOFTWARE_TEAM,
-} from '@prometheon/contracts';
+import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
 import type {
   AgentId,
   AgentProfile,
@@ -179,14 +175,19 @@ function makeAgent(overrides: Partial<AgentProfile> = {}): AgentProfile {
   };
 }
 
+const TEST_SINGLE_FLOW_ID: FlowTemplateId = 'tpl_single_agent';
+const TEST_TEAM_FLOW_ID: FlowTemplateId = 'tpl_software_factory';
+
 function makeFlowsFixture(
   projectId: string,
   options: {
     readonly singleReady?: boolean;
     readonly workerAgentId?: AgentId | null;
+    readonly teamReady?: boolean;
   } = {},
 ): readonly ProjectFlowView[] {
   const singleReady = options.singleReady ?? true;
+  const teamReady = options.teamReady ?? false;
   const workerAgentId =
     options.workerAgentId !== undefined
       ? options.workerAgentId
@@ -202,11 +203,11 @@ function makeFlowsFixture(
   return [
     {
       template: {
-        id: FLOW_TEMPLATE_SINGLE_AGENT,
+        id: TEST_SINGLE_FLOW_ID,
         kind: 'SingleAgent',
         name: 'Single Agent Flow',
         summary:
-          'Run one configured worker agent against a brief or spec into the project root folder.',
+          'Run one configured worker agent against a brief or spec into the project workspace.',
         role_slots: [
           {
             slot_key: 'worker',
@@ -215,13 +216,14 @@ function makeFlowsFixture(
               'Executes one-shot tasks and writes deliverables into the project workspace.',
             required_output: null,
             required: true,
+            turn_title: '1 Execute',
           },
         ],
         runnable_in_current_tier: true,
       },
       binding: {
         project_id: projectId,
-        flow_template_id: FLOW_TEMPLATE_SINGLE_AGENT,
+        flow_template_id: TEST_SINGLE_FLOW_ID,
         slot_assignments: singleAssignments,
         updated_at_utc_ms: 1_760_000_000_000,
       },
@@ -245,56 +247,69 @@ function makeFlowsFixture(
     },
     {
       template: {
-        id: FLOW_TEMPLATE_SOFTWARE_TEAM,
+        id: TEST_TEAM_FLOW_ID,
         kind: 'SoftwareTeam',
-        name: 'Software Team Flow',
+        name: 'Software Factory',
         summary:
-          'Four-role engineering team (Spec Writer, Planner, Developer, QA Reviewer loop) with strict output-contract handoffs.',
+          'Multi-step product engineering pipeline with output-contract handoffs and review rounds.',
         role_slots: [
           {
             slot_key: 'spec_writer',
-            label: 'Spec Writer',
+            label: 'Architect',
             description:
               'Turns a raw brief into a structured technical specification document.',
             required_output: 'Text',
             required: true,
+            turn_title: '1 Spec',
           },
           {
             slot_key: 'planner',
-            label: 'Planner',
+            label: 'PM',
             description:
-              'Produces structured JSON task plans and acceptance criteria from the spec.',
-            required_output: 'Data',
+              'Produces structured Kanban task cards and acceptance criteria from the spec.',
+            required_output: 'Cards',
             required: true,
+            turn_title: '2 Planning',
           },
           {
             slot_key: 'developer',
-            label: 'Developer',
+            label: 'Backend Dev',
             description:
               'Implements code changes in the project workspace and runs verification checks.',
             required_output: 'Code',
             required: true,
+            turn_title: '3 Implementation',
+            is_loop_member: true,
           },
           {
             slot_key: 'qa_reviewer',
-            label: 'QA Reviewer',
+            label: 'QA',
             description:
               'Audits the developer diff and emits an Approve/Reject verdict inside the review loop.',
             required_output: 'Verdict',
             required: true,
+            turn_title: '3 Implementation',
+            is_loop_member: true,
           },
         ],
-        runnable_in_current_tier: false,
+        runnable_in_current_tier: true,
+        loop_backs: [
+          {
+            from_slot_key: 'qa_reviewer',
+            to_slot_key: 'developer',
+            label: 'Card Rounds',
+          },
+        ],
       },
       binding: {
         project_id: projectId,
-        flow_template_id: FLOW_TEMPLATE_SOFTWARE_TEAM,
+        flow_template_id: TEST_TEAM_FLOW_ID,
         slot_assignments: {
           spec_writer: 'agt_spec_writer',
         },
         updated_at_utc_ms: 1_760_000_000_000,
       },
-      ready_to_run: false,
+      ready_to_run: teamReady,
       slot_readiness: [
         {
           slot_key: 'spec_writer',
@@ -305,19 +320,19 @@ function makeFlowsFixture(
         {
           slot_key: 'planner',
           agent_id: null,
-          valid: false,
+          valid: teamReady,
           issues: [],
         },
         {
           slot_key: 'developer',
           agent_id: null,
-          valid: false,
+          valid: teamReady,
           issues: [],
         },
         {
           slot_key: 'qa_reviewer',
           agent_id: null,
-          valid: false,
+          valid: teamReady,
           issues: [],
         },
       ],
@@ -376,10 +391,15 @@ describe('FlowsTab & BaseFlowCanvas', () => {
         ) => Promise<void>
       >();
     const onRunSingleAgentFlow = vi
-      .fn<(req: RunSingleAgentFlowRequest) => Promise<StartRunResponse>>()
+      .fn<
+        (
+          req: RunSingleAgentFlowRequest,
+          flowId: FlowTemplateId,
+        ) => Promise<StartRunResponse>
+      >()
       .mockResolvedValue({
         run_id: 'run_01J_SINGLE',
-        flow_id: FLOW_TEMPLATE_SINGLE_AGENT,
+        flow_id: TEST_SINGLE_FLOW_ID,
         status: 'Queued',
       });
     const onOpenRun = vi.fn<(runId: RunId) => void>();
@@ -399,19 +419,19 @@ describe('FlowsTab & BaseFlowCanvas', () => {
 
     // Both built-in Base Flow selector cards are rendered
     expect(
-      screen.getByTestId(`flow-selector-card-${FLOW_TEMPLATE_SINGLE_AGENT}`),
+      screen.getByTestId(`flow-selector-card-${TEST_SINGLE_FLOW_ID}`),
     ).toBeTruthy();
     expect(
-      screen.getByTestId(`flow-selector-card-${FLOW_TEMPLATE_SOFTWARE_TEAM}`),
+      screen.getByTestId(`flow-selector-card-${TEST_TEAM_FLOW_ID}`),
     ).toBeTruthy();
     expect(
-      screen.getByTestId(`flow-readiness-badge-${FLOW_TEMPLATE_SINGLE_AGENT}`)
+      screen.getByTestId(`flow-readiness-badge-${TEST_SINGLE_FLOW_ID}`)
         .textContent,
     ).toBe('Ready');
     expect(
-      screen.getByTestId(`flow-readiness-badge-${FLOW_TEMPLATE_SOFTWARE_TEAM}`)
+      screen.getByTestId(`flow-readiness-badge-${TEST_TEAM_FLOW_ID}`)
         .textContent,
-    ).toBe('SPEC-003 Preview');
+    ).toBe('Needs Agents');
 
     // Default Single Agent Flow renders 3 nodes including root_path + asset_output_subdir
     expect(screen.getByTestId('base-flow-terminal-input').textContent).toContain(
@@ -460,10 +480,13 @@ describe('FlowsTab & BaseFlowCanvas', () => {
     fireEvent.click(runButton);
 
     await waitFor(() => {
-      expect(onRunSingleAgentFlow).toHaveBeenCalledWith({
-        brief: 'Generate release summary',
-        spec_id: 'spc_active_01',
-      });
+      expect(onRunSingleAgentFlow).toHaveBeenCalledWith(
+        {
+          brief: 'Generate release summary',
+          spec_id: 'spc_active_01',
+        },
+        TEST_SINGLE_FLOW_ID,
+      );
       expect(screen.getByTestId('launched-run-id').textContent).toBe(
         'run_01J_SINGLE',
       );
@@ -525,16 +548,19 @@ describe('FlowsTab & BaseFlowCanvas', () => {
 
     // Switch to Software Team Flow
     fireEvent.click(
-      screen.getByTestId(`flow-selector-card-${FLOW_TEMPLATE_SOFTWARE_TEAM}`),
+      screen.getByTestId(`flow-selector-card-${TEST_TEAM_FLOW_ID}`),
     );
 
-    // All 4 role slots render on the graph canvas
+    // All 4 step slots render on the graph canvas with step badges from the definition
     expect(screen.getByTestId('base-flow-slot-spec_writer')).toBeTruthy();
     expect(screen.getByTestId('base-flow-slot-planner')).toBeTruthy();
     expect(screen.getByTestId('base-flow-slot-developer')).toBeTruthy();
     expect(screen.getByTestId('base-flow-slot-qa_reviewer')).toBeTruthy();
+    expect(
+      screen.getByTestId('base-flow-step-badge-developer').textContent,
+    ).toBe('3 Implementation');
 
-    // Pure topology helper produces 6 nodes and dashed amber Review Loop LoopBack edge
+    // Pure topology helper produces 6 nodes and definition-driven LoopBack edge
     const softwareFlowView = flows[1];
     expect(softwareFlowView).toBeDefined();
     if (softwareFlowView !== undefined) {
@@ -555,18 +581,15 @@ describe('FlowsTab & BaseFlowCanvas', () => {
       expect(reviewLoopEdge?.sourceHandle).toBe('loop-out');
       expect(reviewLoopEdge?.target).toBe('slot-developer');
       expect(reviewLoopEdge?.targetHandle).toBe('loop-in');
-      expect(reviewLoopEdge?.label).toBe('Review Loop');
+      expect(reviewLoopEdge?.label).toBe('Card Rounds');
       expect(reviewLoopEdge?.style?.strokeDasharray).toBe('6 4');
     }
 
-    // Run button is explicitly disabled with verbatim SPEC-003 notice
-    const runTeamButton = screen.getByTestId('run-software-team-button');
+    // Run button stays disabled while required slots are unassigned
+    const runTeamButton = screen.getByTestId('run-single-agent-button');
     expect(
       runTeamButton instanceof HTMLButtonElement && runTeamButton.disabled,
     ).toBe(true);
-    expect(screen.getByTestId('software-team-tier-badge').textContent).toContain(
-      'Multi-turn team execution arrives in SPEC-003',
-    );
 
     // Assign incompatible Text agent to developer slot -> triggers onAssignSlot & shows 422 ErrorBanner
     const developerSelect = screen.getByTestId(
@@ -578,7 +601,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
 
     await waitFor(() => {
       expect(onAssignSlot).toHaveBeenCalledWith(
-        FLOW_TEMPLATE_SOFTWARE_TEAM,
+        TEST_TEAM_FLOW_ID,
         'developer',
         'agt_spec_writer',
         {
@@ -588,7 +611,63 @@ describe('FlowsTab & BaseFlowCanvas', () => {
       );
       const errorBanner = screen.getByTestId('flows-error-banner');
       expect(errorBanner.textContent).toContain(
-        "Slot 'developer' requires output kind 'Code', but agent 'Spec Author' outputs 'Text'",
+        'Slot \'developer\' requires output kind \'Code\', but agent \'Spec Author\' outputs \'Text\'',
+      );
+    });
+  });
+
+  it('launches any ready multi-step flow definition with its selected flow id', async () => {
+    const project = makeProject();
+    const providers = makeProviders();
+    const readyFlows = makeFlowsFixture(project.id, {
+      singleReady: true,
+      teamReady: true,
+    });
+    const onRunFlow = vi
+      .fn<
+        (
+          req: RunSingleAgentFlowRequest,
+          flowId: FlowTemplateId,
+        ) => Promise<StartRunResponse>
+      >()
+      .mockResolvedValue({
+        run_id: 'run_01J_FACTORY',
+        flow_id: TEST_TEAM_FLOW_ID,
+        status: 'Queued',
+      });
+
+    render(
+      <FlowsTab
+        project={project}
+        projectFlows={readyFlows}
+        agents={[makeAgent()]}
+        providers={providers}
+        specs={[]}
+        onAssignSlot={vi.fn()}
+        onRunSingleAgentFlow={onRunFlow}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByTestId(`flow-selector-card-${TEST_TEAM_FLOW_ID}`),
+    );
+    expect(
+      screen.getByTestId(`flow-readiness-badge-${TEST_TEAM_FLOW_ID}`)
+        .textContent,
+    ).toBe('Ready');
+
+    fireEvent.change(screen.getByTestId('single-agent-brief-input'), {
+      target: { value: 'Ship feature pipeline' },
+    });
+    fireEvent.click(screen.getByTestId('run-single-agent-button'));
+
+    await waitFor(() => {
+      expect(onRunFlow).toHaveBeenCalledWith(
+        { brief: 'Ship feature pipeline', spec_id: null },
+        TEST_TEAM_FLOW_ID,
+      );
+      expect(screen.getByTestId('launched-run-id').textContent).toBe(
+        'run_01J_FACTORY',
       );
     });
   });

@@ -11,6 +11,7 @@ import type {
   FlowId,
   FlowNode,
   FlowSummary,
+  FlowTemplateId,
   PluginRegistry,
   Project,
   ProjectId,
@@ -23,7 +24,6 @@ import {
   FlowApiError,
   Spec002ApiError,
   createBlankTurnAwareFlow,
-  createBoundedLoopFlow,
   createFlowApiClient,
   createHarnessConfigApiClient,
   createSpec002ApiClient,
@@ -736,7 +736,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       disconnectRunStream();
       useRunTelemetryStore.getState().reset();
       setApiErrors([]);
-      loadFlow(createBoundedLoopFlow(project.repoPath));
+      loadFlow(createBlankTurnAwareFlow(undefined, project.repoPath));
       setFlowsSubView('graph');
       setActivePage('flows');
     },
@@ -815,10 +815,12 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     async (
       projectId: ProjectId,
       req: RunSingleAgentFlowRequest,
+      flowTemplateId: FlowTemplateId,
     ): Promise<StartRunResponse> => {
       const started = await resolvedSpec002Client.runSingleAgentFlow(
         projectId,
         req,
+        flowTemplateId,
       );
       attachRunStream(started);
       return started;
