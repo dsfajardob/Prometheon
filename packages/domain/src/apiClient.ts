@@ -60,7 +60,7 @@ export interface RunEventHandlers {
 }
 
 export interface SequencedRunEventFrame {
-  readonly seq?: number;
+  readonly seq: number;
   readonly event: RunEvent;
 }
 
@@ -1335,30 +1335,25 @@ export function parseRunEvent(value: unknown): RunEvent {
 export function parseRunStreamFrame(
   value: unknown,
 ): SequencedRunEventFrame | null {
-  const rec = expectRecord(value, 'RunStreamFrame');
-  if (Object.hasOwn(rec, 'seq') && Object.hasOwn(rec, 'payload')) {
-    const seq = expectNumber(rec.seq, 'StoredEvent.seq');
-    if (!Number.isInteger(seq) || seq < 1) {
-      throw new Error('Expected positive integer for StoredEvent.seq');
-    }
-    expectNumber(rec.ts_utc_ms, 'StoredEvent.ts_utc_ms');
-    expectNullableString(rec.session_id, 'StoredEvent.session_id');
-    expectNullableString(rec.run_id, 'StoredEvent.run_id');
-    const payload = expectRecord(rec.payload, 'StoredEvent.payload');
-    const stream = expectString(payload.stream, 'StoredEvent.payload.stream');
-    if (stream === 'session') {
-      return null;
-    }
-    if (stream !== 'run') {
-      throw new Error(`Invalid StoredEvent.payload.stream: ${stream}`);
-    }
-    return {
-      seq,
-      event: parseRunEvent(payload.event),
-    };
+  const rec = expectRecord(value, 'StoredEvent');
+  const seq = expectNumber(rec.seq, 'StoredEvent.seq');
+  if (!Number.isInteger(seq) || seq < 1) {
+    throw new Error('Expected positive integer for StoredEvent.seq');
+  }
+  expectNumber(rec.ts_utc_ms, 'StoredEvent.ts_utc_ms');
+  expectNullableString(rec.session_id, 'StoredEvent.session_id');
+  expectNullableString(rec.run_id, 'StoredEvent.run_id');
+  const payload = expectRecord(rec.payload, 'StoredEvent.payload');
+  const stream = expectString(payload.stream, 'StoredEvent.payload.stream');
+  if (stream === 'session') {
+    return null;
+  }
+  if (stream !== 'run') {
+    throw new Error(`Invalid StoredEvent.payload.stream: ${stream}`);
   }
   return {
-    event: parseRunEvent(rec),
+    seq,
+    event: parseRunEvent(payload.event),
   };
 }
 
@@ -1372,9 +1367,10 @@ function isTerminalRunEvent(event: RunEvent): boolean {
   );
 }
 
-const MAX_TRACKED_RUN_SEQS = 256;
+const WS_NORMAL_CLOSE_CODE = 1000;
 const INITIAL_RECONNECT_DELAY_MS = 25;
 const MAX_RECONNECT_DELAY_MS = 1_000;
+const MAX_RECONNECT_ATTEMPTS = 10;
 
 function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '');
@@ -1462,22 +1458,6 @@ async function fetchJson<T>(
 export function createFlowApiClient(baseUrl: string): FlowApiClient {
   const normalizedBase = normalizeBaseUrl(baseUrl);
   const wsBase = toWebSocketBaseUrl(normalizedBase);
-  const lastSeqByRun = new Map<RunId, number>();
-
-  const rememberSeq = (runId: RunId, seq: number): void => {
-    const prev = lastSeqByRun.get(runId) ?? 0;
-    if (seq <= prev) {
-      return;
-    }
-    lastSeqByRun.delete(runId);
-    lastSeqByRun.set(runId, seq);
-    if (lastSeqByRun.size > MAX_TRACKED_RUN_SEQS) {
-      const oldest = lastSeqByRun.keys().next();
-      if (!oldest.done) {
-        lastSeqByRun.delete(oldest.value);
-      }
-    }
-  };
 
   const assetUrl = (hash: Blake3Hash): string =>
     `${normalizedBase}/api/assets/${encodeURIComponent(hash)}`;
@@ -1563,8 +1543,10 @@ export function createFlowApiClient(baseUrl: string): FlowApiClient {
     connectRunEvents(runId: RunId, handlers: RunEventHandlers): () => void {
       let closedByCaller = false;
       let sawTerminal = false;
+      let lastSeq = 0;
       let activeSocket: WebSocket | null = null;
       let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+      let reconnectAttempts = 0;
       let reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
       let lastNotifiedState: WebSocketConnectionState | null = null;
 
@@ -1577,9 +1559,8 @@ export function createFlowApiClient(baseUrl: string): FlowApiClient {
       };
 
       const buildWsUrl = (): string => {
-        const sinceSeq = lastSeqByRun.get(runId) ?? 0;
         const base = `${wsBase}/api/runs/${encodeURIComponent(runId)}/ws`;
-        return sinceSeq > 0 ? `${base}?since_seq=${String(sinceSeq)}` : base;
+        return lastSeq > 0 ? `${base}?since_seq=${String(lastSeq)}` : base;
       };
 
       const openSocket = (): void => {
@@ -1594,7 +1575,6 @@ export function createFlowApiClient(baseUrl: string): FlowApiClient {
           if (closedByCaller || activeSocket !== socket) {
             return;
           }
-          reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
           notifyState('connected');
         });
 
@@ -1611,24 +1591,16 @@ export function createFlowApiClient(baseUrl: string): FlowApiClient {
             try {
               const parsed: unknown = JSON.parse(rawData);
               const frame = parseRunStreamFrame(parsed);
-              if (frame === null) {
+              if (frame === null || frame.seq <= lastSeq) {
                 return;
               }
-              if (frame.seq !== undefined) {
-                const prevSeq = lastSeqByRun.get(runId) ?? 0;
-                if (frame.seq <= prevSeq) {
-                  return;
-                }
-                rememberSeq(runId, frame.seq);
-              }
+              lastSeq = frame.seq;
+              reconnectAttempts = 0;
+              reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
               if (isTerminalRunEvent(frame.event)) {
                 sawTerminal = true;
               }
-              if (frame.seq !== undefined) {
-                handlers.onEvent(frame.event, frame.seq);
-              } else {
-                handlers.onEvent(frame.event);
-              }
+              handlers.onEvent(frame.event, frame.seq);
             } catch {
               notifyState('error');
             }
@@ -1641,15 +1613,24 @@ export function createFlowApiClient(baseUrl: string): FlowApiClient {
           }
         });
 
-        socket.addEventListener('close', (): void => {
+        socket.addEventListener('close', (closeEvent: CloseEvent): void => {
           if (activeSocket !== socket) {
             return;
           }
           activeSocket = null;
-          if (closedByCaller || sawTerminal) {
+          if (
+            closedByCaller ||
+            sawTerminal ||
+            closeEvent.code === WS_NORMAL_CLOSE_CODE
+          ) {
             notifyState('disconnected');
             return;
           }
+          if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+            notifyState('error');
+            return;
+          }
+          reconnectAttempts += 1;
           const delay = reconnectDelayMs;
           reconnectDelayMs = Math.min(
             reconnectDelayMs * 2,

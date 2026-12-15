@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -166,16 +166,28 @@ impl LogCoalesceBuffer {
 struct EventPublisher {
     run_id: RunId,
     event_store: Arc<WorkspaceEventStore>,
+    cancel: CancellationToken,
+    record_failure: OnceLock<String>,
     buffer: Mutex<LogCoalesceBuffer>,
 }
 
 impl EventPublisher {
-    fn new(run_id: RunId, event_store: Arc<WorkspaceEventStore>) -> Self {
+    fn new(
+        run_id: RunId,
+        event_store: Arc<WorkspaceEventStore>,
+        cancel: CancellationToken,
+    ) -> Self {
         Self {
             run_id,
             event_store,
+            cancel,
+            record_failure: OnceLock::new(),
             buffer: Mutex::new(LogCoalesceBuffer::default()),
         }
+    }
+
+    fn failure_reason(&self) -> Option<&str> {
+        self.record_failure.get().map(String::as_str)
     }
 
     async fn buffer_log(
@@ -207,12 +219,28 @@ impl EventPublisher {
 
     async fn append_events(&self, events: Vec<RunEvent>) {
         for event in events {
-            if let Err(err) = self
+            let Err(first_err) = self
+                .event_store
+                .append(NewEvent::run(self.run_id.clone(), None, event.clone()))
+                .await
+            else {
+                continue;
+            };
+            tracing::warn!(
+                run_id = %self.run_id,
+                error = %first_err,
+                "failed to persist run event; retrying once"
+            );
+            if let Err(retry_err) = self
                 .event_store
                 .append(NewEvent::run(self.run_id.clone(), None, event))
                 .await
             {
-                tracing::warn!(run_id = %self.run_id, error = %err, "failed to persist run event");
+                let reason = format!("run event record could not be written: {retry_err}");
+                tracing::error!(run_id = %self.run_id, error = %retry_err, "{reason}");
+                let _ = self.record_failure.set(reason);
+                self.cancel.cancel();
+                break;
             }
         }
     }
@@ -278,9 +306,15 @@ impl RunProjection {
     }
 
     fn reconcile_final_node(&mut self, snapshot: &NodeExecutionSnapshot) -> NodeExecutionSnapshot {
+        let recorded_total: u64 = self
+            .nodes
+            .iter()
+            .filter(|((id, _), _)| id == &snapshot.node_id)
+            .map(|(_, s)| s.token_usage.total())
+            .sum();
         let entry = self.entry_for_iteration_mut(&snapshot.node_id, snapshot.iteration);
         entry.status = snapshot.status;
-        if entry.token_usage.total() == 0 {
+        if recorded_total == 0 {
             entry.token_usage = snapshot.token_usage;
         }
         entry.quota_status = snapshot.quota_status.clone();
@@ -307,13 +341,21 @@ pub struct DaemonEventSink {
 }
 
 impl DaemonEventSink {
-    fn new(run_id: RunId, flow: &FlowGraph, db: WorkspaceDb) -> Self {
+    fn new(run_id: RunId, flow: &FlowGraph, db: WorkspaceDb, cancel: CancellationToken) -> Self {
         let event_store = Arc::clone(db.event_store());
         Self {
             db,
             projection: Mutex::new(RunProjection::from_flow(flow)),
-            publisher: Arc::new(EventPublisher::new(run_id, event_store)),
+            publisher: Arc::new(EventPublisher::new(run_id, event_store, cancel)),
         }
+    }
+
+    fn event_write_failure(&self) -> Option<&str> {
+        self.publisher.failure_reason()
+    }
+
+    async fn total_tokens(&self) -> TokenUsage {
+        self.projection.lock().await.total_tokens
     }
 
     /// Flushes any buffered log chunks immediately.
@@ -516,6 +558,15 @@ impl RunEventSink for DaemonEventSink {
                 .buffer_log(node_id, stream, &text, timestamp_unix_ms)
                 .await;
             return;
+        }
+
+        let mut event = event;
+        if let Some(reason) = self.publisher.failure_reason()
+            && let RunEvent::RunStateChanged { status, error, .. } = &mut event
+            && matches!(status, RunStatus::Cancelled | RunStatus::Succeeded)
+        {
+            *status = RunStatus::Failed;
+            *error = Some(reason.to_owned());
         }
 
         self.persist_event(&event).await;
@@ -856,7 +907,12 @@ impl RunManager {
         let (done_tx, done_rx) = watch::channel(false);
         let active = Arc::new(AtomicBool::new(true));
 
-        let sink = Arc::new(DaemonEventSink::new(run_id.clone(), &flow, db.clone()));
+        let sink = Arc::new(DaemonEventSink::new(
+            run_id.clone(),
+            &flow,
+            db.clone(),
+            cancel.clone(),
+        ));
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
@@ -929,44 +985,45 @@ impl RunManager {
             let recorded_terminal_ts = sink.recorded_terminal_timestamp().await;
             let finished_at_ms = recorded_terminal_ts.unwrap_or_else(now_unix_ms);
 
+            let failure_reason = sink.event_write_failure().map(str::to_owned);
             match outcome {
                 Ok(report) => {
                     for snapshot in report.nodes.values() {
                         sink.reconcile_final_node(&run_id, snapshot).await;
                     }
+                    let (status, err_msg) = match failure_reason.as_deref() {
+                        Some(reason) => (RunStatus::Failed, Some(reason)),
+                        None => (report.status, None),
+                    };
                     if let Err(err) = db
-                        .update_run_terminal(
-                            &run_id,
-                            report.status,
-                            finished_at_ms,
-                            report.total_tokens,
-                            None,
-                        )
+                        .update_run_terminal(&run_id, status, finished_at_ms, report.total_tokens, err_msg)
                         .await
                     {
                         tracing::warn!(%run_id, error = %err, "failed to reconcile terminal run row");
                     }
                 }
-                Err(EngineError::Cancelled) => {
-                    if recorded_terminal_ts.is_none() {
-                        sink.emit(RunEvent::RunStateChanged {
-                            run_id: run_id.clone(),
-                            status: RunStatus::Cancelled,
-                            timestamp_unix_ms: finished_at_ms,
-                            error: None,
-                        })
-                        .await;
-                    }
-                }
                 Err(err) => {
+                    let (status, err_msg) = match (failure_reason.as_deref(), err) {
+                        (Some(reason), _) => (RunStatus::Failed, Some(reason.to_owned())),
+                        (None, EngineError::Cancelled) => (RunStatus::Cancelled, None),
+                        (None, other) => (RunStatus::Failed, Some(other.to_string())),
+                    };
                     if recorded_terminal_ts.is_none() {
                         sink.emit(RunEvent::RunStateChanged {
                             run_id: run_id.clone(),
-                            status: RunStatus::Failed,
+                            status,
                             timestamp_unix_ms: finished_at_ms,
-                            error: Some(err.to_string()),
+                            error: err_msg,
                         })
                         .await;
+                    } else if let Some(reason) = failure_reason {
+                        let total_tokens = sink.total_tokens().await;
+                        if let Err(db_err) = db
+                            .update_run_terminal(&run_id, RunStatus::Failed, finished_at_ms, total_tokens, Some(&reason))
+                            .await
+                        {
+                            tracing::warn!(%run_id, error = %db_err, "failed to mark run failed after event store error");
+                        }
                     }
                 }
             }
@@ -984,20 +1041,20 @@ impl RunManager {
     pub async fn cancel_run(&self, run_id: &RunId) -> Result<CancelRunResponse, DaemonError> {
         let active_entry = {
             let reg = self.registry.read().await;
-            reg.handles.get(run_id).map(|h| {
-                (
-                    h.cancel.clone(),
-                    h.done_rx.clone(),
-                    h.active.load(Ordering::SeqCst),
-                    h.workspace_db.clone(),
-                    Arc::clone(&h.worktree_driver),
-                )
-            })
+            reg.handles
+                .get(run_id)
+                .filter(|h| h.active.load(Ordering::SeqCst))
+                .map(|h| {
+                    (
+                        h.cancel.clone(),
+                        h.done_rx.clone(),
+                        h.workspace_db.clone(),
+                        Arc::clone(&h.worktree_driver),
+                    )
+                })
         };
 
-        let Some((cancel_token, mut done_rx, was_active, workspace_db, worktree_driver)) =
-            active_entry
-        else {
+        let Some((cancel_token, mut done_rx, workspace_db, worktree_driver)) = active_entry else {
             let Some(store) = self.find_store_with_run(run_id).await? else {
                 return Err(DaemonError::NotFound(format!("run '{run_id}' not found")));
             };
@@ -1007,14 +1064,6 @@ impl RunManager {
                 cancelled: false,
             });
         };
-
-        if !was_active {
-            sweep_leases_for_run(&workspace_db, worktree_driver.as_ref(), run_id).await;
-            return Ok(CancelRunResponse {
-                run_id: run_id.clone(),
-                cancelled: false,
-            });
-        }
 
         cancel_token.cancel();
 
@@ -1200,5 +1249,71 @@ mod tests {
                 timestamp_unix_ms: 103,
             })
         );
+    }
+
+    #[tokio::test]
+    async fn event_append_failure_cancels_and_fails_run() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let flow = FlowGraph {
+            id: flow_contracts::FlowId::from("flw-write-fail"),
+            name: "Write Fail".to_owned(),
+            description: String::new(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            ui_meta: None,
+        };
+        let run_id = RunId::from("run-write-fail");
+        ws_db
+            .insert_run(&run_id, &flow, RunStatus::Queued, 1_000)
+            .await?;
+
+        // Force every insert into `events` to fail so retry also fails.
+        sqlx::query(
+            "CREATE TRIGGER fail_event_inserts BEFORE INSERT ON events \
+             BEGIN SELECT RAISE(ABORT, 'simulated disk error'); END",
+        )
+        .execute(ws_db.pool())
+        .await?;
+
+        let cancel = CancellationToken::new();
+        let sink = DaemonEventSink::new(run_id.clone(), &flow, ws_db.clone(), cancel.clone());
+        sink.emit(RunEvent::RunStateChanged {
+            run_id: run_id.clone(),
+            status: RunStatus::Running,
+            timestamp_unix_ms: 1_001,
+            error: None,
+        })
+        .await;
+
+        assert!(cancel.is_cancelled());
+        let reason = sink
+            .event_write_failure()
+            .ok_or("expected recorded event write failure")?;
+        assert!(reason.contains("record could not be written"), "reason: {reason}");
+
+        // Coordinator emits Cancelled upon observing cancellation; sink converts it to Failed.
+        sink.emit(RunEvent::RunStateChanged {
+            run_id: run_id.clone(),
+            status: RunStatus::Cancelled,
+            timestamp_unix_ms: 1_002,
+            error: None,
+        })
+        .await;
+
+        let (status, error): (String, Option<String>) =
+            sqlx::query_as("SELECT status, error FROM runs WHERE id = ?1")
+                .bind(run_id.as_str())
+                .fetch_one(ws_db.pool())
+                .await?;
+        assert_eq!(status, "Failed");
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|msg| msg.contains("record could not be written")),
+            "expected failure reason in runs.error, got: {error:?}"
+        );
+
+        Ok(())
     }
 }

@@ -337,31 +337,6 @@ function computeRunEventPatch(
   return event satisfies never;
 }
 
-function getRunEventRunId(event: RunEvent): RunId {
-  if ('RunStateChanged' in event) {
-    return event.RunStateChanged.run_id;
-  }
-  if ('NodeStateChanged' in event) {
-    return event.NodeStateChanged.run_id;
-  }
-  if ('NodeTelemetry' in event) {
-    return event.NodeTelemetry.run_id;
-  }
-  if ('NodeLogChunk' in event) {
-    return event.NodeLogChunk.run_id;
-  }
-  if ('NodeOutputProduced' in event) {
-    return event.NodeOutputProduced.run_id;
-  }
-  if ('LoopBreakTriggered' in event) {
-    return event.LoopBreakTriggered.run_id;
-  }
-  if ('NodeLogSealed' in event) {
-    return event.NodeLogSealed.run_id;
-  }
-  return event satisfies never;
-}
-
 export const useRunTelemetryStore: UseBoundStore<
   StoreApi<RunTelemetryStoreState>
 > = create<RunTelemetryStoreState>((set) => ({
@@ -386,10 +361,6 @@ export const useRunTelemetryStore: UseBoundStore<
 
   applyRunEvent(event: RunEvent, seq?: number): void {
     set((state) => {
-      const eventRunId = getRunEventRunId(event);
-      if (state.activeRunId !== null && state.activeRunId !== eventRunId) {
-        return state;
-      }
       if (
         seq !== undefined &&
         Number.isInteger(seq) &&

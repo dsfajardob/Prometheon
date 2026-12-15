@@ -462,9 +462,9 @@ describe('FlowApiClient', () => {
         this.listeners.set(type, list);
       }
 
-      close(): void {
+      close(code = 1006): void {
         this.readyState = FakeWebSocket.CLOSED;
-        this.emit('close');
+        this.emit('close', { code });
       }
 
       emitOpen(): void {
@@ -581,7 +581,7 @@ describe('FlowApiClient', () => {
         },
       }),
     );
-    second?.close();
+    second?.close(1000);
     vi.advanceTimersByTime(100);
 
     expect(FakeWebSocket.instances.length).toBe(2);
@@ -595,5 +595,56 @@ describe('FlowApiClient', () => {
     ]);
 
     unsubscribe();
+
+    // A second subscription to the same run starts fresh (no stale since_seq), and a clean
+    // close (1000) without a terminal event opens no second socket.
+    const countBeforeSecondSub = FakeWebSocket.instances.length;
+    const secondSubStates: string[] = [];
+    const unsubscribeSecond = client.connectRunEvents(runId, {
+      onEvent: (): void => undefined,
+      onStateChange: (next): void => {
+        secondSubStates.push(next);
+      },
+    });
+    const reopened = FakeWebSocket.instances[countBeforeSecondSub];
+    expect(reopened?.url).toBe(
+      'ws://127.0.0.1:4321/api/runs/run-reconnect/ws',
+    );
+    reopened?.emitOpen();
+    reopened?.emitStored(
+      mkStored(1, {
+        RunStateChanged: {
+          run_id: runId,
+          status: 'Running',
+          timestamp_unix_ms: 1_700_000_000_001,
+          error: null,
+        },
+      }),
+    );
+    reopened?.close(1000);
+    vi.advanceTimersByTime(5_000);
+    expect(FakeWebSocket.instances.length).toBe(countBeforeSecondSub + 1);
+    expect(secondSubStates.at(-1)).toBe('disconnected');
+    unsubscribeSecond();
+
+    // Repeated abnormal closes back off and give up after 10 reconnect attempts with 'error'.
+    const countBeforeRetryCap = FakeWebSocket.instances.length;
+    const retryCapStates: string[] = [];
+    const unsubscribeCap = client.connectRunEvents('run-missing', {
+      onEvent: (): void => undefined,
+      onStateChange: (next): void => {
+        retryCapStates.push(next);
+      },
+    });
+    for (let attempt = 0; attempt <= 12; attempt += 1) {
+      const latest = FakeWebSocket.instances.at(-1);
+      if (latest !== undefined && latest.readyState !== FakeWebSocket.CLOSED) {
+        latest.close(1006);
+      }
+      vi.advanceTimersByTime(1_000);
+    }
+    expect(FakeWebSocket.instances.length - countBeforeRetryCap).toBe(11);
+    expect(retryCapStates.at(-1)).toBe('error');
+    unsubscribeCap();
   });
 });

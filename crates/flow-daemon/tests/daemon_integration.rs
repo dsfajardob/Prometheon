@@ -403,7 +403,12 @@ async fn collect_ws_stored_events_stream<S: AsyncRead + AsyncWrite + Unpin>(
                     events.push(event);
                 }
             }
-            0x8 => break,
+            0x8 => {
+                if payload.len() < 2 || u16::from_be_bytes([payload[0], payload[1]]) != 1000 {
+                    return Err(format!("expected normal WS close code 1000, got {payload:?}").into());
+                }
+                break;
+            }
             0x9 => {
                 // Reply with masked Pong frame per RFC 6455 client masking rule.
                 let mut pong = Vec::with_capacity(6 + payload.len());
@@ -1424,6 +1429,13 @@ async fn bounded_cycle_breaks_on_data_predicate_and_rolls_back_on_quota_exhausti
     );
     let worker_snap_a = find_node(&details_a, "worker")?;
     assert_eq!(worker_snap_a.iteration, 2);
+    assert_eq!(
+        worker_snap_a.token_usage,
+        TokenUsage {
+            input_tokens: 80,
+            output_tokens: 20,
+        }
+    );
 
     let ref_iter_2 = format!("refs/flows/{}/worker/iter_2", run_a.run_id);
     let iter_2_body = run_git(&repo_a, &["show", &format!("{ref_iter_2}:iter.txt")]).await?;
@@ -3522,7 +3534,15 @@ async fn ws_forced_reconnect_replays_since_seq_and_persists_loop_iterations_and_
 
     let (_, details): (StatusCode, RunDetailsResponse) =
         send_json(&daemon, Method::GET, &format!("/api/runs/{run_id}"), None).await?;
-    assert_eq!(find_node(&details, "worker")?.iteration, 2);
+    let worker_details = find_node(&details, "worker")?;
+    assert_eq!(worker_details.iteration, 2);
+    assert_eq!(
+        worker_details.token_usage,
+        TokenUsage {
+            input_tokens: 80,
+            output_tokens: 20,
+        }
+    );
 
     // 3. After daemon restart, replaying with since_seq from store.db produces the exact same tail.
     daemon.shutdown().await;

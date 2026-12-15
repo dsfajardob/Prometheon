@@ -4,6 +4,10 @@
 //! (`LOG_COALESCE_INTERVAL_MS`), a long run writes at most ~30 log-chunk rows per second per
 //! active node stream (at most ~90 rows per second across stdout, stderr, and system for one
 //! active node, scaled by `max_concurrency`).
+//!
+//! The text of coalesced log chunks is stored in the `events` table as well as in the run's
+//! log files under `<workspace>/.prometheon/runs/<run>/logs`, so the table grows by about the
+//! size of the logs (decision D-053 keeps it that way until the Replay view is built).
 
 use async_trait::async_trait;
 use flow_contracts::{
@@ -170,22 +174,41 @@ impl EventStore for WorkspaceEventStore {
             return Ok(Vec::new());
         };
 
-        let rows = sqlx::query(
-            "SELECT seq, ts_utc_ms, session_id, run_id, payload_json
-             FROM events
-             WHERE seq > ?1
-               AND (?2 IS NULL OR session_id = ?2)
-               AND (?3 IS NULL OR run_id = ?3)
-             ORDER BY seq ASC
-             LIMIT ?4",
-        )
-        .bind(since_i64)
-        .bind(filter.session_id.as_ref().map(SessionId::as_str))
-        .bind(filter.run_id.as_ref().map(RunId::as_str))
-        .bind(i64::from(limit))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|err| ContractError::Database(err.to_string()))?;
+        let limit_i64 = i64::from(limit);
+        let query = match (filter.run_id.as_ref(), filter.session_id.as_ref()) {
+            (Some(run_id), Some(session_id)) => sqlx::query(
+                "SELECT seq, ts_utc_ms, session_id, run_id, payload_json FROM events \
+                 WHERE run_id = ?1 AND session_id = ?2 AND seq > ?3 ORDER BY seq ASC LIMIT ?4",
+            )
+            .bind(run_id.as_str())
+            .bind(session_id.as_str())
+            .bind(since_i64)
+            .bind(limit_i64),
+            (Some(run_id), None) => sqlx::query(
+                "SELECT seq, ts_utc_ms, session_id, run_id, payload_json FROM events \
+                 WHERE run_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
+            )
+            .bind(run_id.as_str())
+            .bind(since_i64)
+            .bind(limit_i64),
+            (None, Some(session_id)) => sqlx::query(
+                "SELECT seq, ts_utc_ms, session_id, run_id, payload_json FROM events \
+                 WHERE session_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
+            )
+            .bind(session_id.as_str())
+            .bind(since_i64)
+            .bind(limit_i64),
+            (None, None) => sqlx::query(
+                "SELECT seq, ts_utc_ms, session_id, run_id, payload_json FROM events \
+                 WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2",
+            )
+            .bind(since_i64)
+            .bind(limit_i64),
+        };
+        let rows = query
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|err| ContractError::Database(err.to_string()))?;
 
         rows.iter().map(row_to_stored_event).collect()
     }
@@ -305,7 +328,7 @@ mod tests {
         let session_only = store
             .replay(
                 &EventFilter {
-                    session_id: Some(session_id),
+                    session_id: Some(session_id.clone()),
                     run_id: None,
                 },
                 0,
@@ -313,6 +336,18 @@ mod tests {
             )
             .await?;
         assert_eq!(session_only, vec![second.clone()]);
+
+        let both = store
+            .replay(
+                &EventFilter {
+                    session_id: Some(session_id),
+                    run_id: Some(run_id.clone()),
+                },
+                0,
+                10,
+            )
+            .await?;
+        assert_eq!(both, vec![second.clone()]);
 
         let since_first_limited = store
             .replay(
@@ -325,6 +360,33 @@ mod tests {
             )
             .await?;
         assert_eq!(since_first_limited, vec![second]);
+
+        // Verify SQLite chooses the run_id and session_id indexes rather than scanning the table.
+        let run_plan_rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT seq, ts_utc_ms, session_id, run_id, payload_json \
+             FROM events WHERE run_id = 'run-ev-1' AND seq > 0 ORDER BY seq ASC LIMIT 10",
+        )
+        .fetch_all(ws_db.pool())
+        .await?;
+        assert!(
+            run_plan_rows
+                .iter()
+                .any(|(_, _, _, detail)| detail.contains("idx_events_run_id")),
+            "expected idx_events_run_id in query plan, got: {run_plan_rows:?}"
+        );
+
+        let session_plan_rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT seq, ts_utc_ms, session_id, run_id, payload_json \
+             FROM events WHERE session_id = 'ses-ev-1' AND seq > 0 ORDER BY seq ASC LIMIT 10",
+        )
+        .fetch_all(ws_db.pool())
+        .await?;
+        assert!(
+            session_plan_rows
+                .iter()
+                .any(|(_, _, _, detail)| detail.contains("idx_events_session_id")),
+            "expected idx_events_session_id in query plan, got: {session_plan_rows:?}"
+        );
 
         Ok(())
     }

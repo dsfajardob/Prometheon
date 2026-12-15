@@ -491,15 +491,15 @@ impl WorkspaceDb {
         let summary = row_to_run_summary(&run_row)?;
 
         let node_rows = sqlx::query(
-            "SELECT nr.node_id, nr.status, nr.iteration, nr.input_tokens, nr.output_tokens,
+            "SELECT nr.node_id, nr.status, nr.iteration, totals.input_tokens, totals.output_tokens,
                     nr.quota_json, nr.break_reason_json, nr.outputs_json, nr.log_asset_json, nr.error
              FROM node_runs nr
+             JOIN (
+                 SELECT node_id, MAX(iteration) AS max_iter,
+                        SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens
+                 FROM node_runs WHERE run_id = ?1 GROUP BY node_id
+             ) totals ON totals.node_id = nr.node_id AND totals.max_iter = nr.iteration
              WHERE nr.run_id = ?1
-               AND nr.iteration = (
-                   SELECT MAX(nr2.iteration)
-                   FROM node_runs nr2
-                   WHERE nr2.run_id = nr.run_id AND nr2.node_id = nr.node_id
-               )
              ORDER BY nr.node_id ASC",
         )
         .bind(run_id.as_str())
@@ -1033,7 +1033,13 @@ mod tests {
             .ok_or("missing run-legacy details")?;
         assert_eq!(details.nodes.len(), 1);
         assert_eq!(details.nodes[0].iteration, 2);
-        assert_eq!(details.nodes[0].token_usage.input_tokens, 70);
+        assert_eq!(
+            details.nodes[0].token_usage,
+            TokenUsage {
+                input_tokens: 120,
+                output_tokens: 60,
+            }
+        );
         assert_eq!(
             details.nodes[0].outputs.get(&PortId::from("out")),
             Some(&FlowValue::Text("iter2".to_owned()))
