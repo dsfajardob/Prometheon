@@ -11,8 +11,7 @@ Checkout: `epic/EPC-001-workers`. E00 is closed. The pilot (Phase 1) has started
 
 ## Tracker
 - **E00 foundation: done** (39 tasks; full gate exit 0 at `2ea89d6`; `docs/plan/E00-VERIFICATION.md`). Ready for the user's merge to `main`.
-- **EPC-001 Workers: started.** 35 tasks (32 `neon:high`, 3 `carbon:high`). Re-checked against its sources on 12-15: findings in `.worktrees/_orchestration/recheck/EPC-001.md` (17 source items no row covers, 6 contradictions, 5 extras). Its §5.1 row holds the rulings: library content per workspace and only a source list in the data folder; avatar as one file beside the definition; trials in a chosen workspace; overrides in the workspace store; definition history as at most 20 files beside the definition; no schema bump or migration for agent files; an unsupported effort maps to no effort. Still to assign or discard when each feature starts: session layer of overrides, per-turn node settings, prompt variables, plan-limit banner, version pinning by sessions, legacy skill migration, `code` output and tool access for custom programs.
-- Done in EPC-001 by the orchestrator: `AppSettings` (`crates/flow-contracts/src/settings.rs`), empty `agent_profile_rules.rs` wired into `flow-engine` (`de1b991`).
+- **EPC-001 Workers: started.** 35 tasks (32 `neon:high`, 3 `carbon:high`). Re-checked against its sources on 12-15: findings in `.worktrees/_orchestration/recheck/EPC-001.md` (17 source items no row covers, 6 contradictions, 5 extras). Its §5.1 row holds the rulings: library content per workspace and only a source list in the data folder; avatar as one file beside the definition; trials in a chosen workspace; overrides in the workspace store; definition history as at most 20 files beside the definition; no schema bump or migration for agent files; an unsupported effort maps to no effort. Source items no row covers yet are listed in section A of the findings: assign or discard each when its feature starts.
 - Then (plan §7.2): EPC-002 003 005 004 009 007 008 012 011 013 006 018 016 015 010 014 017 019 020 021 022.
 
 ## Phase 0 results (2026-12-15, details in Git history of this file)
@@ -25,7 +24,7 @@ Checkout: `epic/EPC-001-workers`. E00 is closed. The pilot (Phase 1) has started
 | When | Weekly / 5 h left | Note |
 |---|---|---|
 | 12-15 15:49 | 24-25% / 73% | Session start; today's cap 4 (only 9 points above the 15% floor until the reset 12-20 01:32Z). |
-| 12-15 16:14 | 24% / 72% | 3 exploration runs (`neon:low`, 74 k to 354 k tokens each), 2 fix rounds (`neon:medium`), a probe: about 1 point in all. |
+| 12-15 17:20 | 24-25% / 72% | Whole session so far (3 explorations, 2 fix rounds, 2 `neon:high` tasks): at most 1 point. |
 
 - Fix rounds: fresh = 108 k tokens (FND-97); resumed = 1.27 M tokens and 29 M cached (FND-96). **Always `dispatch.sh <task> --fresh --note …`.**
 - E00 baseline: about 1.25 weekly points per task. **Pilot so far:** WORKER-01 (`neon:high`, contract): 144 k tokens plus 1.65 M cached, 462 s, one round, weekly meter unchanged at 24% (below its 1-point resolution); its Opus review took 70 k tokens. WORKER-02 (`neon:high`, daemon): 236 k tokens plus 3.8 M cached, 651 s, one round, meter at 24-25%; Opus review 87 k. Two tasks, two fix rounds and three explorations together: at most 1 weekly point, so a task costs at most about 0.25 points (baseline 1.25).
