@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import type {
   AgentProfile,
   BrowseDirectoryResponse,
+  CheckDirectoryResponse,
   DetectedProvider,
   EdgeInteraction,
   EdgeKind,
@@ -808,6 +809,12 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [resolvedSpec003Client],
   );
 
+  const handleCheckDirectory = useCallback(
+    (path: string): Promise<CheckDirectoryResponse> =>
+      resolvedSpec003Client.checkDirectory(path),
+    [resolvedSpec003Client],
+  );
+
   const handleCreateDirectory = useCallback(
     (parentPath: string, dirName: string): Promise<BrowseDirectoryResponse> =>
       resolvedSpec003Client.createDirectory({
@@ -1122,6 +1129,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 onSelectWorkspaceProject={handleSelectWorkspaceProject}
                 onRunSingleAgentFlow={handleRunSingleAgentFlow}
                 onBrowseDirectory={handleBrowseDirectory}
+                onCheckDirectory={handleCheckDirectory}
                 onCreateDirectory={handleCreateDirectory}
                 renderSessionWorkspace={effectiveRenderSessionWorkspace}
                 onOpenNewSessionModal={effectiveOpenNewSessionModal}

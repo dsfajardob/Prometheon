@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type {
   BrowseDirectoryResponse,
+  CheckDirectoryResponse,
   CreateProjectRequest,
   Project,
   ProjectId,
@@ -60,6 +61,9 @@ export interface ProjectHomePageProps {
         includeHidden?: boolean,
       ) => Promise<BrowseDirectoryResponse>)
     | undefined;
+  readonly onCheckDirectory?:
+    | ((path: string) => Promise<CheckDirectoryResponse>)
+    | undefined;
   readonly onCreateDirectory?:
     | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
     | undefined;
@@ -81,6 +85,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
     onDeleteProject,
     onClearErrors,
     onBrowseDirectory,
+    onCheckDirectory,
     onCreateDirectory,
   } = props;
 
@@ -703,6 +708,7 @@ export function ProjectHomePage(props: ProjectHomePageProps): ReactElement {
         initialPath={rootPath.trim().length > 0 ? rootPath.trim() : undefined}
         requireWritable={true}
         onBrowse={browseHandler}
+        onCheckFolder={onCheckDirectory}
         onCreateFolder={createFolderHandler}
         onSelect={(selectedPath, suggestedName): void => {
           setRootPath(selectedPath);

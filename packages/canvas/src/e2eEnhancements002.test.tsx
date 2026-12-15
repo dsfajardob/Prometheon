@@ -15,6 +15,7 @@ import type {
   AgentProfile,
   AttentionItem,
   BrowseDirectoryResponse,
+  CheckDirectoryResponse,
   CancelRunResponse,
   CardId,
   CreateDirectoryRequest,
@@ -395,6 +396,11 @@ function createE2EClientsBundle(): E2EClientsBundle {
       git_branch: 'main',
       entries: [],
       shortcuts: [],
+    }),
+    checkDirectory: async (path: string): Promise<CheckDirectoryResponse> => ({
+      canonical_path: path,
+      is_writable_on_disk: true,
+      git_branch: 'main',
     }),
     createDirectory: async (
       req: CreateDirectoryRequest,

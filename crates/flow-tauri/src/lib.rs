@@ -18,7 +18,7 @@ use std::{
     sync::Mutex,
 };
 
-use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon};
+use flow_daemon::{DaemonConfig, RunningDaemon, TAURI_APP_ORIGINS, start_daemon};
 use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder};
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -39,6 +39,9 @@ pub const DAEMON_ORIGIN_GLOBAL: &str = "__PROMETHEON_DAEMON_ORIGIN__";
 
 /// Environment variable overriding the isolated daemon data directory.
 pub const FLOW_DATA_DIR_ENV: &str = "FLOW_DATA_DIR";
+
+/// Environment variable providing comma-separated extra allowed browser origins.
+pub const FLOW_ALLOWED_ORIGINS_ENV: &str = "FLOW_ALLOWED_ORIGINS";
 
 /// Managed state holding the embedded daemon handle until application exit.
 struct ManagedDaemon(Mutex<Option<RunningDaemon>>);
@@ -162,15 +165,30 @@ pub fn resolve_static_dir(candidates: &[PathBuf]) -> Option<PathBuf> {
         .cloned()
 }
 
-/// Constructs the embedded [`DaemonConfig`] bound to loopback `127.0.0.1:0` (ephemeral port).
+/// Constructs the embedded [`DaemonConfig`] bound to loopback `127.0.0.1:0` (ephemeral port)
+/// with the platform's Tauri WebView origins plus `dev_url` when no static UI is served.
 #[must_use]
-pub fn build_daemon_config(data_dir: PathBuf, static_dir: Option<PathBuf>) -> DaemonConfig {
+pub fn build_daemon_config(
+    data_dir: PathBuf,
+    static_dir: Option<PathBuf>,
+    dev_url: Option<&str>,
+) -> DaemonConfig {
+    let mut allowed_origins: Vec<String> = TAURI_APP_ORIGINS
+        .iter()
+        .map(|origin| (*origin).to_owned())
+        .collect();
+    if static_dir.is_none()
+        && let Some(url) = dev_url
+    {
+        allowed_origins.push(url.to_owned());
+    }
     DaemonConfig {
         data_dir,
         host: "127.0.0.1".to_owned(),
         port: 0,
         max_concurrency: DEFAULT_MAX_CONCURRENCY,
         static_dir,
+        allowed_origins,
     }
 }
 
@@ -246,7 +264,15 @@ pub fn run() {
         let static_dir = resolve_static_dir(&candidates);
         let has_static_dir = static_dir.is_some();
 
-        let config = build_daemon_config(data_dir, static_dir);
+        let dev_url = cfg!(debug_assertions)
+            .then(|| app.config().build.dev_url.as_ref().map(Url::as_str))
+            .flatten();
+        let mut config = build_daemon_config(data_dir, static_dir, dev_url);
+        if let Ok(extra) = std::env::var(FLOW_ALLOWED_ORIGINS_ENV) {
+            config
+                .allowed_origins
+                .extend(extra.split(',').map(str::to_owned));
+        }
         let daemon = tauri::async_runtime::block_on(start_daemon(config))
             .map_err(|err| Box::new(err) as Box<dyn std::error::Error>)?;
         let origin = daemon.origin();
@@ -287,7 +313,8 @@ pub fn run() {
         Ok(app) => app,
         Err(err) => {
             tracing::error!(error = %err, "failed to initialize Prometheon Tauri application");
-            return;
+            eprintln!("failed to initialize Prometheon Tauri application: {err}");
+            std::process::exit(1);
         }
     };
 
@@ -307,6 +334,7 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
+    use flow_daemon::TAURI_APP_ORIGINS;
     use tauri::WebviewUrl;
 
     use super::{
@@ -417,13 +445,21 @@ mod tests {
     fn build_daemon_config_binds_ephemeral_loopback_with_data_dir() {
         let data_dir = PathBuf::from("/isolated/prometheon-data");
         let static_dir = Some(PathBuf::from("/isolated/canvas-dist"));
-        let config = build_daemon_config(data_dir.clone(), static_dir.clone());
+        let expected_tauri: Vec<String> = TAURI_APP_ORIGINS.iter().map(|s| (*s).to_owned()).collect();
 
-        assert_eq!(config.host, "127.0.0.1");
-        assert_eq!(config.port, 0);
-        assert_eq!(config.max_concurrency, DEFAULT_MAX_CONCURRENCY);
-        assert_eq!(config.data_dir, data_dir);
-        assert_eq!(config.static_dir, static_dir);
+        let with_static =
+            build_daemon_config(data_dir.clone(), static_dir.clone(), Some("http://127.0.0.1:5173/"));
+        assert_eq!(with_static.host, "127.0.0.1");
+        assert_eq!(with_static.port, 0);
+        assert_eq!(with_static.max_concurrency, DEFAULT_MAX_CONCURRENCY);
+        assert_eq!(with_static.data_dir, data_dir);
+        assert_eq!(with_static.static_dir, static_dir);
+        assert_eq!(with_static.allowed_origins, expected_tauri);
+
+        let dev_config = build_daemon_config(data_dir, None, Some("http://127.0.0.1:5173/"));
+        let mut expected_dev = expected_tauri;
+        expected_dev.push("http://127.0.0.1:5173/".to_owned());
+        assert_eq!(dev_config.allowed_origins, expected_dev);
     }
 
     #[test]
@@ -464,9 +500,11 @@ mod tests {
     async fn in_process_daemon_boots_on_ephemeral_port_for_tauri_shell()
     -> Result<(), Box<dyn std::error::Error>> {
         let sandbox = IsolatedTestDir::new("ephemeral-daemon")?;
-        let config = build_daemon_config(sandbox.path().to_path_buf(), None);
+        let config = build_daemon_config(sandbox.path().to_path_buf(), None, None);
         assert_eq!(config.host, "127.0.0.1");
         assert_eq!(config.port, 0);
+        let expected_tauri: Vec<String> = TAURI_APP_ORIGINS.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(config.allowed_origins, expected_tauri);
 
         let daemon = flow_daemon::start_daemon(config).await?;
         let addr = daemon.addr();
