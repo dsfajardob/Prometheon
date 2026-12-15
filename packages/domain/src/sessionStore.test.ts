@@ -5,7 +5,13 @@ import type {
   BrowseDirectoryResponse,
   Session,
   SessionCard,
+  SessionTurn,
+  TurnAgentExecution,
 } from '@prometheon/contracts';
+import {
+  agentConfigFileToProfile,
+  defaultDefinitionRegistry,
+} from './definitionRegistry';
 import { createSpec002ApiClient } from './spec002ApiClient';
 import { createSpec003ApiClient } from './spec003ApiClient';
 import { Spec002ApiError } from './wireHelpers';
@@ -17,7 +23,6 @@ import {
   computeReplaySnapshot,
   computeSessionUsage,
   createStarterAgents,
-  createStarterSessions,
   describeSessionStand,
   recomputeSessionStatus,
 } from './sessionRules';
@@ -54,18 +59,298 @@ function makeCard(
   };
 }
 
+function makeExecFixture(
+  agentName: string,
+  overrides: Partial<TurnAgentExecution> = {},
+): TurnAgentExecution {
+  return {
+    agent_id: null,
+    agent_name: agentName,
+    agent_role: 'Dev',
+    model_label: 'test-model',
+    status: 'Done',
+    duration_ms: 60_000,
+    tokens: { input_tokens: 1_000, output_tokens: 500 },
+    cached_tokens: 200,
+    note: null,
+    consult_targets: [],
+    incomplete_metrics: false,
+    ...overrides,
+  };
+}
+
+function makeTurnFixture(
+  id: string,
+  overrides: Partial<SessionTurn> = {},
+): SessionTurn {
+  return {
+    id,
+    session_id: 'ses_fixture_1',
+    order_index: 0,
+    round: 1,
+    title: '1 Build',
+    requires: 'Brief',
+    output_spec: {
+      requirement: 'Required',
+      expected_kind: 'Code',
+      description: 'Build deliverable',
+    },
+    human_gate: false,
+    loop_label: null,
+    status: 'Done',
+    started_at_utc_ms: 1_700_000_000_000,
+    ended_at_utc_ms: 1_700_000_060_000,
+    duration_ms: 60_000,
+    tokens: { input_tokens: 1_000, output_tokens: 500 },
+    agents: [makeExecFixture('Backend Dev')],
+    outputs: [],
+    conversation: [],
+    activity: [],
+    ...overrides,
+  };
+}
+
+function makeSampleSessionFixture(now: number): Session {
+  const t0 = now - 30 * 60_000;
+  const min = 60_000;
+  return {
+    id: 'ses_fixture_1',
+    project_id: 'prj_fixture_1',
+    flow_id: null,
+    project_name: 'Fixture App',
+    title: 'build sample feature',
+    brief: 'Implement and review sample feature.',
+    status: 'NeedsYou',
+    yolo_enabled: false,
+    delivered_round: 1,
+    current_round: 2,
+    delivery_policy: 'AfterEachRoundIntegration',
+    commit_author_mode: 'KeepAgentName',
+    active_turn_id: 'trn_review',
+    linked_run_id: null,
+    turns: [
+      makeTurnFixture('trn_build', {
+        order_index: 0,
+        round: 1,
+        title: '1 Build',
+        started_at_utc_ms: t0,
+        ended_at_utc_ms: t0 + 10 * min,
+        duration_ms: 10 * min,
+        tokens: { input_tokens: 10_000, output_tokens: 3_000 },
+        agents: [
+          makeExecFixture('Backend Dev', {
+            duration_ms: 10 * min,
+            tokens: { input_tokens: 10_000, output_tokens: 3_000 },
+          }),
+        ],
+        activity: [
+          {
+            id: 'act_1',
+            text: 'Completed build step',
+            timestamp_utc_ms: t0 + 10 * min,
+          },
+        ],
+      }),
+      makeTurnFixture('trn_review', {
+        order_index: 1,
+        round: 2,
+        title: '2 Review',
+        requires: '1 Build',
+        output_spec: {
+          requirement: 'Required',
+          expected_kind: 'Verdict',
+          description: 'Review verdict',
+        },
+        human_gate: true,
+        status: 'WaitingForYou',
+        started_at_utc_ms: t0 + 10 * min,
+        ended_at_utc_ms: null,
+        duration_ms: 5 * min,
+        tokens: { input_tokens: 2_000, output_tokens: 500 },
+        agents: [
+          makeExecFixture('QA', {
+            agent_role: 'Qa',
+            status: 'WaitingForYou',
+            duration_ms: 5 * min,
+            tokens: { input_tokens: 2_000, output_tokens: 500 },
+            incomplete_metrics: true,
+          }),
+        ],
+        conversation: [
+          {
+            id: 'conv_q',
+            speaker: 'QA',
+            role: 'Qa',
+            text: 'Should we keep strict validation?',
+            timestamp_utc_ms: t0 + 12 * min,
+          },
+        ],
+        activity: [
+          {
+            id: 'act_2',
+            text: 'Paused at human gate for C-3',
+            timestamp_utc_ms: t0 + 12 * min,
+          },
+        ],
+      }),
+    ],
+    cards: [
+      makeCard('C-1', 'Done', {
+        session_id: 'ses_fixture_1',
+        passed_qa_first_try: true,
+        sent_back_count: 0,
+        updated_at_utc_ms: t0 + 6 * min,
+      }),
+      makeCard('C-2', 'Done', {
+        session_id: 'ses_fixture_1',
+        passed_qa_first_try: false,
+        sent_back_count: 1,
+        updated_at_utc_ms: t0 + 20 * min,
+      }),
+      makeCard('C-3', 'HumanReview', {
+        session_id: 'ses_fixture_1',
+        passed_qa_first_try: false,
+        sent_back_count: 1,
+        updated_at_utc_ms: t0 + 25 * min,
+      }),
+    ],
+    timeline: [
+      {
+        id: 'spn_1',
+        agent_name: 'Backend Dev',
+        turn_id: 'trn_build',
+        card_code: 'C-1',
+        kind: 'Work',
+        label: 'Implement C-1',
+        start_utc_ms: t0,
+        end_utc_ms: t0 + 10 * min,
+      },
+      {
+        id: 'spn_2',
+        agent_name: 'QA',
+        turn_id: 'trn_review',
+        card_code: 'C-3',
+        kind: 'GateWait',
+        label: 'Waiting human review on C-3',
+        start_utc_ms: t0 + 10 * min,
+        end_utc_ms: t0 + 25 * min,
+      },
+    ],
+    assets: [],
+    created_at_utc_ms: t0,
+    updated_at_utc_ms: now,
+  };
+}
+
 describe('sessionRules pure analytics & turn helpers', () => {
-  it('computes attention items across waiting gates, blocked/review cards, failed turns, unanswered questions, and quota warnings', () => {
-    const now = 1_700_000_500_000;
-    const starter = createStarterSessions(now);
-    const calcSession = starter[0];
-    expect(calcSession).toBeDefined();
-    if (calcSession === undefined) {
-      return;
+  it('produces empty analytics and zero synthetic quota windows when no runtime data exists', () => {
+    const now = Date.UTC(2026, 11, 13, 12, 0, 0);
+    const builtInAgents = defaultDefinitionRegistry.listAgents(now);
+    expect(builtInAgents.length).toBeGreaterThan(0);
+    for (const agent of builtInAgents) {
+      expect(agent.ui_meta?.quota_windows ?? []).toEqual([]);
     }
 
+    const customNoColor = agentConfigFileToProfile(
+      {
+        schema_version: 1,
+        agent_id: 'agt_no_color',
+        name: 'Plain Agent',
+        role: 'Helper',
+        category: 'None',
+        backing_kind: 'ConfigFile',
+        harness_class: 'ClaudeCodeHarness',
+        provider: 'ClaudeCode',
+        model: 'claude-sonnet-4-6',
+        effort: null,
+        system_prompt: '',
+        main_prompt: '',
+        output_contract: { kind: 'text', expected_files: [] },
+        tools: {
+          read: true,
+          edit: false,
+          shell: false,
+          web: false,
+          library_item_ids: [],
+        },
+        fallback_models: [],
+        fallback_when_judging: false,
+        capabilities: [],
+        budgets: { timeout_secs: 120, max_turns: null, max_consults: null },
+      },
+      now,
+    );
+    expect(customNoColor.ui_meta?.quota_windows).toEqual([]);
+    expect(customNoColor.ui_meta?.icon_color).toBeNull();
+
+    expect(computeAttentionItems([], builtInAgents)).toEqual([]);
+    expect(computeContinueSessions([])).toEqual([]);
+
+    const emptyOverview = computeLast30DaysOverview([], now);
+    expect(emptyOverview.totalSessions).toBe(0);
+    expect(emptyOverview.completedSessions).toBe(0);
+    expect(emptyOverview.activeSessions).toBe(0);
+    expect(emptyOverview.turnsCompleted).toBe(0);
+    expect(emptyOverview.cardsDone).toBe(0);
+    expect(emptyOverview.cardsTotal).toBe(0);
+    expect(emptyOverview.totalInputTokens).toBe(0);
+    expect(emptyOverview.totalOutputTokens).toBe(0);
+    expect(emptyOverview.billedUsd).toBe(0);
+    expect(emptyOverview.apiEquivalentUsd).toBe(0);
+    expect(emptyOverview.recentActivity).toEqual([]);
+
+    const emptySession: Session = {
+      id: 'ses_empty',
+      project_id: null,
+      flow_id: null,
+      project_name: 'Empty',
+      title: 'Empty session',
+      brief: '',
+      status: 'Paused',
+      yolo_enabled: false,
+      delivered_round: 0,
+      current_round: 1,
+      delivery_policy: 'Manual',
+      commit_author_mode: 'UseGitConfig',
+      active_turn_id: null,
+      linked_run_id: null,
+      turns: [],
+      cards: [],
+      timeline: [],
+      assets: [],
+      created_at_utc_ms: now,
+      updated_at_utc_ms: now,
+    };
+    const emptyUsage = computeSessionUsage(emptySession);
+    expect(emptyUsage.inputTokens).toBe(0);
+    expect(emptyUsage.outputTokens).toBe(0);
+    expect(emptyUsage.wallTimeMs).toBe(0);
+    expect(emptyUsage.agents).toEqual([]);
+
+    const timelineOnlyUsage = computeSessionUsage({
+      ...emptySession,
+      timeline: [
+        {
+          id: 'spn_only',
+          agent_name: 'Observer',
+          turn_id: null,
+          card_code: null,
+          kind: 'Work',
+          label: 'Observed span',
+          start_utc_ms: now - 1000,
+          end_utc_ms: now,
+        },
+      ],
+    });
+    expect(timelineOnlyUsage.agents[0]?.validOutputPercent).toBe(0);
+  });
+
+  it('computes attention items across waiting gates, blocked/review cards, failed turns, unanswered questions, and quota warnings', () => {
+    const now = 1_700_000_500_000;
+    const sampleSession = makeSampleSessionFixture(now);
+
     const failedSession: Session = {
-      ...calcSession,
+      ...sampleSession,
       id: 'ses_failed',
       title: 'failed build session',
       cards: [
@@ -75,9 +360,7 @@ describe('sessionRules pure analytics & turn helpers', () => {
         }),
       ],
       turns: [
-        {
-          ...calcSession.turns[0]!,
-          id: 'trn_fail',
+        makeTurnFixture('trn_fail', {
           session_id: 'ses_failed',
           title: 'Build Check',
           status: 'Failed',
@@ -91,10 +374,8 @@ describe('sessionRules pure analytics & turn helpers', () => {
               timestamp_utc_ms: now - 400,
             },
           ],
-        },
-        {
-          ...calcSession.turns[0]!,
-          id: 'trn_answered',
+        }),
+        makeTurnFixture('trn_answered', {
           session_id: 'ses_failed',
           title: 'Answered Check',
           status: 'Running',
@@ -114,7 +395,7 @@ describe('sessionRules pure analytics & turn helpers', () => {
               timestamp_utc_ms: now - 200,
             },
           ],
-        },
+        }),
       ],
     };
 
@@ -137,7 +418,7 @@ describe('sessionRules pure analytics & turn helpers', () => {
     };
 
     const items = computeAttentionItems(
-      [calcSession, failedSession],
+      [sampleSession, failedSession],
       [...agents, hotAgent],
     );
 
@@ -148,7 +429,6 @@ describe('sessionRules pure analytics & turn helpers', () => {
     expect(kinds.has('AgentQuestion')).toBe(true);
     expect(kinds.has('QuotaWarning')).toBe(true);
 
-    // q2 was answered by You, so only QA's question in calcSession + q1 in failedSession appear
     const questions = items.filter((item) => item.kind === 'AgentQuestion');
     expect(questions.some((q) => q.sentence.includes('SQLite'))).toBe(true);
     expect(questions.some((q) => q.sentence.includes('Already resolved'))).toBe(
@@ -207,23 +487,32 @@ describe('sessionRules pure analytics & turn helpers', () => {
 
   it('computes last 30 days overview, session usage, stand description, and replay snapshot', () => {
     const now = Date.UTC(2026, 11, 13, 12, 0, 0);
-    const sessions = createStarterSessions(now);
-    const calc = sessions[0]!;
-    const personalized = sessions[1]!;
+    const active = makeSampleSessionFixture(now);
+    const paused: Session = {
+      ...makeSampleSessionFixture(now),
+      id: 'ses_fixture_2',
+      title: 'paused design session',
+      status: 'Paused',
+      turns: [],
+      cards: [],
+      timeline: [],
+      updated_at_utc_ms: now - 10 * 60_000,
+    };
+    const sessions = [active, paused];
 
-    expect(describeSessionStand(calc)).toContain('Round 3');
-    expect(describeSessionStand(calc)).toContain('C-20');
-    expect(describeSessionStand(calc)).toContain('20 of 21 cards done');
+    expect(describeSessionStand(active)).toContain('Round 2');
+    expect(describeSessionStand(active)).toContain('C-3');
+    expect(describeSessionStand(active)).toContain('2 of 3 cards done');
 
     const continueList = computeContinueSessions(sessions);
-    expect(continueList.map((s) => s.id)).toEqual([calc.id, personalized.id]);
+    expect(continueList.map((s) => s.id)).toEqual([active.id, paused.id]);
 
     const overview = computeLast30DaysOverview(sessions, now);
     expect(overview.totalSessions).toBe(2);
     expect(overview.activeSessions).toBe(2);
     expect(overview.needsYouCount).toBe(1);
-    expect(overview.cardsDone).toBe(20);
-    expect(overview.cardsTotal).toBe(21);
+    expect(overview.cardsDone).toBe(2);
+    expect(overview.cardsTotal).toBe(3);
     expect(overview.billedUsd).toBe(0);
     expect(overview.apiEquivalentUsd).toBeGreaterThan(0);
     expect(overview.dailyBuckets).toHaveLength(30);
@@ -234,34 +523,33 @@ describe('sessionRules pure analytics & turn helpers', () => {
         .timestampUtcMs,
     );
 
-    const usage = computeSessionUsage(calc);
-    expect(usage.cardsDone).toBe(20);
-    expect(usage.cardsTotal).toBe(21);
-    expect(usage.passedQaAtOnce).toBe(18);
-    expect(usage.passedOnRetry).toBe(2);
+    const usage = computeSessionUsage(active);
+    expect(usage.cardsDone).toBe(2);
+    expect(usage.cardsTotal).toBe(3);
+    expect(usage.passedQaAtOnce).toBe(1);
+    expect(usage.passedOnRetry).toBe(1);
     expect(usage.notPassed).toBe(1);
-    expect(usage.cardsSentBack).toBe(3);
+    expect(usage.cardsSentBack).toBe(2);
     expect(usage.billedUsd).toBe(0);
     expect(usage.apiEquivalentUsd).toBeGreaterThan(0);
     expect(usage.incompleteAgentNames).toEqual(['QA']);
-    expect(usage.agents.length).toBeGreaterThanOrEqual(5);
+    expect(usage.agents).toHaveLength(2);
 
-    const startSnap = computeReplaySnapshot(calc, -0.5);
+    const startSnap = computeReplaySnapshot(active, -0.5);
     expect(startSnap.clampedProgress).toBe(0);
     expect(startSnap.cardsDoneCount).toBe(0);
 
-    const midSnap = computeReplaySnapshot(calc, 0.5);
+    const midSnap = computeReplaySnapshot(active, 0.5);
     expect(midSnap.clampedProgress).toBe(0.5);
     expect(midSnap.activeSpans.length + midSnap.completedSpans.length).toBeGreaterThan(0);
-    expect(midSnap.cardsDoneCount).toBeGreaterThan(0);
-    expect(midSnap.cardsDoneCount).toBeLessThan(20);
+    expect(midSnap.cardsDoneCount).toBe(1);
 
-    const endSnap = computeReplaySnapshot(calc, 2);
+    const endSnap = computeReplaySnapshot(active, 2);
     expect(endSnap.clampedProgress).toBe(1);
-    expect(endSnap.cardsDoneCount).toBe(20);
-    expect(endSnap.completedSpans.length).toBe(calc.timeline.length);
+    expect(endSnap.cardsDoneCount).toBe(2);
+    expect(endSnap.completedSpans.length).toBe(active.timeline.length);
 
-    expect(recomputeSessionStatus(calc.turns, calc.cards)).toBe('NeedsYou');
+    expect(recomputeSessionStatus(active.turns, active.cards)).toBe('NeedsYou');
   });
 });
 
@@ -270,11 +558,35 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
     useSessionStore.getState().reset();
   });
 
-  it('hydrates starter sessions offline and handles None / Optional / Required personalized turns', async () => {
-    const loaded = await useSessionStore.getState().loadSessions();
-    expect(loaded).toHaveLength(2);
-    expect(useSessionStore.getState().seededFallbackLoaded).toBe(true);
+  it('stays empty with no fabricated starter sessions when offline, when backend returns empty, or when backend is unreachable', async () => {
+    const offlineLoaded = await useSessionStore.getState().loadSessions();
+    expect(offlineLoaded).toEqual([]);
+    expect(useSessionStore.getState().sessions).toEqual([]);
 
+    const emptyClient = {
+      ...createSpec003ApiClient('http://127.0.0.1:4321'),
+      listSessions: vi.fn<() => Promise<Session[]>>().mockResolvedValue([]),
+    };
+    const backendEmpty = await useSessionStore
+      .getState()
+      .loadSessions(emptyClient);
+    expect(backendEmpty).toEqual([]);
+    expect(useSessionStore.getState().sessions).toEqual([]);
+
+    const failingClient = {
+      ...createSpec003ApiClient('http://127.0.0.1:4321'),
+      listSessions: vi
+        .fn<() => Promise<Session[]>>()
+        .mockRejectedValue(new TypeError('Failed to fetch')),
+    };
+    const backendFailed = await useSessionStore
+      .getState()
+      .loadSessions(failingClient);
+    expect(backendFailed).toEqual([]);
+    expect(useSessionStore.getState().sessions).toEqual([]);
+  });
+
+  it('handles None / Optional / Required personalized turns', async () => {
     const custom = await useSessionStore.getState().createSession({
       project_id: null,
       project_name: 'Demo',
@@ -382,11 +694,26 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
   });
 
   it('resolves attention items for human review card and waiting gate turn', async () => {
-    await useSessionStore.getState().loadSessions();
-    const calc = useSessionStore.getState().sessions[0]!;
-    const initialAttention = computeAttentionItems([calc]);
+    const fixture = makeSampleSessionFixture(1_700_000_500_000);
+    const fixtureWithPendingFollowup: Session = {
+      ...fixture,
+      turns: [
+        ...fixture.turns,
+        makeTurnFixture('trn_ship', {
+          order_index: 2,
+          round: 2,
+          title: '3 Ship',
+          status: 'Pending',
+          started_at_utc_ms: null,
+          ended_at_utc_ms: null,
+          duration_ms: 0,
+        }),
+      ],
+    };
+    useSessionStore.getState().setSessions([fixtureWithPendingFollowup]);
+    const initialAttention = computeAttentionItems([fixtureWithPendingFollowup]);
     const cardReviewItem = initialAttention.find(
-      (item) => item.card_code === 'C-20',
+      (item) => item.card_code === 'C-3',
     );
     expect(cardReviewItem).toBeDefined();
 
@@ -396,16 +723,14 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
         .resolveAttentionItem(cardReviewItem.id, 'approve');
     }
 
-    const updatedCalc = useSessionStore
+    const updated = useSessionStore
       .getState()
-      .sessions.find((s) => s.id === calc.id);
-    expect(
-      updatedCalc?.cards.find((c) => c.code === 'C-20')?.column,
-    ).toBe('Done');
-    expect(
-      updatedCalc?.turns.find((t) => t.id === 'trn_calc_4')?.status,
-    ).toBe('Done');
-    expect(updatedCalc?.status).toBe('Running');
+      .sessions.find((s) => s.id === fixtureWithPendingFollowup.id);
+    expect(updated?.cards.find((c) => c.code === 'C-3')?.column).toBe('Done');
+    expect(updated?.turns.find((t) => t.id === 'trn_review')?.status).toBe(
+      'Done',
+    );
+    expect(updated?.status).toBe('Running');
   });
 });
 
@@ -415,7 +740,7 @@ describe('Spec003ApiClient & Spec002ApiClient ui_meta wire parsing', () => {
   });
 
   it('parses directory browsing, sessions, turns, cards, attention, and error envelopes cleanly', async () => {
-    const session = createStarterSessions(1_700_000_000_000)[0]!;
+    const session = makeSampleSessionFixture(1_700_000_000_000);
     const browseResp: BrowseDirectoryResponse = {
       current_path: '/Users/dev/calculadora',
       parent_path: '/Users/dev',
@@ -506,7 +831,7 @@ describe('Spec003ApiClient & Spec002ApiClient ui_meta wire parsing', () => {
           return jsonOk(session);
         }
         if (
-          url.endsWith(`/api/sessions/${session.id}/turns/trn_calc_1`) &&
+          url.endsWith(`/api/sessions/${session.id}/turns/trn_build`) &&
           (method === 'PATCH' || method === 'DELETE')
         ) {
           return jsonOk(session);
@@ -518,7 +843,7 @@ describe('Spec003ApiClient & Spec002ApiClient ui_meta wire parsing', () => {
           return jsonOk(session);
         }
         if (
-          url.endsWith(`/api/sessions/${session.id}/cards/crd_calc_1`) &&
+          url.endsWith(`/api/sessions/${session.id}/cards/crd_C-1`) &&
           (method === 'PATCH' || method === 'DELETE')
         ) {
           return jsonOk(session);
@@ -579,12 +904,12 @@ describe('Spec003ApiClient & Spec002ApiClient ui_meta wire parsing', () => {
     ).toBe(session.id);
     expect(
       (
-        await client.updateSessionTurn(session.id, 'trn_calc_1', {
+        await client.updateSessionTurn(session.id, 'trn_build', {
           status: 'Done',
         })
       ).id,
     ).toBe(session.id);
-    expect((await client.deleteSessionTurn(session.id, 'trn_calc_1')).id).toBe(
+    expect((await client.deleteSessionTurn(session.id, 'trn_build')).id).toBe(
       session.id,
     );
     expect(
@@ -600,12 +925,12 @@ describe('Spec003ApiClient & Spec002ApiClient ui_meta wire parsing', () => {
     ).toBe(session.id);
     expect(
       (
-        await client.updateSessionCard(session.id, 'crd_calc_1', {
+        await client.updateSessionCard(session.id, 'crd_C-1', {
           column: 'Done',
         })
       ).id,
     ).toBe(session.id);
-    expect((await client.deleteSessionCard(session.id, 'crd_calc_1')).id).toBe(
+    expect((await client.deleteSessionCard(session.id, 'crd_C-1')).id).toBe(
       session.id,
     );
     expect(await client.listAttention()).toHaveLength(attention.length);

@@ -20,7 +20,6 @@ import type {
 } from '@prometheon/contracts';
 import {
   createStarterAgents,
-  createStarterSessions,
   useNavigationStore,
   useSessionStore,
 } from '@prometheon/domain';
@@ -90,6 +89,171 @@ function makeBrowseMock(): (
   });
 }
 
+function makeHomeSessionsFixture(nowUtcMs: number = Date.now()): readonly Session[] {
+  const t0 = nowUtcMs - 20 * 60_000;
+  const min = 60_000;
+  return [
+    {
+      id: 'ses_fixture_active',
+      project_id: 'prj_01JCALCULADORA',
+      flow_id: null,
+      project_name: 'calculadora',
+      title: 'create a simple web calculator with graphics plot feature',
+      brief: 'Build a scientific calculator.',
+      status: 'NeedsYou',
+      yolo_enabled: false,
+      delivered_round: 1,
+      current_round: 2,
+      delivery_policy: 'AfterEachRoundIntegration',
+      commit_author_mode: 'KeepAgentName',
+      active_turn_id: 'trn_review',
+      linked_run_id: null,
+      turns: [
+        {
+          id: 'trn_build',
+          session_id: 'ses_fixture_active',
+          order_index: 0,
+          round: 1,
+          title: '1 Build',
+          requires: 'Brief',
+          output_spec: {
+            requirement: 'Required',
+            expected_kind: 'Code',
+            description: 'Build code',
+          },
+          human_gate: false,
+          loop_label: null,
+          status: 'Done',
+          started_at_utc_ms: t0,
+          ended_at_utc_ms: t0 + 10 * min,
+          duration_ms: 10 * min,
+          tokens: { input_tokens: 12_000, output_tokens: 3_500 },
+          agents: [
+            {
+              agent_id: 'agt_starter_backend',
+              agent_name: 'Backend Dev',
+              agent_role: 'Dev',
+              model_label: 'gpt-5.4',
+              status: 'Done',
+              duration_ms: 10 * min,
+              tokens: { input_tokens: 12_000, output_tokens: 3_500 },
+              cached_tokens: 1_000,
+              note: null,
+              consult_targets: [],
+              incomplete_metrics: false,
+            },
+          ],
+          outputs: [],
+          conversation: [],
+          activity: [
+            {
+              id: 'act_1',
+              text: 'Completed build step',
+              timestamp_utc_ms: t0 + 10 * min,
+            },
+          ],
+        },
+        {
+          id: 'trn_review',
+          session_id: 'ses_fixture_active',
+          order_index: 1,
+          round: 2,
+          title: '2 Review',
+          requires: '1 Build',
+          output_spec: {
+            requirement: 'Required',
+            expected_kind: 'Verdict',
+            description: 'Human review gate',
+          },
+          human_gate: true,
+          loop_label: null,
+          status: 'WaitingForYou',
+          started_at_utc_ms: t0 + 10 * min,
+          ended_at_utc_ms: null,
+          duration_ms: 5 * min,
+          tokens: { input_tokens: 2_000, output_tokens: 400 },
+          agents: [
+            {
+              agent_id: 'agt_starter_qa',
+              agent_name: 'QA',
+              agent_role: 'Qa',
+              model_label: 'claude-sonnet-4-6',
+              status: 'WaitingForYou',
+              duration_ms: 5 * min,
+              tokens: { input_tokens: 2_000, output_tokens: 400 },
+              cached_tokens: 0,
+              note: null,
+              consult_targets: [],
+              incomplete_metrics: false,
+            },
+          ],
+          outputs: [],
+          conversation: [],
+          activity: [
+            {
+              id: 'act_2',
+              text: 'Waiting at human gate',
+              timestamp_utc_ms: t0 + 15 * min,
+            },
+          ],
+        },
+      ],
+      cards: [
+        {
+          id: 'crd_1',
+          session_id: 'ses_fixture_active',
+          code: 'C-1',
+          title: 'Core parser',
+          brief: 'Implement parser',
+          column: 'Done',
+          group_name: 'Core',
+          tags: [],
+          depends_on_codes: [],
+          assigned_agent_name: 'Backend Dev',
+          author_name: 'PM',
+          round: 1,
+          iteration: 1,
+          max_iterations: 3,
+          size: 'M',
+          branch_name: null,
+          commits_count: 1,
+          passed_qa_first_try: true,
+          sent_back_count: 0,
+          total_tokens: 1_500,
+          updated_at_utc_ms: t0 + 8 * min,
+        },
+        {
+          id: 'crd_2',
+          session_id: 'ses_fixture_active',
+          code: 'C-2',
+          title: 'Export contrast check',
+          brief: 'Verify contrast',
+          column: 'HumanReview',
+          group_name: 'QA',
+          tags: [],
+          depends_on_codes: ['C-1'],
+          assigned_agent_name: 'QA',
+          author_name: 'PM',
+          round: 2,
+          iteration: 1,
+          max_iterations: 3,
+          size: 'S',
+          branch_name: null,
+          commits_count: 1,
+          passed_qa_first_try: false,
+          sent_back_count: 1,
+          total_tokens: 900,
+          updated_at_utc_ms: t0 + 15 * min,
+        },
+      ],
+      timeline: [],
+      assets: [],
+      created_at_utc_ms: t0,
+      updated_at_utc_ms: nowUtcMs,
+    },
+  ];
+}
+
 describe('HomeOverviewPage & FolderPickerModal Integration', () => {
   beforeEach(() => {
     useNavigationStore.getState().resetNavigation();
@@ -101,8 +265,56 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     vi.restoreAllMocks();
   });
 
+  it('shows quiet one-line empty states with zero invented numbers across all four Home sections when no data exists', async () => {
+    const agents = createStarterAgents();
+
+    render(
+      <HomeOverviewPage
+        sessions={[]}
+        agents={agents}
+        projects={[]}
+        onOpenNewSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onOpenProject={vi.fn()}
+        onCreateProject={vi.fn().mockResolvedValue(null)}
+        onDeleteProject={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+
+    expect(screen.getByTestId('home-needs-you-empty').textContent).toBe(
+      'Nothing is waiting on you.',
+    );
+    expect(screen.queryByTestId('home-needs-you-count')).toBeNull();
+
+    expect(screen.getByTestId('home-continue-empty').textContent).toBe(
+      'No sessions yet. Start one to put an agent or a team to work.',
+    );
+
+    const last30 = screen.getByTestId('home-section-last-30-days');
+    expect(screen.getByTestId('home-last-30-days-empty').textContent).toBe(
+      'No activity in the last 30 days yet.',
+    );
+    expect(screen.queryByLabelText('30-day daily activity sparkline')).toBeNull();
+    expect(last30.textContent).not.toContain('$0.00');
+    expect(last30.textContent).not.toContain('API-eq');
+    expect(last30.textContent).not.toContain('0 / 0');
+
+    expect(screen.getByTestId('projects-empty-state')).toBeTruthy();
+    expect(screen.queryByTestId('project-count-badge')).toBeNull();
+
+    cleanup();
+
+    // Fresh FlowWorkbench boot without pre-seeded sessions renders empty Home states cleanly
+    render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" />);
+    expect(screen.getByTestId('home-needs-you-empty')).toBeTruthy();
+    expect(screen.getByTestId('home-continue-empty')).toBeTruthy();
+    expect(screen.getByTestId('home-last-30-days-empty')).toBeTruthy();
+    expect(await screen.findByTestId('projects-empty-state')).toBeTruthy();
+    expect(screen.queryByTestId('nav-home-attention-count')).toBeNull();
+  });
+
   it('renders all 4 Home sections (Needs you, Continue, The last 30 days, Projects), resolves attention, and opens sessions via Continue & turn dots', async () => {
-    const sessions = createStarterSessions();
+    const sessions = makeHomeSessionsFixture();
     const agents = createStarterAgents();
     const project = makeProject();
 
@@ -151,14 +363,14 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
 
     // Continue section shows clickable turn dots and Continue button
     fireEvent.click(
-      screen.getByTestId('continue-turn-dot-ses_01JCALC_ROUND3-trn_calc_4'),
+      screen.getByTestId('continue-turn-dot-ses_fixture_active-trn_review'),
     );
-    expect(onOpenSession).toHaveBeenCalledWith('ses_01JCALC_ROUND3', 'turn');
+    expect(onOpenSession).toHaveBeenCalledWith('ses_fixture_active', 'turn');
 
     fireEvent.click(
-      screen.getByTestId('home-continue-session-ses_01JCALC_ROUND3'),
+      screen.getByTestId('home-continue-session-ses_fixture_active'),
     );
-    expect(onOpenSession).toHaveBeenCalledWith('ses_01JCALC_ROUND3');
+    expect(onOpenSession).toHaveBeenCalledWith('ses_fixture_active');
 
     // Last 30 days displays CLI + API-eq cost and sparkline
     const last30 = screen.getByTestId('home-section-last-30-days');
@@ -290,8 +502,8 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
   });
 
   it('wires Needs you attention pill on Home nav item, renders SessionWorkspace slot when openSession is called, and shows Starter Packs on Library without legacy template buttons', async () => {
-    const starterSessions = createStarterSessions();
-    useSessionStore.getState().setSessions(starterSessions);
+    const fixtureSessions = makeHomeSessionsFixture();
+    useSessionStore.getState().setSessions(fixtureSessions);
 
     render(
       <FlowWorkbench
@@ -308,7 +520,7 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
 
     // Clicking Continue opens renderSessionWorkspace
     fireEvent.click(
-      screen.getByTestId('home-continue-session-ses_01JCALC_ROUND3'),
+      screen.getByTestId('home-continue-session-ses_fixture_active'),
     );
     expect(screen.getByTestId('mock-session-workspace').textContent).toContain(
       'create a simple web calculator',
@@ -324,14 +536,14 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
   });
 
   it('opens the built-in 9-view SessionWorkspace and NewSessionModal directly from FlowWorkbench Home without Retrospective', async () => {
-    const starterSessions = createStarterSessions();
-    useSessionStore.getState().setSessions(starterSessions);
+    const fixtureSessions = makeHomeSessionsFixture();
+    useSessionStore.getState().setSessions(fixtureSessions);
 
     render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" />);
 
     // Clicking Continue opens the real built-in SessionWorkspace with 9 tabs and no Retrospective
     fireEvent.click(
-      screen.getByTestId('home-continue-session-ses_01JCALC_ROUND3'),
+      screen.getByTestId('home-continue-session-ses_fixture_active'),
     );
     const tabsBar = await screen.findByTestId('session-menu-tabs');
     expect(within(tabsBar).getByTestId('session-tab-summary')).toBeTruthy();

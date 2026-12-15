@@ -3,10 +3,14 @@ import type { ReactElement } from 'react';
 import { getViewportForBounds } from '@xyflow/react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AgentProfile, Session, TurnId } from '@prometheon/contracts';
+import type {
+  AgentProfile,
+  Session,
+  TurnAgentExecution,
+  TurnId,
+} from '@prometheon/contracts';
 import {
   createStarterAgents,
-  createStarterSessions,
   useAgentRosterStore,
 } from '@prometheon/domain';
 import {
@@ -22,13 +26,299 @@ import {
   buildSessionGraphTopology,
 } from './SessionGraphView';
 
+function makeExec(
+  agentName: string,
+  agentRole: string,
+  modelLabel: string,
+  status: TurnAgentExecution['status'],
+  durationMs: number,
+  inputTokens: number,
+  outputTokens: number,
+  cachedTokens: number,
+  options: {
+    readonly agentId?: string;
+    readonly consultTargets?: readonly string[];
+  } = {},
+): TurnAgentExecution {
+  return {
+    agent_id: options.agentId ?? null,
+    agent_name: agentName,
+    agent_role: agentRole,
+    model_label: modelLabel,
+    status,
+    duration_ms: durationMs,
+    tokens: { input_tokens: inputTokens, output_tokens: outputTokens },
+    cached_tokens: cachedTokens,
+    note: null,
+    consult_targets: [...(options.consultTargets ?? [])],
+    incomplete_metrics: false,
+  };
+}
+
 function makeStarterCalcSession(): Session {
-  const sessions = createStarterSessions(1_765_000_000_000);
-  const calc = sessions.find((s) => s.id === 'ses_01JCALC_ROUND3');
-  if (calc === undefined) {
-    throw new Error('Expected starter session ses_01JCALC_ROUND3');
-  }
-  return calc;
+  const nowUtcMs = 1_765_000_000_000;
+  const t0 = nowUtcMs - 45 * 60_000;
+  const min = 60_000;
+  const sessionId = 'ses_01JCALC_ROUND3';
+
+  return {
+    id: sessionId,
+    project_id: 'prj_01JCALCULADORA',
+    flow_id: null,
+    project_name: 'calculadora',
+    title: 'create a simple web calculator with graphics plot feature',
+    brief: 'Graph layout test fixture.',
+    status: 'NeedsYou',
+    yolo_enabled: false,
+    delivered_round: 2,
+    current_round: 3,
+    delivery_policy: 'AfterEachRoundIntegration',
+    commit_author_mode: 'KeepAgentName',
+    active_turn_id: 'trn_calc_4',
+    linked_run_id: null,
+    turns: [
+      {
+        id: 'trn_calc_1',
+        session_id: sessionId,
+        order_index: 0,
+        round: 0,
+        title: '1 Spec',
+        requires: 'Brief',
+        output_spec: {
+          requirement: 'Required',
+          expected_kind: 'Text',
+          description: 'Spec',
+        },
+        human_gate: false,
+        loop_label: null,
+        status: 'Done',
+        started_at_utc_ms: t0,
+        ended_at_utc_ms: t0 + 3 * min,
+        duration_ms: 3 * min,
+        tokens: { input_tokens: 18_400, output_tokens: 4_100 },
+        agents: [
+          makeExec('PM', 'Product', 'claude-sonnet-4-6', 'Done', 2 * min, 10_200, 2_400, 3_500, {
+            agentId: 'agt_starter_pm',
+            consultTargets: ['Architect'],
+          }),
+          makeExec('Architect', 'Dev', 'claude-opus-4-6', 'Done', 1 * min, 8_200, 1_700, 2_100, {
+            agentId: 'agt_starter_architect',
+          }),
+        ],
+        outputs: [
+          {
+            id: 'out_calc_spec',
+            label: 'Calculator & Plot Spec',
+            kind: 'Text',
+            summary: 'Spec summary.',
+            card_code: null,
+            branch_or_path: 'docs/calculator-spec.md',
+            status_badge: 'Ready',
+            asset_hash: null,
+            created_at_utc_ms: t0 + 3 * min,
+          },
+        ],
+        conversation: [],
+        activity: [],
+      },
+      {
+        id: 'trn_calc_2',
+        session_id: sessionId,
+        order_index: 1,
+        round: 0,
+        title: '2 Planning',
+        requires: '1 Spec',
+        output_spec: {
+          requirement: 'Required',
+          expected_kind: 'Data',
+          description: 'Plan',
+        },
+        human_gate: false,
+        loop_label: null,
+        status: 'Done',
+        started_at_utc_ms: t0 + 3 * min,
+        ended_at_utc_ms: t0 + 7 * min,
+        duration_ms: 4 * min,
+        tokens: { input_tokens: 24_000, output_tokens: 6_800 },
+        agents: [
+          makeExec('Architect', 'Dev', 'claude-opus-4-6', 'Done', 4 * min, 24_000, 6_800, 5_400, {
+            agentId: 'agt_starter_architect',
+            consultTargets: ['Backend Dev', 'Frontend Dev'],
+          }),
+        ],
+        outputs: [],
+        conversation: [],
+        activity: [],
+      },
+      {
+        id: 'trn_calc_r1',
+        session_id: sessionId,
+        order_index: 2,
+        round: 1,
+        title: 'R1 Core Engine & Keypad',
+        requires: '2 Planning',
+        output_spec: {
+          requirement: 'Required',
+          expected_kind: 'Code',
+          description: 'Round 1 code',
+        },
+        human_gate: false,
+        loop_label: 'dev-loop',
+        status: 'Done',
+        started_at_utc_ms: t0 + 7 * min,
+        ended_at_utc_ms: t0 + 20 * min,
+        duration_ms: 13 * min,
+        tokens: { input_tokens: 41_500, output_tokens: 14_200 },
+        agents: [
+          makeExec('Backend Dev', 'Dev', 'gpt-5.4', 'Done', 7 * min, 22_500, 7_800, 6_000, {
+            agentId: 'agt_starter_backend',
+          }),
+          makeExec('Frontend Dev', 'Dev', 'claude-sonnet-4-6', 'Done', 6 * min, 19_000, 6_400, 4_200, {
+            agentId: 'agt_starter_frontend',
+          }),
+        ],
+        outputs: [],
+        conversation: [],
+        activity: [],
+      },
+      {
+        id: 'trn_calc_r2',
+        session_id: sessionId,
+        order_index: 3,
+        round: 2,
+        title: 'R2 Graphics Plotter',
+        requires: 'R1 Core Engine & Keypad',
+        output_spec: {
+          requirement: 'Required',
+          expected_kind: 'Code',
+          description: 'Round 2 code',
+        },
+        human_gate: false,
+        loop_label: 'dev-loop',
+        status: 'Done',
+        started_at_utc_ms: t0 + 20 * min,
+        ended_at_utc_ms: t0 + 34 * min,
+        duration_ms: 14 * min,
+        tokens: { input_tokens: 52_000, output_tokens: 18_900 },
+        agents: [
+          makeExec('Backend Dev', 'Dev', 'gpt-5.4', 'Done', 6 * min, 24_000, 8_400, 5_100, {
+            agentId: 'agt_starter_backend',
+          }),
+          makeExec('Frontend Dev', 'Dev', 'claude-sonnet-4-6', 'Done', 8 * min, 28_000, 10_500, 7_300, {
+            agentId: 'agt_starter_frontend',
+          }),
+        ],
+        outputs: [
+          {
+            id: 'out_calc_r2',
+            label: 'Round 2 commits (C-8..C-15)',
+            kind: 'Code',
+            summary: 'Delivered plotter.',
+            card_code: 'C-15',
+            branch_or_path: 'feat/calc-r2',
+            status_badge: 'Merged',
+            asset_hash: null,
+            created_at_utc_ms: t0 + 34 * min,
+          },
+        ],
+        conversation: [],
+        activity: [],
+      },
+      {
+        id: 'trn_calc_3',
+        session_id: sessionId,
+        order_index: 4,
+        round: 3,
+        title: '3 Implementation',
+        requires: 'R2 Graphics Plotter',
+        output_spec: {
+          requirement: 'Required',
+          expected_kind: 'Code',
+          description: 'Round 3 implementation',
+        },
+        human_gate: false,
+        loop_label: 'dev-loop',
+        status: 'Done',
+        started_at_utc_ms: t0 + 34 * min,
+        ended_at_utc_ms: t0 + 42 * min,
+        duration_ms: 8 * min,
+        tokens: { input_tokens: 36_400, output_tokens: 11_600 },
+        agents: [
+          makeExec('Backend Dev', 'Dev', 'gpt-5.4', 'Done', 2.5 * min, 11_200, 3_800, 2_400, {
+            agentId: 'agt_starter_backend',
+          }),
+          makeExec('Frontend Dev', 'Dev', 'claude-sonnet-4-6', 'Done', 3 * min, 14_600, 4_900, 3_100, {
+            agentId: 'agt_starter_frontend',
+          }),
+          makeExec('QA', 'Qa', 'claude-sonnet-4-6', 'Done', 2.5 * min, 10_600, 2_900, 1_800, {
+            agentId: 'agt_starter_qa',
+          }),
+        ],
+        outputs: [],
+        conversation: [],
+        activity: [],
+      },
+      {
+        id: 'trn_calc_4',
+        session_id: sessionId,
+        order_index: 5,
+        round: 3,
+        title: '4 Review',
+        requires: '3 Implementation',
+        output_spec: {
+          requirement: 'Required',
+          expected_kind: 'Verdict',
+          description: 'Human review gate',
+        },
+        human_gate: true,
+        loop_label: null,
+        status: 'WaitingForYou',
+        started_at_utc_ms: t0 + 42 * min,
+        ended_at_utc_ms: null,
+        duration_ms: 3 * min,
+        tokens: { input_tokens: 4_200, output_tokens: 950 },
+        agents: [
+          makeExec('QA', 'Qa', 'claude-sonnet-4-6', 'WaitingForYou', 3 * min, 4_200, 950, 600, {
+            agentId: 'agt_starter_qa',
+          }),
+        ],
+        outputs: [],
+        conversation: [],
+        activity: [],
+      },
+      {
+        id: 'trn_calc_5',
+        session_id: sessionId,
+        order_index: 6,
+        round: 3,
+        title: '5 Integration',
+        requires: '4 Review',
+        output_spec: {
+          requirement: 'Required',
+          expected_kind: 'Code',
+          description: 'Final integration',
+        },
+        human_gate: false,
+        loop_label: 'dev-loop',
+        status: 'Pending',
+        started_at_utc_ms: null,
+        ended_at_utc_ms: null,
+        duration_ms: 0,
+        tokens: { input_tokens: 0, output_tokens: 0 },
+        agents: [
+          makeExec('Orchestrator', 'Dev', 'claude-opus-4-6', 'Pending', 0, 0, 0, 0),
+        ],
+        outputs: [],
+        conversation: [],
+        activity: [],
+      },
+    ],
+    cards: [],
+    timeline: [],
+    assets: [],
+    created_at_utc_ms: t0,
+    updated_at_utc_ms: nowUtcMs,
+  };
 }
 
 function GraphHarness(props: {
