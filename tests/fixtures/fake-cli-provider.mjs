@@ -254,6 +254,17 @@ function parseArgs(argv) {
   return opts;
 }
 
+async function readPipedStdin() {
+  if (process.stdin.isTTY) {
+    return '';
+  }
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
 
@@ -299,6 +310,13 @@ async function main() {
     }
     process.exitCode = opts.exitCode ?? 0;
     return;
+  }
+
+  if (opts.prompt === null && opts.isPrintMode) {
+    const piped = await readPipedStdin();
+    if (piped.length > 0) {
+      opts.prompt = piped;
+    }
   }
 
   if (opts.quotaExhausted) {
