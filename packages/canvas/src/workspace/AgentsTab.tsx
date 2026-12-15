@@ -1496,18 +1496,27 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 </span>
               </span>
               {providerStrip.map((entry) => (
-                <span
+                <button
                   key={entry.id}
+                  type="button"
                   data-testid={`provider-pill-${entry.id}`}
+                  aria-label={
+                    entry.installed
+                      ? `Open ${entry.displayName} harness${entry.version !== null ? ` (${formatProviderVersion(entry.version)})` : ''}`
+                      : `Open ${entry.displayName} harness (not installed)`
+                  }
                   title={
                     entry.installed
                       ? `${entry.displayName} is installed${entry.version !== null ? ` (${entry.version})` : ''}`
                       : `${entry.displayName} is not installed`
                   }
+                  onClick={(): void => {
+                    useNavigationStore.getState().openHarness(entry.id);
+                  }}
                   className={
                     entry.installed
-                      ? 'inline-flex items-center gap-1.5 px-1 text-xs text-foreground'
-                      : 'inline-flex items-center gap-1.5 px-1 text-xs text-muted-foreground'
+                      ? 'inline-flex cursor-pointer items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-xs text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+                      : 'inline-flex cursor-pointer items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
                   }
                 >
                   <span
@@ -1526,7 +1535,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   ) : !entry.installed ? (
                     <span>Uninstalled</span>
                   ) : null}
-                </span>
+                </button>
               ))}
               <Button
                 variant="ghost"

@@ -12,6 +12,7 @@ import type {
   FlowId,
   FlowSummary,
   FlowTemplateId,
+  PluginRegistry,
   Project,
   ProjectFlowView,
   ProjectId,
@@ -71,6 +72,7 @@ import {
   Users,
   Workflow,
 } from 'lucide-react';
+import { HarnessesPage } from '../harness/HarnessesPage';
 import { HomeOverviewPage } from '../home';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
 
@@ -81,6 +83,7 @@ export interface WorkspacePagesProps {
   readonly spec002Client: Spec002ApiClient;
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly registry?: PluginRegistry | undefined;
   readonly onOpenFlows: () => void;
   readonly onOpenWatch: () => void;
   readonly onSelectFlow: (flowId: FlowId) => void;
@@ -869,9 +872,11 @@ function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
 function AgentsPage(props: {
   readonly spec002Client: Spec002ApiClient;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly registry?: PluginRegistry | undefined;
 }): ReactElement {
-  const { spec002Client, harnessClient } = props;
+  const { spec002Client, harnessClient, registry } = props;
 
+  const activeHarnessId = useNavigationStore((state) => state.activeHarnessId);
   const agents = useAgentRosterStore((state) => state.agents);
   const providers = useAgentRosterStore((state) => state.providers);
   const loadingProviders = useAgentRosterStore(
@@ -919,6 +924,24 @@ function AgentsPage(props: {
       });
     }
   };
+
+  if (activeHarnessId !== null) {
+    return (
+      <div
+        data-testid="page-agents"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
+      >
+        <HarnessesPage
+          harnessId={activeHarnessId}
+          harnessClient={harnessClient}
+          registry={registry}
+          onBack={(): void => {
+            useNavigationStore.getState().closeHarness();
+          }}
+        />
+      </div>
+    );
+  }
 
   return (
     <div
@@ -1148,6 +1171,7 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
     spec002Client,
     spec003Client,
     harnessClient,
+    registry,
     onOpenFlows,
     onOpenWatch,
     onSelectWorkspaceProject,
@@ -1185,6 +1209,7 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
         <AgentsPage
           spec002Client={spec002Client}
           harnessClient={harnessClient}
+          registry={registry}
         />
       );
     case 'library':
