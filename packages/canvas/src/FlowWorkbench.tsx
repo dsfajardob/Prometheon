@@ -17,7 +17,7 @@ import type {
   Project,
   ProjectId,
   RunEvent,
-  RunSingleAgentFlowRequest,
+  RunProjectFlowRequest,
   Session,
   StartRunResponse,
 } from '@prometheon/contracts';
@@ -849,7 +849,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const handleRunSingleAgentFlow = useCallback(
     async (
       projectId: ProjectId,
-      req: RunSingleAgentFlowRequest,
+      req: RunProjectFlowRequest,
       flowTemplateId: FlowTemplateId,
     ): Promise<StartRunResponse> => {
       const started = await resolvedSpec002Client.runSingleAgentFlow(

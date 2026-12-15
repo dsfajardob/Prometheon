@@ -27,7 +27,7 @@ import type {
   ProjectSpecSummary,
   RunHarnessCommandRequest,
   RunId,
-  RunSingleAgentFlowRequest,
+  RunProjectFlowRequest,
   StartRunResponse,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
@@ -446,7 +446,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
     const onRunSingleAgentFlow = vi
       .fn<
         (
-          req: RunSingleAgentFlowRequest,
+          req: RunProjectFlowRequest,
           flowId: FlowTemplateId,
         ) => Promise<StartRunResponse>
       >()
@@ -679,7 +679,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
     const onRunFlow = vi
       .fn<
         (
-          req: RunSingleAgentFlowRequest,
+          req: RunProjectFlowRequest,
           flowId: FlowTemplateId,
         ) => Promise<StartRunResponse>
       >()

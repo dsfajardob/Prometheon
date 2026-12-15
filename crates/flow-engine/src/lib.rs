@@ -35,4 +35,4 @@ pub use project_rules::{
     is_safe_relative_path, render_agent_main_prompt, validate_agent_profile_fields,
     validate_asset_output_subdir,
 };
-pub use validator::validate_flow;
+pub use validator::{validate_authored_flow, validate_flow};

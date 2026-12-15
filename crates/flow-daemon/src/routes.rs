@@ -22,7 +22,7 @@ use flow_contracts::{
     EventFilter, EventStore, FlowGraph, FlowId, FlowSummary, HarnessRegistry, RunDetailsResponse,
     RunId, StartRunRequest, StartRunResponse, StoredEvent,
 };
-use flow_engine::validate_flow;
+use flow_engine::validate_authored_flow;
 use flow_git_cas::validate_blake3_hash;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -621,11 +621,11 @@ async fn put_flow(
         graph.id = path_flow_id;
     }
 
-    graph = flow_engine::authored_graph(graph);
-
-    if let Err(errors) = validate_flow(&graph) {
+    if let Err(errors) = validate_authored_flow(&graph) {
         return Err(DaemonError::Validation(errors));
     }
+
+    graph = flow_engine::authored_graph(graph);
 
     state.db.upsert_flow(&graph).await?;
     sync_flow_config_file_on_disk(&state.data_dir, &graph).await?;

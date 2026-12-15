@@ -588,7 +588,7 @@ pub struct UpdateFlowBindingRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct RunSingleAgentFlowRequest {
+pub struct RunProjectFlowRequest {
     pub brief: String,
     pub spec_id: Option<SpecId>,
 }

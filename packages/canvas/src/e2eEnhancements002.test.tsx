@@ -42,7 +42,7 @@ import type {
   ProjectSpecSummary,
   RunDetailsResponse,
   RunHarnessCommandRequest,
-  RunSingleAgentFlowRequest,
+  RunProjectFlowRequest,
   Session,
   SessionCard,
   SessionId,
@@ -336,7 +336,7 @@ function createE2EClientsBundle(): E2EClientsBundle {
     },
     runSingleAgentFlow: async (
       _projectId: ProjectId,
-      _req: RunSingleAgentFlowRequest,
+      _req: RunProjectFlowRequest,
     ): Promise<StartRunResponse> => {
       throw new Error('Not used in E2E');
     },

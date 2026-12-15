@@ -540,7 +540,7 @@ export type FlowAgentBindingDef = {
 	agent_name: string,
 	agent_role: string,
 	output_kind: OutputKind,
-	turn_id?: string | null,
+	turn_id?: StepId | null,
 	round_id?: string | null,
 	parent_loop_id?: NodeId | null,
 	gate_role?: FlowGateRole | null,
@@ -635,7 +635,7 @@ export type FlowInputBindingDef = {
 	label: string,
 	media_kind: FlowInputMediaKind,
 	value: FlowValue,
-	turn_id?: string | null,
+	turn_id?: StepId | null,
 	position: NodePosition,
 };
 
@@ -644,7 +644,7 @@ export type FlowInputMediaKind = "Workspace" | "Text" | "Code" | "Image" | "Vide
 export type FlowLoopBindingDef = {
 	node_id: NodeId,
 	label: string,
-	turn_id?: string | null,
+	turn_id?: StepId | null,
 	round_id?: string | null,
 	member_node_ids: NodeId[],
 	policy: LoopPolicy,
@@ -662,7 +662,7 @@ export type FlowNode = {
 };
 
 export type FlowNodeUiMeta = {
-	turn_id?: string | null,
+	turn_id?: StepId | null,
 	round_id?: string | null,
 	parent_loop_id?: NodeId | null,
 	gate_role?: FlowGateRole | null,
@@ -690,7 +690,7 @@ export type FlowRoundDef = {
 	order_index: number,
 	short_label: string,
 	title: string,
-	turn_ids: string[],
+	turn_ids: StepId[],
 	auto_advance: boolean,
 };
 
@@ -743,7 +743,7 @@ export type FlowTemplate = {
 export type FlowTemplateId = string;
 
 export type FlowTurnDef = {
-	id: string,
+	id: StepId,
 	order_index: number,
 	title: string,
 	description: string,
@@ -1172,6 +1172,7 @@ export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; End
 	env?: EnvChanges | null,
 	scratch_files?: ScratchFile[] | null,
 	stdin?: string | null,
+	static_vars?: { [key in string]: string } | null,
 } }) & { Agent?: never; End?: never; Input?: never; LoopController?: never; Start?: never } | ({ LoopController: {
 	policy: LoopPolicy,
 } }) & { Agent?: never; End?: never; Harness?: never; Input?: never; Start?: never };
@@ -1449,7 +1450,7 @@ export type RunHarnessCommandRequest = {
 
 export type RunId = string;
 
-export type RunSingleAgentFlowRequest = {
+export type RunProjectFlowRequest = {
 	brief: string,
 	spec_id?: SpecId | null,
 };
@@ -1955,39 +1956,44 @@ export type UsageScope = "delta" | "total";
 
 export type ValidationError = ({ DuplicateNodeId: {
 	node_id: NodeId,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ DuplicateEdgeId: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ DuplicateEdgeId: {
 	edge_id: string,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ MissingNode: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ MissingNode: {
 	edge_id: string,
 	node_id: NodeId,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingPort?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ MissingPort: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ MissingPort: {
 	edge_id: string,
 	node_id: NodeId,
 	port_id: PortId,
 	direction: PortDirection,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ IncompatiblePortTypes: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ IncompatiblePortTypes: {
 	edge_id: string,
 	source_type: PortDataType,
 	target_type: PortDataType,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ InvalidLoopBackTarget: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ InvalidLoopBackTarget: {
 	edge_id: string,
 	target_node: NodeId,
 	target_port: PortId,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ InvalidEndConnection: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ InvalidEndConnection: {
 	edge_id: string,
 	node_id: NodeId,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ UnguardedCycle: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ UnguardedCycle: {
 	nodes: NodeId[],
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnknownAgent?: never } | ({ AgentNotChosen: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnknownAgent?: never } | ({ AgentNotChosen: {
 	node_id: NodeId,
-} }) & { AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ UnknownAgent: {
+} }) & { AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ UnknownAgent: {
 	node_id: NodeId,
 	agent_id: AgentId,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never } | ({ AgentNotRunnable: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never } | ({ AgentNotRunnable: {
 	node_id: NodeId,
 	agent_id: AgentId,
 	reason: AgentNotRunnableReason,
-} }) & { AgentNotChosen?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never; UnknownAgent?: never };
+} }) & { AgentNotChosen?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ RawCommandNode: {
+	node_id: NodeId,
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ InvalidOutputGlob: {
+	node_id: NodeId,
+	pattern: string,
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 

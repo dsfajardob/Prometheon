@@ -51,7 +51,7 @@ pub use projects_agents::{
     HarnessCommandSpec, InvocationBudgets, LinkedFolder, LinkedFolderInput,
     OutputContract, OutputKind, PlanQuotaWindow, Project, ProjectFlowBinding, ProjectFlowView,
     ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion,
-    PromptPartOrigin, RunSingleAgentFlowRequest, SlotReadiness, SpecId, ToolPermissions,
+    PromptPartOrigin, RunProjectFlowRequest, SlotReadiness, SpecId, ToolPermissions,
     UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
     UpdateProjectSpecRequest, generate_linked_folder_id, generate_prefixed_ulid,
     generate_spec_version_id, now_utc_ms,
@@ -84,7 +84,9 @@ pub use traits::{
     NodeExecutionRequest, NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck,
     PlatformServices, ProcessTree, RunEventSink, SessionCommandRunner, WorktreeDriver,
 };
-pub use workspace::{WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths};
+pub use workspace::{
+    WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, is_safe_relative_path,
+};
 
 macro_rules! impl_branded_id {
     ($name:ident) => {
@@ -363,6 +365,8 @@ pub enum NodeKind {
         scratch_files: Option<Vec<ScratchFile>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stdin: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        static_vars: Option<BTreeMap<String, String>>,
     },
     LoopController {
         policy: LoopPolicy,
@@ -419,7 +423,7 @@ pub enum FlowGateRole {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowNodeUiMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_id: Option<String>,
+    pub turn_id: Option<StepId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -444,7 +448,7 @@ pub struct FlowNodeUiMeta {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowTurnDef {
-    pub id: String,
+    pub id: StepId,
     pub order_index: u32,
     pub title: String,
     pub description: String,
@@ -471,7 +475,7 @@ pub struct FlowRoundDef {
     pub order_index: u32,
     pub short_label: String,
     pub title: String,
-    pub turn_ids: Vec<String>,
+    pub turn_ids: Vec<StepId>,
     pub auto_advance: bool,
 }
 
@@ -505,7 +509,7 @@ pub struct FlowInputBindingDef {
     pub media_kind: FlowInputMediaKind,
     pub value: FlowValue,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_id: Option<String>,
+    pub turn_id: Option<StepId>,
     pub position: NodePosition,
 }
 
@@ -519,7 +523,7 @@ pub struct FlowAgentBindingDef {
     pub agent_role: String,
     pub output_kind: OutputKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_id: Option<String>,
+    pub turn_id: Option<StepId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -541,7 +545,7 @@ pub struct FlowLoopBindingDef {
     pub node_id: NodeId,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_id: Option<String>,
+    pub turn_id: Option<StepId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round_id: Option<String>,
     pub member_node_ids: Vec<NodeId>,
@@ -695,6 +699,13 @@ pub enum ValidationError {
         node_id: NodeId,
         agent_id: AgentId,
         reason: AgentNotRunnableReason,
+    },
+    RawCommandNode {
+        node_id: NodeId,
+    },
+    InvalidOutputGlob {
+        node_id: NodeId,
+        pattern: String,
     },
 }
 

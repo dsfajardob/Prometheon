@@ -24,7 +24,7 @@ use flow_contracts::{
     CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider, EffortId, FlowTemplate,
     FolderAccessMode, HarnessId, InvocationBudgets, LinkedFolderInput, NodeRunStatus,
     OutputContract, Project, ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecSummary, RunDetailsResponse, RunSingleAgentFlowRequest, RunStatus, StartRunResponse,
+    ProjectSpecSummary, RunDetailsResponse, RunProjectFlowRequest, RunStatus, StartRunResponse,
     ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
     UpdateProjectSpecRequest,
 };
@@ -786,7 +786,7 @@ async fn ac2_spec_versioning_copy_to_project_and_archived_guard() -> TestResult 
         &daemon,
         Method::POST,
         &format!("/api/projects/{}/flows/flw_single_agent/runs", project.id),
-        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+        Some(serde_json::to_value(RunProjectFlowRequest {
             brief: "Implement archived spec".to_owned(),
             spec_id: Some(created.spec.id.clone()),
         })?),
@@ -918,7 +918,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
         &daemon,
         Method::POST,
         &format!("/api/projects/{}/flows/flw_single_agent/runs", project.id),
-        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+        Some(serde_json::to_value(RunProjectFlowRequest {
             brief: "Implement folder inspector".to_owned(),
             spec_id: None,
         })?),
@@ -979,7 +979,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
         &daemon,
         Method::POST,
         &format!("/api/projects/{}/flows/flw_single_agent/runs", project.id),
-        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+        Some(serde_json::to_value(RunProjectFlowRequest {
             brief: "Execute spec".to_owned(),
             spec_id: Some(active_spec.spec.id),
         })?),
@@ -1054,7 +1054,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
             "/api/projects/{}/flows/flw_single_agent/runs",
             asset_project.id
         ),
-        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+        Some(serde_json::to_value(RunProjectFlowRequest {
             brief: "hero banner".to_owned(),
             spec_id: None,
         })?),
@@ -1533,7 +1533,7 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
             "/api/projects/{}/flows/tpl_software_factory/runs",
             project.id
         ),
-        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+        Some(serde_json::to_value(RunProjectFlowRequest {
             brief: "Run software factory with missing slots".to_owned(),
             spec_id: None,
         })?),
@@ -1571,7 +1571,7 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
             "/api/projects/{}/flows/tpl_parallel_fanout/runs",
             project.id
         ),
-        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+        Some(serde_json::to_value(RunProjectFlowRequest {
             brief: "Execute parallel definition branches".to_owned(),
             spec_id: None,
         })?),
@@ -1730,7 +1730,7 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
         &daemon,
         Method::POST,
         &format!("/api/projects/{}/flows/flw_single_agent/runs", project.id),
-        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+        Some(serde_json::to_value(RunProjectFlowRequest {
             brief: "Should be blocked because CLI is missing".to_owned(),
             spec_id: None,
         })?),
@@ -1892,7 +1892,7 @@ async fn run_project_flow_executes_arbitrary_disk_flow_definition() -> TestResul
             "/api/projects/{}/flows/flw_custom_two_step/runs",
             project.id
         ),
-        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+        Some(serde_json::to_value(RunProjectFlowRequest {
             brief: "Run custom definition".to_owned(),
             spec_id: None,
         })?),
@@ -2219,7 +2219,7 @@ async fn project_run_of_tpl_code_qa_loop_delivers_brief_to_qa_step_without_unren
         &daemon,
         Method::POST,
         &format!("/api/projects/{}/flows/tpl_code_qa_loop/runs", project.id),
-        Some(serde_json::to_value(RunSingleAgentFlowRequest {
+        Some(serde_json::to_value(RunProjectFlowRequest {
             brief: brief.to_owned(),
             spec_id: None,
         })?),
@@ -2247,6 +2247,76 @@ async fn project_run_of_tpl_code_qa_loop_delivers_brief_to_qa_step_without_unren
         !qa_deliverable.contains("{{"),
         "expected zero unrendered '{{{{' placeholders in QA fake CLI invocation, got:\n{qa_deliverable}"
     );
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() -> TestResult {
+    let tmp = TempDir::new()?;
+    let stream_fixture = tmp.path().join("pass-result.jsonl");
+    tokio::fs::write(
+        &stream_fixture,
+        "{\"type\":\"result\",\"result\":\"ok\",\"tests_passed\":true,\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}\n",
+    )
+    .await?;
+    let (daemon, project, universal_agent) =
+        setup_binding_fixture_daemon(&tmp, "Factory Worker").await?;
+    init_git_repo(&project.root_path, "main").await?;
+    install_fake_cli_shim(
+        &tmp.path().join("fake-bin"),
+        "claude",
+        &["--stream-fixture", &stream_fixture.to_string_lossy()],
+    )?;
+
+    let slot_keys = [
+        "agent-architect",
+        "agent-pm-spec",
+        "agent-pm",
+        "agent-backend-dev",
+        "agent-frontend-dev",
+        "agent-qa",
+        "agent-review-gate",
+        "agent-writer",
+    ];
+    let slots = slot_keys
+        .into_iter()
+        .map(|slot| (slot.to_owned(), universal_agent.id.clone()))
+        .collect();
+    let (bind_status, view): (StatusCode, ProjectFlowView) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/projects/{}/flows/tpl_software_factory", project.id),
+        Some(serde_json::to_value(UpdateFlowBindingRequest { slot_assignments: slots })?),
+    )
+    .await?;
+    assert_eq!(bind_status, StatusCode::OK);
+    assert!(view.ready_to_run);
+
+    let (run_status, started): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/flows/tpl_software_factory/runs", project.id),
+        Some(serde_json::to_value(RunProjectFlowRequest {
+            brief: "Ship full-stack feature through QA and release docs".to_owned(),
+            spec_id: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(run_status, StatusCode::ACCEPTED);
+
+    let details =
+        poll_run_until_terminal(&daemon, started.run_id.as_str(), Duration::from_secs(30)).await?;
+    assert_eq!(details.summary.status, RunStatus::Succeeded);
+    for slot in slot_keys {
+        let snap = details
+            .nodes
+            .iter()
+            .find(|n| n.node_id.as_str() == slot)
+            .ok_or_else(|| format!("missing execution snapshot for '{slot}'"))?;
+        assert_eq!(snap.status, NodeRunStatus::Succeeded, "slot '{slot}'");
+    }
 
     daemon.shutdown().await;
     Ok(())

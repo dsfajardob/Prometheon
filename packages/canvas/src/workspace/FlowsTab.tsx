@@ -10,7 +10,7 @@ import type {
   ProjectId,
   ProjectSpecSummary,
   RunId,
-  RunSingleAgentFlowRequest,
+  RunProjectFlowRequest,
   StartRunResponse,
 } from '@prometheon/contracts';
 import { Spec002ApiError } from '@prometheon/domain';
@@ -45,7 +45,7 @@ export interface FlowsTabProps {
     nextAssignments: Record<string, AgentId>,
   ) => Promise<ProjectFlowView | null | void> | void;
   readonly onRunSingleAgentFlow: (
-    req: RunSingleAgentFlowRequest,
+    req: RunProjectFlowRequest,
     flowTemplateId: FlowTemplateId,
   ) => Promise<StartRunResponse | null | void>;
   readonly onOpenRun?: ((runId: RunId) => void) | undefined;
@@ -287,7 +287,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
     onClearErrors?.();
     setLaunching(true);
 
-    const request: RunSingleAgentFlowRequest = {
+    const request: RunProjectFlowRequest = {
       brief: brief.trim(),
       spec_id: effectiveSpecId.length > 0 ? effectiveSpecId : null,
     };

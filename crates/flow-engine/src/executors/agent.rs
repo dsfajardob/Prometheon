@@ -103,6 +103,7 @@ impl NodeExecutor for AgentExecutor {
             env,
             scratch_files,
             stdin,
+            static_vars,
         ) = match &req.node.kind {
             NodeKind::Harness {
                 cli_bin,
@@ -113,6 +114,7 @@ impl NodeExecutor for AgentExecutor {
                 env,
                 scratch_files,
                 stdin,
+                static_vars,
             } => (
                 cli_bin.clone(),
                 args_template.clone(),
@@ -122,6 +124,7 @@ impl NodeExecutor for AgentExecutor {
                 env.clone(),
                 scratch_files.clone(),
                 stdin.clone(),
+                static_vars.clone(),
             ),
             NodeKind::Agent { .. } => {
                 return Err(ContractError::Other(format!(
@@ -238,6 +241,7 @@ impl NodeExecutor for AgentExecutor {
             env,
             scratch_files.as_deref(),
             stdin.as_deref(),
+            static_vars.as_ref(),
         );
 
         let harness_req = HarnessRequest {
@@ -526,8 +530,15 @@ fn build_node_command_line(
     env: Option<EnvChanges>,
     scratch_files: Option<&[ScratchFile]>,
     stdin: Option<&str>,
+    static_vars: Option<&BTreeMap<String, String>>,
 ) -> HarnessCommandLine {
     let mut vars: HashMap<&str, String> = HashMap::new();
+
+    if let Some(sv) = static_vars {
+        for (key, value) in sv {
+            vars.insert(key.as_str(), value.clone());
+        }
+    }
 
     for (port_id, value) in inputs {
         match value {
@@ -616,6 +627,7 @@ mod tests {
             Some(env.clone()),
             Some(&scratch),
             Some("stdin={{prompt}}"),
+            None,
         );
 
         assert_eq!(cmd.program, "fake-harness");
@@ -628,6 +640,51 @@ mod tests {
         assert_eq!(
             cmd.stdin.as_deref(),
             Some("stdin=Task: Fix auth about JWT (iter 2)")
+        );
+    }
+
+    #[test]
+    fn static_vars_brief_with_iteration_placeholder_renders_once_and_runtime_vars_win() {
+        let static_vars = BTreeMap::from([
+            (
+                "brief".to_owned(),
+                "Document literal {{iteration}} and {{workdir}} syntax".to_owned(),
+            ),
+            ("project.name".to_owned(), "Proj {{iteration}}".to_owned()),
+            ("max_iterations".to_owned(), "4".to_owned()),
+            ("iteration".to_owned(), "999".to_owned()),
+            ("topic".to_owned(), "static-topic".to_owned()),
+        ]);
+        let inputs = BTreeMap::from([(PortId::from("topic"), FlowValue::Text("runtime-topic".to_owned()))]);
+        let args = [
+            "--sys".to_owned(),
+            "Rules for {{project.name}}".to_owned(),
+            "--query".to_owned(),
+            "{{prompt}}".to_owned(),
+        ];
+        let cmd = build_node_command_line(
+            &RunId::from("run-once"),
+            &NodeId::from("writer"),
+            3,
+            Path::new("/tmp/ws"),
+            &inputs,
+            "fake-harness".to_owned(),
+            &args,
+            "Round {{iteration}}/{{max_iterations}} on {{topic}}: {{brief}}",
+            None,
+            None,
+            None,
+            Some(&static_vars),
+        );
+
+        assert_eq!(
+            cmd.args,
+            vec![
+                "--sys",
+                "Rules for Proj {{iteration}}",
+                "--query",
+                "Round 3/4 on runtime-topic: Document literal {{iteration}} and {{workdir}} syntax",
+            ]
         );
     }
 }

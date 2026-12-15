@@ -38,6 +38,7 @@ use crate::{
         scan_json_defs,
     },
     error::{DaemonError, Spec002ApiError},
+    flow_configs::detect_raw_command_nodes_in_json,
     routes::AppState,
 };
 
@@ -602,7 +603,7 @@ pub async fn sync_disk_agents_into_db(
     }
 
     let existing = db
-        .list_agents(None)
+        .list_agents()
         .await
         .map_err(|err| DaemonError::Database(err.to_string()))?;
     let mut existing_ids: HashSet<String> = HashSet::with_capacity(existing.len());
@@ -648,7 +649,7 @@ pub async fn seed_preconfigured_agents_from_dir(
     registry: &dyn HarnessRegistry,
 ) -> Result<(), DaemonError> {
     let existing = db
-        .list_agents(None)
+        .list_agents()
         .await
         .map_err(|err| DaemonError::Database(err.to_string()))?;
 
@@ -705,7 +706,13 @@ pub fn preconfigured_flow_template_configs_from(
     let engine = TurnRoundFlowEngine;
     let mut templates: Vec<(FlowConfigFile, FlowGraph)> = parse_json_defs(
         load_flow_definition_entries_from(custom_definitions_root),
-        |_file_name, mut config: FlowConfigFile| {
+        |_file_name, raw_value: serde_json::Value| {
+            let raw_errors = detect_raw_command_nodes_in_json(&raw_value);
+            if !raw_errors.is_empty() {
+                return Err(format!("raw command node(s) refused: {raw_errors:?}"));
+            }
+            let mut config: FlowConfigFile =
+                serde_json::from_value(raw_value).map_err(|err| err.to_string())?;
             config.is_template = true;
             engine
                 .compile_config_to_graph(&config)
@@ -811,7 +818,7 @@ async fn seed_default_agents(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<AgentProfile>>, Spec002ApiError> {
     seed_preconfigured_agents(&state.db, &state.data_dir, state.harness_registry.as_ref()).await?;
-    let agents = state.db.list_agents(None).await?;
+    let agents = state.db.list_agents().await?;
     Ok(Json(agents))
 }
 
@@ -1154,8 +1161,8 @@ mod tests {
                     for turn in &ui_meta.turns {
                         assert!(
                             template.nodes.iter().any(|n| {
-                                n.ui_meta.as_ref().and_then(|m| m.turn_id.as_deref())
-                                    == Some(turn.id.as_str())
+                                n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref())
+                                    == Some(&turn.id)
                             }),
                             "tpl_software_factory turn '{}' must have at least one node",
                             turn.id

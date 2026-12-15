@@ -17,8 +17,8 @@ use flow_contracts::{
     StartRunResponse, StoredEvent, TokenUsage, WorkspacePaths, WorktreeDriver,
 };
 use flow_engine::{
-    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, authored_graph,
-    bind_agent_nodes, executors::is_visual_only_kind, validate_flow,
+    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, bind_agent_nodes,
+    executors::is_visual_only_kind, validate_authored_flow,
 };
 use flow_git_cas::list_leases_for_run;
 use flow_harnesses::LOG_COALESCE_INTERVAL_MS;
@@ -752,8 +752,7 @@ impl RunManager {
         mut flow: FlowGraph,
         workspace_root: Option<PathBuf>,
     ) -> Result<StartRunResponse, DaemonError> {
-        flow = authored_graph(flow);
-        validate_flow(&flow).map_err(DaemonError::Validation)?;
+        validate_authored_flow(&flow).map_err(DaemonError::Validation)?;
 
         let data_dir = self.workspaces.data_dir();
         let workspace = if let Some(raw_root) = workspace_root {
@@ -821,7 +820,7 @@ impl RunManager {
         {
             let agents: BTreeMap<AgentId, AgentProfile> = self
                 .daemon_db
-                .list_agents(None)
+                .list_agents()
                 .await
                 .map_err(|err| DaemonError::Database(err.to_string()))?
                 .into_iter()

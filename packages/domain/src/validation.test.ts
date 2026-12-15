@@ -404,5 +404,24 @@ describe('flow graph validation', () => {
         graph,
       ),
     ).toBe('Architect cannot run: custom-program agents cannot run in a flow yet');
+    expect(
+      formatValidationError(
+        { RawCommandNode: { node_id: 'slot_arch' } },
+        graph,
+      ),
+    ).toBe('Architecture Reviewer runs a raw command; choose an agent for it');
+    expect(
+      formatValidationError(
+        {
+          InvalidOutputGlob: {
+            node_id: 'slot_arch',
+            pattern: '../secret.txt',
+          },
+        },
+        graph,
+      ),
+    ).toBe(
+      'Architecture Reviewer: output pattern ../secret.txt must stay inside the workspace',
+    );
   });
 });
