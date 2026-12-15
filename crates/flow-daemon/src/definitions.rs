@@ -6,7 +6,7 @@
 )]
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -17,6 +17,7 @@ use flow_contracts::{
 };
 use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
+use tokio::io::AsyncWriteExt;
 
 mod embedded_fallback {
     include!(concat!(env!("OUT_DIR"), "/embedded_definitions.rs"));
@@ -159,6 +160,207 @@ pub fn load_session_definition_entries() -> Vec<(String, String)> {
     load_session_definition_entries_from(None)
 }
 
+/// Atomically writes `contents` to `path` via a sibling `.tmp` file synced to disk.
+pub(crate) async fn atomic_write_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("definition.json");
+    let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .await?;
+    file.write_all(contents.as_bytes()).await?;
+    file.sync_all().await?;
+    drop(file);
+    if let Err(err) = tokio::fs::rename(&tmp_path, path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Restores `path` to `previous` (or deletes `path` when `previous` is `None`) if a subsequent
+/// index-row database write fails.
+pub(crate) async fn rollback_file(path: &Path, previous: Option<&str>) {
+    match previous {
+        Some(prev) => {
+            let _ = atomic_write_file(path, prev).await;
+        }
+        None => {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
+}
+
+fn json_contents_equal(disk: &[u8], body: &str) -> bool {
+    disk == body.as_bytes()
+        || matches!(
+            (
+                serde_json::from_slice::<serde_json::Value>(disk),
+                serde_json::from_str::<serde_json::Value>(body),
+            ),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+/// Writes a one-time pre-upgrade row export to `path` and returns its content hash. If `path`
+/// already exists with differing or unparseable content, renames it to `.<name>.pre-upgrade`
+/// first unless that copy already exists (keeping the first copy intact).
+pub(crate) async fn write_legacy_export_file(path: &Path, body: &str) -> std::io::Result<String> {
+    match tokio::fs::read(path).await {
+        Ok(disk) if !json_contents_equal(&disk, body) => {
+            let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing definition file name")
+            })?;
+            let backup = path.with_file_name(format!(".{name}.pre-upgrade"));
+            match tokio::fs::symlink_metadata(&backup).await {
+                Ok(_) => tracing::warn!(
+                    path = %path.display(),
+                    kept = %backup.display(),
+                    "pre-upgrade definition copy already exists; keeping first copy before export"
+                ),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    tokio::fs::rename(path, &backup).await?;
+                    tracing::warn!(
+                        path = %path.display(),
+                        kept = %backup.display(),
+                        "kept differing pre-upgrade definition file before exporting legacy row"
+                    );
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    atomic_write_file(path, body).await?;
+    Ok(content_hash(body))
+}
+
+/// Computes the BLAKE3 lowercase hex digest of a raw JSON definition string.
+#[must_use]
+pub fn content_hash(raw: &str) -> String {
+    blake3::hash(raw.as_bytes()).to_hex().to_string()
+}
+
+pub(crate) fn json_stem(file_name: &str) -> Option<&str> {
+    if file_name.starts_with('.') {
+        return None;
+    }
+    let path = Path::new(file_name);
+    if path.extension().and_then(|e| e.to_str()) != Some("json") {
+        return None;
+    }
+    path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty())
+}
+
+/// Collects candidate `(label, raw_json)` definition sources keyed by `.json` filename stem,
+/// overlaying user files in `user_dir` over `shipped` entries so user files win by `id`, alongside
+/// `can_prune` (`false` when enumerating `user_dir` fails with anything other than `NotFound`).
+#[must_use]
+pub fn collect_definition_sources(
+    shipped: Vec<(String, String)>,
+    user_dir: Option<&Path>,
+) -> (BTreeMap<String, Option<(String, String)>>, bool) {
+    let mut entries: BTreeMap<String, Option<(String, String)>> = BTreeMap::new();
+    for (name, raw) in shipped {
+        if let Some(stem) = json_stem(&name).map(str::to_owned) {
+            entries.insert(stem, Some((name, raw)));
+        }
+    }
+    let mut can_prune = true;
+    if let Some(dir) = user_dir {
+        match std::fs::read_dir(dir) {
+            Ok(read_dir) => {
+                for entry_res in read_dir {
+                    let Ok(entry) = entry_res else {
+                        if can_prune {
+                            tracing::warn!(dir = %dir.display(), "failed to read user definition entry; skipping prune");
+                            can_prune = false;
+                        }
+                        continue;
+                    };
+                    let path = entry.path();
+                    let name = entry.file_name();
+                    let name_str = name.to_string_lossy();
+                    let Some(stem) = json_stem(&name_str).filter(|_| path.is_file()) else {
+                        continue;
+                    };
+                    let val = match std::fs::read_to_string(&path) {
+                        Ok(contents) => Some((path.display().to_string(), contents)),
+                        Err(err) => {
+                            tracing::warn!(path = %path.display(), error = %err, "failed to read definition json file");
+                            None
+                        }
+                    };
+                    entries.insert(stem.to_owned(), val);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                tracing::warn!(dir = %dir.display(), error = %err, "failed to read user definition directory; skipping prune");
+                can_prune = false;
+            }
+        }
+    }
+    (entries, can_prune)
+}
+
+fn validate_json_def_entry<T: DeserializeOwned, U>(
+    file_name: &str,
+    raw_json: &str,
+    validate: impl FnOnce(&str, T) -> Result<U, String>,
+) -> Option<U> {
+    if let Some(pattern) = detect_secret_pattern(raw_json) {
+        tracing::warn!(
+            file = %file_name,
+            pattern,
+            "skipping definition json containing forbidden secret pattern"
+        );
+        return None;
+    }
+    let parsed: T = match serde_json::from_str(raw_json) {
+        Ok(value) => value,
+        Err(err) => {
+            tracing::warn!(file = %file_name, error = %err, "skipping malformed definition json");
+            return None;
+        }
+    };
+    match validate(file_name, parsed) {
+        Ok(validated) => Some(validated),
+        Err(err) => {
+            tracing::warn!(file = %file_name, error = %err, "skipping invalid definition json");
+            None
+        }
+    }
+}
+
+/// Validates a single definition source whose JSON `id_of` must equal `stem`, logging at most
+/// one warning when skipped.
+#[must_use]
+pub fn validate_definition_source<T: DeserializeOwned, U>(
+    stem: &str,
+    label: &str,
+    raw_json: &str,
+    id_of: impl FnOnce(&T) -> &str,
+    validate: impl FnOnce(T) -> Result<U, String>,
+) -> Option<U> {
+    validate_json_def_entry(label, raw_json, |_label, parsed: T| {
+        let id = id_of(&parsed);
+        if id != stem {
+            return Err(format!("file stem '{stem}' does not match definition id '{id}'"));
+        }
+        validate(parsed)
+    })
+}
+
 /// Parses and validates `(file_name, raw_json)` definition entries, skipping any entry with
 /// forbidden secrets, malformed JSON, or validation errors (logging a warning for each).
 #[must_use]
@@ -168,26 +370,8 @@ pub fn parse_json_defs<T: DeserializeOwned, U>(
 ) -> Vec<(String, U, String)> {
     let mut out = Vec::with_capacity(entries.len());
     for (file_name, raw_json) in entries {
-        if let Some(pattern) = detect_secret_pattern(&raw_json) {
-            tracing::warn!(
-                file = %file_name,
-                pattern,
-                "skipping definition json containing forbidden secret pattern"
-            );
-            continue;
-        }
-        let parsed: T = match serde_json::from_str(&raw_json) {
-            Ok(value) => value,
-            Err(err) => {
-                tracing::warn!(file = %file_name, error = %err, "skipping malformed definition json");
-                continue;
-            }
-        };
-        match validate(&file_name, parsed) {
-            Ok(validated) => out.push((file_name, validated, raw_json)),
-            Err(err) => {
-                tracing::warn!(file = %file_name, error = %err, "skipping invalid definition json");
-            }
+        if let Some(validated) = validate_json_def_entry(&file_name, &raw_json, &validate) {
+            out.push((file_name, validated, raw_json));
         }
     }
     out
@@ -1052,6 +1236,49 @@ mod tests {
             added.efforts.iter().map(|e| e.as_str()).collect::<Vec<_>>(),
             vec!["low", "xhigh"]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn write_legacy_export_file_keeps_first_pre_upgrade_copy_and_skips_equal_json()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let path = tmp.path().join("agt_x.json");
+        let backup = tmp.path().join(".agt_x.json.pre-upgrade");
+
+        std::fs::write(&path, r#"{"a":1}"#)?;
+        let hash = write_legacy_export_file(&path, "{\n  \"a\": 1\n}\n").await?;
+        assert_eq!(hash, content_hash("{\n  \"a\": 1\n}\n"));
+        assert!(!backup.exists());
+
+        std::fs::write(&backup, b"first copy\n")?;
+        std::fs::write(&path, b"second differing copy\n")?;
+        let _ = write_legacy_export_file(&path, "{\"a\":2}\n").await?;
+        assert_eq!(std::fs::read(&backup)?, b"first copy\n");
+        assert_eq!(std::fs::read_to_string(&path)?, "{\"a\":2}\n");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro_dir = tmp.path().join("ro");
+            std::fs::create_dir_all(&ro_dir)?;
+            let ro_path = ro_dir.join("agt_ro.json");
+            let ro_backup = ro_dir.join(".agt_ro.json.pre-upgrade");
+            std::fs::write(&ro_path, b"hand edited\n")?;
+            std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555))?;
+            let can_write_ro = std::fs::File::create(ro_dir.join("probe")).is_ok();
+            let err_res = if can_write_ro {
+                None
+            } else {
+                Some(write_legacy_export_file(&ro_path, "{\"a\":3}\n").await)
+            };
+            std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755))?;
+            if let Some(res) = err_res {
+                assert!(res.is_err());
+                assert!(!ro_backup.exists());
+                assert_eq!(std::fs::read(&ro_path)?, b"hand edited\n");
+            }
+        }
         Ok(())
     }
 }

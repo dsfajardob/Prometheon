@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
+blake3.workspace = true
 clap.workspace = true
 flow-contracts.workspace = true
 flow-engine.workspace = true

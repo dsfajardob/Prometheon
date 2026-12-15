@@ -139,25 +139,23 @@ pub async fn start_daemon(config: DaemonConfig) -> Result<RunningDaemon, DaemonE
     let detector = Arc::new(HostCliProviderDetector::from_registry(Arc::clone(
         &harness_registry,
     )));
-    start_daemon_inner(config, harness_registry, detector, true).await
+    start_daemon_inner(config, harness_registry, detector).await
 }
 
-/// Same as [`start_daemon`], accepting a custom [`CliProviderDetector`] implementation (e.g.,
-/// deterministic fake-`PATH` detectors in automated tests) without seeding the default agent
-/// roster into SQLite.
+/// Same as [`start_daemon`], running the identical startup definition reconciliation while
+/// accepting a custom [`CliProviderDetector`] (e.g., deterministic fake-`PATH` detectors in tests).
 pub async fn start_daemon_with_detector(
     config: DaemonConfig,
     provider_detector: Arc<dyn CliProviderDetector>,
 ) -> Result<RunningDaemon, DaemonError> {
     let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
-    start_daemon_inner(config, harness_registry, provider_detector, false).await
+    start_daemon_inner(config, harness_registry, provider_detector).await
 }
 
 async fn start_daemon_inner(
     config: DaemonConfig,
     harness_registry: Arc<dyn HarnessRegistry>,
     provider_detector: Arc<dyn CliProviderDetector>,
-    seed_default_agents: bool,
 ) -> Result<RunningDaemon, DaemonError> {
     tokio::fs::create_dir_all(&config.data_dir).await?;
 
@@ -170,12 +168,8 @@ async fn start_daemon_inner(
 
     let db = DaemonDb::connect(&config.data_dir).await?;
 
-    agent_configs::sync_disk_agents_into_db(&db, &config.data_dir, harness_registry.as_ref())
+    agent_configs::seed_preconfigured_agents(&db, &config.data_dir, harness_registry.as_ref())
         .await?;
-    if seed_default_agents {
-        agent_configs::seed_preconfigured_agents(&db, &config.data_dir, harness_registry.as_ref())
-            .await?;
-    }
     flow_configs::ensure_flow_templates_seeded(&config.data_dir).await?;
     flow_configs::sync_disk_flows_into_db(&db, &config.data_dir).await?;
 
