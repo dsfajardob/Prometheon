@@ -167,68 +167,34 @@ export function LimitsSection(props: LimitsSectionProps): ReactElement {
 
       {/* Context mode */}
       <div className="space-y-1.5 pt-1">
-        <span className="text-xs font-medium text-foreground">
-          Context mode
-        </span>
-        <div
-          role="radiogroup"
-          aria-label="Context mode"
-          data-testid="agent-context-mode"
-          className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5"
-        >
-          {(
-            [
-              { value: 'fresh', label: 'Fresh' },
-              { value: 'resume', label: 'Resume' },
-            ] as const
-          ).map((option) => {
-            const active = effectiveContextMode === option.value;
+        <span className="text-xs font-medium text-foreground">Context mode</span>
+        <div role="radiogroup" aria-label="Context mode" data-testid="agent-context-mode" className="inline-flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
+          {(['fresh', 'resume'] as const).map((mode) => {
+            const active = effectiveContextMode === mode;
             return (
               <button
-                key={option.value}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                disabled={submitting}
-                data-testid={`agent-context-mode-${option.value}`}
+                key={mode} type="button" role="radio" aria-checked={active} disabled={submitting}
+                data-testid={`agent-context-mode-${mode}`}
                 onClick={(): void => {
-                  setValues((prev) => ({
-                    ...prev,
-                    contextMode: option.value,
-                  }));
+                  setValues((prev) => ({ ...prev, contextMode: mode }));
                   clearLocalErrors(['context_mode', 'ui_meta.context_mode']);
                 }}
                 className={joinClassNames(
                   'h-7 cursor-pointer rounded-sm px-3 text-xs font-medium transition-colors',
-                  active
-                    ? 'bg-card text-foreground shadow-card'
-                    : 'text-muted-foreground hover:text-foreground',
+                  active ? 'bg-card text-foreground shadow-card' : 'text-muted-foreground hover:text-foreground',
                 )}
               >
-                {option.label}
+                {mode === 'fresh' ? 'Fresh' : 'Resume'}
               </button>
             );
           })}
         </div>
-        <p className="text-[11px] leading-4 text-muted-foreground">
-          {effectiveContextMode === 'resume'
-            ? 'Continues the agent conversation from earlier runs when supported.'
-            : 'Starts a clean conversation on each run.'}
-        </p>
-        <FieldErrorText
-          id="agent-context-mode-error"
-          message={contextModeError}
-        />
+        <FieldErrorText id="agent-context-mode-error" message={contextModeError} />
       </div>
 
-      {/* Environment variable names (names only, zero values — HC2) */}
       <EnvNamesField
-        envNames={values.envNames}
-        submitting={submitting}
-        getFieldError={getFieldError}
-        onChange={(nextNames): void => {
-          setValues((prev) => ({ ...prev, envNames: nextNames }));
-        }}
+        envNames={values.envNames} submitting={submitting} getFieldError={getFieldError}
+        onChange={(nextNames): void => { setValues((prev) => ({ ...prev, envNames: nextNames })); }}
         clearLocalErrors={clearLocalErrors}
       />
 

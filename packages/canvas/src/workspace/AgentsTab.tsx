@@ -99,18 +99,9 @@ export interface AgentsTabProps {
   readonly onOpenHarness?: ((harnessId: HarnessId) => void) | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly workerClient?: WorkerApiClient | undefined;
-  readonly onBrowseDirectory?:
-    | ((
-        path?: string,
-        includeHidden?: boolean,
-      ) => Promise<BrowseDirectoryResponse>)
-    | undefined;
-  readonly onCheckDirectory?:
-    | ((path: string) => Promise<CheckDirectoryResponse>)
-    | undefined;
-  readonly onCreateDirectory?:
-    | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
-    | undefined;
+  readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
+  readonly onCheckDirectory?: ((path: string) => Promise<CheckDirectoryResponse>) | undefined;
+  readonly onCreateDirectory?: ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>) | undefined;
 }
 
 type EditorState =
@@ -2054,26 +2045,12 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       ) : null}
       <RuntimeSettingsDrawer
         isOpen={isRuntimeSettingsOpen}
-        onClose={(): void => {
-          setIsRuntimeSettingsOpen(false);
-        }}
+        onClose={(): void => { setIsRuntimeSettingsOpen(false); }}
         harnesses={resolvedHarnesses}
         workerClient={resolvedWorkerClient}
-        onBrowseDirectory={
-          onBrowseDirectory ??
-          ((path, includeHidden): Promise<BrowseDirectoryResponse> =>
-            fallbackFsClient.browseDirectory(path, includeHidden))
-        }
-        onCheckDirectory={
-          onCheckDirectory ??
-          ((path): Promise<CheckDirectoryResponse> =>
-            fallbackFsClient.checkDirectory(path))
-        }
-        onCreateDirectory={
-          onCreateDirectory ??
-          ((parentPath, name): Promise<BrowseDirectoryResponse> =>
-            fallbackFsClient.createDirectory({ parent_path: parentPath, name }))
-        }
+        onBrowseDirectory={onBrowseDirectory ?? ((p, h) => fallbackFsClient.browseDirectory(p, h))}
+        onCheckDirectory={onCheckDirectory ?? ((p) => fallbackFsClient.checkDirectory(p))}
+        onCreateDirectory={onCreateDirectory ?? ((parent, name) => fallbackFsClient.createDirectory({ parent_path: parent, name }))}
       />
     </section>
   );

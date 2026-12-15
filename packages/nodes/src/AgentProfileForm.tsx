@@ -468,89 +468,56 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   ]);
 
   const activeAgentId: AgentId | null = isEditing ? initialAgent.id : null;
+  const baseAvatarUrl =
+    activeAgentId !== null
+      ? (resolveAvatarUrl?.(activeAgentId) ?? `/api/agents/${encodeURIComponent(activeAgentId)}/avatar`)
+      : null;
   const resolvedAvatarUrl: string | null =
-    activeAgentId !== null &&
-    values.avatarFile !== null &&
-    values.avatarFile.trim().length > 0
-      ? `${
-          resolveAvatarUrl !== undefined
-            ? resolveAvatarUrl(activeAgentId)
-            : `/api/agents/${encodeURIComponent(activeAgentId)}/avatar`
-        }${avatarRevision > 0 ? `?v=${String(avatarRevision)}` : ''}`
+    baseAvatarUrl !== null && values.avatarFile !== null && values.avatarFile.trim().length > 0
+      ? `${baseAvatarUrl}${avatarRevision > 0 ? `?v=${String(avatarRevision)}` : ''}`
       : null;
 
   async function handleUploadAvatarFile(file: File): Promise<void> {
-    if (activeAgentId === null || uploadingAvatar) {
-      return;
-    }
+    if (activeAgentId === null || uploadingAvatar) return;
     setUploadingAvatar(true);
     clearLocalErrors(['avatar']);
     try {
+      let nextFile: string | null = file.name;
       if (onUploadAvatar !== undefined) {
         const updated = await onUploadAvatar(activeAgentId, file);
-        if (updated !== null) {
-          const nextFile =
-            updated !== undefined
-              ? (updated.ui_meta?.avatar_file ?? file.name)
-              : file.name;
-          setValues((prev) => ({ ...prev, avatarFile: nextFile }));
-          setAvatarRevision((prev) => prev + 1);
-        }
+        if (updated === null) return;
+        nextFile = updated?.ui_meta?.avatar_file ?? file.name;
       } else {
-        const headers: Record<string, string> =
-          file.type.length > 0 ? { 'Content-Type': file.type } : {};
-        const response = await fetch(
-          `/api/agents/${encodeURIComponent(activeAgentId)}/avatar`,
-          { method: 'POST', headers, body: file },
-        );
-        if (!response.ok) {
-          const text = await response.text();
-          throw new Error(
-            text.trim().length > 0
-              ? text
-              : `Avatar upload failed (${String(response.status)}).`,
-          );
-        }
-        setValues((prev) => ({ ...prev, avatarFile: file.name }));
-        setAvatarRevision((prev) => prev + 1);
+        const res = await fetch(`/api/agents/${encodeURIComponent(activeAgentId)}/avatar`, {
+          method: 'POST',
+          headers: file.type.length > 0 ? { 'Content-Type': file.type } : {},
+          body: file,
+        });
+        if (!res.ok) throw new Error((await res.text()).trim() || `Upload failed (${String(res.status)}).`);
       }
+      setValues((prev) => ({ ...prev, avatarFile: nextFile }));
+      setAvatarRevision((prev) => prev + 1);
     } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : 'Failed to upload picture.';
-      setLocalErrors((prev) => ({ ...prev, avatar: message }));
+      setLocalErrors((prev) => ({ ...prev, avatar: err instanceof Error ? err.message : 'Failed to upload picture.' }));
     } finally {
       setUploadingAvatar(false);
     }
   }
 
   async function handleRemoveAvatar(): Promise<void> {
-    if (activeAgentId === null || uploadingAvatar) {
-      return;
-    }
+    if (activeAgentId === null || uploadingAvatar) return;
     setUploadingAvatar(true);
     clearLocalErrors(['avatar']);
     try {
       if (onDeleteAvatar !== undefined) {
-        const deleted = await onDeleteAvatar(activeAgentId);
-        if (deleted !== false) {
-          setValues((prev) => ({ ...prev, avatarFile: null }));
-        }
+        if ((await onDeleteAvatar(activeAgentId)) === false) return;
       } else {
-        const response = await fetch(
-          `/api/agents/${encodeURIComponent(activeAgentId)}/avatar`,
-          { method: 'DELETE' },
-        );
-        if (!response.ok) {
-          throw new Error(
-            `Failed to remove picture (${String(response.status)}).`,
-          );
-        }
-        setValues((prev) => ({ ...prev, avatarFile: null }));
+        const res = await fetch(`/api/agents/${encodeURIComponent(activeAgentId)}/avatar`, { method: 'DELETE' });
+        if (!res.ok) throw new Error(`Failed to remove picture (${String(res.status)}).`);
       }
+      setValues((prev) => ({ ...prev, avatarFile: null }));
     } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : 'Failed to remove picture.';
-      setLocalErrors((prev) => ({ ...prev, avatar: message }));
+      setLocalErrors((prev) => ({ ...prev, avatar: err instanceof Error ? err.message : 'Failed to remove picture.' }));
     } finally {
       setUploadingAvatar(false);
     }

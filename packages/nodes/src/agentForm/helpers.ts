@@ -106,22 +106,14 @@ export const KNOWN_INLINE_ERROR_FIELDS: ReadonlySet<string> = new Set([
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const DATA_FIELD_NAME_RE = /^[a-z][a-z0-9_]*$/;
 const RESERVED_DATA_FIELDS: ReadonlySet<string> = new Set([
-  'type',
-  'usage',
-  'tool_calls',
-  'reasoning',
-  'kpis',
-  'brief',
-  'decisions',
+  'type', 'usage', 'tool_calls', 'reasoning', 'kpis', 'brief', 'decisions',
 ]);
 
 export function isKnownInlineErrorField(field: string): boolean {
   return (
     KNOWN_INLINE_ERROR_FIELDS.has(field) ||
     /^(?:ui_meta\.)?env_names\[\d+\]$/.test(field) ||
-    /^output_contract\.fields\[\d+\]\.(?:name|description|field_type)$/.test(
-      field,
-    )
+    /^output_contract\.fields\[\d+\]\.(?:name|description|field_type)$/.test(field)
   );
 }
 
@@ -424,54 +416,37 @@ export function validateFormValues(
   });
 
   const seenEnv = new Set<string>();
-  for (let idx = 0; idx < values.envNames.length; idx += 1) {
-    const name = values.envNames[idx] ?? '';
-    const field = `env_names[${String(idx)}]`;
+  values.envNames.forEach((name, idx) => {
+    const key = `env_names[${String(idx)}]`;
     if (name.length === 0 || name.length > 128 || !ENV_NAME_RE.test(name)) {
-      errors[field] =
-        `Environment variable name '${name}' must be 1..=128 characters, start with a letter or underscore, and contain only letters, digits, and underscores.`;
+      errors[key] = `Invalid environment variable name '${name}'.`;
     } else if (seenEnv.has(name.toUpperCase())) {
-      errors[field] = `Environment variable name '${name}' is already listed.`;
+      errors[key] = `Environment variable name '${name}' is already listed.`;
     } else {
       seenEnv.add(name.toUpperCase());
     }
-  }
+  });
 
-  if (
-    values.outputKind === 'Data' &&
-    (values.dataFields.length > 0 || values.jsonSchema === null)
-  ) {
+  if (values.outputKind === 'Data' && (values.dataFields.length > 0 || values.jsonSchema === null)) {
     if (values.dataFields.length === 0) {
-      errors['output_contract.fields'] =
-        'Data output contract must declare at least one field.';
+      errors['output_contract.fields'] = 'Data output contract must declare at least one field.';
     } else {
       const seenField = new Set<string>();
-      for (let idx = 0; idx < values.dataFields.length; idx += 1) {
-        const def = values.dataFields[idx];
-        if (def === undefined) {
-          continue;
-        }
+      values.dataFields.forEach((def, idx) => {
         const nameKey = `output_contract.fields[${String(idx)}].name`;
         if (!DATA_FIELD_NAME_RE.test(def.name)) {
-          errors[nameKey] =
-            `Data field name '${def.name}' must start with a lowercase letter and contain only lowercase letters, digits, and underscores.`;
+          errors[nameKey] = `Data field name '${def.name}' must use lowercase letters, digits, and underscores.`;
         } else if (RESERVED_DATA_FIELDS.has(def.name)) {
-          errors[nameKey] =
-            `Data field name '${def.name}' is reserved by the runtime envelope.`;
+          errors[nameKey] = `Data field name '${def.name}' is reserved by the runtime envelope.`;
         } else if (seenField.has(def.name)) {
           errors[nameKey] = `Data field name '${def.name}' is already declared.`;
         } else {
           seenField.add(def.name);
         }
-        if (
-          def.description !== undefined &&
-          def.description !== null &&
-          /[\r\n]/.test(def.description)
-        ) {
-          errors[`output_contract.fields[${String(idx)}].description`] =
-            'Data field description must be a single line.';
+        if (def.description != null && /[\r\n]/.test(def.description)) {
+          errors[`output_contract.fields[${String(idx)}].description`] = 'Data field description must be a single line.';
         }
-      }
+      });
     }
   }
 
@@ -557,28 +532,15 @@ export function buildSubmissionPayload(
       : {}),
     ...(values.contextMode !== null
       ? { context_mode: values.contextMode }
-      : existingUiMeta?.context_mode !== undefined
-        ? { context_mode: existingUiMeta.context_mode }
-        : {}),
-    ...(values.envNames.length > 0 || existingUiMeta?.env_names !== undefined
-      ? { env_names: [...values.envNames] }
-      : {}),
-    ...(existingUiMeta?.sort_index !== undefined
-      ? { sort_index: existingUiMeta.sort_index }
-      : {}),
-    ...(values.avatarFile !== null || existingUiMeta?.avatar_file !== undefined
-      ? { avatar_file: values.avatarFile }
-      : {}),
+      : existingUiMeta?.context_mode !== undefined ? { context_mode: existingUiMeta.context_mode } : {}),
+    ...(values.envNames.length > 0 || existingUiMeta?.env_names !== undefined ? { env_names: [...values.envNames] } : {}),
+    ...(existingUiMeta?.sort_index !== undefined ? { sort_index: existingUiMeta.sort_index } : {}),
+    ...(values.avatarFile !== null || existingUiMeta?.avatar_file !== undefined ? { avatar_file: values.avatarFile } : {}),
   };
 
   const outputContract =
-    values.outputKind === 'Data' &&
-    (values.dataFields.length > 0 || values.jsonSchema === null)
-      ? {
-          kind: 'data' as const,
-          json_schema: values.jsonSchema,
-          fields: values.dataFields.map((item) => ({ ...item })),
-        }
+    values.outputKind === 'Data' && (values.dataFields.length > 0 || values.jsonSchema === null)
+      ? { kind: 'data' as const, json_schema: values.jsonSchema, fields: values.dataFields.map((item) => ({ ...item })) }
       : buildAgentOutputContract(values);
 
   const shared: UpdateAgentProfileRequest = {
