@@ -1,38 +1,37 @@
 # STATUS
 
-Updated 2026-12-15 16:20. The only live status file (keep under 5 KB). Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges).
+Updated 2026-12-15 16:30. The only live status file (keep under 5 KB). Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges).
 
 ## Resume here
-Phase 0 is done. E00 is being closed. Next, in order:
-1. FND-97 fix round (dispatched 16:00, `neon:medium`): when it returns, `gate.sh .worktrees/FND-97 --fast --task FND-97` and a look at the diff. It is this task's second and last run.
-2. One Opus pass over FND-96 (`git diff c43ee96..0621a69`, wire types and engine rules, never reviewed; brief `briefs/FND-96.notes.txt`) and over FND-97's fix commit. A FND-96 fix round only for must-fixes.
-3. Merge both into `feature/E00-FND-CLOSE` and the epic; regenerate the bundle (`node scripts/sync-definitions.mjs`) if they meet.
-4. Close E00 by direct edits: `WorkspacePaths` gains the product-spec path used by `folder_probe.rs:314` (hand-built today); three `AGENTS.md` sentences (D-059, D-060, one source of detection) and the gate line in its section 8; `cargo fmt --all` as its own commit; `gate.sh "$PWD" --rust`; a capture; mark E00 done here.
-5. EPC-001 re-check against its sources (settle where library content and avatars live before LIBRARY-03 and WORKER-02), then the pilot.
+Phase 0 is done and **E00 is closed**. The checkout is on `epic/EPC-001-workers`, cut from the tip of E00. Nothing is running; no task worktree exists. Next session, in order:
+1. Quota first: weekly remaining ÷ days to the reset (12-20 01:32Z); export that as `AGY_MAX_DAILY_WEEKLY_BURN_PCT` if it is under 14 (2 or 3 while the 15% floor is close), and `AGY_REFUSE_MICRO_FIX=1`.
+2. Re-check EPC-001 against its sources (plan lines 840-929; `product-decomposition/epics/EPC-001 Workers`, its 7 feature files, the related specs). Settle before any dispatch, and write into its §5.1 row: where fetched library content lives (LIBRARY-03), where an agent's avatar lives (WORKER-02), how a trial run gets its workspace (TRIAL-02). No code and no asset store in the data folder.
+3. Split first what the first tasks touch: `crates/flow-engine/src/project_rules.rs` (1994 lines), `crates/flow-contracts/src/lib.rs` (1055), `packages/nodes/src/AgentProfileForm.tsx` (3308), `packages/canvas/src/workspace/AgentsTab.tsx` (1994). Or pre-wire one-line edits myself and point tasks at new modules.
+4. Pilot, one task at a time, recording weekly points per task below: WORKER-01 (contract: I fix the exact signatures in the brief; Opus review per task), then WORKER-02 and one UI task on `neon:high`; fix rounds on `neon:medium`; Carbon only when LIBRARY-05 is reachable. Stop and write why if the pilot is not at least 60% cheaper than 1.25 points per task.
 
 ## Tracker
-- E00 foundation (`epic/E00-foundation`): 37 of 39 tasks merged. Open: FND-96, FND-97 (worktrees `.worktrees/FND-96`, `.worktrees/FND-97`).
-- Then (plan §7.2): EPC-001 002 003 005 004 009 007 008 012 011 013 006 018 016 015 010 014 017 019 020 021 022. None started; 527 tasks.
-- `.worktrees/EXPLORE` is a detached, read-only checkout of the epic for exploration runs.
+- **E00 foundation: done.** 39 tasks merged on `epic/E00-foundation`; full gate exit 0 at `2ea89d6` (271 UI tests); results for the human who merges to `main` in `docs/plan/E00-VERIFICATION.md`; 14 screenshots in `.worktrees/_orchestration/captures/E00/` (Agents screen checked by eye). No new Opus epic audit: the closing audit (D-056) produced the feature FND-CLOSE, whose last two tasks got one Opus pass.
+- Next (plan §7.2): EPC-001 002 003 005 004 009 007 008 012 011 013 006 018 016 015 010 014 017 019 020 021 022. None started; 527 tasks. EPC-001: 35 tasks, 32 on `neon:high`, 3 on `carbon:high`.
 
-## Phase 0 results
-- Smoke test: `brief.py`, `gate.sh --fast`, `_runs.log` breakdown and `_quota_state.json` work. Two real bugs fixed by small edits: `agy-run.sh` handed its run function's own arguments to `agy` (every run died at once; `02f9268`); the flash tier named `gemini-3-flash`, which the installed `agy` does not offer, so it now runs on `gemini-4-neon:low` (`7434bc3`). **For the user: say so if another model was meant (the CLI also lists a Hydrogen family, not measured).**
-- Coverage (by script, no quota): all 22 epics and 151 features of `product-decomposition/` are in the plan's inventory; 120 kept, each with task rows; 31 discarded, each with a reason in §4. The progress files claim 122 features implemented, with evidence in another codebase (`apps/server`, `apps/web`; 1 of 362 paths exists here): none counts as done. The comparison with `specs/` happens per epic when it starts.
-- Storage audit of E00's code (flash run, `.worktrees/EXPLORE/HC8-CODE.md`): 21 write locations allowed, 0 violations, 0 work tables in `state.db`. One hand-built path (item 4 above).
-- Storage analysis of the 120 kept features (`.worktrees/EXPLORE/HC8-FEATURES.md`): 68 keep workspace records, 22 configuration, 19 nothing, 9 span workspaces, 2 conflicted and are reworked (FTR-TRIAL, FTR-LAB: a run needs a chosen workspace). Each epic's row in plan §5.1 now ends with its **HC8** ruling, and `brief.py` carries it into every brief.
-
-## Pilot notes (Phase 1)
-- EPC-001 has 35 tasks: 32 route to `neon:high`, 3 to `carbon:high` (LIBRARY-05, TRIAL-02, PROGRAM-03, all late in their chains). No task routes to flash or `neon:medium`, so "one per tier" is measured as: flash tier on exploration runs, `neon:medium` on fix rounds, `neon:high` on WORKER-01 and two more, Carbon when LIBRARY-05 is reachable.
-- Split first: about 30 source files exceed 800 lines (`FlowCanvas.tsx` 6951, `coordinator.rs` 4536, `AgentProfileForm.tsx` 3308, `flowGraphStore.ts` 2370, `project_rules.rs` 1994, `AgentsTab.tsx` 1994, `flow-contracts/src/lib.rs` 1055 ...). WORKER-01 names `lib.rs` and `project_rules.rs`: pre-wire the one-line edits myself and point the task at new modules, or split before dispatch.
-- Contract tasks: the orchestrator fixes the exact signatures in the brief first; they get an Opus review per task.
+## Phase 0 results (2026-12-15)
+- Tooling works after two one-line fixes of mine: `agy-run.sh` passed its run function's own arguments to `agy` (`02f9268`); the flash tier named `gemini-3-flash`, which the installed `agy` does not offer, so it runs on `gemini-4-neon:low` (`7434bc3`). `capture.sh` now accepts relative paths.
+- Coverage (by script): all 22 epics and 151 features of `product-decomposition/` are in the plan; 120 kept, each with task rows; 31 discarded, each with a reason in §4. The progress files' 122 "implemented" claims point at another codebase (1 of 362 evidence paths exists here): none counts.
+- Storage: E00's code writes no agent work outside a workspace (findings in `.worktrees/_orchestration/phase0/HC8-CODE.md`); the one hand-built path now comes from `WorkspacePaths` (`e948a4c`). Of the 120 kept features, 68 keep workspace records, 9 span workspaces, 2 were reworked (FTR-TRIAL, FTR-LAB need a chosen workspace); see `phase0/HC8-FEATURES.md`. Every epic's §5.1 row ends with its **HC8** ruling and briefs carry it.
+- About 30 source files exceed 800 lines (largest: `FlowCanvas.tsx` 6951, `coordinator.rs` 4536).
 
 ## Quota ledger (Antigravity, Gemini models)
 | When | Weekly / 5 h left | Note |
 |---|---|---|
-| 12-15 15:49 | 24-25% / 73% | Session start. Reset 12-20 01:32Z (4.2 days). Only 9 points sit above the 15% floor: today's cap `AGY_MAX_DAILY_WEEKLY_BURN_PCT=4`. |
-| 12-15 16:00 | 25% / 74% | Two flash-tier exploration runs (74 k and 354 k tokens, 92 s each): no measurable change. |
+| 12-15 15:49 | 24-25% / 73% | Session start; cap for the day set to 4. Only 9 points sit above the 15% floor until the reset. |
+| 12-15 16:14 | 24% / 72% | After 2 exploration runs (`neon:low`, 74 k and 354 k tokens), 2 fix rounds (`neon:medium`) and a probe: about 1 point in all. |
 
-E00 baseline: about 1.25 weekly points per task. Pilot numbers per tier go here.
+- Fix rounds: a FRESH round cost 108 k tokens and 0.8 M cached (FND-97); a RESUMED round cost 1.27 M tokens and 29 M cached (FND-96). **Use `dispatch.sh <task> --fresh --note …` for every fix round.**
+- E00 baseline: about 1.25 weekly points per task. Pilot numbers per tier go here.
+
+## For the user (nothing here blocks the next step)
+- The flash-tier stand-in (`gemini-4-neon:low`) is my choice; name another model if one was meant (the CLI also lists a Hydrogen family, not measured).
+- E00 is ready for your merge to `main`; agents never do it. Nothing has been pushed.
+- `AGENTS.md` section 2 still lists Bun workers, CodeMirror and React Three Fiber as not built; no task builds them.
 
 ## Overrides used
 None.

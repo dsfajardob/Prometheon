@@ -13,8 +13,9 @@ set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 case "$ROOT" in */.worktrees/*) ROOT="${ROOT%%/.worktrees/*}";; esac
 SRC="$(cd "${1:?checkout dir}" && pwd)"
-OUT="${2:?out dir}"
-DRIVER="${3:?driver script}"
+mkdir -p "${2:?out dir}"
+OUT="$(cd "$2" && pwd)" # absolute: the daemon and Vite start from other folders
+DRIVER="$(cd "$(dirname "${3:?driver script}")" && pwd)/$(basename "$3")"
 DAEMON_PORT=3917; VITE_PORT=5917; CDP_PORT=9317
 W="$OUT/work"
 NODE="$(command -v node)"
