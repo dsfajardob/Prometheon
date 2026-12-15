@@ -385,6 +385,29 @@ describe('SessionWorkspace & 9 Views', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('requires an available project in NewSessionModal and disables submission with hint until one is chosen', async () => {
+    const onCreated = vi.fn<(session: Session) => void>();
+    const unavailable: Project = { ...makeStarterProject(), id: 'prj_missing', name: 'Missing', available: false };
+    const available: Project = { ...makeStarterProject(), id: 'prj_ready', name: 'Ready', available: true };
+
+    render(
+      <NewSessionModal isOpen projects={[unavailable, available]} defaultProjectId={unavailable.id} agents={[]} onClose={vi.fn()} onCreated={onCreated} />,
+    );
+    fireEvent.change(screen.getByTestId('new-session-title'), { target: { value: 'Blocked Session' } });
+    expect(screen.getByTestId('new-session-project-hint').textContent).toBe('Choose a project');
+    expect(screen.getByTestId('new-session-submit').hasAttribute('disabled')).toBe(true);
+    expect(screen.getByTestId('new-session-project').textContent).toContain('Folder unavailable');
+
+    fireEvent.change(screen.getByTestId('new-session-project'), { target: { value: 'prj_ready' } });
+    expect(screen.queryByTestId('new-session-project-hint')).toBeNull();
+    expect(screen.getByTestId('new-session-submit').hasAttribute('disabled')).toBe(false);
+    fireEvent.click(screen.getByTestId('new-session-submit'));
+    await waitFor(() => {
+      expect(onCreated).toHaveBeenCalledTimes(1);
+    });
+    expect(onCreated.mock.calls[0]?.[0]?.project_id).toBe('prj_ready');
+  });
+
   it('renders Graph view controls, talk lines toggle, and List mode', async () => {
     render(
       <Harness initialSessionId="ses_01JCALC_ROUND3" initialTab="graph" />,

@@ -20,7 +20,7 @@ use axum::{
 use flow_contracts::{
     ApiErrorResponse, Blake3Hash, CancelRunResponse, CliProviderDetector, DetectedProvider,
     FlowGraph, FlowId, FlowSummary, HarnessRegistry, RunDetailsResponse, RunEvent, RunId,
-    StartRunResponse,
+    StartRunRequest, StartRunResponse,
 };
 use flow_engine::validate_flow;
 use flow_git_cas::validate_blake3_hash;
@@ -632,13 +632,18 @@ async fn put_flow(
 async fn start_flow_run(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    body: Option<Json<StartRunRequest>>,
 ) -> Result<(StatusCode, Json<StartRunResponse>), DaemonError> {
     let flow_id = FlowId::new(id);
     let Some(flow) = state.db.get_flow(&flow_id).await? else {
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
     };
 
-    let response = state.run_manager.start_run(flow).await?;
+    let workspace_root = body.and_then(|Json(req)| req.workspace_root);
+    let response = state
+        .run_manager
+        .start_run_in_workspace(flow, workspace_root)
+        .await?;
     Ok((StatusCode::ACCEPTED, Json(response)))
 }
 

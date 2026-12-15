@@ -177,7 +177,10 @@ async fn start_daemon_inner(
     flow_configs::ensure_flow_templates_seeded(&config.data_dir).await?;
     flow_configs::sync_disk_flows_into_db(&db, &config.data_dir).await?;
 
-    let workspaces = Arc::new(WorkspaceStores::new());
+    let canonical_data_dir = tokio::fs::canonicalize(&config.data_dir)
+        .await
+        .unwrap_or_else(|_| config.data_dir.clone());
+    let workspaces = Arc::new(WorkspaceStores::with_data_dir(canonical_data_dir));
     let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(HeadlessHarnessAdapter::with_registry(
         Arc::clone(&harness_registry),
     ));

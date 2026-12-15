@@ -32,7 +32,7 @@ import {
   makeTurn,
 } from '@prometheon/domain/testing';
 import { FlowWorkbench } from '../FlowWorkbench';
-import { FoldersTab, ProjectHomePage } from '../workspace';
+import { FlowsTab, FoldersTab, ProjectHomePage } from '../workspace';
 import { HomeOverviewPage } from './HomeOverviewPage';
 
 function makeProject(overrides: Partial<Project> = {}): Project {
@@ -532,5 +532,42 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     fireEvent.click(await screen.findByText('Open in the dashboard'));
     expect(screen.getByTestId('page-dashboard')).toBeTruthy();
     expect(screen.getByText('Usage by session')).toBeTruthy();
+  });
+
+  it('shows unavailable projects as Folder unavailable in project lists and disables Run in FlowsTab without deleting anything', () => {
+    const unavailable = makeProject({ id: 'prj_locked', name: 'Locked Repo', root_path: '/Users/dev/locked-repo', available: false });
+    const onDeleteProject = vi.fn().mockResolvedValue(true);
+    render(
+      <>
+        <HomeOverviewPage
+          sessions={[]}
+          agents={[]}
+          projects={[unavailable]}
+          onOpenSession={vi.fn()}
+          onOpenProject={vi.fn()}
+          onCreateProject={vi.fn().mockResolvedValue(null)}
+          onDeleteProject={onDeleteProject}
+        />
+        <FlowsTab
+          project={unavailable}
+          projectFlows={[{
+            template: { id: 'flw_single_agent', name: 'Single Agent', summary: '', role_slots: [], slot_edges: [], loop_backs: [] },
+            binding: { project_id: unavailable.id, flow_template_id: 'flw_single_agent', slot_assignments: {}, updated_at_utc_ms: 1_765_000_000_000 },
+            slot_readiness: [],
+            ready_to_run: true,
+          }]}
+          agents={[]}
+          providers={[]}
+          specs={[]}
+          onAssignSlot={vi.fn()}
+          onRunSingleAgentFlow={vi.fn()}
+        />
+      </>,
+    );
+    expect(screen.getByTestId('project-unavailable-prj_locked').textContent).toBe('Folder unavailable');
+    fireEvent.change(screen.getByTestId('single-agent-brief-input'), { target: { value: 'Try running' } });
+    expect(screen.getByTestId('run-single-agent-button').hasAttribute('disabled')).toBe(true);
+    expect(screen.getByTestId('single-agent-unavailable-hint').textContent).toBe('Folder unavailable');
+    expect(onDeleteProject).not.toHaveBeenCalled();
   });
 });
