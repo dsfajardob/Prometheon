@@ -1749,7 +1749,10 @@ async fn workspace_store_prunes_expired_worktree_leases_lazily_on_open() -> Test
     }
 
     let daemon = start_test_daemon(&data_dir, None).await?;
-    assert_eq!(daemon.state().workspaces.cached_count().await, 0);
+    assert_eq!(
+        daemon.state().workspaces.open_stores_snapshot().await.len(),
+        0
+    );
     assert!(
         stale_wt_dir.exists(),
         "workspace store must not open eagerly on daemon boot"
@@ -2025,7 +2028,15 @@ async fn asset_routes_resolve_blobs_lazily_across_workspace_list() -> TestResult
 
     // Restart so no workspace store is cached in memory; GET /api/assets/{hash} resolves lazily.
     let restarted = start_test_daemon(&data_dir, None).await?;
-    assert_eq!(restarted.state().workspaces.cached_count().await, 0);
+    assert_eq!(
+        restarted
+            .state()
+            .workspaces
+            .open_stores_snapshot()
+            .await
+            .len(),
+        0
+    );
 
     let cases: [(&str, String, StatusCode, Option<&[u8]>); 3] = [
         (
@@ -2706,7 +2717,7 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
 
     // LOCKING: A second daemon cannot open ws_a while the first daemon holds <ws_a>/.prometheon/.writer.lock.
     let second_daemon = start_test_daemon(&other_data_dir, None).await?;
-    let (lock_st, _): (_, ApiErrorEnvelope) = send_json(
+    let (lock_st, lock_err): (_, ApiErrorEnvelope) = send_json(
         &second_daemon,
         Method::POST,
         "/api/projects",
@@ -2719,17 +2730,24 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
     )
     .await?;
     assert_eq!(lock_st, StatusCode::CONFLICT);
+    assert!(
+        lock_err.detail.contains("another Prometheon instance")
+            && !lock_err.detail.contains("--data-dir"),
+        "workspace lock error must name another Prometheon instance without --data-dir; got: {}",
+        lock_err.detail
+    );
     second_daemon.shutdown().await;
     drop(store_a);
     daemon.shutdown().await;
     assert!(!paths_a.root.join(LOCK_OWNER_FILE_NAME).exists());
 
-    // AC 2: Restart -> stores open lazily (cached_count == 0 at boot); moved folder shows unavailable & deletes nothing.
+    // AC 2: Restart -> stores open lazily (no workspace lock held at boot); moved folder shows unavailable & deletes nothing.
+    let paths_b = WorkspacePaths::of(&ws_b);
     let moved_a = tmp.path().join("ws-alpha-moved");
     tokio::fs::rename(&snap_a.repo_root, &moved_a).await?;
 
     let restarted = start_test_daemon(&data_dir, None).await?;
-    assert_eq!(restarted.state().workspaces.cached_count().await, 0);
+    assert!(!paths_b.root.join(LOCK_OWNER_FILE_NAME).exists());
 
     let (_, projects): (_, Vec<Project>) =
         send_json(&restarted, Method::GET, "/api/projects", None).await?;
@@ -2744,10 +2762,9 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
     assert_eq!(listed_a.available, Some(false));
     assert!(!listed_a.linked_folders[0].is_writable_on_disk);
     assert_eq!(listed_b.available, Some(true));
-    assert_eq!(
-        restarted.state().workspaces.cached_count().await,
-        1,
-        "only the available workspace store should open lazily"
+    assert!(
+        paths_b.root.join(LOCK_OWNER_FILE_NAME).is_file(),
+        "available workspace store should open lazily on GET"
     );
     assert!(
         !snap_a.repo_root.exists(),
@@ -2791,22 +2808,170 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
     .await?;
     assert_eq!(run_st, StatusCode::OK);
 
-    // AC 4: Removing a project from the list leaves its folder and .prometheon/store.db untouched.
-    let paths_b = WorkspacePaths::of(&ws_b);
-    assert!(paths_b.store_db.is_file());
-    let (del_st, _, _) = send_request(
-        &restarted,
-        Request::builder()
-            .method(Method::DELETE)
-            .uri(format!("/api/projects/{}", proj_b.id))
-            .header(header::HOST, restarted.addr().to_string())
-            .header(header::ORIGIN, restarted.origin())
-            .body(Body::empty())?,
+    // AC 4 & eviction: Removing a project closes its store, releases its lock, stops resolving its runs
+    // and blobs, and leaves its folder and .prometheon/store.db untouched.
+    let asset_b = restarted
+        .state()
+        .workspaces
+        .open(&ws_b)
+        .await?
+        .asset_store()
+        .put_bytes(b"beta-blob", "b.txt", AssetKind::Text, "text/plain", &NodeId::from("n_b"))
+        .await?;
+    for id in [&proj_b.id, &proj_a.id] {
+        let (del_st, _, _) = send_request(
+            &restarted,
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/projects/{id}"))
+                .header(header::HOST, restarted.addr().to_string())
+                .header(header::ORIGIN, restarted.origin())
+                .body(Body::empty())?,
+        )
+        .await?;
+        assert_eq!(del_st, StatusCode::NO_CONTENT);
+    }
+    assert!(!paths_b.root.join(LOCK_OWNER_FILE_NAME).exists());
+    assert!(!paths_a.root.join(LOCK_OWNER_FILE_NAME).exists());
+    drop(acquire_dir_lock(&paths_b.root)?);
+    for uri in [
+        format!("/api/assets/{}", asset_b.hash),
+        format!("/api/runs/{}", started.run_id),
+    ] {
+        let (st, _): (_, ApiErrorResponse) = send_json(&restarted, Method::GET, &uri, None).await?;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{uri}");
+    }
+    assert_eq!(tokio::fs::read_to_string(ws_b.join("user-note.txt")).await?, "keep-me");
+    assert!(paths_b.store_db.is_file() && paths_a.store_db.is_file());
+
+    restarted.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn locked_workspace_is_reported_unavailable_without_failing_other_projects() -> TestResult {
+    use flow_contracts::{CreateProjectRequest, Project, Session, WorkspacePaths};
+
+    let tmp = TempDir::new()?;
+    let (data_dir, ws_open, ws_locked) = (
+        tmp.path().join("data"),
+        tmp.path().join("ws-open"),
+        tmp.path().join("ws-locked"),
+    );
+    tokio::fs::create_dir_all(&ws_open).await?;
+    tokio::fs::create_dir_all(&ws_locked).await?;
+
+    let daemon = start_test_daemon(&data_dir, None).await?;
+    let mut ids = Vec::new();
+    for (name, root) in [("OpenProj", &ws_open), ("LockedProj", &ws_locked)] {
+        let (_, p): (_, Project) = send_json(
+            &daemon,
+            Method::POST,
+            "/api/projects",
+            Some(serde_json::to_value(CreateProjectRequest {
+                name: name.to_owned(),
+                description: String::new(),
+                root_path: root.clone(),
+                asset_output_subdir: None,
+            })?),
+        )
+        .await?;
+        ids.push(p.id);
+    }
+    daemon.shutdown().await;
+
+    let _external_lock = acquire_dir_lock(&WorkspacePaths::of(&ws_locked).root)?;
+    let restarted = start_test_daemon(&data_dir, None).await?;
+    let (st, projects): (_, Vec<Project>) =
+        send_json(&restarted, Method::GET, "/api/projects", None).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        projects.iter().find(|p| p.id == ids[0]).and_then(|p| p.available),
+        Some(true)
+    );
+    assert_eq!(
+        projects.iter().find(|p| p.id == ids[1]).and_then(|p| p.available),
+        Some(false)
+    );
+    let (ses_st, _): (_, Vec<Session>) =
+        send_json(&restarted, Method::GET, "/api/sessions", None).await?;
+    assert_eq!(ses_st, StatusCode::OK);
+
+    restarted.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn run_in_unlisted_folder_registers_workspace_survives_restart_and_validates_before_open()
+-> TestResult {
+    use flow_contracts::WorkspacePaths;
+
+    let tmp = TempDir::new()?;
+    let (data_dir, invalid_ws, unlisted_ws) = (
+        tmp.path().join("data"),
+        tmp.path().join("unlisted-invalid"),
+        tmp.path().join("unlisted-run-folder"),
+    );
+    tokio::fs::create_dir_all(&invalid_ws).await?;
+    let snap = init_temp_git_repo(&unlisted_ws).await?;
+    let daemon = start_test_daemon(&data_dir, None).await?;
+
+    let invalid_flow = FlowGraph {
+        id: FlowId::from("flw-invalid-before-open"),
+        name: "Invalid".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node(
+                "in_ws",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(GitSnapshot {
+                        repo_root: invalid_ws.clone(),
+                        commit_sha: String::new(),
+                        hidden_ref: String::new(),
+                        diff_asset: None,
+                    }),
+                },
+            ),
+            make_node("end_1", NodeKind::End {}),
+        ],
+        edges: vec![make_edge("e_bad", "in_ws", ports::INPUT_OUT, "end_1", "in", EdgeKind::Forward)],
+        ui_meta: None,
+    };
+    assert!(daemon.state().run_manager.start_run(invalid_flow).await.is_err());
+    assert!(!WorkspacePaths::of(&invalid_ws).store_db.exists());
+
+    let valid_flow = FlowGraph {
+        id: FlowId::from("flw-unlisted"),
+        name: "Unlisted Run".to_owned(),
+        description: String::new(),
+        nodes: vec![make_node("in_ws", NodeKind::Input { value: FlowValue::Workspace(snap) })],
+        edges: Vec::new(),
+        ui_meta: None,
+    };
+    let _: (_, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw-unlisted",
+        Some(serde_json::to_value(&valid_flow)?),
     )
     .await?;
-    assert_eq!(del_st, StatusCode::NO_CONTENT);
-    assert_eq!(tokio::fs::read_to_string(ws_b.join("user-note.txt")).await?, "keep-me");
-    assert!(paths_b.store_db.is_file());
+    let (start_st, started): (_, StartRunResponse) =
+        send_json(&daemon, Method::POST, "/api/flows/flw-unlisted/runs", None).await?;
+    assert_eq!(start_st, StatusCode::ACCEPTED);
+    for _ in 0..50 {
+        let (_, d): (_, RunDetailsResponse) =
+            send_json(&daemon, Method::GET, &format!("/api/runs/{}", started.run_id), None).await?;
+        if d.summary.status == RunStatus::Succeeded {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    daemon.shutdown().await;
+
+    let restarted = start_test_daemon(&data_dir, None).await?;
+    let (after_st, details): (_, RunDetailsResponse) =
+        send_json(&restarted, Method::GET, &format!("/api/runs/{}", started.run_id), None).await?;
+    assert_eq!((after_st, details.summary.status), (StatusCode::OK, RunStatus::Succeeded));
 
     restarted.shutdown().await;
     Ok(())

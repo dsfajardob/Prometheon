@@ -18,16 +18,12 @@ CREATE TABLE IF NOT EXISTS project_linked_folders (
 
 CREATE TABLE IF NOT EXISTS project_specs (
     id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
     title TEXT NOT NULL,
     status TEXT NOT NULL,
     current_version INTEGER NOT NULL,
     created_at_utc_ms INTEGER NOT NULL,
     updated_at_utc_ms INTEGER NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS idx_project_specs_project_id
-    ON project_specs(project_id);
 
 CREATE TABLE IF NOT EXISTS project_spec_versions (
     id TEXT PRIMARY KEY,
@@ -41,7 +37,6 @@ CREATE TABLE IF NOT EXISTS project_spec_versions (
 
 CREATE TABLE IF NOT EXISTS agent_profiles (
     id TEXT PRIMARY KEY,
-    project_id TEXT,
     name TEXT NOT NULL,
     name_lower TEXT GENERATED ALWAYS AS (LOWER(name)) STORED,
     role TEXT NOT NULL,
@@ -69,15 +64,11 @@ CREATE TABLE IF NOT EXISTS project_flow_bindings (
 
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
-    project_id TEXT,
     status TEXT NOT NULL,
     session_json TEXT NOT NULL,
     created_at_utc_ms INTEGER NOT NULL,
     updated_at_utc_ms INTEGER NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS idx_sessions_project_id
-    ON sessions(project_id);
 
 CREATE INDEX IF NOT EXISTS idx_sessions_updated_at
     ON sessions(updated_at_utc_ms DESC);

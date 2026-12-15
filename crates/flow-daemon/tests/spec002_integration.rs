@@ -2023,3 +2023,77 @@ async fn delete_agent_ignores_bindings_for_unloaded_flow_definitions() -> TestRe
     daemon.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn project_agent_stays_only_in_its_project_after_restart() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (data_dir, bin_dir, ws_a, ws_b) = (
+        tmp.path().join("flow-data"),
+        tmp.path().join("fake-bin"),
+        tmp.path().join("proj-a"),
+        tmp.path().join("proj-b"),
+    );
+    for dir in [&bin_dir, &ws_a, &ws_b] {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    install_fake_cli_shim(&bin_dir, "claude", &[])?;
+
+    let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
+    let mut proj_ids = Vec::new();
+    for (name, root) in [("Project A", ws_a), ("Project B", ws_b)] {
+        let (_, p): (StatusCode, Project) = send_json(
+            &daemon,
+            Method::POST,
+            "/api/projects",
+            Some(serde_json::to_value(CreateProjectRequest {
+                name: name.to_owned(),
+                description: String::new(),
+                root_path: root,
+                asset_output_subdir: None,
+            })?),
+        )
+        .await?;
+        proj_ids.push(p.id);
+    }
+    let (create_st, scoped): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: Some(proj_ids[0].clone()),
+                name: "Scoped Only",
+                role: "Reviewer",
+                provider: "ClaudeCode",
+                model: "claude-sonnet-4-6",
+                effort: None,
+                system_prompt: "Scoped.",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Any,
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+    assert_eq!(create_st, StatusCode::CREATED);
+    assert!(!flow_daemon::agent_configs::agent_config_path(&data_dir, &scoped.id).exists());
+    daemon.shutdown().await;
+
+    let restarted = start_spec002_daemon(&data_dir, &bin_dir).await?;
+    for uri in ["/api/agents".to_owned(), format!("/api/agents?project_id={}", proj_ids[1])] {
+        let (_, agents): (StatusCode, Vec<AgentProfile>) =
+            send_json(&restarted, Method::GET, &uri, None).await?;
+        assert!(agents.iter().all(|a| a.id != scoped.id), "{uri}");
+    }
+    let (_, proj_a_agents): (StatusCode, Vec<AgentProfile>) = send_json(
+        &restarted,
+        Method::GET,
+        &format!("/api/agents?project_id={}", proj_ids[0]),
+        None,
+    )
+    .await?;
+    assert!(proj_a_agents.iter().any(|a| a.id == scoped.id && a.project_id == Some(proj_ids[0].clone())));
+
+    restarted.shutdown().await;
+    Ok(())
+}

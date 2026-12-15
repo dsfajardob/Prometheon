@@ -17,7 +17,7 @@ use flow_contracts::{
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator,
-    executors::is_visual_only_kind,
+    executors::is_visual_only_kind, validate_flow,
 };
 use flow_git_cas::list_leases_for_run;
 use flow_harnesses::LOG_COALESCE_INTERVAL_MS;
@@ -584,6 +584,7 @@ pub struct ActiveRunHandle {
     pub history: Arc<RwLock<Vec<SequencedRunEvent>>>,
     done_rx: watch::Receiver<bool>,
     active: Arc<AtomicBool>,
+    workspace_root: PathBuf,
     workspace_db: WorkspaceDb,
     worktree_driver: Arc<dyn WorktreeDriver>,
 }
@@ -702,7 +703,10 @@ impl RunManager {
     ) -> Result<Option<RunDetailsResponse>, DaemonError> {
         let active_db = {
             let reg = self.registry.read().await;
-            reg.handles.get(run_id).map(|h| h.workspace_db.clone())
+            reg.handles
+                .get(run_id)
+                .filter(|h| !h.workspace_db.pool().is_closed())
+                .map(|h| h.workspace_db.clone())
         };
         if let Some(db) = active_db {
             return db.get_run_details(run_id).await;
@@ -775,6 +779,8 @@ impl RunManager {
         workspace: WorkspacePaths,
         harness_adapter: Arc<dyn HarnessAdapter>,
     ) -> Result<StartRunResponse, DaemonError> {
+        validate_flow(&flow).map_err(DaemonError::Validation)?;
+
         let store = self.workspaces.open(&workspace.workspace_root).await?;
         let db = store.db().clone();
         let asset_store = Arc::clone(store.asset_store());
@@ -821,6 +827,11 @@ impl RunManager {
             }
         }
 
+        self.daemon_db
+            .ensure_workspace_registered(&store.paths().workspace_root)
+            .await
+            .map_err(|err| DaemonError::Database(err.to_string()))?;
+
         db.insert_run(&run_id, &flow, RunStatus::Queued, started_at_ms)
             .await?;
 
@@ -834,6 +845,7 @@ impl RunManager {
                     history,
                     done_rx,
                     active: Arc::clone(&active),
+                    workspace_root: store.paths().workspace_root.clone(),
                     workspace_db: db.clone(),
                     worktree_driver: Arc::clone(&worktree_driver),
                 },
@@ -1016,6 +1028,47 @@ impl RunManager {
             )))),
             None => Ok(None),
         }
+    }
+
+    /// Evicts in-memory run handles belonging to `raw_root` (cancelling any active run first) so
+    /// removed workspaces stop resolving runs immediately.
+    pub async fn evict_workspace(&self, raw_root: &std::path::Path) {
+        let canonical = tokio::fs::canonicalize(raw_root)
+            .await
+            .unwrap_or_else(|_| raw_root.to_path_buf());
+        let matching_active: Vec<_> = {
+            let reg = self.registry.read().await;
+            reg.handles
+                .iter()
+                .filter(|(_, h)| h.workspace_root == raw_root || h.workspace_root == canonical)
+                .filter(|(_, h)| h.active.load(Ordering::SeqCst))
+                .map(|(id, h)| {
+                    (
+                        id.clone(),
+                        h.cancel.clone(),
+                        h.done_rx.clone(),
+                        h.workspace_db.clone(),
+                        Arc::clone(&h.worktree_driver),
+                    )
+                })
+                .collect()
+        };
+        for (_, cancel, _, _, _) in &matching_active {
+            cancel.cancel();
+        }
+        for (run_id, _, mut done_rx, workspace_db, worktree_driver) in matching_active {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(CANCEL_WAIT_TIMEOUT_MS),
+                done_rx.wait_for(|finished| *finished),
+            )
+            .await;
+            sweep_leases_for_run(&workspace_db, worktree_driver.as_ref(), &run_id).await;
+        }
+        let mut reg = self.registry.write().await;
+        reg.handles
+            .retain(|_, h| h.workspace_root != raw_root && h.workspace_root != canonical);
+        let remaining: BTreeSet<RunId> = reg.handles.keys().cloned().collect();
+        reg.completed_order.retain(|id| remaining.contains(id));
     }
 
     /// Cancels every currently active run and waits briefly for cleanup during daemon shutdown.

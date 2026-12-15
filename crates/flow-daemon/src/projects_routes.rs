@@ -352,7 +352,6 @@ async fn create_project(
         });
     }
 
-    let explicit_subdir = req.asset_output_subdir.is_some();
     let asset_output_subdir = match req.asset_output_subdir.as_deref() {
         Some(raw) => match validate_asset_output_subdir(raw) {
             Ok(valid) => valid,
@@ -416,68 +415,44 @@ async fn create_project(
         }
     };
 
-    let existing = store.db().get_workspace_project().await?;
-    let primary_folder = LinkedFolder {
-        id: existing
-            .as_ref()
-            .and_then(|rec| {
-                rec.linked_folders
-                    .iter()
-                    .find(|f| f.is_primary_output)
-                    .map(|f| f.id.clone())
-            })
-            .unwrap_or_else(generate_linked_folder_id),
-        path: inspection.canonical_path,
-        label: "Project Root".to_owned(),
-        is_primary_output: true,
-        access: FolderAccessMode::ReadWrite,
-        is_writable_on_disk: inspection.is_writable_on_disk,
-        git_branch: inspection.git_branch,
-        description: String::new(),
-    };
-
-    let record = match existing {
-        Some(prev) => {
-            let mut linked_folders = vec![primary_folder];
-            linked_folders.extend(
-                prev.linked_folders
-                    .into_iter()
-                    .filter(|f| !f.is_primary_output),
-            );
-            WorkspaceProjectRecord {
-                description: if req.description.trim().is_empty() {
-                    prev.description
-                } else {
-                    req.description
-                },
-                asset_output_subdir: if explicit_subdir {
-                    asset_output_subdir
-                } else {
-                    prev.asset_output_subdir
-                },
-                core_instruction: prev.core_instruction,
-                linked_folders,
+    let record = match store.db().get_workspace_project().await {
+        Ok(Some(stored)) => stored,
+        Ok(None) => {
+            let record = WorkspaceProjectRecord {
+                description: req.description,
+                asset_output_subdir,
+                core_instruction: DEFAULT_CORE_INSTRUCTION.to_owned(),
+                linked_folders: vec![LinkedFolder {
+                    id: generate_linked_folder_id(),
+                    path: inspection.canonical_path,
+                    label: "Project Root".to_owned(),
+                    is_primary_output: true,
+                    access: FolderAccessMode::ReadWrite,
+                    is_writable_on_disk: inspection.is_writable_on_disk,
+                    git_branch: inspection.git_branch,
+                    description: String::new(),
+                }],
                 updated_at_utc_ms: now,
+            };
+            if let Err(err) = store.db().upsert_workspace_project(&record).await {
+                drop(store);
+                state.workspaces.evict(&entry.root_path).await;
+                let _ = state.db.delete_workspace(&entry.id).await;
+                return Err(err.into());
             }
+            record
         }
-        None => WorkspaceProjectRecord {
-            description: req.description,
-            asset_output_subdir,
-            core_instruction: DEFAULT_CORE_INSTRUCTION.to_owned(),
-            linked_folders: vec![primary_folder],
-            updated_at_utc_ms: now,
-        },
+        Err(err) => {
+            drop(store);
+            state.workspaces.evict(&entry.root_path).await;
+            let _ = state.db.delete_workspace(&entry.id).await;
+            return Err(err.into());
+        }
     };
 
-    if let Err(err) = store.db().upsert_workspace_project(&record).await {
-        let _ = state.db.delete_workspace(&entry.id).await;
-        return Err(err.into());
-    }
-
-    Ok((
-        StatusCode::CREATED,
-        Json(build_project_from_parts(entry, record, true)),
-    ))
+    let mut project = build_project_from_parts(entry, record, true);
+    refresh_project_folders_live(&mut project).await;
+    Ok((StatusCode::CREATED, Json(project)))
 }
 
 async fn get_project(
@@ -656,12 +631,19 @@ async fn delete_project(
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, Spec002ApiError> {
     let project_id = ProjectId::new(id);
+    let Some(entry) = state.db.get_workspace(&project_id).await? else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Project '{project_id}' not found"
+        )));
+    };
     let deleted = state.db.delete_workspace(&project_id).await?;
     if !deleted {
         return Err(Spec002ApiError::not_found(format!(
             "Project '{project_id}' not found"
         )));
     }
+    state.run_manager.evict_workspace(&entry.root_path).await;
+    state.workspaces.evict(&entry.root_path).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1412,11 +1394,13 @@ async fn create_agent(
         Some(store) => store.db().create_agent(&profile).await?,
         None => state.db.create_agent(&profile).await?,
     };
-    sync_agent_config_file_on_disk(&state.data_dir, &created, state.harness_registry.as_ref())
-        .await
-        .map_err(|err| {
-            Spec002ApiError::internal(format!("Failed to write agent config file: {err}"))
-        })?;
+    if created.project_id.is_none() {
+        sync_agent_config_file_on_disk(&state.data_dir, &created, state.harness_registry.as_ref())
+            .await
+            .map_err(|err| {
+                Spec002ApiError::internal(format!("Failed to write agent config file: {err}"))
+            })?;
+    }
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -1486,11 +1470,13 @@ async fn update_agent(
         )));
     };
 
-    sync_agent_config_file_on_disk(&state.data_dir, &saved, state.harness_registry.as_ref())
-        .await
-        .map_err(|err| {
-            Spec002ApiError::internal(format!("Failed to write agent config file: {err}"))
-        })?;
+    if saved.project_id.is_none() {
+        sync_agent_config_file_on_disk(&state.data_dir, &saved, state.harness_registry.as_ref())
+            .await
+            .map_err(|err| {
+                Spec002ApiError::internal(format!("Failed to write agent config file: {err}"))
+            })?;
+    }
 
     Ok(Json(saved))
 }
@@ -1565,11 +1551,13 @@ async fn delete_agent(
         )));
     }
 
-    delete_agent_config_file_on_disk(&state.data_dir, &agent_id)
-        .await
-        .map_err(|err| {
-            Spec002ApiError::internal(format!("Failed to delete agent config file: {err}"))
-        })?;
+    if existing.project_id.is_none() {
+        delete_agent_config_file_on_disk(&state.data_dir, &agent_id)
+            .await
+            .map_err(|err| {
+                Spec002ApiError::internal(format!("Failed to delete agent config file: {err}"))
+            })?;
+    }
 
     Ok(StatusCode::NO_CONTENT)
 }

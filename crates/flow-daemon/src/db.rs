@@ -23,7 +23,8 @@ use crate::error::DaemonError;
 
 const DB_FILENAME: &str = "state.db";
 const DEFAULT_MAX_CONNECTIONS: u32 = 8;
-const WORKSPACE_MAX_CONNECTIONS: u32 = 4;
+const WORKSPACE_MAX_CONNECTIONS: u32 = 2;
+const WORKSPACE_IDLE_TIMEOUT_SECS: u64 = 30;
 const BUSY_TIMEOUT_SECS: u64 = 5;
 const MIGRATION_0002_PROJECTS_AGENTS: &str = include_str!("../migrations/0002_projects_agents.sql");
 const MIGRATION_0003_SESSIONS_TURNS: &str = include_str!("../migrations/0003_sessions_turns.sql");
@@ -144,7 +145,11 @@ pub fn asset_kind_from_str(raw: &str) -> Result<AssetKind, DaemonError> {
     }
 }
 
-async fn connect_wal_pool(db_path: &Path, max_connections: u32) -> Result<SqlitePool, DaemonError> {
+async fn connect_wal_pool(
+    db_path: &Path,
+    max_connections: u32,
+    idle_timeout: Option<Duration>,
+) -> Result<SqlitePool, DaemonError> {
     let options = SqliteConnectOptions::new()
         .filename(db_path)
         .create_if_missing(true)
@@ -154,7 +159,9 @@ async fn connect_wal_pool(db_path: &Path, max_connections: u32) -> Result<Sqlite
         .busy_timeout(Duration::from_secs(BUSY_TIMEOUT_SECS));
 
     Ok(SqlitePoolOptions::new()
+        .min_connections(0)
         .max_connections(max_connections)
+        .idle_timeout(idle_timeout)
         .connect_with(options)
         .await?)
 }
@@ -171,7 +178,8 @@ impl DaemonDb {
     /// migrations (`flows`, `workspaces`, global `agent_profiles`, `agent_ui_metadata`).
     pub async fn connect(data_dir: &Path) -> Result<Self, DaemonError> {
         tokio::fs::create_dir_all(data_dir).await?;
-        let pool = connect_wal_pool(&data_dir.join(DB_FILENAME), DEFAULT_MAX_CONNECTIONS).await?;
+        let pool =
+            connect_wal_pool(&data_dir.join(DB_FILENAME), DEFAULT_MAX_CONNECTIONS, None).await?;
         run_daemon_migrations(&pool).await?;
         Ok(Self { pool })
     }
@@ -276,7 +284,12 @@ impl WorkspaceDb {
         if let Some(parent) = store_db_path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        let pool = connect_wal_pool(store_db_path, WORKSPACE_MAX_CONNECTIONS).await?;
+        let pool = connect_wal_pool(
+            store_db_path,
+            WORKSPACE_MAX_CONNECTIONS,
+            Some(Duration::from_secs(WORKSPACE_IDLE_TIMEOUT_SECS)),
+        )
+        .await?;
         run_workspace_migrations(&pool).await?;
         Ok(Self { pool })
     }

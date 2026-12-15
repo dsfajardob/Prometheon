@@ -1,7 +1,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use flow_contracts::{
@@ -118,6 +121,7 @@ pub struct WorkspaceStore {
     asset_store: Arc<PersistingAssetStore>,
     worktree_driver: Arc<dyn WorktreeDriver>,
     dir_lock: DirectoryLock,
+    leases_pruned: AtomicBool,
 }
 
 impl WorkspaceStore {
@@ -174,9 +178,15 @@ impl WorkspaceStores {
         }
     }
 
-    /// Returns the number of workspace stores currently open in memory.
-    pub async fn cached_count(&self) -> usize {
-        self.stores.read().await.len()
+    /// Evicts any cached [`WorkspaceStore`] for `raw_root`, closing its SQLite pool and releasing
+    /// its `<workspace>/.prometheon/` directory lock without touching files on disk.
+    pub async fn evict(&self, raw_root: &Path) {
+        self.evict_key(raw_root).await;
+        if let Ok(canonical) = tokio::fs::canonicalize(raw_root).await
+            && canonical != raw_root
+        {
+            self.evict_key(&canonical).await;
+        }
     }
 
     async fn evict_key(&self, key: &Path) {
@@ -188,7 +198,7 @@ impl WorkspaceStores {
 
     /// Opens (creating `<workspace>/.prometheon/store.db` if needed) and caches the store for
     /// `raw_root`, acquiring the directory lock on `<workspace>/.prometheon/` and pruning any
-    /// expired worktree leases once on first open.
+    /// expired worktree leases once per store.
     pub async fn open(&self, raw_root: &Path) -> Result<Arc<WorkspaceStore>, DaemonError> {
         let workspace = validate_workspace_dir(raw_root).await?;
         self.open_validated(workspace, true).await
@@ -196,10 +206,11 @@ impl WorkspaceStores {
 
     /// Read-only probe for a known workspace folder:
     /// - Returns [`WorkspaceLookup::Unavailable`] (and evicts any stale cached handle without
-    ///   deleting anything on disk) if `raw_root` is missing, moved, or invalid.
+    ///   deleting anything on disk) if `raw_root` is missing, moved, invalid, locked by another
+    ///   instance, or fails to open.
     /// - Returns [`WorkspaceLookup::Uninitialized`] without creating files if `store.db` does not
     ///   exist yet.
-    /// - Lazily opens and caches the existing `store.db` otherwise.
+    /// - Lazily opens and caches the existing `store.db` otherwise without pruning leases.
     pub async fn lookup(&self, raw_root: &Path) -> Result<WorkspaceLookup, DaemonError> {
         let Ok(workspace) = validate_workspace_dir(raw_root).await else {
             self.evict_key(raw_root).await;
@@ -211,19 +222,30 @@ impl WorkspaceStores {
             return Ok(WorkspaceLookup::Uninitialized(workspace));
         }
 
-        let store = self.open_validated(workspace, false).await?;
-        Ok(WorkspaceLookup::Open(store))
+        let root = workspace.workspace_root.clone();
+        match self.open_validated(workspace, false).await {
+            Ok(store) => Ok(WorkspaceLookup::Open(store)),
+            Err(err) => {
+                tracing::warn!(
+                    workspace = %root.display(),
+                    error = %err,
+                    "failed to open workspace store; marking workspace unavailable"
+                );
+                Ok(WorkspaceLookup::Unavailable)
+            }
+        }
     }
 
     async fn open_validated(
         &self,
         workspace: WorkspacePaths,
-        update_git_exclude: bool,
+        for_write: bool,
     ) -> Result<Arc<WorkspaceStore>, DaemonError> {
         {
             let cache = self.stores.read().await;
             if let Some(existing) = cache.get(&workspace.workspace_root)
                 && store_db_is_regular_file(&workspace).await
+                && (!for_write || existing.leases_pruned.load(Ordering::Acquire))
             {
                 return Ok(Arc::clone(existing));
             }
@@ -232,16 +254,25 @@ impl WorkspaceStores {
         let _guard = self.open_gate.lock().await;
         {
             let cache = self.stores.read().await;
-            if let Some(existing) = cache.get(&workspace.workspace_root) {
-                if store_db_is_regular_file(&workspace).await {
-                    return Ok(Arc::clone(existing));
-                }
+            if let Some(existing) = cache.get(&workspace.workspace_root).cloned() {
                 drop(cache);
+                if store_db_is_regular_file(&workspace).await {
+                    if for_write && !existing.leases_pruned.load(Ordering::Acquire) {
+                        ensure_workspace_git_exclude(&existing.paths.workspace_root).await?;
+                        existing
+                            .worktree_driver
+                            .prune_expired_leases()
+                            .await
+                            .map_err(DaemonError::Contract)?;
+                        existing.leases_pruned.store(true, Ordering::Release);
+                    }
+                    return Ok(existing);
+                }
                 self.evict_key(&workspace.workspace_root).await;
             }
         }
 
-        if update_git_exclude {
+        if for_write {
             ensure_workspace_git_exclude(&workspace.workspace_root).await?;
         }
 
@@ -269,7 +300,7 @@ impl WorkspaceStores {
             ),
         );
 
-        if let Err(err) = worktree_driver.prune_expired_leases().await {
+        if for_write && let Err(err) = worktree_driver.prune_expired_leases().await {
             db.pool().close().await;
             dir_lock.release();
             return Err(DaemonError::Contract(err));
@@ -281,6 +312,7 @@ impl WorkspaceStores {
             asset_store,
             worktree_driver,
             dir_lock,
+            leases_pruned: AtomicBool::new(for_write),
         });
         self.stores
             .write()

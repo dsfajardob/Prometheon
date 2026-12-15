@@ -370,14 +370,11 @@ fn row_to_session(
     row: &SqliteRow,
     project_override: Option<(&ProjectId, &str)>,
 ) -> Result<Session, DaemonError> {
-    let db_project_id: Option<String> = row.try_get("project_id")?;
     let session_json: String = row.try_get("session_json")?;
     let mut session: Session = serde_json::from_str(&session_json)?;
     if let Some((pid, pname)) = project_override {
         session.project_id = Some(pid.clone());
         session.project_name = pname.to_owned();
-    } else {
-        session.project_id = db_project_id.map(ProjectId::new);
     }
     Ok(session)
 }
@@ -389,7 +386,7 @@ impl WorkspaceDb {
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Vec<Session>, DaemonError> {
         let rows = sqlx::query(
-            "SELECT project_id, session_json
+            "SELECT session_json
              FROM sessions
              ORDER BY updated_at_utc_ms DESC, id ASC",
         )
@@ -408,7 +405,7 @@ impl WorkspaceDb {
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Option<Session>, DaemonError> {
         let row = sqlx::query(
-            "SELECT project_id, session_json
+            "SELECT session_json
              FROM sessions
              WHERE id = ?1",
         )
@@ -428,11 +425,10 @@ impl WorkspaceDb {
 
         sqlx::query(
             "INSERT INTO sessions (
-                id, project_id, status, session_json, created_at_utc_ms, updated_at_utc_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                id, status, session_json, created_at_utc_ms, updated_at_utc_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5)",
         )
         .bind(session.id.as_str())
-        .bind(session.project_id.as_ref().map(ProjectId::as_str))
         .bind(session_status_to_str(session.status))
         .bind(&session_json)
         .bind(session.created_at_utc_ms)
@@ -450,13 +446,11 @@ impl WorkspaceDb {
 
         let result = sqlx::query(
             "UPDATE sessions
-             SET project_id = ?1,
-                 status = ?2,
-                 session_json = ?3,
-                 updated_at_utc_ms = ?4
-             WHERE id = ?5",
+             SET status = ?1,
+                 session_json = ?2,
+                 updated_at_utc_ms = ?3
+             WHERE id = ?4",
         )
-        .bind(session.project_id.as_ref().map(ProjectId::as_str))
         .bind(session_status_to_str(session.status))
         .bind(&session_json)
         .bind(session.updated_at_utc_ms)

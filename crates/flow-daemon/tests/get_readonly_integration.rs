@@ -24,12 +24,12 @@ use flow_contracts::{
     AgentProfile, AssetKind, AssetStore, CatalogModel, CheckDirectoryRequest,
     CheckDirectoryResponse, CliProviderDetector, DetectedProvider, FlowGraph, FlowId, FlowNode,
     FlowValue, GitSnapshot, HarnessDefinitionFile, NodeId, NodeKind, NodePosition, Project,
-    ProjectSpecDetail, RunDetailsResponse, RunStatus, Session, StartRunResponse,
+    ProjectSpecDetail, RunDetailsResponse, RunStatus, Session, StartRunResponse, WorkspacePaths,
     default_ports_for_kind,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, agent_configs::agent_config_path, flow_configs::flow_config_path,
-    start_daemon_with_detector,
+    DaemonConfig, PersistingAssetStore, RunningDaemon, WorkspaceDb,
+    agent_configs::agent_config_path, flow_configs::flow_config_path, start_daemon_with_detector,
 };
 use flow_harnesses::HostCliProviderDetector;
 use serde::de::DeserializeOwned;
@@ -70,6 +70,18 @@ fn snapshot_tree(root: &Path) -> TestResult<BTreeMap<PathBuf, (bool, u64, System
     Ok(out)
 }
 
+fn is_workspace_open_handle_sidecar(rel: &Path) -> bool {
+    matches!(
+        rel.to_str(),
+        Some(
+            ".prometheon"
+                | ".prometheon/.writer.lock"
+                | ".prometheon/.writer.lock.owner"
+                | ".prometheon/store.db-shm"
+                | ".prometheon/store.db-wal"
+        )
+    )
+}
 /// Scans every router module in `crates/flow-daemon/src/` so adding a GET route cannot escape this test.
 fn discover_source_get_routes() -> TestResult<BTreeSet<String>> {
     let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -330,20 +342,6 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let asset = daemon
-        .state()
-        .workspaces
-        .open(&project_dir)
-        .await?
-        .asset_store()
-        .put_bytes(
-            b"ok",
-            "a.txt",
-            AssetKind::Text,
-            "text/plain",
-            &NodeId::from("in_1"),
-        )
-        .await?;
     assert!(!data_dir.join("cas").exists());
     let (_, session): (_, Session) = send_json(
         &daemon,
@@ -358,6 +356,39 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         })),
     )
     .await?;
+
+    // Close all cached workspace stores before the GET audit, then seed an asset and an expired
+    // worktree lease offline so the first GET must open an uncached existing store via `lookup()`
+    // and would fail if `lookup()` pruned leases or spawned `git worktree remove`.
+    daemon.state().workspaces.close_all().await;
+    let project_paths = WorkspacePaths::of(&project.root_path);
+    let seed_db = WorkspaceDb::connect(&project_paths.store_db).await?;
+    let asset = PersistingAssetStore::new(&project_paths.assets, seed_db.clone())
+        .put_bytes(
+            b"ok",
+            "a.txt",
+            AssetKind::Text,
+            "text/plain",
+            &NodeId::from("in_1"),
+        )
+        .await?;
+    sqlx::query(
+        "INSERT INTO worktree_leases (
+            id, run_id, node_id, repo_root, worktree_path, pid, created_at_ms, expires_at_ms
+         ) VALUES ('lease_stale', 'run_stale', 'node_stale', ?1, ?2, 999999, 1, 2)",
+    )
+    .bind(project.root_path.to_string_lossy().as_ref())
+    .bind(
+        project_paths
+            .worktrees
+            .join("runs/run_stale/node_stale")
+            .to_string_lossy()
+            .as_ref(),
+    )
+    .execute(seed_db.pool())
+    .await?;
+    seed_db.pool().close().await;
+    drop(seed_db);
 
     // Remove disk config files so GET /config-file proves it renders in memory without writing.
     let _ = tokio::fs::remove_file(agent_config_path(&data_dir, &agent.id)).await;
@@ -548,10 +579,24 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         before_browse,
         "GET touched browse_dir"
     );
+    let after_project: BTreeMap<_, _> = snapshot_tree(&project_dir)?
+        .into_iter()
+        .filter(|(rel, _)| !is_workspace_open_handle_sidecar(rel))
+        .collect();
+    let expected_project: BTreeMap<_, _> = before_project
+        .into_iter()
+        .filter(|(rel, _)| !is_workspace_open_handle_sidecar(rel))
+        .collect();
+    assert_eq!(after_project, expected_project, "GET touched project_dir");
+    let warm_before_project = snapshot_tree(&project_dir)?;
+    for (pattern, uri, expected) in &cases {
+        let (status, _) = send_raw(&daemon, Method::GET, uri, None).await?;
+        assert_eq!(status, *expected, "warm GET {pattern} ({uri})");
+    }
     assert_eq!(
         snapshot_tree(&project_dir)?,
-        before_project,
-        "GET touched project_dir"
+        warm_before_project,
+        "warm GET touched project_dir"
     );
     assert_eq!(
         snapshot_tree(&data_dir)?,

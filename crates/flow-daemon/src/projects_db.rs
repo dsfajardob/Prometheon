@@ -7,14 +7,14 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use flow_contracts::{
     AgentId, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference,
     FlowTemplateId, FolderAccessMode, InvocationBudgets, LinkedFolder, OutputContract,
     ProjectFlowBinding, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
-    ProjectSpecVersion, SpecId, generate_spec_version_id,
+    ProjectSpecVersion, SpecId, generate_spec_version_id, now_utc_ms,
 };
 use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
 use thiserror::Error;
@@ -238,10 +238,9 @@ fn row_to_flow_binding(
 
 fn row_to_agent_profile(
     row: &SqliteRow,
-    project_override: Option<&ProjectId>,
+    project_id: Option<&ProjectId>,
 ) -> Result<AgentProfile, ProjectsDbError> {
     let id: String = row.try_get("id")?;
-    let project_id: Option<String> = row.try_get("project_id")?;
     let name: String = row.try_get("name")?;
     let role: String = row.try_get("role")?;
     let avatar_cas_hash: Option<String> = row.try_get("avatar_cas_hash")?;
@@ -262,9 +261,7 @@ fn row_to_agent_profile(
 
     Ok(AgentProfile {
         id: AgentId::new(id),
-        project_id: project_override
-            .cloned()
-            .or_else(|| project_id.map(ProjectId::new)),
+        project_id: project_id.cloned(),
         name,
         role,
         avatar_cas_hash,
@@ -280,22 +277,31 @@ fn row_to_agent_profile(
 async fn get_agent_in_pool(
     pool: &SqlitePool,
     id: &AgentId,
-    project_override: Option<&ProjectId>,
+    project_id: Option<&ProjectId>,
+    global_only: bool,
 ) -> Result<Option<AgentProfile>, ProjectsDbError> {
-    let row = sqlx::query(
-        "SELECT a.id, a.project_id, a.name, a.role, a.avatar_cas_hash,
+    let sql = if global_only {
+        "SELECT a.id, a.name, a.role, a.avatar_cas_hash,
                 a.runtime_json, a.output_contract_json, a.budgets_json,
                 m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
          FROM agent_profiles AS a
          LEFT JOIN agent_ui_metadata AS m ON m.agent_id = a.id
-         WHERE a.id = ?1",
-    )
-    .bind(id.as_str())
-    .fetch_optional(pool)
-    .await?;
+         WHERE a.id = ?1 AND a.project_id IS NULL"
+    } else {
+        "SELECT a.id, a.name, a.role, a.avatar_cas_hash,
+                a.runtime_json, a.output_contract_json, a.budgets_json,
+                m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
+         FROM agent_profiles AS a
+         LEFT JOIN agent_ui_metadata AS m ON m.agent_id = a.id
+         WHERE a.id = ?1"
+    };
+    let row = sqlx::query(sql)
+        .bind(id.as_str())
+        .fetch_optional(pool)
+        .await?;
 
     match row {
-        Some(ref r) => Ok(Some(row_to_agent_profile(r, project_override)?)),
+        Some(ref r) => Ok(Some(row_to_agent_profile(r, project_id)?)),
         None => Ok(None),
     }
 }
@@ -316,21 +322,20 @@ async fn insert_agent_in_pool(
     let mut tx = pool.begin().await?;
     let sql = if ignore_conflicts {
         "INSERT OR IGNORE INTO agent_profiles (
-            id, project_id, name, role, avatar_cas_hash,
+            id, name, role, avatar_cas_hash,
             runtime_json, output_contract_json, budgets_json,
             created_at_utc_ms, updated_at_utc_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
     } else {
         "INSERT INTO agent_profiles (
-            id, project_id, name, role, avatar_cas_hash,
+            id, name, role, avatar_cas_hash,
             runtime_json, output_contract_json, budgets_json,
             created_at_utc_ms, updated_at_utc_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
     };
 
     let result = sqlx::query(sql)
         .bind(profile.id.as_str())
-        .bind(profile.project_id.as_ref().map(ProjectId::as_str))
         .bind(&profile.name)
         .bind(&profile.role)
         .bind(profile.avatar_cas_hash.as_deref())
@@ -363,6 +368,7 @@ async fn insert_agent_in_pool(
 async fn update_agent_in_pool(
     pool: &SqlitePool,
     profile: &AgentProfile,
+    global_only: bool,
 ) -> Result<Option<AgentProfile>, ProjectsDbError> {
     let runtime_json = serde_json::to_string(&profile.runtime)?;
     let output_contract_json = serde_json::to_string(&profile.output_contract)?;
@@ -373,40 +379,53 @@ async fn update_agent_in_pool(
     };
 
     let mut tx = pool.begin().await?;
-    let existing_created_at: Option<i64> =
-        sqlx::query_scalar("SELECT created_at_utc_ms FROM agent_profiles WHERE id = ?1")
-            .bind(profile.id.as_str())
-            .fetch_optional(&mut *tx)
-            .await?;
+    let select_sql = if global_only {
+        "SELECT created_at_utc_ms FROM agent_profiles WHERE id = ?1 AND project_id IS NULL"
+    } else {
+        "SELECT created_at_utc_ms FROM agent_profiles WHERE id = ?1"
+    };
+    let existing_created_at: Option<i64> = sqlx::query_scalar(select_sql)
+        .bind(profile.id.as_str())
+        .fetch_optional(&mut *tx)
+        .await?;
 
     let Some(created_at_utc_ms) = existing_created_at else {
         return Ok(None);
     };
 
-    sqlx::query(
+    let update_sql = if global_only {
         "UPDATE agent_profiles
-         SET project_id = ?1,
-             name = ?2,
-             role = ?3,
-             avatar_cas_hash = ?4,
-             runtime_json = ?5,
-             output_contract_json = ?6,
-             budgets_json = ?7,
-             updated_at_utc_ms = ?8
-         WHERE id = ?9",
-    )
-    .bind(profile.project_id.as_ref().map(ProjectId::as_str))
-    .bind(&profile.name)
-    .bind(&profile.role)
-    .bind(profile.avatar_cas_hash.as_deref())
-    .bind(&runtime_json)
-    .bind(&output_contract_json)
-    .bind(&budgets_json)
-    .bind(profile.updated_at_utc_ms)
-    .bind(profile.id.as_str())
-    .execute(&mut *tx)
-    .await
-    .map_err(map_agent_write_error)?;
+         SET name = ?1,
+             role = ?2,
+             avatar_cas_hash = ?3,
+             runtime_json = ?4,
+             output_contract_json = ?5,
+             budgets_json = ?6,
+             updated_at_utc_ms = ?7
+         WHERE id = ?8 AND project_id IS NULL"
+    } else {
+        "UPDATE agent_profiles
+         SET name = ?1,
+             role = ?2,
+             avatar_cas_hash = ?3,
+             runtime_json = ?4,
+             output_contract_json = ?5,
+             budgets_json = ?6,
+             updated_at_utc_ms = ?7
+         WHERE id = ?8"
+    };
+    sqlx::query(update_sql)
+        .bind(&profile.name)
+        .bind(&profile.role)
+        .bind(profile.avatar_cas_hash.as_deref())
+        .bind(&runtime_json)
+        .bind(&output_contract_json)
+        .bind(&budgets_json)
+        .bind(profile.updated_at_utc_ms)
+        .bind(profile.id.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(map_agent_write_error)?;
 
     match ui_meta_json {
         Some(ref meta_json) => {
@@ -434,11 +453,17 @@ async fn update_agent_in_pool(
     Ok(Some(updated))
 }
 
-async fn delete_agent_in_pool(pool: &SqlitePool, id: &AgentId) -> Result<bool, ProjectsDbError> {
-    let result = sqlx::query("DELETE FROM agent_profiles WHERE id = ?1")
-        .bind(id.as_str())
-        .execute(pool)
-        .await?;
+async fn delete_agent_in_pool(
+    pool: &SqlitePool,
+    id: &AgentId,
+    global_only: bool,
+) -> Result<bool, ProjectsDbError> {
+    let sql = if global_only {
+        "DELETE FROM agent_profiles WHERE id = ?1 AND project_id IS NULL"
+    } else {
+        "DELETE FROM agent_profiles WHERE id = ?1"
+    };
+    let result = sqlx::query(sql).bind(id.as_str()).execute(pool).await?;
     Ok(result.rows_affected() > 0)
 }
 
@@ -533,6 +558,34 @@ impl DaemonDb {
         Ok(Some(updated))
     }
 
+    /// Ensures `canonical_root` is recorded in the known-workspaces list (`INSERT OR IGNORE`,
+    /// using the folder's name when newly inserted).
+    pub async fn ensure_workspace_registered(
+        &self,
+        canonical_root: &Path,
+    ) -> Result<(), ProjectsDbError> {
+        let name = canonical_root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| canonical_root.to_string_lossy().into_owned());
+        let root_path = canonical_root.to_string_lossy().into_owned();
+        let now = now_utc_ms();
+        let id = ProjectId::generate();
+        sqlx::query(
+            "INSERT OR IGNORE INTO workspaces (id, name, root_path, created_at_utc_ms, updated_at_utc_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(id.as_str())
+        .bind(&name)
+        .bind(&root_path)
+        .bind(now)
+        .bind(now)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
     /// Removes a workspace entry from the list in `{FLOW_DATA_DIR}/state.db` without touching its
     /// folder on disk.
     pub async fn delete_workspace(&self, id: &ProjectId) -> Result<bool, ProjectsDbError> {
@@ -551,7 +604,7 @@ impl DaemonDb {
         _project_id: Option<&ProjectId>,
     ) -> Result<Vec<AgentProfile>, ProjectsDbError> {
         let rows = sqlx::query(
-            "SELECT a.id, a.project_id, a.name, a.role, a.avatar_cas_hash,
+            "SELECT a.id, a.name, a.role, a.avatar_cas_hash,
                     a.runtime_json, a.output_contract_json, a.budgets_json,
                     m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
              FROM agent_profiles AS a
@@ -566,7 +619,7 @@ impl DaemonDb {
     }
 
     pub async fn get_agent(&self, id: &AgentId) -> Result<Option<AgentProfile>, ProjectsDbError> {
-        get_agent_in_pool(self.pool(), id, None).await
+        get_agent_in_pool(self.pool(), id, None, true).await
     }
 
     pub async fn create_agent(
@@ -588,11 +641,11 @@ impl DaemonDb {
         &self,
         profile: &AgentProfile,
     ) -> Result<Option<AgentProfile>, ProjectsDbError> {
-        update_agent_in_pool(self.pool(), profile).await
+        update_agent_in_pool(self.pool(), profile, true).await
     }
 
     pub async fn delete_agent(&self, id: &AgentId) -> Result<bool, ProjectsDbError> {
-        delete_agent_in_pool(self.pool(), id).await
+        delete_agent_in_pool(self.pool(), id, true).await
     }
 }
 
@@ -728,11 +781,10 @@ impl WorkspaceDb {
 
         sqlx::query(
             "INSERT INTO project_specs (
-                id, project_id, title, status, current_version, created_at_utc_ms, updated_at_utc_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                id, title, status, current_version, created_at_utc_ms, updated_at_utc_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )
         .bind(summary.id.as_str())
-        .bind(summary.project_id.as_str())
         .bind(&summary.title)
         .bind(project_spec_status_to_str(summary.status))
         .bind(i64::from(summary.current_version))
@@ -981,7 +1033,7 @@ impl WorkspaceDb {
         project_id: &ProjectId,
     ) -> Result<Vec<AgentProfile>, ProjectsDbError> {
         let rows = sqlx::query(
-            "SELECT a.id, a.project_id, a.name, a.role, a.avatar_cas_hash,
+            "SELECT a.id, a.name, a.role, a.avatar_cas_hash,
                     a.runtime_json, a.output_contract_json, a.budgets_json,
                     m.ui_meta_json, a.created_at_utc_ms, a.updated_at_utc_ms
              FROM agent_profiles AS a
@@ -1001,7 +1053,7 @@ impl WorkspaceDb {
         id: &AgentId,
         project_id: &ProjectId,
     ) -> Result<Option<AgentProfile>, ProjectsDbError> {
-        get_agent_in_pool(self.pool(), id, Some(project_id)).await
+        get_agent_in_pool(self.pool(), id, Some(project_id), false).await
     }
 
     pub async fn create_agent(
@@ -1016,11 +1068,11 @@ impl WorkspaceDb {
         &self,
         profile: &AgentProfile,
     ) -> Result<Option<AgentProfile>, ProjectsDbError> {
-        update_agent_in_pool(self.pool(), profile).await
+        update_agent_in_pool(self.pool(), profile, false).await
     }
 
     pub async fn delete_agent(&self, id: &AgentId) -> Result<bool, ProjectsDbError> {
-        delete_agent_in_pool(self.pool(), id).await
+        delete_agent_in_pool(self.pool(), id, false).await
     }
 }
 
@@ -1202,6 +1254,22 @@ mod tests {
                 .await,
             Err(ProjectsDbError::DuplicateAgentName)
         ));
+
+        // Legacy upgraded state.db row with non-null project_id must not come back as a global agent.
+        sqlx::query(
+            "INSERT INTO agent_profiles (
+                id, project_id, name, role, avatar_cas_hash,
+                runtime_json, output_contract_json, budgets_json,
+                created_at_utc_ms, updated_at_utc_ms
+             ) VALUES ('agt_legacy_scoped', 'prj_old', 'Legacy Scoped', 'Dev', NULL, ?1, ?2, ?3, 1, 1)",
+        )
+        .bind(serde_json::to_string(&global_dev.runtime)?)
+        .bind(serde_json::to_string(&global_dev.output_contract)?)
+        .bind(serde_json::to_string(&global_dev.budgets)?)
+        .execute(db.pool())
+        .await?;
+        assert_eq!(db.get_agent(&AgentId::new("agt_legacy_scoped")).await?, None);
+        assert_eq!(db.list_agents(None).await?.len(), 1);
 
         let proj_dev = sample_agent("Backend Dev", Some(w2.id.clone()), 2_200)?;
         ws_db.create_agent(&proj_dev).await?;
