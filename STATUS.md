@@ -1,13 +1,13 @@
 # STATUS
 
-Updated 2026-12-15 17:30. The only live status file (keep under 5 KB). Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges).
+Updated 2026-12-15 17:50. The only live status file (keep under 5 KB). Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges).
 
 ## Resume here
 Checkout: `epic/EPC-001-workers`. E00 is closed. The pilot (Phase 1) has started.
-1. WORKER-01 and WORKER-02 are merged into `feature/EPC-001-WORKER` (each: one round, Opus review; WORKER-02's one must-fix was a 10-line direct edit). No worktree is open.
-2. **WORKER-04** (new row): split `packages/nodes/src/AgentProfileForm.tsx` (3308 lines) into `agentForm/` sections, no behavior change. Dispatch: `dispatch.sh WORKER-04`. Review by the full UI test run staying green with no test edited, plus a look at the diff stat.
-3. **WORKER-03** (UI) after it: new files for what it adds (`packages/domain/src/settingsApiClient.ts`, section components, `RuntimeSettingsDrawer.tsx`); only targeted edits in `AgentsTab.tsx` (2005 lines) and `spec002ApiClient.ts` (969). Then the feature closes: one cleanup task (list below), full gate, one Opus pass with screenshots, merge into the epic.
-4. After three `neon:high` tasks and their fix rounds: write the projection (points per task by tier against points available per week) and decide whether to scale. Stop and write why if a task costs more than 0.5 weekly points.
+1. WORKER-01, WORKER-02 and WORKER-04 (the form split: `AgentProfileForm.tsx` 3308 -> 644 lines, 12 section files, no test edited) are merged into `feature/EPC-001-WORKER`.
+2. **WORKER-03** (UI; `neon:high`; dispatched 17:45; notes `briefs/WORKER-03.notes.txt`): when it returns, `gate.sh .worktrees/WORKER-03 --fast --task WORKER-03`, look at the diff, merge into the feature branch (no Opus per task: it changes no core type).
+3. Close the feature: add and dispatch one cleanup row (list below); `gate.sh <feature checkout> --rust`; capture with a driver that opens the agent form and the settings drawer; ONE Opus pass over `git diff epic/EPC-001-workers...feature/EPC-001-WORKER` with the screenshots and `DESIGN.md`; merge into the epic.
+4. Next feature by dependency: VERSIONS-01, TRIAL-01, LIBRARY-01 (contracts; rows still name data-folder storage: rewrite each row from the §5.1 rulings before its dispatch).
 
 ## Tracker
 - **E00 foundation: done** (39 tasks; full gate exit 0 at `2ea89d6`; `docs/plan/E00-VERIFICATION.md`). Ready for the user's merge to `main`.
@@ -27,7 +27,8 @@ Checkout: `epic/EPC-001-workers`. E00 is closed. The pilot (Phase 1) has started
 | 12-15 17:20 | 24-25% / 72% | Whole session so far (3 explorations, 2 fix rounds, 2 `neon:high` tasks): at most 1 point. |
 
 - Fix rounds: fresh = 108 k tokens (FND-97); resumed = 1.27 M tokens and 29 M cached (FND-96). **Always `dispatch.sh <task> --fresh --note …`.**
-- E00 baseline: about 1.25 weekly points per task. **Pilot so far:** WORKER-01 (`neon:high`, contract): 144 k tokens plus 1.65 M cached, 462 s, one round, weekly meter unchanged at 24% (below its 1-point resolution); its Opus review took 70 k tokens. WORKER-02 (`neon:high`, daemon): 236 k tokens plus 3.8 M cached, 651 s, one round, meter at 24-25%; Opus review 87 k. Two tasks, two fix rounds and three explorations together: at most 1 weekly point, so a task costs at most about 0.25 points (baseline 1.25).
+- E00 baseline: about 1.25 weekly points per task. **Pilot (12-15):** three `neon:high` tasks in one round each (144 k, 236 k and 292 k tokens; 1.6 M to 3.8 M cached; 8 to 11 minutes), one fresh `neon:medium` fix round (108 k), four `neon:low` explorations (74 k to 354 k): the weekly meter moved by at most 1 point in all, so a task costs at most about 0.2 points: more than 80% cheaper. Carbon is not measured yet (first Carbon task: LIBRARY-05).
+- **Projection:** 527 tasks plus about 60 splits, cleanups and explorations and about 150 fix rounds, at 0.1 to 0.25 points each: 60 to 150 weekly points, that is 1 to 2 weekly windows (85 usable points each above the 15% floor), 5 to 11 dispatch days at the 14-point daily cap. The Claude side (orchestration and Opus reviews, 70 k to 90 k Opus tokens per reviewed task) is now the tighter limit. **Decision: scale**, in the dependency and tier order of plan §7.2, within the caps.
 
 ## For the user (nothing here blocks the next step)
 - The flash-tier stand-in (`gemini-4-neon:low`) and the EPC-001 storage rulings above are my decisions; overturn any of them and I rework the rows.
