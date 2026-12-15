@@ -1,22 +1,77 @@
-use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
 
-use async_trait::async_trait;
 use flow_contracts::{
-    AgentId, CliHarnessBackend, CliProviderId, ContractError, ContractResult, EffortLevel,
-    ExecuteHarnessCommandResponse, HarnessClassDescriptor, HarnessCommandSpec, now_utc_ms,
+    AgentId, AgentInvocation, CliHarnessBackend, CliProviderId, ContractError, ContractResult,
+    ConversationMode, EffortLevel, ExecuteHarnessCommandResponse, HarnessClassDescriptor,
+    HarnessCommandSpec, ToolPermissions, now_utc_ms,
 };
 use tokio::{io::AsyncReadExt, process::Command};
 
 use crate::{
     platform::{ProcessTreeGuard, configure_process_group},
-    provider_detect::{build_cli_invocation_args, extract_version_line},
+    provider_detect::extract_version_line,
 };
+
+pub mod antigravity;
+pub mod claude;
+pub mod codex;
+pub mod hermes;
+pub mod opencode;
+pub mod pi;
+
+pub use antigravity::AntigravityHarness;
+pub use claude::ClaudeCodeHarness;
+pub use codex::CodexHarness;
+pub use hermes::HermesHarness;
+pub use opencode::OpenCodeHarness;
+pub use pi::PiHarness;
 
 const COMMAND_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
 const MAX_PROBE_OUTPUT_BYTES: usize = 8 * 1024;
 const POST_KILL_REAP_TIMEOUT: Duration = Duration::from_millis(100);
 
-fn command_spec(
+pub(crate) const fn effort_cli_value(effort: EffortLevel) -> &'static str {
+    match effort {
+        EffortLevel::Low => "low",
+        EffortLevel::Medium => "medium",
+        EffortLevel::High => "high",
+        EffortLevel::Max => "max",
+    }
+}
+
+pub(crate) fn legacy_invocation(
+    model: &str,
+    effort: Option<EffortLevel>,
+    system_prompt: &str,
+    rendered_main_prompt: &str,
+) -> AgentInvocation {
+    AgentInvocation {
+        model: Some(model.to_owned()),
+        effort,
+        system_prompt: system_prompt.to_owned(),
+        prompt: rendered_main_prompt.to_owned(),
+        conversation: ConversationMode::Fresh,
+        permissions: ToolPermissions {
+            read: false,
+            edit: false,
+            shell: false,
+            web: false,
+            library_item_ids: Vec::new(),
+        },
+        working_dir: PathBuf::new(),
+        extra_dirs: Vec::new(),
+        mcp_servers: Vec::new(),
+        scratch_dir: PathBuf::new(),
+        extra_args: Vec::new(),
+    }
+}
+
+pub(crate) fn command_spec(
     command: &str,
     label: &str,
     description: &str,
@@ -131,7 +186,10 @@ fn format_command_report(
     let binary_line = match (resolved_binary, detected_version) {
         (Some(path), Some(ver)) => format!("{} (version: {ver})", path.display()),
         (Some(path), None) => format!("{} (offline probe fallback)", path.display()),
-        (None, _) => format!("{} (not installed on PATH — preview mode)", backend.binary_name()),
+        (None, _) => format!(
+            "{} (not installed on PATH — preview mode)",
+            backend.binary_name()
+        ),
     };
 
     let extra_display = extra_args
@@ -183,8 +241,7 @@ fn format_command_report(
                 .to_owned()
         }
         "/approvals" => {
-            "Sandbox & approval policy preview: host-native worktree isolation active."
-                .to_owned()
+            "Sandbox & approval policy preview: host-native worktree isolation active.".to_owned()
         }
         "/model" | "/models" => {
             "Model catalog selection uses host subscription models declared in the agent config."
@@ -214,7 +271,7 @@ fn format_command_report(
     )
 }
 
-async fn execute_backend_command(
+pub(crate) async fn execute_backend_command(
     backend: &dyn CliHarnessBackend,
     agent_id: &AgentId,
     command: &str,
@@ -270,595 +327,6 @@ async fn execute_backend_command(
         stdout,
         executed_at_utc_ms: now_utc_ms(),
     })
-}
-
-/// Concrete `CliHarnessBackend` implementation for Antigravity (`agy`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AntigravityHarness;
-
-#[async_trait]
-impl CliHarnessBackend for AntigravityHarness {
-    fn provider_id(&self) -> CliProviderId {
-        CliProviderId::Antigravity
-    }
-
-    fn class_name(&self) -> &'static str {
-        "AntigravityHarness"
-    }
-
-    fn display_name(&self) -> &'static str {
-        CliProviderId::Antigravity.display_name()
-    }
-
-    fn binary_name(&self) -> &'static str {
-        CliProviderId::Antigravity.binary_name()
-    }
-
-    fn capabilities(&self) -> Vec<String> {
-        vec![
-            "raw-cli".to_owned(),
-            "slash-commands".to_owned(),
-            "nano-banana".to_owned(),
-            "worktree-aware".to_owned(),
-            "subagents".to_owned(),
-        ]
-    }
-
-    fn supported_commands(&self) -> Vec<HarnessCommandSpec> {
-        vec![
-            command_spec(
-                "/status",
-                "Session & Quota Status",
-                "Inspect active Antigravity workspace, model, and subscription status",
-                "agy status",
-                true,
-            ),
-            command_spec(
-                "/usage",
-                "Usage & Rolling Windows",
-                "Show 5h and weekly token/quota usage windows",
-                "agy usage",
-                true,
-            ),
-            command_spec(
-                "/nano-banana",
-                "Nano Banana Asset Gen",
-                "Generate or edit visual assets via Nano Banana",
-                "agy --skill image-generator",
-                true,
-            ),
-            command_spec(
-                "/compact",
-                "Compact Context",
-                "Summarize and compact active conversation context",
-                "agy compact",
-                true,
-            ),
-            command_spec(
-                "/plan",
-                "Step-by-Step Plan",
-                "Draft an execution plan before modifying files",
-                "agy plan",
-                true,
-            ),
-            command_spec(
-                "/boost",
-                "Deep Review Boost",
-                "Multi-perspective architectural analysis and verification",
-                "agy boost",
-                true,
-            ),
-        ]
-    }
-
-    fn build_agent_invocation_args(
-        &self,
-        model: &str,
-        effort: Option<EffortLevel>,
-        system_prompt: &str,
-        rendered_main_prompt: &str,
-        _capabilities: &[String],
-    ) -> Vec<String> {
-        build_cli_invocation_args(
-            self.provider_id(),
-            model,
-            effort,
-            system_prompt,
-            rendered_main_prompt,
-        )
-    }
-
-    async fn execute_personalized_command(
-        &self,
-        agent_id: &AgentId,
-        command: &str,
-        extra_args: Option<&str>,
-        resolved_binary: Option<&Path>,
-    ) -> ContractResult<ExecuteHarnessCommandResponse> {
-        execute_backend_command(self, agent_id, command, extra_args, resolved_binary).await
-    }
-}
-
-/// Concrete `CliHarnessBackend` implementation for Claude Code (`claude`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ClaudeCodeHarness;
-
-#[async_trait]
-impl CliHarnessBackend for ClaudeCodeHarness {
-    fn provider_id(&self) -> CliProviderId {
-        CliProviderId::ClaudeCode
-    }
-
-    fn class_name(&self) -> &'static str {
-        "ClaudeCodeHarness"
-    }
-
-    fn display_name(&self) -> &'static str {
-        CliProviderId::ClaudeCode.display_name()
-    }
-
-    fn binary_name(&self) -> &'static str {
-        CliProviderId::ClaudeCode.binary_name()
-    }
-
-    fn capabilities(&self) -> Vec<String> {
-        vec![
-            "raw-cli".to_owned(),
-            "slash-commands".to_owned(),
-            "mcp".to_owned(),
-            "worktree-aware".to_owned(),
-        ]
-    }
-
-    fn supported_commands(&self) -> Vec<HarnessCommandSpec> {
-        vec![
-            command_spec(
-                "/status",
-                "Session & Auth Status",
-                "Inspect active Claude Code session, model, and subscription status",
-                "claude status",
-                true,
-            ),
-            command_spec(
-                "/usage",
-                "Usage & Rate Windows",
-                "Show current Claude subscription usage and rolling limits",
-                "claude usage",
-                true,
-            ),
-            command_spec(
-                "/cost",
-                "Session Token Cost",
-                "Display token usage breakdown for the active session",
-                "claude cost",
-                true,
-            ),
-            command_spec(
-                "/doctor",
-                "Environment Doctor",
-                "Run Claude Code host environment and CLI health diagnostics",
-                "claude doctor",
-                true,
-            ),
-            command_spec(
-                "/compact",
-                "Compact Context",
-                "Summarize and compact the active conversation window",
-                "claude compact",
-                true,
-            ),
-            command_spec(
-                "/mcp",
-                "MCP Servers",
-                "Inspect connected Model Context Protocol servers",
-                "claude mcp list",
-                true,
-            ),
-        ]
-    }
-
-    fn build_agent_invocation_args(
-        &self,
-        model: &str,
-        effort: Option<EffortLevel>,
-        system_prompt: &str,
-        rendered_main_prompt: &str,
-        _capabilities: &[String],
-    ) -> Vec<String> {
-        build_cli_invocation_args(
-            self.provider_id(),
-            model,
-            effort,
-            system_prompt,
-            rendered_main_prompt,
-        )
-    }
-
-    async fn execute_personalized_command(
-        &self,
-        agent_id: &AgentId,
-        command: &str,
-        extra_args: Option<&str>,
-        resolved_binary: Option<&Path>,
-    ) -> ContractResult<ExecuteHarnessCommandResponse> {
-        execute_backend_command(self, agent_id, command, extra_args, resolved_binary).await
-    }
-}
-
-/// Concrete `CliHarnessBackend` implementation for Codex (`codex`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CodexHarness;
-
-#[async_trait]
-impl CliHarnessBackend for CodexHarness {
-    fn provider_id(&self) -> CliProviderId {
-        CliProviderId::Codex
-    }
-
-    fn class_name(&self) -> &'static str {
-        "CodexHarness"
-    }
-
-    fn display_name(&self) -> &'static str {
-        CliProviderId::Codex.display_name()
-    }
-
-    fn binary_name(&self) -> &'static str {
-        CliProviderId::Codex.binary_name()
-    }
-
-    fn capabilities(&self) -> Vec<String> {
-        vec![
-            "raw-cli".to_owned(),
-            "slash-commands".to_owned(),
-            "sandbox-exec".to_owned(),
-            "worktree-aware".to_owned(),
-        ]
-    }
-
-    fn supported_commands(&self) -> Vec<HarnessCommandSpec> {
-        vec![
-            command_spec(
-                "/status",
-                "Codex Status",
-                "Inspect active Codex model, reasoning effort, and session state",
-                "codex status",
-                true,
-            ),
-            command_spec(
-                "/usage",
-                "Usage & Quota",
-                "Show Codex CLI usage and subscription quota status",
-                "codex usage",
-                true,
-            ),
-            command_spec(
-                "/diff",
-                "Worktree Diff",
-                "Inspect pending git worktree diff produced by Codex",
-                "codex diff",
-                true,
-            ),
-            command_spec(
-                "/approvals",
-                "Approval Policy",
-                "Inspect Codex sandbox execution and approval posture",
-                "codex approvals",
-                true,
-            ),
-            command_spec(
-                "/compact",
-                "Compact Context",
-                "Summarize active Codex thread history",
-                "codex compact",
-                true,
-            ),
-        ]
-    }
-
-    fn build_agent_invocation_args(
-        &self,
-        model: &str,
-        effort: Option<EffortLevel>,
-        system_prompt: &str,
-        rendered_main_prompt: &str,
-        _capabilities: &[String],
-    ) -> Vec<String> {
-        build_cli_invocation_args(
-            self.provider_id(),
-            model,
-            effort,
-            system_prompt,
-            rendered_main_prompt,
-        )
-    }
-
-    async fn execute_personalized_command(
-        &self,
-        agent_id: &AgentId,
-        command: &str,
-        extra_args: Option<&str>,
-        resolved_binary: Option<&Path>,
-    ) -> ContractResult<ExecuteHarnessCommandResponse> {
-        execute_backend_command(self, agent_id, command, extra_args, resolved_binary).await
-    }
-}
-
-/// Concrete `CliHarnessBackend` implementation for Pi (`pi`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PiHarness;
-
-#[async_trait]
-impl CliHarnessBackend for PiHarness {
-    fn provider_id(&self) -> CliProviderId {
-        CliProviderId::Pi
-    }
-
-    fn class_name(&self) -> &'static str {
-        "PiHarness"
-    }
-
-    fn display_name(&self) -> &'static str {
-        CliProviderId::Pi.display_name()
-    }
-
-    fn binary_name(&self) -> &'static str {
-        CliProviderId::Pi.binary_name()
-    }
-
-    fn capabilities(&self) -> Vec<String> {
-        vec![
-            "raw-cli".to_owned(),
-            "slash-commands".to_owned(),
-            "minimal-agent".to_owned(),
-        ]
-    }
-
-    fn supported_commands(&self) -> Vec<HarnessCommandSpec> {
-        vec![
-            command_spec(
-                "/status",
-                "Pi Session Status",
-                "Inspect active Pi minimal-agent session and model",
-                "pi status",
-                true,
-            ),
-            command_spec(
-                "/usage",
-                "Usage & Tokens",
-                "Show Pi token usage and quota state",
-                "pi usage",
-                true,
-            ),
-            command_spec(
-                "/model",
-                "Select Model",
-                "Inspect or switch the active Pi model configuration",
-                "pi model",
-                true,
-            ),
-            command_spec(
-                "/session",
-                "Session Info",
-                "Show active Pi session metadata and checkpoint status",
-                "pi session",
-                true,
-            ),
-            command_spec(
-                "/tree",
-                "Session Tree",
-                "Inspect Pi conversation branching tree",
-                "pi tree",
-                true,
-            ),
-        ]
-    }
-
-    fn build_agent_invocation_args(
-        &self,
-        model: &str,
-        effort: Option<EffortLevel>,
-        system_prompt: &str,
-        rendered_main_prompt: &str,
-        _capabilities: &[String],
-    ) -> Vec<String> {
-        build_cli_invocation_args(
-            self.provider_id(),
-            model,
-            effort,
-            system_prompt,
-            rendered_main_prompt,
-        )
-    }
-
-    async fn execute_personalized_command(
-        &self,
-        agent_id: &AgentId,
-        command: &str,
-        extra_args: Option<&str>,
-        resolved_binary: Option<&Path>,
-    ) -> ContractResult<ExecuteHarnessCommandResponse> {
-        execute_backend_command(self, agent_id, command, extra_args, resolved_binary).await
-    }
-}
-
-/// Concrete `CliHarnessBackend` implementation for OpenCode (`opencode`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct OpenCodeHarness;
-
-#[async_trait]
-impl CliHarnessBackend for OpenCodeHarness {
-    fn provider_id(&self) -> CliProviderId {
-        CliProviderId::OpenCode
-    }
-
-    fn class_name(&self) -> &'static str {
-        "OpenCodeHarness"
-    }
-
-    fn display_name(&self) -> &'static str {
-        CliProviderId::OpenCode.display_name()
-    }
-
-    fn binary_name(&self) -> &'static str {
-        CliProviderId::OpenCode.binary_name()
-    }
-
-    fn capabilities(&self) -> Vec<String> {
-        vec![
-            "raw-cli".to_owned(),
-            "slash-commands".to_owned(),
-            "local-models".to_owned(),
-            "sessions".to_owned(),
-        ]
-    }
-
-    fn supported_commands(&self) -> Vec<HarnessCommandSpec> {
-        vec![
-            command_spec(
-                "/status",
-                "OpenCode Status",
-                "Inspect active OpenCode session and local model runtime",
-                "opencode status",
-                true,
-            ),
-            command_spec(
-                "/usage",
-                "Usage & Tokens",
-                "Show OpenCode token consumption and quota windows",
-                "opencode usage",
-                true,
-            ),
-            command_spec(
-                "/models",
-                "Available Models",
-                "List OpenCode local and host-configured models",
-                "opencode models",
-                true,
-            ),
-            command_spec(
-                "/sessions",
-                "List Sessions",
-                "Inspect stored OpenCode sessions",
-                "opencode sessions",
-                true,
-            ),
-            command_spec(
-                "/share",
-                "Export Session",
-                "Preview or export local OpenCode session summary",
-                "opencode share",
-                true,
-            ),
-        ]
-    }
-
-    fn build_agent_invocation_args(
-        &self,
-        model: &str,
-        effort: Option<EffortLevel>,
-        system_prompt: &str,
-        rendered_main_prompt: &str,
-        _capabilities: &[String],
-    ) -> Vec<String> {
-        build_cli_invocation_args(
-            self.provider_id(),
-            model,
-            effort,
-            system_prompt,
-            rendered_main_prompt,
-        )
-    }
-
-    async fn execute_personalized_command(
-        &self,
-        agent_id: &AgentId,
-        command: &str,
-        extra_args: Option<&str>,
-        resolved_binary: Option<&Path>,
-    ) -> ContractResult<ExecuteHarnessCommandResponse> {
-        execute_backend_command(self, agent_id, command, extra_args, resolved_binary).await
-    }
-}
-
-/// Concrete `CliHarnessBackend` implementation for Hermes (`hermes`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HermesHarness;
-
-#[async_trait]
-impl CliHarnessBackend for HermesHarness {
-    fn provider_id(&self) -> CliProviderId {
-        CliProviderId::Hermes
-    }
-
-    fn class_name(&self) -> &'static str {
-        "HermesHarness"
-    }
-
-    fn display_name(&self) -> &'static str {
-        CliProviderId::Hermes.display_name()
-    }
-
-    fn binary_name(&self) -> &'static str {
-        CliProviderId::Hermes.binary_name()
-    }
-
-    fn capabilities(&self) -> Vec<String> {
-        vec!["raw-cli".to_owned(), "slash-commands".to_owned()]
-    }
-
-    fn supported_commands(&self) -> Vec<HarnessCommandSpec> {
-        vec![
-            command_spec(
-                "/status",
-                "Hermes Status",
-                "Inspect active Hermes session and model configuration",
-                "hermes status",
-                true,
-            ),
-            command_spec(
-                "/usage",
-                "Usage & Quota",
-                "Show Hermes token usage and rate limits",
-                "hermes usage",
-                true,
-            ),
-            command_spec(
-                "/doctor",
-                "Hermes Doctor",
-                "Check Hermes host binary and workspace prerequisites",
-                "hermes doctor",
-                true,
-            ),
-        ]
-    }
-
-    fn build_agent_invocation_args(
-        &self,
-        model: &str,
-        effort: Option<EffortLevel>,
-        system_prompt: &str,
-        rendered_main_prompt: &str,
-        _capabilities: &[String],
-    ) -> Vec<String> {
-        build_cli_invocation_args(
-            self.provider_id(),
-            model,
-            effort,
-            system_prompt,
-            rendered_main_prompt,
-        )
-    }
-
-    async fn execute_personalized_command(
-        &self,
-        agent_id: &AgentId,
-        command: &str,
-        extra_args: Option<&str>,
-        resolved_binary: Option<&Path>,
-    ) -> ContractResult<ExecuteHarnessCommandResponse> {
-        execute_backend_command(self, agent_id, command, extra_args, resolved_binary).await
-    }
 }
 
 /// Returns the concrete [`CliHarnessBackend`] implementation for `provider`.
@@ -925,6 +393,66 @@ mod tests {
                     .iter()
                     .any(|cmd| cmd.command == "/usage")
             );
+        }
+    }
+
+    #[test]
+    fn all_harness_classes_build_credential_free_invocations_and_match_legacy_wrapper() {
+        for backend in all_harness_backends() {
+            let invocation = legacy_invocation(
+                "custom-model-1",
+                Some(EffortLevel::High),
+                "Follow strict typing.",
+                "Implement feature X.",
+            );
+            let cmd = backend.build_invocation(&invocation);
+
+            assert_eq!(cmd.program, backend.binary_name());
+            assert!(
+                cmd.args.iter().any(|arg| arg == "custom-model-1"),
+                "model missing for {}: {:?}",
+                backend.class_name(),
+                cmd.args
+            );
+            assert!(
+                cmd.args.iter().any(|arg| arg.contains("high")),
+                "effort missing for {}: {:?}",
+                backend.class_name(),
+                cmd.args
+            );
+            assert!(
+                cmd.args
+                    .iter()
+                    .any(|arg| arg.contains("Follow strict typing.")),
+                "system prompt missing for {}: {:?}",
+                backend.class_name(),
+                cmd.args
+            );
+            assert!(
+                cmd.args
+                    .iter()
+                    .any(|arg| arg.contains("Implement feature X.")),
+                "main prompt missing for {}: {:?}",
+                backend.class_name(),
+                cmd.args
+            );
+
+            for forbidden in ["--api-key", "--token", "API_KEY", "SECRET", "Bearer"] {
+                assert!(
+                    !cmd.args.iter().any(|arg| arg.contains(forbidden)),
+                    "credential flag '{forbidden}' must never appear in args for {}",
+                    backend.class_name()
+                );
+            }
+
+            let legacy_args = backend.build_agent_invocation_args(
+                "custom-model-1",
+                Some(EffortLevel::High),
+                "Follow strict typing.",
+                "Implement feature X.",
+                &[],
+            );
+            assert_eq!(legacy_args, cmd.args);
         }
     }
 

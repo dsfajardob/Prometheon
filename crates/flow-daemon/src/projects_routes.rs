@@ -14,9 +14,9 @@ use axum::{
     routing::{get, post, put},
 };
 use flow_contracts::{
-    AgentId, AgentProfile, AgentRuntimeConfig, CopySpecToProjectRequest,
-    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider,
+    AgentId, AgentInvocation, AgentProfile, AgentRuntimeConfig, ConversationMode,
+    CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
+    CreateProjectRequest, CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider,
     FLOW_TEMPLATE_SINGLE_AGENT, FLOW_TEMPLATE_SOFTWARE_TEAM, FieldValidationError, FlowTemplate,
     FlowTemplateId, FolderAccessMode, LinkedFolder, OutputKind, Project, ProjectFlowBinding,
     ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
@@ -29,7 +29,7 @@ use flow_engine::{
     build_single_agent_flow_graph, compose_system_prompt, evaluate_flow_binding,
     render_agent_main_prompt, validate_agent_profile_fields, validate_asset_output_subdir,
 };
-use flow_harnesses::build_cli_invocation_args;
+use flow_harnesses::harness_backend_for;
 use serde::Deserialize;
 
 use crate::{
@@ -842,15 +842,22 @@ async fn run_project_flow(
         ));
     };
 
-    let (provider, model, effort, system_prompt, main_prompt) = match &worker_agent.runtime {
+    let (provider, model, effort, system_prompt, main_prompt, tools) = match &worker_agent.runtime {
         AgentRuntimeConfig::CliHarness {
             provider,
             model,
             effort,
             system_prompt,
             main_prompt,
-            tools: _,
-        } => (*provider, model.as_str(), *effort, system_prompt.as_str(), main_prompt.as_str()),
+            tools,
+        } => (
+            *provider,
+            model.as_str(),
+            *effort,
+            system_prompt.as_str(),
+            main_prompt.as_str(),
+            tools,
+        ),
         AgentRuntimeConfig::CustomProgram { .. } => {
             return Err(Spec002ApiError::unprocessable(
                 "CustomProgram execution arrives in SPEC-003",
@@ -863,6 +870,7 @@ async fn run_project_flow(
         }
     };
 
+    let harness = harness_backend_for(provider);
     let Some(resolved_cli_path) = detected_providers
         .iter()
         .find(|p| p.id == provider && p.installed)
@@ -876,8 +884,8 @@ async fn run_project_flow(
                 message: format!(
                     "Agent '{}' requires CLI provider '{}' ({}) which is not installed",
                     worker_agent.name,
-                    provider.display_name(),
-                    provider.binary_name()
+                    harness.display_name(),
+                    harness.binary_name()
                 ),
             }],
         ));
@@ -904,23 +912,32 @@ async fn run_project_flow(
         effective_brief.trim()
     };
 
-    let cli_args = build_cli_invocation_args(
-        provider,
-        model,
+    let trimmed_model = model.trim();
+    let invocation = AgentInvocation {
+        model: (!trimmed_model.is_empty()).then(|| trimmed_model.to_owned()),
         effort,
-        &composed_system.rendered,
-        task_prompt,
-    );
+        system_prompt: composed_system.rendered,
+        prompt: task_prompt.to_owned(),
+        conversation: ConversationMode::Fresh,
+        permissions: tools.clone(),
+        working_dir: project.root_path.clone(),
+        extra_dirs: Vec::new(),
+        mcp_servers: Vec::new(),
+        scratch_dir: PathBuf::new(),
+        extra_args: Vec::new(),
+    };
+    let command_line = harness.build_invocation(&invocation);
 
     let flow_graph = build_single_agent_flow_graph(
         &project,
         worker_agent,
         &effective_brief,
         &resolved_cli_bin,
-        cli_args,
+        command_line.args,
     );
 
-    let target_workdir = resolve_target_workdir(&project, worker_agent.output_contract.kind()).await?;
+    let target_workdir =
+        resolve_target_workdir(&project, worker_agent.output_contract.kind()).await?;
     let inspected_workdir = inspect_folder(&target_workdir).await.map_err(|err| {
         Spec002ApiError::unprocessable("Project output folder is unavailable", vec![err])
     })?;

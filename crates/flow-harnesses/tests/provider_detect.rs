@@ -6,19 +6,18 @@
 )]
 
 use std::{
-    collections::BTreeMap,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use flow_contracts::{
-    ALL_CLI_PROVIDERS, CliProviderDetector, CliProviderId, DetectedProvider, EffortLevel,
-    HarnessAdapter, HarnessRequest, NodeId, QuotaStatus, RawLogChunk, RunId, TokenUsage,
-    static_catalog_models,
+    ALL_CLI_PROVIDERS, AgentInvocation, CliProviderDetector, CliProviderId, ConversationMode,
+    DetectedProvider, EffortLevel, NodeId, QuotaStatus, RawLogChunk, RunId, TokenUsage,
+    ToolPermissions, static_catalog_models,
 };
 use flow_harnesses::{
-    DEFAULT_CACHE_TTL, HeadlessHarnessAdapter, HostCliProviderDetector, build_cli_invocation_args,
-    is_process_alive,
+    ClaudeCodeHarness, DEFAULT_CACHE_TTL, HarnessInvocationRequest, HeadlessHarnessAdapter,
+    HostCliProviderDetector, is_process_alive,
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -374,33 +373,43 @@ async fn single_agent_invocation_against_fake_cli_writes_deliverable_and_reports
         ],
     )?;
 
-    let args = build_cli_invocation_args(
-        CliProviderId::ClaudeCode,
-        "claude-sonnet-4-6",
-        Some(EffortLevel::High),
-        "You are a disciplined Rust engineer.",
-        "Generate a concise summary deliverable.",
-    );
-
-    let req = HarnessRequest {
-        run_id: RunId::from("run-single-agent"),
-        node_id: NodeId::from("worker"),
-        iteration: 1,
-        cli_bin: claude_bin.to_string_lossy().into_owned(),
-        args_template: args,
-        prompt_template: String::new(),
-        output_globs: vec!["outputs/**/*.md".to_owned()],
-        workdir: workdir.clone(),
+    let invocation = AgentInvocation {
+        model: Some("claude-sonnet-4-6".to_owned()),
+        effort: Some(EffortLevel::High),
+        system_prompt: "You are a disciplined Rust engineer.".to_owned(),
+        prompt: "Generate a concise summary deliverable.".to_owned(),
+        conversation: ConversationMode::Fresh,
+        permissions: ToolPermissions {
+            read: true,
+            edit: true,
+            shell: false,
+            web: false,
+            library_item_ids: Vec::new(),
+        },
+        working_dir: workdir.clone(),
+        extra_dirs: Vec::new(),
+        mcp_servers: Vec::new(),
         scratch_dir,
-        log_file,
-        inputs: BTreeMap::new(),
-        env_overrides: BTreeMap::new(),
+        extra_args: Vec::new(),
     };
 
     let (log_tx, _log_rx) = mpsc::channel::<RawLogChunk>(64);
     let adapter = HeadlessHarnessAdapter::default();
     let outcome = adapter
-        .execute(req, log_tx, CancellationToken::new())
+        .execute_invocation(
+            &ClaudeCodeHarness,
+            HarnessInvocationRequest {
+                run_id: RunId::from("run-single-agent"),
+                node_id: NodeId::from("worker"),
+                iteration: 1,
+                resolved_binary: Some(claude_bin),
+                invocation,
+                output_globs: vec!["outputs/**/*.md".to_owned()],
+                log_file,
+            },
+            log_tx,
+            CancellationToken::new(),
+        )
         .await?;
 
     assert_eq!(outcome.exit_code, 0);
@@ -412,7 +421,10 @@ async fn single_agent_invocation_against_fake_cli_writes_deliverable_and_reports
         }
     );
     assert_eq!(outcome.quota_status, QuotaStatus::Healthy);
-    assert_eq!(outcome.captured_files, vec![workdir.join("outputs/summary.md")]);
+    assert_eq!(
+        outcome.captured_files,
+        vec![workdir.join("outputs/summary.md")]
+    );
 
     let deliverable_text = tokio::fs::read_to_string(workdir.join("outputs/summary.md")).await?;
     assert!(deliverable_text.contains("claude-sonnet-4-6"));
