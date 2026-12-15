@@ -80,7 +80,7 @@ export interface AgentUsageRow {
   readonly durationMs: number;
   readonly avgDurationMs: number;
   readonly turnsCount: number;
-  readonly validOutputPercent: number;
+  readonly validOutputPercent: number | null;
   readonly errorsCount: number;
   readonly limitHits: number;
   readonly billedUsd: number;
@@ -906,10 +906,10 @@ export function computeSessionUsage(session: Session): SessionUsageSummary {
     }
     const workCount =
       acc.workCount > 0 ? acc.workCount : acc.turnsCount;
-    const validOutputPercent =
+    const validOutputPercent: number | null =
       acc.turnsCount > 0
         ? Math.round((acc.successfulTurnsCount / acc.turnsCount) * 100)
-        : 0;
+        : null;
     return {
       agentName: acc.agentName,
       agentRole: acc.agentRole,

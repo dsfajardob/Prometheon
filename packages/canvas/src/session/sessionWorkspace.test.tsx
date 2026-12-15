@@ -14,7 +14,14 @@ import {
   createStarterAgents,
   useSessionStore,
 } from '@prometheon/domain';
+import {
+  makeCard,
+  makeExec,
+  makeSession,
+  makeTurn,
+} from '@prometheon/domain/testing';
 import { NewSessionModal, SessionWorkspace } from './index';
+import { UsageView } from './UsageView';
 
 function makeStarterProject(): Project {
   return {
@@ -68,146 +75,71 @@ function makeWorkspaceFixtureSessions(nowUtcMs: number): readonly Session[] {
   const t0 = nowUtcMs - 40 * 60_000;
   const min = 60_000;
 
-  const cardSession: Session = {
+  const cardSession = makeSession({
     id: 'ses_01JCALC_ROUND3',
     project_id: 'prj_01JCALCULADORA',
-    flow_id: null,
     project_name: 'calculadora',
     title: 'create a simple web calculator with graphics plot feature',
-    brief: 'Build a scientific calculator.',
     status: 'NeedsYou',
-    yolo_enabled: false,
     delivered_round: 2,
     current_round: 3,
-    delivery_policy: 'AfterEachRoundIntegration',
-    commit_author_mode: 'KeepAgentName',
     active_turn_id: 'trn_calc_4',
-    linked_run_id: null,
     turns: [
-      {
+      makeTurn({
         id: 'trn_calc_1',
         session_id: 'ses_01JCALC_ROUND3',
         order_index: 0,
         round: 1,
         title: '1 Spec',
-        requires: 'Brief',
-        output_spec: {
-          requirement: 'Required',
-          expected_kind: 'Text',
-          description: 'Spec output',
-        },
-        human_gate: false,
-        loop_label: null,
-        status: 'Done',
         started_at_utc_ms: t0,
         ended_at_utc_ms: t0 + 10 * min,
         duration_ms: 10 * min,
         tokens: { input_tokens: 8_000, output_tokens: 2_000 },
         agents: [
-          {
+          makeExec({
             agent_id: 'agt_starter_pm',
             agent_name: 'PM',
             agent_role: 'Product',
-            model_label: 'claude-sonnet-4-6',
-            status: 'Done',
             duration_ms: 10 * min,
             tokens: { input_tokens: 8_000, output_tokens: 2_000 },
-            cached_tokens: 500,
-            note: null,
             consult_targets: ['Architect'],
-            incomplete_metrics: false,
-          },
+          }),
         ],
-        outputs: [],
-        conversation: [],
-        activity: [],
-      },
-      {
+      }),
+      makeTurn({
         id: 'trn_calc_4',
         session_id: 'ses_01JCALC_ROUND3',
         order_index: 1,
         round: 3,
         title: '4 Review',
-        requires: '1 Spec',
-        output_spec: {
-          requirement: 'Required',
-          expected_kind: 'Verdict',
-          description: 'Review gate',
-        },
         human_gate: true,
-        loop_label: null,
         status: 'WaitingForYou',
         started_at_utc_ms: t0 + 10 * min,
-        ended_at_utc_ms: null,
         duration_ms: 5 * min,
-        tokens: { input_tokens: 2_000, output_tokens: 600 },
         agents: [
-          {
+          makeExec({
             agent_id: 'agt_starter_qa',
             agent_name: 'QA',
             agent_role: 'Qa',
-            model_label: 'claude-sonnet-4-6',
             status: 'WaitingForYou',
-            duration_ms: 5 * min,
-            tokens: { input_tokens: 2_000, output_tokens: 600 },
-            cached_tokens: 0,
-            note: null,
-            consult_targets: [],
-            incomplete_metrics: false,
-          },
+          }),
         ],
-        outputs: [],
-        conversation: [],
-        activity: [],
-      },
+      }),
     ],
     cards: [
-      {
+      makeCard({
         id: 'crd_calc_1',
         session_id: 'ses_01JCALC_ROUND3',
         code: 'C-1',
-        title: 'Parser core',
-        brief: 'Implement parser',
         column: 'Done',
-        group_name: 'Core',
-        tags: [],
-        depends_on_codes: [],
-        assigned_agent_name: 'Backend Dev',
-        author_name: 'PM',
-        round: 1,
-        iteration: 1,
-        max_iterations: 3,
-        size: 'M',
-        branch_name: null,
-        commits_count: 1,
-        passed_qa_first_try: true,
-        sent_back_count: 0,
-        total_tokens: 2_000,
-        updated_at_utc_ms: t0 + 8 * min,
-      },
-      {
+      }),
+      makeCard({
         id: 'crd_calc_2',
         session_id: 'ses_01JCALC_ROUND3',
         code: 'C-20',
-        title: 'Verify plot contrast',
-        brief: 'Check export contrast',
         column: 'HumanReview',
-        group_name: 'QA',
-        tags: [],
-        depends_on_codes: ['C-1'],
-        assigned_agent_name: 'QA',
-        author_name: 'PM',
         round: 3,
-        iteration: 1,
-        max_iterations: 3,
-        size: 'S',
-        branch_name: null,
-        commits_count: 1,
-        passed_qa_first_try: false,
-        sent_back_count: 1,
-        total_tokens: 1_200,
-        updated_at_utc_ms: t0 + 30 * min,
-      },
+      }),
     ],
     timeline: [
       {
@@ -231,54 +163,27 @@ function makeWorkspaceFixtureSessions(nowUtcMs: number): readonly Session[] {
         end_utc_ms: nowUtcMs,
       },
     ],
-    assets: [],
     created_at_utc_ms: t0,
     updated_at_utc_ms: nowUtcMs,
-  };
+  });
 
-  const personalizedSession: Session = {
+  const personalizedSession = makeSession({
     id: 'ses_01JPERSONALIZED_TURNS',
-    project_id: 'prj_01JPROMETHEON',
-    flow_id: null,
-    project_name: 'Prometheon',
-    title: 'design sober asset pipeline & personalized turns',
-    brief: 'Prototype personalized turns.',
-    status: 'Paused',
     yolo_enabled: true,
-    delivered_round: 0,
-    current_round: 1,
-    delivery_policy: 'AfterFinalTurn',
-    commit_author_mode: 'UseGitConfig',
     active_turn_id: 'trn_pers_1',
-    linked_run_id: null,
     turns: [
-      {
+      makeTurn({
         id: 'trn_pers_1',
         session_id: 'ses_01JPERSONALIZED_TURNS',
-        order_index: 0,
-        round: 1,
         title: '1 Discovery',
-        requires: 'Brief',
         output_spec: {
           requirement: 'Optional',
           expected_kind: 'Asset',
           description: 'Optional visual concept',
         },
-        human_gate: false,
-        loop_label: null,
         status: 'Pending',
-        started_at_utc_ms: null,
-        ended_at_utc_ms: null,
-        duration_ms: 0,
-        tokens: { input_tokens: 0, output_tokens: 0 },
-        agents: [],
-        outputs: [],
-        conversation: [],
-        activity: [],
-      },
+      }),
     ],
-    cards: [],
-    timeline: [],
     assets: [
       {
         id: 'ast_pers_img',
@@ -307,7 +212,7 @@ function makeWorkspaceFixtureSessions(nowUtcMs: number): readonly Session[] {
     ],
     created_at_utc_ms: t0,
     updated_at_utc_ms: nowUtcMs - 5 * min,
-  };
+  });
 
   return [cardSession, personalizedSession];
 }
@@ -541,5 +446,34 @@ describe('SessionWorkspace & 9 Views', () => {
     );
     expect(screen.getByText('sober-shell-concept.png')).toBeDefined();
     expect(screen.getByText('viewport-gizmo.glb')).toBeDefined();
+  });
+
+  it('renders an em dash for valid outputs in UsageView when an agent has no measured turns', () => {
+    const session = makeSession({
+      turns: [
+        makeTurn({
+          agents: [makeExec({ agent_name: 'Measured Agent', status: 'Done' })],
+        }),
+      ],
+      timeline: [
+        {
+          id: 'spn_obs',
+          agent_name: 'Timeline Only Agent',
+          turn_id: null,
+          card_code: null,
+          kind: 'Work',
+          label: 'Observed span',
+          start_utc_ms: 1_700_000_000_000,
+          end_utc_ms: 1_700_000_060_000,
+        },
+      ],
+    });
+
+    render(<UsageView session={session} />);
+
+    const measuredRow = screen.getByText('Measured Agent').closest('tr');
+    const unmeasuredRow = screen.getByText('Timeline Only Agent').closest('tr');
+    expect(measuredRow?.querySelectorAll('td')[9]?.textContent).toBe('100%');
+    expect(unmeasuredRow?.querySelectorAll('td')[9]?.textContent).toBe('—');
   });
 });

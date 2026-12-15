@@ -17,7 +17,11 @@ import type {
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AgentCard, InsideAgentEditor } from './index';
+import {
+  AgentCard,
+  InsideAgentEditor,
+  runFallbackHarnessCommand,
+} from './index';
 
 afterEach(() => {
   cleanup();
@@ -712,5 +716,34 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     expect(reportedCard.textContent).toContain('5 hours');
     expect(reportedCard.textContent).toContain('Week');
     expect(reportedCard.textContent).toContain('96%');
+
+    // Fallback /usage preview never invents "Quota healthy" or a fake reset note
+    const emptyUsagePreview = runFallbackHarnessCommand(
+      emptyQuotaAgent,
+      '/usage',
+    );
+    expect(emptyUsagePreview.stdout).toContain('No plan usage reported yet.');
+    expect(emptyUsagePreview.stdout.toLowerCase()).not.toContain('healthy');
+
+    const blankResetAgent = makeRichAgentFixture({
+      ui_meta: {
+        ...emptyQuotaAgent.ui_meta!,
+        quota_windows: [{ label: '5 hours', used_percent: 42, reset_note: '' }],
+      },
+    });
+    const blankResetPreview = runFallbackHarnessCommand(
+      blankResetAgent,
+      '/usage',
+    );
+    expect(blankResetPreview.stdout).toContain('5 hours: 42%');
+    expect(blankResetPreview.stdout.toLowerCase()).not.toContain('healthy');
+
+    const reportedUsagePreview = runFallbackHarnessCommand(
+      reportedQuotaAgent,
+      '/usage',
+    );
+    expect(reportedUsagePreview.stdout).toContain(
+      'Week: 96% (resets in 1 d 11 h · read 1 d 13 h ago)',
+    );
   });
 });

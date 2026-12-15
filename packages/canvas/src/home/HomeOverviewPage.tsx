@@ -20,6 +20,7 @@ import {
   computeContinueSessions,
   computeLast30DaysOverview,
   describeSessionStand,
+  useSessionStore,
 } from '@prometheon/domain';
 import type { AttentionResolutionDecision } from '@prometheon/domain';
 import {
@@ -56,6 +57,7 @@ export interface HomeOverviewPageProps {
   readonly projects: readonly Project[];
   readonly activeProjectId?: ProjectId | null | undefined;
   readonly loadingProjects?: boolean | undefined;
+  readonly sessionErrorMessage?: string | null | undefined;
   readonly projectErrorMessage?: string | null | undefined;
   readonly projectFieldErrors?: Readonly<Record<string, string>> | undefined;
   readonly onOpenNewSession?: (() => void) | undefined;
@@ -218,6 +220,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     projects,
     activeProjectId = null,
     loadingProjects = false,
+    sessionErrorMessage,
     projectErrorMessage,
     projectFieldErrors,
     onOpenNewSession,
@@ -250,6 +253,14 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const [localFieldErrors, setLocalFieldErrors] = useState<
     Record<string, string>
   >({});
+
+  const storeSessionErrorMessage = useSessionStore(
+    (state) => state.errorMessage,
+  );
+  const resolvedSessionErrorMessage =
+    sessionErrorMessage !== undefined
+      ? sessionErrorMessage
+      : storeSessionErrorMessage;
 
   const attentionItems = useMemo<readonly AttentionItem[]>(
     () => computeAttentionItems(sessions, agents),
@@ -814,12 +825,23 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           />
 
           {displayedSessions.length === 0 ? (
-            <p
-              data-testid="home-continue-empty"
-              className="text-[13px] text-muted-foreground"
-            >
-              No sessions yet. Start one to put an agent or a team to work.
-            </p>
+            resolvedSessionErrorMessage !== null &&
+            resolvedSessionErrorMessage.trim().length > 0 ? (
+              <p
+                role="alert"
+                data-testid="home-continue-error"
+                className="text-[13px] text-muted-foreground"
+              >
+                {resolvedSessionErrorMessage}
+              </p>
+            ) : (
+              <p
+                data-testid="home-continue-empty"
+                className="text-[13px] text-muted-foreground"
+              >
+                No sessions yet. Start one to put an agent or a team to work.
+              </p>
+            )
           ) : (
             <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
               {displayedSessions.map((session) => {

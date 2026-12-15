@@ -19,10 +19,17 @@ import type {
   UpdateProjectRequest,
 } from '@prometheon/contracts';
 import {
+  createSpec003ApiClient,
   createStarterAgents,
   useNavigationStore,
   useSessionStore,
 } from '@prometheon/domain';
+import {
+  makeCard,
+  makeExec,
+  makeSession,
+  makeTurn,
+} from '@prometheon/domain/testing';
 import { FlowWorkbench } from '../FlowWorkbench';
 import { FoldersTab, ProjectHomePage } from '../workspace';
 import { HomeOverviewPage } from './HomeOverviewPage';
@@ -93,164 +100,78 @@ function makeHomeSessionsFixture(nowUtcMs: number = Date.now()): readonly Sessio
   const t0 = nowUtcMs - 20 * 60_000;
   const min = 60_000;
   return [
-    {
+    makeSession({
       id: 'ses_fixture_active',
       project_id: 'prj_01JCALCULADORA',
-      flow_id: null,
       project_name: 'calculadora',
       title: 'create a simple web calculator with graphics plot feature',
-      brief: 'Build a scientific calculator.',
       status: 'NeedsYou',
-      yolo_enabled: false,
       delivered_round: 1,
       current_round: 2,
-      delivery_policy: 'AfterEachRoundIntegration',
-      commit_author_mode: 'KeepAgentName',
       active_turn_id: 'trn_review',
-      linked_run_id: null,
       turns: [
-        {
+        makeTurn({
           id: 'trn_build',
           session_id: 'ses_fixture_active',
           order_index: 0,
           round: 1,
           title: '1 Build',
-          requires: 'Brief',
-          output_spec: {
-            requirement: 'Required',
-            expected_kind: 'Code',
-            description: 'Build code',
-          },
-          human_gate: false,
-          loop_label: null,
-          status: 'Done',
           started_at_utc_ms: t0,
           ended_at_utc_ms: t0 + 10 * min,
           duration_ms: 10 * min,
           tokens: { input_tokens: 12_000, output_tokens: 3_500 },
           agents: [
-            {
+            makeExec({
               agent_id: 'agt_starter_backend',
               agent_name: 'Backend Dev',
-              agent_role: 'Dev',
-              model_label: 'gpt-5.4',
-              status: 'Done',
               duration_ms: 10 * min,
               tokens: { input_tokens: 12_000, output_tokens: 3_500 },
-              cached_tokens: 1_000,
-              note: null,
-              consult_targets: [],
-              incomplete_metrics: false,
-            },
+            }),
           ],
-          outputs: [],
-          conversation: [],
-          activity: [
-            {
-              id: 'act_1',
-              text: 'Completed build step',
-              timestamp_utc_ms: t0 + 10 * min,
-            },
-          ],
-        },
-        {
+        }),
+        makeTurn({
           id: 'trn_review',
           session_id: 'ses_fixture_active',
           order_index: 1,
           round: 2,
           title: '2 Review',
-          requires: '1 Build',
-          output_spec: {
-            requirement: 'Required',
-            expected_kind: 'Verdict',
-            description: 'Human review gate',
-          },
           human_gate: true,
-          loop_label: null,
           status: 'WaitingForYou',
           started_at_utc_ms: t0 + 10 * min,
-          ended_at_utc_ms: null,
           duration_ms: 5 * min,
           tokens: { input_tokens: 2_000, output_tokens: 400 },
           agents: [
-            {
+            makeExec({
               agent_id: 'agt_starter_qa',
               agent_name: 'QA',
               agent_role: 'Qa',
-              model_label: 'claude-sonnet-4-6',
               status: 'WaitingForYou',
               duration_ms: 5 * min,
               tokens: { input_tokens: 2_000, output_tokens: 400 },
-              cached_tokens: 0,
-              note: null,
-              consult_targets: [],
-              incomplete_metrics: false,
-            },
+            }),
           ],
-          outputs: [],
-          conversation: [],
-          activity: [
-            {
-              id: 'act_2',
-              text: 'Waiting at human gate',
-              timestamp_utc_ms: t0 + 15 * min,
-            },
-          ],
-        },
+        }),
       ],
       cards: [
-        {
+        makeCard({
           id: 'crd_1',
           session_id: 'ses_fixture_active',
           code: 'C-1',
-          title: 'Core parser',
-          brief: 'Implement parser',
           column: 'Done',
-          group_name: 'Core',
-          tags: [],
-          depends_on_codes: [],
-          assigned_agent_name: 'Backend Dev',
-          author_name: 'PM',
-          round: 1,
-          iteration: 1,
-          max_iterations: 3,
-          size: 'M',
-          branch_name: null,
-          commits_count: 1,
-          passed_qa_first_try: true,
-          sent_back_count: 0,
-          total_tokens: 1_500,
           updated_at_utc_ms: t0 + 8 * min,
-        },
-        {
+        }),
+        makeCard({
           id: 'crd_2',
           session_id: 'ses_fixture_active',
           code: 'C-2',
-          title: 'Export contrast check',
-          brief: 'Verify contrast',
           column: 'HumanReview',
-          group_name: 'QA',
-          tags: [],
-          depends_on_codes: ['C-1'],
-          assigned_agent_name: 'QA',
-          author_name: 'PM',
           round: 2,
-          iteration: 1,
-          max_iterations: 3,
-          size: 'S',
-          branch_name: null,
-          commits_count: 1,
-          passed_qa_first_try: false,
-          sent_back_count: 1,
-          total_tokens: 900,
           updated_at_utc_ms: t0 + 15 * min,
-        },
+        }),
       ],
-      timeline: [],
-      assets: [],
       created_at_utc_ms: t0,
       updated_at_utc_ms: nowUtcMs,
-    },
+    }),
   ];
 }
 
@@ -311,6 +232,53 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     expect(screen.getByTestId('home-last-30-days-empty')).toBeTruthy();
     expect(await screen.findByTestId('projects-empty-state')).toBeTruthy();
     expect(screen.queryByTestId('nav-home-attention-count')).toBeNull();
+  });
+
+  it('shows the session store error message in one quiet line instead of "No sessions yet" when the daemon is unreachable', async () => {
+    const failingClient = {
+      ...createSpec003ApiClient('http://127.0.0.1:4310'),
+      listSessions: vi
+        .fn<() => Promise<Session[]>>()
+        .mockRejectedValue(new TypeError('Daemon unreachable on 127.0.0.1:4310')),
+    };
+    await useSessionStore.getState().loadSessions(failingClient);
+
+    const { rerender } = render(
+      <HomeOverviewPage
+        sessions={[]}
+        agents={[]}
+        projects={[]}
+        onOpenSession={vi.fn()}
+        onOpenProject={vi.fn()}
+        onCreateProject={vi.fn().mockResolvedValue(null)}
+        onDeleteProject={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+
+    expect(screen.getByTestId('home-continue-error').textContent).toBe(
+      'Daemon unreachable on 127.0.0.1:4310',
+    );
+    expect(screen.queryByTestId('home-continue-empty')).toBeNull();
+    expect(
+      screen.getByTestId('home-section-continue').textContent,
+    ).not.toContain('No sessions yet');
+
+    rerender(
+      <HomeOverviewPage
+        sessions={[]}
+        agents={[]}
+        projects={[]}
+        sessionErrorMessage={null}
+        onOpenSession={vi.fn()}
+        onOpenProject={vi.fn()}
+        onCreateProject={vi.fn().mockResolvedValue(null)}
+        onDeleteProject={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+    expect(screen.queryByTestId('home-continue-error')).toBeNull();
+    expect(screen.getByTestId('home-continue-empty').textContent).toBe(
+      'No sessions yet. Start one to put an agent or a team to work.',
+    );
   });
 
   it('renders all 4 Home sections (Needs you, Continue, The last 30 days, Projects), resolves attention, and opens sessions via Continue & turn dots', async () => {

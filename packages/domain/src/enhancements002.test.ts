@@ -50,6 +50,11 @@ import { evaluateNodeReplacements } from './nodeReplacement';
 import { createStarterAgents } from './sessionRules';
 import { useSessionStore } from './sessionStore';
 import { createSpec003ApiClient } from './spec003ApiClient';
+import {
+  makeExec,
+  makeSession,
+  makeTurn,
+} from './testing/sessionFixtures';
 
 function DummyComponent(): null {
   return null;
@@ -883,67 +888,29 @@ describe('C. Conditional Kanban board & structured PM card sync', () => {
   it('determines Kanban board availability strictly from output contracts, never agent names', () => {
     const starterAgents = createStarterAgents(1_700_000_000_000);
     const flows = listBuiltInFlowGraphTemplates('/tmp/repo');
-    const baseSession: Session = {
+    const baseSession = makeSession({
       id: 'ses_non_card_fixture',
-      project_id: 'prj_fixture',
-      flow_id: null,
-      project_name: 'Fixture Workspace',
-      title: 'Non-card text workflow',
-      brief: 'Verify contract-driven Kanban availability',
-      status: 'Paused',
-      yolo_enabled: false,
-      delivered_round: 0,
-      current_round: 1,
-      delivery_policy: 'AfterFinalTurn',
-      commit_author_mode: 'UseGitConfig',
       active_turn_id: 'trn_fixture_1',
-      linked_run_id: null,
       turns: [
-        {
+        makeTurn({
           id: 'trn_fixture_1',
           session_id: 'ses_non_card_fixture',
-          order_index: 0,
-          round: 1,
-          title: '1 Discovery',
-          requires: 'Brief',
           output_spec: {
             requirement: 'Optional',
             expected_kind: 'Text',
             description: 'Discovery notes',
           },
-          human_gate: false,
-          loop_label: null,
           status: 'Pending',
-          started_at_utc_ms: null,
-          ended_at_utc_ms: null,
-          duration_ms: 0,
-          tokens: { input_tokens: 0, output_tokens: 0 },
           agents: [
-            {
+            makeExec({
               agent_id: 'agt_starter_architect',
               agent_name: 'Architect',
-              agent_role: 'Dev',
-              model_label: 'claude-opus-4-6',
               status: 'Pending',
-              duration_ms: 0,
-              tokens: { input_tokens: 0, output_tokens: 0 },
-              cached_tokens: 0,
-              note: null,
-              consult_targets: [],
-              incomplete_metrics: false,
-            },
+            }),
           ],
-          outputs: [],
-          conversation: [],
-          activity: [],
-        },
+        }),
       ],
-      cards: [],
-      timeline: [],
-      assets: [],
-      created_at_utc_ms: 1_700_000_000_000,
-      updated_at_utc_ms: 1_700_000_000_000,
-    };
+    });
 
     // 1. Custom non-card session -> false
     expect(

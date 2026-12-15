@@ -5,8 +5,6 @@ import type {
   BrowseDirectoryResponse,
   Session,
   SessionCard,
-  SessionTurn,
-  TurnAgentExecution,
 } from '@prometheon/contracts';
 import {
   agentConfigFileToProfile,
@@ -27,109 +25,24 @@ import {
   recomputeSessionStatus,
 } from './sessionRules';
 import { useSessionStore } from './sessionStore';
-
-function makeCard(
-  code: string,
-  column: SessionCard['column'],
-  overrides: Partial<SessionCard> = {},
-): SessionCard {
-  return {
-    id: `crd_${code}`,
-    session_id: 'ses_test',
-    code,
-    title: `Card ${code}`,
-    brief: `Implement ${code}`,
-    column,
-    group_name: 'Core',
-    tags: [],
-    depends_on_codes: [],
-    assigned_agent_name: 'Backend Dev',
-    author_name: 'PM',
-    round: 1,
-    iteration: 1,
-    max_iterations: 3,
-    size: 'M',
-    branch_name: null,
-    commits_count: 1,
-    passed_qa_first_try: true,
-    sent_back_count: 0,
-    total_tokens: 1000,
-    updated_at_utc_ms: 1_700_000_000_000,
-    ...overrides,
-  };
-}
-
-function makeExecFixture(
-  agentName: string,
-  overrides: Partial<TurnAgentExecution> = {},
-): TurnAgentExecution {
-  return {
-    agent_id: null,
-    agent_name: agentName,
-    agent_role: 'Dev',
-    model_label: 'test-model',
-    status: 'Done',
-    duration_ms: 60_000,
-    tokens: { input_tokens: 1_000, output_tokens: 500 },
-    cached_tokens: 200,
-    note: null,
-    consult_targets: [],
-    incomplete_metrics: false,
-    ...overrides,
-  };
-}
-
-function makeTurnFixture(
-  id: string,
-  overrides: Partial<SessionTurn> = {},
-): SessionTurn {
-  return {
-    id,
-    session_id: 'ses_fixture_1',
-    order_index: 0,
-    round: 1,
-    title: '1 Build',
-    requires: 'Brief',
-    output_spec: {
-      requirement: 'Required',
-      expected_kind: 'Code',
-      description: 'Build deliverable',
-    },
-    human_gate: false,
-    loop_label: null,
-    status: 'Done',
-    started_at_utc_ms: 1_700_000_000_000,
-    ended_at_utc_ms: 1_700_000_060_000,
-    duration_ms: 60_000,
-    tokens: { input_tokens: 1_000, output_tokens: 500 },
-    agents: [makeExecFixture('Backend Dev')],
-    outputs: [],
-    conversation: [],
-    activity: [],
-    ...overrides,
-  };
-}
+import {
+  makeCard,
+  makeExec,
+  makeSession,
+  makeTurn,
+} from './testing/sessionFixtures';
 
 function makeSampleSessionFixture(now: number): Session {
   const t0 = now - 30 * 60_000;
   const min = 60_000;
-  return {
-    id: 'ses_fixture_1',
-    project_id: 'prj_fixture_1',
-    flow_id: null,
-    project_name: 'Fixture App',
-    title: 'build sample feature',
-    brief: 'Implement and review sample feature.',
+  return makeSession({
     status: 'NeedsYou',
-    yolo_enabled: false,
     delivered_round: 1,
     current_round: 2,
-    delivery_policy: 'AfterEachRoundIntegration',
-    commit_author_mode: 'KeepAgentName',
     active_turn_id: 'trn_review',
-    linked_run_id: null,
     turns: [
-      makeTurnFixture('trn_build', {
+      makeTurn({
+        id: 'trn_build',
         order_index: 0,
         round: 1,
         title: '1 Build',
@@ -138,7 +51,8 @@ function makeSampleSessionFixture(now: number): Session {
         duration_ms: 10 * min,
         tokens: { input_tokens: 10_000, output_tokens: 3_000 },
         agents: [
-          makeExecFixture('Backend Dev', {
+          makeExec({
+            agent_name: 'Backend Dev',
             duration_ms: 10 * min,
             tokens: { input_tokens: 10_000, output_tokens: 3_000 },
           }),
@@ -151,24 +65,19 @@ function makeSampleSessionFixture(now: number): Session {
           },
         ],
       }),
-      makeTurnFixture('trn_review', {
+      makeTurn({
+        id: 'trn_review',
         order_index: 1,
         round: 2,
         title: '2 Review',
-        requires: '1 Build',
-        output_spec: {
-          requirement: 'Required',
-          expected_kind: 'Verdict',
-          description: 'Review verdict',
-        },
         human_gate: true,
         status: 'WaitingForYou',
         started_at_utc_ms: t0 + 10 * min,
-        ended_at_utc_ms: null,
         duration_ms: 5 * min,
         tokens: { input_tokens: 2_000, output_tokens: 500 },
         agents: [
-          makeExecFixture('QA', {
+          makeExec({
+            agent_name: 'QA',
             agent_role: 'Qa',
             status: 'WaitingForYou',
             duration_ms: 5 * min,
@@ -195,20 +104,23 @@ function makeSampleSessionFixture(now: number): Session {
       }),
     ],
     cards: [
-      makeCard('C-1', 'Done', {
-        session_id: 'ses_fixture_1',
+      makeCard({
+        code: 'C-1',
+        column: 'Done',
         passed_qa_first_try: true,
         sent_back_count: 0,
         updated_at_utc_ms: t0 + 6 * min,
       }),
-      makeCard('C-2', 'Done', {
-        session_id: 'ses_fixture_1',
+      makeCard({
+        code: 'C-2',
+        column: 'Done',
         passed_qa_first_try: false,
         sent_back_count: 1,
         updated_at_utc_ms: t0 + 20 * min,
       }),
-      makeCard('C-3', 'HumanReview', {
-        session_id: 'ses_fixture_1',
+      makeCard({
+        code: 'C-3',
+        column: 'HumanReview',
         passed_qa_first_try: false,
         sent_back_count: 1,
         updated_at_utc_ms: t0 + 25 * min,
@@ -236,10 +148,9 @@ function makeSampleSessionFixture(now: number): Session {
         end_utc_ms: t0 + 25 * min,
       },
     ],
-    assets: [],
     created_at_utc_ms: t0,
     updated_at_utc_ms: now,
-  };
+  });
 }
 
 describe('sessionRules pure analytics & turn helpers', () => {
@@ -287,40 +198,25 @@ describe('sessionRules pure analytics & turn helpers', () => {
     expect(computeContinueSessions([])).toEqual([]);
 
     const emptyOverview = computeLast30DaysOverview([], now);
-    expect(emptyOverview.totalSessions).toBe(0);
-    expect(emptyOverview.completedSessions).toBe(0);
-    expect(emptyOverview.activeSessions).toBe(0);
-    expect(emptyOverview.turnsCompleted).toBe(0);
-    expect(emptyOverview.cardsDone).toBe(0);
-    expect(emptyOverview.cardsTotal).toBe(0);
-    expect(emptyOverview.totalInputTokens).toBe(0);
-    expect(emptyOverview.totalOutputTokens).toBe(0);
-    expect(emptyOverview.billedUsd).toBe(0);
-    expect(emptyOverview.apiEquivalentUsd).toBe(0);
-    expect(emptyOverview.recentActivity).toEqual([]);
+    expect(emptyOverview).toMatchObject({
+      totalSessions: 0,
+      completedSessions: 0,
+      activeSessions: 0,
+      turnsCompleted: 0,
+      cardsDone: 0,
+      cardsTotal: 0,
+      totalInputTokens: 0,
+      totalOutputTokens: 0,
+      billedUsd: 0,
+      apiEquivalentUsd: 0,
+      recentActivity: [],
+    });
 
-    const emptySession: Session = {
+    const emptySession = makeSession({
       id: 'ses_empty',
-      project_id: null,
-      flow_id: null,
-      project_name: 'Empty',
-      title: 'Empty session',
-      brief: '',
-      status: 'Paused',
-      yolo_enabled: false,
-      delivered_round: 0,
-      current_round: 1,
-      delivery_policy: 'Manual',
-      commit_author_mode: 'UseGitConfig',
-      active_turn_id: null,
-      linked_run_id: null,
-      turns: [],
-      cards: [],
-      timeline: [],
-      assets: [],
       created_at_utc_ms: now,
       updated_at_utc_ms: now,
-    };
+    });
     const emptyUsage = computeSessionUsage(emptySession);
     expect(emptyUsage.inputTokens).toBe(0);
     expect(emptyUsage.outputTokens).toBe(0);
@@ -342,25 +238,27 @@ describe('sessionRules pure analytics & turn helpers', () => {
         },
       ],
     });
-    expect(timelineOnlyUsage.agents[0]?.validOutputPercent).toBe(0);
+    expect(timelineOnlyUsage.agents[0]?.validOutputPercent).toBeNull();
   });
 
   it('computes attention items across waiting gates, blocked/review cards, failed turns, unanswered questions, and quota warnings', () => {
     const now = 1_700_000_500_000;
     const sampleSession = makeSampleSessionFixture(now);
 
-    const failedSession: Session = {
-      ...sampleSession,
+    const failedSession = makeSession({
       id: 'ses_failed',
       title: 'failed build session',
       cards: [
-        makeCard('C-99', 'Blocked', {
+        makeCard({
+          code: 'C-99',
+          column: 'Blocked',
           session_id: 'ses_failed',
           updated_at_utc_ms: now - 1000,
         }),
       ],
       turns: [
-        makeTurnFixture('trn_fail', {
+        makeTurn({
+          id: 'trn_fail',
           session_id: 'ses_failed',
           title: 'Build Check',
           status: 'Failed',
@@ -375,7 +273,8 @@ describe('sessionRules pure analytics & turn helpers', () => {
             },
           ],
         }),
-        makeTurnFixture('trn_answered', {
+        makeTurn({
+          id: 'trn_answered',
           session_id: 'ses_failed',
           title: 'Answered Check',
           status: 'Running',
@@ -397,7 +296,7 @@ describe('sessionRules pure analytics & turn helpers', () => {
           ],
         }),
       ],
-    };
+    });
 
     const agents = createStarterAgents(now);
     const hotAgent: AgentProfile = {
@@ -438,22 +337,29 @@ describe('sessionRules pure analytics & turn helpers', () => {
 
   it('computes topological plan waves, longest chain, linked groups, and handles cycles safely', () => {
     const cards: SessionCard[] = [
-      makeCard('C-1', 'Done', { group_name: 'Foundation' }),
-      makeCard('C-2', 'InProgress', {
+      makeCard({ code: 'C-1', column: 'Done', group_name: 'Foundation' }),
+      makeCard({
+        code: 'C-2',
+        column: 'InProgress',
         group_name: 'Engine',
         depends_on_codes: ['C-1'],
       }),
-      makeCard('C-3', 'Backlog', {
+      makeCard({
+        code: 'C-3',
+        column: 'Backlog',
         group_name: 'Engine',
         depends_on_codes: ['C-2'],
       }),
-      makeCard('C-4', 'Backlog', {
+      makeCard({
+        code: 'C-4',
+        column: 'Backlog',
         group_name: 'UI',
         depends_on_codes: ['C-3'],
       }),
-      makeCard('C-5', 'ToTest', {
+      makeCard({
+        code: 'C-5',
+        column: 'ToTest',
         group_name: 'UI',
-        depends_on_codes: [],
       }),
     ];
 
@@ -477,8 +383,8 @@ describe('sessionRules pure analytics & turn helpers', () => {
 
     // Cycle resilience: C-A <-> C-B must terminate and mark hasCycle = true
     const cyclic = computePlanWaves([
-      makeCard('C-A', 'Backlog', { depends_on_codes: ['C-B'] }),
-      makeCard('C-B', 'Backlog', { depends_on_codes: ['C-A'] }),
+      makeCard({ code: 'C-A', depends_on_codes: ['C-B'] }),
+      makeCard({ code: 'C-B', depends_on_codes: ['C-A'] }),
     ]);
     expect(cyclic.hasCycle).toBe(true);
     expect(cyclic.waves).toHaveLength(1);
@@ -488,16 +394,13 @@ describe('sessionRules pure analytics & turn helpers', () => {
   it('computes last 30 days overview, session usage, stand description, and replay snapshot', () => {
     const now = Date.UTC(2026, 11, 13, 12, 0, 0);
     const active = makeSampleSessionFixture(now);
-    const paused: Session = {
-      ...makeSampleSessionFixture(now),
+    const paused = makeSession({
       id: 'ses_fixture_2',
       title: 'paused design session',
       status: 'Paused',
-      turns: [],
-      cards: [],
-      timeline: [],
+      created_at_utc_ms: now - 30 * 60_000,
       updated_at_utc_ms: now - 10 * 60_000,
-    };
+    });
     const sessions = [active, paused];
 
     expect(describeSessionStand(active)).toContain('Round 2');
@@ -584,6 +487,8 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
       .loadSessions(failingClient);
     expect(backendFailed).toEqual([]);
     expect(useSessionStore.getState().sessions).toEqual([]);
+    expect(useSessionStore.getState().errorMessage).not.toBeNull();
+    expect(useSessionStore.getState().errorMessage).toBe('Failed to fetch');
   });
 
   it('handles None / Optional / Required personalized turns', async () => {
@@ -699,14 +604,12 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
       ...fixture,
       turns: [
         ...fixture.turns,
-        makeTurnFixture('trn_ship', {
+        makeTurn({
+          id: 'trn_ship',
           order_index: 2,
           round: 2,
           title: '3 Ship',
           status: 'Pending',
-          started_at_utc_ms: null,
-          ended_at_utc_ms: null,
-          duration_ms: 0,
         }),
       ],
     };
