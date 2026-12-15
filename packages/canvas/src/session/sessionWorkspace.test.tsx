@@ -12,10 +12,16 @@ import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS } from '@prometheon/contrac
 import type { Project, Session, SessionViewTab } from '@prometheon/contracts';
 import {
   createStarterAgents,
-  createStarterSessions,
   useSessionStore,
 } from '@prometheon/domain';
+import {
+  makeCard,
+  makeExec,
+  makeSession,
+  makeTurn,
+} from '@prometheon/domain/testing';
 import { NewSessionModal, SessionWorkspace } from './index';
+import { UsageView } from './UsageView';
 
 function makeStarterProject(): Project {
   return {
@@ -65,11 +71,157 @@ function Harness(props: {
   );
 }
 
+function makeWorkspaceFixtureSessions(nowUtcMs: number): readonly Session[] {
+  const t0 = nowUtcMs - 40 * 60_000;
+  const min = 60_000;
+
+  const cardSession = makeSession({
+    id: 'ses_01JCALC_ROUND3',
+    project_id: 'prj_01JCALCULADORA',
+    project_name: 'calculadora',
+    title: 'create a simple web calculator with graphics plot feature',
+    status: 'NeedsYou',
+    delivered_round: 2,
+    current_round: 3,
+    active_turn_id: 'trn_calc_4',
+    turns: [
+      makeTurn({
+        id: 'trn_calc_1',
+        session_id: 'ses_01JCALC_ROUND3',
+        order_index: 0,
+        round: 1,
+        title: '1 Spec',
+        started_at_utc_ms: t0,
+        ended_at_utc_ms: t0 + 10 * min,
+        duration_ms: 10 * min,
+        tokens: { input_tokens: 8_000, output_tokens: 2_000 },
+        agents: [
+          makeExec({
+            agent_id: 'agt_starter_pm',
+            agent_name: 'PM',
+            agent_role: 'Product',
+            duration_ms: 10 * min,
+            tokens: { input_tokens: 8_000, output_tokens: 2_000 },
+            consult_targets: ['Architect'],
+          }),
+        ],
+      }),
+      makeTurn({
+        id: 'trn_calc_4',
+        session_id: 'ses_01JCALC_ROUND3',
+        order_index: 1,
+        round: 3,
+        title: '4 Review',
+        human_gate: true,
+        status: 'WaitingForYou',
+        started_at_utc_ms: t0 + 10 * min,
+        duration_ms: 5 * min,
+        agents: [
+          makeExec({
+            agent_id: 'agt_starter_qa',
+            agent_name: 'QA',
+            agent_role: 'Qa',
+            status: 'WaitingForYou',
+          }),
+        ],
+      }),
+    ],
+    cards: [
+      makeCard({
+        id: 'crd_calc_1',
+        session_id: 'ses_01JCALC_ROUND3',
+        code: 'C-1',
+        column: 'Done',
+      }),
+      makeCard({
+        id: 'crd_calc_2',
+        session_id: 'ses_01JCALC_ROUND3',
+        code: 'C-20',
+        column: 'HumanReview',
+        round: 3,
+      }),
+    ],
+    timeline: [
+      {
+        id: 'spn_1',
+        agent_name: 'PM',
+        turn_id: 'trn_calc_1',
+        card_code: 'C-1',
+        kind: 'Work',
+        label: 'Draft spec',
+        start_utc_ms: t0,
+        end_utc_ms: t0 + 10 * min,
+      },
+      {
+        id: 'spn_2',
+        agent_name: 'QA',
+        turn_id: 'trn_calc_4',
+        card_code: 'C-20',
+        kind: 'GateWait',
+        label: 'Review gate',
+        start_utc_ms: t0 + 10 * min,
+        end_utc_ms: nowUtcMs,
+      },
+    ],
+    created_at_utc_ms: t0,
+    updated_at_utc_ms: nowUtcMs,
+  });
+
+  const personalizedSession = makeSession({
+    id: 'ses_01JPERSONALIZED_TURNS',
+    yolo_enabled: true,
+    active_turn_id: 'trn_pers_1',
+    turns: [
+      makeTurn({
+        id: 'trn_pers_1',
+        session_id: 'ses_01JPERSONALIZED_TURNS',
+        title: '1 Discovery',
+        output_spec: {
+          requirement: 'Optional',
+          expected_kind: 'Asset',
+          description: 'Optional visual concept',
+        },
+        status: 'Pending',
+      }),
+    ],
+    assets: [
+      {
+        id: 'ast_pers_img',
+        filename: 'sober-shell-concept.png',
+        kind: 'Image',
+        mime: 'image/png',
+        size_bytes: 142_000,
+        turn_id: 'trn_pers_1',
+        producer_agent: 'Concept Artist',
+        blake3_hash: 'blake3_concept_img_01',
+        preview_url_or_path: 'assets/sober-shell-concept.png',
+        created_at_utc_ms: t0 + 5 * min,
+      },
+      {
+        id: 'ast_pers_glb',
+        filename: 'viewport-gizmo.glb',
+        kind: 'Model3d',
+        mime: 'model/gltf-binary',
+        size_bytes: 318_400,
+        turn_id: 'trn_pers_1',
+        producer_agent: 'Concept Artist',
+        blake3_hash: 'blake3_concept_glb_02',
+        preview_url_or_path: 'assets/viewport-gizmo.glb',
+        created_at_utc_ms: t0 + 8 * min,
+      },
+    ],
+    created_at_utc_ms: t0,
+    updated_at_utc_ms: nowUtcMs - 5 * min,
+  });
+
+  return [cardSession, personalizedSession];
+}
+
 describe('SessionWorkspace & 9 Views', () => {
   beforeEach(() => {
     useSessionStore.getState().reset();
-    const starters = createStarterSessions(1_765_000_000_000);
-    useSessionStore.getState().setSessions(starters);
+    const fixtures = makeWorkspaceFixtureSessions(1_765_000_000_000);
+    useSessionStore.getState().setSessions(fixtures);
   });
 
   afterEach(() => {
@@ -294,5 +446,34 @@ describe('SessionWorkspace & 9 Views', () => {
     );
     expect(screen.getByText('sober-shell-concept.png')).toBeDefined();
     expect(screen.getByText('viewport-gizmo.glb')).toBeDefined();
+  });
+
+  it('renders an em dash for valid outputs in UsageView when an agent has no measured turns', () => {
+    const session = makeSession({
+      turns: [
+        makeTurn({
+          agents: [makeExec({ agent_name: 'Measured Agent', status: 'Done' })],
+        }),
+      ],
+      timeline: [
+        {
+          id: 'spn_obs',
+          agent_name: 'Timeline Only Agent',
+          turn_id: null,
+          card_code: null,
+          kind: 'Work',
+          label: 'Observed span',
+          start_utc_ms: 1_700_000_000_000,
+          end_utc_ms: 1_700_000_060_000,
+        },
+      ],
+    });
+
+    render(<UsageView session={session} />);
+
+    const measuredRow = screen.getByText('Measured Agent').closest('tr');
+    const unmeasuredRow = screen.getByText('Timeline Only Agent').closest('tr');
+    expect(measuredRow?.querySelectorAll('td')[9]?.textContent).toBe('100%');
+    expect(unmeasuredRow?.querySelectorAll('td')[9]?.textContent).toBe('—');
   });
 });

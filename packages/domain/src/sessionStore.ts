@@ -23,7 +23,6 @@ import {
 } from './kanbanRules';
 import {
   computeAttentionItems,
-  createStarterSessions,
   recomputeSessionStatus,
 } from './sessionRules';
 import type { Spec003ApiClient } from './spec003ApiClient';
@@ -33,7 +32,6 @@ interface SessionStoreData {
   readonly sessions: readonly Session[];
   readonly loading: boolean;
   readonly errorMessage: string | null;
-  readonly seededFallbackLoaded: boolean;
 }
 
 export type AttentionResolutionDecision =
@@ -136,7 +134,6 @@ function createInitialData(): SessionStoreData {
     sessions: [],
     loading: false,
     errorMessage: null,
-    seededFallbackLoaded: false,
   };
 }
 
@@ -325,32 +322,12 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       projectId?: ProjectId,
     ): Promise<readonly Session[]> {
       if (client === undefined) {
-        if (get().sessions.length === 0 && !get().seededFallbackLoaded) {
-          const starter = createStarterSessions();
-          set({
-            sessions: starter,
-            loading: false,
-            errorMessage: null,
-            seededFallbackLoaded: true,
-          });
-          return starter;
-        }
         return get().sessions;
       }
 
       set({ loading: true, errorMessage: null });
       try {
         const fetched = await client.listSessions(projectId);
-        if (fetched.length === 0 && !get().seededFallbackLoaded) {
-          const starter = createStarterSessions();
-          set({
-            sessions: starter,
-            loading: false,
-            errorMessage: null,
-            seededFallbackLoaded: true,
-          });
-          return starter;
-        }
         set({
           sessions: fetched,
           loading: false,
@@ -358,20 +335,6 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         });
         return fetched;
       } catch (err: unknown) {
-        if (
-          !(err instanceof Spec002ApiError) &&
-          !get().seededFallbackLoaded &&
-          get().sessions.length === 0
-        ) {
-          const starter = createStarterSessions();
-          set({
-            sessions: starter,
-            loading: false,
-            errorMessage: null,
-            seededFallbackLoaded: true,
-          });
-          return starter;
-        }
         set({
           loading: false,
           errorMessage: extractErrorMessage(err),

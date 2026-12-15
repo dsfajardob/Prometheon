@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "flow_id": "tpl_software_factory",
+  "sort_index": 10,
   "name": "Software Factory",
   "description": "5-step DAG pipeline: collaborative Architect + PM spec conversation, Kanban card planning, parallel card-round implementation loop, human review, and release integration.",
   "is_template": true,

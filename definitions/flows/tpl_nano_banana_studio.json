@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "flow_id": "tpl_nano_banana_studio",
+  "sort_index": 20,
   "name": "Nano Banana Asset Studio",
   "description": "3-step DAG: art direction asset cards, bounded Antigravity Nano Banana + QA visual rounds, and UI integration.",
   "is_template": true,
