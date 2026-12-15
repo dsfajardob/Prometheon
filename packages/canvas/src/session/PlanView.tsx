@@ -1,23 +1,10 @@
 import { useMemo, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
-import type {
-  CardId,
-  Session,
-  SessionCard,
-  UpdateSessionCardRequest,
-} from '@prometheon/contracts';
-import { computePlanWaves } from '@prometheon/domain';
+import type { SessionCard, SessionViewProps } from '@prometheon/contracts';
+import { computePlanWaves, useSessionStore } from '@prometheon/domain';
 import { AlertTriangle, CheckCircle2, GitBranch, Link2 } from 'lucide-react';
 import { Button, FIELD_CLASS } from '@prometheon/ui';
 import { formatBoardColumnLabel } from './sessionFormatters';
-
-export interface PlanViewProps {
-  readonly session: Session;
-  readonly onUpdateCard: (
-    cardId: CardId,
-    req: UpdateSessionCardRequest,
-  ) => Promise<void> | void;
-}
 
 interface GroupedCardsBucket {
   readonly groupName: string;
@@ -62,8 +49,8 @@ function getColumnPillClass(card: SessionCard): string {
   }
 }
 
-export function PlanView(props: PlanViewProps): ReactElement {
-  const { session, onUpdateCard } = props;
+export function PlanView(props: SessionViewProps): ReactElement {
+  const { session } = props;
   const plan = useMemo(() => computePlanWaves(session.cards), [session.cards]);
 
   const [targetCardId, setTargetCardId] = useState<string>(
@@ -86,7 +73,7 @@ export function PlanView(props: PlanViewProps): ReactElement {
     if (targetCard.depends_on_codes.includes(prereqCode)) {
       return;
     }
-    void onUpdateCard(targetCard.id, {
+    void useSessionStore.getState().updateCard(session.id, targetCard.id, {
       depends_on_codes: [...targetCard.depends_on_codes, prereqCode],
     });
   };
@@ -271,3 +258,5 @@ export function PlanView(props: PlanViewProps): ReactElement {
     </div>
   );
 }
+
+export default PlanView;

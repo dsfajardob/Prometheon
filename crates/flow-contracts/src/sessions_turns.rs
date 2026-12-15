@@ -103,6 +103,18 @@ pub struct CreateDirectoryRequest {
     pub name: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CheckDirectoryRequest {
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CheckDirectoryResponse {
+    pub canonical_path: PathBuf,
+    pub is_writable_on_disk: bool,
+    pub git_branch: Option<String>,
+}
+
 // ─── 2. PERSONALIZED TURNS & SESSION LIFECYCLE CONTRACTS ────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

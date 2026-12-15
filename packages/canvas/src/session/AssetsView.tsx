@@ -2,8 +2,8 @@ import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AssetKind,
-  Session,
   SessionAssetRecord,
+  SessionViewProps,
 } from '@prometheon/contracts';
 import {
   Box,
@@ -16,10 +16,6 @@ import {
 } from 'lucide-react';
 import { FIELD_CLASS, SectionHeading } from '@prometheon/ui';
 import { formatAssetKindLabel, formatByteSize } from './sessionFormatters';
-
-export interface AssetsViewProps {
-  readonly session: Session;
-}
 
 type AssetGroupMode = 'flow' | 'turn' | 'agent';
 
@@ -61,7 +57,7 @@ interface AssetBucket {
   readonly items: readonly SessionAssetRecord[];
 }
 
-export function AssetsView(props: AssetsViewProps): ReactElement {
+export function AssetsView(props: SessionViewProps): ReactElement {
   const { session } = props;
   const [groupMode, setGroupMode] = useState<AssetGroupMode>('flow');
   const [kindFilter, setKindFilter] = useState<'ALL' | AssetKind>('ALL');
@@ -249,3 +245,5 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
     </div>
   );
 }
+
+export default AssetsView;

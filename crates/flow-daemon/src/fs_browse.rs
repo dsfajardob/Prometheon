@@ -7,7 +7,6 @@
 
 use std::{
     collections::HashSet,
-    fs::Metadata,
     path::{Path, PathBuf},
 };
 
@@ -18,14 +17,17 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    BrowseDirectoryResponse, CreateDirectoryRequest, FieldValidationError, FsDirectoryEntry,
-    FsShortcut,
+    BrowseDirectoryResponse, CheckDirectoryRequest, CheckDirectoryResponse, CreateDirectoryRequest,
+    FieldValidationError, FsDirectoryEntry, FsShortcut,
 };
 use serde::Deserialize;
 
 use crate::{
     error::Spec002ApiError,
-    folder_probe::{inspect_folder_for_field, probe_existing_folder_status},
+    folder_probe::{
+        detect_git_branch_in_dir, inspect_folder_for_field, inspect_folder_readonly_for_field,
+        is_path_writable_readonly,
+    },
     routes::AppState,
 };
 
@@ -41,6 +43,7 @@ struct BrowseDirectoryQuery {
 pub fn fs_browse_router() -> Router<AppState> {
     Router::new()
         .route("/fs/browse", get(browse_directory))
+        .route("/fs/check", post(check_directory))
         .route("/fs/mkdir", post(create_directory))
 }
 
@@ -68,87 +71,6 @@ fn default_browse_path() -> Result<PathBuf, Spec002ApiError> {
             }],
         )
     })
-}
-
-fn is_metadata_writable(metadata: &Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        (metadata.permissions().mode() & 0o222) != 0
-    }
-
-    #[cfg(not(unix))]
-    {
-        !metadata.permissions().readonly()
-    }
-}
-
-/// Parses a Git `HEAD` file body into an active branch name or short commit hash.
-#[must_use]
-pub fn parse_git_head_content(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
-        let branch_trimmed = branch.trim();
-        return if branch_trimmed.is_empty() {
-            None
-        } else {
-            Some(branch_trimmed.to_owned())
-        };
-    }
-
-    if let Some(other_ref) = trimmed.strip_prefix("ref:") {
-        let ref_trimmed = other_ref.trim();
-        return if ref_trimmed.is_empty() {
-            None
-        } else {
-            Some(ref_trimmed.to_owned())
-        };
-    }
-
-    let short_hash: String = trimmed.chars().take(7).collect();
-    if short_hash.is_empty() {
-        None
-    } else {
-        Some(short_hash)
-    }
-}
-
-/// Lightweight Git branch detection for directory listings without spawning subprocesses.
-async fn detect_git_branch_fast(entry_path: &Path) -> Option<String> {
-    let dot_git = entry_path.join(".git");
-    let Ok(dot_git_meta) = tokio::fs::metadata(&dot_git).await else {
-        return None;
-    };
-
-    let head_path = if dot_git_meta.is_dir() {
-        dot_git.join("HEAD")
-    } else if dot_git_meta.is_file() {
-        let Ok(dot_git_body) = tokio::fs::read_to_string(&dot_git).await else {
-            return None;
-        };
-        let gitdir_raw = dot_git_body.trim().strip_prefix("gitdir:")?;
-        let gitdir_trimmed = gitdir_raw.trim();
-        if gitdir_trimmed.is_empty() {
-            return None;
-        }
-        let gitdir = Path::new(gitdir_trimmed);
-        if gitdir.is_absolute() {
-            gitdir.join("HEAD")
-        } else {
-            entry_path.join(gitdir).join("HEAD")
-        }
-    } else {
-        return None;
-    };
-
-    let Ok(head_body) = tokio::fs::read_to_string(&head_path).await else {
-        return None;
-    };
-    parse_git_head_content(&head_body)
 }
 
 async fn collect_shortcuts() -> Vec<FsShortcut> {
@@ -191,7 +113,7 @@ async fn browse_directory_impl(
     target_path: &Path,
     include_hidden: bool,
 ) -> Result<BrowseDirectoryResponse, Spec002ApiError> {
-    let inspected = inspect_folder_for_field(target_path, "path")
+    let inspected = inspect_folder_readonly_for_field(target_path, "path")
         .await
         .map_err(|err| Spec002ApiError::unprocessable("Invalid directory path", vec![err]))?;
 
@@ -201,7 +123,8 @@ async fn browse_directory_impl(
         .filter(|parent| *parent != current_path.as_path())
         .map(Path::to_path_buf);
 
-    let (is_writable_on_disk, git_branch) = probe_existing_folder_status(&current_path).await;
+    let is_writable_on_disk = inspected.is_writable_on_disk;
+    let git_branch = inspected.git_branch;
     let shortcuts = collect_shortcuts().await;
 
     let mut read_dir = tokio::fs::read_dir(&current_path).await.map_err(|err| {
@@ -234,8 +157,8 @@ async fn browse_directory_impl(
             continue;
         }
 
-        let entry_writable = is_metadata_writable(&meta);
-        let entry_branch = detect_git_branch_fast(&entry_path).await;
+        let entry_writable = is_path_writable_readonly(&entry_path, &meta);
+        let entry_branch = detect_git_branch_in_dir(&entry_path).await;
 
         entries.push(FsDirectoryEntry {
             name,
@@ -280,6 +203,20 @@ async fn browse_directory(
     let response =
         browse_directory_impl(&target_path, query.include_hidden.unwrap_or(false)).await?;
     Ok(Json(response))
+}
+
+async fn check_directory(
+    Json(req): Json<CheckDirectoryRequest>,
+) -> Result<Json<CheckDirectoryResponse>, Spec002ApiError> {
+    let inspected = inspect_folder_for_field(&req.path, "path")
+        .await
+        .map_err(|err| Spec002ApiError::unprocessable("Invalid directory path", vec![err]))?;
+
+    Ok(Json(CheckDirectoryResponse {
+        canonical_path: inspected.canonical_path,
+        is_writable_on_disk: inspected.is_writable_on_disk,
+        git_branch: inspected.git_branch,
+    }))
 }
 
 fn validate_new_directory_name(raw_name: &str) -> Result<String, FieldValidationError> {
@@ -407,6 +344,8 @@ async fn create_directory(
 mod tests {
     use tempfile::TempDir;
 
+    use crate::folder_probe::parse_git_head_content;
+
     use super::*;
 
     #[test]
@@ -449,7 +388,7 @@ mod tests {
         tokio::fs::create_dir_all(repo_dir.join(".git")).await?;
         tokio::fs::write(repo_dir.join(".git/HEAD"), "ref: refs/heads/feat/neon\n").await?;
         assert_eq!(
-            detect_git_branch_fast(&repo_dir).await,
+            detect_git_branch_in_dir(&repo_dir).await,
             Some("feat/neon".to_owned())
         );
 
@@ -465,13 +404,13 @@ mod tests {
         )
         .await?;
         assert_eq!(
-            detect_git_branch_fast(&wt_dir).await,
+            detect_git_branch_in_dir(&wt_dir).await,
             Some("deadbee".to_owned())
         );
 
         let plain_dir = tmp.path().join("plain");
         tokio::fs::create_dir_all(&plain_dir).await?;
-        assert_eq!(detect_git_branch_fast(&plain_dir).await, None);
+        assert_eq!(detect_git_branch_in_dir(&plain_dir).await, None);
 
         Ok(())
     }

@@ -11,14 +11,19 @@ import { createDefaultPortsForKind } from '@prometheon/contracts';
 import type {
   AssetHandle,
   FlowNode,
+  FlowValue,
   GitSnapshot,
   LogLineEntry,
   NodeKind,
   NodeRuntimeState,
+  OutputCheckResult,
+  OutputKind,
 } from '@prometheon/contracts';
 import { setThemePreference } from '@prometheon/ui';
 import {
   STARTER_INSPECTOR_PLUGINS,
+  STARTER_OUTPUT_RENDERER_PLUGINS,
+  defaultOutputRendererPlugin,
   extractAssetHandles,
   extractWorkspaceSnapshots,
   formatBytes,
@@ -757,5 +762,107 @@ describe('@prometheon/inspectors (1440x900 desktop baseline)', () => {
       />,
     );
     expect(currentScrollTop).toBe(760);
+  });
+});
+
+describe('output renderer plugins', () => {
+  it('renders one fixture per OutputKind and shows failed check messages', async () => {
+    const fixtures: readonly {
+      readonly kind: OutputKind;
+      readonly value: FlowValue;
+      readonly check?: OutputCheckResult;
+      readonly testId: string;
+      readonly expected: string;
+    }[] = [
+      { kind: 'Text', value: { Text: 'Schema validation passed.' }, testId: 'output-renderer-text', expected: 'Schema validation passed.' },
+      { kind: 'Data', value: { Json: { suite: 'unit', duration_ms: 420 } }, testId: 'output-renderer-data', expected: '"duration_ms": 420' },
+      {
+        kind: 'Verdict',
+        value: { Text: 'Ready to merge after check fix.' },
+        check: { findings: [{ severity: 'error', message: 'Missing sign-off', path: '$.signoff' }] },
+        testId: 'output-renderer-verdict',
+        expected: 'Ready to merge after check fix.',
+      },
+      { kind: 'Any', value: { Text: 'Workspace context notes.' }, testId: 'output-renderer-plain', expected: 'Workspace context notes.' },
+      {
+        kind: 'Code',
+        value: {
+          Workspace: {
+            repo_root: '/workspace/demo',
+            commit_sha: '1234567890abcdef1234567890abcdef12345678',
+            hidden_ref: 'refs/flows/run_1/node_1/iter_1',
+          },
+        },
+        testId: 'output-renderer-plain',
+        expected: '/workspace/demo',
+      },
+      {
+        kind: 'Asset',
+        value: {
+          Asset: {
+            hash: 'aabbccdd11223344',
+            kind: 'Image',
+            mime: 'image/png',
+            size_bytes: 18_432,
+            filename: 'diagram.png',
+            producer_node: 'node_1',
+          },
+        },
+        testId: 'output-renderer-plain',
+        expected: 'diagram.png',
+      },
+      { kind: 'Cards', value: { Json: [{ code: 'C-1', title: 'Register output renderers' }] }, testId: 'output-renderer-plain', expected: 'Register output renderers' },
+    ];
+
+    for (const fixture of fixtures) {
+      const plugin =
+        STARTER_OUTPUT_RENDERER_PLUGINS.find((p) => p.kind === fixture.kind) ??
+        defaultOutputRendererPlugin;
+      const { default: Renderer } = await plugin.loadComponent();
+      const { unmount } = render(
+        <Renderer
+          kind={fixture.kind}
+          name={fixture.kind.toLowerCase()}
+          value={fixture.value}
+          check={fixture.check ?? null}
+          apiBaseUrl="http://127.0.0.1:4310"
+        />,
+      );
+      const root = screen.getByTestId(fixture.testId);
+      expect(root.textContent).toContain(fixture.expected);
+      if (fixture.check !== undefined) {
+        expect(root.textContent).toContain('Missing sign-off');
+      }
+      unmount();
+    }
+  });
+
+  it('renders Asset, Workspace, and Text fallback values across Text, Verdict, and Data renderers', async () => {
+    const assetValue: FlowValue = {
+      Asset: { hash: 'aabbccdd11223344', kind: 'Image', mime: 'image/png', size_bytes: 2048, filename: 'report.png', producer_node: 'node_1' },
+    };
+    const workspaceValue: FlowValue = {
+      Workspace: { repo_root: '/workspace/app', commit_sha: 'abcdef1234567890abcdef1234567890abcdef12', hidden_ref: 'refs/flows/run_1/node_1/iter_1' },
+    };
+    const cases: readonly { readonly kind: OutputKind; readonly value: FlowValue; readonly testId: string; readonly expected: string }[] = [
+      { kind: 'Text', value: assetValue, testId: 'output-renderer-text', expected: 'report.png' },
+      { kind: 'Text', value: workspaceValue, testId: 'output-renderer-text', expected: '/workspace/app · abcdef123456' },
+      { kind: 'Verdict', value: assetValue, testId: 'output-renderer-verdict', expected: 'report.png' },
+      { kind: 'Verdict', value: workspaceValue, testId: 'output-renderer-verdict', expected: '/workspace/app · abcdef123456' },
+      { kind: 'Data', value: assetValue, testId: 'output-renderer-data', expected: 'report.png' },
+      { kind: 'Data', value: workspaceValue, testId: 'output-renderer-data', expected: '/workspace/app · abcdef123456' },
+      { kind: 'Data', value: { Text: 'Plain fallback summary' }, testId: 'output-renderer-data', expected: 'Plain fallback summary' },
+    ];
+    for (const entry of cases) {
+      const plugin = STARTER_OUTPUT_RENDERER_PLUGINS.find((p) => p.kind === entry.kind);
+      expect(plugin).toBeDefined();
+      if (plugin === undefined) continue;
+      const { default: Renderer } = await plugin.loadComponent();
+      const { unmount } = render(
+        <Renderer kind={entry.kind} name={entry.kind.toLowerCase()} value={entry.value} check={null} apiBaseUrl="http://127.0.0.1:4310" />,
+      );
+      expect(screen.getByTestId(entry.testId).textContent).toContain(entry.expected);
+      unmount();
+    }
   });
 });

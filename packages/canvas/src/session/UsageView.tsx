@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { Session } from '@prometheon/contracts';
-import { computeSessionUsage } from '@prometheon/domain';
+import { computeSessionUsage, useNavigationStore } from '@prometheon/domain';
 import { Button, SectionHeading, StatTile } from '@prometheon/ui';
 import {
   formatDurationCompact,
@@ -12,11 +12,10 @@ import {
 
 export interface UsageViewProps {
   readonly session: Session;
-  readonly onOpenGlobalDashboard?: (() => void) | undefined;
 }
 
 export function UsageView(props: UsageViewProps): ReactElement {
-  const { session, onOpenGlobalDashboard } = props;
+  const { session } = props;
 
   const usage = useMemo(() => computeSessionUsage(session), [session]);
   const totalTokens = usage.inputTokens + usage.outputTokens;
@@ -30,11 +29,17 @@ export function UsageView(props: UsageViewProps): ReactElement {
         <SectionHeading
           title="Totals"
           actions={
-            onOpenGlobalDashboard !== undefined ? (
-              <Button variant="ghost" size="sm" onClick={onOpenGlobalDashboard}>
-                Open in the dashboard
-              </Button>
-            ) : undefined
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                const nav = useNavigationStore.getState();
+                nav.closeSession();
+                nav.setActivePage('dashboard');
+              }}
+            >
+              Open in the dashboard
+            </Button>
           }
         />
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -187,3 +192,5 @@ export function UsageView(props: UsageViewProps): ReactElement {
     </div>
   );
 }
+
+export default UsageView;

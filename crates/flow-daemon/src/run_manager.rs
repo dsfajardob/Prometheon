@@ -11,12 +11,13 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AssetStore, CancelRunResponse, ContractResult, FlowGraph, HarnessAdapter, HarnessOutcome,
-    HarnessRequest, LogStream, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, QuotaStatus,
+    HarnessRequest, LogStream, NodeExecutionSnapshot, NodeId, NodeRunStatus, QuotaStatus,
     RawLogChunk, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, StartRunResponse,
     TokenUsage, WorktreeDriver,
 };
 use flow_engine::{
-    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, validate_flow,
+    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator,
+    executors::is_visual_only_kind,
 };
 use flow_git_cas::list_leases_for_run;
 use flow_harnesses::LOG_COALESCE_INTERVAL_MS;
@@ -314,7 +315,7 @@ impl RunProjection {
     fn from_flow(flow: &FlowGraph) -> Self {
         let mut nodes = BTreeMap::new();
         for node in &flow.nodes {
-            if matches!(node.kind, NodeKind::End {}) {
+            if is_visual_only_kind(&node.kind) {
                 continue;
             }
             nodes.insert(
@@ -668,7 +669,7 @@ impl RunManager {
     /// Validates `flow`, persists a `Queued` snapshot in SQLite, spawns [`FlowCoordinator`], and
     /// immediately returns [`StartRunResponse`].
     pub async fn start_run(&self, flow: FlowGraph) -> Result<StartRunResponse, DaemonError> {
-        self.start_run_with_adapter(flow, Arc::clone(&self.harness_adapter))
+        self.start_run_with_options(flow, Arc::clone(&self.harness_adapter))
             .await
     }
 
@@ -684,24 +685,16 @@ impl RunManager {
             inner: Arc::clone(&self.harness_adapter),
             target_workdir,
         });
-        self.start_run_with_adapter(flow, adapter).await
+        self.start_run_with_options(flow, adapter).await
     }
 
-    async fn start_run_with_adapter(
+    async fn start_run_with_options(
         &self,
         flow: FlowGraph,
         harness_adapter: Arc<dyn HarnessAdapter>,
     ) -> Result<StartRunResponse, DaemonError> {
-        if let Err(errors) = validate_flow(&flow) {
-            return Err(DaemonError::Validation(errors));
-        }
-
         let run_id = RunId::new(uuid::Uuid::new_v4().to_string());
         let started_at_ms = now_unix_ms();
-
-        self.db
-            .insert_run(&run_id, &flow, RunStatus::Queued, started_at_ms)
-            .await?;
 
         let cancel = CancellationToken::new();
         let (broadcast_tx, _) = broadcast::channel::<SequencedRunEvent>(BROADCAST_CAPACITY);
@@ -716,6 +709,31 @@ impl RunManager {
             broadcast_tx.clone(),
             Arc::clone(&history),
         ));
+
+        let coordinator = FlowCoordinator::new(
+            CoordinatorConfig {
+                data_dir: self.data_dir.clone(),
+                max_concurrency: self.max_concurrency,
+            },
+            CoordinatorServices {
+                worktree_driver: Arc::clone(&self.worktree_driver),
+                asset_store: Arc::clone(&self.asset_store),
+                harness_adapter,
+                event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
+            },
+        );
+
+        match coordinator.validate_graph(&flow) {
+            Ok(()) => {}
+            Err(EngineError::Validation(errors)) => return Err(DaemonError::Validation(errors)),
+            Err(err @ (EngineError::Contract(_) | EngineError::Cancelled | EngineError::Execution(_))) => {
+                return Err(DaemonError::Unprocessable(err.to_string()));
+            }
+        }
+
+        self.db
+            .insert_run(&run_id, &flow, RunStatus::Queued, started_at_ms)
+            .await?;
 
         {
             let mut reg = self.registry.write().await;
@@ -736,19 +754,6 @@ impl RunManager {
             flow_id: flow.id.clone(),
             status: RunStatus::Queued,
         };
-
-        let coordinator = FlowCoordinator::new(
-            CoordinatorConfig {
-                data_dir: self.data_dir.clone(),
-                max_concurrency: self.max_concurrency,
-            },
-            CoordinatorServices {
-                worktree_driver: Arc::clone(&self.worktree_driver),
-                asset_store: Arc::clone(&self.asset_store),
-                harness_adapter,
-                event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
-            },
-        );
 
         let db = self.db.clone();
         let worktree_driver = Arc::clone(&self.worktree_driver);

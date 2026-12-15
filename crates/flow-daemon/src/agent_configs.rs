@@ -388,8 +388,8 @@ pub async fn delete_agent_config_file_on_disk(
     }
 }
 
-/// Loads the [`AgentConfigFileDocument`] for `profile`, generating `{data_dir}/agents/{id}.json`
-/// on demand for `ConfigFile` agents if missing on disk.
+/// Loads the [`AgentConfigFileDocument`] for `profile`, rendering in memory without writing to
+/// disk when `{data_dir}/agents/{id}.json` is absent.
 pub async fn load_agent_config_document(
     data_dir: &Path,
     profile: &AgentProfile,
@@ -439,23 +439,30 @@ pub async fn load_agent_config_document(
             }
 
             let disk_path = agent_config_path(data_dir, &profile.id);
-            let raw_json = match tokio::fs::read_to_string(&disk_path).await {
-                Ok(text) => text,
+            let (raw_json, file_path) = match tokio::fs::read_to_string(&disk_path).await {
+                Ok(text) => (text, Some(format!("{AGENTS_SUBDIR}/{safe_id}.json"))),
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    let _ = sync_agent_config_file_on_disk(data_dir, profile).await?;
-                    tokio::fs::read_to_string(&disk_path).await?
+                    let config = build_agent_config_file(profile).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::NotFound,
+                            "Agent does not have a declarative config file",
+                        )
+                    })?;
+                    let pretty = serde_json::to_string_pretty(&config).map_err(|ser_err| {
+                        std::io::Error::new(std::io::ErrorKind::InvalidData, ser_err)
+                    })?;
+                    (format!("{pretty}\n"), None)
                 }
                 Err(err) => return Err(err),
             };
 
             let config: Option<AgentConfigFile> = serde_json::from_str(&raw_json).ok();
-            let relative_path = format!("{AGENTS_SUBDIR}/{safe_id}.json");
 
             Ok(AgentConfigFileDocument {
                 agent_id: profile.id.clone(),
                 backing_kind: AgentBackingKind::ConfigFile,
                 harness_class,
-                file_path: Some(relative_path),
+                file_path,
                 config,
                 raw_json,
             })
@@ -1094,6 +1101,10 @@ mod tests {
         assert!(cfg.capabilities.iter().any(|c| c == "nano-banana"));
 
         delete_agent_config_file_on_disk(tmp.path(), &artist_agent.id).await?;
+        assert!(!agent_config_path(tmp.path(), &artist_agent.id).exists());
+
+        let memory_doc = load_agent_config_document(tmp.path(), artist_agent).await?;
+        assert_eq!(memory_doc.file_path, None);
         assert!(!agent_config_path(tmp.path(), &artist_agent.id).exists());
 
         Ok(())

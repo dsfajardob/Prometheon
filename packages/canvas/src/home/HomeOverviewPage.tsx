@@ -5,6 +5,7 @@ import type {
   AttentionItem,
   AttentionKind,
   BrowseDirectoryResponse,
+  CheckDirectoryResponse,
   CreateProjectRequest,
   Project,
   ProjectId,
@@ -83,6 +84,9 @@ export interface HomeOverviewPageProps {
         path?: string,
         includeHidden?: boolean,
       ) => Promise<BrowseDirectoryResponse>)
+    | undefined;
+  readonly onCheckDirectory?:
+    | ((path: string) => Promise<CheckDirectoryResponse>)
     | undefined;
   readonly onCreateDirectory?:
     | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
@@ -229,6 +233,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     onDeleteProject,
     onClearProjectErrors,
     onBrowseDirectory,
+    onCheckDirectory,
     onCreateDirectory,
   } = props;
 
@@ -1206,6 +1211,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
         initialPath={rootPath.trim().length > 0 ? rootPath.trim() : undefined}
         requireWritable={true}
         onBrowse={browseHandler}
+        onCheckFolder={onCheckDirectory}
         onCreateFolder={createFolderHandler}
         onSelect={(selectedPath, suggestedName): void => {
           setRootPath(selectedPath);
