@@ -9,13 +9,16 @@ import type {
   ProjectFlowView,
   ProjectId,
   ProjectSpecSummary,
-  RunDetailsResponse,
   RunId,
   RunProjectFlowRequest,
   RunStatus,
   StartRunResponse,
 } from '@prometheon/contracts';
-import { Spec002ApiError, useRunTelemetryStore } from '@prometheon/domain';
+import {
+  createFlowApiClient,
+  Spec002ApiError,
+  useRunTelemetryStore,
+} from '@prometheon/domain';
 import {
   Badge,
   Button,
@@ -30,7 +33,7 @@ import { CheckCircle2, ExternalLink, Play } from 'lucide-react';
 import { BaseFlowCanvas } from './BaseFlowCanvas';
 import { FolderUnavailableNote } from './FolderUnavailableNote';
 import { resolveApiBaseUrl } from '../origin';
-import { extractSubmissionError, getPrimaryFolder } from './shared';
+import { extractSubmissionError } from './shared';
 
 export interface FlowsTabProps {
   readonly project: Project;
@@ -53,7 +56,6 @@ export interface FlowsTabProps {
   ) => Promise<StartRunResponse | null | void>;
   readonly onOpenRun?: ((runId: RunId) => void) | undefined;
   readonly onClearErrors?: (() => void) | undefined;
-  readonly runDetails?: RunDetailsResponse | null | undefined;
 }
 
 interface FlowBadgeMeta {
@@ -64,22 +66,6 @@ interface FlowBadgeMeta {
 interface LaunchedRunState {
   readonly projectId: ProjectId;
   readonly response: StartRunResponse;
-}
-
-function parseResultBranchNames(payload: unknown): readonly string[] {
-  const raw =
-    typeof payload === 'object' && payload !== null
-      ? Reflect.get(payload, 'result_branches')
-      : null;
-  return Array.isArray(raw)
-    ? raw.flatMap((entry: unknown) => {
-        const b =
-          typeof entry === 'object' && entry !== null
-            ? Reflect.get(entry, 'branch')
-            : null;
-        return typeof b === 'string' && b.length > 0 ? [b] : [];
-      })
-    : [];
 }
 
 function getFlowReadinessBadge(flowView: ProjectFlowView): FlowBadgeMeta {
@@ -171,7 +157,6 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
     onRunSingleAgentFlow,
     onOpenRun,
     onClearErrors,
-    runDetails,
   } = props;
 
   const [selectedFlowId, setSelectedFlowId] =
@@ -243,17 +228,6 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
     launchedRunState !== null && launchedRunState.projectId === project.id
       ? launchedRunState.response
       : null;
-  const primaryFolder = getPrimaryFolder(project);
-  const isGitWorkspace =
-    primaryFolder?.git_branch !== undefined &&
-    primaryFolder.git_branch !== null &&
-    primaryFolder.git_branch.trim().length > 0;
-  const matchedRunDetails =
-    runDetails !== undefined &&
-    runDetails !== null &&
-    (launchedRun === null || runDetails.summary.run_id === launchedRun.run_id)
-      ? runDetails
-      : null;
   const liveLaunchedStatus: RunStatus | null =
     launchedRun !== null
       ? telemetryRunId === launchedRun.run_id && telemetryStatus !== null
@@ -261,57 +235,42 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
         : launchedRun.status
       : null;
   const displayedRun =
-    matchedRunDetails !== null
-      ? matchedRunDetails.summary
-      : launchedRun !== null && liveLaunchedStatus !== null
-        ? { ...launchedRun, status: liveLaunchedStatus }
-        : null;
+    launchedRun !== null && liveLaunchedStatus !== null
+      ? { ...launchedRun, status: liveLaunchedStatus }
+      : null;
   const displayedRunId: RunId | null = displayedRun?.run_id ?? null;
   const isFinishedRun =
-    displayedRun !== null &&
-    (displayedRun.status === 'Succeeded' ||
-      displayedRun.status === 'Failed' ||
-      displayedRun.status === 'Cancelled');
+    liveLaunchedStatus === 'Succeeded' ||
+    liveLaunchedStatus === 'Failed' ||
+    liveLaunchedStatus === 'Cancelled';
 
   useEffect((): (() => void) | undefined => {
-    if (
-      runDetails !== undefined ||
-      displayedRunId === null ||
-      !isFinishedRun ||
-      typeof fetch !== 'function'
-    ) {
+    if (displayedRunId === null || !isFinishedRun) {
       return undefined;
     }
-    const controller = new AbortController();
-    void fetch(
-      `${resolveApiBaseUrl()}/api/runs/${encodeURIComponent(displayedRunId)}`,
-      { method: 'GET', signal: controller.signal },
-    )
-      .then(async (res) => {
-        if (res.ok) {
-          const parsed: unknown = await res.json();
-          if (!controller.signal.aborted) {
-            setFetchedBranches({
-              runId: displayedRunId,
-              names: parseResultBranchNames(parsed),
-            });
-          }
+    let cancelled = false;
+    void createFlowApiClient(resolveApiBaseUrl())
+      .getRun(displayedRunId)
+      .then((details): void => {
+        if (!cancelled) {
+          setFetchedBranches({
+            runId: displayedRunId,
+            names: details.result_branches?.map((b) => b.branch) ?? [],
+          });
         }
       })
       .catch((): void => {});
     return (): void => {
-      controller.abort();
+      cancelled = true;
     };
-  }, [displayedRunId, isFinishedRun, runDetails]);
+  }, [displayedRunId, isFinishedRun]);
 
   const resultBranchNames: readonly string[] =
-    !isFinishedRun || displayedRunId === null
-      ? []
-      : matchedRunDetails !== null
-        ? (matchedRunDetails.result_branches?.map((b) => b.branch) ?? [])
-        : fetchedBranches?.runId === displayedRunId
-          ? fetchedBranches.names
-          : [];
+    isFinishedRun &&
+    displayedRunId !== null &&
+    fetchedBranches?.runId === displayedRunId
+      ? fetchedBranches.names
+      : [];
 
   const handleDismissError = useCallback((): void => {
     setLocalErrorMessages([]);
@@ -424,16 +383,10 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
             countTestId="flows-count-badge"
           />
           <p className="truncate text-xs text-muted-foreground">
-            {isGitWorkspace ? (
-              'Bind saved agents on each flow. Results are published as a branch of this repository; your working folder is not changed.'
-            ) : (
-              <>
-                {'Bind saved agents on each flow. Deliverables land in '}
-                <span title={project.root_path} className="font-mono text-[11px]">
-                  {project.root_path}
-                </span>
-              </>
-            )}
+            {'Bind saved agents on each flow. Git workspaces publish results on a new branch without changing your checkout; non-Git folders write directly to '}
+            <span title={project.root_path} className="font-mono text-[11px]">
+              {project.root_path}
+            </span>
           </p>
         </div>
 

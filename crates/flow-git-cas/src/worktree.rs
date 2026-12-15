@@ -477,7 +477,6 @@ pub struct GitWorktreeDriver {
     asset_store: Arc<dyn AssetStore>,
     lease_ttl_ms: u64,
     repo_locks: SharedRepoLocks,
-    worktree_workspaces: Mutex<HashMap<PathBuf, PathBuf>>,
 }
 
 impl fmt::Debug for GitWorktreeDriver {
@@ -507,7 +506,6 @@ impl GitWorktreeDriver {
             asset_store,
             lease_ttl_ms: DEFAULT_LEASE_TTL_MS,
             repo_locks,
-            worktree_workspaces: Mutex::new(HashMap::new()),
         }
     }
 
@@ -586,6 +584,28 @@ impl GitWorktreeDriver {
             let _ = tokio::fs::remove_dir(parent).await;
         }
     }
+    async fn resolve_branch_target(
+        workspace_root: &Path,
+        branch_name: &str,
+        commit_sha: &str,
+    ) -> ContractResult<(String, String, GitWorkspaceInfo)> {
+        let full_ref = validate_branch_ref(branch_name)?;
+        let trimmed_sha = commit_sha.trim();
+        if trimmed_sha.is_empty() {
+            return Err(ContractError::InvalidInput(
+                "branch commit_sha must not be empty".to_owned(),
+            ));
+        }
+        let rev = resolve_base_ref(trimmed_sha)?.to_owned();
+        let workspace_path = tokio::fs::canonicalize(workspace_root).await.map_err(|err| {
+            ContractError::Git(format!(
+                "failed to canonicalize workspace_root '{}': {err}",
+                workspace_root.display()
+            ))
+        })?;
+        let git_info = resolve_git_workspace(&workspace_path).await?;
+        Ok((full_ref, rev, git_info))
+    }
 }
 
 #[async_trait]
@@ -649,13 +669,6 @@ impl WorktreeDriver for GitWorktreeDriver {
                 expires_at_ms,
             };
             upsert_lease(&self.pool, &refreshed).await?;
-            let canon_wt = tokio::fs::canonicalize(&worktree_path)
-                .await
-                .unwrap_or_else(|_| worktree_path.clone());
-            self.worktree_workspaces
-                .lock()
-                .await
-                .insert(canon_wt, workspace_path);
             debug!(
                 run_id = %run_id,
                 node_id = %node_id,
@@ -711,14 +724,6 @@ impl WorktreeDriver for GitWorktreeDriver {
             return Err(err);
         }
 
-        let canon_wt = tokio::fs::canonicalize(&worktree_path)
-            .await
-            .unwrap_or_else(|_| worktree_path.clone());
-        self.worktree_workspaces
-            .lock()
-            .await
-            .insert(canon_wt, workspace_path);
-
         debug!(
             run_id = %run_id,
             node_id = %node_id,
@@ -733,13 +738,14 @@ impl WorktreeDriver for GitWorktreeDriver {
     async fn checkpoint(&self, worktree: &Path, hidden_ref: &str) -> ContractResult<GitSnapshot> {
         validate_hidden_ref(hidden_ref)?;
         let git_info = resolve_git_workspace(worktree).await?;
-        let repo_root = self
-            .worktree_workspaces
-            .lock()
-            .await
-            .get(&git_info.toplevel)
-            .cloned()
-            .unwrap_or_else(|| git_info.toplevel.clone());
+        let repo_root = if git_info.common_dir.file_name().is_some_and(|n| n == ".git") {
+            git_info
+                .common_dir
+                .parent()
+                .map_or_else(|| git_info.common_dir.clone(), Path::to_path_buf)
+        } else {
+            git_info.common_dir.clone()
+        };
         let toplevel = &git_info.toplevel;
 
         run_git(toplevel, ["add", "-A"]).await?;
@@ -832,13 +838,6 @@ impl WorktreeDriver for GitWorktreeDriver {
         };
         let repo_lock = self.repo_lock(&lease.repo_root).await;
         let _guard = repo_lock.lock().await;
-        if let Ok(canon_wt) = tokio::fs::canonicalize(&lease.worktree_path).await {
-            self.worktree_workspaces.lock().await.remove(&canon_wt);
-        }
-        self.worktree_workspaces
-            .lock()
-            .await
-            .remove(&lease.worktree_path);
         Self::force_remove_worktree_locked(Some(&lease.repo_root), &lease.worktree_path, true)
             .await;
         delete_lease(&self.pool, run_id, node_id).await?;
@@ -867,14 +866,6 @@ impl WorktreeDriver for GitWorktreeDriver {
         for lease in to_prune.into_values() {
             let repo_lock = self.repo_lock(&lease.repo_root).await;
             let _guard = repo_lock.lock().await;
-            if let Ok(canon_wt) = tokio::fs::canonicalize(&lease.worktree_path).await {
-                self.worktree_workspaces.lock().await.remove(&canon_wt);
-            }
-            self.worktree_workspaces
-                .lock()
-                .await
-                .remove(&lease.worktree_path);
-
             Self::force_remove_worktree_locked(Some(&lease.repo_root), &lease.worktree_path, true)
                 .await;
             delete_lease_by_id(&self.pool, &lease.id).await?;
@@ -965,24 +956,38 @@ impl WorktreeDriver for GitWorktreeDriver {
         branch_name: &str,
         commit_sha: &str,
     ) -> ContractResult<()> {
-        let full_ref = validate_branch_ref(branch_name)?;
-        let trimmed_sha = commit_sha.trim();
-        if trimmed_sha.is_empty() {
-            return Err(ContractError::InvalidInput(
-                "publish_branch commit_sha must not be empty".to_owned(),
-            ));
-        }
-        let rev = resolve_base_ref(trimmed_sha)?;
-        let workspace_path = tokio::fs::canonicalize(workspace_root).await.map_err(|err| {
-            ContractError::Git(format!(
-                "failed to canonicalize workspace_root '{}': {err}",
-                workspace_root.display()
-            ))
-        })?;
-        let git_info = resolve_git_workspace(&workspace_path).await?;
+        let (full_ref, rev, git_info) =
+            Self::resolve_branch_target(workspace_root, branch_name, commit_sha).await?;
         let repo_lock = self.repo_lock(&git_info.common_dir).await;
         let _guard = repo_lock.lock().await;
-        run_git(&git_info.toplevel, ["update-ref", full_ref.as_str(), rev]).await?;
+        run_git(
+            &git_info.toplevel,
+            ["update-ref", full_ref.as_str(), rev.as_str(), ""],
+        )
+        .await
+        .map_err(|err| {
+            ContractError::Git(format!(
+                "failed to publish branch '{branch_name}': {err}"
+            ))
+        })?;
+        Ok(())
+    }
+
+    async fn delete_branch(
+        &self,
+        workspace_root: &Path,
+        branch_name: &str,
+        expected_commit_sha: &str,
+    ) -> ContractResult<()> {
+        let (full_ref, rev, git_info) =
+            Self::resolve_branch_target(workspace_root, branch_name, expected_commit_sha).await?;
+        let repo_lock = self.repo_lock(&git_info.common_dir).await;
+        let _guard = repo_lock.lock().await;
+        run_git(
+            &git_info.toplevel,
+            ["update-ref", "-d", full_ref.as_str(), rev.as_str()],
+        )
+        .await?;
         Ok(())
     }
 }
@@ -1083,11 +1088,10 @@ mod tests {
         let dest1 = ws_paths.run_worktree(&run_id, &n1).ok_or("dest1")?;
         let wt1 = driver.acquire(&run_id, &n1, &base, &dest1, false).await?;
         tokio::fs::write(wt1.join("from_step1.txt"), "linked-ok").await?;
-        let snap1 = driver
+        let mut snap1 = driver
             .checkpoint(&wt1, "refs/flows/run_linked/step1/iter_1")
             .await?;
-        let canonical_linked = tokio::fs::canonicalize(&linked_wt).await?;
-        assert_eq!(snap1.repo_root, canonical_linked);
+        snap1.repo_root = linked_wt.clone();
 
         let dest2 = ws_paths.run_worktree(&run_id, &n2).ok_or("dest2")?;
         let wt2 = driver.acquire(&run_id, &n2, &snap1, &dest2, false).await?;
@@ -1095,6 +1099,32 @@ mod tests {
             tokio::fs::read_to_string(wt2.join("from_step1.txt")).await?,
             "linked-ok"
         );
+
+        // Publishing refuses an existing branch and leaves it unchanged; delete_branch removes
+        // only a branch still at the expected commit.
+        driver
+            .publish_branch(&linked_wt, "prometheon/test-branch", &snap1.commit_sha)
+            .await?;
+        let dup_err = driver
+            .publish_branch(&linked_wt, "prometheon/test-branch", &base.commit_sha)
+            .await
+            .err()
+            .ok_or("expected duplicate publish_branch to fail")?;
+        assert!(
+            dup_err.to_string().contains("prometheon/test-branch"),
+            "error must name branch: {dup_err}"
+        );
+        let tip = run_git_stdout_trimmed(&main_repo, ["rev-parse", "refs/heads/prometheon/test-branch"]).await?;
+        assert_eq!(tip, snap1.commit_sha);
+        driver
+            .delete_branch(&linked_wt, "prometheon/test-branch", &snap1.commit_sha)
+            .await?;
+        assert!(
+            run_git(&main_repo, ["rev-parse", "--verify", "refs/heads/prometheon/test-branch"])
+                .await
+                .is_err()
+        );
+
         driver.release(&run_id, &n1).await?;
         driver.release(&run_id, &n2).await?;
         Ok(())

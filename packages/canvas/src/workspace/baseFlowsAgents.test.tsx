@@ -821,21 +821,13 @@ describe('FlowsTab & BaseFlowCanvas', () => {
     ]);
   });
 
-  it('shows Git branch publication copy and finished run result_branches for Git workspaces, keeping folder copy for non-Git workspaces', () => {
+  it('shows workspace output copy for Git/non-Git folders and fetches finished run result_branches through the typed client', async () => {
     const gitProject = makeProject();
     const providers = makeProviders();
     const flows = makeFlowsFixture(gitProject.id, { singleReady: true });
-
-    const { rerender } = render(
-      <FlowsTab
-        project={gitProject}
-        projectFlows={flows}
-        agents={[makeAgent()]}
-        providers={providers}
-        specs={[]}
-        onAssignSlot={vi.fn()}
-        onRunSingleAgentFlow={vi.fn().mockResolvedValue(null)}
-        runDetails={{
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
           summary: {
             run_id: 'run_89abcdef0123',
             flow_id: TEST_SINGLE_FLOW_ID,
@@ -852,47 +844,52 @@ describe('FlowsTab & BaseFlowCanvas', () => {
               commit: 'abc1234',
             },
           ],
-        }}
-      />,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
     );
 
-    expect(screen.getByTestId('flows-tab').textContent).toContain(
-      'Results are published as a branch of this repository; your working folder is not changed.',
-    );
-    expect(
-      screen.getByTestId('launched-run-result-branches').textContent,
-    ).toContain('prometheon/run-run_89ab');
+    try {
+      render(
+        <FlowsTab
+          project={gitProject}
+          projectFlows={flows}
+          agents={[makeAgent()]}
+          providers={providers}
+          specs={[]}
+          onAssignSlot={vi.fn()}
+          onRunSingleAgentFlow={vi.fn().mockResolvedValue({
+            run_id: 'run_89abcdef0123',
+            flow_id: TEST_SINGLE_FLOW_ID,
+            status: 'Succeeded',
+          })}
+        />,
+      );
 
-    const nonGitProject = makeProject({
-      root_path: '/Users/dev/plain-studio',
-      linked_folders: [
-        {
-          id: 'fld_plain',
-          path: '/Users/dev/plain-studio',
-          label: 'Plain Studio',
-          is_primary_output: true,
-          access: 'ReadWrite',
-          is_writable_on_disk: true,
-          git_branch: null,
-          description: '',
-        },
-      ],
-    });
-    rerender(
-      <FlowsTab
-        project={nonGitProject}
-        projectFlows={flows}
-        agents={[makeAgent()]}
-        providers={providers}
-        specs={[]}
-        onAssignSlot={vi.fn()}
-        onRunSingleAgentFlow={vi.fn().mockResolvedValue(null)}
-      />,
-    );
+      expect(screen.getByTestId('flows-tab').textContent).toContain(
+        'Git workspaces publish results on a new branch without changing your checkout; non-Git folders write directly to',
+      );
+      expect(screen.getByTestId('flows-tab').textContent).toContain(
+        gitProject.root_path,
+      );
 
-    expect(screen.getByTestId('flows-tab').textContent).toContain(
-      'Deliverables land in /Users/dev/plain-studio',
-    );
+      fireEvent.change(screen.getByTestId('single-agent-brief-input'), {
+        target: { value: 'Ship feature' },
+      });
+      fireEvent.click(screen.getByTestId('run-single-agent-button'));
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId('launched-run-result-branches').textContent,
+        ).toContain('prometheon/run-run_89ab');
+      });
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining('/api/runs/run_89abcdef0123'),
+        expect.objectContaining({ method: 'GET' }),
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
 

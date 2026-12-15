@@ -283,12 +283,27 @@ impl FlowCoordinator {
 
         let result_branches = if self.config.workspace_is_git {
             let branches = compute_result_branches(&run_id, &graph, &scheduler.snapshots);
+            let mut published: Vec<&RunResultBranch> = Vec::with_capacity(branches.len());
             for rb in &branches {
                 if let Err(err) = self
                     .lease_tracker
                     .publish_branch(&workspace.workspace_root, &rb.branch, &rb.commit)
                     .await
                 {
+                    for prev in published.into_iter().rev() {
+                        if let Err(del_err) = self
+                            .lease_tracker
+                            .delete_branch(&workspace.workspace_root, &prev.branch, &prev.commit)
+                            .await
+                        {
+                            tracing::warn!(
+                                %run_id,
+                                branch = %prev.branch,
+                                error = %del_err,
+                                "failed to remove partially published result branch"
+                            );
+                        }
+                    }
                     let engine_err = EngineError::Contract(err);
                     self.event_sink
                         .emit(RunEvent::RunStateChanged {
@@ -300,6 +315,7 @@ impl FlowCoordinator {
                         .await;
                     return Err(engine_err);
                 }
+                published.push(rb);
             }
             branches
         } else {
@@ -401,16 +417,6 @@ impl FlowCoordinator {
                             ));
                         };
 
-                        if !exec_step.workspace_inputs.is_empty() {
-                            self.lease_tracker
-                                .set_pending_workspaces(
-                                    run_id,
-                                    &exec_step.node_id,
-                                    exec_step.workspace_inputs,
-                                )
-                                .await;
-                        }
-
                         let req = NodeExecutionRequest::new(
                             run_id.clone(),
                             workspace.clone(),
@@ -419,7 +425,8 @@ impl FlowCoordinator {
                             exec_step.inputs,
                             run_cancel.child_token(),
                             exec_step.prev_clean_snapshot,
-                        );
+                        )
+                        .with_workspace_inputs(exec_step.workspace_inputs);
 
                         let spawn_params = ExecutorSpawnParams {
                             executor,
@@ -999,12 +1006,7 @@ impl GraphTopology {
         let mut loop_body_nodes = BTreeMap::new();
         for (node_id, node) in &nodes {
             if let Some(policy) = loop_policy(&node.kind) {
-                let body = compute_loop_body_nodes(
-                    node_id,
-                    &forward_in_edges,
-                    &forward_out_edges,
-                    &loopback_in_edges,
-                );
+                let body = compute_loop_body_nodes(node_id, &nodes, &forward_out_edges);
                 loop_policies.insert(node_id.clone(), policy.clone());
                 loop_body_nodes.insert(node_id.clone(), body);
             }
@@ -1025,58 +1027,83 @@ impl GraphTopology {
 
 fn compute_loop_body_nodes(
     loop_id: &NodeId,
-    forward_in_edges: &BTreeMap<NodeId, Vec<FlowEdge>>,
+    nodes: &BTreeMap<NodeId, FlowNode>,
     forward_out_edges: &BTreeMap<NodeId, Vec<FlowEdge>>,
-    loopback_in_edges: &BTreeMap<NodeId, Vec<FlowEdge>>,
 ) -> BTreeSet<NodeId> {
-    let mut from_continue = BTreeSet::new();
-    let mut queue = VecDeque::new();
+    let mut declared = BTreeSet::new();
+    if let Some(member_ids) = nodes
+        .get(loop_id)
+        .and_then(|n| n.ui_meta.as_ref())
+        .and_then(|m| m.loop_member_ids.as_ref())
+    {
+        for id in member_ids {
+            if id != loop_id && nodes.contains_key(id) {
+                declared.insert(id.clone());
+            }
+        }
+    }
+    for (id, node) in nodes {
+        if id != loop_id
+            && node
+                .ui_meta
+                .as_ref()
+                .and_then(|m| m.parent_loop_id.as_ref())
+                == Some(loop_id)
+        {
+            declared.insert(id.clone());
+        }
+    }
+    if !declared.is_empty() {
+        return declared;
+    }
 
+    let mut from_exit = BTreeSet::new();
+    let mut exit_queue = VecDeque::new();
+    if let Some(edges) = forward_out_edges.get(loop_id) {
+        for edge in edges {
+            if edge.source_port.as_str() != ports::LOOP_CONTINUE
+                && edge.target_node != *loop_id
+                && from_exit.insert(edge.target_node.clone())
+            {
+                exit_queue.push_back(edge.target_node.clone());
+            }
+        }
+    }
+    while let Some(current) = exit_queue.pop_front() {
+        if let Some(edges) = forward_out_edges.get(&current) {
+            for edge in edges {
+                if edge.target_node != *loop_id && from_exit.insert(edge.target_node.clone()) {
+                    exit_queue.push_back(edge.target_node.clone());
+                }
+            }
+        }
+    }
+
+    let mut visited = BTreeSet::new();
+    let mut queue = VecDeque::new();
     if let Some(edges) = forward_out_edges.get(loop_id) {
         for edge in edges {
             if edge.source_port.as_str() == ports::LOOP_CONTINUE
-                && from_continue.insert(edge.target_node.clone())
+                && !from_exit.contains(&edge.target_node)
+                && visited.insert(edge.target_node.clone())
             {
                 queue.push_back(edge.target_node.clone());
             }
         }
     }
-
     while let Some(current) = queue.pop_front() {
         if let Some(edges) = forward_out_edges.get(&current) {
             for edge in edges {
-                if edge.target_node != *loop_id && from_continue.insert(edge.target_node.clone()) {
+                if edge.target_node != *loop_id
+                    && !from_exit.contains(&edge.target_node)
+                    && visited.insert(edge.target_node.clone())
+                {
                     queue.push_back(edge.target_node.clone());
                 }
             }
         }
     }
-
-    let back_edges = loopback_in_edges.get(loop_id).map_or(&[][..], Vec::as_slice);
-    if back_edges.is_empty() {
-        return from_continue;
-    }
-
-    let mut in_cycle = BTreeSet::new();
-    let mut back_queue = VecDeque::new();
-    for edge in back_edges {
-        if edge.source_node != *loop_id && in_cycle.insert(edge.source_node.clone()) {
-            back_queue.push_back(edge.source_node.clone());
-        }
-    }
-    while let Some(current) = back_queue.pop_front() {
-        if let Some(in_list) = forward_in_edges.get(&current) {
-            for edge in in_list {
-                if edge.source_node != *loop_id && in_cycle.insert(edge.source_node.clone()) {
-                    back_queue.push_back(edge.source_node.clone());
-                }
-            }
-        }
-    }
-    from_continue
-        .into_iter()
-        .filter(|id| in_cycle.contains(id))
-        .collect()
+    visited
 }
 
 #[derive(Clone, Debug)]
@@ -1686,7 +1713,15 @@ impl SchedulerState {
         }
 
         if let Some(body_nodes) = topology.loop_body_nodes.get(node_id)
-            && body_nodes.iter().any(|b| self.in_flight.contains(b))
+            && body_nodes.iter().any(|b| {
+                self.in_flight.contains(b)
+                    || if let Some(nested) = self.loop_states.get(b) {
+                        nested.phase == LoopPhase::RunningBody
+                            || self.is_loop_ready_for_entry(topology, b)
+                    } else {
+                        self.is_non_loop_node_ready(topology, b)
+                    }
+            })
         {
             return false;
         }
@@ -1697,14 +1732,6 @@ impl SchedulerState {
             .map_or(&[][..], Vec::as_slice);
 
         if loopback_edges.is_empty() {
-            // Degenerate LoopController with no LoopBack edges: wait until all body nodes finish.
-            if let Some(body_nodes) = topology.loop_body_nodes.get(node_id)
-                && body_nodes
-                    .iter()
-                    .any(|b| self.is_non_loop_node_ready(topology, b))
-            {
-                return false;
-            }
             return true;
         }
 
@@ -2144,10 +2171,14 @@ mod tests {
     struct MockWorktreeDriver {
         root: PathBuf,
         fail_checkpoint_on_ref: Option<String>,
+        fail_publish_on_branch: Option<String>,
+        checkpoint_overrides: Mutex<BTreeMap<String, (String, String)>>,
         acquires: Mutex<Vec<AcquireCall>>,
         checkpoints: Mutex<Vec<(PathBuf, String)>>,
         rollbacks: Mutex<Vec<RollbackCall>>,
         releases: Mutex<Vec<(RunId, NodeId)>>,
+        published_branches: Mutex<Vec<(String, String)>>,
+        deleted_branches: Mutex<Vec<(String, String)>>,
         active_leases: Mutex<BTreeSet<(RunId, NodeId)>>,
     }
 
@@ -2156,10 +2187,14 @@ mod tests {
             Self {
                 root,
                 fail_checkpoint_on_ref: None,
+                fail_publish_on_branch: None,
+                checkpoint_overrides: Mutex::new(BTreeMap::new()),
                 acquires: Mutex::new(Vec::new()),
                 checkpoints: Mutex::new(Vec::new()),
                 rollbacks: Mutex::new(Vec::new()),
                 releases: Mutex::new(Vec::new()),
+                published_branches: Mutex::new(Vec::new()),
+                deleted_branches: Mutex::new(Vec::new()),
                 active_leases: Mutex::new(BTreeSet::new()),
             }
         }
@@ -2204,10 +2239,17 @@ mod tests {
                 .lock()
                 .await
                 .push((worktree.to_path_buf(), hidden_ref.to_owned()));
+            let (commit_sha, out_ref) = self
+                .checkpoint_overrides
+                .lock()
+                .await
+                .get(hidden_ref)
+                .cloned()
+                .unwrap_or_else(|| (format!("sha:{hidden_ref}"), hidden_ref.to_owned()));
             Ok(GitSnapshot {
                 repo_root: self.root.clone(),
-                commit_sha: format!("sha:{hidden_ref}"),
-                hidden_ref: hidden_ref.to_owned(),
+                commit_sha,
+                hidden_ref: out_ref,
                 diff_asset: None,
             })
         }
@@ -2233,6 +2275,37 @@ mod tests {
         }
 
         async fn prune_expired_leases(&self) -> ContractResult<()> {
+            Ok(())
+        }
+
+        async fn publish_branch(
+            &self,
+            _workspace_root: &Path,
+            branch_name: &str,
+            commit_sha: &str,
+        ) -> ContractResult<()> {
+            if self.fail_publish_on_branch.as_deref() == Some(branch_name) {
+                return Err(ContractError::Git(format!(
+                    "failed to publish branch '{branch_name}': already exists"
+                )));
+            }
+            self.published_branches
+                .lock()
+                .await
+                .push((branch_name.to_owned(), commit_sha.to_owned()));
+            Ok(())
+        }
+
+        async fn delete_branch(
+            &self,
+            _workspace_root: &Path,
+            branch_name: &str,
+            expected_commit_sha: &str,
+        ) -> ContractResult<()> {
+            self.deleted_branches
+                .lock()
+                .await
+                .push((branch_name.to_owned(), expected_commit_sha.to_owned()));
             Ok(())
         }
     }
@@ -3245,10 +3318,11 @@ mod tests {
         let harness = Arc::new(ScriptedHarnessAdapter::new(
             move |req, _log_tx, _cancel| async move {
                 let expected_input = req
-                    .workdir
+                    .scratch_dir
                     .join(".flow-inputs")
                     .join(ports::HARNESS_IN_ASSET)
                     .join("ref.png");
+                assert!(!req.workdir.join(".flow-inputs").exists());
                 let content = tokio::fs::read(&expected_input).await?;
                 assert_eq!(content, b"reference image bytes");
 
@@ -4147,6 +4221,316 @@ mod tests {
                 output_tokens: 5,
             })
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn declared_loop_member_without_loopback_reruns_each_round() -> TestResult {
+        use flow_contracts::FlowNodeUiMeta;
+
+        let tmp = TempDir::new()?;
+        let worktrees = Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf()));
+        let log: Arc<Mutex<Vec<(NodeId, u32)>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_clone = Arc::clone(&log);
+
+        let harness = Arc::new(ScriptedHarnessAdapter::new(
+            move |req, _log_tx, _cancel| {
+                let log = Arc::clone(&log_clone);
+                async move {
+                    log.lock().await.push((req.node_id.clone(), req.iteration));
+                    let json = (req.node_id.as_str() == "body")
+                        .then(|| json!({ "done": req.iteration >= 2 }));
+                    Ok(HarnessOutcome {
+                        exit_code: 0,
+                        token_usage: TokenUsage::default(),
+                        quota_status: QuotaStatus::Healthy,
+                        stdout_json: json,
+                        stdout_text: format!("{}-{}", req.node_id, req.iteration),
+                        captured_files: Vec::new(),
+                    })
+                }
+            },
+        ));
+
+        let coordinator = FlowCoordinator::new(
+            CoordinatorConfig {
+                max_concurrency: 2,
+                ..CoordinatorConfig::default()
+            },
+            CoordinatorServices {
+                worktree_driver: worktrees,
+                asset_store: Arc::new(MockAssetStore::new(tmp.path().join("cas"))),
+                harness_adapter: harness,
+                event_sink: Arc::new(NoopEventSink),
+            },
+        );
+
+        let policy = LoopPolicy {
+            max_iterations: nz(4),
+            max_duration_ms: None,
+            max_loop_tokens: None,
+            max_run_tokens: None,
+            break_on_quota_warning: false,
+            until_data: vec![DataPredicate::JsonPointerTruthy {
+                port: PortId::from(ports::LOOP_FEEDBACK),
+                pointer: "/done".to_owned(),
+            }],
+        };
+        let mut loop_node = make_node("loop_ctrl", NodeKind::LoopController { policy });
+        loop_node.ui_meta = Some(FlowNodeUiMeta {
+            loop_member_ids: Some(vec![NodeId::from("body"), NodeId::from("side_member")]),
+            ..Default::default()
+        });
+        let mut body = make_harness("body");
+        body.ui_meta = Some(FlowNodeUiMeta {
+            parent_loop_id: Some(NodeId::from("loop_ctrl")),
+            ..Default::default()
+        });
+        let mut side = make_harness("side_member");
+        side.ui_meta = Some(FlowNodeUiMeta {
+            parent_loop_id: Some(NodeId::from("loop_ctrl")),
+            ..Default::default()
+        });
+
+        let graph = FlowGraph {
+            id: FlowId::from("loop-side-member"),
+            name: "Loop Side Member".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                make_node(
+                    "input_ws",
+                    NodeKind::Input {
+                        value: FlowValue::Workspace(base_workspace_snapshot(tmp.path())),
+                    },
+                ),
+                loop_node,
+                body,
+                side,
+                make_harness("post"),
+            ],
+            edges: vec![
+                make_edge("e_in", "input_ws", ports::INPUT_OUT, "loop_ctrl", ports::LOOP_IN, EdgeKind::Forward),
+                make_edge("e_ws", "input_ws", ports::INPUT_OUT, "body", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+                make_edge("e_cont_body", "loop_ctrl", ports::LOOP_CONTINUE, "body", ports::HARNESS_IN_FEEDBACK, EdgeKind::Forward),
+                make_edge("e_cont_side", "loop_ctrl", ports::LOOP_CONTINUE, "side_member", ports::HARNESS_IN_FEEDBACK, EdgeKind::Forward),
+                make_edge("e_body_side", "body", ports::HARNESS_OUT_TEXT, "side_member", ports::HARNESS_IN_PROMPT, EdgeKind::Forward),
+                make_edge("e_back", "body", ports::HARNESS_OUT_RESULT, "loop_ctrl", ports::LOOP_FEEDBACK, EdgeKind::LoopBack),
+                make_edge("e_exit", "loop_ctrl", ports::LOOP_EXIT, "post", ports::HARNESS_IN_FEEDBACK, EdgeKind::Forward),
+                make_edge("e_post_ws", "body", ports::HARNESS_OUT_WORKSPACE, "post", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            ],
+            ui_meta: None,
+        };
+
+        let report = coordinator
+            .execute_flow(
+                RunId::from("run-side"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
+            .await?;
+        assert_eq!(report.status, RunStatus::Succeeded);
+
+        let entries = log.lock().await;
+        let side_iters: Vec<u32> = entries
+            .iter()
+            .filter(|(n, _)| n.as_str() == "side_member")
+            .map(|(_, i)| *i)
+            .collect();
+        let post_iters: Vec<u32> = entries
+            .iter()
+            .filter(|(n, _)| n.as_str() == "post")
+            .map(|(_, i)| *i)
+            .collect();
+        assert_eq!(side_iters, vec![1, 2], "non-feedback member must rerun every round: {entries:?}");
+        assert_eq!(post_iters, vec![1], "post-loop node must run once after loop exit: {entries:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn worktree_reuse_tracks_base_commit_and_reacquires_on_commit_change() -> TestResult {
+        let tmp = TempDir::new()?;
+        let worktrees = Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf()));
+        // On round 3, upstream emits a snapshot with an earlier hidden_ref (".../iter_1", NOT
+        // ending with "/iter_3") and a commit different from round 2's, simulating a rollback.
+        worktrees.checkpoint_overrides.lock().await.insert(
+            "refs/flows/run-base-reuse/up/iter_3".to_owned(),
+            (
+                "sha:refs/flows/run-base-reuse/up/iter_1".to_owned(),
+                "refs/flows/run-base-reuse/up/iter_1".to_owned(),
+            ),
+        );
+
+        let harness = Arc::new(ScriptedHarnessAdapter::new(
+            move |_req, _log_tx, _cancel| async move {
+                Ok(HarnessOutcome {
+                    exit_code: 0,
+                    token_usage: TokenUsage::default(),
+                    quota_status: QuotaStatus::Healthy,
+                    stdout_json: Some(json!({ "ok": false })),
+                    stdout_text: String::new(),
+                    captured_files: Vec::new(),
+                })
+            },
+        ));
+
+        let coordinator = FlowCoordinator::new(
+            CoordinatorConfig {
+                max_concurrency: 2,
+                ..CoordinatorConfig::default()
+            },
+            CoordinatorServices {
+                worktree_driver: Arc::clone(&worktrees) as Arc<dyn WorktreeDriver>,
+                asset_store: Arc::new(MockAssetStore::new(tmp.path().join("cas"))),
+                harness_adapter: harness,
+                event_sink: Arc::new(NoopEventSink),
+            },
+        );
+
+        let policy = LoopPolicy {
+            max_iterations: nz(3),
+            max_duration_ms: None,
+            max_loop_tokens: None,
+            max_run_tokens: None,
+            break_on_quota_warning: false,
+            until_data: Vec::new(),
+        };
+        let graph = FlowGraph {
+            id: FlowId::from("base-reuse"),
+            name: "Base Commit Reuse".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                make_node(
+                    "input_ws",
+                    NodeKind::Input {
+                        value: FlowValue::Workspace(base_workspace_snapshot(tmp.path())),
+                    },
+                ),
+                make_node("loop_ctrl", NodeKind::LoopController { policy }),
+                make_harness("up"),
+                make_harness("down"),
+            ],
+            edges: vec![
+                make_edge("e1", "input_ws", ports::INPUT_OUT, "loop_ctrl", ports::LOOP_IN, EdgeKind::Forward),
+                make_edge("e2", "input_ws", ports::INPUT_OUT, "up", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+                make_edge("e3", "loop_ctrl", ports::LOOP_CONTINUE, "up", ports::HARNESS_IN_FEEDBACK, EdgeKind::Forward),
+                make_edge("e4", "up", ports::HARNESS_OUT_WORKSPACE, "down", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+                make_edge("e5", "down", ports::HARNESS_OUT_RESULT, "loop_ctrl", ports::LOOP_FEEDBACK, EdgeKind::LoopBack),
+            ],
+            ui_meta: None,
+        };
+
+        let report = coordinator
+            .execute_flow(
+                RunId::from("run-base-reuse"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
+            .await?;
+        assert_eq!(report.status, RunStatus::Succeeded);
+
+        let acquires = worktrees.acquires.lock().await;
+        let up_reuses: Vec<bool> = acquires
+            .iter()
+            .filter(|a| a.node_id.as_str() == "up")
+            .map(|a| a.exclusive_handoff)
+            .collect();
+        let down_reuses: Vec<bool> = acquires
+            .iter()
+            .filter(|a| a.node_id.as_str() == "down")
+            .map(|a| a.exclusive_handoff)
+            .collect();
+        assert_eq!(up_reuses, vec![false, true, true]);
+        assert_eq!(down_reuses, vec![false, false, false]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publish_branch_failure_removes_earlier_published_branches() -> TestResult {
+        let tmp = TempDir::new()?;
+        let mut driver = MockWorktreeDriver::new(tmp.path().to_path_buf());
+        driver.fail_publish_on_branch = Some("prometheon/run-run-pub-/branch_b".to_owned());
+        let worktrees = Arc::new(driver);
+        let sink = Arc::new(RecordingEventSink::new());
+
+        let harness = Arc::new(ScriptedHarnessAdapter::new(
+            move |_req, _log_tx, _cancel| async move {
+                Ok(HarnessOutcome {
+                    exit_code: 0,
+                    token_usage: TokenUsage::default(),
+                    quota_status: QuotaStatus::Healthy,
+                    stdout_json: None,
+                    stdout_text: "ok".to_owned(),
+                    captured_files: Vec::new(),
+                })
+            },
+        ));
+
+        let coordinator = FlowCoordinator::new(
+            CoordinatorConfig {
+                max_concurrency: 2,
+                ..CoordinatorConfig::default()
+            },
+            CoordinatorServices {
+                worktree_driver: Arc::clone(&worktrees) as Arc<dyn WorktreeDriver>,
+                asset_store: Arc::new(MockAssetStore::new(tmp.path().join("cas"))),
+                harness_adapter: harness,
+                event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
+            },
+        );
+
+        let graph = FlowGraph {
+            id: FlowId::from("pub-rollback"),
+            name: "Publish Rollback".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                make_node(
+                    "input_ws",
+                    NodeKind::Input {
+                        value: FlowValue::Workspace(base_workspace_snapshot(tmp.path())),
+                    },
+                ),
+                make_harness("branch_a"),
+                make_harness("branch_b"),
+            ],
+            edges: vec![
+                make_edge("ea", "input_ws", ports::INPUT_OUT, "branch_a", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+                make_edge("eb", "input_ws", ports::INPUT_OUT, "branch_b", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            ],
+            ui_meta: None,
+        };
+
+        let err = coordinator
+            .execute_flow(
+                RunId::from("run-pub-1234"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
+            .await
+            .err()
+            .ok_or("expected publish failure")?;
+        assert!(err.to_string().contains("prometheon/run-run-pub-/branch_b"));
+        assert_eq!(
+            worktrees.published_branches.lock().await.as_slice(),
+            &[(
+                "prometheon/run-run-pub-/branch_a".to_owned(),
+                "sha:refs/flows/run-pub-1234/branch_a/iter_1".to_owned()
+            )]
+        );
+        assert_eq!(
+            worktrees.deleted_branches.lock().await.as_slice(),
+            &[(
+                "prometheon/run-run-pub-/branch_a".to_owned(),
+                "sha:refs/flows/run-pub-1234/branch_a/iter_1".to_owned()
+            )]
+        );
+        let events = sink.events.lock().await;
+        assert!(matches!(
+            events.last(),
+            Some(RunEvent::RunStateChanged { status: RunStatus::Failed, .. })
+        ));
         Ok(())
     }
 }

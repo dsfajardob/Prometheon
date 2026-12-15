@@ -19,8 +19,7 @@ use flow_contracts::{
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, bind_flow_config,
-    bind_flow_graph, compute_result_branches, executors::is_visual_only_kind,
-    validate_authored_flow, validate_flow,
+    bind_flow_graph, executors::is_visual_only_kind, validate_authored_flow, validate_flow,
 };
 use flow_git_cas::{list_leases_for_run, worktree::probe_git_workspace};
 use flow_harnesses::LOG_COALESCE_INTERVAL_MS;
@@ -342,44 +341,39 @@ impl RunProjection {
         entry.error = snapshot.error.clone();
         entry.clone()
     }
-    fn latest_nodes_map(&self) -> BTreeMap<NodeId, NodeExecutionSnapshot> {
-        self.current_iteration
-            .iter()
-            .filter_map(|(node_id, &iter)| {
-                self.nodes
-                    .get(&(node_id.clone(), iter))
-                    .map(|snap| (node_id.clone(), snap.clone()))
-            })
-            .collect()
-    }
 }
 
 /// [`RunEventSink`] implementation combining 30 Hz log coalescing, SQLite projection updates,
 /// and commit-before-broadcast durable event publishing via [`WorkspaceEventStore`].
 pub struct DaemonEventSink {
     db: WorkspaceDb,
-    flow: FlowGraph,
-    is_git_workspace: bool,
     projection: Mutex<RunProjection>,
     publisher: Arc<EventPublisher>,
+    deferred_succeeded: AtomicBool,
 }
 
 impl DaemonEventSink {
     fn new(
         run_id: RunId,
         flow: &FlowGraph,
-        is_git_workspace: bool,
         db: WorkspaceDb,
         cancel: CancellationToken,
     ) -> Self {
         let event_store = Arc::clone(db.event_store());
         Self {
             db,
-            flow: flow.clone(),
-            is_git_workspace,
             projection: Mutex::new(RunProjection::from_flow(flow)),
             publisher: Arc::new(EventPublisher::new(run_id, event_store, cancel)),
+            deferred_succeeded: AtomicBool::new(false),
         }
+    }
+
+    fn take_deferred_succeeded(&self) -> bool {
+        self.deferred_succeeded.swap(false, Ordering::AcqRel)
+    }
+
+    async fn publish_event(&self, event: RunEvent) {
+        self.publisher.flush_and_publish(event).await;
     }
 
     fn event_write_failure(&self) -> Option<&str> {
@@ -446,17 +440,10 @@ impl DaemonEventSink {
                 error,
             } => {
                 if is_terminal_run_status(*status) {
-                    let (total_tokens, result_branches) = {
+                    let total_tokens = {
                         let mut proj = self.projection.lock().await;
                         proj.terminal_timestamp_ms = Some(*timestamp_unix_ms);
-                        let branches = if *status == RunStatus::Succeeded && self.is_git_workspace {
-                            let latest = proj.latest_nodes_map();
-                            let computed = compute_result_branches(run_id, &self.flow, &latest);
-                            (!computed.is_empty()).then_some(computed)
-                        } else {
-                            None
-                        };
-                        (proj.total_tokens, branches)
+                        proj.total_tokens
                     };
                     if let Err(err) = self
                         .db
@@ -466,7 +453,7 @@ impl DaemonEventSink {
                             *timestamp_unix_ms,
                             total_tokens,
                             error.as_deref(),
-                            result_branches.as_deref(),
+                            None,
                         )
                         .await
                     {
@@ -597,6 +584,18 @@ impl RunEventSink for DaemonEventSink {
             self.publisher
                 .buffer_log(node_id, stream, &text, timestamp_unix_ms)
                 .await;
+            return;
+        }
+
+        if self.publisher.failure_reason().is_none()
+            && let RunEvent::RunStateChanged {
+                status: RunStatus::Succeeded,
+                timestamp_unix_ms,
+                ..
+            } = event
+        {
+            self.projection.lock().await.terminal_timestamp_ms = Some(timestamp_unix_ms);
+            self.deferred_succeeded.store(true, Ordering::Release);
             return;
         }
 
@@ -1073,7 +1072,6 @@ impl RunManager {
         let sink = Arc::new(DaemonEventSink::new(
             run_id.clone(),
             &flow,
-            is_git_workspace,
             db.clone(),
             cancel.clone(),
         ));
@@ -1183,6 +1181,15 @@ impl RunManager {
                         .await
                     {
                         tracing::warn!(%run_id, error = %err, "failed to reconcile terminal run row");
+                    }
+                    if sink.take_deferred_succeeded() {
+                        sink.publish_event(RunEvent::RunStateChanged {
+                            run_id: run_id.clone(),
+                            status,
+                            timestamp_unix_ms: finished_at_ms,
+                            error: err_msg.map(str::to_owned),
+                        })
+                        .await;
                     }
                 }
                 Err(err) => {
@@ -1467,8 +1474,7 @@ mod tests {
         .await?;
 
         let cancel = CancellationToken::new();
-        let sink =
-            DaemonEventSink::new(run_id.clone(), &flow, false, ws_db.clone(), cancel.clone());
+        let sink = DaemonEventSink::new(run_id.clone(), &flow, ws_db.clone(), cancel.clone());
         sink.emit(RunEvent::RunStateChanged {
             run_id: run_id.clone(),
             status: RunStatus::Running,

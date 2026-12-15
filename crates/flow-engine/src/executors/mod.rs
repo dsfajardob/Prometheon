@@ -224,15 +224,18 @@ impl NodeExecutorRegistry for DefaultNodeExecutorRegistry {
     }
 }
 
-/// Thin [`WorktreeDriver`] decorator tracking acquired `(run_id, node_id)` worktree paths so the
-/// coordinator can reuse worktrees across loop rounds, roll back on break/failure, and release
-/// every lease on run completion or cancellation.
-type PendingWorkspacesMap = BTreeMap<(RunId, NodeId), Vec<(NodeId, GitSnapshot)>>;
+/// Thin [`WorktreeDriver`] decorator tracking acquired `(run_id, node_id)` worktree paths and
+/// base commits so the coordinator can safely reuse worktrees across loop rounds, roll back on
+/// break/failure, and release every lease on run completion or cancellation.
+struct TrackedLease {
+    path: PathBuf,
+    base_commit: String,
+    head_commit: Option<String>,
+}
 
 pub struct LeaseTrackingWorktreeDriver {
     inner: Arc<dyn WorktreeDriver>,
-    leases: Mutex<BTreeMap<(RunId, NodeId), PathBuf>>,
-    pending_workspaces: Mutex<PendingWorkspacesMap>,
+    leases: Mutex<BTreeMap<(RunId, NodeId), TrackedLease>>,
 }
 
 impl LeaseTrackingWorktreeDriver {
@@ -241,39 +244,23 @@ impl LeaseTrackingWorktreeDriver {
         Self {
             inner,
             leases: Mutex::new(BTreeMap::new()),
-            pending_workspaces: Mutex::new(BTreeMap::new()),
         }
     }
 
-    pub async fn set_pending_workspaces(
+    pub async fn can_reuse_worktree(
         &self,
         run_id: &RunId,
         node_id: &NodeId,
-        inputs: Vec<(NodeId, GitSnapshot)>,
-    ) {
-        self.pending_workspaces
-            .lock()
-            .await
-            .insert((run_id.clone(), node_id.clone()), inputs);
-    }
-
-    pub async fn take_pending_workspaces(
-        &self,
-        run_id: &RunId,
-        node_id: &NodeId,
-    ) -> Vec<(NodeId, GitSnapshot)> {
-        self.pending_workspaces
-            .lock()
-            .await
-            .remove(&(run_id.clone(), node_id.clone()))
-            .unwrap_or_default()
-    }
-
-    pub async fn has_lease(&self, run_id: &RunId, node_id: &NodeId) -> bool {
+        base_commit: &str,
+    ) -> bool {
         self.leases
             .lock()
             .await
-            .contains_key(&(run_id.clone(), node_id.clone()))
+            .get(&(run_id.clone(), node_id.clone()))
+            .is_some_and(|lease| {
+                lease.base_commit == base_commit
+                    || lease.head_commit.as_deref() == Some(base_commit)
+            })
     }
 
     pub async fn snapshot_for_run(&self, run_id: &RunId) -> BTreeMap<NodeId, PathBuf> {
@@ -281,7 +268,7 @@ impl LeaseTrackingWorktreeDriver {
         guard
             .iter()
             .filter(|((lease_run_id, _), _)| lease_run_id == run_id)
-            .map(|((_, node_id), path)| (node_id.clone(), path.clone()))
+            .map(|((_, node_id), lease)| (node_id.clone(), lease.path.clone()))
             .collect()
     }
 
@@ -298,11 +285,6 @@ impl LeaseTrackingWorktreeDriver {
             }
             keys.into_iter().map(|(_, node_id)| node_id).collect()
         };
-
-        self.pending_workspaces
-            .lock()
-            .await
-            .retain(|(lease_run_id, _), _| lease_run_id != run_id);
 
         for node_id in node_ids {
             if let Err(err) = self.inner.release(run_id, &node_id).await {
@@ -331,19 +313,43 @@ impl WorktreeDriver for LeaseTrackingWorktreeDriver {
             .inner
             .acquire(run_id, node_id, base, dest, exclusive_handoff)
             .await?;
-        self.leases
-            .lock()
-            .await
-            .insert((run_id.clone(), node_id.clone()), path.clone());
+        let mut leases = self.leases.lock().await;
+        let key = (run_id.clone(), node_id.clone());
+        if exclusive_handoff && let Some(existing) = leases.get_mut(&key) {
+            existing.path = path.clone();
+        } else {
+            leases.insert(
+                key,
+                TrackedLease {
+                    path: path.clone(),
+                    base_commit: base.commit_sha.clone(),
+                    head_commit: None,
+                },
+            );
+        }
         Ok(path)
     }
 
     async fn checkpoint(&self, worktree: &Path, hidden_ref: &str) -> ContractResult<GitSnapshot> {
-        self.inner.checkpoint(worktree, hidden_ref).await
+        let snap = self.inner.checkpoint(worktree, hidden_ref).await?;
+        let mut leases = self.leases.lock().await;
+        for lease in leases.values_mut() {
+            if lease.path == worktree {
+                lease.head_commit = Some(snap.commit_sha.clone());
+            }
+        }
+        Ok(snap)
     }
 
     async fn rollback(&self, worktree: &Path, hidden_ref: &str) -> ContractResult<()> {
-        self.inner.rollback(worktree, hidden_ref).await
+        self.inner.rollback(worktree, hidden_ref).await?;
+        let mut leases = self.leases.lock().await;
+        for lease in leases.values_mut() {
+            if lease.path == worktree {
+                lease.head_commit = None;
+            }
+        }
+        Ok(())
     }
 
     async fn release(&self, run_id: &RunId, node_id: &NodeId) -> ContractResult<()> {
@@ -374,6 +380,17 @@ impl WorktreeDriver for LeaseTrackingWorktreeDriver {
     ) -> ContractResult<()> {
         self.inner
             .publish_branch(workspace_root, branch_name, commit_sha)
+            .await
+    }
+
+    async fn delete_branch(
+        &self,
+        workspace_root: &Path,
+        branch_name: &str,
+        expected_commit_sha: &str,
+    ) -> ContractResult<()> {
+        self.inner
+            .delete_branch(workspace_root, branch_name, expected_commit_sha)
             .await
     }
 }

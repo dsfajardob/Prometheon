@@ -3892,14 +3892,27 @@ async fn work_flows_along_workspace_edges_merges_fan_in_detects_conflicts_and_pu
     let initial_head = ws_snap.commit_sha.clone();
     let daemon = start_test_daemon(&data_dir, None).await?;
     let ws_paths = WorkspacePaths::of(&tokio::fs::canonicalize(&repo_dir).await?);
+    let repo_store = daemon.state().workspaces.open(&ws_paths.workspace_root).await?;
+    let chain_asset = repo_store
+        .asset_store()
+        .put_bytes(
+            b"git-run-input-bytes",
+            "ref.txt",
+            flow_contracts::AssetKind::Text,
+            "text/plain",
+            &NodeId::from("asset_in"),
+        )
+        .await?;
 
-    // 1. Two-step chain + {{project.root_path}} runtime worktree resolution + published branch.
+    // 1. Two-step chain + {{project.root_path}} runtime worktree resolution + published branch
+    //    (with asset input kept in scratch_dir, never committed under .flow-inputs on the branch).
     let chain = FlowGraph {
         id: FlowId::from("flw_d057_chain"),
         name: "Two Step Chain".to_owned(),
         description: String::new(),
         nodes: vec![
             make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap.clone()) }),
+            make_node("asset_in", NodeKind::Input { value: FlowValue::Asset(chain_asset) }),
             make_agent_node(
                 "step_1",
                 Some("#fake edit=step1.txt content=\"root={{project.root_path}}\"\ns1"),
@@ -3913,6 +3926,7 @@ async fn work_flows_along_workspace_edges_merges_fan_in_detects_conflicts_and_pu
         ],
         edges: vec![
             make_edge("e1", "ws_in", ports::INPUT_OUT, "step_1", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge("e1_asset", "asset_in", ports::INPUT_OUT, "step_1", ports::HARNESS_IN_ASSET, EdgeKind::Forward),
             make_edge("e2", "step_1", ports::HARNESS_OUT_WORKSPACE, "step_2", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
         ],
         ui_meta: None,
@@ -3930,6 +3944,19 @@ async fn work_flows_along_workspace_edges_merges_fan_in_detects_conflicts_and_pu
     let rbs1 = details1.result_branches.as_ref().ok_or("missing result_branches")?;
     assert_eq!(rbs1.len(), 1);
     assert_eq!((rbs1[0].node_id.as_str(), rbs1[0].branch.as_str()), ("step_2", expected_branch1.as_str()));
+
+    let tree1 = run_git(&repo_dir, &["ls-tree", "-r", "--name-only", &expected_branch1]).await?;
+    assert!(
+        !tree1.lines().any(|l| l == ".flow-inputs" || l.starts_with(".flow-inputs/")),
+        "published branch must not contain .flow-inputs: {tree1}"
+    );
+    let scratch_input = ws_paths
+        .run_scratch_dir(&run1.run_id, &NodeId::from("step_1"))
+        .ok_or("scratch1")?
+        .join(".flow-inputs")
+        .join(ports::HARNESS_IN_ASSET)
+        .join("ref.txt");
+    assert_eq!(tokio::fs::read_to_string(&scratch_input).await?, "git-run-input-bytes");
 
     let wt1_expected = ws_paths.run_worktree(&run1.run_id, &NodeId::from("step_1")).ok_or("wt1")?;
     let step1_body = run_git(&repo_dir, &["show", &format!("{expected_branch1}:step1.txt")]).await?;
@@ -4026,6 +4053,73 @@ async fn work_flows_along_workspace_edges_merges_fan_in_detects_conflicts_and_pu
     let short4: String = run4.run_id.as_str().chars().take(8).collect();
     let branches_after_fail = run_git(&repo_dir, &["branch", "--format=%(refname:short)"]).await?;
     assert!(!branches_after_fail.contains(&short4), "failed run must not publish a branch: {branches_after_fail}");
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_run_publishes_no_branch() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (data_dir, repo_dir) = (tmp.path().join("data"), tmp.path().join("cancel-repo"));
+    let ws_snap = init_temp_git_repo(&repo_dir).await?;
+    let daemon = start_test_daemon(&data_dir, None).await?;
+
+    let flow = FlowGraph {
+        id: FlowId::from("flw_cancel_no_branch"),
+        name: "Cancel No Branch".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap) }),
+            make_agent_node("step_done", Some("#fake edit=done.txt content=\"ok\"\nok"), &[]),
+            make_agent_node("step_slow", Some("#fake sleep_ms=10000\nslow"), &[]),
+        ],
+        edges: vec![
+            make_edge("c1", "ws_in", ports::INPUT_OUT, "step_done", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge("c2", "step_done", ports::HARNESS_OUT_WORKSPACE, "step_slow", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+        ],
+        ui_meta: None,
+    };
+    assert_eq!(
+        send_json::<FlowGraph>(&daemon, Method::PUT, "/api/flows/flw_cancel_no_branch", Some(serde_json::to_value(&flow)?)).await?.0,
+        StatusCode::OK
+    );
+
+    let (st, started): (StatusCode, StartRunResponse) =
+        send_json(&daemon, Method::POST, "/api/flows/flw_cancel_no_branch/runs", None).await?;
+    assert_eq!(st, StatusCode::ACCEPTED);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (_, details): (StatusCode, RunDetailsResponse) =
+            send_json(&daemon, Method::GET, &format!("/api/runs/{}", started.run_id), None).await?;
+        if find_node(&details, "step_slow")?.status == NodeRunStatus::Running {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err("timed out waiting for step_slow to start".into());
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let (cancel_st, _): (StatusCode, CancelRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/runs/{}/cancel", started.run_id),
+        None,
+    )
+    .await?;
+    assert_eq!(cancel_st, StatusCode::OK);
+
+    let events = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", started.run_id), Duration::from_secs(15)).await?;
+    assert!(matches!(events.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Cancelled, .. })));
+
+    let (_, details): (StatusCode, RunDetailsResponse) =
+        send_json(&daemon, Method::GET, &format!("/api/runs/{}", started.run_id), None).await?;
+    assert_eq!(details.summary.status, RunStatus::Cancelled);
+    assert!(details.result_branches.is_none());
+    let branches = run_git(&repo_dir, &["branch", "--format=%(refname:short)"]).await?;
+    assert_eq!(branches.trim(), "main", "cancelled run must publish no branch: {branches}");
 
     daemon.shutdown().await;
     Ok(())

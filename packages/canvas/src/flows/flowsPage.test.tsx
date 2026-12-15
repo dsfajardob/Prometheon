@@ -1930,7 +1930,10 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     ).toBe(false);
     // Inner-loop edges remain visible inside dev-loop
     expect(
-      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-backend-qa'),
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-ws-frontend'),
+    ).toBe(true);
+    expect(
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-frontend-qa'),
     ).toBe(true);
     expect(
       readableTopology.rfEdges.some((e) => e.id === 'edge-sf-qa-loopback'),
@@ -2014,10 +2017,10 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       heatMode: 'none',
       registry: createDefaultPluginRegistry(),
     });
-    const qaEdge = executingTopology.rfEdges.find(
-      (e) => e.id === 'edge-sf-backend-qa',
+    const wsEdge = executingTopology.rfEdges.find(
+      (e) => e.id === 'edge-sf-ws-frontend',
     );
-    expect(qaEdge?.className).toContain('prometheon-edge-executing');
+    expect(wsEdge?.className).toContain('prometheon-edge-executing');
   });
 
   it('10) supports HUD zoom/undo/theme controls, Quick Add core nodes & keyboard nav, node duplication, focus-guarded shortcuts, empty onboarding, and safe multi-node deletion confirmation', async () => {

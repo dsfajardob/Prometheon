@@ -410,6 +410,41 @@ describe('FlowApiClient', () => {
       expect(caught.code).toBe('validation_failed');
       expect(caught.validationErrors).toEqual(errorPayload.validation_errors);
     }
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            summary: {
+              run_id: 'run-branches',
+              flow_id: 'flw_1',
+              status: 'Succeeded',
+              started_at_ms: 100,
+              finished_at_ms: 200,
+              total_tokens: { input_tokens: 1, output_tokens: 2 },
+            },
+            nodes: [],
+            result_branches: [
+              {
+                node_id: 'worker',
+                branch: 'prometheon/run-run-bran',
+                commit: 'deadbeef',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+    const details = await client.getRun('run-branches');
+    expect(details.result_branches).toEqual([
+      {
+        node_id: 'worker',
+        branch: 'prometheon/run-run-bran',
+        commit: 'deadbeef',
+      },
+    ]);
   });
 
   it('runtime-validates RunEvent payloads without unsafe casts', () => {

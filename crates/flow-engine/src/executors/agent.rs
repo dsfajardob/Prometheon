@@ -186,10 +186,7 @@ impl NodeExecutor for AgentExecutor {
         tokio::fs::create_dir_all(&scratch_dir).await?;
         tokio::fs::create_dir_all(&logs_dir).await?;
 
-        let mut ws_inputs = self
-            .worktree_driver
-            .take_pending_workspaces(&req.run_id, &node_id)
-            .await;
+        let mut ws_inputs = req.workspace_inputs.clone();
         if ws_inputs.is_empty()
             && let Some(snap) = extract_workspace_input(&req.inputs)
         {
@@ -225,16 +222,12 @@ impl NodeExecutor for AgentExecutor {
                         req.run_id, node_id
                     ))
                 })?;
-            let fresh_upstream_round_snap = first_source
-                .as_ref()
-                .is_some_and(|src| src != &node_id)
-                && base_snap
-                    .hidden_ref
-                    .ends_with(&format!("/iter_{iteration}"));
             let reuse_existing = iteration > 1
                 && further_inputs.is_empty()
-                && !fresh_upstream_round_snap
-                && self.worktree_driver.has_lease(&req.run_id, &node_id).await;
+                && self
+                    .worktree_driver
+                    .can_reuse_worktree(&req.run_id, &node_id, &base_snap.commit_sha)
+                    .await;
             let path = self
                 .worktree_driver
                 .acquire(&req.run_id, &node_id, &base_snap, &dest, reuse_existing)
@@ -295,15 +288,10 @@ impl NodeExecutor for AgentExecutor {
             base_dir
         };
 
-        let inputs_base_dir = if worktree_path.is_some() {
-            &workdir
-        } else {
-            &scratch_dir
-        };
         for (port_id, value) in &req.inputs {
             match value {
                 FlowValue::Asset(handle) => {
-                    let dest_dir = inputs_base_dir.join(".flow-inputs").join(port_id.as_str());
+                    let dest_dir = scratch_dir.join(".flow-inputs").join(port_id.as_str());
                     tokio::fs::create_dir_all(&dest_dir).await?;
                     let safe_filename = Path::new(&handle.filename)
                         .file_name()
@@ -456,7 +444,7 @@ impl NodeExecutor for AgentExecutor {
                     "refs/flows/{}/{}/iter_{}",
                     req.run_id, node_id, iteration
                 );
-                let snap = match self.worktree_driver.checkpoint(wt_path, &hidden_ref).await {
+                let mut snap = match self.worktree_driver.checkpoint(wt_path, &hidden_ref).await {
                     Ok(snap) => snap,
                     Err(err) => {
                         return Ok(self
@@ -473,6 +461,7 @@ impl NodeExecutor for AgentExecutor {
                             .await);
                     }
                 };
+                snap.repo_root = req.workspace.workspace_root.clone();
                 checkpoint_ref = Some(hidden_ref);
                 outputs.insert(
                     PortId::from(ports::HARNESS_OUT_WORKSPACE),

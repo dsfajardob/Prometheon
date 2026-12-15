@@ -417,7 +417,7 @@
     },
     {
       "id": "edge-sf-ws-frontend",
-      "from_node": "agent-pm",
+      "from_node": "agent-backend-dev",
       "from_port": "workspace",
       "to_node": "agent-frontend-dev",
       "to_port": "workspace",
@@ -450,15 +450,6 @@
       "to_port": "feedback",
       "kind": "Forward",
       "interaction": "Conversation"
-    },
-    {
-      "id": "edge-sf-backend-qa",
-      "from_node": "agent-backend-dev",
-      "from_port": "workspace",
-      "to_node": "agent-qa",
-      "to_port": "workspace",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
     },
     {
       "id": "edge-sf-frontend-qa",
