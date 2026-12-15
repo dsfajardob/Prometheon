@@ -34,6 +34,7 @@ Checkout: `epic/EPC-001-workers`. E00 is closed. The pilot (Phase 1) has started
 - E00 awaits your merge to `main`. Nothing has been pushed.
 
 ## Overrides used
+- `[size-ok]` for WORKER-03, allowed after the fact: its row held four UI surfaces and should have been two tasks (1,120 lines in 16 small files; the sub-agent had marked its own commit, which the gate no longer accepts).
 - `[size-ok]` for WORKER-04 only: the split moves about 2,700 lines verbatim, which the fast gate's 650-line cap would refuse. Written here before the dispatch, as the rules require.
 
 ## Cleanup list for feature WORKER (one task at its end)
