@@ -49,6 +49,7 @@ fn base_request(
         run_id: RunId::from("run-e2e"),
         node_id: NodeId::from("harness-node"),
         iteration,
+        harness_id: None,
         command_line: HarnessCommandLine {
             program: fake_harness_bin().to_string_lossy().into_owned(),
             args,

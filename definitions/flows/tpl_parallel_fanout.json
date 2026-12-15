@@ -75,13 +75,10 @@
       "agent_id": "agt_starter_backend",
       "agent_name": "Backend Dev",
       "agent_role": "Backend Engineer",
-      "cli_bin": "codex",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "Apply branch A edits in an isolated git worktree and report JSON status.",
       "output_kind": "Code",
+      "overrides": {
+        "main_prompt": "Apply branch A edits in an isolated git worktree and report JSON status."
+      },
       "turn_id": "turn_1_branches",
       "round_id": null,
       "parent_loop_id": null,
@@ -101,13 +98,10 @@
       "agent_id": "agt_starter_frontend",
       "agent_name": "Frontend Dev",
       "agent_role": "Frontend Engineer",
-      "cli_bin": "claude",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "Apply branch B edits in an isolated git worktree and report JSON status.",
       "output_kind": "Code",
+      "overrides": {
+        "main_prompt": "Apply branch B edits in an isolated git worktree and report JSON status."
+      },
       "turn_id": "turn_1_branches",
       "round_id": null,
       "parent_loop_id": null,

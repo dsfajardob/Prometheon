@@ -94,7 +94,7 @@ function summarizeStepRunState(
     if (status === 'Running') {
       isRunning = true;
     }
-    if (!('Harness' in member.kind)) {
+    if (!('Agent' in member.kind) && !('Harness' in member.kind)) {
       continue;
     }
     agentCount += 1;
@@ -584,7 +584,7 @@ export function FlowUpperTimelineHeader(
   const previewMembers =
     previewTurn !== null ? (membersByTurnId.get(previewTurn.id) ?? []) : [];
   const previewAgentNames = previewMembers
-    .filter((member) => 'Harness' in member.kind)
+    .filter((member) => 'Agent' in member.kind || 'Harness' in member.kind)
     .map((member) => member.label);
 
   return (

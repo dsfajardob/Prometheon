@@ -91,7 +91,7 @@ describe('@prometheon/canvas LazyInspectorHost node replacement integration (144
     const lostConfig = screen.getByTestId(
       'replace-lost-config-agent:agt_starter_frontend',
     );
-    expect(lostConfig.textContent).toContain('prompt template');
+    expect(lostConfig.textContent).not.toContain('prompt template');
     expect(lostConfig.textContent).toContain('crates/**/*');
 
     // Expand incompatible candidates and verify Input nodes are disabled with explanations
@@ -123,7 +123,16 @@ describe('@prometheon/canvas LazyInspectorHost node replacement integration (144
       'Architect',
       'PM',
     ]);
-    expect(replacedNode.ui_meta?.agent_id).toBe('agt_starter_frontend');
+    expect(replacedNode.ui_meta?.agent_id).toBeNull();
+    expect(
+      'Agent' in replacedNode.kind && replacedNode.kind.Agent.agent_id,
+    ).toBe('agt_starter_frontend');
+    expect(
+      'Agent' in replacedNode.kind &&
+        replacedNode.kind.Agent.overrides?.main_prompt,
+    ).toBe(
+      "Implement the current round's independent backend cards in an isolated git worktree.",
+    );
 
     const updatedIncomingIds = updatedState.edges
       .filter((edge) => edge.target_node === 'agent-backend-dev')

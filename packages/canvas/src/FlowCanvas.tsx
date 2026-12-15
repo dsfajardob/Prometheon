@@ -5,7 +5,11 @@ import type {
   MouseEvent as ReactMouseEvent,
   ReactElement,
 } from 'react';
-import { getNodeKindTag, isPortCompatible } from '@prometheon/contracts';
+import {
+  getFlowNodeAgentId,
+  getNodeKindTag,
+  isPortCompatible,
+} from '@prometheon/contracts';
 import type {
   AgentId,
   AgentProfile,
@@ -1216,7 +1220,7 @@ const PrometheonCanvasNode: ComponentType<
 
   const isInputNode = 'Input' in data.flowNode.kind;
   const isWorkingAgentNode =
-    'Harness' in data.flowNode.kind &&
+    ('Agent' in data.flowNode.kind || 'Harness' in data.flowNode.kind) &&
     (data.flowNode.ui_meta?.gate_role ?? null) === null;
   const showAllDataWires = data.showAllDataWires === true;
   const openPopoverKind = data.openPopoverKind ?? null;
@@ -2234,7 +2238,7 @@ function isExternalAutoDecisionGate(
   isInsideLoop: boolean,
 ): boolean {
   return (
-    'Harness' in node.kind &&
+    ('Agent' in node.kind || 'Harness' in node.kind) &&
     node.ui_meta?.gate_role === 'AutoDecision' &&
     effectiveTurnId === null &&
     !isInsideLoop
@@ -2373,7 +2377,7 @@ function buildNodeConsultData(params: {
     if ('Start' in node.kind || 'End' in node.kind) {
       continue;
     }
-    const agentId = node.ui_meta?.agent_id?.trim() ?? '';
+    const agentId = getFlowNodeAgentId(node) ?? '';
     const turnId = effectiveTurnByNodeId.get(node.id) ?? null;
     if (agentId.length > 0) {
       recordAppearance(
@@ -2382,7 +2386,7 @@ function buildNodeConsultData(params: {
       );
     }
     if (
-      'Harness' in node.kind &&
+      ('Agent' in node.kind || 'Harness' in node.kind) &&
       (node.ui_meta?.gate_role ?? null) === null
     ) {
       workingAgentNodes.push(node);
@@ -2399,7 +2403,7 @@ function buildNodeConsultData(params: {
       if (candidate.id === selfNodeId) {
         continue;
       }
-      const candAgentId = candidate.ui_meta?.agent_id?.trim() ?? '';
+      const candAgentId = getFlowNodeAgentId(candidate) ?? '';
       if (
         partner.agentId !== null &&
         partner.agentId.length > 0 &&
@@ -2522,7 +2526,7 @@ function buildNodeConsultData(params: {
         agentById,
         agentByNameLower,
         fallbackIndex,
-        peerNode.ui_meta?.agent_id ?? null,
+        getFlowNodeAgentId(peerNode),
       );
       registerNodePartner(partner, peerNode.id);
     }
@@ -2591,7 +2595,7 @@ function buildNodeConsultData(params: {
       agentById,
       agentByNameLower,
       candidateColorIdx,
-      flowAgentNode.ui_meta?.agent_id ?? null,
+      getFlowNodeAgentId(flowAgentNode),
     );
     if (resolved === null) {
       continue;
@@ -2659,7 +2663,7 @@ function buildNodeConsultData(params: {
   >();
 
   for (const selfNode of workingAgentNodes) {
-    const selfAgentId = selfNode.ui_meta?.agent_id?.trim() ?? '';
+    const selfAgentId = getFlowNodeAgentId(selfNode) ?? '';
     const selfNameLower = (
       selfNode.ui_meta?.agent_name?.trim() || selfNode.label.trim()
     ).toLowerCase();
@@ -2782,7 +2786,7 @@ function resolveNodeDataPayloadKind(
     }
     return node.ui_meta?.input_media_kind ?? 'Data';
   }
-  if ('Harness' in node.kind) {
+  if ('Agent' in node.kind || 'Harness' in node.kind) {
     const outKind = node.ui_meta?.agent_output_kind ?? 'Any';
     return outKind === 'Any' ? 'Output' : outKind;
   }
@@ -2793,7 +2797,7 @@ function resolveNodeDataPayloadKind(
         const member = nodeById.get(memberId);
         if (
           member !== undefined &&
-          'Harness' in member.kind &&
+          ('Agent' in member.kind || 'Harness' in member.kind) &&
           (member.ui_meta?.gate_role ?? null) === null
         ) {
           const memberOut = member.ui_meta?.agent_output_kind ?? 'Any';
@@ -3002,7 +3006,7 @@ function buildNodeWirelessData(params: {
         ? 'var(--status-warning)'
         : 'var(--status-running)';
     }
-    const agentId = node.ui_meta?.agent_id?.trim() ?? '';
+    const agentId = getFlowNodeAgentId(node) ?? '';
     if (agentId.length > 0) {
       const matched = agentColorById.get(agentId);
       if (matched !== undefined) {
@@ -3236,7 +3240,7 @@ function buildNodeWirelessData(params: {
   >();
   for (const agentNode of nodes) {
     if (
-      !('Harness' in agentNode.kind) ||
+      (!('Agent' in agentNode.kind) && !('Harness' in agentNode.kind)) ||
       (agentNode.ui_meta?.gate_role ?? null) !== null
     ) {
       continue;
@@ -3967,7 +3971,7 @@ export function buildFlowCanvasTopology(
     }
 
     const matchesTurn = matchesFocusTurn(effectiveTurnByNodeId.get(flowNode.id));
-    const nodeAgentId = flowNode.ui_meta?.agent_id?.trim() ?? '';
+    const nodeAgentId = getFlowNodeAgentId(flowNode) ?? '';
     const nodeAgentNameLower = (
       flowNode.ui_meta?.agent_name?.trim() || flowNode.label.trim()
     ).toLowerCase();
@@ -4940,7 +4944,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         const focusIds = new Set<NodeId>([sourceNodeId, ...targetNodeIds]);
         if (agentId !== null) {
           for (const entry of useFlowGraphStore.getState().nodes) {
-            if (entry.ui_meta?.agent_id === agentId) {
+            if (getFlowNodeAgentId(entry) === agentId) {
               focusIds.add(entry.id);
             }
           }
@@ -4965,7 +4969,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   );
 
   const highlightedAgentId = useMemo<AgentId | null>(() => {
-    const selectedAgentId = selectedFlowNode?.ui_meta?.agent_id?.trim() ?? '';
+    const selectedAgentId =
+      selectedFlowNode !== null ? (getFlowNodeAgentId(selectedFlowNode) ?? '') : '';
     if (selectedAgentId.length > 0) {
       return selectedAgentId;
     }
@@ -4975,7 +4980,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const highlightedConsultNameLower = useMemo<string | null>(() => {
     if (
       selectedFlowNode !== null &&
-      (selectedFlowNode.ui_meta?.agent_id?.trim() ?? '').length > 0
+      getFlowNodeAgentId(selectedFlowNode) !== null
     ) {
       return null;
     }
@@ -6056,7 +6061,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   );
 
   const selectedAgentTurnCount = useMemo<number>(() => {
-    const agentId = selectedFlowNode?.ui_meta?.agent_id?.trim() ?? '';
+    const agentId =
+      selectedFlowNode !== null ? (getFlowNodeAgentId(selectedFlowNode) ?? '') : '';
     if (agentId.length === 0) {
       return 0;
     }

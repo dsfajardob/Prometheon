@@ -223,10 +223,14 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     const inputNode = sf.nodes.find((n) => 'Input' in n.kind)!;
     const loopNode = sf.nodes.find((n) => 'LoopController' in n.kind)!;
     const reviewGateNode = sf.nodes.find(
-      (n) => 'Harness' in n.kind && n.ui_meta?.gate_role === 'HumanReview',
+      (n) =>
+        ('Agent' in n.kind || 'Harness' in n.kind) &&
+        n.ui_meta?.gate_role === 'HumanReview',
     )!;
     const agentNode = sf.nodes.find(
-      (n) => 'Harness' in n.kind && n.ui_meta?.gate_role === null,
+      (n) =>
+        ('Agent' in n.kind || 'Harness' in n.kind) &&
+        n.ui_meta?.gate_role === null,
     )!;
     const autoGateNode = {
       ...reviewGateNode,
@@ -503,13 +507,15 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
       .addAgentProfileNode(backendAgent, { x: 412, y: 207 }, 'turn_2_impl');
     expect(firstNode.id).toBe('agent-backend-dev');
     expect(firstNode.position).toEqual({ x: 420, y: 200 });
-    expect(firstNode.ui_meta?.agent_id).toBe('agt_starter_backend');
+    expect(firstNode.ui_meta?.agent_id).toBeNull();
     expect(firstNode.ui_meta?.agent_name).toBe('Backend Dev');
     expect(firstNode.ui_meta?.agent_output_kind).toBe('Code');
     expect(firstNode.ui_meta?.turn_id).toBe('turn_2_impl');
     expect(firstNode.ui_meta?.round_id).toBeNull();
-    if ('Harness' in firstNode.kind) {
-      expect(firstNode.kind.Harness.cli_bin).toBe('codex');
+    expect('Agent' in firstNode.kind).toBe(true);
+    if ('Agent' in firstNode.kind) {
+      expect(firstNode.kind.Agent.agent_id).toBe('agt_starter_backend');
+      expect(firstNode.kind.Agent.overrides).toBeNull();
     }
 
     const secondNode = useFlowGraphStore
@@ -535,10 +541,47 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
       .getState()
       .addAgentProfileNode(customAgent, { x: 600, y: 220 });
     expect(customNode.ui_meta?.agent_output_kind).toBe('Text');
-    if ('Harness' in customNode.kind) {
-      expect(customNode.kind.Harness.cli_bin).toBe('uv');
-      expect(customNode.kind.Harness.output_globs).toEqual(['out.md']);
+    expect('Agent' in customNode.kind).toBe(true);
+    if ('Agent' in customNode.kind) {
+      expect(customNode.kind.Agent.agent_id).toBe('agt_custom_uv');
+      expect(customNode.kind.Agent.output_globs).toEqual(['out.md']);
     }
+
+    // Round-trip compile -> extract preserves overrides and rejects raw Harness nodes
+    const extracted = turnRoundFlowEngine.extractConfigFile(
+      findBuiltInFlowGraphTemplate('tpl_code_qa_loop', '/tmp/repo'),
+    );
+    expect(extracted.agents[0]?.overrides?.main_prompt).toBe(
+      'Review the input code snippet and write strict boundary specifications.',
+    );
+    const recompiled = turnRoundFlowEngine.compileConfigToGraph(extracted);
+    const reExtracted = turnRoundFlowEngine.extractConfigFile(recompiled);
+    expect(reExtracted.agents[0]?.overrides).toEqual(
+      extracted.agents[0]?.overrides,
+    );
+    expect(() =>
+      turnRoundFlowEngine.extractConfigFile({
+        ...recompiled,
+        nodes: [
+          ...recompiled.nodes,
+          {
+            id: 'raw-harness-1',
+            label: 'Raw Worker',
+            position: { x: 100, y: 100 },
+            kind: {
+              Harness: {
+                cli_bin: 'claude',
+                args_template: [],
+                prompt_template: '',
+                output_globs: [],
+              },
+            },
+            inputs: [],
+            outputs: [],
+          },
+        ],
+      }),
+    ).toThrow(/raw-harness-1/);
   });
 
   it('supports autoLayoutGraph, moveTurnNodes (with loop members), renameFlowTurn, updateEdgeModeAndInteraction, and quickConnectNewAgent', () => {

@@ -1,6 +1,7 @@
 import {
   CANONICAL_PORTS,
   createDefaultPortsForKind,
+  getFlowNodeAgentId,
   getNodeKindTag,
   getOutputContractKind,
   isPortCompatible,
@@ -20,7 +21,6 @@ import type {
   PortSpec,
   ValidationError,
 } from '@prometheon/contracts';
-import { getHarnessClass } from './harnessClasses';
 import { formatValidationError, validateFlowGraph } from './validation';
 
 export interface LostConfigWarning {
@@ -130,40 +130,22 @@ function buildAgentReplacementNode(
   targetNode: FlowNode,
   agent: AgentProfile,
 ): { readonly node: FlowNode; readonly outputKind: OutputKind } {
-  let cliBin: string;
-  let argsTemplate: string[];
-  let promptTemplate: string;
-
-  if (agent.runtime.runtime_kind === 'cli_harness') {
-    const harness = getHarnessClass(agent.runtime.provider);
-    cliBin = harness?.binaryName ?? '';
-    argsTemplate =
-      harness?.buildInvocationArgs({
-        model: agent.runtime.model,
-        effort: agent.runtime.effort ?? null,
-        systemPrompt: agent.runtime.system_prompt,
-        mainPrompt: agent.runtime.main_prompt,
-        capabilities: agent.ui_meta?.capabilities ?? undefined,
-      }) ?? [];
-    promptTemplate =
-      agent.runtime.main_prompt.trim().length > 0
-        ? agent.runtime.main_prompt
-        : '{{prompt}}';
-  } else {
-    cliBin = 'uv';
-    argsTemplate = ['run', agent.runtime.source_path];
-    promptTemplate = '{{prompt}}';
-  }
-
   const outputGlobs =
     agent.output_contract.kind === 'text'
       ? [...agent.output_contract.expected_files]
       : [];
+  const existingTask =
+    'Agent' in targetNode.kind
+      ? (targetNode.kind.Agent.overrides?.main_prompt ?? null)
+      : null;
+  const preservedOverrides =
+    existingTask !== null && existingTask.trim().length > 0
+      ? { main_prompt: existingTask }
+      : null;
   const kind: NodeKind = {
-    Harness: {
-      cli_bin: cliBin,
-      args_template: argsTemplate,
-      prompt_template: promptTemplate,
+    Agent: {
+      agent_id: agent.id,
+      overrides: preservedOverrides,
       output_globs: outputGlobs,
     },
   };
@@ -187,7 +169,7 @@ function buildAgentReplacementNode(
         targetNode.ui_meta.consult_agent_names !== null
           ? [...targetNode.ui_meta.consult_agent_names]
           : null,
-      agent_id: agent.id,
+      agent_id: null,
       agent_name: agent.name,
       agent_role: agent.role,
       agent_output_kind: outputKind,
@@ -423,6 +405,15 @@ function isErrorForReplacedNodeOrEdges(
   if ('UnguardedCycle' in error) {
     return error.UnguardedCycle.nodes.includes(nodeId);
   }
+  if ('AgentNotChosen' in error) {
+    return error.AgentNotChosen.node_id === nodeId;
+  }
+  if ('UnknownAgent' in error) {
+    return error.UnknownAgent.node_id === nodeId;
+  }
+  if ('AgentNotRunnable' in error) {
+    return error.AgentNotRunnable.node_id === nodeId;
+  }
   return error satisfies never;
 }
 
@@ -462,29 +453,43 @@ function computeLostConfigWarnings(
 ): readonly LostConfigWarning[] {
   const warnings: LostConfigWarning[] = [];
 
-  if ('Harness' in targetNode.kind) {
-    const customPrompt = targetNode.kind.Harness.prompt_template.trim();
-    const isDefaultPrompt = customPrompt.length === 0 || customPrompt === '{{prompt}}';
-    if (!isDefaultPrompt) {
-      const nextPrompt =
-        'Harness' in replacementNode.kind
-          ? replacementNode.kind.Harness.prompt_template.trim()
-          : null;
-      if (nextPrompt !== customPrompt) {
-        warnings.push({
-          field: 'prompt_template',
-          summary:
-            'Custom node prompt template will be replaced by the new selection.',
-        });
+  if (
+    targetNode.kind.Agent !== undefined ||
+    targetNode.kind.Harness !== undefined
+  ) {
+    if (targetNode.kind.Harness !== undefined) {
+      const customPrompt = targetNode.kind.Harness.prompt_template.trim();
+      const isDefaultPrompt =
+        customPrompt.length === 0 || customPrompt === '{{prompt}}';
+      if (!isDefaultPrompt) {
+        const nextPrompt =
+          'Harness' in replacementNode.kind
+            ? replacementNode.kind.Harness.prompt_template.trim()
+            : 'Agent' in replacementNode.kind
+              ? (replacementNode.kind.Agent.overrides?.main_prompt?.trim() ??
+                null)
+              : null;
+        if (nextPrompt !== customPrompt) {
+          warnings.push({
+            field: 'prompt_template',
+            summary:
+              'Custom node prompt template will be replaced by the new selection.',
+          });
+        }
       }
     }
 
-    const oldGlobs = targetNode.kind.Harness.output_globs;
+    const oldGlobs =
+      targetNode.kind.Agent !== undefined
+        ? targetNode.kind.Agent.output_globs
+        : targetNode.kind.Harness.output_globs;
     if (oldGlobs.length > 0) {
       const newGlobs =
-        'Harness' in replacementNode.kind
-          ? replacementNode.kind.Harness.output_globs
-          : [];
+        'Agent' in replacementNode.kind
+          ? replacementNode.kind.Agent.output_globs
+          : 'Harness' in replacementNode.kind
+            ? replacementNode.kind.Harness.output_globs
+            : [];
       const globsEqual =
         oldGlobs.length === newGlobs.length &&
         oldGlobs.every((g, idx) => g === newGlobs[idx]);
@@ -807,8 +812,8 @@ export function evaluateNodeReplacements(params: {
       continue;
     }
     const isSameUnadornedAgent =
-      targetNode.ui_meta?.agent_id === agent.id &&
-      'Harness' in targetNode.kind &&
+      getFlowNodeAgentId(targetNode) === agent.id &&
+      ('Agent' in targetNode.kind || 'Harness' in targetNode.kind) &&
       (targetNode.ui_meta?.gate_role ?? null) === null;
     if (isSameUnadornedAgent) {
       continue;

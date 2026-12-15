@@ -214,7 +214,7 @@ impl DaemonDb {
             Some(r) => {
                 let graph_json: String = r.try_get("graph_json")?;
                 let graph: FlowGraph = serde_json::from_str(&graph_json)?;
-                Ok(Some(graph))
+                Ok(Some(flow_engine::authored_graph(graph)))
             }
             None => Ok(None),
         }

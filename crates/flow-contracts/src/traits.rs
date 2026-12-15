@@ -108,6 +108,7 @@ pub struct HarnessRequest {
     pub run_id: RunId,
     pub node_id: NodeId,
     pub iteration: u32,
+    pub harness_id: Option<HarnessId>,
     pub command_line: HarnessCommandLine,
     pub output_globs: Vec<String>,
     pub workdir: PathBuf,
@@ -530,7 +531,7 @@ pub trait FlowEngineBackend: Send + Sync {
 
     fn ensure_start_and_end_nodes(&self, graph: &mut FlowGraph);
 
-    fn extract_config_file(&self, graph: &FlowGraph, is_template: bool) -> FlowConfigFile;
+    fn extract_config_file(&self, graph: &FlowGraph, is_template: bool) -> ContractResult<FlowConfigFile>;
 
     fn compile_config_to_graph(&self, config: &FlowConfigFile) -> ContractResult<FlowGraph>;
 }

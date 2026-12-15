@@ -185,13 +185,6 @@ async fn start_daemon_inner(
         Arc::clone(&harness_registry),
     ));
 
-    let run_manager = Arc::new(RunManager::new(
-        config.max_concurrency,
-        db.clone(),
-        Arc::clone(&workspaces),
-        harness_adapter,
-    ));
-
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
     let addr = listener.local_addr()?;
     if !addr.ip().is_loopback() {
@@ -205,6 +198,15 @@ async fn start_daemon_inner(
     let shutdown_token = CancellationToken::new();
     let provider_cache =
         ProviderCache::spawn_warmup(Arc::clone(&provider_detector), shutdown_token.clone());
+
+    let run_manager = Arc::new(RunManager::new(
+        config.max_concurrency,
+        db.clone(),
+        Arc::clone(&workspaces),
+        harness_adapter,
+        Arc::clone(&harness_registry),
+        provider_cache.clone(),
+    ));
 
     let state = AppState {
         data_dir: config.data_dir.clone(),

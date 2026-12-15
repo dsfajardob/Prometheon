@@ -1,3 +1,4 @@
+import { getFlowNodeAgentId } from '@prometheon/contracts';
 import type {
   AgentProfile,
   CardId,
@@ -79,7 +80,7 @@ export function isFlowCardProducing(
     if (node.ui_meta?.agent_output_kind === 'Cards') {
       return true;
     }
-    const agentId = node.ui_meta?.agent_id ?? null;
+    const agentId = getFlowNodeAgentId(node);
     if (agentId !== null) {
       const profile = agentById.get(agentId);
       if (profile !== undefined && profile.output_contract.kind === 'cards') {

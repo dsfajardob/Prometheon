@@ -135,17 +135,20 @@ fn map_safe_id_err(err: std::io::Error) -> DaemonError {
 }
 
 /// Extracts a declarative [`FlowConfigFile`] using [`TurnRoundFlowEngine`] and writes
-/// `{data_dir}/flows/{flow_id}.json` atomically.
+/// `{data_dir}/flows/{flow_id}.json` atomically; if extraction fails (for example, on a graph
+/// containing a raw `Harness` node), deletes any stale disk config file and returns `Ok(())`.
 pub async fn sync_flow_config_file_on_disk(
     data_dir: &Path,
     graph: &FlowGraph,
-) -> Result<PathBuf, DaemonError> {
+) -> Result<(), DaemonError> {
     let _ = validate_safe_flow_id(&graph.id).map_err(map_safe_id_err)?;
+    let Ok(config) = TurnRoundFlowEngine.extract_config_file(graph, false) else {
+        return delete_flow_config_file_on_disk(data_dir, &graph.id).await;
+    };
     let path = flow_config_path(data_dir, &graph.id);
-    let config = TurnRoundFlowEngine.extract_config_file(graph, false);
     let pretty = serde_json::to_string_pretty(&config)?;
     atomic_write_text(&path, &format!("{pretty}\n")).await?;
-    Ok(path)
+    Ok(())
 }
 
 /// Removes `{data_dir}/flows/{flow_id}.json` if present.
@@ -176,7 +179,7 @@ pub async fn load_flow_config_document(
     let raw_json = match tokio::fs::read_to_string(&path).await {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let config = TurnRoundFlowEngine.extract_config_file(graph, false);
+            let config = TurnRoundFlowEngine.extract_config_file(graph, false)?;
             let pretty = serde_json::to_string_pretty(&config)?;
             format!("{pretty}\n")
         }
@@ -571,11 +574,10 @@ pub async fn list_valid_flow_configs(
     for summary in db.list_flows().await? {
         if !by_id.contains_key(summary.id.as_str())
             && let Some(graph) = db.get_flow(&summary.id).await?
+            && let Ok(extracted) = TurnRoundFlowEngine.extract_config_file(&graph, false)
+            && let Ok((cfg, _)) = parse_valid_flow_config(extracted)
         {
-            let extracted = TurnRoundFlowEngine.extract_config_file(&graph, false);
-            if let Ok((cfg, _)) = parse_valid_flow_config(extracted) {
-                by_id.insert(cfg.flow_id.as_str().to_owned(), cfg);
-            }
+            by_id.insert(cfg.flow_id.as_str().to_owned(), cfg);
         }
     }
 
@@ -732,7 +734,7 @@ async fn import_flow(
 ) -> Result<(StatusCode, Json<FlowGraph>), DaemonError> {
     let (_config, graph) = validate_and_compile_imported_flow(raw_value, false)?;
     state.db.upsert_flow(&graph).await?;
-    let _ = sync_flow_config_file_on_disk(&state.data_dir, &graph).await?;
+    sync_flow_config_file_on_disk(&state.data_dir, &graph).await?;
     Ok((StatusCode::CREATED, Json(graph)))
 }
 
@@ -745,7 +747,7 @@ async fn export_flow(
     let Some(graph) = state.db.get_flow(&flow_id).await? else {
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
     };
-    let config = TurnRoundFlowEngine.extract_config_file(&graph, false);
+    let config = TurnRoundFlowEngine.extract_config_file(&graph, false)?;
     Ok(Json(config))
 }
 
@@ -823,7 +825,7 @@ async fn duplicate_flow(
     }
 
     state.db.upsert_flow(&graph).await?;
-    let _ = sync_flow_config_file_on_disk(&state.data_dir, &graph).await?;
+    sync_flow_config_file_on_disk(&state.data_dir, &graph).await?;
 
     Ok((StatusCode::CREATED, Json(graph)))
 }
@@ -944,7 +946,7 @@ mod tests {
                 node.position.y = 0.0;
             }
             let path = flow_template_config_path(tmp.path(), &template.id);
-            let config = engine.extract_config_file(&template, true);
+            let config = engine.extract_config_file(&template, true)?;
             let pretty = serde_json::to_string_pretty(&config)?;
             atomic_write_text(&path, &format!("{pretty}\n")).await?;
         }

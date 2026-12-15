@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
+import { getFlowNodeAgentId } from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowEdge,
@@ -622,11 +623,34 @@ export function StepInspectorDrawer(
           ) : (
             <div className="space-y-0.5 rounded-md bg-muted/50 p-1">
               {workingMemberNodes.map((member) => {
+                const isAgentKind = 'Agent' in member.kind;
+                const agentId = getFlowNodeAgentId(member) ?? '';
+                const hasChosenAgent = agentId.length > 0;
+                const matchedRosterAgent = hasChosenAgent
+                  ? rosterAgents.find((entry) => entry.id === agentId)
+                  : undefined;
+                const resolvedAgentName = hasChosenAgent
+                  ? (matchedRosterAgent?.name ??
+                    member.ui_meta?.agent_name?.trim() ??
+                    agentId)
+                  : null;
                 const role =
                   member.ui_meta?.agent_role?.trim() ||
-                  ('Input' in member.kind ? 'Input' : 'CLI Harness');
+                  matchedRosterAgent?.role ||
+                  ('Input' in member.kind
+                    ? 'Input'
+                    : isAgentKind
+                      ? 'Agent'
+                      : 'CLI Harness');
                 const cli =
                   'Harness' in member.kind ? member.kind.Harness.cli_bin : null;
+                const subtitleText = isAgentKind
+                  ? hasChosenAgent
+                    ? `${resolvedAgentName ?? agentId} · ${role}`
+                    : `${role} · No agent chosen`
+                  : cli !== null
+                    ? `${role} · ${cli}`
+                    : role;
                 const outKind = member.ui_meta?.agent_output_kind ?? 'Any';
                 return (
                   <button
@@ -648,7 +672,7 @@ export function StepInspectorDrawer(
                           {member.label}
                         </span>
                         <span className="block truncate text-[10.5px] text-muted-foreground">
-                          {cli !== null ? `${role} · ${cli}` : role}
+                          {subtitleText}
                         </span>
                       </span>
                     </span>

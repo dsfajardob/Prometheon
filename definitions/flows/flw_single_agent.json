@@ -75,12 +75,6 @@
       "agent_id": "agt_cli_claude",
       "agent_name": "Claude Code",
       "agent_role": "Worker Agent",
-      "cli_bin": "claude",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "{{prompt}}",
       "output_kind": "Any",
       "turn_id": "turn_1_work",
       "round_id": null,

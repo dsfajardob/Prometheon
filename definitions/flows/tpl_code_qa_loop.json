@@ -93,13 +93,10 @@
       "agent_id": "agt_starter_architect",
       "agent_name": "Architect",
       "agent_role": "System Architect",
-      "cli_bin": "claude",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "Review the input code snippet and write strict boundary specifications.",
       "output_kind": "Text",
+      "overrides": {
+        "main_prompt": "Review the input code snippet and write strict boundary specifications."
+      },
       "turn_id": "turn_1_design",
       "round_id": null,
       "parent_loop_id": null,
@@ -121,13 +118,10 @@
       "agent_id": "agt_starter_backend",
       "agent_name": "Backend Dev",
       "agent_role": "Backend Engineer",
-      "cli_bin": "codex",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "Implement the specified module changes and unit tests cleanly.",
       "output_kind": "Code",
+      "overrides": {
+        "main_prompt": "Implement the specified module changes and unit tests cleanly."
+      },
       "turn_id": "turn_2_verify",
       "round_id": null,
       "parent_loop_id": "verify-loop",
@@ -147,13 +141,10 @@
       "agent_id": "agt_starter_qa",
       "agent_name": "QA",
       "agent_role": "Quality Assurance",
-      "cli_bin": "claude",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "Run cargo test and clippy; emit JSON verdict with /tests_passed.",
       "output_kind": "Verdict",
+      "overrides": {
+        "main_prompt": "Run cargo test and clippy; emit JSON verdict with /tests_passed."
+      },
       "turn_id": "turn_2_verify",
       "round_id": null,
       "parent_loop_id": "verify-loop",
@@ -173,13 +164,10 @@
       "agent_id": "agt_starter_writer",
       "agent_name": "Technical Writer",
       "agent_role": "Technical Writer",
-      "cli_bin": "claude",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "Update module documentation and changelog from the verified implementation.",
       "output_kind": "Text",
+      "overrides": {
+        "main_prompt": "Update module documentation and changelog from the verified implementation."
+      },
       "turn_id": "turn_3_docs",
       "round_id": null,
       "parent_loop_id": null,
@@ -259,6 +247,15 @@
       "from_port": "text",
       "to_node": "verify-loop",
       "to_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cql-ws-backend",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-backend-dev",
+      "to_port": "workspace",
       "kind": "Forward",
       "interaction": "OutputHandoff"
     },

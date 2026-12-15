@@ -708,11 +708,11 @@ pub fn preconfigured_flow_template_configs_from(
             config.is_template = true;
             engine
                 .compile_config_to_graph(&config)
-                .map(|graph| {
-                    let mut normalized = engine.extract_config_file(&graph, true);
+                .and_then(|graph| {
+                    let mut normalized = engine.extract_config_file(&graph, true)?;
                     normalized.sort_index = config.sort_index;
                     normalized.settings = config.settings;
-                    (normalized, graph)
+                    Ok((normalized, graph))
                 })
                 .map_err(|err| err.to_string())
         },
@@ -1076,7 +1076,7 @@ mod tests {
             NodeKind::Start {} | NodeKind::End {} => (96.0, 38.0),
             NodeKind::Input { .. } => (204.0, 84.0),
             NodeKind::LoopController { .. } => (240.0, 112.0),
-            NodeKind::Harness { .. } => {
+            NodeKind::Agent { .. } | NodeKind::Harness { .. } => {
                 match node.ui_meta.as_ref().and_then(|meta| meta.gate_role) {
                     Some(FlowGateRole::AutoDecision | FlowGateRole::LoopRouter) => (132.0, 64.0),
                     Some(FlowGateRole::HumanReview) => (184.0, 76.0),

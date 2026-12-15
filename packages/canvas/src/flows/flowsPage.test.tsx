@@ -659,7 +659,11 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     const droppedResearcher = useFlowGraphStore
       .getState()
-      .nodes.find((node) => node.ui_meta?.agent_id === 'agt_starter_researcher');
+      .nodes.find(
+        (node) =>
+          'Agent' in node.kind &&
+          node.kind.Agent.agent_id === 'agt_starter_researcher',
+      );
     expect(droppedResearcher).toBeDefined();
     expect(droppedResearcher?.ui_meta?.turn_id).toBe('turn_1_spec');
 
@@ -1394,10 +1398,8 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
           agent_id: 'agt_starter_architect',
           agent_name: 'Architect',
           agent_role: 'System Architect',
-          cli_bin: 'claude',
-          args_template: ['--prompt', '{{prompt}}'],
-          prompt_template: 'Audit module boundaries.',
           output_kind: 'Text',
+          overrides: { main_prompt: 'Audit module boundaries.' },
           turn_id: 'turn_1_arch',
           round_id: 'round_1',
           parent_loop_id: null,
@@ -1412,10 +1414,10 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
           agent_id: 'agt_starter_qa',
           agent_name: 'QA',
           agent_role: 'Quality Assurance',
-          cli_bin: 'claude',
-          args_template: ['--prompt', '{{prompt}}'],
-          prompt_template: 'Verify architecture and emit verdict.',
           output_kind: 'Verdict',
+          overrides: {
+            main_prompt: 'Verify architecture and emit verdict.',
+          },
           turn_id: 'turn_2_qa',
           round_id: 'round_1',
           parent_loop_id: null,
@@ -1479,7 +1481,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
         index === 0
           ? {
               ...agent,
-              prompt_template: 'Use sk-ant-api03-secret12345 to authenticate.',
+              overrides: {
+                main_prompt: 'Use sk-ant-api03-secret12345 to authenticate.',
+              },
             }
           : agent,
       ),
@@ -2108,7 +2112,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     // Port compatibility checks: self-loop false, End node false, Text -> Prompt true, Text -> Workspace false
     const allNodes = useFlowGraphStore.getState().nodes;
-    const harnessNodes = allNodes.filter((n) => 'Harness' in n.kind);
+    const harnessNodes = allNodes.filter(
+      (n) => 'Agent' in n.kind || 'Harness' in n.kind,
+    );
     const firstHarness = harnessNodes[0];
     const secondHarness = harnessNodes[1];
     expect(firstHarness).toBeDefined();
@@ -2365,5 +2371,75 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       />,
     );
     expect(screen.queryByTestId('flow-list-quick-add-agent')).toBeNull();
+  });
+
+  it('renders dedicated graph view for a saved flow with a raw Harness node and shows extraction error in config JSON modal', async () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const base = makeCreatedParallelFlow();
+    const rawHarnessGraph: FlowGraph = {
+      ...base,
+      id: 'flw_raw_harness_saved',
+      name: 'Raw Harness Saved Flow',
+      nodes: base.nodes.map((node) =>
+        node.id === 'harness-branch-a'
+          ? {
+              ...node,
+              kind: {
+                Harness: {
+                  cli_bin: 'fake-harness',
+                  args_template: ['--ok'],
+                  prompt_template: '{{prompt}}',
+                  output_globs: [],
+                },
+              },
+            }
+          : node,
+      ),
+    };
+    const mockFlow: FlowApiClient = {
+      ...createMockFlowClient([
+        {
+          id: rawHarnessGraph.id,
+          name: rawHarnessGraph.name,
+          description: rawHarnessGraph.description,
+          node_count: rawHarnessGraph.nodes.length,
+          edge_count: rawHarnessGraph.edges.length,
+          updated_at_ms: 1_765_000_000_000,
+        },
+      ]),
+      getFlow: vi
+        .fn<(id: string) => Promise<FlowGraph>>()
+        .mockResolvedValue(rawHarnessGraph),
+    };
+    const mockHarness = createMockHarnessClient(starterAgents);
+
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockFlow}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('open-created-flow-flw_raw_harness_saved'),
+      ).toBeTruthy();
+    });
+    fireEvent.click(
+      screen.getByTestId('open-created-flow-flw_raw_harness_saved'),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+      expect(useFlowGraphStore.getState().flowId).toBe('flw_raw_harness_saved');
+    });
+
+    fireEvent.click(screen.getByTestId('toolbar-more-actions'));
+    fireEvent.click(screen.getByTestId('toggle-flow-config-modal'));
+    const configModal = screen.getByTestId('flow-config-json-modal');
+    const errorEl = within(configModal).getByTestId('flow-config-json-error');
+    expect(errorEl.textContent).toContain('harness-branch-a');
+    expect(errorEl.textContent).toContain('Raw Harness node');
   });
 });

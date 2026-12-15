@@ -41,7 +41,7 @@ impl NodeKindKey {
             NodeKind::Start {} => Some(Self::Start),
             NodeKind::End {} => None,
             NodeKind::Input { .. } => Some(Self::Input),
-            NodeKind::Harness { .. } => Some(Self::Agent),
+            NodeKind::Agent { .. } | NodeKind::Harness { .. } => Some(Self::Agent),
             NodeKind::LoopController { .. } => Some(Self::LoopController),
         }
     }
@@ -61,6 +61,7 @@ pub const fn loop_policy(kind: &NodeKind) -> Option<&LoopPolicy> {
         NodeKind::Start {}
         | NodeKind::End {}
         | NodeKind::Input { .. }
+        | NodeKind::Agent { .. }
         | NodeKind::Harness { .. } => None,
     }
 }
@@ -72,7 +73,7 @@ const fn node_kind_label(kind: &NodeKind) -> &'static str {
         NodeKind::Start {} => "Start",
         NodeKind::End {} => "End",
         NodeKind::Input { .. } => "Input",
-        NodeKind::Harness { .. } => "Agent",
+        NodeKind::Agent { .. } | NodeKind::Harness { .. } => "Agent",
         NodeKind::LoopController { .. } => "LoopController",
     }
 }

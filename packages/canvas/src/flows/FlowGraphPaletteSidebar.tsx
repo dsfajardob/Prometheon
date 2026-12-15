@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
+import { getFlowNodeAgentId } from '@prometheon/contracts';
 import type {
   AgentProfile,
   NodeKindTag,
@@ -173,7 +174,7 @@ export function FlowGraphPaletteSidebar(
       if ('Start' in node.kind || 'End' in node.kind) {
         continue;
       }
-      const agentId = node.ui_meta?.agent_id?.trim() ?? '';
+      const agentId = getFlowNodeAgentId(node) ?? '';
       if (agentId.length === 0) {
         continue;
       }

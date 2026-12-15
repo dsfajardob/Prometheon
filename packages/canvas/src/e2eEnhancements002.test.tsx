@@ -902,10 +902,8 @@ function buildCustomCardsFactoryFlowConfig(): FlowConfigFile {
         agent_id: 'agt_custom_backlog_architect',
         agent_name: 'Backlog Architect',
         agent_role: 'Decomposes briefs into dependency-ordered Kanban cards',
-        cli_bin: 'claude',
-        args_template: ['--prompt', '{{prompt}}'],
-        prompt_template: 'Produce backlog cards JSON for {{brief}}.',
         output_kind: 'Cards',
+        overrides: { main_prompt: 'Produce backlog cards JSON for {{brief}}.' },
         turn_id: 'turn_1_plan',
         round_id: 'round_1',
         parent_loop_id: null,
@@ -920,11 +918,11 @@ function buildCustomCardsFactoryFlowConfig(): FlowConfigFile {
         agent_id: 'agt_starter_backend',
         agent_name: 'Backend Dev',
         agent_role: 'Backend Engineer',
-        cli_bin: 'codex',
-        args_template: ['--prompt', '{{prompt}}'],
-        prompt_template:
-          'Implement backend crates cleanly with zero unsafe code.',
         output_kind: 'Code',
+        overrides: {
+          main_prompt:
+            'Implement backend crates cleanly with zero unsafe code.',
+        },
         turn_id: 'turn_2_build',
         round_id: 'round_1',
         parent_loop_id: 'dev-loop',
@@ -939,10 +937,10 @@ function buildCustomCardsFactoryFlowConfig(): FlowConfigFile {
         agent_id: 'agt_starter_qa',
         agent_name: 'QA',
         agent_role: 'Quality Assurance',
-        cli_bin: 'claude',
-        args_template: ['--prompt', '{{prompt}}'],
-        prompt_template: 'Run test suites and emit /tests_passed verdict.',
         output_kind: 'Verdict',
+        overrides: {
+          main_prompt: 'Run test suites and emit /tests_passed verdict.',
+        },
         turn_id: 'turn_2_build',
         round_id: 'round_1',
         parent_loop_id: 'dev-loop',
@@ -957,10 +955,8 @@ function buildCustomCardsFactoryFlowConfig(): FlowConfigFile {
         agent_id: 'agt_starter_writer',
         agent_name: 'Technical Writer',
         agent_role: 'Integration & Docs',
-        cli_bin: 'claude',
-        args_template: ['--prompt', '{{prompt}}'],
-        prompt_template: 'Summarize verified delivery changes.',
         output_kind: 'Text',
+        overrides: { main_prompt: 'Summarize verified delivery changes.' },
         turn_id: 'turn_3_ship',
         round_id: 'round_1',
         parent_loop_id: null,
@@ -1306,7 +1302,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     const lostConfigNotice = screen.getByTestId(
       'replace-lost-config-agent:agt_starter_frontend',
     );
-    expect(lostConfigNotice.textContent).toContain('prompt template');
+    expect(lostConfigNotice.textContent).not.toContain('prompt template');
     expect(lostConfigNotice.textContent).toContain('crates/**/*.rs');
 
     // Expand incompatible candidates and verify Workspace Input is disabled with upstream/downstream explanations
@@ -1338,7 +1334,17 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     expect(replacedNode?.position).toEqual(initialPosition);
     expect(replacedNode?.ui_meta?.turn_id).toBe('turn_2_build');
     expect(replacedNode?.ui_meta?.parent_loop_id).toBe('dev-loop');
-    expect(replacedNode?.ui_meta?.agent_id).toBe('agt_starter_frontend');
+    expect(replacedNode?.ui_meta?.agent_id).toBeNull();
+    expect(
+      replacedNode !== undefined &&
+        'Agent' in replacedNode.kind &&
+        replacedNode.kind.Agent.agent_id,
+    ).toBe('agt_starter_frontend');
+    expect(
+      replacedNode !== undefined &&
+        'Agent' in replacedNode.kind &&
+        replacedNode.kind.Agent.overrides?.main_prompt,
+    ).toBe('Implement backend crates cleanly with zero unsafe code.');
 
     const replacedIncomingIds = stateAfterReplace.edges
       .filter((e) => e.target_node === 'agent-backend-dev')
@@ -1370,7 +1376,11 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
       (n) => n.id === 'agent-backend-dev',
     );
     expect(savedReplacedNode?.label).toBe('Frontend Dev');
-    expect(savedReplacedNode?.ui_meta?.agent_id).toBe('agt_starter_frontend');
+    expect(
+      savedReplacedNode !== undefined &&
+        'Agent' in savedReplacedNode.kind &&
+        savedReplacedNode.kind.Agent.agent_id,
+    ).toBe('agt_starter_frontend');
 
     // Simulate reload via getFlow (switch active store temporarily, then re-select saved flow from toolbar)
     act(() => {
@@ -1399,7 +1409,11 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
       .getState()
       .nodes.find((n) => n.id === 'agent-backend-dev');
     expect(reloadedNode?.label).toBe('Frontend Dev');
-    expect(reloadedNode?.ui_meta?.agent_id).toBe('agt_starter_frontend');
+    expect(
+      reloadedNode !== undefined &&
+        'Agent' in reloadedNode.kind &&
+        reloadedNode.kind.Agent.agent_id,
+    ).toBe('agt_starter_frontend');
 
     // ─── STAGE 3: Conditional Kanban Board, Structured Card Sync, Updates & Session Isolation ───
     fireEvent.click(screen.getByTestId('nav-item-home'));

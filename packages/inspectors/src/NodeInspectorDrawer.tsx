@@ -1,11 +1,12 @@
 import { useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
-import { getNodeKindTag } from '@prometheon/contracts';
+import { getFlowNodeAgentId, getNodeKindTag } from '@prometheon/contracts';
 import type {
+  AgentProfile,
   BreakReason,
   DataPredicate,
+  FlowNode,
   InspectorPanelProps,
-  NodeKind,
   NodeKindTag,
   QuotaStatus,
 } from '@prometheon/contracts';
@@ -119,7 +120,34 @@ function formatDataPredicate(predicate: DataPredicate): string {
   return predicate satisfies never;
 }
 
-function renderNodeKindMetadata(kind: NodeKind): ReactElement {
+function renderOutputGlobsRow(outputGlobs: readonly string[]): ReactElement {
+  return (
+    <div>
+      <dt className="text-muted-foreground">Output Globs</dt>
+      <dd className="mt-1 flex flex-wrap gap-1.5">
+        {outputGlobs.length > 0 ? (
+          outputGlobs.map((glob, index) => (
+            <Badge
+              key={`glob-${String(index)}-${glob}`}
+              tone="neutral"
+              className="font-mono"
+            >
+              {glob}
+            </Badge>
+          ))
+        ) : (
+          <span className="font-mono text-muted-foreground">(none)</span>
+        )}
+      </dd>
+    </div>
+  );
+}
+
+function renderNodeKindMetadata(
+  node: FlowNode,
+  rosterAgents: readonly AgentProfile[] | undefined,
+): ReactElement {
+  const { kind } = node;
   if ('Start' in kind) {
     return (
       <p className="text-xs text-muted-foreground">
@@ -150,6 +178,34 @@ function renderNodeKindMetadata(kind: NodeKind): ReactElement {
     );
   }
 
+  if ('Agent' in kind) {
+    const trimmedId = getFlowNodeAgentId(node) ?? '';
+    const matchedAgent =
+      trimmedId.length > 0
+        ? rosterAgents?.find((entry) => entry.id === trimmedId)
+        : undefined;
+    const resolvedName =
+      trimmedId.length > 0
+        ? (matchedAgent?.name ??
+          node.ui_meta?.agent_name?.trim() ??
+          trimmedId)
+        : 'No agent chosen';
+    return (
+      <dl className="space-y-2 text-xs">
+        <div>
+          <dt className="text-muted-foreground">Agent</dt>
+          <dd
+            data-testid="inspector-agent-name"
+            className="mt-0.5 font-medium text-card-foreground"
+          >
+            {resolvedName}
+          </dd>
+        </div>
+        {renderOutputGlobsRow(kind.Agent.output_globs)}
+      </dl>
+    );
+  }
+
   if ('Harness' in kind) {
     const { cli_bin, args_template, prompt_template, output_globs } =
       kind.Harness;
@@ -173,24 +229,7 @@ function renderNodeKindMetadata(kind: NodeKind): ReactElement {
             </pre>
           </dd>
         </div>
-        <div>
-          <dt className="text-muted-foreground">Output Globs</dt>
-          <dd className="mt-1 flex flex-wrap gap-1.5">
-            {output_globs.length > 0 ? (
-              output_globs.map((glob, index) => (
-                <Badge
-                  key={`glob-${String(index)}-${glob}`}
-                  tone="neutral"
-                  className="font-mono"
-                >
-                  {glob}
-                </Badge>
-              ))
-            ) : (
-              <span className="font-mono text-muted-foreground">(none)</span>
-            )}
-          </dd>
-        </div>
+        {renderOutputGlobsRow(output_globs)}
       </dl>
     );
   }
@@ -260,7 +299,7 @@ function renderNodeKindMetadata(kind: NodeKind): ReactElement {
 }
 
 export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
-  const { node, runtime, logs, apiBaseUrl, onClose } = props;
+  const { node, runtime, logs, apiBaseUrl, onClose, rosterAgents } = props;
   const [activeTab, setActiveTab] = useState<InspectorTab>('logs');
   const instanceId = useId();
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
@@ -461,7 +500,7 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
               title={`${nodeKindLabel} Configuration`}
               testId="inspector-kind-metadata"
             >
-              {renderNodeKindMetadata(node.kind)}
+              {renderNodeKindMetadata(node, rosterAgents)}
             </Panel>
 
             <Panel title="Ports" testId="inspector-ports-panel">

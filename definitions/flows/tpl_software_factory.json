@@ -111,13 +111,10 @@
       "agent_id": "agt_starter_architect",
       "agent_name": "Architect",
       "agent_role": "System Architect",
-      "cli_bin": "claude",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "Co-author and refine docs/spec.md with PM: define system boundaries, data contracts, and invariants.",
       "output_kind": "Text",
+      "overrides": {
+        "main_prompt": "Co-author and refine docs/spec.md with PM: define system boundaries, data contracts, and invariants."
+      },
       "turn_id": "turn_1_spec",
       "round_id": null,
       "parent_loop_id": null,
@@ -137,13 +134,10 @@
       "agent_id": "agt_starter_pm",
       "agent_name": "PM",
       "agent_role": "Product Manager",
-      "cli_bin": "claude",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "Co-author and refine docs/spec.md with Architect: clarify user journeys, scope, and acceptance criteria.",
       "output_kind": "Text",
+      "overrides": {
+        "main_prompt": "Co-author and refine docs/spec.md with Architect: clarify user journeys, scope, and acceptance criteria."
+      },
       "turn_id": "turn_1_spec",
       "round_id": null,
       "parent_loop_id": null,
@@ -163,13 +157,10 @@
       "agent_id": "agt_starter_pm",
       "agent_name": "PM",
       "agent_role": "Product Manager",
-      "cli_bin": "claude",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "Translate docs/spec.md (spec) into dependency-ordered Kanban cards grouping parallelizable slices.",
       "output_kind": "Cards",
+      "overrides": {
+        "main_prompt": "Translate docs/spec.md (spec) into dependency-ordered Kanban cards grouping parallelizable slices."
+      },
       "turn_id": "turn_2_plan",
       "round_id": null,
       "parent_loop_id": null,
@@ -189,13 +180,10 @@
       "agent_id": "agt_starter_backend",
       "agent_name": "Backend Dev",
       "agent_role": "Backend Engineer",
-      "cli_bin": "codex",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "Implement the current round's independent backend cards in an isolated git worktree.",
       "output_kind": "Code",
+      "overrides": {
+        "main_prompt": "Implement the current round's independent backend cards in an isolated git worktree."
+      },
       "turn_id": "turn_3_impl",
       "round_id": null,
       "parent_loop_id": "dev-loop",
@@ -218,13 +206,10 @@
       "agent_id": "agt_starter_frontend",
       "agent_name": "Frontend Dev",
       "agent_role": "Frontend Engineer",
-      "cli_bin": "claude",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "Implement the current round's independent UI cards in parallel with Backend Dev.",
       "output_kind": "Code",
+      "overrides": {
+        "main_prompt": "Implement the current round's independent UI cards in parallel with Backend Dev."
+      },
       "turn_id": "turn_3_impl",
       "round_id": null,
       "parent_loop_id": "dev-loop",
@@ -247,13 +232,10 @@
       "agent_id": "agt_starter_qa",
       "agent_name": "QA",
       "agent_role": "Quality Assurance",
-      "cli_bin": "claude",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "Verify the current round's implemented cards and emit /tests_passed when all cards are complete.",
       "output_kind": "Verdict",
+      "overrides": {
+        "main_prompt": "Verify the current round's implemented cards and emit /tests_passed when all cards are complete."
+      },
       "turn_id": "turn_3_impl",
       "round_id": null,
       "parent_loop_id": "dev-loop",
@@ -270,16 +252,13 @@
     {
       "node_id": "agent-review-gate",
       "label": "You · auto",
-      "agent_id": null,
+      "agent_id": "agt_starter_qa",
       "agent_name": "You · auto",
       "agent_role": "Human Review Gate",
-      "cli_bin": "claude",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "Present verified card diffs and test evidence for human review sign-off.",
       "output_kind": "Verdict",
+      "overrides": {
+        "main_prompt": "Present verified card diffs and test evidence for human review sign-off."
+      },
       "turn_id": "turn_4_assets",
       "round_id": null,
       "parent_loop_id": null,
@@ -299,13 +278,10 @@
       "agent_id": "agt_starter_writer",
       "agent_name": "Technical Writer",
       "agent_role": "Technical Writer",
-      "cli_bin": "claude",
-      "args_template": [
-        "--prompt",
-        "{{prompt}}"
-      ],
-      "prompt_template": "Synthesize architecture changelog and delivery documentation from the approved implementation.",
       "output_kind": "Text",
+      "overrides": {
+        "main_prompt": "Synthesize architecture changelog and delivery documentation from the approved implementation."
+      },
       "turn_id": "turn_5_ship",
       "round_id": null,
       "parent_loop_id": null,

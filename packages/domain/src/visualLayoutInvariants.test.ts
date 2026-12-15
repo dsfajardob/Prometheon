@@ -580,7 +580,11 @@ describe('Visual layout invariants & multi-resolution anti-clipping guarantees',
     const pmPlanning = sf.nodes.find((n) => n.id === 'agent-pm');
     const reviewGate = sf.nodes.find((n) => n.id === 'agent-review-gate');
     expect(pmPlanning?.label).toBe('PM');
-    expect(pmPlanning?.ui_meta?.agent_id).toBe('agt_starter_pm');
+    expect(
+      pmPlanning !== undefined &&
+        'Agent' in pmPlanning.kind &&
+        pmPlanning.kind.Agent.agent_id,
+    ).toBe('agt_starter_pm');
     expect(reviewGate?.label).toBe('You · auto');
     expect(reviewGate?.ui_meta?.agent_name).toBe('You · auto');
 

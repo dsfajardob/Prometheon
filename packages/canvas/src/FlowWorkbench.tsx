@@ -74,11 +74,15 @@ export interface FlowWorkbenchProps {
 
 type FlowsSubView = 'directory' | 'graph';
 
-function formatApiErrorMessages(err: unknown, fallback: string): string[] {
+function formatApiErrorMessages(
+  err: unknown,
+  fallback: string,
+  graph?: FlowGraph | null,
+): string[] {
   if (err instanceof FlowApiError) {
     if (err.validationErrors.length > 0) {
       const formatted = err.validationErrors.map((validationErr) =>
-        formatValidationError(validationErr),
+        formatValidationError(validationErr, graph),
       );
       if (err.message.trim().length > 0) {
         return [err.message, ...formatted];
@@ -584,9 +588,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           }
         }
         if (sourceGraph !== null) {
-          duplicated = turnRoundFlowEngine.duplicateFlowGraph(sourceGraph, {
-            asTemplate: false,
-          });
+          try {
+            duplicated = turnRoundFlowEngine.duplicateFlowGraph(sourceGraph, {
+              asTemplate: false,
+            });
+          } catch (err: unknown) {
+            setApiErrors([err instanceof Error ? err.message : String(err)]);
+            duplicated = null;
+          }
         }
       }
 
@@ -620,12 +629,18 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
   const handleUseFlowTemplate = useCallback(
     (template: FlowGraph): void => {
+      let instantiated: FlowGraph;
+      try {
+        instantiated = normalizeLoadedFlowLayout(
+          instantiateFlowFromTemplate(template),
+        );
+      } catch (err: unknown) {
+        setApiErrors([err instanceof Error ? err.message : String(err)]);
+        return;
+      }
       disconnectRunStream();
       useRunTelemetryStore.getState().reset();
       setApiErrors([]);
-      const instantiated = normalizeLoadedFlowLayout(
-        instantiateFlowFromTemplate(template),
-      );
       setCreatedFlows((prev) => [instantiated, ...prev]);
       setActiveTurnFilter(null);
       loadFlow(instantiated);
@@ -647,12 +662,19 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         }
       }
       if (duplicated === null) {
-        duplicated = turnRoundFlowEngine.duplicateFlowGraph(template, {
-          asTemplate: true,
-        });
+        try {
+          duplicated = turnRoundFlowEngine.duplicateFlowGraph(template, {
+            asTemplate: true,
+          });
+        } catch (err: unknown) {
+          setApiErrors([err instanceof Error ? err.message : String(err)]);
+          duplicated = null;
+        }
       }
-      const nextTemplate = duplicated;
-      setFlowTemplates((prev) => [...prev, nextTemplate]);
+      if (duplicated !== null) {
+        const nextTemplate = duplicated;
+        setFlowTemplates((prev) => [...prev, nextTemplate]);
+      }
     },
     [resolvedHarnessClient],
   );
@@ -882,8 +904,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     (workspaceRoot?: string): Promise<void> => {
       const graphState = useFlowGraphStore.getState();
       if (graphState.validationErrors.length > 0) {
+        const snapshotGraph = graphState.toFlowGraph();
         setApiErrors(
-          graphState.validationErrors.map((err) => formatValidationError(err)),
+          graphState.validationErrors.map((err) =>
+            formatValidationError(err, snapshotGraph),
+          ),
         );
         return Promise.resolve();
       }
@@ -905,7 +930,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         })
         .catch((err: unknown) => {
           setApiErrors(
-            formatApiErrorMessages(err, 'Failed to start flow run.'),
+            formatApiErrorMessages(
+              err,
+              'Failed to start flow run.',
+              graphState.toFlowGraph(),
+            ),
           );
           throw err;
         })
@@ -1004,13 +1033,13 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       messages.push(lastConnectionError);
     }
     for (const validationError of validationErrors) {
-      messages.push(formatValidationError(validationError));
+      messages.push(formatValidationError(validationError, activeFlowGraph));
     }
     for (const apiError of apiErrors) {
       messages.push(apiError);
     }
     return messages;
-  }, [lastConnectionError, validationErrors, apiErrors]);
+  }, [lastConnectionError, validationErrors, apiErrors, activeFlowGraph]);
 
   const bannerTitle =
     lastConnectionError !== null

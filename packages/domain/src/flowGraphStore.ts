@@ -29,7 +29,6 @@ import {
   deriveDefaultStepOutputName,
   turnRoundFlowEngine,
 } from './flowEngineClass';
-import { getHarnessClass } from './harnessClasses';
 import {
   detectLoopExecutionGroups,
   ESTIMATED_NODE_CARD_WIDTH,
@@ -215,6 +214,15 @@ function isValidationErrorForStep(
   if ('UnguardedCycle' in error) {
     return error.UnguardedCycle.nodes.includes(nodeId);
   }
+  if ('AgentNotChosen' in error) {
+    return error.AgentNotChosen.node_id === nodeId;
+  }
+  if ('UnknownAgent' in error) {
+    return error.UnknownAgent.node_id === nodeId;
+  }
+  if ('AgentNotRunnable' in error) {
+    return error.AgentNotRunnable.node_id === nodeId;
+  }
   return error satisfies never;
 }
 
@@ -277,40 +285,14 @@ function buildAgentProfileNode(
   roundId: string | null,
 ): FlowNode {
   const nodeId = generateUniqueAgentNodeId(existingNodes, agent);
-  let cliBin: string;
-  let argsTemplate: string[];
-  let promptTemplate: string;
-
-  if (agent.runtime.runtime_kind === 'cli_harness') {
-    const harness = getHarnessClass(agent.runtime.provider);
-    cliBin = harness?.binaryName ?? '';
-    argsTemplate =
-      harness?.buildInvocationArgs({
-        model: agent.runtime.model,
-        effort: agent.runtime.effort ?? null,
-        systemPrompt: agent.runtime.system_prompt,
-        mainPrompt: agent.runtime.main_prompt,
-        capabilities: agent.ui_meta?.capabilities ?? undefined,
-      }) ?? [];
-    promptTemplate =
-      agent.runtime.main_prompt.trim().length > 0
-        ? agent.runtime.main_prompt
-        : '{{prompt}}';
-  } else {
-    cliBin = 'uv';
-    argsTemplate = ['run', agent.runtime.source_path];
-    promptTemplate = '{{prompt}}';
-  }
-
   const outputGlobs =
     agent.output_contract.kind === 'text'
       ? [...agent.output_contract.expected_files]
       : [];
   const kind: NodeKind = {
-    Harness: {
-      cli_bin: cliBin,
-      args_template: argsTemplate,
-      prompt_template: promptTemplate,
+    Agent: {
+      agent_id: agent.id,
+      overrides: null,
       output_globs: outputGlobs,
     },
   };
@@ -333,7 +315,7 @@ function buildAgentProfileNode(
       parent_loop_id: null,
       gate_role: null,
       consult_agent_names: null,
-      agent_id: agent.id,
+      agent_id: null,
       agent_name: agent.name,
       agent_role: agent.role,
       agent_output_kind: outputKind,
@@ -351,10 +333,9 @@ function buildDefaultQuickConnectAgentNode(
 ): FlowNode {
   const nodeId = generateUniqueNodeId(existingNodes, 'agent-step');
   const kind: NodeKind = {
-    Harness: {
-      cli_bin: '',
-      args_template: [],
-      prompt_template: '',
+    Agent: {
+      agent_id: null,
+      overrides: null,
       output_globs: [],
     },
   };
@@ -416,6 +397,13 @@ function isErrorInvolvingEdge(
       error.UnguardedCycle.nodes.includes(edge.source_node) &&
       error.UnguardedCycle.nodes.includes(edge.target_node)
     );
+  }
+  if (
+    'AgentNotChosen' in error ||
+    'UnknownAgent' in error ||
+    'AgentNotRunnable' in error
+  ) {
+    return false;
   }
   return error satisfies never;
 }
@@ -1141,7 +1129,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       } else if ('LoopController' in sourceNode.kind) {
         sourcePort = CANONICAL_PORTS.LOOP_EXIT;
         targetPort = CANONICAL_PORTS.HARNESS_IN_FEEDBACK;
-      } else if ('Harness' in sourceNode.kind) {
+      } else if ('Agent' in sourceNode.kind || 'Harness' in sourceNode.kind) {
         sourcePort = CANONICAL_PORTS.HARNESS_OUT_TEXT;
         targetPort = CANONICAL_PORTS.HARNESS_IN_PROMPT;
       } else {
@@ -1596,7 +1584,10 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
                   gate_role: node.ui_meta?.gate_role ?? null,
                   consult_agent_names:
                     nextConsultNames.length > 0 ? nextConsultNames : null,
-                  agent_id: node.ui_meta?.agent_id ?? null,
+                  agent_id:
+                    'Agent' in node.kind
+                      ? null
+                      : (node.ui_meta?.agent_id ?? null),
                   agent_name: node.ui_meta?.agent_name ?? null,
                   agent_role: node.ui_meta?.agent_role ?? null,
                   agent_output_kind: node.ui_meta?.agent_output_kind ?? null,
@@ -1663,7 +1654,10 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
                   parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
                   gate_role: node.ui_meta?.gate_role ?? null,
                   consult_agent_names: null,
-                  agent_id: node.ui_meta?.agent_id ?? null,
+                  agent_id:
+                    'Agent' in node.kind
+                      ? null
+                      : (node.ui_meta?.agent_id ?? null),
                   agent_name: node.ui_meta?.agent_name ?? null,
                   agent_role: node.ui_meta?.agent_role ?? null,
                   agent_output_kind: node.ui_meta?.agent_output_kind ?? null,
@@ -1822,7 +1816,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       };
       const errors = validateProposedEdge(currentGraph, proposedEdge);
       if (errors.length > 0) {
-        const message = errors.map(formatValidationError).join(' ');
+        const message = errors.map((err) => formatValidationError(err)).join(' ');
         set({ lastConnectionError: message });
         return { ok: false, errors };
       }
@@ -1862,7 +1856,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       };
       const errors = validateProposedEdge(currentGraph, proposedEdge);
       if (errors.length > 0) {
-        const message = errors.map(formatValidationError).join(' ');
+        const message = errors.map((err) => formatValidationError(err)).join(' ');
         set({ lastConnectionError: message });
         return { ok: false, errors };
       }
@@ -1947,7 +1941,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       );
 
       if (newEdgeErrors.length > 0) {
-        const message = newEdgeErrors.map(formatValidationError).join(' ');
+        const message = newEdgeErrors.map((err) => formatValidationError(err)).join(' ');
         set({ lastConnectionError: message });
         return { ok: false, errors: newEdgeErrors };
       }
@@ -2184,7 +2178,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         isValidationErrorForStep(error, placedNode.id, createdEdgeIds),
       );
       if (stepErrors.length > 0) {
-        const message = stepErrors.map(formatValidationError).join(' ');
+        const message = stepErrors.map((err) => formatValidationError(err)).join(' ');
         set({ lastConnectionError: message });
         return { ok: false, errors: stepErrors };
       }
@@ -2264,7 +2258,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           !beforeErrorKeys.has(JSON.stringify(error)),
       );
       if (introducedErrors.length > 0) {
-        const message = introducedErrors.map(formatValidationError).join(' ');
+        const message = introducedErrors.map((err) => formatValidationError(err)).join(' ');
         set({ lastConnectionError: message });
         return { ok: false, errors: introducedErrors };
       }

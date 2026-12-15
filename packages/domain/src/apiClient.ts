@@ -1,10 +1,13 @@
 import type {
+  AgentNotRunnableReason,
+  AgentOverride,
   ApiErrorResponse,
   AssetHandle,
   AssetKind,
   Blake3Hash,
   BreakReason,
   CancelRunResponse,
+  ContextMode,
   DataPredicate,
   EdgeInteraction,
   EdgeKind,
@@ -44,6 +47,12 @@ import type {
   Value,
 } from '@prometheon/contracts';
 import type { WebSocketConnectionState } from './runTelemetryStore';
+import {
+  parseHarnessId,
+  parseInvocationBudgets,
+  parseNullableEffortId,
+  parseToolPermissions,
+} from './spec002ApiClient';
 
 export interface RunEventHandlers {
   readonly onEvent: (event: RunEvent) => void;
@@ -446,6 +455,61 @@ export function parseLoopPolicy(value: unknown, field: string): LoopPolicy {
   };
 }
 
+function parseNullableContextMode(
+  value: unknown,
+  field: string,
+): ContextMode | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new Error(`Invalid ContextMode for ${field}`);
+  }
+  switch (value) {
+    case 'fresh':
+    case 'resume':
+      return value;
+    default:
+      throw new Error(`Invalid ContextMode for ${field}`);
+  }
+}
+
+export function parseAgentOverride(
+  value: unknown,
+  field: string,
+): AgentOverride {
+  const rec = expectRecord(value, field);
+  return {
+    model: expectNullableString(rec.model, `${field}.model`),
+    effort: parseNullableEffortId(rec.effort, `${field}.effort`),
+    system_prompt: expectNullableString(
+      rec.system_prompt,
+      `${field}.system_prompt`,
+    ),
+    main_prompt: expectNullableString(rec.main_prompt, `${field}.main_prompt`),
+    tools:
+      rec.tools === undefined || rec.tools === null
+        ? null
+        : parseToolPermissions(rec.tools, `${field}.tools`),
+    budgets:
+      rec.budgets === undefined || rec.budgets === null
+        ? null
+        : parseInvocationBudgets(rec.budgets, `${field}.budgets`),
+    fallback_models:
+      rec.fallback_models === undefined || rec.fallback_models === null
+        ? null
+        : expectStringArray(rec.fallback_models, `${field}.fallback_models`),
+    context_mode: parseNullableContextMode(
+      rec.context_mode,
+      `${field}.context_mode`,
+    ),
+    env_names:
+      rec.env_names === undefined || rec.env_names === null
+        ? null
+        : expectStringArray(rec.env_names, `${field}.env_names`),
+  };
+}
+
 function parseNodeKind(value: unknown, field: string): NodeKind {
   const rec = expectRecord(value, field);
   if (Object.hasOwn(rec, 'Start')) {
@@ -459,6 +523,28 @@ function parseNodeKind(value: unknown, field: string): NodeKind {
     return {
       Input: {
         value: parseFlowValue(payload.value, `${field}.Input.value`),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'Agent')) {
+    const payload = expectRecord(rec.Agent, `${field}.Agent`);
+    return {
+      Agent: {
+        agent_id: expectNullableString(
+          payload.agent_id,
+          `${field}.Agent.agent_id`,
+        ),
+        overrides:
+          payload.overrides === undefined || payload.overrides === null
+            ? null
+            : parseAgentOverride(payload.overrides, `${field}.Agent.overrides`),
+        output_globs:
+          payload.output_globs === undefined || payload.output_globs === null
+            ? []
+            : expectStringArray(
+                payload.output_globs,
+                `${field}.Agent.output_globs`,
+              ),
       },
     };
   }
@@ -923,7 +1009,88 @@ function parseValidationError(value: unknown, field: string): ValidationError {
       },
     };
   }
+  if (Object.hasOwn(rec, 'AgentNotChosen')) {
+    const payload = expectRecord(rec.AgentNotChosen, `${field}.AgentNotChosen`);
+    return {
+      AgentNotChosen: {
+        node_id: expectString(payload.node_id, `${field}.AgentNotChosen.node_id`),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'UnknownAgent')) {
+    const payload = expectRecord(rec.UnknownAgent, `${field}.UnknownAgent`);
+    return {
+      UnknownAgent: {
+        node_id: expectString(payload.node_id, `${field}.UnknownAgent.node_id`),
+        agent_id: expectString(
+          payload.agent_id,
+          `${field}.UnknownAgent.agent_id`,
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'AgentNotRunnable')) {
+    const payload = expectRecord(
+      rec.AgentNotRunnable,
+      `${field}.AgentNotRunnable`,
+    );
+    return {
+      AgentNotRunnable: {
+        node_id: expectString(
+          payload.node_id,
+          `${field}.AgentNotRunnable.node_id`,
+        ),
+        agent_id: expectString(
+          payload.agent_id,
+          `${field}.AgentNotRunnable.agent_id`,
+        ),
+        reason: parseAgentNotRunnableReason(
+          payload.reason,
+          `${field}.AgentNotRunnable.reason`,
+        ),
+      },
+    };
+  }
   throw new Error(`Invalid ValidationError for ${field}`);
+}
+
+function parseAgentNotRunnableReason(
+  value: unknown,
+  field: string,
+): AgentNotRunnableReason {
+  if (value === 'CustomProgram') {
+    return 'CustomProgram';
+  }
+  const rec = expectRecord(value, field);
+  if (Object.hasOwn(rec, 'HarnessNotInstalled')) {
+    const payload = expectRecord(
+      rec.HarnessNotInstalled,
+      `${field}.HarnessNotInstalled`,
+    );
+    return {
+      HarnessNotInstalled: {
+        harness_id: parseHarnessId(
+          payload.harness_id,
+          `${field}.HarnessNotInstalled.harness_id`,
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'UnknownHarness')) {
+    const payload = expectRecord(
+      rec.UnknownHarness,
+      `${field}.UnknownHarness`,
+    );
+    return {
+      UnknownHarness: {
+        harness_id: parseHarnessId(
+          payload.harness_id,
+          `${field}.UnknownHarness.harness_id`,
+        ),
+      },
+    };
+  }
+  throw new Error(`Invalid AgentNotRunnableReason for ${field}`);
 }
 
 function tryParseApiErrorResponse(value: unknown): ApiErrorResponse | null {
