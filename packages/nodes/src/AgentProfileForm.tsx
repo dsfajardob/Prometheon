@@ -39,7 +39,6 @@ import { DrawerFooterActions, ScopeSection } from './agentForm/shared';
 import type {
   AgentFormValues,
   AgentNamedItem,
-  AgentScopeChoice,
   AgentVersionSnapshot,
 } from './agentForm/shared';
 import { PageHeaderSection } from './agentForm/PageHeaderSection';
