@@ -635,16 +635,7 @@ export function StepInspectorDrawer(
                   agentInfo !== null ? agentInfo.title : member.label;
                 const subtitleText = isInputMember
                   ? 'Input'
-                  : agentInfo?.state === 'resolved'
-                    ? agentInfo.role !== null && agentInfo.role.length > 0
-                      ? agentInfo.title.toLowerCase() !==
-                        agentInfo.agentName.toLowerCase()
-                        ? `${agentInfo.agentName} · ${agentInfo.role}`
-                        : agentInfo.role
-                      : agentInfo.agentName
-                    : (agentInfo?.agentName ?? 'No agent chosen');
-                const unknownId =
-                  agentInfo?.state === 'unknown' ? agentInfo.agentId : null;
+                  : (agentInfo?.subtitle ?? 'No agent chosen');
                 const outKind: OutputKind = agentInfo?.outputKind ?? 'Any';
                 return (
                   <button
@@ -667,11 +658,6 @@ export function StepInspectorDrawer(
                         </span>
                         <span className="block truncate text-[10.5px] text-muted-foreground">
                           {subtitleText}
-                          {unknownId !== null ? (
-                            <span className="ml-1.5 font-mono">
-                              {unknownId}
-                            </span>
-                          ) : null}
                         </span>
                       </span>
                     </span>

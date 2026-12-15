@@ -1036,7 +1036,7 @@ function formatUnknownHarnessLabel(provider: HarnessId): string {
 
 function buildExportableAgentConfigFile(
   agent: AgentProfile,
-  harnessDef?: HarnessDefinitionFile,
+  harnessDef?: { readonly harness_class: string },
 ): AgentConfigFile | null {
   if (agent.ui_meta?.backing_kind === 'CliHarnessClass') {
     return null;
@@ -1363,6 +1363,19 @@ export function createDefinitionRegistry(): DefinitionRegistry {
       sessionTemplatesById.clear();
     },
   };
+}
+
+export function exportAgentProfileJson(
+  agent: AgentProfile,
+  harnessClass?: string | null,
+): string | null {
+  const config = buildExportableAgentConfigFile(
+    agent,
+    harnessClass !== undefined && harnessClass !== null
+      ? { harness_class: harnessClass }
+      : undefined,
+  );
+  return config !== null ? JSON.stringify(config, null, 2) : null;
 }
 
 export const defaultDefinitionRegistry: DefinitionRegistry =

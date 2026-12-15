@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
+import {
+  DEFAULT_CORE_INSTRUCTION,
+  isSafeRelativePath,
+} from '@prometheon/contracts';
 import type {
   AgentProfile,
   ApiErrorEnvelope,
@@ -17,7 +20,6 @@ import {
   getModelsForProvider,
   getSupportedEfforts,
   isEffectivelyEmptyInstruction,
-  isSafeRelativePath,
   mapApiErrorsToFields,
   PROMPT_TEMPLATE_VARIABLES,
   validateAgentDraft,
@@ -181,6 +183,9 @@ describe('catalog lookups and draft conversions', () => {
 
     expect(
       getSupportedEfforts(SAMPLE_PROVIDERS, 'ClaudeCode', 'claude-sonnet-4-6'),
+    ).toEqual(['Low', 'Medium', 'High']);
+    expect(
+      getSupportedEfforts(SAMPLE_PROVIDERS, 'ClaudeCode', 'claude-sonnet-4-6  '),
     ).toEqual(['Low', 'Medium', 'High']);
     expect(
       getSupportedEfforts(SAMPLE_PROVIDERS, 'ClaudeCode', 'claude-haiku-4-5'),
@@ -362,6 +367,13 @@ describe('validateAgentDraft and mapApiErrorsToFields', () => {
     };
     expect(
       validateAgentDraft(sonnetMax, SAMPLE_PROVIDERS, [])['runtime.effort'],
+    ).toContain('Max');
+    expect(
+      validateAgentDraft(
+        { ...sonnetMax, model: 'claude-sonnet-4-6  ' },
+        SAMPLE_PROVIDERS,
+        [],
+      )['runtime.effort'],
     ).toContain('Max');
     expect(
       validateAgentDraft({ ...sonnetMax, effort: 'High' }, SAMPLE_PROVIDERS, [])[

@@ -37,10 +37,7 @@ import {
   LOOP_PACKAGE_ROUTER_LANE_WIDTH,
 } from './loopGroups';
 import { evaluateNodeReplacements } from './nodeReplacement';
-import {
-  createBlankTurnAwareFlow,
-  listBuiltInFlowGraphTemplates,
-} from './flowTemplatesLibrary';
+import { createBlankTurnAwareFlow } from './flowTemplatesLibrary';
 import {
   formatValidationError,
   validateFlowGraph,
@@ -473,8 +470,7 @@ function generateEdgeId(
   return `${base}#${String(suffix)}`;
 }
 
-const initialFlow: FlowGraph =
-  listBuiltInFlowGraphTemplates()[0] ?? createBlankTurnAwareFlow();
+const initialFlow: FlowGraph = createBlankTurnAwareFlow();
 
 export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
   create<FlowGraphStoreState>((set, get) => ({

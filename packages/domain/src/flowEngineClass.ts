@@ -97,10 +97,7 @@ export function resolveFlowStepOutputSpec(
       ('Agent' in member.kind || 'Harness' in member.kind)
     ) {
       const described = describeNodeAgent(member, roster);
-      if (
-        described.state === 'resolved' ||
-        (member.ui_meta?.gate_role ?? null) !== null
-      ) {
+      if (described.outputKindKnown) {
         inferredKind = described.outputKind;
         break;
       }

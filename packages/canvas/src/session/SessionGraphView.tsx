@@ -9,10 +9,8 @@ import type {
   TurnId,
   TurnStatus,
 } from '@prometheon/contracts';
-import {
-  defaultDefinitionRegistry,
-  useAgentRosterStore,
-} from '@prometheon/domain';
+import { useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
   ActionMenu,
   Button,
@@ -70,6 +68,7 @@ import {
 
 export interface SessionGraphViewProps {
   readonly session: Session;
+  readonly agents?: readonly AgentProfile[] | undefined;
   readonly selectedTurnId: TurnId | null;
   readonly onSelectTurn: (turnId: TurnId) => void;
   readonly onOpenTurnTab: (turnId: TurnId) => void;
@@ -447,14 +446,12 @@ interface AgentProfileIndex {
 }
 
 function buildAgentProfileIndex(
-  rosterAgents: readonly AgentProfile[],
-  registryAgents: readonly AgentProfile[],
+  agents: readonly AgentProfile[],
 ): AgentProfileIndex {
   const byId = new Map<string, AgentProfile>();
   const byNameLower = new Map<string, AgentProfile>();
 
-  // Roster entries take precedence over built-in registry defaults when customized at runtime.
-  for (const profile of [...rosterAgents, ...registryAgents]) {
+  for (const profile of agents) {
     if (!byId.has(profile.id)) {
       byId.set(profile.id, profile);
     }
@@ -492,23 +489,14 @@ function partitionLoopStageAgents(
   readonly workers: readonly TurnAgentExecution[];
   readonly verifiers: readonly TurnAgentExecution[];
 } {
-  if (agents.length < 2) {
+  if (
+    agents.length < 2 ||
+    verdictAgentKeys === undefined ||
+    verdictAgentKeys.length === 0
+  ) {
     return { workers: agents, verifiers: [] };
   }
-  let verifierKeySet: ReadonlySet<string>;
-  if (verdictAgentKeys !== undefined) {
-    verifierKeySet = new Set(verdictAgentKeys);
-  } else {
-    const index = buildAgentProfileIndex(
-      useAgentRosterStore.getState().agents,
-      defaultDefinitionRegistry.listAgents(),
-    );
-    verifierKeySet = new Set(
-      agents
-        .filter((exec) => isVerifierAgent(exec, index))
-        .map((exec) => resolveTurnAgentKey(exec)),
-    );
-  }
+  const verifierKeySet = new Set(verdictAgentKeys);
   const verifiers = agents.filter((exec) =>
     verifierKeySet.has(resolveTurnAgentKey(exec)),
   );
@@ -997,10 +985,7 @@ export function buildSessionGraphTopology(params: {
     onJumpToConsultTarget,
   } = params;
 
-  const agentProfileIndex = buildAgentProfileIndex(
-    agents ?? useAgentRosterStore.getState().agents,
-    defaultDefinitionRegistry.listAgents(),
-  );
+  const agentProfileIndex = buildAgentProfileIndex(agents ?? []);
 
   const fallbackJumpToConsultTarget = (
     fromTurnId: TurnId,
@@ -1645,6 +1630,7 @@ function SessionGraphCanvasInner(props: {
 export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   const {
     session,
+    agents: agentsProp,
     selectedTurnId,
     onSelectTurn,
     onOpenTurnTab,
@@ -1767,7 +1753,17 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     return resolveAgentTurnCount(agentParticipation, resolvedSelectedAgent);
   }, [agentParticipation, resolvedSelectedAgent]);
 
-  const rosterAgents = useAgentRosterStore((state) => state.agents);
+  const storeAgents = useAgentRosterStore((state) => state.agents);
+  const sessionClient = useSessionStore((state) => state.client);
+  const resolvedAgents = useMemo<readonly AgentProfile[]>(() => {
+    const primary = agentsProp ?? storeAgents;
+    const offline = getOfflineBundledAgents(sessionClient);
+    if (offline.length === 0) {
+      return primary;
+    }
+    const seenIds = new Set<string>(primary.map((agent) => agent.id));
+    return [...primary, ...offline.filter((agent) => !seenIds.has(agent.id))];
+  }, [agentsProp, storeAgents, sessionClient]);
 
   const topology = useMemo(
     () =>
@@ -1778,7 +1774,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         selectedAgentKey: effectiveSelectedAgentKey,
         heatMode,
         showTalkLines,
-        agents: rosterAgents,
+        agents: resolvedAgents,
         onInspect: handleInspectTurn,
         onInspectAgent: handleInspectAgent,
         onJumpToConsultTarget: handleJumpToConsultTarget,
@@ -1790,7 +1786,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       effectiveSelectedAgentKey,
       heatMode,
       showTalkLines,
-      rosterAgents,
+      resolvedAgents,
       handleInspectTurn,
       handleInspectAgent,
       handleJumpToConsultTarget,
@@ -2255,11 +2251,18 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
 }
 
 function SessionGraphPluginView(props: SessionViewProps): ReactElement {
-  const { session, selectedTurnId, onSelectTurn, onOpenView, onAddTurn } =
-    props;
+  const {
+    session,
+    agents,
+    selectedTurnId,
+    onSelectTurn,
+    onOpenView,
+    onAddTurn,
+  } = props;
   return (
     <SessionGraphView
       session={session}
+      agents={agents}
       selectedTurnId={selectedTurnId}
       onSelectTurn={onSelectTurn}
       onOpenTurnTab={(turnId) => {

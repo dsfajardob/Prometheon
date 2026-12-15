@@ -1,3 +1,7 @@
+/// <reference types="node" />
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CANONICAL_PORTS, describeNodeAgent } from '@prometheon/contracts';
 import type {
@@ -27,6 +31,7 @@ import {
   TurnRoundFlowEngineClass,
 } from './flowEngineClass';
 import type { TurnContainerLayout } from './flowEngineClass';
+import { reduceCompiledFlowSnapshot } from './testing';
 import {
   createBlankTurnAwareFlow,
   findBuiltInFlowGraphTemplate,
@@ -916,16 +921,18 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       gateRole?: 'AutoDecision';
       state: NodeAgentState;
       title: string;
+      subtitle: string;
       agentName: string;
       role: string | null;
       outputKind: OutputKind;
+      outputKindKnown: boolean;
     }[] = [
-      { label: 'Branch A Worker', kind: baseNode.kind, state: 'resolved', title: 'Branch A Worker', agentName: 'Lead Systems Engineer', role: 'Rust & Systems', outputKind: 'Verdict' },
-      { label: '', kind: baseNode.kind, state: 'resolved', title: 'Lead Systems Engineer', agentName: 'Lead Systems Engineer', role: 'Rust & Systems', outputKind: 'Verdict' },
-      { label: 'Draft Node', kind: { Agent: { agent_id: null, overrides: null, output_globs: [] } }, state: 'unassigned', title: 'Draft Node', agentName: 'No agent chosen', role: null, outputKind: 'Any' },
-      { label: 'select · auto', kind: { Agent: { agent_id: null, overrides: null, output_globs: [] } }, gateRole: 'AutoDecision', state: 'unassigned', title: 'select · auto', agentName: 'No agent chosen', role: null, outputKind: 'Verdict' },
-      { label: 'Branch A Worker', kind: { Agent: { agent_id: 'agt_deleted_42', overrides: null, output_globs: [] } }, state: 'unknown', title: 'Branch A Worker', agentName: 'Unknown agent', role: null, outputKind: 'Any' },
-      { label: 'Worker', kind: { Harness: { cli_bin: '/usr/bin/codex', args_template: ['exec'], prompt_template: '{{prompt}}', output_globs: [], agent_id: backend.id } }, state: 'resolved', title: 'Worker', agentName: 'Lead Systems Engineer', role: 'Rust & Systems', outputKind: 'Verdict' },
+      { label: 'Branch A Worker', kind: baseNode.kind, state: 'resolved', title: 'Branch A Worker', subtitle: 'Lead Systems Engineer · Rust & Systems', agentName: 'Lead Systems Engineer', role: 'Rust & Systems', outputKind: 'Verdict', outputKindKnown: true },
+      { label: '', kind: baseNode.kind, state: 'resolved', title: 'Lead Systems Engineer', subtitle: 'Rust & Systems', agentName: 'Lead Systems Engineer', role: 'Rust & Systems', outputKind: 'Verdict', outputKindKnown: true },
+      { label: 'Draft Node', kind: { Agent: { agent_id: null, overrides: null, output_globs: [] } }, state: 'unassigned', title: 'Draft Node', subtitle: 'No agent chosen', agentName: 'No agent chosen', role: null, outputKind: 'Any', outputKindKnown: false },
+      { label: 'select · auto', kind: { Agent: { agent_id: null, overrides: null, output_globs: [] } }, gateRole: 'AutoDecision', state: 'unassigned', title: 'select · auto', subtitle: 'No agent chosen', agentName: 'No agent chosen', role: null, outputKind: 'Verdict', outputKindKnown: true },
+      { label: 'Branch A Worker', kind: { Agent: { agent_id: 'agt_deleted_42', overrides: null, output_globs: [] } }, state: 'unknown', title: 'Branch A Worker', subtitle: 'Unknown agent agt_deleted_42', agentName: 'Unknown agent', role: null, outputKind: 'Any', outputKindKnown: false },
+      { label: 'Worker', kind: { Harness: { cli_bin: '/usr/bin/codex', args_template: ['exec'], prompt_template: '{{prompt}}', output_globs: [], agent_id: backend.id } }, state: 'resolved', title: 'Worker', subtitle: 'Lead Systems Engineer · Rust & Systems', agentName: 'Lead Systems Engineer', role: 'Rust & Systems', outputKind: 'Verdict', outputKindKnown: true },
     ];
     for (const c of cases) {
       const desc = describeNodeAgent(
@@ -934,9 +941,11 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       );
       expect(desc.state).toBe(c.state);
       expect(desc.title).toBe(c.title);
+      expect(desc.subtitle).toBe(c.subtitle);
       expect(desc.agentName).toBe(c.agentName);
       expect(desc.role).toBe(c.role);
       expect(desc.outputKind).toBe(c.outputKind);
+      expect(desc.outputKindKnown).toBe(c.outputKindKnown);
     }
 
     const legacyFlowDoc = {
@@ -994,5 +1003,34 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     useFlowGraphStore.getState().toggleNodeConsultPartner('node-a', 'Draft Helper', null);
     next = useFlowGraphStore.getState();
     expect(next.edges.some((e) => e.id === 'e-conv-unassigned')).toBe(false);
+  });
+
+  it('compiled flow golden fixtures in tests/fixtures/compiled-flows/ match compileConfigToGraph for every shipped flow', () => {
+    const STALE_MESSAGE = 'stale: run node scripts/export-compiled-flows.mjs';
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+    const flowsDir = join(repoRoot, 'definitions', 'flows');
+    const fixturesDir = join(repoRoot, 'tests', 'fixtures', 'compiled-flows');
+    expect(existsSync(fixturesDir), STALE_MESSAGE).toBe(true);
+    const flowFiles = readdirSync(flowsDir).filter((name: string) => name.endsWith('.json')).sort();
+    const fixtureFiles = readdirSync(fixturesDir).filter((name: string) => name.endsWith('.json')).sort();
+    expect(flowFiles.length).toBeGreaterThan(0);
+
+    const expectedFixtureNames: string[] = [];
+    for (const filename of flowFiles) {
+      const parsedFlow: unknown = JSON.parse(
+        readFileSync(join(flowsDir, filename), 'utf8'),
+      );
+      const config = parseFlowConfigFile(parsedFlow, filename);
+      const actual = reduceCompiledFlowSnapshot(
+        turnRoundFlowEngine.compileConfigToGraph(config),
+      );
+      const fixtureName = `${actual.flow_id}.json`;
+      expectedFixtureNames.push(fixtureName);
+      const fixturePath = join(fixturesDir, fixtureName);
+      expect(existsSync(fixturePath), `${fixtureName}: ${STALE_MESSAGE}`).toBe(true);
+      const expected: unknown = JSON.parse(readFileSync(fixturePath, 'utf8'));
+      expect(actual, `${fixtureName}: ${STALE_MESSAGE}`).toEqual(expected);
+    }
+    expect(fixtureFiles, STALE_MESSAGE).toEqual([...expectedFixtureNames].sort());
   });
 });

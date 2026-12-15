@@ -29,11 +29,8 @@ import type {
   SessionViewTab,
   TurnId,
 } from '@prometheon/contracts';
-import {
-  defaultDefinitionRegistry,
-  useFlowGraphStore,
-  useSessionStore,
-} from '@prometheon/domain';
+import { useFlowGraphStore, useSessionStore } from '@prometheon/domain';
+import { getOfflineBundledFlows } from '../offlineDefinitions';
 import {
   Button,
   Popover,
@@ -196,16 +193,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     ],
   );
 
+  const sessionClient = useSessionStore((state) => state.client);
   const resolvedFlows = useMemo<readonly FlowGraph[]>(() => {
     if (flows !== undefined) {
       return flows;
     }
-    return [
-      activeStoreFlow,
-      ...defaultDefinitionRegistry.listCreatedFlows(),
-      ...defaultDefinitionRegistry.listFlowTemplates(),
-    ];
-  }, [flows, activeStoreFlow]);
+    return [activeStoreFlow, ...getOfflineBundledFlows(sessionClient)];
+  }, [flows, activeStoreFlow, sessionClient]);
 
   const viewContext = useMemo<SessionViewContext>(
     () => ({ session, agents, flows: resolvedFlows }),

@@ -585,6 +585,7 @@ export function DedicatedFlowGraphView(
               node={inspectableNode}
               registry={registry}
               apiBaseUrl={apiBaseUrl}
+              rosterAgents={rosterAgents}
               onClose={onCloseInspector}
               onUpdateNode={onUpdateNode}
               onDeleteNode={onDeleteNode}
