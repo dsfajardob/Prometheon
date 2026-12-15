@@ -36,7 +36,7 @@ use crate::{
         build_harness_registry, collect_definition_sources, content_hash, definition_sort_key,
         ensure_flow_config_cli_ids, ensure_no_secret, json_stem,
         load_agent_definition_entries_from, load_flow_definition_entries_from, parse_json_defs,
-        rollback_file, validate_definition_source,
+        rollback_file, validate_definition_source, write_legacy_export_file,
     },
     error::{DaemonError, Spec002ApiError},
     flow_configs::detect_raw_command_nodes_in_json,
@@ -259,12 +259,7 @@ pub fn agent_profile_from_config_file(
     })
 }
 
-/// Validates and atomically writes `{data_dir}/agents/{id}.json` for `config`, returning
-/// `(path, content_hash)`.
-pub(crate) async fn write_agent_config_struct(
-    data_dir: &Path,
-    config: &AgentConfigFile,
-) -> std::io::Result<(PathBuf, String)> {
+fn render_agent_config_json(config: &AgentConfigFile) -> std::io::Result<String> {
     let _ = validate_safe_agent_id(&config.agent_id)?;
     let invalid = |msg: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg);
     ensure_no_secret(config).map_err(|e| invalid(e.message))?;
@@ -280,10 +275,19 @@ pub(crate) async fn write_agent_config_struct(
     {
         return Err(invalid(err.message));
     }
-    let path = agent_config_path(data_dir, &config.agent_id);
     let pretty = serde_json::to_string_pretty(config)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-    let body = format!("{pretty}\n");
+    Ok(format!("{pretty}\n"))
+}
+
+/// Validates and atomically writes `{data_dir}/agents/{id}.json` for `config`, returning
+/// `(path, content_hash)`.
+pub(crate) async fn write_agent_config_struct(
+    data_dir: &Path,
+    config: &AgentConfigFile,
+) -> std::io::Result<(PathBuf, String)> {
+    let path = agent_config_path(data_dir, &config.agent_id);
+    let body = render_agent_config_json(config)?;
     let hash = content_hash(&body);
     atomic_write_file(&path, &body).await?;
     Ok((path, hash))
@@ -551,6 +555,13 @@ fn is_untouched_seeded_copy(user_path: &Path, row: &AgentProfile, registry: &dyn
 /// Rebuilds the SQLite global-agent index from shipped `definitions/agents/*.json` (via
 /// `custom_definitions_root` or default definitions root / embedded fallback) overlaid by user
 /// files in `{data_dir}/agents/*.json`, without copying shipped definitions into `data_dir`.
+///
+/// Pre-upgrade rows (`content_hash IS NULL`) follow D-060 ("the row wins once"): exported once to
+/// `{data_dir}/agents/{id}.json` (renaming any differing existing file to `.{id}.json.pre-upgrade`)
+/// and hash-stamped. Exception: an untouched seeded copy of a shipped preset (`created_at ==
+/// updated_at` and file equal to the row) is removed so the shipped definition wins; archiving a
+/// shipped preset counts as a change (the update route moves `updated_at`), so an archived preset
+/// becomes the user's own copy and no longer follows shipped updates.
 pub async fn seed_preconfigured_agents_from_dir(
     db: &DaemonDb,
     data_dir: &Path,
@@ -586,6 +597,9 @@ pub async fn seed_preconfigured_agents_from_dir(
         let Some(row) = db.get_agent(&AgentId::new(id.clone())).await.map_err(db_err)? else {
             continue;
         };
+        // Exception for untouched shipped presets: archiving a shipped preset counts as a change
+        // (the update route moves `updated_at`), so an archived preset becomes the user's own
+        // copy and no longer follows shipped updates.
         if let Some(shipped_source) = shipped_by_stem.get(id)
             && row.created_at_utc_ms == row.updated_at_utc_ms
             && is_untouched_seeded_copy(&agent_config_path(data_dir, &row.id), &row, registry)
@@ -603,8 +617,12 @@ pub async fn seed_preconfigured_agents_from_dir(
             tracing::warn!(agent_id = %row.id, "leaving legacy agent row unexported because it has no config file representation");
             continue;
         };
-        match write_agent_config_struct(data_dir, &cfg).await {
-            Ok((_, hash)) => db.set_agent_content_hash(&row.id, &hash).await.map_err(db_err)?,
+        let export_res = match render_agent_config_json(&cfg) {
+            Ok(body) => write_legacy_export_file(&agent_config_path(data_dir, &row.id), &body).await,
+            Err(err) => Err(err),
+        };
+        match export_res {
+            Ok(hash) => db.set_agent_content_hash(&row.id, &hash).await.map_err(db_err)?,
             Err(err) => tracing::warn!(agent_id = %row.id, error = %err, "leaving legacy agent row unexported"),
         }
     }

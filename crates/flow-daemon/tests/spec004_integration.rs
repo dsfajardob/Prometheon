@@ -919,13 +919,14 @@ async fn definition_files_are_truth_across_restarts_edits_deletes_shipped_update
 #[tokio::test]
 async fn legacy_null_hash_upgrade_exports_rows_cleans_untouched_presets_and_preserves_app_state()
 -> TestResult {
-    use flow_contracts::{AgentId, FlowId, PlanQuotaWindow};
+    use flow_contracts::{AgentId, FlowEngineBackend, FlowId, FlowSummary, PlanQuotaWindow};
     use flow_daemon::{
         DaemonDb,
         agent_configs::{export_agent_config_file, preconfigured_agent_profiles},
         definitions::build_harness_registry,
         flow_configs::flow_config_path,
     };
+    use flow_engine::TurnRoundFlowEngine;
 
     if spawn_isolated_defs_child("legacy_null_hash_upgrade_exports_rows_cleans_untouched_presets_and_preserves_app_state")? {
         return Ok(());
@@ -935,6 +936,7 @@ async fn legacy_null_hash_upgrade_exports_rows_cleans_untouched_presets_and_pres
     let data_tmp = TempDir::new()?;
     let data_dir = data_tmp.path().to_path_buf();
     std::fs::create_dir_all(data_dir.join("agents"))?;
+    std::fs::create_dir_all(data_dir.join("flows"))?;
 
     // Build pre-upgrade SQL state (content_hash IS NULL) before first daemon start.
     let registry = build_harness_registry(None);
@@ -950,22 +952,53 @@ async fn legacy_null_hash_upgrade_exports_rows_cleans_untouched_presets_and_pres
     if let AgentRuntimeConfig::CliHarness { ref mut main_prompt, .. } = old_raw.runtime {
         *main_prompt = "OLD_RAW_PROMPT".to_owned();
     }
+    let mut diff_agent = presets.iter().find(|p| p.id.as_str() == "agt_starter_frontend").ok_or("missing fe")?.clone();
+    diff_agent.id = AgentId::new("agt_old_diff_file");
+    diff_agent.name = "Old Diff Agent".to_owned();
+    if let AgentRuntimeConfig::CliHarness { ref mut main_prompt, .. } = diff_agent.runtime {
+        *main_prompt = "ROW_DIFF_AGENT_PROMPT".to_owned();
+    }
 
-    let mut old_flow = flow_daemon::agent_configs::preconfigured_flow_graph_templates()
+    let base_tpl = flow_daemon::agent_configs::preconfigured_flow_graph_templates()
         .into_iter()
         .next()
         .ok_or("missing template")?;
-    old_flow.id = FlowId::from("flw_old_no_file");
-    old_flow.name = "Old Flow Without File".to_owned();
-    if let Some(ref mut meta) = old_flow.ui_meta {
-        meta.is_template = false;
-    }
+    let make_old_flow = |id: &str, name: &str| {
+        let mut flow = base_tpl.clone();
+        flow.id = FlowId::from(id);
+        flow.name = name.to_owned();
+        if let Some(ref mut meta) = flow.ui_meta {
+            meta.is_template = false;
+        }
+        flow
+    };
+    let old_flow = make_old_flow("flw_old_no_file", "Old Flow Without File");
+    let diff_flow = make_old_flow("flw_old_diff_file", "Old Diff Flow");
+    let same_flow = make_old_flow("flw_old_same_file", "Old Same Flow");
+
+    let diff_agent_old_bytes = b"{\"schema_version\":1,\"agent_id\":\"agt_old_diff_file\",\"main_prompt\":\"HAND_EDITED_DISK\"}\n";
+    let diff_flow_old_bytes = b"{ hand-written non-json flow note\n";
+    let expected_diff_agent_export = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&export_agent_config_file(&diff_agent, registry.as_ref()).ok_or("export diff_agent")?)?
+    );
+    let expected_diff_flow_export = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&TurnRoundFlowEngine.extract_config_file(&diff_flow, false)?)?
+    );
+    let same_flow_export = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&TurnRoundFlowEngine.extract_config_file(&same_flow, false)?)?
+    );
+    let diff_agent_runtime_json = serde_json::to_string(&diff_agent.runtime)?;
+    let diff_flow_graph_json = serde_json::to_string(&diff_flow)?;
 
     let db = DaemonDb::connect(&data_dir).await?;
     for (prof, created_ms, updated_ms, write_copy) in [
         (&old_raw, 1_000_i64, 1_000_i64, false),
         (&untouched_be, 2_000, 2_000, true),
         (&edited_qa, 2_000, 3_000, true),
+        (&diff_agent, 4_000, 4_000, false),
     ] {
         sqlx::query(
             "INSERT INTO agent_profiles (id, project_id, name, role, avatar_cas_hash, runtime_json, output_contract_json, budgets_json, created_at_utc_ms, updated_at_utc_ms, content_hash)
@@ -992,18 +1025,25 @@ async fn legacy_null_hash_upgrade_exports_rows_cleans_untouched_presets_and_pres
             std::fs::write(agent_config_path(&data_dir, &prof.id), format!("{}\n", serde_json::to_string_pretty(&cfg)?))?;
         }
     }
-    sqlx::query(
-        "INSERT INTO flows (id, name, description, graph_json, node_count, edge_count, updated_at_ms, content_hash)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 12345, NULL)",
-    )
-    .bind(old_flow.id.as_str())
-    .bind(&old_flow.name)
-    .bind(&old_flow.description)
-    .bind(serde_json::to_string(&old_flow)?)
-    .bind(i64::try_from(old_flow.nodes.len())?)
-    .bind(i64::try_from(old_flow.edges.len())?)
-    .execute(db.pool())
-    .await?;
+    std::fs::write(agent_config_path(&data_dir, &diff_agent.id), diff_agent_old_bytes)?;
+
+    for (flow, updated_ms) in [(&old_flow, 12345_i64), (&diff_flow, 23456), (&same_flow, 34567)] {
+        sqlx::query(
+            "INSERT INTO flows (id, name, description, graph_json, node_count, edge_count, updated_at_ms, content_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+        )
+        .bind(flow.id.as_str())
+        .bind(&flow.name)
+        .bind(&flow.description)
+        .bind(serde_json::to_string(flow)?)
+        .bind(i64::try_from(flow.nodes.len())?)
+        .bind(i64::try_from(flow.edges.len())?)
+        .bind(updated_ms)
+        .execute(db.pool())
+        .await?;
+    }
+    std::fs::write(flow_config_path(&data_dir, &diff_flow.id), diff_flow_old_bytes)?;
+    std::fs::write(flow_config_path(&data_dir, &same_flow.id), &same_flow_export)?;
     db.pool().close().await;
 
     // Simulate upgrading to a release where shipped backend & qa presets changed.
@@ -1016,9 +1056,39 @@ async fn legacy_null_hash_upgrade_exports_rows_cleans_untouched_presets_and_pres
 
     let d1 = start_spec004_daemon(&data_dir, None).await?;
     let (raw_path, flow_path) = (agent_config_path(&data_dir, &old_raw.id), flow_config_path(&data_dir, &old_flow.id));
+    let (diff_agent_path, diff_flow_path) = (agent_config_path(&data_dir, &diff_agent.id), flow_config_path(&data_dir, &diff_flow.id));
+    let diff_agent_backup = data_dir.join("agents/.agt_old_diff_file.json.pre-upgrade");
+    let diff_flow_backup = data_dir.join("flows/.flw_old_diff_file.json.pre-upgrade");
+    let qa_backup = data_dir.join("agents/.agt_starter_qa.json.pre-upgrade");
+    let same_flow_backup = data_dir.join("flows/.flw_old_same_file.json.pre-upgrade");
     assert!(raw_path.is_file() && flow_path.is_file());
     assert_eq!(agent_main_prompt(&send_json::<AgentProfile>(&d1, Method::GET, "/api/agents/agt_old_raw_user", None).await?.1), Some("OLD_RAW_PROMPT"));
     assert_eq!(send_json::<FlowGraph>(&d1, Method::GET, "/api/flows/flw_old_no_file", None).await?.1.name, "Old Flow Without File");
+
+    // Differing pre-upgrade files are renamed to .<id>.json.pre-upgrade, exports match rows, rows stay unchanged, and equal files leave no backup.
+    assert_eq!(std::fs::read(&diff_agent_backup)?, diff_agent_old_bytes);
+    assert_eq!(std::fs::read(&diff_flow_backup)?, diff_flow_old_bytes);
+    assert_eq!(std::fs::read_to_string(&diff_agent_path)?, expected_diff_agent_export);
+    assert_eq!(std::fs::read_to_string(&diff_flow_path)?, expected_diff_flow_export);
+    assert!(!qa_backup.exists() && !same_flow_backup.exists());
+
+    let diff_agent_row_1: (String, i64, Option<String>) = sqlx::query_as("SELECT runtime_json, updated_at_utc_ms, content_hash FROM agent_profiles WHERE id = 'agt_old_diff_file'")
+        .fetch_one(d1.state().db.pool()).await?;
+    let diff_flow_row_1: (String, i64, Option<String>) = sqlx::query_as("SELECT graph_json, updated_at_ms, content_hash FROM flows WHERE id = 'flw_old_diff_file'")
+        .fetch_one(d1.state().db.pool()).await?;
+    assert_eq!(diff_agent_row_1.0, diff_agent_runtime_json);
+    assert_eq!(diff_agent_row_1.1, 4_000);
+    assert!(diff_agent_row_1.2.is_some());
+    assert_eq!(diff_flow_row_1.0, diff_flow_graph_json);
+    assert_eq!(diff_flow_row_1.1, 23456);
+    assert!(diff_flow_row_1.2.is_some());
+
+    let (_, listed_agents): (_, Vec<AgentProfile>) = send_json(&d1, Method::GET, "/api/agents", None).await?;
+    assert!(!listed_agents.iter().any(|a| a.id.as_str().starts_with('.') || a.id.as_str().contains("pre-upgrade")));
+    let (_, listed_flows): (_, Vec<FlowSummary>) = send_json(&d1, Method::GET, "/api/flows", None).await?;
+    let mut flow_ids: Vec<&str> = listed_flows.iter().map(|f| f.id.as_str()).collect();
+    flow_ids.sort_unstable();
+    assert_eq!(flow_ids, vec!["flw_old_diff_file", "flw_old_no_file", "flw_old_same_file"]);
 
     // (iii) Untouched seeded preset copy is removed and updated shipped definition wins; app-edited preset keeps user file.
     assert!(!agent_config_path(&data_dir, &untouched_be.id).exists());
@@ -1056,12 +1126,23 @@ async fn legacy_null_hash_upgrade_exports_rows_cleans_untouched_presets_and_pres
     let d2 = start_spec004_daemon(&data_dir, None).await?;
     assert_eq!(std::fs::read(&raw_path)?, raw_bytes_1);
     assert_eq!(std::fs::read(&flow_path)?, flow_bytes_1);
+    assert_eq!(std::fs::read(&diff_agent_backup)?, diff_agent_old_bytes);
+    assert_eq!(std::fs::read(&diff_flow_backup)?, diff_flow_old_bytes);
+    assert_eq!(std::fs::read_to_string(&diff_agent_path)?, expected_diff_agent_export);
+    assert_eq!(std::fs::read_to_string(&diff_flow_path)?, expected_diff_flow_export);
+    assert!(!qa_backup.exists() && !same_flow_backup.exists());
     let raw_row_2: (String, i64, Option<String>) = sqlx::query_as("SELECT runtime_json, updated_at_utc_ms, content_hash FROM agent_profiles WHERE id = 'agt_old_raw_user'")
         .fetch_one(d2.state().db.pool()).await?;
     let flow_row_2: (String, i64, Option<String>) = sqlx::query_as("SELECT graph_json, updated_at_ms, content_hash FROM flows WHERE id = 'flw_old_no_file'")
         .fetch_one(d2.state().db.pool()).await?;
+    let diff_agent_row_2: (String, i64, Option<String>) = sqlx::query_as("SELECT runtime_json, updated_at_utc_ms, content_hash FROM agent_profiles WHERE id = 'agt_old_diff_file'")
+        .fetch_one(d2.state().db.pool()).await?;
+    let diff_flow_row_2: (String, i64, Option<String>) = sqlx::query_as("SELECT graph_json, updated_at_ms, content_hash FROM flows WHERE id = 'flw_old_diff_file'")
+        .fetch_one(d2.state().db.pool()).await?;
     assert_eq!(raw_row_2, raw_row_1);
     assert_eq!(flow_row_2, flow_row_1);
+    assert_eq!(diff_agent_row_2, diff_agent_row_1);
+    assert_eq!(diff_flow_row_2, diff_flow_row_1);
 
     let (_, got_arch): (_, AgentProfile) = send_json(&d2, Method::GET, &format!("/api/agents/{}", archived.id), None).await?;
     assert_eq!(agent_main_prompt(&got_arch), Some("ARCHIVED_EDITED_V2"));

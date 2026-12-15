@@ -198,6 +198,52 @@ pub(crate) async fn rollback_file(path: &Path, previous: Option<&str>) {
     }
 }
 
+fn json_contents_equal(disk: &[u8], body: &str) -> bool {
+    disk == body.as_bytes()
+        || matches!(
+            (
+                serde_json::from_slice::<serde_json::Value>(disk),
+                serde_json::from_str::<serde_json::Value>(body),
+            ),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+/// Writes a one-time pre-upgrade row export to `path` and returns its content hash. If `path`
+/// already exists with differing or unparseable content, renames it to `.<name>.pre-upgrade`
+/// first unless that copy already exists (keeping the first copy intact).
+pub(crate) async fn write_legacy_export_file(path: &Path, body: &str) -> std::io::Result<String> {
+    match tokio::fs::read(path).await {
+        Ok(disk) if !json_contents_equal(&disk, body) => {
+            let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing definition file name")
+            })?;
+            let backup = path.with_file_name(format!(".{name}.pre-upgrade"));
+            match tokio::fs::symlink_metadata(&backup).await {
+                Ok(_) => tracing::warn!(
+                    path = %path.display(),
+                    kept = %backup.display(),
+                    "pre-upgrade definition copy already exists; keeping first copy before export"
+                ),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    tokio::fs::rename(path, &backup).await?;
+                    tracing::warn!(
+                        path = %path.display(),
+                        kept = %backup.display(),
+                        "kept differing pre-upgrade definition file before exporting legacy row"
+                    );
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    atomic_write_file(path, body).await?;
+    Ok(content_hash(body))
+}
+
 /// Computes the BLAKE3 lowercase hex digest of a raw JSON definition string.
 #[must_use]
 pub fn content_hash(raw: &str) -> String {
@@ -1190,6 +1236,49 @@ mod tests {
             added.efforts.iter().map(|e| e.as_str()).collect::<Vec<_>>(),
             vec!["low", "xhigh"]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn write_legacy_export_file_keeps_first_pre_upgrade_copy_and_skips_equal_json()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let path = tmp.path().join("agt_x.json");
+        let backup = tmp.path().join(".agt_x.json.pre-upgrade");
+
+        std::fs::write(&path, r#"{"a":1}"#)?;
+        let hash = write_legacy_export_file(&path, "{\n  \"a\": 1\n}\n").await?;
+        assert_eq!(hash, content_hash("{\n  \"a\": 1\n}\n"));
+        assert!(!backup.exists());
+
+        std::fs::write(&backup, b"first copy\n")?;
+        std::fs::write(&path, b"second differing copy\n")?;
+        let _ = write_legacy_export_file(&path, "{\"a\":2}\n").await?;
+        assert_eq!(std::fs::read(&backup)?, b"first copy\n");
+        assert_eq!(std::fs::read_to_string(&path)?, "{\"a\":2}\n");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro_dir = tmp.path().join("ro");
+            std::fs::create_dir_all(&ro_dir)?;
+            let ro_path = ro_dir.join("agt_ro.json");
+            let ro_backup = ro_dir.join(".agt_ro.json.pre-upgrade");
+            std::fs::write(&ro_path, b"hand edited\n")?;
+            std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555))?;
+            let can_write_ro = std::fs::File::create(ro_dir.join("probe")).is_ok();
+            let err_res = if can_write_ro {
+                None
+            } else {
+                Some(write_legacy_export_file(&ro_path, "{\"a\":3}\n").await)
+            };
+            std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755))?;
+            if let Some(res) = err_res {
+                assert!(res.is_err());
+                assert!(!ro_backup.exists());
+                assert_eq!(std::fs::read(&ro_path)?, b"hand edited\n");
+            }
+        }
         Ok(())
     }
 }

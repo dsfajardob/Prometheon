@@ -29,7 +29,7 @@ use crate::{
         atomic_write_file, collect_definition_sources, content_hash, definition_sort_key,
         ensure_flow_config_cli_ids, ensure_flow_graph_cli_ids, ensure_no_secret,
         load_flow_definition_entries_from, rollback_file, scan_json_defs,
-        validate_definition_source,
+        validate_definition_source, write_legacy_export_file,
     },
     error::DaemonError,
     routes::AppState,
@@ -118,15 +118,19 @@ pub(crate) fn validate_flow_for_write(graph: &FlowGraph) -> Result<(), DaemonErr
     validate_authored_flow(graph).map_err(DaemonError::Validation)
 }
 
-pub(crate) async fn write_flow_config_file(
-    data_dir: &Path,
-    graph: &FlowGraph,
-) -> Result<String, DaemonError> {
+fn render_flow_config_json(graph: &FlowGraph) -> Result<String, DaemonError> {
     let _ = validate_safe_flow_id(&graph.id).map_err(map_safe_id_err)?;
     ensure_no_secret(graph)?;
     ensure_flow_graph_cli_ids(graph)?;
     let config = TurnRoundFlowEngine.extract_config_file(graph, false)?;
-    let body = format!("{}\n", serde_json::to_string_pretty(&config)?);
+    Ok(format!("{}\n", serde_json::to_string_pretty(&config)?))
+}
+
+pub(crate) async fn write_flow_config_file(
+    data_dir: &Path,
+    graph: &FlowGraph,
+) -> Result<String, DaemonError> {
+    let body = render_flow_config_json(graph)?;
     let hash = content_hash(&body);
     atomic_write_file(&flow_config_path(data_dir, &graph.id), &body).await?;
     Ok(hash)
@@ -617,7 +621,8 @@ fn json_flow_id(val: &serde_json::Value) -> &str {
 /// `{data_dir}/flows` cannot be read).
 ///
 /// Pre-upgrade rows (`content_hash IS NULL`) follow D-060 ("the row wins once"): never pruned and
-/// never rebuilt from disk, exported once to `{data_dir}/flows/{id}.json` and hash-stamped.
+/// never rebuilt from disk, exported once to `{data_dir}/flows/{id}.json` (renaming any differing
+/// existing file to `.{id}.json.pre-upgrade`) and hash-stamped.
 ///
 /// Known limit when a flow row is rebuilt from an edited file: because [`FlowConfigFile`] does not
 /// hold custom node port specs or the active round yet, custom port specs reset to their defaults
@@ -643,7 +648,15 @@ pub async fn sync_disk_flows_into_db(db: &DaemonDb, data_dir: &Path) -> Result<(
             }
             let flow_id = FlowId::new(id.clone());
             if let Some(graph) = db.get_flow(&flow_id).await? {
-                match write_flow_config_file(data_dir, &graph).await {
+                let export_res = match render_flow_config_json(&graph) {
+                    Ok(body) => {
+                        write_legacy_export_file(&flow_config_path(data_dir, &flow_id), &body)
+                            .await
+                            .map_err(DaemonError::Io)
+                    }
+                    Err(err) => Err(err),
+                };
+                match export_res {
                     Ok(hash) => db.set_flow_content_hash(&flow_id, &hash).await?,
                     Err(err) => tracing::warn!(flow_id = %flow_id, error = %err, "leaving legacy flow row unexported"),
                 }
