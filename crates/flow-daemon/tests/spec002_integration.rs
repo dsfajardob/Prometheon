@@ -353,8 +353,11 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
     assert_eq!(primary.label, "Project Root");
     assert_eq!(primary.git_branch.as_deref(), Some("feat/ac1-branch"));
 
-    // Clean Repo Guarantee: zero orchestrator files inside git_dir
-    assert_eq!(dir_entry_names(&git_dir)?, vec![".git", "README.md"]);
+    // Project store lives under `.prometheon/` (excluded via `.git/info/exclude`), zero tracked clutter
+    assert_eq!(
+        dir_entry_names(&git_dir)?,
+        vec![".git", ".prometheon", "README.md"]
+    );
 
     // Flow definitions appear for the project in sort_index order
     let (flows_status, flows): (StatusCode, Vec<ProjectFlowView>) = send_json(
@@ -419,9 +422,10 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
         .ok_or("expected non-git primary folder")?;
     assert!(ng_primary.is_writable_on_disk);
     assert_eq!(ng_primary.git_branch, None);
-    assert!(
-        dir_entry_names(&non_git_dir)?.is_empty(),
-        "non-git project root must remain completely empty"
+    assert_eq!(
+        dir_entry_names(&non_git_dir)?,
+        vec![".prometheon"],
+        "non-git project root must contain only .prometheon"
     );
 
     // 3. Invalid directory & unsafe asset_output_subdir -> 422
@@ -648,10 +652,11 @@ async fn ac2_spec_versioning_copy_to_project_and_archived_guard() -> TestResult 
     assert_eq!(created.versions.len(), 1);
     assert_eq!(created.versions[0].author_label, "user");
 
-    // Zero files written to root_path before clicking "Copy to project"
-    assert!(
-        dir_entry_names(&project_dir)?.is_empty(),
-        "creating a spec must not touch root_path"
+    // Zero deliverable files written outside `.prometheon/` before clicking "Copy to project"
+    assert_eq!(
+        dir_entry_names(&project_dir)?,
+        vec![".prometheon"],
+        "creating a spec must only write inside .prometheon"
     );
 
     // Edit markdown appends v2 while keeping v1 intact
@@ -680,9 +685,10 @@ async fn ac2_spec_versioning_copy_to_project_and_archived_guard() -> TestResult 
         "# Product Spec v2\nExpanded technical details.\n"
     );
     assert_eq!(updated.versions[1].author_label, "reviewer");
-    assert!(
-        dir_entry_names(&project_dir)?.is_empty(),
-        "editing a spec must not touch root_path"
+    assert_eq!(
+        dir_entry_names(&project_dir)?,
+        vec![".prometheon"],
+        "editing a spec must only write inside .prometheon"
     );
 
     // Copy latest version (v2) to project -> {root_path}/docs/product-spec.md
@@ -1955,7 +1961,10 @@ async fn single_agent_definition_preserves_existing_flw_single_agent_bindings() 
     let (daemon, project, agent) = setup_binding_fixture_daemon(&tmp, "Saved Worker").await?;
     daemon
         .state()
-        .db
+        .workspaces
+        .open(&project.root_path)
+        .await?
+        .db()
         .upsert_project_flow_binding(&flow_contracts::ProjectFlowBinding {
             project_id: project.id.clone(),
             flow_template_id: flow_contracts::FlowTemplateId::new("flw_single_agent"),
@@ -1991,7 +2000,10 @@ async fn delete_agent_ignores_bindings_for_unloaded_flow_definitions() -> TestRe
     let (daemon, project, agent) = setup_binding_fixture_daemon(&tmp, "Orphaned Agent").await?;
     daemon
         .state()
-        .db
+        .workspaces
+        .open(&project.root_path)
+        .await?
+        .db()
         .upsert_project_flow_binding(&flow_contracts::ProjectFlowBinding {
             project_id: project.id.clone(),
             flow_template_id: flow_contracts::FlowTemplateId::new("flw_removed_definition"),

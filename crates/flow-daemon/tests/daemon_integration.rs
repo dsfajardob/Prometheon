@@ -24,8 +24,8 @@ use flow_contracts::{
     StartRunResponse, TokenUsage, ValidationError, default_ports_for_kind, ports,
 };
 use flow_daemon::{
-    DaemonConfig, DaemonDb, DaemonError, DirLockError, LOCK_FILE_NAME, LOCK_OWNER_FILE_NAME,
-    LockOwner, RunningDaemon, acquire_dir_lock, start_daemon,
+    DaemonConfig, DaemonError, DirLockError, LOCK_FILE_NAME, LOCK_OWNER_FILE_NAME, LockOwner,
+    RunningDaemon, acquire_dir_lock, start_daemon,
 };
 use flow_git_cas::{WorktreeLease, list_all_leases, list_leases_for_run, upsert_lease};
 use flow_harnesses::is_process_alive;
@@ -656,12 +656,16 @@ async fn flow_crud_roundtrip_sqlite_wal_health_and_spa_fallback() -> TestResult 
         sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name ASC")
             .fetch_all(daemon.state().db.pool())
             .await?;
-    for expected in ["assets", "flows", "node_runs", "runs", "worktree_leases"] {
-        assert!(
-            table_names.iter().any(|t| t == expected),
-            "expected SQLite table '{expected}' in {table_names:?}"
-        );
-    }
+    assert_eq!(
+        table_names,
+        vec![
+            "agent_profiles".to_owned(),
+            "agent_ui_metadata".to_owned(),
+            "flows".to_owned(),
+            "workspaces".to_owned(),
+        ],
+        "state.db in data_dir must hold only the workspace list and definition indexes"
+    );
 
     // Empty list initially
     let (status, initial_flows): (StatusCode, Vec<FlowSummary>) =
@@ -777,9 +781,10 @@ async fn asset_endpoint_serves_immutable_cache_and_http_range_206() -> TestResul
     let payload = b"0123456789abcdef";
     let handle: AssetHandle = daemon
         .state()
-        .run_manager
-        .asset_store_for_workspace(&workspace_dir)
+        .workspaces
+        .open(&workspace_dir)
         .await?
+        .asset_store()
         .put_bytes(
             payload,
             "sample.txt",
@@ -880,6 +885,19 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
     let fake_bin = fake_harness_bin()?;
 
     let daemon = start_test_daemon(&data_dir, None).await?;
+    let (proj_st, _): (_, flow_contracts::Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(flow_contracts::CreateProjectRequest {
+            name: "Parallel Repo".to_owned(),
+            description: String::new(),
+            root_path: initial_snap.repo_root.clone(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(proj_st, StatusCode::CREATED);
 
     let flow = FlowGraph {
         id: FlowId::from("parallel-fan-out"),
@@ -1077,8 +1095,9 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
     assert!(!repo_dir.join("branch_b.txt").exists());
 
     // Verify zero lingering worktree leases and no run/worktree/cas folders under data_dir
+    let repo_store = daemon.state().workspaces.open(&repo_dir).await?;
     assert!(
-        list_leases_for_run(daemon.state().db.pool(), &run_id)
+        list_leases_for_run(repo_store.db().pool(), &run_id)
             .await?
             .is_empty()
     );
@@ -1156,31 +1175,17 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
     assert_eq!(art_status, StatusCode::OK);
     assert_eq!(art_bytes, b"artifact payload A");
 
-    assert!(
-        daemon
-            .state()
-            .db
-            .get_asset_metadata(&diff_asset.hash)
-            .await?
-            .is_some()
-    );
-    assert!(
-        daemon
-            .state()
-            .db
-            .get_asset_metadata(&log_asset_a.hash)
-            .await?
-            .is_some()
-    );
-    assert!(
-        daemon
-            .state()
-            .db
-            .get_asset_metadata(&captured_asset_a.hash)
-            .await?
-            .is_some()
-    );
+    for expected_hash in [&diff_asset.hash, &log_asset_a.hash, &captured_asset_a.hash] {
+        assert!(
+            repo_store
+                .db()
+                .get_asset_metadata(expected_hash)
+                .await?
+                .is_some()
+        );
+    }
 
+    drop(repo_store);
     daemon.shutdown().await;
 
     // Verify persistence across daemon restart + historical WS replay from SQLite
@@ -1554,8 +1559,9 @@ async fn bounded_cycle_breaks_on_data_predicate_and_rolls_back_on_quota_exhausti
         "dirty iter_3 ref must not have been created after quota exhaustion rollback"
     );
 
+    let repo_b_store = daemon.state().workspaces.open(&repo_b).await?;
     assert!(
-        list_leases_for_run(daemon.state().db.pool(), &run_b.run_id)
+        list_leases_for_run(repo_b_store.db().pool(), &run_b.run_id)
             .await?
             .is_empty()
     );
@@ -1659,8 +1665,9 @@ async fn cancel_active_run_kills_grandchild_within_2s_and_clears_leases() -> Tes
         is_process_alive(grandchild_pid),
         "grandchild pid {grandchild_pid} should be alive before cancellation"
     );
+    let cancel_store = daemon.state().workspaces.open(&repo_dir).await?;
     assert!(
-        !list_leases_for_run(daemon.state().db.pool(), &run_id)
+        !list_leases_for_run(cancel_store.db().pool(), &run_id)
             .await?
             .is_empty(),
         "expected an active worktree lease before cancellation"
@@ -1695,7 +1702,7 @@ async fn cancel_active_run_kills_grandchild_within_2s_and_clears_leases() -> Tes
         "expected process tree termination within 2000 ms, took {elapsed_ms} ms"
     );
 
-    let remaining_leases = list_leases_for_run(daemon.state().db.pool(), &run_id).await?;
+    let remaining_leases = list_leases_for_run(cancel_store.db().pool(), &run_id).await?;
     assert!(
         remaining_leases.is_empty(),
         "expected worktree_leases cleared after cancel, found: {remaining_leases:?}"
@@ -1711,46 +1718,53 @@ async fn cancel_active_run_kills_grandchild_within_2s_and_clears_leases() -> Tes
 }
 
 #[tokio::test]
-async fn start_daemon_prunes_expired_worktree_leases_on_boot() -> TestResult {
+async fn workspace_store_prunes_expired_worktree_leases_lazily_on_open() -> TestResult {
     let tmp = TempDir::new()?;
     let data_dir = tmp.path().join("data");
     let repo_dir = tmp.path().join("repo");
     let snap = init_temp_git_repo(&repo_dir).await?;
+    let ws_paths = flow_contracts::WorkspacePaths::of(&snap.repo_root);
 
-    let stale_wt_dir = flow_contracts::WorkspacePaths::of(&repo_dir)
+    let stale_wt_dir = ws_paths
         .run_worktree(&RunId::from("stale-run"), &NodeId::from("stale-node"))
         .ok_or("invalid stale worktree path")?;
     tokio::fs::create_dir_all(&stale_wt_dir).await?;
     tokio::fs::write(stale_wt_dir.join("leftover.txt"), "stale").await?;
 
     {
-        let db = DaemonDb::connect(&data_dir).await?;
+        let ws_db = flow_daemon::WorkspaceDb::connect(&ws_paths.store_db).await?;
         let stale_lease = WorktreeLease {
             id: "stale-run:stale-node".to_owned(),
             run_id: RunId::from("stale-run"),
             node_id: NodeId::from("stale-node"),
-            repo_root: snap.repo_root,
+            repo_root: snap.repo_root.clone(),
             worktree_path: stale_wt_dir.clone(),
             pid: 999_999,
             created_at_ms: 1,
             expires_at_ms: 2,
         };
-        upsert_lease(db.pool(), &stale_lease).await?;
-        assert_eq!(list_all_leases(db.pool()).await?.len(), 1);
-        db.pool().close().await;
+        upsert_lease(ws_db.pool(), &stale_lease).await?;
+        assert_eq!(list_all_leases(ws_db.pool()).await?.len(), 1);
+        ws_db.pool().close().await;
     }
 
     let daemon = start_test_daemon(&data_dir, None).await?;
+    assert_eq!(daemon.state().workspaces.cached_count().await, 0);
     assert!(
-        list_all_leases(daemon.state().db.pool()).await?.is_empty(),
-        "expired worktree lease should be pruned during daemon boot"
+        stale_wt_dir.exists(),
+        "workspace store must not open eagerly on daemon boot"
+    );
+
+    let opened = daemon.state().workspaces.open(&snap.repo_root).await?;
+    assert!(
+        list_all_leases(opened.db().pool()).await?.is_empty(),
+        "expired worktree lease must be pruned when the workspace store opens"
     );
     assert!(
         !stale_wt_dir.exists(),
-        "stale worktree directory should be removed during daemon boot"
+        "stale worktree directory must be removed when the workspace store opens"
     );
 
-    // Also verify invalid Blake3Hash returns 400 and unused import check stays clean
     let bad = Blake3Hash::new("abc");
     let (st, _): (StatusCode, ApiErrorResponse) =
         send_json(&daemon, Method::GET, &format!("/api/assets/{bad}"), None).await?;
@@ -1939,22 +1953,10 @@ async fn run_places_worktrees_scratch_and_logs_in_workspace_and_writes_nothing_t
     Ok(())
 }
 
-fn encode_query_component(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for byte in raw.as_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(*byte));
-        } else {
-            use std::fmt::Write;
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
-}
-
 #[tokio::test]
-async fn asset_routes_resolve_blobs_by_workspace_and_hash() -> TestResult {
-    use flow_contracts::WorkspacePaths;
+async fn asset_routes_resolve_blobs_lazily_across_workspace_list() -> TestResult {
+    use flow_contracts::{CreateProjectRequest, Project, WorkspacePaths};
+    use flow_git_cas::FsAssetStore;
 
     let tmp = TempDir::new()?;
     let data_dir = tmp.path().join("data");
@@ -1966,11 +1968,28 @@ async fn asset_routes_resolve_blobs_by_workspace_and_hash() -> TestResult {
     }
 
     let daemon = start_test_daemon(&data_dir, None).await?;
+    for (name, root) in [("A", &ws_a), ("B", &ws_b)] {
+        let (st, _): (_, Project) = send_json(
+            &daemon,
+            Method::POST,
+            "/api/projects",
+            Some(serde_json::to_value(CreateProjectRequest {
+                name: name.to_owned(),
+                description: String::new(),
+                root_path: root.clone(),
+                asset_output_subdir: None,
+            })?),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CREATED);
+    }
+
     let blob_a = daemon
         .state()
-        .run_manager
-        .asset_store_for_workspace(&ws_a)
+        .workspaces
+        .open(&ws_a)
         .await?
+        .asset_store()
         .put_bytes(
             b"blob-from-a",
             "a.txt",
@@ -1981,9 +2000,10 @@ async fn asset_routes_resolve_blobs_by_workspace_and_hash() -> TestResult {
         .await?;
     let blob_b = daemon
         .state()
-        .run_manager
-        .asset_store_for_workspace(&ws_b)
+        .workspaces
+        .open(&ws_b)
         .await?
+        .asset_store()
         .put_bytes(
             b"blob-from-b",
             "b.txt",
@@ -1992,83 +2012,49 @@ async fn asset_routes_resolve_blobs_by_workspace_and_hash() -> TestResult {
             &NodeId::from("n_b"),
         )
         .await?;
+    let unlisted_blob = FsAssetStore::new(WorkspacePaths::of(&unknown_ws).assets)
+        .put_bytes(
+            b"unlisted",
+            "u.txt",
+            AssetKind::Text,
+            "text/plain",
+            &NodeId::from("n_u"),
+        )
+        .await?;
+    daemon.shutdown().await;
 
-    for (ws, hash) in [(&ws_a, &blob_a.hash), (&ws_b, &blob_b.hash)] {
-        let h = hash.as_str();
-        assert!(
-            WorkspacePaths::of(ws)
-                .assets
-                .join("blobs")
-                .join(&h[0..2])
-                .join(&h[2..4])
-                .join(h)
-                .is_file()
-        );
-    }
-    assert!(!data_dir.join("cas").exists());
+    // Restart so no workspace store is cached in memory; GET /api/assets/{hash} resolves lazily.
+    let restarted = start_test_daemon(&data_dir, None).await?;
+    assert_eq!(restarted.state().workspaces.cached_count().await, 0);
 
-    let qa = encode_query_component(&ws_a.to_string_lossy());
-    let qb = encode_query_component(&ws_b.to_string_lossy());
-    let qu = encode_query_component(&unknown_ws.to_string_lossy());
-
-    let cases: [(&str, String, StatusCode, Option<&[u8]>); 8] = [
+    let cases: [(&str, String, StatusCode, Option<&[u8]>); 3] = [
         (
-            "hash_a default",
+            "hash_a from listed ws_a",
             format!("/api/assets/{}", blob_a.hash),
             StatusCode::OK,
             Some(b"blob-from-a"),
         ),
         (
-            "hash_b default",
+            "hash_b from listed ws_b",
             format!("/api/assets/{}", blob_b.hash),
             StatusCode::OK,
             Some(b"blob-from-b"),
         ),
         (
-            "hash_a in ws_a",
-            format!("/api/assets/{}?workspace={qa}", blob_a.hash),
-            StatusCode::OK,
-            Some(b"blob-from-a"),
-        ),
-        (
-            "hash_a in ws_b",
-            format!("/api/assets/{}?workspace={qb}", blob_a.hash),
+            "unlisted workspace blob",
+            format!("/api/assets/{}", unlisted_blob.hash),
             StatusCode::NOT_FOUND,
-            None,
-        ),
-        (
-            "hash_b in ws_b",
-            format!("/api/assets/{}?workspace={qb}", blob_b.hash),
-            StatusCode::OK,
-            Some(b"blob-from-b"),
-        ),
-        (
-            "hash_b in ws_a",
-            format!("/api/assets/{}?workspace={qa}", blob_b.hash),
-            StatusCode::NOT_FOUND,
-            None,
-        ),
-        (
-            "unknown workspace",
-            format!("/api/assets/{}?workspace={qu}", blob_a.hash),
-            StatusCode::NOT_FOUND,
-            None,
-        ),
-        (
-            "relative workspace",
-            format!("/api/assets/{}?workspace=relative%2Fdir", blob_a.hash),
-            StatusCode::BAD_REQUEST,
             None,
         ),
     ];
 
     for (label, uri, expected_status, expected_body) in cases {
         let (status, _, body) = send_request(
-            &daemon,
+            &restarted,
             Request::builder()
                 .method(Method::GET)
                 .uri(&uri)
-                .header(header::HOST, daemon.addr().to_string())
+                .header(header::HOST, restarted.addr().to_string())
                 .body(Body::empty())?,
         )
         .await?;
@@ -2079,7 +2065,7 @@ async fn asset_routes_resolve_blobs_by_workspace_and_hash() -> TestResult {
     }
 
     assert!(!data_dir.join("cas").exists());
-    daemon.shutdown().await;
+    restarted.shutdown().await;
     Ok(())
 }
 
@@ -2520,5 +2506,308 @@ async fn data_dir_lock_releases_on_clean_stop() -> TestResult {
     drop(lingering);
     assert!(owner_path.is_file());
     second.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leaves_folder_untouched()
+-> TestResult {
+    use flow_contracts::{
+        ApiErrorEnvelope, BoardColumn, CardSize, CreateProjectRequest, CreateProjectSpecRequest,
+        CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, OutputKind,
+        Project, ProjectSpecDetail, Session, TurnOutputRequirement, TurnOutputSpec,
+        UpdateProjectRequest, WorkspacePaths,
+    };
+
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let other_data_dir = tmp.path().join("data-second");
+    let ws_a = tmp.path().join("ws-alpha");
+    let ws_b = tmp.path().join("ws-beta");
+    let snap_a = init_temp_git_repo(&ws_a).await?;
+    tokio::fs::create_dir_all(&ws_b).await?;
+    tokio::fs::write(ws_b.join("user-note.txt"), "keep-me").await?;
+
+    let daemon = start_test_daemon(&data_dir, None).await?;
+
+    // Create two projects; write instructions, spec, session+turn+card, and run into ws_a.
+    let (_, proj_a): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Alpha".to_owned(),
+            description: "Alpha desc".to_owned(),
+            root_path: snap_a.repo_root.clone(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+    let (_, proj_b): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Beta".to_owned(),
+            description: String::new(),
+            root_path: ws_b.clone(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+
+    let (_, patched_a): (_, Project) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/projects/{}", proj_a.id),
+        Some(serde_json::to_value(UpdateProjectRequest {
+            name: None,
+            description: None,
+            asset_output_subdir: None,
+            core_instruction: Some("## Rules\nNever store records in FLOW_DATA_DIR.".to_owned()),
+            linked_folders: None,
+        })?),
+    )
+    .await?;
+    assert!(patched_a.core_instruction.contains("Never store records"));
+
+    let (_, spec_a): (_, ProjectSpecDetail) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/specs", proj_a.id),
+        Some(serde_json::to_value(CreateProjectSpecRequest {
+            title: "Workspace Spec".to_owned(),
+            markdown_body: "# Spec in store.db".to_owned(),
+            author_label: None,
+        })?),
+    )
+    .await?;
+
+    let (_, session_a): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        Some(serde_json::to_value(CreateSessionRequest {
+            project_id: Some(proj_a.id.clone()),
+            flow_id: None,
+            project_name: None,
+            title: "Alpha Session".to_owned(),
+            brief: "Verify store.db".to_owned(),
+            yolo_enabled: false,
+            turns: vec![CreateSessionTurnInput {
+                title: "Turn 1".to_owned(),
+                round: 1,
+                requires: String::new(),
+                output_spec: TurnOutputSpec {
+                    requirement: TurnOutputRequirement::Optional,
+                    expected_kind: Some(OutputKind::Text),
+                    description: String::new(),
+                },
+                human_gate: false,
+                loop_label: None,
+                agent_names: vec![],
+            }],
+        })?),
+    )
+    .await?;
+    let (_, session_with_card): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/sessions/{}/cards", session_a.id),
+        Some(serde_json::to_value(CreateSessionCardRequest {
+            code: None,
+            title: "Card 1".to_owned(),
+            brief: "In store.db".to_owned(),
+            acceptance_criteria: None,
+            column: BoardColumn::Backlog,
+            group_name: None,
+            tags: vec![],
+            depends_on_codes: vec![],
+            assigned_agent_name: None,
+            author_name: None,
+            round: None,
+            size: Some(CardSize::S),
+        })?),
+    )
+    .await?;
+    assert_eq!(session_with_card.cards.len(), 1);
+
+    let flow = FlowGraph {
+        id: FlowId::from("flw-ws-store"),
+        name: "WS Store Flow".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node("in_ws", NodeKind::Input { value: FlowValue::Workspace(snap_a.clone()) }),
+            make_node(
+                "worker",
+                NodeKind::Harness {
+                    cli_bin: fake_harness_bin()?,
+                    args_template: vec!["--tokens-in".to_owned(), "5".to_owned()],
+                    prompt_template: "ok".to_owned(),
+                    output_globs: Vec::new(),
+                },
+            ),
+        ],
+        edges: vec![make_edge(
+            "e1",
+            "in_ws",
+            ports::INPUT_OUT,
+            "worker",
+            ports::HARNESS_IN_WORKSPACE,
+            EdgeKind::Forward,
+        )],
+        ui_meta: None,
+    };
+    let _: (_, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw-ws-store",
+        Some(serde_json::to_value(&flow)?),
+    )
+    .await?;
+    let (_, started): (_, StartRunResponse) =
+        send_json(&daemon, Method::POST, "/api/flows/flw-ws-store/runs", None).await?;
+    for _ in 0..80 {
+        let (_, d): (_, RunDetailsResponse) = send_json(
+            &daemon,
+            Method::GET,
+            &format!("/api/runs/{}", started.run_id),
+            None,
+        )
+        .await?;
+        if d.summary.status == RunStatus::Succeeded {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // AC 1: All runtime records live in <ws_a>/.prometheon/store.db; data_dir keeps only workspace list + definitions.
+    let paths_a = WorkspacePaths::of(&snap_a.repo_root);
+    assert!(paths_a.store_db.is_file());
+    let store_a = daemon.state().workspaces.open(&snap_a.repo_root).await?;
+    for (sql, min_rows) in [
+        ("SELECT COUNT(*) FROM sessions", 1_i64),
+        ("SELECT COUNT(*) FROM runs", 1),
+        ("SELECT COUNT(*) FROM node_runs", 2),
+        ("SELECT COUNT(*) FROM project_specs", 1),
+        ("SELECT COUNT(*) FROM workspace_project WHERE core_instruction LIKE '%Never store%'", 1),
+    ] {
+        let count: i64 = sqlx::query_scalar(sql).fetch_one(store_a.db().pool()).await?;
+        assert!(count >= min_rows, "expected >= {min_rows} for `{sql}`, got {count}");
+    }
+    let state_cols: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('workspaces') ORDER BY cid ASC")
+            .fetch_all(daemon.state().db.pool())
+            .await?;
+    assert_eq!(
+        state_cols,
+        vec!["id", "name", "root_path", "created_at_utc_ms", "updated_at_utc_ms"]
+    );
+
+    // LOCKING: A second daemon cannot open ws_a while the first daemon holds <ws_a>/.prometheon/.writer.lock.
+    let second_daemon = start_test_daemon(&other_data_dir, None).await?;
+    let (lock_st, _): (_, ApiErrorEnvelope) = send_json(
+        &second_daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Contending".to_owned(),
+            description: String::new(),
+            root_path: snap_a.repo_root.clone(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+    assert_eq!(lock_st, StatusCode::CONFLICT);
+    second_daemon.shutdown().await;
+    drop(store_a);
+    daemon.shutdown().await;
+    assert!(!paths_a.root.join(LOCK_OWNER_FILE_NAME).exists());
+
+    // AC 2: Restart -> stores open lazily (cached_count == 0 at boot); moved folder shows unavailable & deletes nothing.
+    let moved_a = tmp.path().join("ws-alpha-moved");
+    tokio::fs::rename(&snap_a.repo_root, &moved_a).await?;
+
+    let restarted = start_test_daemon(&data_dir, None).await?;
+    assert_eq!(restarted.state().workspaces.cached_count().await, 0);
+
+    let (_, projects): (_, Vec<Project>) =
+        send_json(&restarted, Method::GET, "/api/projects", None).await?;
+    let listed_a = projects
+        .iter()
+        .find(|p| p.id == proj_a.id)
+        .ok_or("missing proj_a")?;
+    let listed_b = projects
+        .iter()
+        .find(|p| p.id == proj_b.id)
+        .ok_or("missing proj_b")?;
+    assert_eq!(listed_a.available, Some(false));
+    assert!(!listed_a.linked_folders[0].is_writable_on_disk);
+    assert_eq!(listed_b.available, Some(true));
+    assert_eq!(
+        restarted.state().workspaces.cached_count().await,
+        1,
+        "only the available workspace store should open lazily"
+    );
+    assert!(
+        !snap_a.repo_root.exists(),
+        "probing an unavailable workspace must not recreate its missing folder"
+    );
+    assert!(WorkspacePaths::of(&moved_a).store_db.is_file());
+
+    // Move ws_a back -> store opens lazily and all instructions, specs, sessions, cards, and runs are intact.
+    tokio::fs::rename(&moved_a, &snap_a.repo_root).await?;
+    let (_, restored_a): (_, Project) = send_json(
+        &restarted,
+        Method::GET,
+        &format!("/api/projects/{}", proj_a.id),
+        None,
+    )
+    .await?;
+    assert_eq!(restored_a.available, Some(true));
+    assert!(restored_a.core_instruction.contains("Never store records"));
+    let (sp_st, _): (_, ProjectSpecDetail) = send_json(
+        &restarted,
+        Method::GET,
+        &format!("/api/specs/{}", spec_a.spec.id),
+        None,
+    )
+    .await?;
+    assert_eq!(sp_st, StatusCode::OK);
+    let (_, restored_ses): (_, Session) = send_json(
+        &restarted,
+        Method::GET,
+        &format!("/api/sessions/{}", session_a.id),
+        None,
+    )
+    .await?;
+    assert_eq!(restored_ses.cards.len(), 1);
+    let (run_st, _): (_, RunDetailsResponse) = send_json(
+        &restarted,
+        Method::GET,
+        &format!("/api/runs/{}", started.run_id),
+        None,
+    )
+    .await?;
+    assert_eq!(run_st, StatusCode::OK);
+
+    // AC 4: Removing a project from the list leaves its folder and .prometheon/store.db untouched.
+    let paths_b = WorkspacePaths::of(&ws_b);
+    assert!(paths_b.store_db.is_file());
+    let (del_st, _, _) = send_request(
+        &restarted,
+        Request::builder()
+            .method(Method::DELETE)
+            .uri(format!("/api/projects/{}", proj_b.id))
+            .header(header::HOST, restarted.addr().to_string())
+            .header(header::ORIGIN, restarted.origin())
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(del_st, StatusCode::NO_CONTENT);
+    assert_eq!(tokio::fs::read_to_string(ws_b.join("user-note.txt")).await?, "keep-me");
+    assert!(paths_b.store_db.is_file());
+
+    restarted.shutdown().await;
     Ok(())
 }

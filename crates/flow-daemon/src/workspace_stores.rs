@@ -1,0 +1,368 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use flow_contracts::{
+    AssetHandle, AssetStore, Blake3Hash, ContractError, WorkspacePaths, WorktreeDriver,
+};
+use flow_git_cas::{
+    FsAssetStore, GitWorktreeDriver, SharedRepoLocks, validate_blake3_hash,
+    worktree::ensure_workspace_git_exclude,
+};
+use tokio::sync::{Mutex, RwLock};
+
+use crate::{
+    db::{DaemonDb, PersistingAssetStore, WorkspaceDb},
+    error::DaemonError,
+    lock::{DirectoryLock, acquire_dir_lock},
+};
+
+pub(crate) fn is_blank_or_relative_path(path: &Path) -> bool {
+    path.as_os_str().is_empty()
+        || path.to_str().is_some_and(|text| text.trim().is_empty())
+        || !path.is_absolute()
+}
+
+async fn validate_workspace_subdir(path: &Path, label: &str) -> Result<(), DaemonError> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) if meta.file_type().is_symlink() => Err(DaemonError::Unprocessable(format!(
+            "{label} '{}' must not be a symlink",
+            path.display()
+        ))),
+        Ok(meta) if !meta.is_dir() => Err(DaemonError::Unprocessable(format!(
+            "{label} '{}' exists and is not a directory",
+            path.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(DaemonError::Unprocessable(format!(
+            "cannot inspect {label} '{}': {err}",
+            path.display()
+        ))),
+    }
+}
+
+/// Canonicalizes and validates `raw` as an explicit, existing directory whose `.prometheon` and
+/// `.prometheon/assets` entries are not symlinks or regular files.
+pub async fn validate_workspace_dir(raw: &Path) -> Result<WorkspacePaths, DaemonError> {
+    if is_blank_or_relative_path(raw) {
+        return Err(DaemonError::Unprocessable(format!(
+            "workspace folder '{}' must be an explicit absolute directory path",
+            raw.display()
+        )));
+    }
+    let canonical = tokio::fs::canonicalize(raw).await.map_err(|err| {
+        DaemonError::Unprocessable(format!(
+            "workspace folder '{}' does not exist or cannot be accessed: {err}",
+            raw.display()
+        ))
+    })?;
+    let meta = tokio::fs::metadata(&canonical).await.map_err(|err| {
+        DaemonError::Unprocessable(format!(
+            "cannot inspect workspace folder '{}': {err}",
+            canonical.display()
+        ))
+    })?;
+    if !meta.is_dir() {
+        return Err(DaemonError::Unprocessable(format!(
+            "workspace path '{}' is not a directory",
+            canonical.display()
+        )));
+    }
+    let workspace = WorkspacePaths::of(&canonical);
+    validate_workspace_subdir(&workspace.root, "workspace store").await?;
+    validate_workspace_subdir(&workspace.assets, "workspace assets directory").await?;
+    Ok(workspace)
+}
+
+async fn store_db_is_regular_file(paths: &WorkspacePaths) -> bool {
+    let Ok(root_meta) = tokio::fs::symlink_metadata(&paths.root).await else {
+        return false;
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return false;
+    }
+    tokio::fs::symlink_metadata(&paths.store_db)
+        .await
+        .is_ok_and(|meta| meta.file_type().is_file())
+}
+
+async fn lookup_blob_in_workspace(workspace_root: &Path, hash: &Blake3Hash) -> Option<PathBuf> {
+    let workspace = WorkspacePaths::of(workspace_root);
+    let blob_path = FsAssetStore::new(&workspace.assets).blob_path(hash).ok()?;
+    let leaf_meta = tokio::fs::symlink_metadata(&blob_path).await.ok()?;
+    if !leaf_meta.file_type().is_file() {
+        return None;
+    }
+    let mut cursor = blob_path.parent();
+    while let Some(dir) = cursor {
+        let meta = tokio::fs::symlink_metadata(dir).await.ok()?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return None;
+        }
+        if dir == workspace.root {
+            return Some(blob_path);
+        }
+        cursor = dir.parent();
+    }
+    None
+}
+
+/// An open, single-writer-locked `<workspace>/.prometheon/` runtime store bundling SQLite
+/// (`store.db`), content-addressed [`PersistingAssetStore`], and [`GitWorktreeDriver`].
+pub struct WorkspaceStore {
+    paths: WorkspacePaths,
+    db: WorkspaceDb,
+    asset_store: Arc<PersistingAssetStore>,
+    worktree_driver: Arc<dyn WorktreeDriver>,
+    dir_lock: DirectoryLock,
+}
+
+impl WorkspaceStore {
+    #[must_use]
+    pub fn paths(&self) -> &WorkspacePaths {
+        &self.paths
+    }
+
+    #[must_use]
+    pub fn db(&self) -> &WorkspaceDb {
+        &self.db
+    }
+
+    #[must_use]
+    pub fn asset_store(&self) -> &Arc<PersistingAssetStore> {
+        &self.asset_store
+    }
+
+    #[must_use]
+    pub fn worktree_driver(&self) -> &Arc<dyn WorktreeDriver> {
+        &self.worktree_driver
+    }
+
+    async fn close(&self) {
+        self.db.pool().close().await;
+        self.dir_lock.release();
+    }
+}
+
+/// Read-path status of a known workspace folder without creating `.prometheon/` on uninitialized
+/// or missing folders.
+pub enum WorkspaceLookup {
+    Unavailable,
+    Uninitialized(WorkspacePaths),
+    Open(Arc<WorkspaceStore>),
+}
+
+/// Lazily opened cache of [`WorkspaceStore`] handles keyed by canonical workspace root, sharing a
+/// single [`SharedRepoLocks`] map across every workspace's [`GitWorktreeDriver`].
+#[derive(Default)]
+pub struct WorkspaceStores {
+    stores: RwLock<BTreeMap<PathBuf, Arc<WorkspaceStore>>>,
+    open_gate: Mutex<()>,
+    repo_locks: SharedRepoLocks,
+}
+
+impl WorkspaceStores {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            stores: RwLock::new(BTreeMap::new()),
+            open_gate: Mutex::new(()),
+            repo_locks: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Returns the number of workspace stores currently open in memory.
+    pub async fn cached_count(&self) -> usize {
+        self.stores.read().await.len()
+    }
+
+    async fn evict_key(&self, key: &Path) {
+        let removed = self.stores.write().await.remove(key);
+        if let Some(store) = removed {
+            store.close().await;
+        }
+    }
+
+    /// Opens (creating `<workspace>/.prometheon/store.db` if needed) and caches the store for
+    /// `raw_root`, acquiring the directory lock on `<workspace>/.prometheon/` and pruning any
+    /// expired worktree leases once on first open.
+    pub async fn open(&self, raw_root: &Path) -> Result<Arc<WorkspaceStore>, DaemonError> {
+        let workspace = validate_workspace_dir(raw_root).await?;
+        self.open_validated(workspace, true).await
+    }
+
+    /// Read-only probe for a known workspace folder:
+    /// - Returns [`WorkspaceLookup::Unavailable`] (and evicts any stale cached handle without
+    ///   deleting anything on disk) if `raw_root` is missing, moved, or invalid.
+    /// - Returns [`WorkspaceLookup::Uninitialized`] without creating files if `store.db` does not
+    ///   exist yet.
+    /// - Lazily opens and caches the existing `store.db` otherwise.
+    pub async fn lookup(&self, raw_root: &Path) -> Result<WorkspaceLookup, DaemonError> {
+        let Ok(workspace) = validate_workspace_dir(raw_root).await else {
+            self.evict_key(raw_root).await;
+            return Ok(WorkspaceLookup::Unavailable);
+        };
+
+        if !store_db_is_regular_file(&workspace).await {
+            self.evict_key(&workspace.workspace_root).await;
+            return Ok(WorkspaceLookup::Uninitialized(workspace));
+        }
+
+        let store = self.open_validated(workspace, false).await?;
+        Ok(WorkspaceLookup::Open(store))
+    }
+
+    async fn open_validated(
+        &self,
+        workspace: WorkspacePaths,
+        update_git_exclude: bool,
+    ) -> Result<Arc<WorkspaceStore>, DaemonError> {
+        {
+            let cache = self.stores.read().await;
+            if let Some(existing) = cache.get(&workspace.workspace_root)
+                && store_db_is_regular_file(&workspace).await
+            {
+                return Ok(Arc::clone(existing));
+            }
+        }
+
+        let _guard = self.open_gate.lock().await;
+        {
+            let cache = self.stores.read().await;
+            if let Some(existing) = cache.get(&workspace.workspace_root) {
+                if store_db_is_regular_file(&workspace).await {
+                    return Ok(Arc::clone(existing));
+                }
+                drop(cache);
+                self.evict_key(&workspace.workspace_root).await;
+            }
+        }
+
+        if update_git_exclude {
+            ensure_workspace_git_exclude(&workspace.workspace_root).await?;
+        }
+
+        let lock_dir = workspace.root.clone();
+        let dir_lock = tokio::task::spawn_blocking(move || acquire_dir_lock(&lock_dir))
+            .await
+            .map_err(|err| {
+                DaemonError::Internal(format!("workspace directory lock task failed: {err}"))
+            })??;
+
+        let db = match WorkspaceDb::connect(&workspace.store_db).await {
+            Ok(db) => db,
+            Err(err) => {
+                dir_lock.release();
+                return Err(err);
+            }
+        };
+
+        let asset_store = Arc::new(PersistingAssetStore::new(&workspace.assets, db.clone()));
+        let worktree_driver: Arc<dyn WorktreeDriver> = Arc::new(
+            GitWorktreeDriver::with_repo_locks(
+                db.pool().clone(),
+                Arc::clone(&asset_store) as Arc<dyn AssetStore>,
+                Arc::clone(&self.repo_locks),
+            ),
+        );
+
+        if let Err(err) = worktree_driver.prune_expired_leases().await {
+            db.pool().close().await;
+            dir_lock.release();
+            return Err(DaemonError::Contract(err));
+        }
+
+        let store = Arc::new(WorkspaceStore {
+            paths: workspace.clone(),
+            db,
+            asset_store,
+            worktree_driver,
+            dir_lock,
+        });
+        self.stores
+            .write()
+            .await
+            .insert(workspace.workspace_root, Arc::clone(&store));
+        Ok(store)
+    }
+
+    /// Returns snapshots of all currently cached stores whose `store.db` is still present on disk.
+    pub async fn open_stores_snapshot(&self) -> Vec<Arc<WorkspaceStore>> {
+        let candidates: Vec<Arc<WorkspaceStore>> = {
+            let cache = self.stores.read().await;
+            cache.values().cloned().collect()
+        };
+        let mut live = Vec::with_capacity(candidates.len());
+        for store in candidates {
+            if store_db_is_regular_file(&store.paths).await {
+                live.push(store);
+            } else {
+                self.evict_key(&store.paths.workspace_root).await;
+            }
+        }
+        live
+    }
+
+    /// Resolves a content-addressed asset blob and its optional persisted metadata across cached
+    /// stores and the workspace list in `daemon_db`, opening existing workspace stores lazily.
+    pub async fn resolve_asset(
+        &self,
+        daemon_db: &DaemonDb,
+        hash: &Blake3Hash,
+    ) -> Result<(PathBuf, Option<AssetHandle>), DaemonError> {
+        let valid_hash = validate_blake3_hash(hash)?;
+        let not_found = || {
+            DaemonError::Contract(ContractError::Cas(format!(
+                "asset blob not found: {valid_hash}"
+            )))
+        };
+
+        let mut checked = BTreeSet::new();
+        for store in self.open_stores_snapshot().await {
+            let root = store.paths.workspace_root.clone();
+            if let Some(blob_path) = lookup_blob_in_workspace(&root, hash).await {
+                let metadata = store.db.get_asset_metadata(hash).await?;
+                return Ok((blob_path, metadata));
+            }
+            checked.insert(root);
+        }
+
+        for entry in daemon_db
+            .list_workspaces()
+            .await
+            .map_err(|err| DaemonError::Database(err.to_string()))?
+        {
+            let Ok(workspace) = validate_workspace_dir(&entry.root_path).await else {
+                continue;
+            };
+            if !checked.insert(workspace.workspace_root.clone()) {
+                continue;
+            }
+            if let Some(blob_path) =
+                lookup_blob_in_workspace(&workspace.workspace_root, hash).await
+            {
+                let metadata = match self.lookup(&workspace.workspace_root).await? {
+                    WorkspaceLookup::Open(store) => store.db.get_asset_metadata(hash).await?,
+                    WorkspaceLookup::Unavailable | WorkspaceLookup::Uninitialized(_) => None,
+                };
+                return Ok((blob_path, metadata));
+            }
+        }
+
+        Err(not_found())
+    }
+
+    /// Closes every cached workspace SQLite pool and releases every workspace directory lock.
+    pub async fn close_all(&self) {
+        let drained: Vec<Arc<WorkspaceStore>> = {
+            let mut cache = self.stores.write().await;
+            std::mem::take(&mut *cache).into_values().collect()
+        };
+        for store in drained {
+            store.close().await;
+        }
+    }
+}

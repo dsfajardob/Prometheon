@@ -23,9 +23,11 @@ use crate::error::DaemonError;
 
 const DB_FILENAME: &str = "state.db";
 const DEFAULT_MAX_CONNECTIONS: u32 = 8;
+const WORKSPACE_MAX_CONNECTIONS: u32 = 4;
 const BUSY_TIMEOUT_SECS: u64 = 5;
 const MIGRATION_0002_PROJECTS_AGENTS: &str = include_str!("../migrations/0002_projects_agents.sql");
 const MIGRATION_0003_SESSIONS_TURNS: &str = include_str!("../migrations/0003_sessions_turns.sql");
+const MIGRATION_0004_WORKSPACE_STORE: &str = include_str!("../migrations/0004_workspace_store.sql");
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -142,34 +144,35 @@ pub fn asset_kind_from_str(raw: &str) -> Result<AssetKind, DaemonError> {
     }
 }
 
-/// SQLite WAL persistence adapter rooted at `{data_dir}/state.db`.
+async fn connect_wal_pool(db_path: &Path, max_connections: u32) -> Result<SqlitePool, DaemonError> {
+    let options = SqliteConnectOptions::new()
+        .filename(db_path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .foreign_keys(true)
+        .busy_timeout(Duration::from_secs(BUSY_TIMEOUT_SECS));
+
+    Ok(SqlitePoolOptions::new()
+        .max_connections(max_connections)
+        .connect_with(options)
+        .await?)
+}
+
+/// App-level SQLite WAL index rooted at `{data_dir}/state.db`, holding only the list of known
+/// workspaces and the indexes of flow and global agent definitions.
 #[derive(Clone, Debug)]
 pub struct DaemonDb {
     pool: SqlitePool,
 }
 
 impl DaemonDb {
-    /// Opens (or creates) `{data_dir}/state.db` in WAL mode with `synchronous = NORMAL` and
-    /// `foreign_keys = ON`, and runs idempotent SPEC-001 schema migrations.
+    /// Opens (or creates) `{data_dir}/state.db` in WAL mode and runs idempotent app-level schema
+    /// migrations (`flows`, `workspaces`, global `agent_profiles`, `agent_ui_metadata`).
     pub async fn connect(data_dir: &Path) -> Result<Self, DaemonError> {
         tokio::fs::create_dir_all(data_dir).await?;
-        let db_path = data_dir.join(DB_FILENAME);
-
-        let options = SqliteConnectOptions::new()
-            .filename(&db_path)
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
-            .foreign_keys(true)
-            .busy_timeout(Duration::from_secs(BUSY_TIMEOUT_SECS));
-
-        let pool = SqlitePoolOptions::new()
-            .max_connections(DEFAULT_MAX_CONNECTIONS)
-            .connect_with(options)
-            .await?;
-
-        run_migrations(&pool).await?;
-
+        let pool = connect_wal_pool(&data_dir.join(DB_FILENAME), DEFAULT_MAX_CONNECTIONS).await?;
+        run_daemon_migrations(&pool).await?;
         Ok(Self { pool })
     }
 
@@ -255,6 +258,33 @@ impl DaemonDb {
             .execute(&self.pool)
             .await?;
         Ok(result.rows_affected() > 0)
+    }
+}
+
+/// Per-workspace SQLite WAL store rooted at `<workspace>/.prometheon/store.db`
+/// (`WorkspacePaths::store_db`), holding sessions, turns, cards, runs, node runs, assets,
+/// worktree leases, specs, and project instructions.
+#[derive(Clone, Debug)]
+pub struct WorkspaceDb {
+    pool: SqlitePool,
+}
+
+impl WorkspaceDb {
+    /// Opens (or creates) `<workspace>/.prometheon/store.db` in WAL mode and runs idempotent
+    /// workspace store schema migrations.
+    pub async fn connect(store_db_path: &Path) -> Result<Self, DaemonError> {
+        if let Some(parent) = store_db_path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let pool = connect_wal_pool(store_db_path, WORKSPACE_MAX_CONNECTIONS).await?;
+        run_workspace_migrations(&pool).await?;
+        Ok(Self { pool })
+    }
+
+    /// Returns a reference to the underlying `SqlitePool`.
+    #[must_use]
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
     }
 
     /// Inserts a new run snapshot row and initializes `Pending` rows in `node_runs` for all nodes.
@@ -458,7 +488,7 @@ impl DaemonDb {
         Ok(Some(RunDetailsResponse { summary, nodes }))
     }
 
-    /// Returns `true` if a run record with `run_id` exists in SQLite.
+    /// Returns `true` if a run record with `run_id` exists in this workspace store.
     pub async fn run_exists(&self, run_id: &RunId) -> Result<bool, DaemonError> {
         let row = sqlx::query("SELECT 1 AS present FROM runs WHERE id = ?1 LIMIT 1")
             .bind(run_id.as_str())
@@ -511,7 +541,7 @@ impl DaemonDb {
     }
 }
 
-async fn run_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
+async fn run_daemon_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS flows (
             id TEXT PRIMARY KEY,
@@ -526,61 +556,6 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
     .execute(pool)
     .await?;
 
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS runs (
-            id TEXT PRIMARY KEY,
-            flow_id TEXT NOT NULL,
-            flow_snapshot_json TEXT NOT NULL,
-            status TEXT NOT NULL,
-            started_at_ms INTEGER NOT NULL,
-            finished_at_ms INTEGER,
-            input_tokens INTEGER NOT NULL DEFAULT 0,
-            output_tokens INTEGER NOT NULL DEFAULT 0,
-            error TEXT
-        )",
-    )
-    .execute(pool)
-    .await?;
-
-    sqlx::query("CREATE INDEX IF NOT EXISTS idx_runs_flow_id ON runs (flow_id)")
-        .execute(pool)
-        .await?;
-
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS node_runs (
-            run_id TEXT NOT NULL,
-            node_id TEXT NOT NULL,
-            status TEXT NOT NULL,
-            iteration INTEGER NOT NULL,
-            input_tokens INTEGER NOT NULL DEFAULT 0,
-            output_tokens INTEGER NOT NULL DEFAULT 0,
-            quota_json TEXT NOT NULL,
-            break_reason_json TEXT,
-            outputs_json TEXT NOT NULL,
-            log_asset_json TEXT,
-            error TEXT,
-            PRIMARY KEY (run_id, node_id)
-        )",
-    )
-    .execute(pool)
-    .await?;
-
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS assets (
-            hash TEXT PRIMARY KEY,
-            kind TEXT NOT NULL,
-            mime TEXT NOT NULL,
-            size_bytes INTEGER NOT NULL,
-            filename TEXT NOT NULL,
-            producer_node TEXT NOT NULL,
-            created_at_ms INTEGER NOT NULL
-        )",
-    )
-    .execute(pool)
-    .await?;
-
-    init_worktree_leases_schema(pool).await?;
-
     sqlx::raw_sql(MIGRATION_0002_PROJECTS_AGENTS)
         .execute(pool)
         .await?;
@@ -588,6 +563,16 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
     sqlx::raw_sql(MIGRATION_0003_SESSIONS_TURNS)
         .execute(pool)
         .await?;
+
+    Ok(())
+}
+
+async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
+    sqlx::raw_sql(MIGRATION_0004_WORKSPACE_STORE)
+        .execute(pool)
+        .await?;
+
+    init_worktree_leases_schema(pool).await?;
 
     Ok(())
 }
@@ -690,20 +675,20 @@ fn row_to_asset_handle(row: &SqliteRow) -> Result<AssetHandle, DaemonError> {
 }
 
 /// Thin [`AssetStore`] wrapper around [`FsAssetStore`] that persists sealed asset metadata rows
-/// into the SQLite `assets` table whenever `put_file` or `put_bytes` stores a blob.
+/// into the workspace SQLite `assets` table whenever `put_file` or `put_bytes` stores a blob.
 #[derive(Clone, Debug)]
 pub struct PersistingAssetStore {
     inner: FsAssetStore,
-    db: DaemonDb,
+    db: WorkspaceDb,
 }
 
 impl PersistingAssetStore {
-    /// Creates a new [`PersistingAssetStore`] storing blobs under `{data_dir}/cas` and recording
-    /// metadata rows in `db`.
+    /// Creates a new [`PersistingAssetStore`] storing blobs under `assets_dir`
+    /// (`<workspace>/.prometheon/assets`) and recording metadata rows in the workspace `db`.
     #[must_use]
-    pub fn new(data_dir: impl AsRef<Path>, db: DaemonDb) -> Self {
+    pub fn new(assets_dir: impl AsRef<Path>, db: WorkspaceDb) -> Self {
         Self {
-            inner: FsAssetStore::new(data_dir),
+            inner: FsAssetStore::new(assets_dir),
             db,
         }
     }
@@ -766,7 +751,9 @@ impl AssetStore for PersistingAssetStore {
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::{FlowNode, NodeKind, NodePosition, default_ports_for_kind};
+    use flow_contracts::{
+        FlowNode, NodeKind, NodePosition, WorkspacePaths, default_ports_for_kind,
+    };
     use tempfile::TempDir;
 
     use super::*;
@@ -816,13 +803,21 @@ mod tests {
     #[tokio::test]
     async fn wal_schema_and_persisting_asset_store_work() -> Result<(), Box<dyn std::error::Error>>
     {
-        let tmp = TempDir::new()?;
-        let db = DaemonDb::connect(tmp.path()).await?;
+        let data_tmp = TempDir::new()?;
+        let ws_tmp = TempDir::new()?;
+        let db = DaemonDb::connect(data_tmp.path()).await?;
+        let ws_paths = WorkspacePaths::of(ws_tmp.path());
+        let ws_db = WorkspaceDb::connect(&ws_paths.store_db).await?;
 
         let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
             .fetch_one(db.pool())
             .await?;
         assert_eq!(journal_mode.to_lowercase(), "wal");
+
+        let ws_journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(ws_db.pool())
+            .await?;
+        assert_eq!(ws_journal_mode.to_lowercase(), "wal");
 
         let (inputs, outputs) = default_ports_for_kind(&NodeKind::Input {
             value: FlowValue::Text("hello".to_owned()),
@@ -851,7 +846,7 @@ mod tests {
         assert_eq!(db.list_flows().await?.len(), 1);
         assert_eq!(db.get_flow(&graph.id).await?, Some(graph.clone()));
 
-        let store = PersistingAssetStore::new(tmp.path(), db.clone());
+        let store = PersistingAssetStore::new(&ws_paths.assets, ws_db.clone());
         let handle = store
             .put_bytes(
                 b"hello cas",
@@ -861,7 +856,7 @@ mod tests {
                 &NodeId::from("in_1"),
             )
             .await?;
-        let fetched = db.get_asset_metadata(&handle.hash).await?;
+        let fetched = ws_db.get_asset_metadata(&handle.hash).await?;
         assert_eq!(fetched, Some(handle));
 
         Ok(())

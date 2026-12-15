@@ -332,9 +332,10 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     }
     let asset = daemon
         .state()
-        .run_manager
-        .asset_store_for_workspace(&project_dir)
+        .workspaces
+        .open(&project_dir)
         .await?
+        .asset_store()
         .put_bytes(
             b"ok",
             "a.txt",
