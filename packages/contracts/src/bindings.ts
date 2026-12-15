@@ -1348,9 +1348,16 @@ export type SessionEvent = { type: "session_started"; flow_id: FlowId;
  *  The session runs this copy, so editing the flow later does not change it.
  */
 flow_hash: Blake3Hash; project_id?: ProjectId | null; 
-/**  The settings in force: the flow's, with the project's and the session's changes. */
+/**
+ *  The settings in force: the flow's, with the project's and the session's changes.
+ *  Every field is filled in, so a replay never depends on a default that code may
+ *  change later.
+ */
 settings: FlowSettings } | 
-/**  The user changed how the session runs (for example which gates resolve by themselves). */
+/**
+ *  The user changed how the session runs (for example which gates resolve by themselves).
+ *  `settings` replaces the earlier ones in full and has every field filled in.
+ */
 { type: "settings_changed"; settings: FlowSettings; by: Actor } | { type: "session_paused"; reason: PauseReason } | { type: "session_resumed"; by: Actor } | { type: "session_finished"; status: SessionStatus } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
 /**  A turn started running its step's part of the flow graph. */
 { type: "step_run_started"; turn_id: TurnId; run_id: RunId } | { type: "step_run_finished"; turn_id: TurnId; run_id: RunId; status: RunStatus } | { type: "run_cut"; run_id: RunId; node_id?: NodeId | null; reason: CutRunReason } | { type: "output_submitted"; turn_id: TurnId; node_id: NodeId; output_name: string; kind: OutputKind; value: FlowValue } | { type: "output_checked"; turn_id: TurnId; node_id: NodeId; result: OutputCheckResult } | { type: "gate_opened"; gate_id: GateId; kind: GateKind; turn_id?: TurnId | null; card_id?: CardId | null; 

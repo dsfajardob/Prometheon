@@ -273,9 +273,12 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_id: Option<ProjectId>,
         /// The settings in force: the flow's, with the project's and the session's changes.
+        /// Every field is filled in, so a replay never depends on a default that code may
+        /// change later.
         settings: FlowSettings,
     },
     /// The user changed how the session runs (for example which gates resolve by themselves).
+    /// `settings` replaces the earlier ones in full and has every field filled in.
     SettingsChanged {
         settings: FlowSettings,
         by: Actor,
