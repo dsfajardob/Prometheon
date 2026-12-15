@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -7,14 +7,15 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AssetHandle, AssetKind, AssetStore, ContractError, ContractResult, FlowValue, GitSnapshot,
-    HarnessAdapter, HarnessRequest, NodeExecutionRequest, NodeExecutionResult, NodeExecutor,
-    NodeId, NodeKind, PortId, QuotaStatus, RawLogChunk, RunEvent, RunEventSink, RunId,
-    TokenUsage, WorktreeDriver, ports, traits::NodeExecutionFailure,
+    AssetHandle, AssetKind, AssetStore, ContractError, ContractResult, EnvChanges, FlowValue,
+    GitSnapshot, HarnessAdapter, HarnessCommandLine, HarnessRequest, NodeExecutionRequest,
+    NodeExecutionResult, NodeExecutor, NodeId, NodeKind, PortId, QuotaStatus, RawLogChunk,
+    RunEvent, RunEventSink, RunId, TokenUsage, WorktreeDriver, ports, traits::NodeExecutionFailure,
 };
 use tokio::sync::mpsc;
 
 use super::LeaseTrackingWorktreeDriver;
+use crate::project_rules::render_agent_main_prompt;
 
 /// [`NodeExecutor`] for CLI harness-backed `Agent` (`NodeKind::Harness`) nodes.
 pub struct AgentExecutor {
@@ -201,19 +202,28 @@ impl NodeExecutor for AgentExecutor {
             }
         });
 
+        let command_line = build_node_command_line(
+            &req.run_id,
+            &node_id,
+            iteration,
+            &workdir,
+            &req.inputs,
+            cli_bin,
+            &args_template,
+            &prompt_template,
+        );
+
         let harness_req = HarnessRequest {
             run_id: req.run_id.clone(),
             node_id: node_id.clone(),
             iteration,
-            cli_bin,
-            args_template,
-            prompt_template,
+            command_line,
             output_globs,
             workdir,
             scratch_dir,
             log_file: log_file.clone(),
             inputs: req.inputs.clone(),
-            env_overrides: BTreeMap::new(),
+            tool_access: None,
         };
 
         let exec_result = self
@@ -471,5 +481,90 @@ pub(crate) fn classify_captured_file(path: &Path) -> (AssetKind, &'static str) {
         Some("txt" | "md") => (AssetKind::Text, "text/plain"),
         Some("log") => (AssetKind::Log, "text/plain"),
         Some(_) | None => (AssetKind::Binary, "application/octet-stream"),
+    }
+}
+
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+fn build_node_command_line(
+    run_id: &RunId,
+    node_id: &NodeId,
+    iteration: u32,
+    workdir: &Path,
+    inputs: &BTreeMap<PortId, FlowValue>,
+    cli_bin: String,
+    args_template: &[String],
+    prompt_template: &str,
+) -> HarnessCommandLine {
+    let mut vars: HashMap<&str, String> = HashMap::new();
+
+    for (port_id, value) in inputs {
+        match value {
+            FlowValue::Text(text) => {
+                vars.insert(port_id.as_str(), text.clone());
+            }
+            FlowValue::Json(_)
+            | FlowValue::Asset(_)
+            | FlowValue::Workspace(_)
+            | FlowValue::Skip => {}
+        }
+    }
+
+    vars.insert("iteration", iteration.to_string());
+    vars.insert("workdir", workdir.to_string_lossy().into_owned());
+    vars.insert("node_id", node_id.as_str().to_owned());
+    vars.insert("run_id", run_id.as_str().to_owned());
+
+    let rendered_prompt = render_agent_main_prompt(prompt_template, &vars);
+    if !rendered_prompt.is_empty() || !vars.contains_key("prompt") {
+        vars.insert("prompt", rendered_prompt);
+    }
+
+    let args = args_template
+        .iter()
+        .map(|arg| render_agent_main_prompt(arg, &vars))
+        .collect();
+
+    HarnessCommandLine {
+        program: cli_bin,
+        args,
+        env: EnvChanges::default(),
+        scratch_files: Vec::new(),
+        stdin: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_command_line_with_expanded_prompt_and_args_templates() {
+        let inputs = BTreeMap::from([
+            (PortId::from("prompt"), FlowValue::Text("Fix auth".to_owned())),
+            (PortId::from("topic"), FlowValue::Text("JWT".to_owned())),
+        ]);
+        let args = [
+            "--prompt".to_owned(),
+            "{{prompt}}".to_owned(),
+            "--edit".to_owned(),
+            "notes-{{node_id}}-{{iteration}}.txt".to_owned(),
+        ];
+        let cmd = build_node_command_line(
+            &RunId::from("run-1"),
+            &NodeId::from("coder"),
+            2,
+            Path::new("/tmp/work"),
+            &inputs,
+            "fake-harness".to_owned(),
+            &args,
+            "Task: {{prompt}} about {{topic}} (iter {{iteration}})",
+        );
+
+        assert_eq!(cmd.program, "fake-harness");
+        assert_eq!(
+            cmd.args,
+            vec!["--prompt", "Task: Fix auth about JWT (iter 2)", "--edit", "notes-coder-2.txt"]
+        );
     }
 }
