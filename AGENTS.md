@@ -9,9 +9,9 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
     - **`Agent`:** Binds to any pre-configured CLI harness or config-backed agent (or `AutoDecision` / `LoopRouter` / `HumanReview` gate), belongs to a visual **Step** container (each Step declaring an editable named & typed output `output_name · OutputKind` and optional `conversation_turns` for multi-turn collaborative conversations), visibly displays its typed **Output** (`Any`, `Code`, `Asset`, `Cards`, `Verdict`, `Text`, `Data`), and connects via **Output Handoff** or **Conversation (Talk-Line)** edges. Session `Board` (Kanban) availability is strictly contract-driven by `OutputContract::Cards` / `OutputKind::Cards` (on any agent, step/turn `output_kind` / `output_spec`, turn outputs, or linked flow)—never hardcoded agent names.
     - **`Loop`:** Packages agents inside a **Step** in a bounded iterative cycle via explicit `LoopBack` edges, where each iteration of the loop is one **Round**.
 - **Pure Code Classes vs. External File Definitions (Agents, Flows & Sessions):**
-  - **Harnesses & Agents:** Every CLI harness (`AntigravityHarness` / `agy` including Nano Banana asset generation, `ClaudeCodeHarness` / `claude`, `CodexHarness` / `codex`, `PiHarness` / `pi`, `OpenCodeHarness` / `opencode`, `HermesHarness` / `hermes`) MUST be a concrete struct/class implementing `CliHarnessBackend`, while user/preset agents are declarative JSON config files (`definitions/agents/*.json` + `{FLOW_DATA_DIR}/agents/<id>.json`) pointing to those harness classes.
+  - **Harnesses & Agents:** Every CLI harness (`AntigravityHarness` / `agy` including Nano Banana asset generation, `ClaudeCodeHarness` / `claude`, `CodexHarness` / `codex`, `PiHarness` / `pi`, `OpenCodeHarness` / `opencode`, `HermesHarness` / `hermes`) MUST be a concrete struct implementing `CliHarnessBackend` (`crates/flow-harnesses/src/classes/`, registered in `DefaultHarnessRegistry`, described by `definitions/harnesses/<id>.json`), while user/preset agents are declarative JSON config files (`definitions/agents/*.json` + `{FLOW_DATA_DIR}/agents/<id>.json`) pointing to those harness classes. Agents that belong to one project live only in that workspace's store. A flow file names its agents by id (`NodeKind::Agent`); the pure binder (`crates/flow-engine/src/agent_binding.rs`) turns them into runnable harness nodes when a run starts, so a flow file never holds a command line.
   - **Flow Engine, Flow & Session Definitions:** Core flow compilation, `Start`/`End` invariants, turn/round grouping, and cycle execution MUST live in pure code classes (`TurnRoundFlowEngine` implementing `FlowEngineBackend`), while Created Flows (`{FLOW_DATA_DIR}/flows/<id>.json`), Flow Templates (`definitions/flows/*.json` + `{FLOW_DATA_DIR}/flow-templates/<id>.json`), and Session Templates (`definitions/sessions/*.json` + `{FLOW_DATA_DIR}/session-templates/<id>.json`) are declarative JSON definitions.
-  - **Versioned Definitions Bundle & Schema-Validated Import/Export:** Versioned defaults in `definitions/{agents,flows,sessions}/*.json` are validated and synced to the offline bundle (`packages/domain/src/generatedDefinitions.ts`) via `scripts/sync-definitions.mjs` and loaded at runtime by `flow-daemon` (`FLOW_DEFINITIONS_DIR` / embedded fallback) and `DefinitionRegistry` (`@prometheon/domain`) alongside `{FLOW_DATA_DIR}/{agents,flows,flow-templates,session-templates}/*.json`. Both Rust (`flow-daemon`) and TypeScript (`DefinitionRegistry`) enforce schema-validated JSON import/export (schema version, safe IDs, `harness_class` / `engine_class` alignment, visual-only `End` checks, and zero-credential secret scanning).
+  - **Versioned Definitions Bundle & Schema-Validated Import/Export:** Versioned defaults in `definitions/{agents,flows,harnesses,sessions}/*.json` are validated and synced to the offline bundle (`packages/domain/src/generatedDefinitions.ts`) via `scripts/sync-definitions.mjs` and loaded at runtime by `flow-daemon` (`FLOW_DEFINITIONS_DIR` / embedded fallback) alongside `{FLOW_DATA_DIR}/{agents,flows,flow-templates,session-templates}/*.json`. The UI reads agents, flows and templates from the daemon; their bundled copies are read only when no daemon client exists (tests). After editing a shipped flow run `node scripts/sync-definitions.mjs` and `node scripts/export-compiled-flows.mjs`: the golden files in `tests/fixtures/compiled-flows/` pin what each shipped flow compiles to. Both Rust (`flow-daemon`) and TypeScript (`DefinitionRegistry`) enforce schema-validated JSON import/export (schema version, safe IDs, `harness_class` / `engine_class` alignment, visual-only `End` checks, and zero-credential secret scanning).
 - **Bounded Cycles:** Every cycle MUST declare a `LoopPolicy` that breaks deterministically on **ExecutionContext** signals: **data predicates**, **iteration caps (`NonZeroU32`)**, **wall-clock timeouts**, **token budgets**, or **CLI subscription quota warnings/exhaustion**.
 - **Target Platforms:** **macOS** (primary), **Windows**, **Linux**, and modern **Desktop Web Browsers**.
 
@@ -19,12 +19,12 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
 
 ## 2. Technology Stack (Keep It Simple & Strictly Typed)
 - **Desktop Shell:** **Tauri v2** (thin native WebView wrapper — zero orchestration logic in Tauri IPC so Web and Desktop stay 100% identical).
-- **Orchestration Daemon (`crates/`):** **Rust** (`tokio`, `axum` HTTP + WebSockets, `petgraph` SCC + flow scheduler, `portable-pty` + `vt100` + `agent-client-protocol`, `sqlx` SQLite WAL, `blake3` + `reflink-copy` CAS).
+- **Orchestration Daemon (`crates/`):** **Rust** (`tokio`, `axum` HTTP + WebSockets, `petgraph` SCC + flow scheduler, `sqlx` SQLite WAL, `blake3` + `reflink-copy` CAS). CLI harnesses run as plain child processes in their own process group; there is no PTY layer yet.
 - **End-to-End Type Bridge:** **`specta` (v2 / `specta-typescript`)** — Rust structs, branded Newtype IDs, and tagged enums auto-generate all TypeScript contracts. Never hand-write duplicate wire types.
 - **TypeScript Toolchain:** **TypeScript 7 (`typescript@^7.1`, native Go compiler)** using parallel `tsc --build --checkers 4` + **`oxlint` with `oxlint-tsgolint@7`** (`oxlint --type-aware`) for Go-powered type-aware linting.
 - **Frontend (`packages/`):** **React 19**, **Vite 7**, **`@xyflow/react` (v12)**, **Zustand**, **Tailwind CSS v4**, **`shadcn/ui` (`@prometheon/ui` / `components.json`)**, and the **OKLCH Dual-Theme Design System ([`DESIGN.md`](DESIGN.md))**.
-- **Asset Viewers (Inspector-only):** `@xterm/xterm`, CodeMirror 6, React Three Fiber, HTML5 Range media.
-- **Coded Agent Workers:** Local **Bun** (TypeScript) and **`uv`** (Python) JSON-RPC worker processes.
+- **Asset Viewers (Inspector-only):** `@xterm/xterm` and HTML5 media today; CodeMirror 6 and React Three Fiber are not installed yet (add them with the task that first needs them).
+- **Coded Agent Workers (not built yet):** Local **Bun** (TypeScript) and **`uv`** (Python) JSON-RPC worker processes.
 
 ---
 
@@ -32,10 +32,12 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
 1. **Zero Credentials in App:**
    - **NEVER** build API key inputs, secret vaults, OAuth token stores, `.env` LLM key loaders, or billing proxies.
    - CLI harnesses run directly as the local OS user to inherit active terminal sessions, user subscriptions, SSH agents, and OS keyrings.
+   - **A secret is refused wherever an agent or a flow is written** (create, update, import, duplicate, file load): a key-shaped value, or a key variable with a value assigned, answers 422 with the field named. The bare NAME of an environment variable is allowed (`env_names`).
+   - **User text is never a CLI option:** a prompt goes after `--`, inside `--flag=value` or on stdin, and a model or effort id that starts with `-` or contains whitespace is refused. Every flag a harness class passes is confirmed against that CLI's own help (`checked_versions` in its descriptor; empty means unconfirmed).
 2. **Docker Is BANNED:**
    - Containers break host TTY/ConPTY session inheritance, keychain access, and local CLI subscriptions.
 3. **Host-Native Isolation:**
-   - **Git Worktrees:** Every parallel Flow branch—and every parallel development agent—runs inside an isolated `git worktree`. Loop iterations commit sequential snapshots to hidden refs (`refs/flows/<run_id>/<node_id>/iter_<n>`) for zero-copy rollback on quota/time breaks.
+   - **Git Worktrees:** Every parallel Flow branch—and every parallel development agent—runs inside an isolated `git worktree`. Loop iterations commit sequential snapshots to hidden refs (`refs/flows/<run_id>/<node_id>/iter_<n>`) for zero-copy rollback on quota/time breaks. A run never checks out or merges into the user's branches: parallel branches meet by a merge at fan-in (a conflict fails that node), and on success the run publishes its work as a new branch `prometheon/run-<8 hex>[/<node>]`, listed as `result_branches` on the run. A workspace that is not a Git repository runs its nodes one after another in the folder itself.
    - **Instance Isolation:** The daemon MUST always honor `--data-dir <PATH>` (`FLOW_DATA_DIR`) and `--port <PORT>` (including `127.0.0.1:0` ephemeral ports). Never hardcode global paths or fixed ports.
    - **Process Tree Cleanup:** Use Unix process groups (`setpgid`) on macOS/Linux and **Windows Job Objects** (`KILL_ON_JOB_CLOSE`) on Windows.
 4. **Work Lives in the Workspace (Prometheon Manages No Code, Assets or Outputs):**
@@ -43,6 +45,7 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
    - `FLOW_DATA_DIR` holds only app-level config: agent, flow, harness and session-template definition files, app settings and the list of known workspaces. Never write code, assets, outputs, logs or records there. The one exception is an index for screens that span workspaces, which must be rebuildable from the workspaces alone.
    - Paths inside a workspace come only from `WorkspacePaths` (`crates/flow-contracts/src/workspace.rs`). `.prometheon/` is kept out of the user's Git status through `.git/info/exclude`; never edit the user's `.gitignore` for it.
    - A run or a session always has a workspace folder. Never fall back to the daemon's current directory.
+   - Each workspace has one store (`<workspace>/.prometheon/store.db`). A read opens it read-only and takes no lock; only a write takes the folder lock, upgrades the schema and marks runs that a stopped daemon left behind as failed. Events are committed to the store before they are broadcast. A GET never changes state and never starts a process.
 
 ---
 
@@ -52,7 +55,7 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
    - Rust engine/contract crates enforce `#![forbid(unsafe_code)]` and `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::wildcard_enum_match_arm)]`.
    - TypeScript enforces `strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true`, `isolatedDeclarations: true`, exhaustive `satisfies never` switches, and **zero `any` or unsafe `as` casts**.
 2. **Interfaces & Traits First:**
-   - Define boundaries in `crates/flow-contracts` (`CliHarnessBackend`, `HarnessAdapter`, `AssetStore`, `WorktreeDriver`, `NodeExecutor`, `LoopPolicy`) and `packages/contracts` (`NodePlugin`, `InspectorPlugin`, `PortSchema`) before writing implementations.
+   - Define boundaries in `crates/flow-contracts` (the traits `CliHarnessBackend`, `HarnessRegistry`, `HarnessAdapter`, `FlowEngineBackend`, `NodeExecutor`, `EventStore`, `AssetStore`, `WorktreeDriver`; `LoopPolicy` is plain data read by the pure `evaluate_loop_break()`) and `packages/contracts` (`NodePlugin`, `InspectorPlugin`, `HarnessScreenPlugin`, `SessionViewPlugin`, `OutputRendererPlugin`, `PortSchema`) before writing implementations.
    - Evolve existing Specta wire structs non-destructively using `#[serde(default, skip_serializing_if = "Option::is_none")] pub field: Option<T>` so generated TypeScript types stay backward-compatible under `exactOptionalPropertyTypes: true`.
 3. **Functional Core, Imperative Shell:**
    - Graph SCC cycle validation, port typechecking, `evaluate_loop_break()`, topological scheduling decisions, and stream parsers MUST be **pure functions** over immutable data.
@@ -75,27 +78,29 @@ Cross-platform desktop and web orchestrator for CLI-based LLM harnesses (`agy`, 
 ├── definitions/              # Versioned external JSON definitions (synced + runtime-loaded)
 │   ├── agents/               # Built-in raw CLI & role agent config JSONs (*.json)
 │   ├── flows/                # Built-in FlowConfigFile template JSONs (*.json)
+│   ├── harnesses/            # One descriptor per CLI harness: models, efforts, commands, checked versions (*.json)
 │   └── sessions/             # Built-in SessionTemplateConfigFile JSONs (*.json)
 ├── scripts/
-│   ├── orchestration/        # Task briefs, worktrees, sub-agent dispatch and the verification gate
+│   ├── orchestration/        # Task briefs, worktrees, sub-agent dispatch, the verification gate and isolated UI captures
 │   ├── sync-definitions.mjs  # Validates definitions/*.json & generates offline TS bundle
+│   ├── export-compiled-flows.mjs # Refreshes tests/fixtures/compiled-flows after a shipped flow changes
 │   └── verify-types.mjs      # Verifies Specta TypeScript contract parity
 ├── crates/
 │   ├── flow-contracts/       # Branded IDs, FlowValue, LoopPolicy, CliHarnessBackend + specta
-│   ├── flow-engine/          # Pure functional graph typechecker, SCC loop & DAG scheduler
-│   ├── flow-harnesses/       # Concrete CLI harness classes, adapters + token/quota parsers
+│   ├── flow-engine/          # Pure functional graph typechecker, agent binder, SCC loop & DAG scheduler
+│   ├── flow-harnesses/       # Concrete CLI harness classes (src/classes/), DefaultHarnessRegistry, runner + token/quota parsers
 │   ├── flow-git-cas/         # Git worktree driver (iter_N refs) + BLAKE3/reflink CAS
-│   ├── flow-daemon/          # Axum HTTP/WS server, definitions/FLOW_DATA_DIR JSON store & SQLite (moving to per-workspace stores)
+│   ├── flow-daemon/          # Axum HTTP/WS server, definition files in FLOW_DATA_DIR, the app's state.db & one SQLite store per workspace
 │   └── flow-tauri/           # Thin Tauri v2 desktop wrapper booting flow-daemon
 ├── packages/
 │   ├── contracts/            # specta-generated TS types + UI plugin interfaces
-│   ├── domain/               # Harness classes, DefinitionRegistry, generatedDefinitions & Zustand stores
+│   ├── domain/               # Daemon API clients, DefinitionRegistry, generatedDefinitions (bundle for tests) & Zustand stores
 │   ├── ui/                   # Reusable stateless UI primitives & folder picker modal
-│   ├── canvas/               # Home, 9-view Sessions, Flows directory/turn-graph & Workspaces
-│   ├── nodes/                # [Input, Agent, Loop] node plugins + AgentCard & InsideAgentEditor
-│   └── inspectors/           # Lazy-loaded terminal, 3D, video, and diff drawers
+│   ├── canvas/               # Home, 9-view Sessions, Flows directory/turn-graph, Workspaces & per-harness screens (src/harness/)
+│   ├── nodes/                # [Start, Input, Agent, Loop, End] node plugins + AgentCard & InsideAgentEditor
+│   └── inspectors/           # Lazy-loaded log terminal, asset/diff panels and typed output renderers
 └── tests/
-    └── fixtures/             # Deterministic fake CLI scripts (tokens, 429 quotas, assets)
+    └── fixtures/             # Deterministic fake CLI scripts (tokens, 429 quotas, assets) & compiled-flow golden files
 ```
 
 ---
