@@ -207,7 +207,6 @@ export function ProjectWorkspaceView(
             projectId={project.id}
             projectName={project.name}
             agents={agents}
-            providers={providers}
             loadingProviders={loadingProviders}
             loadingAgents={loadingAgents}
             errorMessage={agentErrorMessage}

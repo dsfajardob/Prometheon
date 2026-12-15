@@ -399,17 +399,6 @@ pub struct HarnessCommandSpec {
     pub output_parser: Option<String>,
 }
 
-/// Superseded by `HarnessDescriptor` (`harness.rs`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct HarnessClassDescriptor {
-    pub provider: HarnessId,
-    pub class_name: String,
-    pub display_name: String,
-    pub binary_name: String,
-    pub capabilities: Vec<String>,
-    pub commands: Vec<HarnessCommandSpec>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AgentConfigFile {
     pub schema_version: u32,

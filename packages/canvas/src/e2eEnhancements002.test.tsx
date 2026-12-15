@@ -32,9 +32,9 @@ import type {
   FlowSummary,
   FlowTemplate,
   FlowTemplateId,
-  HarnessClassDescriptor,
   HarnessCommandReport,
   HarnessId,
+  HarnessOverview,
   Project,
   ProjectFlowView,
   ProjectId,
@@ -716,8 +716,17 @@ function createE2EClientsBundle(): E2EClientsBundle {
     });
 
   const harnessClient: HarnessConfigApiClient = {
-    listHarnesses: async (): Promise<HarnessClassDescriptor[]> =>
-      listCliHarnessClasses().map((h) => h.toDescriptor()),
+    listHarnesses: async (): Promise<HarnessOverview[]> =>
+      listCliHarnessClasses().map((h) => ({
+        descriptor: h.toDescriptor(),
+        detection: {
+          harness_id: h.provider,
+          installed: true,
+          version: '1.0.0',
+          resolved_path: `/usr/local/bin/${h.binaryName}`,
+          login: 'unknown',
+        },
+      })),
     seedDefaultAgents: async (): Promise<AgentProfile[]> => [...agents],
     getAgentConfigFile: async (
       agentId: AgentId,

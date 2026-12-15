@@ -3,10 +3,9 @@ import type {
   AgentConfigFileDocument,
   AgentProfile,
   CreateAgentProfileRequest,
-  DetectedProvider,
-  HarnessClassDescriptor,
   HarnessCommandReport,
   HarnessId,
+  HarnessOverview,
   ProjectId,
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
@@ -21,7 +20,7 @@ import { joinClassNames } from './classNames';
 export interface InsideAgentEditorProps {
   readonly agent?: AgentProfile | null | undefined;
   readonly projectId?: ProjectId | null | undefined;
-  readonly providers: readonly DetectedProvider[];
+  readonly harnesses: readonly HarnessOverview[];
   readonly existingAgents: readonly AgentProfile[];
   readonly templateAgents?: readonly AgentProfile[] | undefined;
   readonly serverErrors?: Readonly<Record<string, string>> | undefined;
@@ -38,7 +37,6 @@ export interface InsideAgentEditorProps {
       ) => Promise<HarnessCommandReport>)
     | undefined;
   readonly configDocument?: AgentConfigFileDocument | null | undefined;
-  readonly harnessDescriptors?: readonly HarnessClassDescriptor[] | undefined;
   readonly availableFallbackModels?: readonly string[] | undefined;
   readonly librarySkills?: readonly AgentNamedItem[] | undefined;
   readonly mcpServers?: readonly AgentNamedItem[] | undefined;
@@ -53,7 +51,7 @@ export function InsideAgentEditor(
   const {
     agent,
     projectId,
-    providers,
+    harnesses,
     existingAgents,
     templateAgents,
     serverErrors,
@@ -63,7 +61,6 @@ export function InsideAgentEditor(
     onDelete,
     onExecuteHarnessCommand,
     configDocument,
-    harnessDescriptors,
     availableFallbackModels,
     librarySkills,
     mcpServers,
@@ -85,7 +82,7 @@ export function InsideAgentEditor(
           layout="page"
           initialAgent={agent}
           projectId={projectId}
-          providers={providers}
+          harnesses={harnesses}
           existingAgents={existingAgents}
           templateAgents={templateAgents}
           serverErrors={serverErrors}
@@ -95,7 +92,6 @@ export function InsideAgentEditor(
           onDelete={onDelete}
           onExecuteHarnessCommand={onExecuteHarnessCommand}
           configDocument={configDocument}
-          harnessDescriptors={harnessDescriptors}
           availableFallbackModels={availableFallbackModels}
           librarySkills={librarySkills}
           mcpServers={mcpServers}

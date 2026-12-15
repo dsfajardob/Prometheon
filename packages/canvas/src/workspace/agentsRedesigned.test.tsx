@@ -8,20 +8,51 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
+  AgentConfigFileDocument,
   AgentId,
   AgentProfile,
   CreateAgentProfileRequest,
-  DetectedProvider,
+  FlowGraph,
+  HarnessCommandReport,
+  HarnessId,
+  HarnessOverview,
+  RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import { createStarterAgents, useNavigationStore } from '@prometheon/domain';
+import type { HarnessConfigApiClient } from '@prometheon/domain';
 import {
   AgentsTab,
   resolveProviderFromDescription,
 } from './AgentsTab';
 
-function makeProviders(): readonly DetectedProvider[] {
-  return [
+const EMPTY_CAPABILITIES: HarnessOverview['descriptor']['capabilities'] = {
+  structured_stream: false,
+  system_prompt: false,
+  resume: false,
+  fork: false,
+  reasoning_stream: false,
+  mcp: false,
+  sub_agents: false,
+  plan_windows: false,
+  list_models: false,
+  asset_generation: false,
+};
+
+function makeHarnesses(): readonly HarnessOverview[] {
+  const entries: readonly {
+    readonly id: string;
+    readonly display_name: string;
+    readonly binary_name: string;
+    readonly installed: boolean;
+    readonly version: string | null;
+    readonly resolved_path: string | null;
+    readonly models: readonly {
+      readonly id: string;
+      readonly label: string;
+      readonly efforts: readonly string[];
+    }[];
+  }[] = [
     {
       id: 'ClaudeCode',
       display_name: 'Claude Code',
@@ -29,16 +60,16 @@ function makeProviders(): readonly DetectedProvider[] {
       installed: true,
       version: '2.1.0',
       resolved_path: '/usr/local/bin/claude',
-      catalog_models: [
+      models: [
         {
           id: 'claude-sonnet-4-6',
           label: 'Claude Sonnet 4.6',
-          supported_efforts: ['Low', 'Medium', 'High'],
+          efforts: ['low', 'medium', 'high'],
         },
         {
           id: 'claude-opus-4-6',
           label: 'Claude Opus 4.6',
-          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
+          efforts: ['low', 'medium', 'high', 'max'],
         },
       ],
     },
@@ -49,11 +80,11 @@ function makeProviders(): readonly DetectedProvider[] {
       installed: true,
       version: '0.9.1',
       resolved_path: '/usr/local/bin/codex',
-      catalog_models: [
+      models: [
         {
           id: 'gpt-5.4',
           label: 'GPT-5.4',
-          supported_efforts: ['Low', 'Medium', 'High', 'Max'],
+          efforts: ['low', 'medium', 'high', 'max'],
         },
       ],
     },
@@ -64,11 +95,11 @@ function makeProviders(): readonly DetectedProvider[] {
       installed: true,
       version: '1.5.0',
       resolved_path: '/usr/local/bin/agy',
-      catalog_models: [
+      models: [
         {
           id: 'gemini-3-pro',
           label: 'Gemini 3 Pro',
-          supported_efforts: ['Low', 'Medium', 'High'],
+          efforts: ['low', 'medium', 'high'],
         },
       ],
     },
@@ -79,13 +110,7 @@ function makeProviders(): readonly DetectedProvider[] {
       installed: true,
       version: '0.4.0',
       resolved_path: '/usr/local/bin/pi',
-      catalog_models: [
-        {
-          id: 'pi-default',
-          label: 'Pi Default',
-          supported_efforts: [],
-        },
-      ],
+      models: [{ id: 'pi-default', label: 'Pi Default', efforts: [] }],
     },
     {
       id: 'OpenCode',
@@ -94,11 +119,11 @@ function makeProviders(): readonly DetectedProvider[] {
       installed: true,
       version: '0.3.0',
       resolved_path: '/usr/local/bin/opencode',
-      catalog_models: [
+      models: [
         {
           id: 'claude-sonnet-4-6',
           label: 'Claude Sonnet 4.6',
-          supported_efforts: ['Low', 'Medium', 'High'],
+          efforts: ['low', 'medium', 'high'],
         },
       ],
     },
@@ -109,9 +134,31 @@ function makeProviders(): readonly DetectedProvider[] {
       installed: false,
       version: null,
       resolved_path: null,
-      catalog_models: [],
+      models: [],
     },
   ];
+  return entries.map((entry) => ({
+    descriptor: {
+      harness_id: entry.id,
+      harness_class: `${entry.id}Harness`,
+      display_name: entry.display_name,
+      binary_name: entry.binary_name,
+      capabilities: EMPTY_CAPABILITIES,
+      commands: [],
+      models: entry.models.map((m) => ({
+        id: m.id,
+        label: m.label,
+        efforts: [...m.efforts],
+      })),
+    },
+    detection: {
+      harness_id: entry.id,
+      installed: entry.installed,
+      version: entry.version,
+      resolved_path: entry.resolved_path,
+      login: 'unknown',
+    },
+  }));
 }
 
 describe('Redesigned Agents Page & InsideAgentEditor', () => {
@@ -136,7 +183,7 @@ describe('Redesigned Agents Page & InsideAgentEditor', () => {
       },
     };
     const agents: readonly AgentProfile[] = [...starterAgents, archivedAgent];
-    const providers = makeProviders();
+    const harnesses = makeHarnesses();
 
     const onUpdateAgent = vi
       .fn<
@@ -150,20 +197,55 @@ describe('Redesigned Agents Page & InsideAgentEditor', () => {
       .fn<(req: CreateAgentProfileRequest) => Promise<AgentProfile | null>>()
       .mockResolvedValue(starterAgents[0] ?? null);
     const onOpenLibrary = vi.fn<() => void>();
+    const harnessClient: HarnessConfigApiClient = {
+      listHarnesses: (): Promise<HarnessOverview[]> =>
+        Promise.resolve([...harnesses]),
+      seedDefaultAgents: (): Promise<AgentProfile[]> => Promise.resolve([]),
+      getAgentConfigFile: (agentId: AgentId): Promise<AgentConfigFileDocument> =>
+        Promise.resolve({
+          agent_id: agentId,
+          backing_kind: 'ConfigFile',
+          harness_class: 'ClaudeCodeHarness',
+          file_path: `agents/${agentId}.json`,
+          config: null,
+          raw_json: '{}',
+        }),
+      runHarnessCommand: (
+        harnessId: HarnessId,
+        req: RunHarnessCommandRequest,
+      ): Promise<HarnessCommandReport> =>
+        Promise.resolve({
+          harness_id: harnessId,
+          command: req.command,
+          invoked: `${harnessId} ${req.command}`,
+          exit_code: 0,
+          timed_out: false,
+          executed_at_utc_ms: 1_765_000_000_000,
+          sections: [],
+          raw: '',
+        }),
+      listFlowGraphTemplates: (): Promise<FlowGraph[]> => Promise.resolve([]),
+    };
 
     render(
       <AgentsTab
         projectId={null}
         agents={agents}
-        providers={providers}
         onRefreshProviders={vi.fn()}
         onCreateAgent={onCreateAgent}
         onUpdateAgent={onUpdateAgent}
         onDuplicateAgent={vi.fn()}
         onDeleteAgent={vi.fn()}
         onOpenLibrary={onOpenLibrary}
+        harnessClient={harnessClient}
       />,
     );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('provider-pill-ClaudeCode').textContent,
+      ).toContain('2.1.0');
+    });
 
     // Archived agent hidden initially; visible when Show archived checked
     expect(screen.queryByTestId('agent-card-agt_archived_test')).toBeNull();
@@ -264,7 +346,7 @@ describe('Redesigned Agents Page & InsideAgentEditor', () => {
   });
 
   it('matches whole harness id, binary_name, or display_name as whole words without model-token false positives', () => {
-    const providers = makeProviders();
+    const harnesses = makeHarnesses();
     const cases: ReadonlyArray<readonly [string, string]> = [
       ['a codex backend agent', 'Codex'],
       ['use opencode', 'OpenCode'],
@@ -277,7 +359,7 @@ describe('Redesigned Agents Page & InsideAgentEditor', () => {
     ];
 
     for (const [description, expectedHarness] of cases) {
-      expect(resolveProviderFromDescription(description, providers)).toBe(
+      expect(resolveProviderFromDescription(description, harnesses)).toBe(
         expectedHarness,
       );
     }
