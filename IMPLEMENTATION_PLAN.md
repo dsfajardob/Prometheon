@@ -2568,8 +2568,9 @@ Planner questions (answered in §5 where they needed a decision): Should agent-b
   - FND-10 is **merged** into `feature/E00-FND-HARNESS` (tip `d63e8d0`; reviewed, Ship): each harness class builds its own command line in `crates/flow-harnesses/src/classes/<harness>.rs`, with one shared flag helper and one table-driven golden test.
   - FND-11 (`task/FND-11`, feature `feature/E00-FND-HARNESS`): dispatched (stream parsing behind each class).
   - FND-30 fix round 1 (`task/FND-30`, feature `feature/E00-FND-EXECUTORS`): the review confirmed event order, loop sequence, break rules, Skip, worktree reuse, rollback refs and cancellation unchanged, and found two regressions (usage of failed runs lost; rollback on failure covering more cases) plus simplifications (loop break evaluation back in the planner as a pure call, `reuse_worktree` and test-only API removed); findings in `briefs/FND-30.fix1.txt`. Re-review the fix with Opus.
-  - FND-66 rework round (`task/FND-66`, feature `feature/E00-FND-SCREENS`): verdict **Rework**: 2,327 lines for three renderers, with a guessed approve/reject reading (D-041). The wiring (lazy chunks, registry) is right; the rest is cut to about 250 lines; instructions in `briefs/FND-66.fix1.txt`. Re-review with Opus (review and frontend design). FND-65 follows FND-66 (both touch `packages/canvas/src/registry.ts`).
-  - FND-20 (`task/FND-20`, feature `feature/E00-FND-DEFINITIONS`): implemented (`a741906`, +1,417 / -253), merged up to its feature branch, gate running (`logs/gate-FND-20.txt`), **in Opus review**. Known follow-ups for its fix round: shipped definition files need `sort_index` values that keep today's order, and the order arrays on the TypeScript side (`BUILT_IN_FLOW_ORDER` in `packages/domain/src/definitionRegistry.ts` and any others the reviewer lists) go away in favor of `(sort_index, id)`.
+  - FND-66 is **merged** into `feature/E00-FND-SCREENS` (tip `662ee62`; reworked from 2,327 to 315 lines; reviewed, Ship): lazy output renderers in `packages/inspectors/src/outputs/`, no guessed verdict reading (D-041). Three small follow-ups from its review ride along with FND-65.
+  - FND-65 (`task/FND-65`, feature `feature/E00-FND-SCREENS`): dispatched (session views as plugins, plus the three output-renderer follow-ups).
+  - FND-20 fix round 1 (`task/FND-20`, feature `feature/E00-FND-DEFINITIONS`): the review confirmed the acceptance items and asked for `sort_index` values in the shipped flow and session files (to keep today's order), removal of `BUILT_IN_FLOW_ORDER` on the TypeScript side, file stem == id for user files, one generic scan function instead of eight loops, three tests instead of eight (about 900 lines less); findings in `briefs/FND-20.fix1.txt`. Re-review the fix with Opus. Left for FND-22: the per-flow constructors in `packages/domain/src/flowTemplatesLibrary.ts` and the two base-flow id constants (`flw_single_agent`, `flw_software_team`) in Rust and TypeScript.
 - **Tooling:** `scripts/orchestration/dispatch.sh <task id> [--note "..."]` creates the feature branch if needed, the task worktree, the brief (`brief.py` reads the task's row in §6) and runs the sub-agent. Run one call per task in the background. `gate.sh <worktree> --rust` builds into `target/wt-<worktree name>` (8 GB each): delete that folder when the worktree is removed.
 - **Gate rule:** act on the exit status of `gate.sh`, never on filtered output: `gate.sh … > log 2>&1 && git commit …`. (FND-03 was merged once with a red Rust test line because the gate was piped through `grep`; the rerun was green, exit 0, so nothing had to be reverted.)
 - **Exact next step:**
@@ -2617,7 +2618,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - FND-EXECUTORS: [~]FND-30
 - FND-EVENTS: [ ]FND-40
 - FND-BOUNDARY: [x]FND-50 [~]FND-51 [~]FND-52
-- FND-SCREENS: [ ]FND-60 [ ]FND-61 [ ]FND-62 [ ]FND-63 [ ]FND-64 [ ]FND-65 [~]FND-66
+- FND-SCREENS: [ ]FND-60 [ ]FND-61 [ ]FND-62 [ ]FND-63 [ ]FND-64 [~]FND-65 [x]FND-66
 - FND-DOCS: [x]FND-70 — feature merged into the epic
 
 **EPC-001**
