@@ -42,6 +42,7 @@ use crate::{
     error::DaemonError,
     flow_configs::{delete_flow_handler, flow_configs_router, sync_flow_config_file_on_disk},
     fs_browse::fs_browse_router,
+    lock::DirectoryLock,
     projects_routes::spec002_router,
     run_manager::{RunManager, RunSubscription, is_terminal_run_event},
     sessions_routes::sessions_router,
@@ -427,6 +428,7 @@ async fn enforce_origin_boundary(
 pub struct AppState {
     pub data_dir: PathBuf,
     pub db: DaemonDb,
+    pub dir_lock: Arc<DirectoryLock>,
     pub asset_store: Arc<PersistingAssetStore>,
     pub run_manager: Arc<RunManager>,
     pub provider_detector: Arc<dyn CliProviderDetector>,

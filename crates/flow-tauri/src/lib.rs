@@ -313,7 +313,8 @@ pub fn run() {
         Ok(app) => app,
         Err(err) => {
             tracing::error!(error = %err, "failed to initialize Prometheon Tauri application");
-            return;
+            eprintln!("failed to initialize Prometheon Tauri application: {err}");
+            std::process::exit(1);
         }
     };
 
