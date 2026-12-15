@@ -2564,13 +2564,15 @@ Planner questions (answered in §5 where they needed a decision): Should agent-b
 - **Antigravity work in flight** (one line per finished run in `.worktrees/_orchestration/logs/_runs.log`; briefs in `.worktrees/_orchestration/briefs/`):
   - FND-23 is **merged** (feature branch and epic): fabricated client data is gone, shared test fixtures live in `packages/domain/src/testing/sessionFixtures.ts` (`@prometheon/domain/testing`, guarded by an oxlint rule). Left for FND-21: the `createStarterAgents()` fallback in `FlowGraphPaletteSidebar.tsx` and `DedicatedFlowGraphView.tsx`.
   - FND-50 is **merged** into `feature/E00-FND-BOUNDARY` (tip `66dab4c`; two security reviews, last finding fixed as prescribed; gate exit 0): Host and Origin are checked on every request, `Sec-Fetch-Site` on requests without Origin, the permissive CORS layer is gone, dev origins come from the Makefile.
-  - FND-51 (`task/FND-51`) and FND-52 (`task/FND-52`), both on `feature/E00-FND-BOUNDARY`: dispatched. When both are merged the boundary feature goes to the epic.
+  - FND-52 (`task/FND-52`, feature `feature/E00-FND-BOUNDARY`): first implementation running. When FND-51 and FND-52 are merged the boundary feature goes to the epic.
   - FND-10 is **merged** into `feature/E00-FND-HARNESS` (tip `d63e8d0`; reviewed, Ship): each harness class builds its own command line in `crates/flow-harnesses/src/classes/<harness>.rs`, with one shared flag helper and one table-driven golden test.
   - FND-11 (`task/FND-11`, feature `feature/E00-FND-HARNESS`): dispatched (stream parsing behind each class).
   - FND-30 fix round 1 (`task/FND-30`, feature `feature/E00-FND-EXECUTORS`): the review confirmed event order, loop sequence, break rules, Skip, worktree reuse, rollback refs and cancellation unchanged, and found two regressions (usage of failed runs lost; rollback on failure covering more cases) plus simplifications (loop break evaluation back in the planner as a pure call, `reuse_worktree` and test-only API removed); findings in `briefs/FND-30.fix1.txt`. Re-review the fix with Opus.
   - FND-66 is **merged** into `feature/E00-FND-SCREENS` (tip `662ee62`; reworked from 2,327 to 315 lines; reviewed, Ship): lazy output renderers in `packages/inspectors/src/outputs/`, no guessed verdict reading (D-041). Three small follow-ups from its review ride along with FND-65.
   - FND-65 (`task/FND-65`, feature `feature/E00-FND-SCREENS`): dispatched (session views as plugins, plus the three output-renderer follow-ups).
-  - FND-20 fix round 1 (`task/FND-20`, feature `feature/E00-FND-DEFINITIONS`): the review confirmed the acceptance items and asked for `sort_index` values in the shipped flow and session files (to keep today's order), removal of `BUILT_IN_FLOW_ORDER` on the TypeScript side, file stem == id for user files, one generic scan function instead of eight loops, three tests instead of eight (about 900 lines less); findings in `briefs/FND-20.fix1.txt`. Re-review the fix with Opus. Left for FND-22: the per-flow constructors in `packages/domain/src/flowTemplatesLibrary.ts` and the two base-flow id constants (`flw_single_agent`, `flw_software_team`) in Rust and TypeScript.
+  - FND-20 is **merged** (feature branch and epic, tip `d9c769c`; reviewed, Ship): definitions load by directory scan, order is `sort_index` then id, user files are named by their id, one generic `scan_json_defs` runs the credential check before parsing. Known limit: a data folder created before this change keeps its seeded template copies without `sort_index` (start from a fresh data folder).
+  - FND-12 (`task/FND-12`, feature `feature/E00-FND-HARNESS`, which now contains the epic) and FND-22 (`task/FND-22`, feature `feature/E00-FND-DEFINITIONS`): dispatched. FND-12 and FND-11 both edit `crates/flow-harnesses/src/classes/*.rs` (different functions): expect a small merge.
+  - FND-51 (`task/FND-51`, feature `feature/E00-FND-BOUNDARY`): implemented (`7e48225`, 425 lines), gate exit 0, **in Opus review** (lock correctness across crashes, races and platforms).
 - **Tooling:** `scripts/orchestration/dispatch.sh <task id> [--note "..."]` creates the feature branch if needed, the task worktree, the brief (`brief.py` reads the task's row in §6) and runs the sub-agent. Run one call per task in the background. `gate.sh <worktree> --rust` builds into `target/wt-<worktree name>` (8 GB each): delete that folder when the worktree is removed.
 - **Gate rule:** act on the exit status of `gate.sh`, never on filtered output: `gate.sh … > log 2>&1 && git commit …`. (FND-03 was merged once with a red Rust test line because the gate was piped through `grep`; the rerun was green, exit 0, so nothing had to be reverted.)
 - **Exact next step:**
@@ -2612,12 +2614,12 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 
 **E00**
 - FND-CONTRACTS: [x]FND-01 [x]FND-02 [x]FND-03 [x]FND-04 — feature merged into the epic
-- FND-HARNESS: [x]FND-10 [~]FND-11 [ ]FND-12 [ ]FND-13 [ ]FND-14 [ ]FND-15 [ ]FND-16
-- FND-DEFINITIONS: [~]FND-20 [ ]FND-21 [ ]FND-22 [x]FND-23 [ ]FND-24 (FND-23 is on the epic)
+- FND-HARNESS: [x]FND-10 [~]FND-11 [~]FND-12 [ ]FND-13 [ ]FND-14 [ ]FND-15 [ ]FND-16
+- FND-DEFINITIONS: [x]FND-20 [ ]FND-21 [~]FND-22 [x]FND-23 [ ]FND-24 (FND-23 is on the epic)
 - FND-WORKSPACE: [ ]FND-80 [ ]FND-81 [ ]FND-82 [ ]FND-83
 - FND-EXECUTORS: [~]FND-30
 - FND-EVENTS: [ ]FND-40
-- FND-BOUNDARY: [x]FND-50 [~]FND-51 [~]FND-52
+- FND-BOUNDARY: [x]FND-50 [r]FND-51 [~]FND-52
 - FND-SCREENS: [ ]FND-60 [ ]FND-61 [ ]FND-62 [ ]FND-63 [ ]FND-64 [~]FND-65 [x]FND-66
 - FND-DOCS: [x]FND-70 — feature merged into the epic
 
@@ -2792,3 +2794,4 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 | 2026-12-14 19:19 | 73% / 96% | Phase 1 extraction running (9 analysts in parallel) |
 | 2026-12-14 20:10 | 68% / 76% | After the 22 task-breakdown planners (about 6.3 M tokens). Claude session limit reached at about 20:40; stopped cleanly. |
 | 2026-12-14 22:20 | 66% / 70% | After the contracts feature merge. Six sub-agent runs so far in Phase 2 (about 350 k to 470 k tokens each). |
+| 2026-12-14 23:30 | 63% / 58% | Five sub-agent tasks merged (FND-23, FND-10, FND-50, FND-66, FND-20), each after one or two fix rounds. A task costs about 350 k to 550 k tokens per round. |
