@@ -3,12 +3,20 @@ import type { ReactElement } from 'react';
 import { getViewportForBounds } from '@xyflow/react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AgentProfile, Session, TurnId } from '@prometheon/contracts';
+import type {
+  AgentProfile,
+  Session,
+  TurnId,
+} from '@prometheon/contracts';
 import {
   createStarterAgents,
-  createStarterSessions,
   useAgentRosterStore,
 } from '@prometheon/domain';
+import {
+  makeExec,
+  makeSession,
+  makeTurn,
+} from '@prometheon/domain/testing';
 import {
   GRAPH_COLUMN_SPACING,
   GRAPH_FIT_MAX_ZOOM,
@@ -23,12 +31,151 @@ import {
 } from './SessionGraphView';
 
 function makeStarterCalcSession(): Session {
-  const sessions = createStarterSessions(1_765_000_000_000);
-  const calc = sessions.find((s) => s.id === 'ses_01JCALC_ROUND3');
-  if (calc === undefined) {
-    throw new Error('Expected starter session ses_01JCALC_ROUND3');
-  }
-  return calc;
+  const t0 = 1_765_000_000_000;
+  const sessionId = 'ses_01JCALC_ROUND3';
+
+  return makeSession({
+    id: sessionId,
+    status: 'NeedsYou',
+    current_round: 3,
+    active_turn_id: 'trn_calc_4',
+    turns: [
+      makeTurn({
+        id: 'trn_calc_1',
+        session_id: sessionId,
+        order_index: 0,
+        round: 0,
+        title: '1 Spec',
+        agents: [
+          makeExec({
+            agent_id: 'agt_starter_pm',
+            agent_name: 'PM',
+            agent_role: 'Product',
+            tokens: { input_tokens: 10_200, output_tokens: 2_400 },
+            consult_targets: ['Architect'],
+          }),
+          makeExec({
+            agent_id: 'agt_starter_architect',
+            agent_name: 'Architect',
+            model_label: 'claude-opus-4-6',
+            tokens: { input_tokens: 8_200, output_tokens: 1_700 },
+          }),
+        ],
+        outputs: [
+          {
+            id: 'out_calc_spec',
+            label: 'Calculator & Plot Spec',
+            kind: 'Text',
+            summary: 'Spec summary.',
+            card_code: null,
+            branch_or_path: 'docs/calculator-spec.md',
+            status_badge: 'Ready',
+            asset_hash: null,
+            created_at_utc_ms: t0,
+          },
+        ],
+      }),
+      makeTurn({
+        id: 'trn_calc_2',
+        session_id: sessionId,
+        order_index: 1,
+        round: 0,
+        title: '2 Planning',
+        agents: [
+          makeExec({
+            agent_id: 'agt_starter_architect',
+            agent_name: 'Architect',
+            tokens: { input_tokens: 24_000, output_tokens: 6_800 },
+            consult_targets: ['Backend Dev', 'Frontend Dev'],
+          }),
+        ],
+      }),
+      makeTurn({
+        id: 'trn_calc_r1',
+        session_id: sessionId,
+        order_index: 2,
+        round: 1,
+        title: 'R1 Core Engine & Keypad',
+        loop_label: 'dev-loop',
+        tokens: { input_tokens: 41_500, output_tokens: 14_200 },
+        agents: [
+          makeExec({ agent_id: 'agt_starter_backend', agent_name: 'Backend Dev' }),
+          makeExec({ agent_id: 'agt_starter_frontend', agent_name: 'Frontend Dev' }),
+        ],
+      }),
+      makeTurn({
+        id: 'trn_calc_r2',
+        session_id: sessionId,
+        order_index: 3,
+        round: 2,
+        title: 'R2 Graphics Plotter',
+        loop_label: 'dev-loop',
+        tokens: { input_tokens: 52_000, output_tokens: 18_900 },
+        agents: [
+          makeExec({ agent_id: 'agt_starter_backend', agent_name: 'Backend Dev' }),
+          makeExec({
+            agent_id: 'agt_starter_frontend',
+            agent_name: 'Frontend Dev',
+            tokens: { input_tokens: 28_000, output_tokens: 10_500 },
+          }),
+        ],
+        outputs: [
+          {
+            id: 'out_calc_r2',
+            label: 'Round 2 commits (C-8..C-15)',
+            kind: 'Code',
+            summary: 'Delivered plotter.',
+            card_code: 'C-15',
+            branch_or_path: 'feat/calc-r2',
+            status_badge: 'Merged',
+            asset_hash: null,
+            created_at_utc_ms: t0,
+          },
+        ],
+      }),
+      makeTurn({
+        id: 'trn_calc_3',
+        session_id: sessionId,
+        order_index: 4,
+        round: 3,
+        title: '3 Implementation',
+        loop_label: 'dev-loop',
+        tokens: { input_tokens: 36_400, output_tokens: 11_600 },
+        agents: [
+          makeExec({ agent_id: 'agt_starter_backend', agent_name: 'Backend Dev' }),
+          makeExec({ agent_id: 'agt_starter_frontend', agent_name: 'Frontend Dev' }),
+          makeExec({ agent_id: 'agt_starter_qa', agent_name: 'QA', agent_role: 'Qa' }),
+        ],
+      }),
+      makeTurn({
+        id: 'trn_calc_4',
+        session_id: sessionId,
+        order_index: 5,
+        round: 3,
+        title: '4 Review',
+        human_gate: true,
+        status: 'WaitingForYou',
+        agents: [
+          makeExec({
+            agent_id: 'agt_starter_qa',
+            agent_name: 'QA',
+            agent_role: 'Qa',
+            status: 'WaitingForYou',
+          }),
+        ],
+      }),
+      makeTurn({
+        id: 'trn_calc_5',
+        session_id: sessionId,
+        order_index: 6,
+        round: 3,
+        title: '5 Integration',
+        loop_label: 'dev-loop',
+        status: 'Pending',
+        agents: [makeExec({ agent_name: 'Orchestrator', status: 'Pending' })],
+      }),
+    ],
+  });
 }
 
 function GraphHarness(props: {

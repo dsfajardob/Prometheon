@@ -1,0 +1,626 @@
+//! Session runtime contracts (IMPLEMENTATION_PLAN.md §2.2, §2.7).
+//!
+//! A session is the run of a flow. Everything that happens in it is a [`SessionEvent`]: a fact,
+//! stored with a sequence number before anyone sees it. The pure session engine reads events
+//! and answers with [`SessionCommand`]s; the driver carries those out, which produces the next
+//! events. Screens are derived from the same log.
+//!
+//! This module holds types only. No logic, no I/O.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+use crate::{
+    AgentId, AgentOverride, AssetHandle, AttentionKind, Blake3Hash, BoardColumn, CardId, FlowId,
+    FlowSettings, FlowValue, HarnessId, MergeOutcome, NodeId, OutputContract, OutputKind,
+    ProjectId, QuotaStatus, RunEvent, RunId, RunStatus, SessionId, SessionStatus,
+    StructuredCardDraft, TokenUsage, TurnId, TurnStatus,
+};
+
+macro_rules! impl_runtime_id {
+    ($name:ident) => {
+        impl $name {
+            #[must_use]
+            pub fn new(value: impl Into<String>) -> Self {
+                Self(value.into())
+            }
+
+            #[must_use]
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl AsRef<str> for $name {
+            fn as_ref(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl From<&str> for $name {
+            fn from(value: &str) -> Self {
+                Self(value.to_owned())
+            }
+        }
+
+        impl From<String> for $name {
+            fn from(value: String) -> Self {
+                Self(value)
+            }
+        }
+    };
+}
+
+/// A step of a flow, as named in the flow definition (`FlowTurnDef::id`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct StepId(pub String);
+impl_runtime_id!(StepId);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct GateId(pub String);
+impl_runtime_id!(GateId);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct QuestionId(pub String);
+impl_runtime_id!(QuestionId);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct DeliveryId(pub String);
+impl_runtime_id!(DeliveryId);
+
+/// Who did something.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Actor {
+    User,
+    Agent {
+        agent_id: AgentId,
+    },
+    /// The engine itself: a rule of the flow, an automatic approval, a timer.
+    System,
+}
+
+/// A decision a session waits for. Which gates a step opens is declared in the flow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum GateKind {
+    /// Approve the output of a step or send it back.
+    ApproveOutput,
+    /// Choose which items of a step's output go on (the cards of a plan).
+    SelectItems,
+    /// Approve one card's work or send it back.
+    ApproveCard,
+    /// Approve a fix proposed after a failed check.
+    ApproveFix,
+    /// Confirm putting delivered work into the user's branch.
+    ConfirmDelivery,
+    /// Decide whether to go on after a limit stopped work.
+    LimitDecision,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum GateDecision {
+    Approve,
+    SendBack {
+        note: String,
+    },
+    /// The ids of the chosen items, for `GateKind::SelectItems`.
+    Select {
+        item_ids: Vec<String>,
+    },
+    Stop,
+}
+
+/// Why a session is not advancing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum PauseReason {
+    User,
+    /// The app restarted; sessions wait until the user continues them.
+    Restart,
+    Quota {
+        status: QuotaStatus,
+    },
+    Limit {
+        kind: LimitKind,
+    },
+    Failure {
+        message: String,
+    },
+}
+
+/// Why a running agent invocation was ended before it finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CutRunReason {
+    UserStop,
+    Pause,
+    Timeout,
+    TokenBudget,
+    Quota,
+    /// Its result is no longer wanted (the work was sent back or restarted).
+    Superseded,
+    Shutdown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitKind {
+    Rounds,
+    WallClock,
+    TokenBudget,
+    Quota,
+}
+
+/// Who a question is for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum QuestionTarget {
+    User,
+    Agent { agent_id: AgentId },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingSeverity {
+    /// The output does not meet its contract.
+    Error,
+    Warning,
+}
+
+/// One thing an output check found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct OutputFinding {
+    pub severity: FindingSeverity,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// What a folder's check command did. Gathered by the daemon, judged by the pure check.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CheckCommandEvidence {
+    pub command: String,
+    /// `None` when the command was ended by a signal or by its timeout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    /// The end of what it printed, enough to explain a failure.
+    pub output_tail: String,
+}
+
+/// Facts about a submitted output that only I/O can gather. The daemon collects them; the
+/// pure [`crate::OutputCheck`] judges them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct OutputEvidence {
+    /// Paths the agent changed, relative to its working folder.
+    pub changed_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_command: Option<CheckCommandEvidence>,
+    pub assets: Vec<AssetHandle>,
+    pub card_drafts: Vec<StructuredCardDraft>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct OutputCheckContext {
+    pub contract: OutputContract,
+    /// What the agent submitted. `None` when it submitted nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<FlowValue>,
+    pub evidence: OutputEvidence,
+}
+
+/// What a check found. The output passes when no finding is an error.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct OutputCheckResult {
+    pub findings: Vec<OutputFinding>,
+}
+
+impl OutputCheckResult {
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        !self
+            .findings
+            .iter()
+            .any(|finding| finding.severity == FindingSeverity::Error)
+    }
+}
+
+/// How a delivery into the user's branch ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum DeliveryOutcome {
+    Delivered {
+        /// The commit the target branch pointed at before, so the delivery can be taken back.
+        previous_head: String,
+        delivered_head: String,
+    },
+    Conflict {
+        files: Vec<String>,
+    },
+    /// Nothing was changed, for the stated reason (uncommitted work in the target, no Git).
+    Refused {
+        reason: String,
+    },
+}
+
+/// Something that happened in a session. Past tense, never a request. The session it belongs
+/// to and its sequence number are on the [`StoredEvent`] that carries it.
+///
+/// The log alone must be enough to rebuild a session, so an event carries the facts it
+/// establishes and never points at something that can change later. Rounds count from 1.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SessionEvent {
+    SessionStarted {
+        flow_id: FlowId,
+        /// The flow definition as it was when the session started, kept among the
+        /// workspace's assets. The session runs this copy, so editing the flow later does not
+        /// change it.
+        flow_hash: Blake3Hash,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_id: Option<ProjectId>,
+        /// The project settings file as it was when the session started (agent overrides,
+        /// switched-off nodes), kept among the workspace's assets. `None` when the project
+        /// has no settings file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_settings_hash: Option<Blake3Hash>,
+        /// The settings in force: the flow's, with the project's and the session's changes,
+        /// resolved as `FlowSettings` describes, so a replay never depends on a default that
+        /// code may change later.
+        settings: FlowSettings,
+    },
+    /// The user changed how the session runs (for example which gates resolve by themselves).
+    /// `settings` replaces the earlier ones in full and is resolved the same way.
+    SettingsChanged {
+        settings: FlowSettings,
+        by: Actor,
+    },
+    SessionPaused {
+        reason: PauseReason,
+    },
+    SessionResumed {
+        by: Actor,
+    },
+    SessionFinished {
+        status: SessionStatus,
+    },
+    RoundStarted {
+        round: u32,
+    },
+    TurnStarted {
+        turn_id: TurnId,
+        step_id: StepId,
+        round: u32,
+    },
+    TurnFinished {
+        turn_id: TurnId,
+        status: TurnStatus,
+    },
+    /// A turn started running its step's part of the flow graph.
+    StepRunStarted {
+        turn_id: TurnId,
+        run_id: RunId,
+    },
+    StepRunFinished {
+        turn_id: TurnId,
+        run_id: RunId,
+        status: RunStatus,
+    },
+    RunCut {
+        run_id: RunId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node_id: Option<NodeId>,
+        reason: CutRunReason,
+    },
+    OutputSubmitted {
+        turn_id: TurnId,
+        node_id: NodeId,
+        output_name: String,
+        kind: OutputKind,
+        value: FlowValue,
+    },
+    OutputChecked {
+        turn_id: TurnId,
+        node_id: NodeId,
+        result: OutputCheckResult,
+    },
+    GateOpened {
+        gate_id: GateId,
+        kind: GateKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_id: Option<CardId>,
+        /// What the user is asked to decide, in one sentence.
+        prompt: String,
+    },
+    GateResolved {
+        gate_id: GateId,
+        decision: GateDecision,
+        by: Actor,
+    },
+    CardCreated {
+        card_id: CardId,
+        turn_id: TurnId,
+        /// The code the card was given (`C-7`).
+        code: String,
+        draft: StructuredCardDraft,
+    },
+    CardMoved {
+        card_id: CardId,
+        from: BoardColumn,
+        to: BoardColumn,
+        by: Actor,
+    },
+    CardRunStarted {
+        card_id: CardId,
+        run_id: RunId,
+        agent_id: AgentId,
+    },
+    CardRunFinished {
+        card_id: CardId,
+        run_id: RunId,
+        status: RunStatus,
+    },
+    /// A card's work was merged into the session branch, or could not be.
+    CardMerged {
+        card_id: CardId,
+        outcome: MergeOutcome,
+    },
+    QuestionAsked {
+        question_id: QuestionId,
+        from: Actor,
+        to: QuestionTarget,
+        text: String,
+        /// Answers offered to pick from. Empty for a free answer.
+        choices: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
+    },
+    /// The question was handed to someone other than whom it was asked of (the flow lets an
+    /// agent answer for the user).
+    QuestionRouted {
+        question_id: QuestionId,
+        to: QuestionTarget,
+    },
+    QuestionAnswered {
+        question_id: QuestionId,
+        by: Actor,
+        text: String,
+    },
+    DeliveryStarted {
+        delivery_id: DeliveryId,
+        /// The linked folder being delivered to (`LinkedFolder::id`).
+        folder_id: String,
+        target_branch: String,
+    },
+    DeliveryFinished {
+        delivery_id: DeliveryId,
+        outcome: DeliveryOutcome,
+    },
+    DeliveryTakenBack {
+        delivery_id: DeliveryId,
+    },
+    LimitReached {
+        kind: LimitKind,
+        detail: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
+    },
+    /// Tokens one agent invocation spent in total, recorded once when it ends. This is the
+    /// figure usage views add up; `RunEvent::NodeTelemetry` is live progress and is not added.
+    UsageRecorded {
+        run_id: RunId,
+        node_id: NodeId,
+        harness_id: HarnessId,
+        usage: TokenUsage,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<AgentId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(type = Option<specta_typescript::Number>)]
+        cached_input_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(type = Option<specta_typescript::Number>)]
+        reasoning_tokens: Option<u64>,
+        /// The cost the CLI itself reported, in US dollars.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(type = Option<specta_typescript::Number>)]
+        cost_usd: Option<f64>,
+    },
+    /// The harness named the conversation of an agent's run. An agent whose context mode is
+    /// resume continues it the next time it runs, also after a restart.
+    ConversationRecorded {
+        run_id: RunId,
+        node_id: NodeId,
+        harness_id: HarnessId,
+        conversation_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<AgentId>,
+    },
+    /// The user changed one agent for this session only (the session layer of the overrides).
+    /// `changes` replaces any earlier change of the same agent in this session.
+    AgentOverrideChanged {
+        agent_id: AgentId,
+        changes: AgentOverride,
+        by: Actor,
+    },
+}
+
+/// What the session engine wants done next. The engine only decides; the driver
+/// ([`crate::SessionCommandRunner`]) does it, and what it did comes back as events.
+///
+/// A command that creates something carries its id. The engine derives that id from what it
+/// already knows (step, round, kind), so deciding twice names the same thing and the driver
+/// can tell a repeat from a new request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SessionCommand {
+    /// Open the turn of this step and run the step's part of the flow graph.
+    StartStepRun {
+        turn_id: TurnId,
+        step_id: StepId,
+        round: u32,
+    },
+    CutRun {
+        run_id: RunId,
+        reason: CutRunReason,
+    },
+    /// Gather the evidence for a submitted output and check it against its contract.
+    CheckOutput {
+        turn_id: TurnId,
+        node_id: NodeId,
+    },
+    OpenGate {
+        gate_id: GateId,
+        kind: GateKind,
+        prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_id: Option<CardId>,
+    },
+    /// Resolve a gate without the user, because the flow's settings allow it.
+    ResolveGate {
+        gate_id: GateId,
+        decision: GateDecision,
+    },
+    DispatchCard {
+        card_id: CardId,
+        agent_id: AgentId,
+    },
+    MoveCard {
+        card_id: CardId,
+        to: BoardColumn,
+    },
+    /// Merge a finished card's work into the session branch.
+    MergeCard {
+        card_id: CardId,
+    },
+    /// Put the session branch's work into the user's branch of this linked folder.
+    Deliver {
+        delivery_id: DeliveryId,
+        folder_id: String,
+    },
+    /// Hand a question to whoever must answer it.
+    RouteQuestion {
+        question_id: QuestionId,
+        to: QuestionTarget,
+    },
+    /// Tell the user that something needs them.
+    Notify {
+        kind: AttentionKind,
+        text: String,
+    },
+    PauseRuns {
+        reason: PauseReason,
+    },
+    ResumeRuns,
+    /// End every run of the session now.
+    StopAll,
+    FinishSession {
+        status: SessionStatus,
+    },
+}
+
+/// The two streams of the durable log.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "stream", content = "event", rename_all = "snake_case")]
+pub enum EventPayload {
+    /// Graph execution: node states, telemetry, logs, loop breaks.
+    Run(RunEvent),
+    Session(SessionEvent),
+}
+
+/// An event about to be stored. The store gives it its sequence number and time. Built only
+/// through [`NewEvent::session`] and [`NewEvent::run`], so a session event always names its
+/// session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewEvent {
+    session_id: Option<SessionId>,
+    run_id: Option<RunId>,
+    payload: EventPayload,
+}
+
+impl NewEvent {
+    /// `run_id` is the run the event is about, when it is about one.
+    #[must_use]
+    pub fn session(session_id: SessionId, run_id: Option<RunId>, event: SessionEvent) -> Self {
+        Self {
+            session_id: Some(session_id),
+            run_id,
+            payload: EventPayload::Session(event),
+        }
+    }
+
+    /// `session_id` is the session the run belongs to, when it belongs to one.
+    #[must_use]
+    pub fn run(run_id: RunId, session_id: Option<SessionId>, event: RunEvent) -> Self {
+        Self {
+            session_id,
+            run_id: Some(run_id),
+            payload: EventPayload::Run(event),
+        }
+    }
+
+    #[must_use]
+    pub fn session_id(&self) -> Option<&SessionId> {
+        self.session_id.as_ref()
+    }
+
+    #[must_use]
+    pub fn run_id(&self) -> Option<&RunId> {
+        self.run_id.as_ref()
+    }
+
+    #[must_use]
+    pub fn payload(&self) -> &EventPayload {
+        &self.payload
+    }
+
+    #[must_use]
+    pub fn into_payload(self) -> EventPayload {
+        self.payload
+    }
+}
+
+/// An event as stored and as sent to clients. `seq` grows by one per workspace store, so a
+/// client that remembers the last `seq` it saw there can ask for exactly what it missed.
+/// `session_id` and `run_id` are what the log is filtered by; a run event repeats its run id
+/// inside the payload.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct StoredEvent {
+    #[specta(type = specta_typescript::Number)]
+    pub seq: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub ts_utc_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    pub payload: EventPayload,
+}
+
+/// Which events to replay. An empty filter means all of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct EventFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+}

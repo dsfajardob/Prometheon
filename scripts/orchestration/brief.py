@@ -81,12 +81,13 @@ Paths marked "(new)" do not exist yet. Stay within these files plus their tests;
 
 ## Rules of this repository
 - Read `AGENTS.md` (sections 4, 6, 7) before you start.{' UI work also follows `DESIGN.md`: semantic tokens only (no hex colors, no gray/zinc/slate utilities, no `transition-all`), `@prometheon/ui` primitives, one primary action per view, secondary actions in an `ActionMenu`.' if ui else ''}
-- You are offline inside a worktree: never run `pnpm`, `npm install` or anything that needs the network. Tools are at `{ROOT}/node_modules/.bin/` and `~/.cargo/bin/cargo`. Use `CARGO_TARGET_DIR={ROOT}/target/wt`.
+- You are offline inside a worktree: never run `pnpm`, `npm install` or anything that needs the network. Tools are at `{ROOT}/node_modules/.bin/` and `~/.cargo/bin/cargo`. For your own cargo runs use `CARGO_TARGET_DIR={ROOT}/target/wt-{task['id']}` (the gate script uses the same folder).
 - Tests never call a real CLI. Use the fake CLIs in `tests/fixtures/` with closed stdin and bounded timeouts.
 - Rust: no `unwrap` / `expect` outside tests, no wildcard enum match arms, no `unsafe`. TypeScript: strict, no `any`, no unsafe `as`.
 - Contracts: you may ADD wire types, optional fields (`#[serde(default, skip_serializing_if = "Option::is_none")]`) and trait methods that have a default. Do not change or remove an existing trait method or required field: report it as an open question instead. After changing any Rust wire type run `~/.cargo/bin/cargo run --quiet --manifest-path crates/flow-contracts/Cargo.toml --bin export-types -- packages/contracts/src/bindings.ts` and commit the result. Never edit `bindings.ts` by hand.
 - Do not edit `IMPLEMENTATION_PLAN.md`, `AGENTS.md`, `DESIGN.md` or anything outside this worktree. Do not switch branches, push, rebase or amend. Do not add third-party dependencies.
-- Tests belong to this task: add or update them for the behavior you add. Do not write permutation tests or tests of what the types already guarantee.
+- **Size budget: about 400 changed lines of non-test code and about 150 lines of tests.** Reviewers have sent back most tasks for building more than was asked. Build the smallest thing that meets every acceptance item and nothing else: no options, helpers, abstractions, parsers or second code paths that no acceptance item needs, and nothing 'for later tasks'. Before writing a helper, search the repository and its existing dependencies for one that already does it (for example `axum`/`tower-http` for HTTP, `@prometheon/ui` for controls). If you pass the budget, stop and cut; if the task truly needs more, say why in your reply.
+- Tests belong to this task: one test per acceptance item, table-driven when cases differ only in data. No permutation tests, no tests of what the types already guarantee, no re-implemented test helpers (reuse the existing ones).
 {extra}
 ## Where to look
 - `{PLAN}` (read-only, very large: read only what you need): section 1.2 hard constraints, section 2 architecture (2.3 interfaces, 2.4 config schemas, 2.5 module boundaries, 2.8 storage), section 5.1 answers to common questions. Search for `| **{task['id']}** |` to see this task in context.

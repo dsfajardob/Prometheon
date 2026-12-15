@@ -362,6 +362,7 @@ fn make_custom_agent_config(agent_id: &str, name: &str) -> AgentConfigFile {
         },
         icon_glyph: Some("kanban".to_owned()),
         icon_color: Some("#8b5cf6".to_owned()),
+        context_mode: None, env_names: None, sort_index: None,
     }
 }
 
@@ -681,6 +682,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
         commit_author_mode: CommitAuthorMode::KeepAgentName,
         yolo_default: false,
         turns: vec![],
+        sort_index: None,
     };
     let (empty_tpl_status, _): (_, ApiErrorEnvelope) = send_json(
         &daemon,
@@ -732,6 +734,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
                 agent_ids: vec![],
             },
         ],
+        sort_index: None,
     };
     let (dup_tpl_status, dup_tpl_err): (_, ApiErrorEnvelope) = send_json(
         &daemon,
@@ -778,6 +781,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
             loop_label: None,
             agent_ids: vec![],
         }],
+        sort_index: None,
     };
     let (secret_tpl_status, secret_tpl_err): (_, ApiErrorEnvelope) = send_json(
         &daemon,
@@ -876,6 +880,7 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
                 agent_ids: vec![flow_contracts::AgentId::new("agt_starter_backend")],
             },
         ],
+        sort_index: None,
     };
 
     let (import_tpl_status, imported_tpl_doc): (_, SessionTemplateDocument) = send_json(

@@ -29,6 +29,8 @@ fn command_spec(
         description: description.to_owned(),
         cli_args_preview: cli_args_preview.to_owned(),
         supports_inline_run,
+        args: None,
+        output_parser: None,
     }
 }
 

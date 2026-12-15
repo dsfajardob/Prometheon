@@ -6,6 +6,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::ContextMode;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -314,6 +315,8 @@ pub struct CatalogModel {
     pub supported_efforts: Vec<EffortLevel>, // Empty = effort dropdown disabled
 }
 
+/// Superseded by `HarnessDetection` and `HarnessDescriptor` (`harness.rs`); removed with the
+/// closed provider enum in task FND-13.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DetectedProvider {
     pub id: CliProviderId,
@@ -349,11 +352,19 @@ pub enum OutputKind {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OutputContract {
     Any,
-    Text { expected_files: Vec<String> },
-    Code { check_command: Option<String> },
-    Data { json_schema: Option<serde_json::Value> },
+    Text {
+        expected_files: Vec<String>,
+    },
+    Code {
+        check_command: Option<String>,
+    },
+    Data {
+        json_schema: Option<serde_json::Value>,
+    },
     Verdict,
-    Asset { accepted_mimes: Vec<String> },
+    Asset {
+        accepted_mimes: Vec<String>,
+    },
     Cards {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placeholder_note: Option<String>,
@@ -437,9 +448,21 @@ pub struct HarnessCommandSpec {
     pub label: String,
     pub description: String,
     pub cli_args_preview: String,
+    /// Whether the command can run outside the CLI's interactive session. The registry sets
+    /// it to "has `args`"; the field goes away in task FND-14.
     pub supports_inline_run: bool,
+    /// Arguments that run this command without a terminal, from the harness definition file.
+    /// `None` means the command only exists inside the CLI's interactive session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    /// Which of the harness class's output parsers reads this command's output. The harness
+    /// class gives the name its meaning; `None` means the output is shown as printed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_parser: Option<String>,
 }
 
+/// Superseded by `HarnessDescriptor` (`harness.rs`); removed with the closed provider enum in
+/// task FND-13.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct HarnessClassDescriptor {
     pub provider: CliProviderId,
@@ -497,6 +520,17 @@ pub struct AgentConfigFile {
     pub icon_glyph: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_color: Option<String>,
+    /// Whether the agent picks up its earlier conversation or starts clean. Fresh when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_mode: Option<ContextMode>,
+    /// Names of environment variables the agent's process keeps even when the app's
+    /// environment filter would hide them from agents. Names only: the values come from the
+    /// user's own environment when the run starts and are never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_names: Option<Vec<String>>,
+    /// Position in lists. Files without it follow, ordered by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_index: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

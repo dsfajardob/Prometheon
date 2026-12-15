@@ -17,7 +17,11 @@ import type {
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AgentCard, InsideAgentEditor } from './index';
+import {
+  AgentCard,
+  InsideAgentEditor,
+  runFallbackHarnessCommand,
+} from './index';
 
 afterEach(() => {
   cleanup();
@@ -639,5 +643,107 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     expect(screen.getByTestId('agent-picture-picker')).toBeDefined();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('agent-picture-picker')).toBeNull();
+  });
+
+  it('shows a one-line empty state for plan usage when quota_windows is empty and renders reported windows only when present', () => {
+    const providers = makeProvidersFixture();
+    const { rerender } = render(
+      <InsideAgentEditor
+        providers={providers}
+        existingAgents={[]}
+        onSubmit={vi.fn<
+          (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
+        >()}
+        onCancel={vi.fn<() => void>()}
+      />,
+    );
+
+    const draftQuotaCard = screen.getByTestId('agent-plan-quota-card');
+    expect(screen.getByTestId('agent-plan-quota-empty').textContent).toBe(
+      'No plan usage reported yet.',
+    );
+    expect(draftQuotaCard.textContent).not.toContain('5 hours');
+    expect(draftQuotaCard.textContent).not.toContain('Week');
+    expect(draftQuotaCard.textContent).not.toContain('0%');
+    expect(draftQuotaCard.textContent).not.toContain('Healthy');
+
+    const emptyQuotaAgent = makeRichAgentFixture({
+      id: 'agt_01JEMPTYQUOTA0000000000001',
+      ui_meta: {
+        category: 'Dev',
+        archived: false,
+        icon_glyph: 'DV',
+        icon_color: 'sky',
+        brain_write: false,
+        stop_on_repeat: true,
+        fallback_models: [],
+        fallback_when_judging: false,
+        quota_windows: [],
+      },
+    });
+    rerender(
+      <InsideAgentEditor
+        agent={emptyQuotaAgent}
+        providers={providers}
+        existingAgents={[emptyQuotaAgent]}
+        onSubmit={vi.fn<
+          (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
+        >()}
+        onCancel={vi.fn<() => void>()}
+      />,
+    );
+    expect(screen.getByTestId('agent-plan-quota-empty').textContent).toBe(
+      'No plan usage reported yet.',
+    );
+    expect(screen.getByTestId('agent-plan-quota-card').textContent).not.toContain(
+      '%',
+    );
+
+    const reportedQuotaAgent = makeRichAgentFixture();
+    rerender(
+      <InsideAgentEditor
+        agent={reportedQuotaAgent}
+        providers={providers}
+        existingAgents={[reportedQuotaAgent]}
+        onSubmit={vi.fn<
+          (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
+        >()}
+        onCancel={vi.fn<() => void>()}
+      />,
+    );
+    expect(screen.queryByTestId('agent-plan-quota-empty')).toBeNull();
+    const reportedCard = screen.getByTestId('agent-plan-quota-card');
+    expect(reportedCard.textContent).toContain('5 hours');
+    expect(reportedCard.textContent).toContain('Week');
+    expect(reportedCard.textContent).toContain('96%');
+
+    // Fallback /usage preview never invents "Quota healthy" or a fake reset note
+    const emptyUsagePreview = runFallbackHarnessCommand(
+      emptyQuotaAgent,
+      '/usage',
+    );
+    expect(emptyUsagePreview.stdout).toContain('No plan usage reported yet.');
+    expect(emptyUsagePreview.stdout.toLowerCase()).not.toContain('healthy');
+
+    const blankResetAgent = makeRichAgentFixture({
+      ui_meta: {
+        ...emptyQuotaAgent.ui_meta!,
+        quota_windows: [{ label: '5 hours', used_percent: 42, reset_note: '' }],
+      },
+    });
+    const blankResetPreview = runFallbackHarnessCommand(
+      blankResetAgent,
+      '/usage',
+    );
+    expect(blankResetPreview.stdout).toContain('5 hours: 42%');
+    expect(blankResetPreview.stdout.toLowerCase()).not.toContain('healthy');
+
+    const reportedUsagePreview = runFallbackHarnessCommand(
+      reportedQuotaAgent,
+      '/usage',
+    );
+    expect(reportedUsagePreview.stdout).toContain(
+      'Week: 96% (resets in 1 d 11 h · read 1 d 13 h ago)',
+    );
   });
 });
