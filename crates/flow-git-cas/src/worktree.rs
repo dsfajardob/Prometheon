@@ -4,13 +4,17 @@ use std::{
     fmt,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
 };
 
 use async_trait::async_trait;
 use flow_contracts::{
     AssetKind, AssetStore, ContractError, ContractResult, GitSnapshot, NodeId, RunId,
-    WorktreeDriver,
+    WORKSPACE_GIT_EXCLUDE_LINE, WorktreeDriver,
 };
 use sqlx::SqlitePool;
 use tokio::{process::Command, sync::Mutex};
@@ -26,6 +30,8 @@ pub const DEFAULT_LEASE_TTL_MS: u64 = 3_600_000;
 
 const MAX_CLEAN_SEGMENT_LEN: usize = 64;
 const MAX_FALLBACK_PREFIX_LEN: usize = 32;
+const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+static EXCLUDE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Git environment variables that must be cleared when invoking `git -C <path>` so parent
 /// git hooks or enclosing worktrees never hijack the target repository.
@@ -311,10 +317,96 @@ async fn is_valid_worktree_for_repo(worktree_path: &Path, expected_repo_root: &P
     }
 }
 
+/// Pure helper returning the updated `info/exclude` contents with `WORKSPACE_GIT_EXCLUDE_LINE`
+/// appended once, or `None` if the line is already present.
+#[must_use]
+fn append_exclude_line_once(existing: &str) -> Option<String> {
+    if existing
+        .lines()
+        .any(|line| line.trim_end_matches('\r') == WORKSPACE_GIT_EXCLUDE_LINE)
+    {
+        return None;
+    }
+    let mut updated =
+        String::with_capacity(existing.len() + WORKSPACE_GIT_EXCLUDE_LINE.len() + 2);
+    updated.push_str(existing);
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str(WORKSPACE_GIT_EXCLUDE_LINE);
+    updated.push('\n');
+    Some(updated)
+}
+
+/// Appends `.prometheon/` ([`WORKSPACE_GIT_EXCLUDE_LINE`]) once to `<git-dir>/info/exclude`
+/// when `workspace_root` is inside a Git working tree (repository root, subfolder, or linked
+/// worktree). Never creates or edits `.gitignore`; no-op for non-Git directories.
+pub async fn ensure_workspace_git_exclude(workspace_root: &Path) -> ContractResult<()> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(workspace_root)
+        .args([
+            "rev-parse",
+            "--is-inside-work-tree",
+            "--git-path",
+            "info/exclude",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    for key in ISOLATED_GIT_ENV_KEYS {
+        cmd.env_remove(key);
+    }
+
+    let output = match tokio::time::timeout(GIT_PROBE_TIMEOUT, cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => out,
+        Ok(Ok(_)) | Ok(Err(_)) | Err(_) => return Ok(()),
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines();
+    if lines.next().map(str::trim) != Some("true") {
+        return Ok(());
+    }
+    let Some(raw_exclude) = lines.next().map(str::trim).filter(|line| !line.is_empty()) else {
+        return Ok(());
+    };
+
+    let rel_or_abs = Path::new(raw_exclude);
+    let exclude_path = if rel_or_abs.is_absolute() {
+        rel_or_abs.to_path_buf()
+    } else {
+        workspace_root.join(rel_or_abs)
+    };
+
+    let existing = match tokio::fs::read_to_string(&exclude_path).await {
+        Ok(contents) => contents,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(ContractError::Io(err)),
+    };
+
+    let Some(updated) = append_exclude_line_once(&existing) else {
+        return Ok(());
+    };
+
+    if let Some(parent) = exclude_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let seq = EXCLUDE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = exclude_path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
+    tokio::fs::write(&tmp_path, updated).await?;
+    if let Err(err) = tokio::fs::rename(&tmp_path, &exclude_path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(ContractError::Io(err));
+    }
+    Ok(())
+}
+
 /// Host-native Git worktree driver with per-repository locking, crash-safe SQLite lease tracking,
 /// and detached hidden-ref checkpoints (`refs/flows/{run_id}/{node_id}/iter_{n}`).
 pub struct GitWorktreeDriver {
-    data_dir: PathBuf,
     pool: SqlitePool,
     asset_store: Arc<dyn AssetStore>,
     lease_ttl_ms: u64,
@@ -324,22 +416,20 @@ pub struct GitWorktreeDriver {
 impl fmt::Debug for GitWorktreeDriver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GitWorktreeDriver")
-            .field("data_dir", &self.data_dir)
             .field("lease_ttl_ms", &self.lease_ttl_ms)
             .finish_non_exhaustive()
     }
 }
 
 impl GitWorktreeDriver {
-    /// Creates a new `GitWorktreeDriver` storing isolated checkouts under `{data_dir}/worktrees/`.
+    /// Creates a new `GitWorktreeDriver` writing checkouts only to caller-supplied destinations.
     #[must_use]
     pub fn new(
-        data_dir: PathBuf,
+        _data_dir: PathBuf,
         pool: SqlitePool,
         asset_store: Arc<dyn AssetStore>,
     ) -> Self {
         Self {
-            data_dir,
             pool,
             asset_store,
             lease_ttl_ms: DEFAULT_LEASE_TTL_MS,
@@ -357,17 +447,6 @@ impl GitWorktreeDriver {
     /// Ensures the `worktree_leases` SQLite table exists.
     pub async fn init_schema(&self) -> ContractResult<()> {
         init_worktree_leases_schema(&self.pool).await
-    }
-
-    /// Computes the isolated worktree checkout path for `(run_id, node_id)`.
-    #[must_use]
-    pub fn worktree_path_for(&self, run_id: &RunId, node_id: &NodeId) -> PathBuf {
-        let safe_run = sanitize_path_segment(run_id.as_str());
-        let safe_node = sanitize_path_segment(node_id.as_str());
-        self.data_dir
-            .join("worktrees")
-            .join(safe_run)
-            .join(safe_node)
     }
 
     async fn repo_lock(&self, canonical_repo_root: &Path) -> Arc<Mutex<()>> {
@@ -442,8 +521,21 @@ impl WorktreeDriver for GitWorktreeDriver {
         run_id: &RunId,
         node_id: &NodeId,
         base: &GitSnapshot,
+        dest: &Path,
         exclusive_handoff: bool,
     ) -> ContractResult<PathBuf> {
+        if base.repo_root.as_os_str().is_empty() || !base.repo_root.is_absolute() {
+            return Err(ContractError::InvalidInput(format!(
+                "workspace repo_root must be an explicit absolute path: '{}'",
+                base.repo_root.display()
+            )));
+        }
+        if dest.as_os_str().is_empty() || !dest.is_absolute() {
+            return Err(ContractError::InvalidInput(format!(
+                "worktree destination must be an explicit absolute path: '{}'",
+                dest.display()
+            )));
+        }
         let repo_root = tokio::fs::canonicalize(&base.repo_root)
             .await
             .map_err(|err| {
@@ -453,10 +545,12 @@ impl WorktreeDriver for GitWorktreeDriver {
                 ))
             })?;
         let base_ref = resolve_base_ref(&base.commit_sha)?;
-        let worktree_path = self.worktree_path_for(run_id, node_id);
+        let worktree_path = dest.to_path_buf();
 
         let repo_lock = self.repo_lock(&repo_root).await;
         let _guard = repo_lock.lock().await;
+
+        ensure_workspace_git_exclude(&repo_root).await?;
 
         let now_ms = now_unix_ms();
         let expires_at_ms = now_ms.saturating_add(self.ttl_ms_i64());
@@ -626,29 +720,15 @@ impl WorktreeDriver for GitWorktreeDriver {
     }
 
     async fn release(&self, run_id: &RunId, node_id: &NodeId) -> ContractResult<()> {
-        let lease = get_lease(&self.pool, run_id, node_id).await?;
-        let worktree_path = lease.as_ref().map_or_else(
-            || self.worktree_path_for(run_id, node_id),
-            |entry| entry.worktree_path.clone(),
-        );
-
-        let raw_repo_root = match lease.as_ref() {
-            Some(entry) => Some(entry.repo_root.clone()),
-            None if tokio::fs::try_exists(&worktree_path).await.unwrap_or(false) => {
-                resolve_repo_root(&worktree_path).await.ok()
-            }
-            None => None,
+        let Some(lease) = get_lease(&self.pool, run_id, node_id).await? else {
+            return Ok(());
         };
-
-        if let Some(root) = raw_repo_root {
-            let lock_key = tokio::fs::canonicalize(&root).await.unwrap_or(root);
-            let repo_lock = self.repo_lock(&lock_key).await;
-            let _guard = repo_lock.lock().await;
-            Self::force_remove_worktree_locked(Some(&lock_key), &worktree_path, true).await;
-        } else {
-            Self::force_remove_worktree_locked(None, &worktree_path, true).await;
-        }
-
+        let lock_key = tokio::fs::canonicalize(&lease.repo_root)
+            .await
+            .unwrap_or_else(|_| lease.repo_root.clone());
+        let repo_lock = self.repo_lock(&lock_key).await;
+        let _guard = repo_lock.lock().await;
+        Self::force_remove_worktree_locked(Some(&lock_key), &lease.worktree_path, true).await;
         delete_lease(&self.pool, run_id, node_id).await?;
         Ok(())
     }

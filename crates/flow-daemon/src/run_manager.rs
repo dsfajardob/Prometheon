@@ -1,6 +1,6 @@
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
-    path::PathBuf,
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -10,16 +10,16 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AssetStore, CancelRunResponse, ContractResult, FlowGraph, HarnessAdapter, HarnessOutcome,
-    HarnessRequest, LogStream, NodeExecutionSnapshot, NodeId, NodeRunStatus, QuotaStatus,
-    RawLogChunk, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, StartRunResponse,
-    TokenUsage, WorktreeDriver,
+    AssetStore, CancelRunResponse, ContractResult, FlowGraph, FlowValue, HarnessAdapter,
+    HarnessOutcome, HarnessRequest, LogStream, NodeExecutionSnapshot, NodeId, NodeKind,
+    NodeRunStatus, QuotaStatus, RawLogChunk, RunDetailsResponse, RunEvent, RunEventSink, RunId,
+    RunStatus, StartRunResponse, TokenUsage, WorkspacePaths, WorktreeDriver,
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator,
     executors::is_visual_only_kind,
 };
-use flow_git_cas::list_leases_for_run;
+use flow_git_cas::{list_leases_for_run, worktree::ensure_workspace_git_exclude};
 use flow_harnesses::LOG_COALESCE_INTERVAL_MS;
 use tokio::{
     sync::{Mutex, RwLock, broadcast, mpsc, watch},
@@ -608,7 +608,7 @@ impl Drop for DoneGuard {
 
 /// Thin [`HarnessAdapter`] wrapper that redirects `req.workdir` into a Project's deliverable
 /// directory (`root_path` or `asset_output_subdir`) while keeping `req.scratch_dir` and
-/// `req.log_file` strictly isolated inside `{FLOW_DATA_DIR}`.
+/// `req.log_file` under `<workspace>/.prometheon/`.
 struct ProjectWorkdirHarnessAdapter {
     inner: Arc<dyn HarnessAdapter>,
     target_workdir: PathBuf,
@@ -633,9 +633,66 @@ struct RunRegistry {
     completed_order: VecDeque<RunId>,
 }
 
+fn is_blank_or_relative_path(path: &Path) -> bool {
+    path.as_os_str().is_empty()
+        || path.to_str().is_some_and(|text| text.trim().is_empty())
+        || !path.is_absolute()
+}
+
+fn extract_flow_workspace_candidates(flow: &FlowGraph) -> Result<Vec<PathBuf>, DaemonError> {
+    let mut candidates = Vec::new();
+    for node in &flow.nodes {
+        if let NodeKind::Input {
+            value: FlowValue::Workspace(snap),
+        } = &node.kind
+        {
+            if is_blank_or_relative_path(&snap.repo_root) {
+                return Err(DaemonError::Unprocessable(format!(
+                    "workspace folder '{}' must be an explicit absolute directory path",
+                    snap.repo_root.display()
+                )));
+            }
+            candidates.push(snap.repo_root.clone());
+        }
+    }
+    if candidates.is_empty() {
+        return Err(DaemonError::Unprocessable(
+            "run requires an explicit workspace folder; none was provided".to_owned(),
+        ));
+    }
+    Ok(candidates)
+}
+
+async fn validate_workspace_dir(raw: &Path) -> Result<PathBuf, DaemonError> {
+    if is_blank_or_relative_path(raw) {
+        return Err(DaemonError::Unprocessable(format!(
+            "workspace folder '{}' must be an explicit absolute directory path",
+            raw.display()
+        )));
+    }
+    let canonical = tokio::fs::canonicalize(raw).await.map_err(|err| {
+        DaemonError::Unprocessable(format!(
+            "workspace folder '{}' does not exist or cannot be accessed: {err}",
+            raw.display()
+        ))
+    })?;
+    let meta = tokio::fs::metadata(&canonical).await.map_err(|err| {
+        DaemonError::Unprocessable(format!(
+            "cannot inspect workspace folder '{}': {err}",
+            canonical.display()
+        ))
+    })?;
+    if !meta.is_dir() {
+        return Err(DaemonError::Unprocessable(format!(
+            "workspace path '{}' is not a directory",
+            canonical.display()
+        )));
+    }
+    Ok(canonical)
+}
+
 /// Manages active flow runs, event replay buffers, 30 Hz coalescing sinks, and cancellation.
 pub struct RunManager {
-    data_dir: PathBuf,
     max_concurrency: usize,
     db: DaemonDb,
     worktree_driver: Arc<dyn WorktreeDriver>,
@@ -648,7 +705,7 @@ impl RunManager {
     /// Creates a new [`RunManager`] backed by the provided persistence and host-native adapters.
     #[must_use]
     pub fn new(
-        data_dir: PathBuf,
+        _data_dir: PathBuf,
         max_concurrency: usize,
         db: DaemonDb,
         worktree_driver: Arc<dyn WorktreeDriver>,
@@ -656,7 +713,6 @@ impl RunManager {
         harness_adapter: Arc<dyn HarnessAdapter>,
     ) -> Self {
         Self {
-            data_dir,
             max_concurrency: max_concurrency.max(1),
             db,
             worktree_driver,
@@ -666,34 +722,59 @@ impl RunManager {
         }
     }
 
-    /// Validates `flow`, persists a `Queued` snapshot in SQLite, spawns [`FlowCoordinator`], and
-    /// immediately returns [`StartRunResponse`].
+    /// Validates `flow` and its explicit workspace folder, persists a `Queued` snapshot, spawns
+    /// [`FlowCoordinator`], and immediately returns [`StartRunResponse`].
     pub async fn start_run(&self, flow: FlowGraph) -> Result<StartRunResponse, DaemonError> {
-        self.start_run_with_options(flow, Arc::clone(&self.harness_adapter))
+        let candidates = extract_flow_workspace_candidates(&flow)?;
+        let mut canonical_roots = BTreeSet::new();
+        for candidate in &candidates {
+            canonical_roots.insert(validate_workspace_dir(candidate).await?);
+        }
+        if canonical_roots.len() > 1 {
+            return Err(DaemonError::Unprocessable(
+                "flow declares multiple distinct workspace folders; launch through a project to select the workspace root".to_owned(),
+            ));
+        }
+        let Some(workspace_root) = canonical_roots.into_iter().next() else {
+            return Err(DaemonError::Unprocessable(
+                "run requires an explicit workspace folder; none was provided".to_owned(),
+            ));
+        };
+        self.start_run_with_options(flow, workspace_root, Arc::clone(&self.harness_adapter))
             .await
     }
 
-    /// Starts a validated [`FlowGraph`] whose harness executions materialize deliverables directly
-    /// inside `target_workdir` (e.g., a Project's `root_path` or `asset_output_subdir`) while
-    /// keeping scratch dirs, logs, SQLite state, and CAS blobs strictly inside `{FLOW_DATA_DIR}`.
+    /// Starts a validated [`FlowGraph`] in `workspace_root` (storing run scratch, logs, and
+    /// worktrees under `<workspace_root>/.prometheon/`) while redirecting harness `workdir` into
+    /// `target_workdir` (e.g., `root_path` or `asset_output_subdir`).
     pub async fn start_run_with_workdir(
         &self,
         flow: FlowGraph,
+        workspace_root: PathBuf,
         target_workdir: PathBuf,
     ) -> Result<StartRunResponse, DaemonError> {
         let adapter: Arc<dyn HarnessAdapter> = Arc::new(ProjectWorkdirHarnessAdapter {
             inner: Arc::clone(&self.harness_adapter),
             target_workdir,
         });
-        self.start_run_with_options(flow, adapter).await
+        self.start_run_with_options(flow, workspace_root, adapter)
+            .await
     }
 
     async fn start_run_with_options(
         &self,
         flow: FlowGraph,
+        raw_workspace_root: PathBuf,
         harness_adapter: Arc<dyn HarnessAdapter>,
     ) -> Result<StartRunResponse, DaemonError> {
+        let workspace_root = validate_workspace_dir(&raw_workspace_root).await?;
         let run_id = RunId::new(uuid::Uuid::new_v4().to_string());
+        let workspace = WorkspacePaths::of(&workspace_root);
+        if workspace.run_dir(&run_id).is_none() {
+            return Err(DaemonError::Unprocessable(format!(
+                "invalid run_id '{run_id}' for workspace path"
+            )));
+        }
         let started_at_ms = now_unix_ms();
 
         let cancel = CancellationToken::new();
@@ -712,7 +793,6 @@ impl RunManager {
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
-                data_dir: self.data_dir.clone(),
                 max_concurrency: self.max_concurrency,
             },
             CoordinatorServices {
@@ -730,6 +810,8 @@ impl RunManager {
                 return Err(DaemonError::Unprocessable(err.to_string()));
             }
         }
+
+        ensure_workspace_git_exclude(&workspace_root).await?;
 
         self.db
             .insert_run(&run_id, &flow, RunStatus::Queued, started_at_ms)
@@ -764,7 +846,9 @@ impl RunManager {
             let flusher_stop = CancellationToken::new();
             let flusher_handle = sink.spawn_coalesce_flusher(flusher_stop.clone());
 
-            let outcome = coordinator.execute_flow(run_id.clone(), flow, cancel).await;
+            let outcome = coordinator
+                .execute_flow(run_id.clone(), workspace, flow, cancel)
+                .await;
 
             flusher_stop.cancel();
             let _ = flusher_handle.await;

@@ -1631,7 +1631,9 @@ async fn start_daemon_prunes_expired_worktree_leases_on_boot() -> TestResult {
     let repo_dir = tmp.path().join("repo");
     let snap = init_temp_git_repo(&repo_dir).await?;
 
-    let stale_wt_dir = data_dir.join("worktrees").join("stale-run").join("stale-node");
+    let stale_wt_dir = flow_contracts::WorkspacePaths::of(&repo_dir)
+        .run_worktree(&RunId::from("stale-run"), &NodeId::from("stale-node"))
+        .ok_or("invalid stale worktree path")?;
     tokio::fs::create_dir_all(&stale_wt_dir).await?;
     tokio::fs::write(stale_wt_dir.join("leftover.txt"), "stale").await?;
 
@@ -1668,6 +1670,170 @@ async fn start_daemon_prunes_expired_worktree_leases_on_boot() -> TestResult {
         send_json(&daemon, Method::GET, &format!("/api/assets/{bad}"), None).await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn run_places_worktrees_scratch_and_logs_in_workspace_and_writes_nothing_to_data_dir()
+-> TestResult {
+    use std::sync::Arc;
+    use flow_contracts::{HarnessAdapter, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, WorktreeDriver};
+    use flow_daemon::{PersistingAssetStore, RunManager};
+    use flow_git_cas::GitWorktreeDriver;
+    use flow_harnesses::HeadlessHarnessAdapter;
+
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("empty-data");
+    tokio::fs::create_dir_all(&data_dir).await?;
+    let snap = init_temp_git_repo(&tmp.path().join("workspace-repo")).await?;
+    let ws_paths = WorkspacePaths::of(&snap.repo_root);
+
+    let db = DaemonDb::connect(&ws_paths.root).await?;
+    let asset_store = Arc::new(PersistingAssetStore::new(&ws_paths.root, db.clone()));
+    let worktree_driver = Arc::new(GitWorktreeDriver::new(
+        data_dir.clone(),
+        db.pool().clone(),
+        Arc::clone(&asset_store) as Arc<dyn AssetStore>,
+    ));
+    let run_manager = RunManager::new(
+        data_dir.clone(),
+        2,
+        db.clone(),
+        worktree_driver as Arc<dyn WorktreeDriver>,
+        asset_store as Arc<dyn AssetStore>,
+        Arc::new(HeadlessHarnessAdapter::default()) as Arc<dyn HarnessAdapter>,
+    );
+
+    let args = ["--prompt", "check-ws", "--edit", "touched.txt", "--content", "workspace-ok\n"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let flow = FlowGraph {
+        id: FlowId::from("workspace-isolated-run"),
+        name: "Workspace Isolated Run".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(snap.clone()) }),
+            make_node("worker", NodeKind::Harness {
+                cli_bin: fake_harness_bin()?,
+                args_template: args,
+                prompt_template: "check-ws".to_owned(),
+                output_globs: Vec::new(),
+            }),
+        ],
+        edges: vec![make_edge("e_ws", "ws_in", ports::INPUT_OUT, "worker", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward)],
+        ui_meta: None,
+    };
+
+    let started = run_manager.start_run(flow).await?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let details = loop {
+        if let Some(d) = db.get_run_details(&started.run_id).await?
+            && matches!(d.summary.status, RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled)
+        {
+            break d;
+        }
+        if Instant::now() >= deadline {
+            return Err("timed out waiting for workspace run".into());
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    assert_eq!(details.summary.status, RunStatus::Succeeded);
+    assert!(std::fs::read_dir(&data_dir)?.next().is_none(), "nothing may be written under data_dir");
+
+    let worker_id = NodeId::from("worker");
+    let scratch_dir = ws_paths.run_scratch_dir(&started.run_id, &worker_id).ok_or("missing scratch")?;
+    let log_file = ws_paths.run_logs_dir(&started.run_id).ok_or("missing logs")?.join("worker.log");
+    assert!(scratch_dir.is_dir());
+    assert!(tokio::fs::read_to_string(&log_file).await?.contains("[fake-harness] prompt: check-ws"));
+
+    let ref_name = format!("refs/flows/{}/worker/iter_1", started.run_id);
+    assert_eq!(run_git(&snap.repo_root, &["show", &format!("{ref_name}:touched.txt")]).await?, "workspace-ok\n");
+    assert!(!snap.repo_root.join(".gitignore").exists());
+    let exclude = tokio::fs::read_to_string(snap.repo_root.join(".git/info/exclude")).await?;
+    assert_eq!(exclude.lines().filter(|l| *l == WORKSPACE_GIT_EXCLUDE_LINE).count(), 1);
+    assert!(run_git(&snap.repo_root, &["status", "--porcelain"]).await?.trim().is_empty());
+    db.pool().close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn git_exclude_is_idempotent_across_repo_subfolder_and_linked_worktree() -> TestResult {
+    use flow_contracts::WORKSPACE_GIT_EXCLUDE_LINE;
+    use flow_git_cas::worktree::ensure_workspace_git_exclude;
+
+    let tmp = TempDir::new()?;
+    let snap = init_temp_git_repo(&tmp.path().join("repo")).await?;
+    let sub_dir = snap.repo_root.join("packages/app");
+    tokio::fs::create_dir_all(&sub_dir).await?;
+    let linked_wt = tmp.path().join("linked-wt");
+    run_git(&snap.repo_root, &["worktree", "add", "--detach", linked_wt.to_str().ok_or("utf8")?, "HEAD"]).await?;
+
+    for target in [&snap.repo_root, &sub_dir, &linked_wt] {
+        ensure_workspace_git_exclude(target).await?;
+        ensure_workspace_git_exclude(target).await?;
+        let probe_dir = target.join(".prometheon/runs");
+        tokio::fs::create_dir_all(&probe_dir).await?;
+        tokio::fs::write(probe_dir.join("probe.log"), "ok\n").await?;
+        assert!(!target.join(".gitignore").exists());
+        assert!(run_git(target, &["status", "--porcelain"]).await?.trim().is_empty());
+    }
+    let exclude = tokio::fs::read_to_string(snap.repo_root.join(".git/info/exclude")).await?;
+    assert_eq!(exclude.lines().filter(|l| *l == WORKSPACE_GIT_EXCLUDE_LINE).count(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn run_without_workspace_or_with_relative_path_is_refused() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let daemon = start_test_daemon(&data_dir, None).await?;
+    let fake_bin = fake_harness_bin()?;
+
+    for (slug, maybe_root) in [
+        ("no-workspace", None),
+        ("relative-dot", Some(PathBuf::from("."))),
+        ("empty-root", Some(PathBuf::new())),
+    ] {
+        let mut nodes = vec![
+            make_node("start", NodeKind::Start {}),
+            make_node("worker", NodeKind::Harness {
+                cli_bin: fake_bin.clone(),
+                args_template: Vec::new(),
+                prompt_template: "noop".to_owned(),
+                output_globs: Vec::new(),
+            }),
+        ];
+        if let Some(repo_root) = maybe_root {
+            nodes.push(make_node("ws_in", NodeKind::Input {
+                value: FlowValue::Workspace(GitSnapshot {
+                    repo_root,
+                    commit_sha: String::new(),
+                    hidden_ref: String::new(),
+                    diff_asset: None,
+                }),
+            }));
+        }
+        let flow = FlowGraph {
+            id: FlowId::from(slug),
+            name: slug.to_owned(),
+            description: String::new(),
+            nodes,
+            edges: vec![make_edge("e1", "start", ports::START_OUT, "worker", ports::HARNESS_IN_PROMPT, EdgeKind::Forward)],
+            ui_meta: None,
+        };
+        let (put_st, _): (StatusCode, FlowGraph) =
+            send_json(&daemon, Method::PUT, &format!("/api/flows/{slug}"), Some(serde_json::to_value(&flow)?)).await?;
+        assert_eq!(put_st, StatusCode::OK);
+
+        let (run_st, err_resp): (StatusCode, ApiErrorResponse) =
+            send_json(&daemon, Method::POST, &format!("/api/flows/{slug}/runs"), None).await?;
+        assert_eq!(run_st, StatusCode::UNPROCESSABLE_ENTITY, "case {slug}");
+        assert!(err_resp.message.to_lowercase().contains("workspace"), "{slug}: {}", err_resp.message);
+    }
+
+    assert!(!data_dir.join("runs").exists() && !data_dir.join("worktrees").exists());
     daemon.shutdown().await;
     Ok(())
 }
