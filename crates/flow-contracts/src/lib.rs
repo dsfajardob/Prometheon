@@ -80,9 +80,9 @@ pub use tools::{
 pub use traits::{
     AgentToolService, AgentToolTransport, AssetStore, CliHarnessBackend, CliProviderDetector,
     ContractError, ContractResult, DeliveryDriver, EventStore, FlowEngineBackend, HarnessAdapter,
-    HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard, NodeExecutionRequest,
-    NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck, PlatformServices,
-    ProcessTree, RunEventSink, SessionCommandRunner, WorktreeDriver,
+    HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard, NodeExecutionFailure,
+    NodeExecutionRequest, NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck,
+    PlatformServices, ProcessTree, RunEventSink, SessionCommandRunner, WorktreeDriver,
 };
 pub use workspace::{WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths};
 

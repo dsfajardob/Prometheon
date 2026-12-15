@@ -136,9 +136,41 @@ pub struct NodeExecutionRequest {
     pub iteration: u32,
     pub inputs: BTreeMap<PortId, FlowValue>,
     pub cancel: CancellationToken,
+    pub prev_clean_snapshot: Option<GitSnapshot>,
 }
 
-#[derive(Clone, Debug)]
+/// Why a node failed after its executor had results worth keeping (the tokens it spent, its
+/// quota status, its log). An executor reports such a failure inside an `Ok` result, so the
+/// coordinator can record the usage first and then fail the node. `Contract` keeps the
+/// original error of an adapter, Git or the asset store; `Execution` is a failure of the
+/// node's own work, such as a non-zero exit.
+#[derive(Debug)]
+pub enum NodeExecutionFailure {
+    Contract(ContractError),
+    Execution(String),
+}
+
+impl Clone for NodeExecutionFailure {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Contract(err) => Self::Contract(match err {
+                ContractError::Io(io_err) => {
+                    ContractError::Io(std::io::Error::new(io_err.kind(), io_err.to_string()))
+                }
+                ContractError::Git(msg) => ContractError::Git(msg.clone()),
+                ContractError::Cas(msg) => ContractError::Cas(msg.clone()),
+                ContractError::Harness(msg) => ContractError::Harness(msg.clone()),
+                ContractError::Database(msg) => ContractError::Database(msg.clone()),
+                ContractError::InvalidInput(msg) => ContractError::InvalidInput(msg.clone()),
+                ContractError::Cancelled => ContractError::Cancelled,
+                ContractError::Other(msg) => ContractError::Other(msg.clone()),
+            }),
+            Self::Execution(msg) => Self::Execution(msg.clone()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct NodeExecutionResult {
     pub outputs: BTreeMap<PortId, FlowValue>,
     pub token_usage: TokenUsage,
@@ -146,6 +178,8 @@ pub struct NodeExecutionResult {
     pub log_asset: Option<AssetHandle>,
     pub worktree_path: Option<PathBuf>,
     pub checkpoint_ref: Option<String>,
+    pub rolled_back_to_ref: Option<String>,
+    pub failure: Option<NodeExecutionFailure>,
 }
 
 #[async_trait]
