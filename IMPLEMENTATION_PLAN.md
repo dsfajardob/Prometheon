@@ -2595,6 +2595,25 @@ Planner questions (answered in §5 where they needed a decision): Should agent-b
 
 **This file is about 770 KB. Do not read it whole.** Read §1, §2 and §5 (the first 700 lines or so) and this §7.1; for a task, search for its id (`| **FND-10** |`).
 
+> **START HERE. The user paused the session on 2026-12-15 15:33. This block is newer than everything below it in §7.1.**
+>
+> **The user said they will send the next steps. Read their message before dispatching or merging anything.** If it only says to continue, resume at step 1.
+>
+> **State.** Main checkout on `epic/E00-foundation`, clean; nothing pushed; `main` untouched. Thirty-seven sub-agent tasks are merged on the epic. The foundation epic lacks only FND-96, FND-97 and the closing steps. Nothing of this build is running: no `agy` process, no review, and the scratch ports 3917 / 5917 / 9317 are free (checked at the pause). The user's own instance (ports 3000 / 5173, `/tmp/prometheon-data`) was never touched.
+>
+> **Two task worktrees are kept, both clean at their implementation commit, both with a passing full gate:**
+>
+> 1. **FND-97, one definition of what a secret looks like** (`.worktrees/FND-97`, `task/FND-97` at `94811ea`). Reviewed by Opus: Ship after must-fixes. Its fix round was stopped three minutes in, **before it changed any file**. Start it again: `scripts/orchestration/dispatch.sh FND-97 --note "$(cat .worktrees/_orchestration/briefs/FND-97.notes.txt)" --note "$(cat .worktrees/_orchestration/briefs/FND-97.fix1.txt)"`. Then: check the commit, `scripts/orchestration/gate.sh "$PWD/.worktrees/FND-97" --rust`, a fresh Opus reviewer for the fix commit only (give it both brief files; the first review's findings are the seven items of `FND-97.fix1.txt`; the decision is D-059), merge.
+> 2. **FND-96, one source of harness detection** (`.worktrees/FND-96`, `task/FND-96` at `0621a69`; 49 files, non-test +463 / -590). Its Opus review was stopped before it reported: **there is no verdict**. Launch a fresh Opus review of `git diff c43ee96..0621a69` (ponytail-review; specification `briefs/FND-96.notes.txt`). Ask in particular: is there one cache, or does a request path now probe the CLIs live (the new test `detect_probes_live_without_a_second_ttl_cache` says `detect` itself keeps no cache: every caller must read the daemon's); is anything the old providers answer carried now missing; were behavior checks kept in the roughly 800 test lines that moved; did anything a user sees change. Then fix rounds, re-review, merge.
+>
+> **Merging the two.** Merge whichever is ready first into `feature/E00-FND-CLOSE` and the epic (the steps are in §1.6); merge the epic into the other, run `node scripts/sync-definitions.mjs`, gate again, merge. They may meet in `crates/flow-daemon/src/lib.rs`, `routes.rs`, `agent_configs.rs` and `packages/domain/src/generatedDefinitions.ts` (the bundle is regenerated, never merged by hand).
+>
+> **Then close the foundation epic, in this order:** (a) `AGENTS.md`: one sentence each for definition files as the truth (D-060), one source of detection (`GET /api/harnesses`, `POST /api/harnesses/refresh`) and the one secret definition (D-059), and add the generated-bundle check to the gate description in its section 8; (b) `cargo fmt --all` as a commit of its own (the gate does not check formatting and the daemon crate is not formatted); (c) `scripts/orchestration/gate.sh "$PWD" --rust` on the epic; (d) `scripts/orchestration/capture.sh "$PWD" .worktrees/_orchestration/captures/E00 .worktrees/_orchestration/captures/E00/drive.mjs`, look at the screenshots, then check `lsof` on the three scratch ports; (e) write the five verification results of `AGENTS.md` section 8 into these notes for the human who merges to `main`; (f) mark E00 done in §7.2; (g) cut `epic/EPC-001-…` from the tip of E00 and go on with the 22 epics in the order of §7.2.
+>
+> **Quota at the pause.** Antigravity: weekly 26% remaining (pause dispatch below 15%; the window resets 2026-12-20T01:32Z), five-hour 75%. The weekly window covers closing E00 and little more.
+>
+> **Open for the human, none of it blocks the next step:** `AGENTS.md` section 2 names Bun workers, CodeMirror and React Three Fiber as not built or not installed, and no task of the plan builds them (Python custom-program agents on `uv` are planned: PROGRAM-01 to PROGRAM-06); known limits recorded with D-059 and D-060.
+
 - **Phase 1:** complete. §6 holds 558 tasks (E00: 31, the 22 epics: 527). The planners' questions are answered in §5.1.
 - **HC8 (user, 2026-12-15):** Prometheon manages no code, assets or outputs; work and its record live in `<workspace>/.prometheon/` (§1.2, §2.8, D-032 to D-035). The epic tasks were planned before it: apply D-035 in every brief.
 - **Phase 2:** in progress. Main checkout is on `epic/E00-foundation`.
@@ -2883,3 +2902,4 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 | 2026-12-14 23:30 | 63% / 58% | Five sub-agent tasks merged (FND-23, FND-10, FND-50, FND-66, FND-20), each after one or two fix rounds. A task costs about 350 k to 550 k tokens per round. |
 | 2026-12-15 00:40 | see next row when read | Nine sub-agent tasks merged (FND-23, 10, 50, 66, 20, 51, 30, 65, 52). Every one needed at least one review-driven fix round; over-building and unverified claims about real CLIs were the recurring findings (D-040, D-043, D-045). |
 | 2026-12-14 23:10 (local, corrected clock) | 58% / 38% | Twelve sub-agent tasks merged; the earlier rows of this night carry clock times that were guessed too late. The five-hour window resets at 05:09 UTC. Pause new dispatches below 15% of a window (D-031). |
+| 2026-12-15 15:33 | 26% / 75% | Session paused by the user. Thirty-seven sub-agent tasks merged; FND-96 waits for a review, FND-97 for its fix round. This session's runs: FND-92, FND-93 (Carbon, three rounds), FND-94, FND-96, FND-97 and their fix rounds took the weekly window from 29% to 26%. |
