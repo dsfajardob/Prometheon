@@ -82,19 +82,10 @@ function normalizeDirectiveToken(token) {
 }
 
 function applyTokens(opts, argv) {
-  const positionals = [];
   let i = 0;
   while (i < argv.length) {
     const token = argv[i];
-    if (!token.startsWith('-')) {
-      if (
-        positionals.length === 0 &&
-        (token === 'chat' || token === 'exec' || token === 'run')
-      ) {
-        i += 1;
-        continue;
-      }
-      positionals.push(token);
+    if (!token.startsWith('--')) {
       i += 1;
       continue;
     }
@@ -115,20 +106,9 @@ function applyTokens(opts, argv) {
     };
 
     switch (flag) {
-      case '--version':
-      case '-V': {
-        opts.showVersion = true;
-        break;
-      }
       case '--model':
-      case '-m':
       case '--effort':
-      case '--thinking':
-      case '-c':
-      case '--system-prompt':
-      case '--append-system-prompt':
-      case '--output-format':
-      case '--format': {
+      case '--system-prompt': {
         takeValue();
         break;
       }
@@ -184,8 +164,7 @@ function applyTokens(opts, argv) {
         opts.tokensOut = parseNonNegativeInt(takeValue(), 0);
         break;
       }
-      case '--result-json':
-      case '--emit-json': {
+      case '--result-json': {
         opts.resultJson = takeValue();
         break;
       }
@@ -226,8 +205,7 @@ function applyTokens(opts, argv) {
         break;
       }
       case '--prompt':
-      case '--query':
-      case '-q': {
+      case '--query': {
         opts.prompt = takeValue();
         break;
       }
@@ -242,16 +220,11 @@ function applyTokens(opts, argv) {
 
     i += 1;
   }
-
-  if (opts.prompt === null && positionals.length > 0) {
-    opts.prompt = positionals.join(' ');
-  }
 }
 
 function parseArgs(argv) {
   /**
    * @type {{
-   *   showVersion: boolean,
    *   edits: Array<{ filePath: string, content: string | null, append: string | null }>,
    *   globalContent: string | null,
    *   globalAppend: string | null,
@@ -275,7 +248,6 @@ function parseArgs(argv) {
    * }}
    */
   const opts = {
-    showVersion: false,
     edits: [],
     globalContent: null,
     globalAppend: null,
@@ -318,11 +290,6 @@ function parseArgs(argv) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  if (opts.showVersion) {
-    process.stdout.write('fake-harness 1.0.0\n');
-    process.exitCode = opts.exitCode ?? 0;
-    return;
-  }
   const iteration = parsePositiveInt(process.env.FLOW_ITERATION, 1);
   const nodeId = process.env.FLOW_NODE_ID || 'unknown-node';
 

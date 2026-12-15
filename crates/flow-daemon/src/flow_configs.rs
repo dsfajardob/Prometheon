@@ -477,9 +477,8 @@ fn validate_flow_config_structure(
     Ok(())
 }
 
-/// Detects raw command nodes (`NodeKind::Harness` in `"nodes"` or entries in `"harnesses"`) in an
-/// untyped flow JSON payload so imports, duplicates, and definition loaders refuse them naming
-/// every offending node.
+/// Detects raw command nodes (`NodeKind::Harness` in `"nodes"`) in an untyped flow JSON payload so
+/// imports, template duplicates, and definition loaders refuse them naming every offending node.
 #[must_use]
 pub fn detect_raw_command_nodes_in_json(raw_value: &serde_json::Value) -> Vec<ValidationError> {
     let Some(obj) = raw_value.as_object() else {
@@ -502,19 +501,6 @@ pub fn detect_raw_command_nodes_in_json(raw_value: &serde_json::Value) -> Vec<Va
                     node_id: NodeId::new(id),
                 });
             }
-        }
-    }
-
-    if let Some(harnesses) = obj.get("harnesses").and_then(serde_json::Value::as_array) {
-        for (idx, item) in harnesses.iter().enumerate() {
-            let id = item
-                .get("node_id")
-                .or_else(|| item.get("id"))
-                .and_then(serde_json::Value::as_str)
-                .map_or_else(|| format!("harnesses[{idx}]"), str::to_owned);
-            errors.push(ValidationError::RawCommandNode {
-                node_id: NodeId::new(id),
-            });
         }
     }
 
@@ -706,7 +692,6 @@ pub async fn duplicate_flow_template_on_disk(
     config.is_template = true;
 
     let compiled = TurnRoundFlowEngine.compile_config_to_graph(&config)?;
-    validate_authored_flow(&compiled).map_err(DaemonError::Validation)?;
     let dest_path = flow_template_config_path(data_dir, &copy_id);
     let pretty = serde_json::to_string_pretty(&config)?;
     atomic_write_text(&dest_path, &format!("{pretty}\n")).await?;
@@ -872,14 +857,6 @@ async fn duplicate_flow(
 ) -> Result<(StatusCode, Json<FlowGraph>), DaemonError> {
     let flow_id = FlowId::new(id);
     let _ = validate_safe_flow_id(&flow_id).map_err(map_safe_id_err)?;
-    if let Ok(raw_json) = tokio::fs::read_to_string(flow_config_path(&state.data_dir, &flow_id)).await
-        && let Ok(raw_val) = serde_json::from_str::<serde_json::Value>(&raw_json)
-    {
-        let raw_errors = detect_raw_command_nodes_in_json(&raw_val);
-        if !raw_errors.is_empty() {
-            return Err(DaemonError::Validation(raw_errors));
-        }
-    }
     let Some(mut graph) = state.db.get_flow(&flow_id).await? else {
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
     };

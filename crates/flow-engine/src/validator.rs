@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
     EdgeKind, FlowGraph, FlowNode, NodeId, NodeKind, PortDirection, ValidationError,
+    is_safe_relative_path,
 };
 use petgraph::{
     algo::tarjan_scc,
@@ -178,23 +179,33 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
     }
 }
 
-/// Validates an authored [`FlowGraph`]: enforces all structural rules of [`validate_flow`] and
-/// rejects any [`NodeKind::Harness`] raw command node with [`ValidationError::RawCommandNode`].
+/// Validates an authored [`FlowGraph`]: enforces all structural rules of [`validate_flow`],
+/// rejects any [`NodeKind::Harness`] raw command node with [`ValidationError::RawCommandNode`],
+/// and rejects any agent `output_globs` entry outside the workspace with
+/// [`ValidationError::InvalidOutputGlob`].
 pub fn validate_authored_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
-    let mut errors: Vec<ValidationError> = graph
-        .nodes
-        .iter()
-        .filter_map(|node| match node.kind {
-            NodeKind::Harness { .. } => Some(ValidationError::RawCommandNode {
+    let mut errors = Vec::new();
+    for node in &graph.nodes {
+        match &node.kind {
+            NodeKind::Harness { .. } => errors.push(ValidationError::RawCommandNode {
                 node_id: node.id.clone(),
             }),
+            NodeKind::Agent { output_globs, .. } => {
+                for pattern in output_globs {
+                    if !is_safe_relative_path(pattern) {
+                        errors.push(ValidationError::InvalidOutputGlob {
+                            node_id: node.id.clone(),
+                            pattern: pattern.clone(),
+                        });
+                    }
+                }
+            }
             NodeKind::Start {}
             | NodeKind::End {}
             | NodeKind::Input { .. }
-            | NodeKind::Agent { .. }
-            | NodeKind::LoopController { .. } => None,
-        })
-        .collect();
+            | NodeKind::LoopController { .. } => {}
+        }
+    }
 
     if let Err(structural) = validate_flow(graph) {
         errors.extend(structural);

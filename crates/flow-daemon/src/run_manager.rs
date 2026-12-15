@@ -816,7 +816,7 @@ impl RunManager {
         if flow
             .nodes
             .iter()
-            .any(|node| matches!(node.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. }))
+            .any(|node| matches!(node.kind, NodeKind::Agent { .. }))
         {
             let agents: BTreeMap<AgentId, AgentProfile> = self
                 .daemon_db

@@ -410,5 +410,18 @@ describe('flow graph validation', () => {
         graph,
       ),
     ).toBe('Architecture Reviewer runs a raw command; choose an agent for it');
+    expect(
+      formatValidationError(
+        {
+          InvalidOutputGlob: {
+            node_id: 'slot_arch',
+            pattern: '../secret.txt',
+          },
+        },
+        graph,
+      ),
+    ).toBe(
+      'Architecture Reviewer: output pattern ../secret.txt must stay inside the workspace',
+    );
   });
 });

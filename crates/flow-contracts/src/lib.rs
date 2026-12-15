@@ -84,7 +84,9 @@ pub use traits::{
     NodeExecutionRequest, NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck,
     PlatformServices, ProcessTree, RunEventSink, SessionCommandRunner, WorktreeDriver,
 };
-pub use workspace::{WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths};
+pub use workspace::{
+    WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, is_safe_relative_path,
+};
 
 macro_rules! impl_branded_id {
     ($name:ident) => {
@@ -700,6 +702,10 @@ pub enum ValidationError {
     },
     RawCommandNode {
         node_id: NodeId,
+    },
+    InvalidOutputGlob {
+        node_id: NodeId,
+        pattern: String,
     },
 }
 

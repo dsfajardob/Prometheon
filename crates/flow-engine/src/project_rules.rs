@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt::Write as _,
-    path::{Component, Path, PathBuf},
+    path::PathBuf,
 };
 
 use flow_contracts::{
@@ -228,54 +228,7 @@ pub(crate) fn render_template_with_lookup<'a>(
 
 // ─── 4. SAFE RELATIVE PATH VALIDATOR ────────────────────────────────────────
 
-/// Validates that `raw` is a non-empty, cross-platform safe relative path with
-/// at least one normal path segment.
-///
-/// Rejects empty/whitespace-only strings, NUL bytes, leading `/` or `\`,
-/// Windows drive prefixes (`C:...`), any `..` traversal component across both
-/// `/` and `\` separators, and current-directory-only paths such as `"."`.
-#[must_use]
-pub fn is_safe_relative_path(raw: &str) -> bool {
-    if raw.contains('\0') {
-        return false;
-    }
-
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-
-    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
-        return false;
-    }
-
-    let bytes = trimmed.as_bytes();
-    if let (Some(&first), Some(&second)) = (bytes.first(), bytes.get(1))
-        && first.is_ascii_alphabetic()
-        && second == b':'
-    {
-        return false;
-    }
-
-    for component in Path::new(trimmed).components() {
-        match component {
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
-            Component::CurDir | Component::Normal(_) => {}
-        }
-    }
-
-    let mut has_normal_segment = false;
-    for segment in trimmed.split(['/', '\\']) {
-        if segment == ".." {
-            return false;
-        }
-        if !segment.is_empty() && segment != "." {
-            has_normal_segment = true;
-        }
-    }
-
-    has_normal_segment
-}
+pub use flow_contracts::is_safe_relative_path;
 
 /// Validates a project's `asset_output_subdir`, accepting `"."` or any safe
 /// relative path (returned trimmed).
@@ -917,7 +870,8 @@ pub fn bind_flow_config(
                 | ValidationError::InvalidLoopBackTarget { .. }
                 | ValidationError::InvalidEndConnection { .. }
                 | ValidationError::UnguardedCycle { .. }
-                | ValidationError::RawCommandNode { .. } => FieldValidationError {
+                | ValidationError::RawCommandNode { .. }
+                | ValidationError::InvalidOutputGlob { .. } => FieldValidationError {
                     field: "flow".to_owned(),
                     code: "validation_failed".to_owned(),
                     message: format!("{err:?}"),

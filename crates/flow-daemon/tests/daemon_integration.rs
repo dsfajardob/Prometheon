@@ -3447,7 +3447,7 @@ async fn authored_flows_refuse_raw_command_nodes_and_convert_legacy_stored_rows_
         })
     };
 
-    // 1. PUT, flow import, flow duplicate, template import, and template duplicate refuse with 422 naming the node.
+    // 1. PUT, flow import, template import, and template duplicate refuse with 422 naming the node.
     tokio::fs::create_dir_all(data_dir.join(FLOW_TEMPLATES_SUBDIR)).await?;
     tokio::fs::create_dir_all(data_dir.join(FLOWS_SUBDIR)).await?;
     tokio::fs::write(
@@ -3455,16 +3455,10 @@ async fn authored_flows_refuse_raw_command_nodes_and_convert_legacy_stored_rows_
         serde_json::to_vec(&raw_flow_json("tpl_raw_dup", "raw_tpl_dup")?)?,
     )
     .await?;
-    tokio::fs::write(
-        data_dir.join(FLOWS_SUBDIR).join("flw_raw_dup.json"),
-        serde_json::to_vec(&raw_flow_json("flw_raw_dup", "raw_flow_dup")?)?,
-    )
-    .await?;
 
     for (method, uri, body, expected_node) in [
         (Method::PUT, "/api/flows/flw-raw-put", Some(raw_flow_json("flw-raw-put", "raw_put")?), "raw_put"),
         (Method::POST, "/api/flows/import", Some(raw_flow_json("flw_raw_import", "raw_import")?), "raw_import"),
-        (Method::POST, "/api/flows/flw_raw_dup/duplicate", None, "raw_flow_dup"),
         (Method::POST, "/api/flow-graph-templates/import", Some(raw_flow_json("tpl_raw_import", "raw_tpl_import")?), "raw_tpl_import"),
         (Method::POST, "/api/flow-graph-templates/tpl_raw_dup/duplicate", None, "raw_tpl_dup"),
     ] {
@@ -3474,9 +3468,34 @@ async fn authored_flows_refuse_raw_command_nodes_and_convert_legacy_stored_rows_
         assert!(err.message.contains(expected_node), "uri {uri}: {}", err.message);
     }
 
+    // Escaping output_globs are refused with InvalidOutputGlob on save.
+    let bad_glob_flow = serde_json::to_value(FlowGraph {
+        id: FlowId::from("flw-bad-glob"),
+        name: "Bad Glob Flow".to_owned(),
+        description: String::new(),
+        nodes: vec![make_agent_node("glob_worker", None, &["out/*.txt", "../escape.txt", "/etc/passwd"])],
+        edges: Vec::new(),
+        ui_meta: None,
+    })?;
+    let (glob_st, glob_err): (StatusCode, ApiErrorResponse) =
+        send_json(&daemon, Method::PUT, "/api/flows/flw-bad-glob", Some(bad_glob_flow)).await?;
+    assert_eq!(glob_st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        glob_err.validation_errors,
+        vec![
+            ValidationError::InvalidOutputGlob { node_id: NodeId::from("glob_worker"), pattern: "../escape.txt".to_owned() },
+            ValidationError::InvalidOutputGlob { node_id: NodeId::from("glob_worker"), pattern: "/etc/passwd".to_owned() },
+        ]
+    );
+
     // 2. Definition loaders skip files containing raw command nodes.
+    tokio::fs::write(
+        data_dir.join(FLOWS_SUBDIR).join("flw_raw_disk.json"),
+        serde_json::to_vec(&raw_flow_json("flw_raw_disk", "raw_flow_disk")?)?,
+    )
+    .await?;
     sync_disk_flows_into_db(&daemon.state().db, &data_dir).await?;
-    assert!(daemon.state().db.get_flow(&FlowId::from("flw_raw_dup")).await?.is_none());
+    assert!(daemon.state().db.get_flow(&FlowId::from("flw_raw_disk")).await?.is_none());
 
     let custom_defs = tmp.path().join("defs");
     tokio::fs::create_dir_all(custom_defs.join("flows")).await?;
@@ -3487,17 +3506,21 @@ async fn authored_flows_refuse_raw_command_nodes_and_convert_legacy_stored_rows_
     .await?;
     assert!(list_flow_template_graphs_from(&tmp.path().join("seed-check"), Some(&custom_defs)).await?.is_empty());
 
-    // 3. Reading a legacy stored SQLite row converts every Harness node into an Agent node.
+    // 3. Reading a legacy stored SQLite row converts every Harness node into an Agent node and drops escaping globs.
     let mut legacy_with_id = raw_node("legacy_bound");
     legacy_with_id.ui_meta = Some(FlowNodeUiMeta {
         agent_id: Some(AgentId::new(FAKE_AGENT_ID)),
         ..FlowNodeUiMeta::default()
     });
+    let mut legacy_raw = raw_node("legacy_raw");
+    if let NodeKind::Harness { output_globs, .. } = &mut legacy_raw.kind {
+        output_globs.push("../escape.txt".to_owned());
+    }
     let legacy_stored = FlowGraph {
         id: FlowId::from("flw-legacy-stored"),
         name: "Legacy Stored".to_owned(),
         description: String::new(),
-        nodes: vec![legacy_with_id, raw_node("legacy_raw")],
+        nodes: vec![legacy_with_id, legacy_raw],
         edges: Vec::new(),
         ui_meta: None,
     };

@@ -7,7 +7,7 @@ use flow_contracts::{
     AgentId, AgentInvocation, AgentNotRunnableReason, AgentOverride, AgentProfile,
     AgentRuntimeConfig, ContextMode, ConversationMode, FlowGraph, FlowNode, FlowNodeUiMeta,
     HarnessId, HarnessRegistry, NodeId, NodeKind, OverrideLayer, PortDataType, PortSpec,
-    ResolvedAgent, SettingOrigins, ToolPermissions, ValidationError,
+    ResolvedAgent, SettingOrigins, ToolPermissions, ValidationError, is_safe_relative_path,
 };
 
 use crate::project_rules::render_template_with_lookup;
@@ -380,8 +380,9 @@ pub fn bind_agent_nodes(
 
 /// Normalizes an authored [`FlowGraph`] on read: converts every legacy [`NodeKind::Harness`] into
 /// [`NodeKind::Agent`] (taking `agent_id` from `ui_meta.agent_id` when non-empty, otherwise
-/// `None`, and dropping copied `cli_bin`, `args_template`, and `prompt_template`), and clears
-/// `ui_meta.agent_id` across all agent nodes.
+/// `None`, dropping copied `cli_bin`, `args_template`, and `prompt_template`), drops any
+/// `output_globs` pattern that escapes the workspace, and clears `ui_meta.agent_id` across all
+/// agent nodes.
 #[must_use]
 pub fn authored_graph(mut graph: FlowGraph) -> FlowGraph {
     for node in &mut graph.nodes {
@@ -392,14 +393,18 @@ pub fn authored_graph(mut graph: FlowGraph) -> FlowGraph {
                     .as_mut()
                     .and_then(|meta| meta.agent_id.take())
                     .filter(|id| !id.as_str().trim().is_empty());
-                let globs = std::mem::take(output_globs);
+                let globs = std::mem::take(output_globs)
+                    .into_iter()
+                    .filter(|pattern| is_safe_relative_path(pattern))
+                    .collect();
                 node.kind = NodeKind::Agent {
                     agent_id: legacy_id,
                     overrides: None,
                     output_globs: globs,
                 };
             }
-            NodeKind::Agent { .. } => {
+            NodeKind::Agent { output_globs, .. } => {
+                output_globs.retain(|pattern| is_safe_relative_path(pattern));
                 if let Some(meta) = &mut node.ui_meta {
                     meta.agent_id = None;
                 }

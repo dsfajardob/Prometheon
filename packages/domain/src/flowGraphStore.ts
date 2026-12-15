@@ -226,6 +226,9 @@ function isValidationErrorForStep(
   if ('RawCommandNode' in error) {
     return error.RawCommandNode.node_id === nodeId;
   }
+  if ('InvalidOutputGlob' in error) {
+    return error.InvalidOutputGlob.node_id === nodeId;
+  }
   return error satisfies never;
 }
 
@@ -405,7 +408,8 @@ function isErrorInvolvingEdge(
     'AgentNotChosen' in error ||
     'UnknownAgent' in error ||
     'AgentNotRunnable' in error ||
-    'RawCommandNode' in error
+    'RawCommandNode' in error ||
+    'InvalidOutputGlob' in error
   ) {
     return false;
   }

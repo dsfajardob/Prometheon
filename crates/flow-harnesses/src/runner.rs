@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use flow_contracts::{
     CliHarnessBackend, ContractError, ContractResult, EnvChanges, HarnessAdapter, HarnessOutcome,
     HarnessRegistry, HarnessRequest, HarnessStreamEvent, LogStream, NodeId, QuotaStatus,
-    RawLogChunk, ScratchFile, StreamSource, TokenUsage, UsageScope,
+    RawLogChunk, ScratchFile, StreamSource, TokenUsage, UsageScope, is_safe_relative_path,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -316,14 +316,14 @@ fn collect_output_globs(workdir: &Path, patterns: &[String]) -> ContractResult<V
     let mut matched = BTreeSet::new();
 
     for pattern in patterns {
-        if pattern.trim().is_empty() {
+        if !is_safe_relative_path(pattern) {
+            tracing::warn!(
+                pattern = %pattern,
+                "skipping output glob outside workspace"
+            );
             continue;
         }
-        let full_pattern = if Path::new(pattern).is_absolute() {
-            PathBuf::from(pattern)
-        } else {
-            workdir.join(pattern)
-        };
+        let full_pattern = workdir.join(pattern.trim());
         let pattern_str = full_pattern.to_string_lossy();
 
         let paths = glob::glob(&pattern_str).map_err(|err| HarnessError::InvalidGlob {
@@ -693,6 +693,26 @@ mod tests {
         let res = stage_scratch_files(&scratch, &via_symlink).await;
         assert!(matches!(res, Err(ContractError::InvalidInput(_))));
         assert!(!outside.join("run.txt").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn collect_output_globs_skips_patterns_escaping_workspace()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let workdir = tmp.path().join("work");
+        std::fs::create_dir_all(&workdir)?;
+        let outside = tmp.path().join("secret.txt");
+        let inside = workdir.join("out.txt");
+        std::fs::write(&outside, "secret")?;
+        std::fs::write(&inside, "ok")?;
+
+        let patterns = vec![
+            "../secret.txt".to_owned(),
+            outside.to_string_lossy().into_owned(),
+            "*.txt".to_owned(),
+        ];
+        assert_eq!(collect_output_globs(&workdir, &patterns)?, vec![inside]);
         Ok(())
     }
 

@@ -268,7 +268,8 @@ function isErrorForProposedEdge(
     'AgentNotChosen' in error ||
     'UnknownAgent' in error ||
     'AgentNotRunnable' in error ||
-    'RawCommandNode' in error
+    'RawCommandNode' in error ||
+    'InvalidOutputGlob' in error
   ) {
     return false;
   }
@@ -348,6 +349,12 @@ export function formatValidationError(
     const matched = graph?.nodes.find((n) => n.id === nodeId);
     const label = matched?.label.trim() || nodeId;
     return `${label} runs a raw command; choose an agent for it`;
+  }
+  if ('InvalidOutputGlob' in error) {
+    const { node_id: nodeId, pattern } = error.InvalidOutputGlob;
+    const matched = graph?.nodes.find((n) => n.id === nodeId);
+    const label = matched?.label.trim() || nodeId;
+    return `${label}: output pattern ${pattern} must stay inside the workspace`;
   }
   return error satisfies never;
 }
