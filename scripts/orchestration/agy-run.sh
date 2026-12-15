@@ -96,6 +96,16 @@ case "$raw_model" in
     ;;
 esac
 
+# The installed agy (1.5.31, `agy models`) offers no gemini-3-flash model: a run on it fails at once
+# ("not recognized as a known model"). Until one exists, the flash tiers run on Neon at low effort.
+case "$agy_model" in
+  gemini-3-flash*)
+    agy_model="gemini-4-neon"
+    agy_effort="low"
+    model_label="gemini-4-neon:low"
+    ;;
+esac
+
 # Pre-flight quota & daily weekly-slice circuit breaker.
 if [ "$skip_quota" != "1" ]; then
   usage_out="$(timeout 15 agy usage < /dev/null 2>/dev/null || true)"
