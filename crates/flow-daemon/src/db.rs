@@ -9,8 +9,8 @@ use async_trait::async_trait;
 use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, Blake3Hash, BreakReason, ContractError, ContractResult,
     FlowGraph, FlowId, FlowSummary, FlowValue, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodeRunStatus, PortId, QuotaStatus, RunDetailsResponse, RunId, RunStatus, RunSummary,
-    TokenUsage,
+    NodeRunStatus, PortId, QuotaStatus, RunDetailsResponse, RunId, RunResultBranch, RunStatus,
+    RunSummary, TokenUsage,
 };
 use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
 use sqlx::{
@@ -391,7 +391,8 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    /// Persists terminal run status, completion timestamp, cumulative tokens, and optional error.
+    /// Persists terminal run status, completion timestamp, cumulative tokens, optional error,
+    /// and optional published Git result branches.
     pub async fn update_run_terminal(
         &self,
         run_id: &RunId,
@@ -399,21 +400,28 @@ impl WorkspaceDb {
         finished_at_ms: u64,
         total_tokens: TokenUsage,
         error: Option<&str>,
+        result_branches: Option<&[RunResultBranch]>,
     ) -> Result<(), DaemonError> {
+        let result_branches_json = match result_branches.filter(|b| !b.is_empty()) {
+            Some(branches) => Some(serde_json::to_string(branches)?),
+            None => None,
+        };
         sqlx::query(
             "UPDATE runs
              SET status = ?1,
                  finished_at_ms = ?2,
                  input_tokens = ?3,
                  output_tokens = ?4,
-                 error = ?5
-             WHERE id = ?6",
+                 error = ?5,
+                 result_branches_json = ?6
+             WHERE id = ?7",
         )
         .bind(run_status_to_str(status))
         .bind(u64_to_i64(finished_at_ms))
         .bind(u64_to_i64(total_tokens.input_tokens))
         .bind(u64_to_i64(total_tokens.output_tokens))
         .bind(error)
+        .bind(result_branches_json.as_deref())
         .bind(run_id.as_str())
         .execute(&self.pool)
         .await?;
@@ -475,7 +483,8 @@ impl WorkspaceDb {
         run_id: &RunId,
     ) -> Result<Option<RunDetailsResponse>, DaemonError> {
         let run_row = sqlx::query(
-            "SELECT id, flow_id, status, started_at_ms, finished_at_ms, input_tokens, output_tokens
+            "SELECT id, flow_id, status, started_at_ms, finished_at_ms, input_tokens, output_tokens,
+                    result_branches_json
              FROM runs
              WHERE id = ?1",
         )
@@ -488,6 +497,14 @@ impl WorkspaceDb {
         };
 
         let summary = row_to_run_summary(&run_row)?;
+        let result_branches_raw: Option<String> = run_row.try_get("result_branches_json")?;
+        let result_branches: Option<Vec<RunResultBranch>> = match result_branches_raw {
+            Some(raw) => {
+                let parsed: Vec<RunResultBranch> = serde_json::from_str(&raw)?;
+                (!parsed.is_empty()).then_some(parsed)
+            }
+            None => None,
+        };
 
         let node_rows = sqlx::query(
             "SELECT nr.node_id, nr.status, nr.iteration, totals.input_tokens, totals.output_tokens,
@@ -510,7 +527,11 @@ impl WorkspaceDb {
             .map(row_to_node_snapshot)
             .collect::<Result<Vec<_>, _>>()?;
 
-        Ok(Some(RunDetailsResponse { summary, nodes }))
+        Ok(Some(RunDetailsResponse {
+            summary,
+            nodes,
+            result_branches,
+        }))
     }
 
     /// Returns `true` if a run record with `run_id` exists in this workspace store.
@@ -596,6 +617,17 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     sqlx::raw_sql(MIGRATION_0004_WORKSPACE_STORE)
         .execute(pool)
         .await?;
+
+    let has_result_branches: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM pragma_table_info('runs') WHERE name = 'result_branches_json'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if has_result_branches.is_none() {
+        sqlx::query("ALTER TABLE runs ADD COLUMN result_branches_json TEXT")
+            .execute(pool)
+            .await?;
+    }
 
     migrate_node_runs_primary_key(pool).await?;
 

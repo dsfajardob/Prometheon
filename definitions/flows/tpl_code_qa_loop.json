@@ -244,8 +244,8 @@
     },
     {
       "id": "edge-cql-ws-backend",
-      "from_node": "input-workspace",
-      "from_port": "out",
+      "from_node": "agent-architect",
+      "from_port": "workspace",
       "to_node": "agent-backend-dev",
       "to_port": "workspace",
       "kind": "Forward",
@@ -284,6 +284,15 @@
       "from_port": "exit",
       "to_node": "agent-writer",
       "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cql-ws-qa-writer",
+      "from_node": "agent-qa",
+      "from_port": "workspace",
+      "to_node": "agent-writer",
+      "to_port": "workspace",
       "kind": "Forward",
       "interaction": "OutputHandoff"
     }

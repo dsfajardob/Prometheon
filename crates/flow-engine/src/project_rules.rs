@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt::Write as _,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use flow_contracts::{
@@ -9,8 +9,8 @@ use flow_contracts::{
     ComposedPromptPart, ComposedSystemPrompt, DetectedProvider, EdgeInteraction, EdgeKind,
     EffortId, FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph, FlowRoleSlot,
     FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode,
-    HarnessId, HarnessRegistry, NodeId, OutputContract, OutputKind, Project, ProjectFlowBinding,
-    PromptPartOrigin, SlotReadiness, ValidationError, ports,
+    HarnessId, HarnessRegistry, NodeId, NodeKind, OutputContract, OutputKind, Project,
+    ProjectFlowBinding, PromptPartOrigin, SlotReadiness, ValidationError, ports,
 };
 
 use crate::{TurnRoundFlowEngine, agent_binding::bind_agent_nodes};
@@ -707,9 +707,118 @@ pub fn flow_template_from_config(
     }
 }
 
+fn compose_run_project_system_prompt(project: &Project) -> String {
+    let mut run_project = project.clone();
+    let placeholder = PathBuf::from("{{project.root_path}}");
+    for folder in &mut run_project.linked_folders {
+        if folder.path == project.root_path {
+            folder.path.clone_from(&placeholder);
+        }
+    }
+    run_project.root_path = placeholder;
+    compose_system_prompt("", &run_project).rendered
+}
+
+/// Shared pure binder applying optional project slot assignments, project system prompt (naming the
+/// node's runtime working directory rather than the user's checkout), static variables, and cached
+/// CLI provider binaries to an authored [`FlowGraph`] in one [`bind_agent_nodes`] pass.
+#[allow(clippy::too_many_arguments)]
+pub fn bind_flow_graph(
+    mut graph: FlowGraph,
+    workspace_root: &Path,
+    project: Option<&Project>,
+    binding: Option<&ProjectFlowBinding>,
+    agents: &BTreeMap<AgentId, AgentProfile>,
+    providers: &[DetectedProvider],
+    registry: &dyn HarnessRegistry,
+    brief: Option<&str>,
+) -> Result<FlowGraph, Vec<ValidationError>> {
+    if let Some(b) = binding {
+        for node in &mut graph.nodes {
+            let NodeKind::Agent {
+                agent_id,
+                output_globs,
+                ..
+            } = &mut node.kind
+            else {
+                continue;
+            };
+            if let Some(assigned_id) = b.slot_assignments.get(node.id.as_str()) {
+                *agent_id = Some(assigned_id.clone());
+            }
+            if let Some(profile) = agent_id.as_ref().and_then(|id| agents.get(id)) {
+                if b.slot_assignments.contains_key(node.id.as_str()) {
+                    node.label.clone_from(&profile.name);
+                }
+                if output_globs.is_empty()
+                    && let OutputContract::Text { expected_files } = &profile.output_contract
+                {
+                    *output_globs = expected_files
+                        .iter()
+                        .map(|s| s.trim())
+                        .filter(|s| is_safe_relative_path(s))
+                        .map(str::to_owned)
+                        .collect();
+                }
+            }
+        }
+    }
+
+    let binaries: BTreeMap<HarnessId, PathBuf> = providers
+        .iter()
+        .filter(|p| p.installed)
+        .filter_map(|p| Some((p.id.clone(), p.resolved_path.clone()?)))
+        .collect();
+
+    let mut static_vars = BTreeMap::new();
+    if let Some(proj) = project {
+        static_vars.insert("project.name".to_owned(), proj.name.clone());
+    } else if let Some(name) = workspace_root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|n| !n.is_empty())
+    {
+        static_vars.insert("project.name".to_owned(), name.to_owned());
+    }
+
+    let resolved_brief = match brief {
+        Some(explicit) => Some(explicit.to_owned()),
+        None => {
+            let mut text_inputs = graph.nodes.iter().filter_map(|node| {
+                if let NodeKind::Input {
+                    value: FlowValue::Text(text),
+                } = &node.kind
+                {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            });
+            match (text_inputs.next(), text_inputs.next()) {
+                (Some(single), None) => Some(single.to_owned()),
+                _ => None,
+            }
+        }
+    };
+    if let Some(b) = resolved_brief {
+        static_vars.insert("brief".to_owned(), b.clone());
+        static_vars.insert("requirement".to_owned(), b);
+    }
+
+    let project_sys = project.map(compose_run_project_system_prompt);
+    bind_agent_nodes(
+        &graph,
+        agents,
+        registry,
+        &binaries,
+        project_sys.as_deref(),
+        &static_vars,
+    )
+}
+
 /// Pure binder rewriting a [`FlowConfigFile`] with a project's assigned slot agents, composed
 /// 3-layer system prompts, brief text, and workspace root, then delegating agent CLI invocation
-/// binding to [`bind_agent_nodes`] while preserving agent-to-agent handoff edges.
+/// binding to [`bind_flow_graph`] while preserving agent-to-agent handoff edges.
 pub fn bind_flow_config(
     config: &FlowConfigFile,
     binding: &ProjectFlowBinding,
@@ -740,27 +849,6 @@ pub fn bind_flow_config(
     }
 
     let mut staged = config.clone();
-    for agent_def in &mut staged.agents {
-        if let Some(assigned_id) = binding.slot_assignments.get(agent_def.node_id.as_str()) {
-            agent_def.agent_id = Some(assigned_id.clone());
-        }
-        if let Some(profile) = agent_def.agent_id.as_ref().and_then(|id| agents.get(id)) {
-            agent_def.label.clone_from(&profile.name);
-            if agent_def.output_globs.as_ref().is_none_or(Vec::is_empty)
-                && let OutputContract::Text { expected_files } = &profile.output_contract
-            {
-                agent_def.output_globs = Some(
-                    expected_files
-                        .iter()
-                        .map(|entry| entry.trim())
-                        .filter(|entry| is_safe_relative_path(entry))
-                        .map(str::to_owned)
-                        .collect(),
-                );
-            }
-        }
-    }
-
     let project_has_git = project.linked_folders.iter().any(|folder| {
         (folder.is_primary_output || folder.path == project.root_path)
             && folder.git_branch.is_some()
@@ -801,30 +889,16 @@ pub fn bind_flow_config(
 
     let agents_btree: BTreeMap<AgentId, AgentProfile> =
         agents.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    let binaries: BTreeMap<HarnessId, PathBuf> = providers
-        .iter()
-        .filter(|p| p.installed)
-        .filter_map(|p| Some((p.id.clone(), p.resolved_path.clone()?)))
-        .collect();
 
-    let project_system_prompt = compose_system_prompt("", project);
-    let static_vars = BTreeMap::from([
-        ("project.name".to_owned(), project.name.clone()),
-        (
-            "project.root_path".to_owned(),
-            project.root_path.to_string_lossy().into_owned(),
-        ),
-        ("brief".to_owned(), brief.to_owned()),
-        ("requirement".to_owned(), brief.to_owned()),
-    ]);
-
-    bind_agent_nodes(
-        &authored,
+    bind_flow_graph(
+        authored,
+        &project.root_path,
+        Some(project),
+        Some(binding),
         &agents_btree,
+        providers,
         registry,
-        &binaries,
-        Some(project_system_prompt.rendered.as_str()),
-        &static_vars,
+        Some(brief),
     )
     .map_err(|errs| {
         errs.into_iter()

@@ -83,6 +83,7 @@ pub use traits::{
     HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard, NodeExecutionFailure,
     NodeExecutionRequest, NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck,
     PlatformServices, ProcessTree, RunEventSink, SessionCommandRunner, WorktreeDriver,
+    WorktreeMergeOutcome,
 };
 pub use workspace::{
     WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, is_safe_relative_path,
@@ -783,10 +784,19 @@ pub struct CancelRunResponse {
     pub cancelled: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RunResultBranch {
+    pub node_id: NodeId,
+    pub branch: String,
+    pub commit: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct RunDetailsResponse {
     pub summary: RunSummary,
     pub nodes: Vec<NodeExecutionSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_branches: Option<Vec<RunResultBranch>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
