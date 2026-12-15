@@ -270,7 +270,7 @@ pub fn find_harness_by_binary(
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::{EffortId, HarnessCommandDef, HarnessModelDef};
+    use flow_contracts::{EffortId, HarnessCapabilities, HarnessCommandDef, HarnessModelDef};
 
     use super::*;
 
@@ -432,6 +432,44 @@ mod tests {
             find_harness_by_binary(&registry, "codex")
                 .map(|h| h.harness_id()),
             Some(HarnessId::new("Codex"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn registry_descriptors_carry_class_capabilities() -> Result<(), Box<dyn std::error::Error>> {
+        let defs = vec![HarnessDefinitionFile {
+            schema_version: 1,
+            harness_id: HarnessId::new("Antigravity"),
+            harness_class: "AntigravityHarness".to_owned(),
+            display_name: "Antigravity".to_owned(),
+            binary_name: "agy".to_owned(),
+            install_hint: None,
+            checked_versions: None,
+            commands: Vec::new(),
+            models: Vec::new(),
+            default_model: None,
+            sort_index: Some(1),
+        }];
+        let registry = DefaultHarnessRegistry::new(defs);
+
+        for backend in registry.all() {
+            let desc = registry
+                .descriptor(&backend.harness_id())
+                .ok_or("missing descriptor")?;
+            assert_eq!(desc.capabilities, backend.harness_capabilities());
+        }
+        let agy = registry
+            .descriptor(&HarnessId::new("Antigravity"))
+            .ok_or("missing Antigravity descriptor")?;
+        assert_eq!(
+            agy.capabilities,
+            HarnessCapabilities {
+                structured_stream: true,
+                system_prompt: true,
+                plan_windows: true,
+                ..HarnessCapabilities::default()
+            }
         );
         Ok(())
     }
