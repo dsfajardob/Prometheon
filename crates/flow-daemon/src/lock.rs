@@ -11,6 +11,7 @@ use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -75,15 +76,25 @@ fn format_already_locked(dir: &Path, holder: Option<&LockOwner>) -> String {
     }
 }
 
-/// RAII guard holding an exclusive single-writer lock on a directory until dropped.
+/// RAII guard holding an exclusive single-writer lock on a directory until [`Self::release`] is
+/// called or the guard is dropped.
 #[derive(Debug)]
 pub struct DirectoryLock {
     owner_path: PathBuf,
-    _lock_file: File,
+    lock_file: Mutex<Option<File>>,
 }
 
-impl Drop for DirectoryLock {
-    fn drop(&mut self) {
+impl DirectoryLock {
+    /// Idempotently removes [`LOCK_OWNER_FILE_NAME`] and releases the OS file lock.
+    pub fn release(&self) {
+        let mut guard = match self.lock_file.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let Some(file) = guard.take() else {
+            return;
+        };
+
         if let Err(err) = fs::remove_file(&self.owner_path)
             && err.kind() != io::ErrorKind::NotFound
         {
@@ -93,6 +104,21 @@ impl Drop for DirectoryLock {
                 "failed to remove directory lock owner file on release"
             );
         }
+
+        if let Err(err) = file.unlock() {
+            tracing::warn!(
+                path = %self.owner_path.display(),
+                error = %err,
+                "failed to unlock directory lock file on release"
+            );
+        }
+        drop(file);
+    }
+}
+
+impl Drop for DirectoryLock {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -166,7 +192,7 @@ pub fn acquire_dir_lock(dir: &Path) -> Result<DirectoryLock, DirLockError> {
 
     Ok(DirectoryLock {
         owner_path,
-        _lock_file: lock_file,
+        lock_file: Mutex::new(Some(lock_file)),
     })
 }
 

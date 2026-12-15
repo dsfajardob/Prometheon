@@ -7,6 +7,7 @@ import type {
   DetectedProvider,
   ExecuteHarnessCommandRequest,
   ExecuteHarnessCommandResponse,
+  HarnessClassDescriptor,
   ProjectId,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
@@ -36,6 +37,7 @@ export interface InsideAgentEditorProps {
       ) => Promise<ExecuteHarnessCommandResponse>)
     | undefined;
   readonly configDocument?: AgentConfigFileDocument | null | undefined;
+  readonly harnessDescriptors?: readonly HarnessClassDescriptor[] | undefined;
   readonly availableFallbackModels?: readonly string[] | undefined;
   readonly librarySkills?: readonly AgentNamedItem[] | undefined;
   readonly mcpServers?: readonly AgentNamedItem[] | undefined;
@@ -59,6 +61,7 @@ export function InsideAgentEditor(
     onDelete,
     onExecuteHarnessCommand,
     configDocument,
+    harnessDescriptors,
     availableFallbackModels,
     librarySkills,
     mcpServers,
@@ -89,6 +92,7 @@ export function InsideAgentEditor(
           onDelete={onDelete}
           onExecuteHarnessCommand={onExecuteHarnessCommand}
           configDocument={configDocument}
+          harnessDescriptors={harnessDescriptors}
           availableFallbackModels={availableFallbackModels}
           librarySkills={librarySkills}
           mcpServers={mcpServers}

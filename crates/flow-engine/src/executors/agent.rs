@@ -18,7 +18,6 @@ use super::LeaseTrackingWorktreeDriver;
 
 /// [`NodeExecutor`] for CLI harness-backed `Agent` (`NodeKind::Harness`) nodes.
 pub struct AgentExecutor {
-    data_dir: PathBuf,
     worktree_driver: Arc<LeaseTrackingWorktreeDriver>,
     asset_store: Arc<dyn AssetStore>,
     harness_adapter: Arc<dyn HarnessAdapter>,
@@ -28,14 +27,12 @@ pub struct AgentExecutor {
 impl AgentExecutor {
     #[must_use]
     pub fn new(
-        data_dir: PathBuf,
         worktree_driver: Arc<LeaseTrackingWorktreeDriver>,
         asset_store: Arc<dyn AssetStore>,
         harness_adapter: Arc<dyn HarnessAdapter>,
         event_sink: Arc<dyn RunEventSink>,
     ) -> Self {
         Self {
-            data_dir,
             worktree_driver,
             asset_store,
             harness_adapter,
@@ -121,9 +118,21 @@ impl NodeExecutor for AgentExecutor {
         let node_id = req.node.id.clone();
         let iteration = req.iteration;
 
-        let run_root = self.data_dir.join("runs").join(req.run_id.as_str());
-        let scratch_dir = run_root.join("scratch").join(node_id.as_str());
-        let logs_dir = run_root.join("logs");
+        let scratch_dir = req
+            .workspace
+            .run_scratch_dir(&req.run_id, &node_id)
+            .ok_or_else(|| {
+                ContractError::InvalidInput(format!(
+                    "invalid run_id '{}' or node_id '{}' for workspace scratch path",
+                    req.run_id, node_id
+                ))
+            })?;
+        let logs_dir = req.workspace.run_logs_dir(&req.run_id).ok_or_else(|| {
+            ContractError::InvalidInput(format!(
+                "invalid run_id '{}' for workspace logs path",
+                req.run_id
+            ))
+        })?;
         let log_file = logs_dir.join(format!("{}.log", node_id.as_str()));
 
         tokio::fs::create_dir_all(&scratch_dir).await?;
@@ -133,11 +142,20 @@ impl NodeExecutor for AgentExecutor {
         let mut worktree_path: Option<PathBuf> = None;
 
         let workdir = if let Some(base_snap) = base_workspace {
+            let dest = req
+                .workspace
+                .run_worktree(&req.run_id, &node_id)
+                .ok_or_else(|| {
+                    ContractError::InvalidInput(format!(
+                        "invalid run_id '{}' or node_id '{}' for workspace worktree path",
+                        req.run_id, node_id
+                    ))
+                })?;
             let reuse_existing =
                 iteration > 1 && self.worktree_driver.has_lease(&req.run_id, &node_id).await;
             let path = self
                 .worktree_driver
-                .acquire(&req.run_id, &node_id, &base_snap, reuse_existing)
+                .acquire(&req.run_id, &node_id, &base_snap, &dest, reuse_existing)
                 .await?;
             worktree_path = Some(path.clone());
             path

@@ -14,6 +14,7 @@ import type {
   EffortLevel,
   ExecuteHarnessCommandRequest,
   ExecuteHarnessCommandResponse,
+  HarnessClassDescriptor,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -244,9 +245,10 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     // Change category pill to Dev
     fireEvent.click(screen.getByTestId('agent-category-pill-Dev'));
 
-    // Add fallback chip + custom fallback + Also when it judges
+    // Add fallback chip (active provider only, adds model id) + custom fallback + Also when it judges
+    expect(screen.queryByRole('button', { name: /Gemini 3\.1 Pro/ })).toBeNull();
     fireEvent.click(
-      screen.getByRole('button', { name: /Claude Haiku 5\.5 \(plan\)/ }),
+      screen.getByRole('button', { name: /Claude Haiku 4\.5/ }),
     );
     fireEvent.click(screen.getByTestId('agent-fallback-add-btn'));
     fireEvent.change(screen.getByTestId('agent-fallback-custom-input'), {
@@ -299,7 +301,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
         icon_color: 'emerald',
         brain_write: true,
         stop_on_repeat: false,
-        fallback_models: ['Claude Haiku 5.5 (plan)', 'local-coder-7b'],
+        fallback_models: ['claude-haiku-4-5', 'local-coder-7b'],
         fallback_when_judging: true,
         quota_windows: agent.ui_meta?.quota_windows ?? [],
       });
@@ -430,12 +432,46 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
       executed_at_utc_ms: 1735689600000,
     }));
 
+    const harnessDescriptors: readonly HarnessClassDescriptor[] = [
+      {
+        provider: 'Antigravity',
+        class_name: 'AntigravityHarness',
+        display_name: 'Antigravity',
+        binary_name: 'agy',
+        capabilities: ['raw-cli', 'slash-commands', 'nano-banana'],
+        commands: [
+          {
+            command: '/status',
+            label: 'Session & Quota Status',
+            description: 'Inspect active Antigravity workspace status.',
+            cli_args_preview: 'agy status',
+            supports_inline_run: true,
+          },
+          {
+            command: '/usage',
+            label: 'Usage & Rolling Windows',
+            description: 'Show Antigravity usage windows.',
+            cli_args_preview: 'agy usage',
+            supports_inline_run: true,
+          },
+          {
+            command: '/nano-banana',
+            label: 'Nano Banana Asset Gen',
+            description: 'Generate visual assets via Nano Banana.',
+            cli_args_preview: 'agy --skill image-generator',
+            supports_inline_run: true,
+          },
+        ],
+      },
+    ];
+
     const { rerender } = render(
       <InsideAgentEditor
         agent={nanoArtist}
         providers={providers}
         existingAgents={[nanoArtist]}
         configDocument={configDoc}
+        harnessDescriptors={harnessDescriptors}
         onExecuteHarnessCommand={onExecuteHarnessCommand}
         onSubmit={vi.fn<
           (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
@@ -522,6 +558,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
         agent={rawAgy}
         providers={providers}
         existingAgents={[rawAgy]}
+        harnessDescriptors={harnessDescriptors}
         onSubmit={vi.fn<
           (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
         >()}
@@ -717,33 +754,41 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     expect(reportedCard.textContent).toContain('Week');
     expect(reportedCard.textContent).toContain('96%');
 
-    // Fallback /usage preview never invents "Quota healthy" or a fake reset note
-    const emptyUsagePreview = runFallbackHarnessCommand(
-      emptyQuotaAgent,
-      '/usage',
-    );
-    expect(emptyUsagePreview.stdout).toContain('No plan usage reported yet.');
-    expect(emptyUsagePreview.stdout.toLowerCase()).not.toContain('healthy');
-
-    const blankResetAgent = makeRichAgentFixture({
-      ui_meta: {
-        ...emptyQuotaAgent.ui_meta!,
-        quota_windows: [{ label: '5 hours', used_percent: 42, reset_note: '' }],
+    // Fallback preview renders matched label/description for /status and /usage without inventing status text
+    const sampleCommands = [
+      {
+        command: '/status',
+        label: 'Session & Auth Status',
+        description: 'Inspect active Claude Code session.',
+        cli_args_preview: '/status',
+        supports_inline_run: false,
       },
-    });
-    const blankResetPreview = runFallbackHarnessCommand(
-      blankResetAgent,
-      '/usage',
+      {
+        command: '/usage',
+        label: 'Usage & Rate Windows',
+        description: 'Show subscription usage and limits.',
+        cli_args_preview: '/usage',
+        supports_inline_run: false,
+      },
+    ];
+    const statusPreview = runFallbackHarnessCommand(
+      emptyQuotaAgent,
+      '/status',
+      sampleCommands,
     );
-    expect(blankResetPreview.stdout).toContain('5 hours: 42%');
-    expect(blankResetPreview.stdout.toLowerCase()).not.toContain('healthy');
+    expect(statusPreview.stdout).toContain(
+      'Session & Auth Status: Inspect active Claude Code session.',
+    );
+    expect(statusPreview.stdout.toLowerCase()).not.toContain('healthy');
 
-    const reportedUsagePreview = runFallbackHarnessCommand(
+    const usagePreview = runFallbackHarnessCommand(
       reportedQuotaAgent,
       '/usage',
+      sampleCommands,
     );
-    expect(reportedUsagePreview.stdout).toContain(
-      'Week: 96% (resets in 1 d 11 h · read 1 d 13 h ago)',
+    expect(usagePreview.stdout).toContain(
+      'Usage & Rate Windows: Show subscription usage and limits.',
     );
+    expect(usagePreview.stdout.toLowerCase()).not.toContain('healthy');
   });
 });

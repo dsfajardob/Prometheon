@@ -1,15 +1,16 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     fmt::Write as _,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 use flow_contracts::{
-    AgentId, AgentProfile, AgentRuntimeConfig, CatalogModel, ComposedPromptPart,
-    ComposedSystemPrompt, DetectedProvider, EdgeKind, FLOW_TEMPLATE_SINGLE_AGENT,
-    FieldValidationError, FlowEdge, FlowGraph, FlowId, FlowNode, FlowTemplate, FlowValue,
-    FolderAccessMode, NodeId, NodeKind, NodePosition, OutputContract, OutputKind, PortId, Project,
-    PromptPartOrigin, SlotReadiness, default_ports_for_kind, ports,
+    AgentId, AgentInvocation, AgentProfile, AgentRuntimeConfig, CatalogModel, CliProviderId,
+    ComposedPromptPart, ComposedSystemPrompt, ConversationMode, DetectedProvider, EdgeInteraction,
+    EdgeKind, FieldValidationError, FlowConfigFile, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack,
+    FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode, HarnessCommandLine, NodeId,
+    OutputContract, OutputKind, Project, ProjectFlowBinding, PromptPartOrigin, SlotReadiness,
+    ports,
 };
 
 /// Character count threshold above which the Project Core System Instruction
@@ -345,14 +346,9 @@ pub fn validate_agent_profile_fields(
                     message: "Model is required".to_owned(),
                 });
             } else {
-                let fallback_catalog;
-                let catalog_models: &[CatalogModel] = match detected {
-                    Some(p) if !p.catalog_models.is_empty() => &p.catalog_models,
-                    Some(_) | None => {
-                        fallback_catalog = provider.catalog_models();
-                        &fallback_catalog
-                    }
-                };
+                let catalog_models: &[CatalogModel] = detected
+                    .map(|p| p.catalog_models.as_slice())
+                    .unwrap_or(&[]);
 
                 if let Some(catalog_model) = catalog_models.iter().find(|m| m.id == trimmed_model)
                     && let Some(requested_effort) = effort
@@ -566,8 +562,7 @@ pub fn evaluate_flow_binding(
         });
     }
 
-    let ready_to_run =
-        template.runnable_in_current_tier && slot_readiness.iter().all(|slot| slot.valid);
+    let ready_to_run = slot_readiness.iter().all(|slot| slot.valid);
 
     FlowBindingEvaluation {
         validation_errors,
@@ -576,121 +571,379 @@ pub fn evaluate_flow_binding(
     }
 }
 
-// ─── 7. SINGLE AGENT FLOW GRAPH BUILDER ─────────────────────────────────────
-
-/// Constructs a validated SPEC-001 [`FlowGraph`] for a one-shot
-/// `Single Agent Flow` execution (`input_brief` -> `worker`).
+/// Projects a declarative [`FlowConfigFile`] into a [`FlowTemplate`] view whose role slots,
+/// forward handoff edges, and loop-backs derive strictly from the definition.
 #[must_use]
-pub fn build_single_agent_flow_graph(
+pub fn flow_template_from_config(config: &FlowConfigFile) -> FlowTemplate {
+    let turn_meta: HashMap<&str, (&str, &str)> = config
+        .turns
+        .iter()
+        .map(|turn| {
+            (
+                turn.id.as_str(),
+                (turn.title.as_str(), turn.description.as_str()),
+            )
+        })
+        .collect();
+    let loop_members: HashSet<&str> = config
+        .loops
+        .iter()
+        .flat_map(|lp| lp.member_node_ids.iter().map(NodeId::as_str))
+        .collect();
+    let agent_ids: HashSet<&str> = config
+        .agents
+        .iter()
+        .map(|agent| agent.node_id.as_str())
+        .collect();
+
+    let role_slots: Vec<FlowRoleSlot> = config
+        .agents
+        .iter()
+        .map(|agent| {
+            let label = if agent.label.trim().is_empty() {
+                agent.agent_role.clone()
+            } else {
+                agent.label.clone()
+            };
+            let turn_entry = agent
+                .turn_id
+                .as_deref()
+                .and_then(|tid| turn_meta.get(tid).copied());
+            let turn_title = turn_entry.map(|(title, _)| title.to_owned());
+            let description = turn_entry
+                .map(|(_, desc)| desc.trim())
+                .filter(|desc| !desc.is_empty())
+                .map_or_else(|| label.clone(), str::to_owned);
+            let required_output = if agent.output_kind == OutputKind::Any {
+                None
+            } else {
+                Some(agent.output_kind)
+            };
+            let in_loop =
+                agent.parent_loop_id.is_some() || loop_members.contains(agent.node_id.as_str());
+
+            FlowRoleSlot {
+                slot_key: agent.node_id.as_str().to_owned(),
+                label,
+                description,
+                required_output,
+                required: true,
+                turn_title,
+                is_loop_member: if in_loop { Some(true) } else { None },
+            }
+        })
+        .collect();
+
+    let loop_ids: HashSet<&str> = config.loops.iter().map(|lp| lp.node_id.as_str()).collect();
+    let mut slot_edges: Vec<FlowSlotEdge> = Vec::new();
+    let mut seen_edges: HashSet<(String, String)> = HashSet::new();
+    let mut push_slot_edge = |from: &str, to: &str| {
+        if from != to && seen_edges.insert((from.to_owned(), to.to_owned())) {
+            slot_edges.push(FlowSlotEdge {
+                from_slot_key: from.to_owned(),
+                to_slot_key: to.to_owned(),
+            });
+        }
+    };
+
+    for conn in &config.connections {
+        if conn.kind != EdgeKind::Forward || conn.interaction != EdgeInteraction::OutputHandoff {
+            continue;
+        }
+        let from = conn.from_node.as_str();
+        let to = conn.to_node.as_str();
+        if agent_ids.contains(from) && agent_ids.contains(to) {
+            push_slot_edge(from, to);
+        } else if agent_ids.contains(from) && loop_ids.contains(to) {
+            let mut entries: Vec<&str> = config
+                .connections
+                .iter()
+                .filter(|c| {
+                    c.kind == EdgeKind::Forward
+                        && c.from_node.as_str() == to
+                        && c.from_port.as_str() == ports::LOOP_CONTINUE
+                        && agent_ids.contains(c.to_node.as_str())
+                })
+                .map(|c| c.to_node.as_str())
+                .collect();
+            if entries.is_empty()
+                && let Some(first) = config
+                    .loops
+                    .iter()
+                    .find(|lp| lp.node_id.as_str() == to)
+                    .and_then(|lp| {
+                        lp.member_node_ids
+                            .iter()
+                            .map(NodeId::as_str)
+                            .find(|id| agent_ids.contains(id))
+                    })
+            {
+                entries.push(first);
+            }
+            for entry in entries {
+                push_slot_edge(from, entry);
+            }
+        } else if loop_ids.contains(from)
+            && conn.from_port.as_str() == ports::LOOP_EXIT
+            && agent_ids.contains(to)
+        {
+            let mut exits: Vec<&str> = config
+                .connections
+                .iter()
+                .filter(|c| {
+                    c.kind == EdgeKind::LoopBack
+                        && c.to_node.as_str() == from
+                        && agent_ids.contains(c.from_node.as_str())
+                })
+                .map(|c| c.from_node.as_str())
+                .collect();
+            if exits.is_empty()
+                && let Some(last) = config
+                    .loops
+                    .iter()
+                    .find(|lp| lp.node_id.as_str() == from)
+                    .and_then(|lp| {
+                        lp.member_node_ids
+                            .iter()
+                            .rev()
+                            .map(NodeId::as_str)
+                            .find(|id| agent_ids.contains(id))
+                    })
+            {
+                exits.push(last);
+            }
+            for exit in exits {
+                push_slot_edge(exit, to);
+            }
+        }
+    }
+
+    let loop_backs: Vec<FlowSlotLoopBack> = config
+        .loops
+        .iter()
+        .filter_map(|lp| {
+            let members: Vec<&str> = lp
+                .member_node_ids
+                .iter()
+                .map(NodeId::as_str)
+                .filter(|id| agent_ids.contains(id))
+                .collect();
+            let first = *members.first()?;
+            let last = *members.last()?;
+            Some(FlowSlotLoopBack {
+                from_slot_key: last.to_owned(),
+                to_slot_key: first.to_owned(),
+                label: lp.label.clone(),
+            })
+        })
+        .collect();
+
+    FlowTemplate {
+        id: FlowTemplateId::new(config.flow_id.as_str()),
+        name: config.name.clone(),
+        summary: config.description.clone(),
+        role_slots,
+        slot_edges: Some(slot_edges),
+        loop_backs: if loop_backs.is_empty() {
+            None
+        } else {
+            Some(loop_backs)
+        },
+    }
+}
+
+/// Pure binder rewriting a [`FlowConfigFile`] with a project's assigned agents, composed 3-layer
+/// prompts, harness CLI arguments, brief text, and workspace root while preserving the
+/// definition's agent-to-agent handoff edges.
+pub fn bind_flow_config(
+    config: &FlowConfigFile,
+    binding: &ProjectFlowBinding,
+    agents: &HashMap<AgentId, AgentProfile>,
+    providers: &[DetectedProvider],
     project: &Project,
-    agent: &AgentProfile,
     brief: &str,
-    resolved_cli_bin: &str,
-    cli_args: Vec<String>,
-) -> FlowGraph {
-    let (agent_system_prompt, agent_main_prompt) = match &agent.runtime {
-        AgentRuntimeConfig::CliHarness {
+    build_invocation: impl Fn(CliProviderId, &AgentInvocation) -> HarnessCommandLine,
+) -> Result<FlowConfigFile, Vec<FieldValidationError>> {
+    let template = flow_template_from_config(config);
+    let evaluation = evaluate_flow_binding(
+        &template,
+        &binding.slot_assignments,
+        agents,
+        providers,
+        true,
+    );
+    if !evaluation.ready_to_run {
+        let mut fields = evaluation.validation_errors;
+        for slot in evaluation.slot_readiness {
+            for issue in slot.issues {
+                if !fields.contains(&issue) {
+                    fields.push(issue);
+                }
+            }
+        }
+        return Err(fields);
+    }
+
+    let mut bound = config.clone();
+    let loop_max_by_member: HashMap<NodeId, u32> = bound
+        .loops
+        .iter()
+        .flat_map(|lp| {
+            let cap = lp.policy.max_iterations.get();
+            lp.member_node_ids.iter().cloned().map(move |m| (m, cap))
+        })
+        .collect();
+
+    for agent_def in &mut bound.agents {
+        let slot_key = agent_def.node_id.as_str();
+        let field = format!("slot_assignments.{slot_key}");
+        let Some(assigned_id) = binding.slot_assignments.get(slot_key) else {
+            return Err(vec![FieldValidationError {
+                field,
+                code: "unassigned_slot".to_owned(),
+                message: format!("Required role slot '{slot_key}' has no assigned agent"),
+            }]);
+        };
+        let Some(agent_profile) = agents.get(assigned_id) else {
+            return Err(vec![FieldValidationError {
+                field,
+                code: "agent_not_found".to_owned(),
+                message: format!("Assigned agent '{assigned_id}' does not exist"),
+            }]);
+        };
+        let AgentRuntimeConfig::CliHarness {
+            provider,
+            model,
+            effort,
             system_prompt,
             main_prompt,
-            ..
-        } => (system_prompt.as_str(), main_prompt.as_str()),
-        AgentRuntimeConfig::CustomProgram { .. } => ("", ""),
-    };
-
-    let composed_system = compose_system_prompt(agent_system_prompt, project);
-
-    let mut vars: HashMap<&str, String> = HashMap::with_capacity(6);
-    vars.insert("brief", brief.to_owned());
-    vars.insert("requirement", brief.to_owned());
-    vars.insert("project.name", project.name.clone());
-    vars.insert(
-        "project.root_path",
-        project.root_path.to_string_lossy().into_owned(),
-    );
-    vars.insert("iteration", "1".to_owned());
-    vars.insert("max_iterations", "1".to_owned());
-
-    let rendered_main = render_agent_main_prompt(agent_main_prompt, &vars);
-    let trimmed_main = rendered_main.trim();
-    let trimmed_brief = brief.trim();
-
-    let task_prompt = if !trimmed_main.is_empty() {
-        trimmed_main
-    } else {
-        trimmed_brief
-    };
-
-    let prompt_template = if task_prompt.is_empty() {
-        composed_system.rendered
-    } else {
-        format!("{}\n\n---\n\n{task_prompt}", composed_system.rendered)
-    };
-
-    let output_globs = match &agent.output_contract {
-        OutputContract::Text { expected_files } => expected_files
+            tools,
+        } = &agent_profile.runtime
+        else {
+            return Err(vec![FieldValidationError {
+                field,
+                code: "unsupported_runtime_kind".to_owned(),
+                message: "CustomProgram execution arrives in SPEC-003".to_owned(),
+            }]);
+        };
+        let Some(resolved_cli_path) = providers
             .iter()
-            .map(|entry| entry.trim())
-            .filter(|entry| is_safe_relative_path(entry))
-            .map(str::to_owned)
-            .collect(),
-        OutputContract::Any
-        | OutputContract::Code { .. }
-        | OutputContract::Data { .. }
-        | OutputContract::Verdict
-        | OutputContract::Asset { .. }
-        | OutputContract::Cards { .. } => Vec::new(),
-    };
+            .find(|p| p.id == *provider && p.installed)
+            .and_then(|p| p.resolved_path.as_ref())
+        else {
+            return Err(vec![FieldValidationError {
+                field,
+                code: "provider_not_installed".to_owned(),
+                message: format!(
+                    "Agent '{}' requires CLI provider '{}' ({}) which is not installed",
+                    agent_profile.name,
+                    provider.display_name(),
+                    provider.binary_name()
+                ),
+            }]);
+        };
 
-    let input_kind = NodeKind::Input {
-        value: FlowValue::Text(brief.to_owned()),
-    };
-    let (input_in, input_out) = default_ports_for_kind(&input_kind);
-    let input_node_id = NodeId::from("input_brief");
+        let max_iters = loop_max_by_member
+            .get(&agent_def.node_id)
+            .copied()
+            .unwrap_or(1);
+        let prompt_vars: HashMap<&str, String> = HashMap::from([
+            ("brief", brief.to_owned()),
+            ("requirement", brief.to_owned()),
+            ("project.name", project.name.clone()),
+            (
+                "project.root_path",
+                project.root_path.to_string_lossy().into_owned(),
+            ),
+            ("iteration", "1".to_owned()),
+            ("max_iterations", max_iters.to_string()),
+        ]);
 
-    let worker_kind = NodeKind::Harness {
-        cli_bin: resolved_cli_bin.to_owned(),
-        args_template: cli_args,
-        prompt_template,
-        output_globs,
-    };
-    let (worker_in, worker_out) = default_ports_for_kind(&worker_kind);
-    let worker_node_id = NodeId::from("worker");
+        let composed_system = compose_system_prompt(system_prompt, project);
+        let rendered_main = render_agent_main_prompt(main_prompt, &prompt_vars);
+        let task_prompt = if !rendered_main.trim().is_empty() {
+            rendered_main.trim()
+        } else {
+            brief.trim()
+        };
 
-    FlowGraph {
-        id: FlowId::from(format!("{FLOW_TEMPLATE_SINGLE_AGENT}_{}", project.id)),
-        name: format!("Single Agent Flow — {}", project.name),
-        description: format!("Single-agent run using '{}' ({})", agent.name, agent.role),
-        nodes: vec![
-            FlowNode {
-                id: input_node_id.clone(),
-                label: "Brief Input".to_owned(),
-                position: NodePosition { x: 80.0, y: 160.0 },
-                kind: input_kind,
-                inputs: input_in,
-                outputs: input_out,
-                ui_meta: None,
-            },
-            FlowNode {
-                id: worker_node_id.clone(),
-                label: agent.name.clone(),
-                position: NodePosition { x: 420.0, y: 160.0 },
-                kind: worker_kind,
-                inputs: worker_in,
-                outputs: worker_out,
-                ui_meta: None,
-            },
-        ],
-        edges: vec![FlowEdge {
-            id: "edge_brief_to_worker".to_owned(),
-            source_node: input_node_id,
-            source_port: PortId::from(ports::INPUT_OUT),
-            target_node: worker_node_id,
-            target_port: PortId::from(ports::HARNESS_IN_PROMPT),
-            kind: EdgeKind::Forward,
-            interaction: None,
-        }],
-        ui_meta: None,
+        let invocation = AgentInvocation {
+            model: (!model.is_empty()).then(|| model.clone()),
+            effort: *effort,
+            system_prompt: composed_system.rendered.clone(),
+            prompt: task_prompt.to_owned(),
+            conversation: ConversationMode::Fresh,
+            permissions: tools.clone(),
+            working_dir: project.root_path.clone(),
+            extra_dirs: Vec::new(),
+            mcp_servers: Vec::new(),
+            scratch_dir: PathBuf::new(),
+            extra_args: Vec::new(),
+        };
+        let command_line = build_invocation(*provider, &invocation);
+
+        agent_def.agent_id = Some(agent_profile.id.clone());
+        agent_def.agent_name = agent_profile.name.clone();
+        agent_def.agent_role = agent_profile.role.clone();
+        agent_def.label = agent_profile.name.clone();
+        agent_def.output_kind = agent_profile.output_contract.kind();
+        agent_def.cli_bin = resolved_cli_path.to_string_lossy().into_owned();
+        agent_def.args_template = command_line.args;
+        agent_def.prompt_template = if task_prompt.is_empty() {
+            composed_system.rendered
+        } else {
+            format!("{}\n\n---\n\n{task_prompt}", composed_system.rendered)
+        };
+        agent_def.output_globs = match &agent_profile.output_contract {
+            OutputContract::Text { expected_files } => Some(
+                expected_files
+                    .iter()
+                    .map(|entry| entry.trim())
+                    .filter(|entry| is_safe_relative_path(entry))
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+            OutputContract::Any
+            | OutputContract::Code { .. }
+            | OutputContract::Data { .. }
+            | OutputContract::Verdict
+            | OutputContract::Asset { .. }
+            | OutputContract::Cards { .. } => Some(Vec::new()),
+        };
     }
+
+    let project_has_git = project.linked_folders.iter().any(|folder| {
+        (folder.is_primary_output || folder.path == project.root_path)
+            && folder.git_branch.is_some()
+    });
+    let mut skipped_ws_inputs: HashSet<NodeId> = HashSet::new();
+    for input in &mut bound.inputs {
+        match &mut input.value {
+            FlowValue::Text(text) => {
+                *text = brief.to_owned();
+            }
+            FlowValue::Workspace(snap) => {
+                if project_has_git {
+                    snap.repo_root = project.root_path.clone();
+                } else {
+                    // shortcut: non-Git project folders have no HEAD commit for `git worktree add`,
+                    // so Workspace entry inputs emit Skip and drop their workspace-port edges while
+                    // leaving all agent-to-agent handoffs untouched.
+                    input.value = FlowValue::Skip;
+                    skipped_ws_inputs.insert(input.node_id.clone());
+                }
+            }
+            FlowValue::Asset(_) | FlowValue::Json(_) | FlowValue::Skip => {}
+        }
+    }
+    if !skipped_ws_inputs.is_empty() {
+        bound.connections.retain(|conn| {
+            !(skipped_ws_inputs.contains(&conn.from_node)
+                && conn.to_port.as_str() == ports::HARNESS_IN_WORKSPACE)
+        });
+    }
+
+    Ok(bound)
 }
 
 #[cfg(test)]
@@ -698,13 +951,13 @@ mod tests {
     use std::{num::NonZeroU32, path::PathBuf};
 
     use flow_contracts::{
-        ALL_CLI_PROVIDERS, CliProviderId, DEFAULT_CORE_INSTRUCTION, EffortLevel,
-        FLOW_TEMPLATE_SOFTWARE_TEAM, FlowRoleSlot, InvocationBudgets, LinkedFolder, OutputKind,
-        ProjectId, ToolPermissions, seeded_flow_templates,
+        ALL_CLI_PROVIDERS, CliProviderId, DEFAULT_CORE_INSTRUCTION, EffortLevel, FlowEngineBackend,
+        FlowRoleSlot, FlowTemplateId, GitSnapshot, InvocationBudgets, LinkedFolder, OutputKind,
+        ProjectId, ToolPermissions,
     };
 
+    use crate::TurnRoundFlowEngine;
     use super::*;
-    use crate::validator::validate_flow;
 
     fn sample_project(core_instruction: &str) -> Project {
         Project {
@@ -742,6 +995,48 @@ mod tests {
     }
 
     fn detected_provider(provider: CliProviderId, installed: bool) -> DetectedProvider {
+        let catalog_models = match provider {
+            CliProviderId::ClaudeCode => vec![
+                CatalogModel {
+                    id: "claude-opus-4-6".to_owned(),
+                    label: "Claude Opus 4.6".to_owned(),
+                    supported_efforts: vec![
+                        EffortLevel::Low,
+                        EffortLevel::Medium,
+                        EffortLevel::High,
+                        EffortLevel::Max,
+                    ],
+                },
+                CatalogModel {
+                    id: "claude-sonnet-4-6".to_owned(),
+                    label: "Claude Sonnet 4.6".to_owned(),
+                    supported_efforts: vec![
+                        EffortLevel::Low,
+                        EffortLevel::Medium,
+                        EffortLevel::High,
+                    ],
+                },
+                CatalogModel {
+                    id: "claude-haiku-4-5".to_owned(),
+                    label: "Claude Haiku 4.5".to_owned(),
+                    supported_efforts: Vec::new(),
+                },
+            ],
+            CliProviderId::Codex => vec![CatalogModel {
+                id: "gpt-5.4".to_owned(),
+                label: "GPT-5.4".to_owned(),
+                supported_efforts: vec![
+                    EffortLevel::Low,
+                    EffortLevel::Medium,
+                    EffortLevel::High,
+                    EffortLevel::Max,
+                ],
+            }],
+            CliProviderId::Antigravity
+            | CliProviderId::Pi
+            | CliProviderId::Hermes
+            | CliProviderId::OpenCode => Vec::new(),
+        };
         DetectedProvider {
             id: provider,
             display_name: provider.display_name().to_owned(),
@@ -750,7 +1045,7 @@ mod tests {
             version: installed.then(|| "1.0.0".to_owned()),
             resolved_path: installed
                 .then(|| PathBuf::from(format!("/usr/local/bin/{}", provider.binary_name()))),
-            catalog_models: provider.catalog_models(),
+            catalog_models,
         }
     }
 
@@ -1146,7 +1441,8 @@ mod tests {
             })
         );
 
-        // 6. Missing provider from detected_providers still falls back to static catalog for effort check.
+        // 6. Uninstalled provider still checks effort against its supplied catalog_models (no static fallback when omitted).
+        let uninstalled_with_catalog = vec![detected_provider(CliProviderId::ClaudeCode, false)];
         let fallback_err = validate_agent_profile_fields(
             "Fallback",
             "Engineer",
@@ -1161,7 +1457,7 @@ mod tests {
             &OutputContract::Code {
                 check_command: None,
             },
-            &[],
+            &uninstalled_with_catalog,
         );
         assert!(
             fallback_err
@@ -1177,11 +1473,49 @@ mod tests {
 
     #[test]
     fn evaluate_flow_binding_rejects_incompatible_output_and_handles_missing_cli_modes() {
-        let templates = seeded_flow_templates();
-        let single_tpl = &templates[0];
-        let team_tpl = &templates[1];
-        assert_eq!(single_tpl.id.as_str(), FLOW_TEMPLATE_SINGLE_AGENT);
-        assert_eq!(team_tpl.id.as_str(), FLOW_TEMPLATE_SOFTWARE_TEAM);
+        let single_tpl = &FlowTemplate {
+            id: FlowTemplateId::new("flw_single_agent"),
+            name: "Single Agent Flow".to_owned(),
+            summary: "Single worker test fixture".to_owned(),
+            role_slots: vec![FlowRoleSlot {
+                slot_key: "worker".to_owned(),
+                label: "Worker Agent".to_owned(),
+                description: "Worker slot".to_owned(),
+                required_output: None,
+                required: true,
+                turn_title: None,
+                is_loop_member: None,
+            }],
+            slot_edges: None,
+            loop_backs: None,
+        };
+        let team_tpl = &FlowTemplate {
+            id: FlowTemplateId::new("tpl_team_fixture"),
+            name: "Team Flow Fixture".to_owned(),
+            summary: "Two-slot test fixture".to_owned(),
+            role_slots: vec![
+                FlowRoleSlot {
+                    slot_key: "spec_writer".to_owned(),
+                    label: "Spec Writer".to_owned(),
+                    description: "Spec slot".to_owned(),
+                    required_output: Some(OutputKind::Text),
+                    required: true,
+                    turn_title: None,
+                    is_loop_member: None,
+                },
+                FlowRoleSlot {
+                    slot_key: "developer".to_owned(),
+                    label: "Developer".to_owned(),
+                    description: "Developer slot".to_owned(),
+                    required_output: Some(OutputKind::Code),
+                    required: true,
+                    turn_title: None,
+                    is_loop_member: None,
+                },
+            ],
+            slot_edges: None,
+            loop_backs: None,
+        };
 
         let text_agent = sample_agent(
             "agt_text",
@@ -1193,14 +1527,6 @@ mod tests {
                 expected_files: vec!["docs/spec.md".to_owned()],
             },
         );
-        let data_agent = sample_agent(
-            "agt_data",
-            "Planner",
-            CliProviderId::ClaudeCode,
-            "claude-sonnet-4-6",
-            Some(EffortLevel::Medium),
-            OutputContract::Data { json_schema: None },
-        );
         let code_agent = sample_agent(
             "agt_code",
             "Developer",
@@ -1211,26 +1537,15 @@ mod tests {
                 check_command: Some("cargo test".to_owned()),
             },
         );
-        let verdict_agent = sample_agent(
-            "agt_verdict",
-            "QA Reviewer",
-            CliProviderId::ClaudeCode,
-            "claude-opus-4-6",
-            Some(EffortLevel::High),
-            OutputContract::Verdict,
-        );
 
         let mut agents = HashMap::new();
         agents.insert(text_agent.id.clone(), text_agent.clone());
-        agents.insert(data_agent.id.clone(), data_agent.clone());
         agents.insert(code_agent.id.clone(), code_agent.clone());
-        agents.insert(verdict_agent.id.clone(), verdict_agent.clone());
 
-        // 1. Assigning Text agent to Software Team `developer` slot (requires Code) fails validation.
+        // 1. Assigning Text agent to `developer` slot (requires Code) fails validation.
         let mut bad_team = HashMap::new();
         bad_team.insert("developer".to_owned(), text_agent.id.clone());
-        bad_team.insert("ghost_slot".to_owned(), text_agent.id.clone());
-        bad_team.insert("qa_reviewer".to_owned(), AgentId::from("agt_missing"));
+        bad_team.insert("ghost_slot".to_owned(), AgentId::from("agt_missing"));
 
         let eval_bad = evaluate_flow_binding(
             team_tpl,
@@ -1249,12 +1564,7 @@ mod tests {
         assert!(eval_bad.validation_errors.iter().any(|e| {
             e.field == "slot_assignments.developer" && e.code == "incompatible_output_contract"
         }));
-        assert!(
-            eval_bad.validation_errors.iter().any(|e| {
-                e.field == "slot_assignments.qa_reviewer" && e.code == "agent_not_found"
-            })
-        );
-        // Unassigned `spec_writer` and `planner` are readiness issues, NOT save validation errors.
+        // Unassigned `spec_writer` is a readiness issue, NOT a save validation error.
         assert!(
             !eval_bad
                 .validation_errors
@@ -1269,12 +1579,23 @@ mod tests {
             !s.valid && s.agent_id.is_none() && s.issues.iter().any(|i| i.code == "unassigned_slot")
         }));
 
-        // 2. Fully valid Software Team binding has all slots valid, yet ready_to_run is false in SPEC-002.
+        let mut missing_agent_map = HashMap::new();
+        missing_agent_map.insert("spec_writer".to_owned(), AgentId::from("agt_missing"));
+        let eval_missing = evaluate_flow_binding(
+            team_tpl,
+            &missing_agent_map,
+            &agents,
+            &all_installed_providers(),
+            true,
+        );
+        assert!(eval_missing.validation_errors.iter().any(|e| {
+            e.field == "slot_assignments.spec_writer" && e.code == "agent_not_found"
+        }));
+
+        // 2. Fully valid multi-slot binding has all slots valid and ready_to_run = true.
         let mut good_team = HashMap::new();
         good_team.insert("spec_writer".to_owned(), text_agent.id.clone());
-        good_team.insert("planner".to_owned(), data_agent.id.clone());
         good_team.insert("developer".to_owned(), code_agent.id.clone());
-        good_team.insert("qa_reviewer".to_owned(), verdict_agent.id.clone());
 
         let eval_good_team = evaluate_flow_binding(
             team_tpl,
@@ -1285,7 +1606,7 @@ mod tests {
         );
         assert!(eval_good_team.validation_errors.is_empty());
         assert!(eval_good_team.slot_readiness.iter().all(|s| s.valid));
-        assert!(!eval_good_team.ready_to_run);
+        assert!(eval_good_team.ready_to_run);
 
         // 3. Single Agent Flow with installed worker is ready_to_run = true.
         let mut single_assign = HashMap::new();
@@ -1333,6 +1654,8 @@ mod tests {
             description: "Optional second opinion".to_owned(),
             required_output: Some(OutputKind::Verdict),
             required: false,
+            turn_title: None,
+            is_loop_member: None,
         });
         let eval_optional = evaluate_flow_binding(
             &optional_tpl,
@@ -1373,94 +1696,140 @@ mod tests {
     }
 
     #[test]
-    fn build_single_agent_flow_graph_produces_valid_spec_001_graph() {
-        let project = sample_project(
-            "## Global rules\n- Keep tests deterministic.\n\n## Architecture guidelines\n\n## Working with the folders\n",
+    fn bind_flow_config_populates_workspace_root_and_preserves_handoff_edges() {
+        let Ok(config) = serde_json::from_value::<FlowConfigFile>(serde_json::json!({
+            "schema_version": 1,
+            "flow_id": "flw_two_step_handoff",
+            "name": "Two Step Handoff",
+            "description": "Verifies pure binding without mutating handoff edges",
+            "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": { "node_id": "node-start", "label": "Start", "position": { "x": 20.0, "y": 120.0 } },
+            "end_node": { "node_id": "node-end", "label": "End", "position": { "x": 820.0, "y": 120.0 } },
+            "rounds": [],
+            "turns": [
+                { "id": "turn_1", "order_index": 1, "title": "1 Build", "description": "Implement code in worktree", "output_name": "code", "output_kind": "Code" },
+                { "id": "turn_2", "order_index": 2, "title": "2 Verify", "description": "Verify worktree diff", "output_name": "verdict", "output_kind": "Verdict" }
+            ],
+            "inputs": [
+                { "node_id": "input-workspace", "label": "Workspace", "media_kind": "Workspace", "value": { "Workspace": { "repo_root": ".", "commit_sha": "HEAD", "hidden_ref": "HEAD", "diff_asset": null } }, "position": { "x": 140.0, "y": 80.0 } },
+                { "node_id": "input-brief", "label": "Brief", "media_kind": "Text", "value": { "Text": "placeholder" }, "position": { "x": 140.0, "y": 180.0 } }
+            ],
+            "agents": [
+                { "node_id": "builder", "label": "Builder", "agent_name": "Builder", "agent_role": "Coder", "cli_bin": "codex", "args_template": ["--prompt", "{{prompt}}"], "prompt_template": "UI sentence not used as description", "output_kind": "Code", "turn_id": "turn_1", "position": { "x": 380.0, "y": 120.0 } },
+                { "node_id": "verifier", "label": "Verifier", "agent_name": "Verifier", "agent_role": "Reviewer", "cli_bin": "claude", "args_template": ["--prompt", "{{prompt}}"], "prompt_template": "{{prompt}}", "output_kind": "Verdict", "turn_id": "turn_2", "position": { "x": 600.0, "y": 120.0 } }
+            ],
+            "loops": [],
+            "connections": [
+                { "id": "e-ws", "from_node": "input-workspace", "from_port": "out", "to_node": "builder", "to_port": "workspace", "kind": "Forward", "interaction": "OutputHandoff" },
+                { "id": "e-brief", "from_node": "input-brief", "from_port": "out", "to_node": "builder", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff" },
+                { "id": "e-handoff", "from_node": "builder", "from_port": "workspace", "to_node": "verifier", "to_port": "workspace", "kind": "Forward", "interaction": "OutputHandoff" }
+            ]
+        })) else {
+            panic!("valid test config JSON");
+        };
+
+        let tpl = flow_template_from_config(&config);
+        assert_eq!(tpl.role_slots[0].description, "Implement code in worktree");
+        assert_eq!(
+            tpl.slot_edges,
+            Some(vec![FlowSlotEdge {
+                from_slot_key: "builder".to_owned(),
+                to_slot_key: "verifier".to_owned(),
+            }])
         );
-        let agent = sample_agent(
-            "agt_worker",
-            "Doc Writer",
-            CliProviderId::ClaudeCode,
-            "claude-sonnet-4-6",
-            Some(EffortLevel::High),
-            OutputContract::Text {
-                expected_files: vec!["docs/output.md".to_owned(), "../ignored.md".to_owned()],
-            },
-        );
 
-        let graph = build_single_agent_flow_graph(
-            &project,
-            &agent,
-            "Draft architecture notes",
-            "/usr/local/bin/claude",
-            vec!["--print".to_owned(), "{{prompt}}".to_owned()],
-        );
-
-        assert_eq!(validate_flow(&graph), Ok(()));
-        assert_eq!(graph.nodes.len(), 2);
-        assert_eq!(graph.edges.len(), 1);
-
-        let worker_node = &graph.nodes[1];
-        match &worker_node.kind {
-            NodeKind::Harness {
-                cli_bin,
-                args_template,
-                prompt_template,
-                output_globs,
-            } => {
-                assert_eq!(cli_bin, "/usr/local/bin/claude");
-                assert_eq!(args_template, &vec!["--print", "{{prompt}}"]);
-                assert!(prompt_template.contains("You are a disciplined engineer."));
-                assert!(prompt_template.contains("Keep tests deterministic."));
-                assert!(prompt_template.contains("/workspace/prometheon"));
-                assert!(prompt_template.contains("Draft architecture notes"));
-                assert_eq!(output_globs, &vec!["docs/output.md".to_owned()]);
-            }
-            NodeKind::Start {}
-            | NodeKind::End {}
-            | NodeKind::Input { .. }
-            | NodeKind::LoopController { .. } => {
-                panic!("expected Harness worker node");
-            }
-        }
-
-        // Empty main_prompt falls back to raw brief and Code contract yields empty output_globs.
-        let mut code_agent = sample_agent(
-            "agt_coder",
-            "Coder",
+        let builder_agent = sample_agent(
+            "agt_builder",
+            "Rust Builder",
             CliProviderId::Codex,
             "gpt-5.4",
-            Some(EffortLevel::Medium),
+            Some(EffortLevel::High),
             OutputContract::Code {
                 check_command: None,
             },
         );
-        if let AgentRuntimeConfig::CliHarness { main_prompt, .. } = &mut code_agent.runtime {
-            main_prompt.clear();
-        }
-        let code_graph = build_single_agent_flow_graph(
-            &project,
-            &code_agent,
-            "Fix parser edge case",
-            "/usr/local/bin/codex",
-            vec!["exec".to_owned(), "{{prompt}}".to_owned()],
+        let verifier_agent = sample_agent(
+            "agt_verifier",
+            "QA Verifier",
+            CliProviderId::ClaudeCode,
+            "claude-sonnet-4-6",
+            Some(EffortLevel::Medium),
+            OutputContract::Verdict,
         );
-        assert_eq!(validate_flow(&code_graph), Ok(()));
-        match &code_graph.nodes[1].kind {
-            NodeKind::Harness {
-                prompt_template,
-                output_globs,
-                ..
-            } => {
-                assert!(prompt_template.contains("Fix parser edge case"));
-                assert!(output_globs.is_empty());
-            }
-            NodeKind::Start {}
-            | NodeKind::End {}
-            | NodeKind::Input { .. }
-            | NodeKind::LoopController { .. } => {
-                panic!("expected Harness worker node");
-            }
+        let agents = HashMap::from([
+            (builder_agent.id.clone(), builder_agent.clone()),
+            (verifier_agent.id.clone(), verifier_agent.clone()),
+        ]);
+        let git_project = sample_project(DEFAULT_CORE_INSTRUCTION);
+        let binding = ProjectFlowBinding {
+            project_id: git_project.id.clone(),
+            flow_template_id: FlowTemplateId::new("flw_two_step_handoff"),
+            slot_assignments: HashMap::from([
+                ("builder".to_owned(), builder_agent.id.clone()),
+                ("verifier".to_owned(), verifier_agent.id.clone()),
+            ]),
+            updated_at_utc_ms: 1_700_000_000_000,
+        };
+        let build_inv = |provider: CliProviderId, inv: &AgentInvocation| HarnessCommandLine {
+            program: provider.binary_name().to_owned(),
+            args: vec!["--prompt".to_owned(), inv.prompt.clone()],
+            ..HarnessCommandLine::default()
+        };
+
+        // 1. Git project: Workspace input gets project.root_path and all edges remain untouched.
+        let bound_git = bind_flow_config(
+            &config,
+            &binding,
+            &agents,
+            &all_installed_providers(),
+            &git_project,
+            "Ship clean flow engine",
+            build_inv,
+        );
+        assert!(bound_git.is_ok(), "unexpected error: {bound_git:?}");
+        if let Ok(bound) = bound_git {
+            assert_eq!(bound.connections, config.connections);
+            assert_eq!(
+                bound.inputs[0].value,
+                FlowValue::Workspace(GitSnapshot {
+                    repo_root: git_project.root_path.clone(),
+                    commit_sha: "HEAD".to_owned(),
+                    hidden_ref: "HEAD".to_owned(),
+                    diff_asset: None,
+                })
+            );
+            assert_eq!(
+                bound.inputs[1].value,
+                FlowValue::Text("Ship clean flow engine".to_owned())
+            );
+            assert_eq!(bound.agents[0].cli_bin, "/usr/local/bin/codex");
+            assert!(TurnRoundFlowEngine.compile_config_to_graph(&bound).is_ok());
+        }
+
+        // 2. Non-Git project shortcut: Workspace entry input skips cleanly without rewriting agent-to-agent handoff.
+        let mut plain_project = git_project;
+        for folder in &mut plain_project.linked_folders {
+            folder.git_branch = None;
+        }
+        let bound_plain = bind_flow_config(
+            &config,
+            &binding,
+            &agents,
+            &all_installed_providers(),
+            &plain_project,
+            "Ship clean flow engine",
+            build_inv,
+        );
+        assert!(bound_plain.is_ok());
+        if let Ok(bound) = bound_plain {
+            assert_eq!(bound.inputs[0].value, FlowValue::Skip);
+            assert!(bound.connections.iter().any(|c| {
+                c.id == "e-handoff"
+                    && c.from_port.as_str() == ports::HARNESS_OUT_WORKSPACE
+                    && c.to_port.as_str() == ports::HARNESS_IN_WORKSPACE
+            }));
+            assert!(TurnRoundFlowEngine.compile_config_to_graph(&bound).is_ok());
         }
     }
 }

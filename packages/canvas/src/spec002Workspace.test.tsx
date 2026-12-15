@@ -7,11 +7,7 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  DEFAULT_CORE_INSTRUCTION,
-  FLOW_TEMPLATE_SINGLE_AGENT,
-  FLOW_TEMPLATE_SOFTWARE_TEAM,
-} from '@prometheon/contracts';
+import { DEFAULT_CORE_INSTRUCTION } from '@prometheon/contracts';
 import type {
   AgentId,
   AgentProfile,
@@ -48,7 +44,7 @@ import type {
 import {
   CORE_INSTRUCTION_WARN_CHARS,
   Spec002ApiError,
-  createParallelFanOutFlow,
+  findBuiltInFlowGraphTemplate,
   useAgentRosterStore,
   useFlowGraphStore,
   useNavigationStore,
@@ -61,6 +57,9 @@ import type {
   Spec002ApiClient,
 } from '@prometheon/domain';
 import { FlowWorkbench } from './index';
+
+const TEST_SINGLE_FLOW_ID: FlowTemplateId = 'flw_single_agent';
+const TEST_TEAM_FLOW_ID: FlowTemplateId = 'tpl_software_factory';
 
 function outputContractKind(agent: AgentProfile): OutputKind {
   switch (agent.output_contract.kind) {
@@ -86,8 +85,7 @@ function outputContractKind(agent: AgentProfile): OutputKind {
 function makeDefaultTemplates(): readonly FlowTemplate[] {
   return [
     {
-      id: FLOW_TEMPLATE_SINGLE_AGENT,
-      kind: 'SingleAgent',
+      id: TEST_SINGLE_FLOW_ID,
       name: 'Single Agent Flow',
       summary:
         'Execute a single agent profile on a brief or spec and write deliverables to the project folder.',
@@ -100,11 +98,9 @@ function makeDefaultTemplates(): readonly FlowTemplate[] {
           required: true,
         },
       ],
-      runnable_in_current_tier: true,
     },
     {
-      id: FLOW_TEMPLATE_SOFTWARE_TEAM,
-      kind: 'SoftwareTeam',
+      id: TEST_TEAM_FLOW_ID,
       name: 'Software Team Flow',
       summary:
         'Four-role engineering pipeline with a bounded Developer <-> QA Reviewer verification loop.',
@@ -138,7 +134,6 @@ function makeDefaultTemplates(): readonly FlowTemplate[] {
           required: true,
         },
       ],
-      runnable_in_current_tier: false,
     },
   ];
 }
@@ -315,7 +310,7 @@ function createMockFlowApiClient(): MockFlowApiHarness {
     listFlows: vi.fn<() => Promise<FlowSummary[]>>().mockResolvedValue([]),
     getFlow: vi
       .fn<(id: string) => Promise<FlowGraph>>()
-      .mockResolvedValue(createParallelFanOutFlow()),
+      .mockResolvedValue(findBuiltInFlowGraphTemplate('tpl_parallel_fanout')),
     saveFlow: vi
       .fn<(graph: FlowGraph) => Promise<FlowGraph>>()
       .mockImplementation((graph) => Promise.resolve(graph)),
@@ -334,7 +329,7 @@ function createMockFlowApiClient(): MockFlowApiHarness {
         Promise.resolve({
           summary: {
             run_id: runId,
-            flow_id: FLOW_TEMPLATE_SINGLE_AGENT,
+            flow_id: TEST_SINGLE_FLOW_ID,
             status: 'Running',
             started_at_ms: 1_760_000_000_000,
             finished_at_ms: null,
@@ -395,6 +390,7 @@ interface MockSpec002Harness {
       (
         projectId: ProjectId,
         req: RunSingleAgentFlowRequest,
+        flowId: FlowTemplateId,
       ) => Promise<StartRunResponse>
     >
   >;
@@ -515,9 +511,7 @@ function createStatefulMockSpec002Client(
       };
     });
 
-    const readyToRun =
-      template.runnable_in_current_tier &&
-      readiness.every((entry) => entry.valid);
+    const readyToRun = readiness.every((entry) => entry.valid);
 
     return {
       template,
@@ -707,11 +701,12 @@ function createStatefulMockSpec002Client(
       (
         projectId: ProjectId,
         req: RunSingleAgentFlowRequest,
+        flowId: FlowTemplateId,
       ) => Promise<StartRunResponse>
     >()
-    .mockImplementation(async () => ({
+    .mockImplementation(async (_projectId, _req, flowId) => ({
       run_id: 'run_01J_SINGLE_LIVE',
-      flow_id: FLOW_TEMPLATE_SINGLE_AGENT,
+      flow_id: flowId,
       status: 'Queued',
     }));
 
@@ -1015,7 +1010,9 @@ function assertZeroCredentialInputs(container: HTMLElement): void {
 
 beforeEach(() => {
   useNavigationStore.getState().resetNavigation();
-  useFlowGraphStore.getState().loadFlow(createParallelFanOutFlow());
+  useFlowGraphStore
+    .getState()
+    .loadFlow(findBuiltInFlowGraphTemplate('tpl_parallel_fanout'));
   useRunTelemetryStore.getState().reset();
   useProjectStore.getState().reset();
   useAgentRosterStore.getState().reset();
@@ -1180,7 +1177,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
     // Pre-bind boundAgent to Single Agent Flow so Delete triggers 409 agent_in_use
     await spec002.client.updateProjectFlowBinding(
       project.id,
-      FLOW_TEMPLATE_SINGLE_AGENT,
+      TEST_SINGLE_FLOW_ID,
       { slot_assignments: { worker: boundAgent.id } },
     );
 
@@ -1355,24 +1352,21 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
     await waitFor(() => {
       expect(screen.getByTestId('flows-tab')).toBeTruthy();
       expect(
-        screen.getByTestId(`flow-selector-card-${FLOW_TEMPLATE_SINGLE_AGENT}`),
+        screen.getByTestId(`flow-selector-card-${TEST_SINGLE_FLOW_ID}`),
       ).toBeTruthy();
       expect(
-        screen.getByTestId(`flow-selector-card-${FLOW_TEMPLATE_SOFTWARE_TEAM}`),
+        screen.getByTestId(`flow-selector-card-${TEST_TEAM_FLOW_ID}`),
       ).toBeTruthy();
     });
 
-    // 1. Switch to Software Team Flow
+    // 1. Switch to Software Factory flow definition
     fireEvent.click(
-      screen.getByTestId(`flow-selector-card-${FLOW_TEMPLATE_SOFTWARE_TEAM}`),
+      screen.getByTestId(`flow-selector-card-${TEST_TEAM_FLOW_ID}`),
     );
 
-    const teamRunBtn = screen.getByTestId('run-software-team-button');
+    const teamRunBtn = screen.getByTestId('run-single-agent-button');
     expect(teamRunBtn instanceof HTMLButtonElement && teamRunBtn.disabled).toBe(
       true,
-    );
-    expect(screen.getByTestId('software-team-tier-badge').textContent).toContain(
-      'Multi-turn team execution arrives in SPEC-003',
     );
 
     // Assign Text agent to developer slot (requires Code) -> 422 error banner
@@ -1397,7 +1391,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
 
     // 2. Switch to Single Agent Flow, bind worker, launch run, and stream telemetry into Watch
     fireEvent.click(
-      screen.getByTestId(`flow-selector-card-${FLOW_TEMPLATE_SINGLE_AGENT}`),
+      screen.getByTestId(`flow-selector-card-${TEST_SINGLE_FLOW_ID}`),
     );
 
     fireEvent.change(screen.getByTestId('base-flow-slot-select-worker'), {
@@ -1405,7 +1399,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
     });
     await waitFor(() => {
       expect(
-        screen.getByTestId(`flow-readiness-badge-${FLOW_TEMPLATE_SINGLE_AGENT}`)
+        screen.getByTestId(`flow-readiness-badge-${TEST_SINGLE_FLOW_ID}`)
           .textContent,
       ).toBe('Ready');
     });
@@ -1416,10 +1410,14 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
     fireEvent.click(screen.getByTestId('run-single-agent-button'));
 
     await waitFor(() => {
-      expect(spec002.runSingleAgentFlowMock).toHaveBeenCalledWith(project.id, {
-        brief: 'Add deterministic health probe and test suite',
-        spec_id: null,
-      });
+      expect(spec002.runSingleAgentFlowMock).toHaveBeenCalledWith(
+        project.id,
+        {
+          brief: 'Add deterministic health probe and test suite',
+          spec_id: null,
+        },
+        TEST_SINGLE_FLOW_ID,
+      );
       expect(flowApi.connectRunEventsMock).toHaveBeenCalledWith(
         'run_01J_SINGLE_LIVE',
         expect.any(Object),

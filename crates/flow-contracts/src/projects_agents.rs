@@ -12,9 +12,6 @@ use specta::Type;
 
 // ─── CONSTANTS ──────────────────────────────────────────────────────────────
 
-pub const FLOW_TEMPLATE_SINGLE_AGENT: &str = "flw_single_agent";
-pub const FLOW_TEMPLATE_SOFTWARE_TEAM: &str = "flw_software_team";
-
 pub const DEFAULT_CORE_INSTRUCTION: &str =
     "## Global rules\n\n## Architecture guidelines\n\n## Working with the folders\n";
 
@@ -131,7 +128,7 @@ impl_prefixed_id!(ProjectId, "prj");
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
-pub struct FlowTemplateId(pub String); // "flw_single_agent" | "flw_software_team"
+pub struct FlowTemplateId(pub String);
 impl_prefixed_id!(FlowTemplateId, "flw");
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
@@ -209,13 +206,7 @@ pub struct ProjectSpecVersion {
     pub created_at_utc_ms: i64,
 }
 
-// ─── 2. TWO BASE FLOWS & ROLE SLOTS ─────────────────────────────────────────
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub enum BaseFlowKind {
-    SingleAgent,
-    SoftwareTeam,
-}
+// ─── 2. FLOW DEFINITIONS & ROLE SLOTS ───────────────────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowRoleSlot {
@@ -224,16 +215,35 @@ pub struct FlowRoleSlot {
     pub description: String,
     pub required_output: Option<OutputKind>,
     pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_loop_member: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FlowSlotEdge {
+    pub from_slot_key: String,
+    pub to_slot_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FlowSlotLoopBack {
+    pub from_slot_key: String,
+    pub to_slot_key: String,
+    pub label: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowTemplate {
     pub id: FlowTemplateId,
-    pub kind: BaseFlowKind,
     pub name: String,
     pub summary: String,
     pub role_slots: Vec<FlowRoleSlot>,
-    pub runnable_in_current_tier: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_edges: Option<Vec<FlowSlotEdge>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_backs: Option<Vec<FlowSlotLoopBack>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -292,11 +302,6 @@ impl CliProviderId {
             Self::Hermes => "HermesHarness",
             Self::OpenCode => "OpenCodeHarness",
         }
-    }
-
-    #[must_use]
-    pub fn catalog_models(self) -> Vec<CatalogModel> {
-        static_catalog_models(self)
     }
 }
 
@@ -740,208 +745,7 @@ pub struct AgentUsageReference {
     pub slot_key: String,
 }
 
-// ─── 5. STATIC CATALOGS & SEEDED BASE FLOWS ─────────────────────────────────
-
-#[must_use]
-pub fn static_catalog_models(provider: CliProviderId) -> Vec<CatalogModel> {
-    match provider {
-        CliProviderId::ClaudeCode => vec![
-            CatalogModel {
-                id: "claude-opus-4-6".to_owned(),
-                label: "Claude Opus 4.6".to_owned(),
-                supported_efforts: vec![
-                    EffortLevel::Low,
-                    EffortLevel::Medium,
-                    EffortLevel::High,
-                    EffortLevel::Max,
-                ],
-            },
-            CatalogModel {
-                id: "claude-sonnet-4-6".to_owned(),
-                label: "Claude Sonnet 4.6".to_owned(),
-                supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
-            },
-            CatalogModel {
-                id: "claude-haiku-5-5".to_owned(),
-                label: "Claude Haiku 5.5".to_owned(),
-                supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
-            },
-            CatalogModel {
-                id: "claude-haiku-4-5".to_owned(),
-                label: "Claude Haiku 4.5".to_owned(),
-                supported_efforts: Vec::new(),
-            },
-        ],
-        CliProviderId::Codex => vec![
-            CatalogModel {
-                id: "gpt-6.2-sol".to_owned(),
-                label: "GPT-6.2-Sol".to_owned(),
-                supported_efforts: vec![
-                    EffortLevel::Low,
-                    EffortLevel::Medium,
-                    EffortLevel::High,
-                    EffortLevel::Max,
-                ],
-            },
-            CatalogModel {
-                id: "gpt-5.4".to_owned(),
-                label: "GPT-5.4".to_owned(),
-                supported_efforts: vec![
-                    EffortLevel::Low,
-                    EffortLevel::Medium,
-                    EffortLevel::High,
-                    EffortLevel::Max,
-                ],
-            },
-            CatalogModel {
-                id: "gpt-5.3-codex".to_owned(),
-                label: "GPT-5.3 Codex".to_owned(),
-                supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
-            },
-            CatalogModel {
-                id: "gpt-5.3-codex-mini".to_owned(),
-                label: "GPT-5.3 Codex Mini".to_owned(),
-                supported_efforts: Vec::new(),
-            },
-        ],
-        CliProviderId::Antigravity => vec![
-            CatalogModel {
-                id: "gemini-4-carbon".to_owned(),
-                label: "Gemini 4 Carbon (High)".to_owned(),
-                supported_efforts: vec![
-                    EffortLevel::Low,
-                    EffortLevel::Medium,
-                    EffortLevel::High,
-                    EffortLevel::Max,
-                ],
-            },
-            CatalogModel {
-                id: "gemini-4-neon".to_owned(),
-                label: "Gemini 4 Neon (Medium)".to_owned(),
-                supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
-            },
-            CatalogModel {
-                id: "gemini-3.1-pro".to_owned(),
-                label: "Gemini 3.1 Pro".to_owned(),
-                supported_efforts: vec![
-                    EffortLevel::Low,
-                    EffortLevel::Medium,
-                    EffortLevel::High,
-                    EffortLevel::Max,
-                ],
-            },
-            CatalogModel {
-                id: "gemini-3-flash".to_owned(),
-                label: "Gemini 3 Flash".to_owned(),
-                supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
-            },
-            CatalogModel {
-                id: "gemini-3-flash-lite".to_owned(),
-                label: "Gemini 3 Flash Lite".to_owned(),
-                supported_efforts: Vec::new(),
-            },
-        ],
-        CliProviderId::Pi => vec![
-            CatalogModel {
-                id: "pi-default".to_owned(),
-                label: "Pi Default".to_owned(),
-                supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
-            },
-            CatalogModel {
-                id: "pi-fast".to_owned(),
-                label: "Pi Fast".to_owned(),
-                supported_efforts: Vec::new(),
-            },
-        ],
-        CliProviderId::Hermes => vec![
-            CatalogModel {
-                id: "hermes-default".to_owned(),
-                label: "Hermes Default".to_owned(),
-                supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
-            },
-            CatalogModel {
-                id: "hermes-fast".to_owned(),
-                label: "Hermes Fast".to_owned(),
-                supported_efforts: Vec::new(),
-            },
-        ],
-        CliProviderId::OpenCode => vec![
-            CatalogModel {
-                id: "qwen3.5-4b-agentic-coder-v4-mlx".to_owned(),
-                label: "qwen3.5-4b-agentic-coder-v4-mlx".to_owned(),
-                supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
-            },
-            CatalogModel {
-                id: "opencode-default".to_owned(),
-                label: "OpenCode Default".to_owned(),
-                supported_efforts: vec![EffortLevel::Low, EffortLevel::Medium, EffortLevel::High],
-            },
-            CatalogModel {
-                id: "opencode-fast".to_owned(),
-                label: "OpenCode Fast".to_owned(),
-                supported_efforts: Vec::new(),
-            },
-        ],
-    }
-}
-
-/// Returns the two immutable built-in Base Flow templates seeded on daemon startup.
-#[must_use]
-pub fn seeded_flow_templates() -> Vec<FlowTemplate> {
-    vec![
-        FlowTemplate {
-            id: FlowTemplateId::new(FLOW_TEMPLATE_SINGLE_AGENT),
-            kind: BaseFlowKind::SingleAgent,
-            name: "Single Agent Flow".to_owned(),
-            summary: "Run one configured worker agent against a brief or spec and materialize deliverables directly into the project root folder.".to_owned(),
-            role_slots: vec![FlowRoleSlot {
-                slot_key: "worker".to_owned(),
-                label: "Worker Agent".to_owned(),
-                description: "Executes one-shot tasks and writes code, markdown, or standalone assets into the project workspace.".to_owned(),
-                required_output: None,
-                required: true,
-            }],
-            runnable_in_current_tier: true,
-        },
-        FlowTemplate {
-            id: FlowTemplateId::new(FLOW_TEMPLATE_SOFTWARE_TEAM),
-            kind: BaseFlowKind::SoftwareTeam,
-            name: "Software Team Flow".to_owned(),
-            summary: "Four-role engineering team (Spec Writer, Planner, Developer, QA Reviewer loop) with strict output-contract handoffs.".to_owned(),
-            role_slots: vec![
-                FlowRoleSlot {
-                    slot_key: "spec_writer".to_owned(),
-                    label: "Spec Writer".to_owned(),
-                    description: "Turns a raw brief into a structured technical specification document.".to_owned(),
-                    required_output: Some(OutputKind::Text),
-                    required: true,
-                },
-                FlowRoleSlot {
-                    slot_key: "planner".to_owned(),
-                    label: "Planner".to_owned(),
-                    description: "Produces structured JSON task plans and acceptance criteria from the spec.".to_owned(),
-                    required_output: Some(OutputKind::Data),
-                    required: true,
-                },
-                FlowRoleSlot {
-                    slot_key: "developer".to_owned(),
-                    label: "Developer".to_owned(),
-                    description: "Implements code changes in the project workspace and runs verification checks.".to_owned(),
-                    required_output: Some(OutputKind::Code),
-                    required: true,
-                },
-                FlowRoleSlot {
-                    slot_key: "qa_reviewer".to_owned(),
-                    label: "QA Reviewer".to_owned(),
-                    description: "Audits the developer diff and emits an Approve/Reject verdict inside the review loop.".to_owned(),
-                    required_output: Some(OutputKind::Verdict),
-                    required: true,
-                },
-            ],
-            runnable_in_current_tier: false,
-        },
-    ]
-}
+// ─── 5. SEEDED BASE FLOWS ───────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -1001,37 +805,6 @@ mod tests {
             }
             .kind(),
             OutputKind::Cards
-        );
-    }
-
-    #[test]
-    fn seeded_templates_have_expected_ids_and_slots() {
-        let templates = seeded_flow_templates();
-        assert_eq!(templates.len(), 2);
-        assert_eq!(templates[0].id.as_str(), FLOW_TEMPLATE_SINGLE_AGENT);
-        assert!(templates[0].runnable_in_current_tier);
-        assert_eq!(templates[0].role_slots.len(), 1);
-        assert_eq!(templates[0].role_slots[0].slot_key, "worker");
-        assert_eq!(templates[0].role_slots[0].required_output, None);
-
-        assert_eq!(templates[1].id.as_str(), FLOW_TEMPLATE_SOFTWARE_TEAM);
-        assert!(!templates[1].runnable_in_current_tier);
-        assert_eq!(templates[1].role_slots.len(), 4);
-        assert_eq!(
-            templates[1].role_slots[0].required_output,
-            Some(OutputKind::Text)
-        );
-        assert_eq!(
-            templates[1].role_slots[1].required_output,
-            Some(OutputKind::Data)
-        );
-        assert_eq!(
-            templates[1].role_slots[2].required_output,
-            Some(OutputKind::Code)
-        );
-        assert_eq!(
-            templates[1].role_slots[3].required_output,
-            Some(OutputKind::Verdict)
         );
     }
 }

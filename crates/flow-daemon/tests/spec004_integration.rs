@@ -66,7 +66,7 @@ impl CliProviderDetector for ConfigurableProviderDetector {
                     installed: true,
                     version: Some("1.0.0-stub".to_owned()),
                     resolved_path,
-                    catalog_models: provider.catalog_models(),
+                    catalog_models: Vec::new(),
                 }
             })
             .collect()
@@ -528,13 +528,16 @@ async fn flow_graph_templates_returns_4_templates_that_all_pass_put_flows_valida
     let (status, templates): (_, Vec<FlowGraph>) =
         send_json(&daemon, Method::GET, "/api/flow-graph-templates", None).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(templates.len(), 4);
+    assert_eq!(templates.len(), 7);
 
     for expected_id in [
         "tpl_software_factory",
         "tpl_nano_banana_studio",
         "tpl_code_qa_loop",
         "tpl_direct_cli_harness",
+        "flw_single_agent",
+        "tpl_parallel_fanout",
+        "tpl_bounded_loop",
     ] {
         assert!(
             templates.iter().any(|t| t.id.as_str() == expected_id),

@@ -1,4 +1,3 @@
-import { FLOW_TEMPLATE_SINGLE_AGENT } from '@prometheon/contracts';
 import type {
   AgentBackingKind,
   AgentCategory,
@@ -6,7 +5,6 @@ import type {
   AgentProfile,
   AgentRuntimeConfig,
   AgentUiMetadata,
-  BaseFlowKind,
   CatalogModel,
   CliProviderId,
   CopySpecToProjectRequest,
@@ -17,6 +15,8 @@ import type {
   DetectedProvider,
   EffortLevel,
   FlowRoleSlot,
+  FlowSlotEdge,
+  FlowSlotLoopBack,
   FlowTemplate,
   FlowTemplateId,
   FolderAccessMode,
@@ -98,6 +98,7 @@ export interface Spec002ApiClient {
   runSingleAgentFlow(
     projectId: ProjectId,
     req: RunSingleAgentFlowRequest,
+    flowId: FlowTemplateId,
   ): Promise<StartRunResponse>;
   listAgents(projectId?: ProjectId): Promise<AgentProfile[]>;
   createAgent(req: CreateAgentProfileRequest): Promise<AgentProfile>;
@@ -201,16 +202,6 @@ function parseProjectSpecStatus(
       return value;
     default:
       throw new Error(`Invalid ProjectSpecStatus for ${field}`);
-  }
-}
-
-function parseBaseFlowKind(value: unknown, field: string): BaseFlowKind {
-  switch (value) {
-    case 'SingleAgent':
-    case 'SoftwareTeam':
-      return value;
-    default:
-      throw new Error(`Invalid BaseFlowKind for ${field}`);
   }
 }
 
@@ -381,6 +372,14 @@ function parseCopySpecToProjectResponse(
 
 function parseFlowRoleSlot(value: unknown, field: string): FlowRoleSlot {
   const rec = expectRecord(value, field);
+  const turnTitle =
+    rec['turn_title'] !== undefined
+      ? expectNullableString(rec['turn_title'], `${field}.turn_title`)
+      : null;
+  const isLoopMember =
+    rec['is_loop_member'] !== undefined && rec['is_loop_member'] !== null
+      ? expectBoolean(rec['is_loop_member'], `${field}.is_loop_member`)
+      : null;
   return {
     slot_key: expectString(rec['slot_key'], `${field}.slot_key`),
     label: expectString(rec['label'], `${field}.label`),
@@ -390,24 +389,61 @@ function parseFlowRoleSlot(value: unknown, field: string): FlowRoleSlot {
       `${field}.required_output`,
     ),
     required: expectBoolean(rec['required'], `${field}.required`),
+    ...(turnTitle !== null ? { turn_title: turnTitle } : {}),
+    ...(isLoopMember !== null ? { is_loop_member: isLoopMember } : {}),
+  };
+}
+
+function parseFlowSlotEdge(value: unknown, field: string): FlowSlotEdge {
+  const rec = expectRecord(value, field);
+  return {
+    from_slot_key: expectString(
+      rec['from_slot_key'],
+      `${field}.from_slot_key`,
+    ),
+    to_slot_key: expectString(rec['to_slot_key'], `${field}.to_slot_key`),
+  };
+}
+
+function parseFlowSlotLoopBack(
+  value: unknown,
+  field: string,
+): FlowSlotLoopBack {
+  const rec = expectRecord(value, field);
+  return {
+    from_slot_key: expectString(
+      rec['from_slot_key'],
+      `${field}.from_slot_key`,
+    ),
+    to_slot_key: expectString(rec['to_slot_key'], `${field}.to_slot_key`),
+    label: expectString(rec['label'], `${field}.label`),
   };
 }
 
 function parseFlowTemplate(value: unknown, field: string): FlowTemplate {
   const rec = expectRecord(value, field);
+  const slotEdges =
+    rec['slot_edges'] !== undefined && rec['slot_edges'] !== null
+      ? expectArray(rec['slot_edges'], `${field}.slot_edges`).map((item, idx) =>
+          parseFlowSlotEdge(item, `${field}.slot_edges[${String(idx)}]`),
+        )
+      : null;
+  const loopBacks =
+    rec['loop_backs'] !== undefined && rec['loop_backs'] !== null
+      ? expectArray(rec['loop_backs'], `${field}.loop_backs`).map((item, idx) =>
+          parseFlowSlotLoopBack(item, `${field}.loop_backs[${String(idx)}]`),
+        )
+      : null;
   return {
     id: expectString(rec['id'], `${field}.id`),
-    kind: parseBaseFlowKind(rec['kind'], `${field}.kind`),
     name: expectString(rec['name'], `${field}.name`),
     summary: expectString(rec['summary'], `${field}.summary`),
     role_slots: expectArray(rec['role_slots'], `${field}.role_slots`).map(
       (item, idx) =>
         parseFlowRoleSlot(item, `${field}.role_slots[${String(idx)}]`),
     ),
-    runnable_in_current_tier: expectBoolean(
-      rec['runnable_in_current_tier'],
-      `${field}.runnable_in_current_tier`,
-    ),
+    ...(slotEdges !== null ? { slot_edges: slotEdges } : {}),
+    ...(loopBacks !== null ? { loop_backs: loopBacks } : {}),
   };
 }
 
@@ -916,9 +952,10 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
     runSingleAgentFlow(
       projectId: ProjectId,
       req: RunSingleAgentFlowRequest,
+      flowId: FlowTemplateId,
     ): Promise<StartRunResponse> {
       return fetchJson(
-        `${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/flows/${encodeURIComponent(FLOW_TEMPLATE_SINGLE_AGENT)}/runs`,
+        `${normalizedBase}/api/projects/${encodeURIComponent(projectId)}/flows/${encodeURIComponent(flowId)}/runs`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

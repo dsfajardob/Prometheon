@@ -109,7 +109,7 @@ async fn flow_graph_templates_seed_json_files_with_start_end_rounds_and_turns() 
     let (status, templates): (_, Vec<FlowGraph>) =
         send_json(&daemon, Method::GET, "/api/flow-graph-templates", None).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(templates.len(), 4);
+    assert_eq!(templates.len(), 7);
 
     let templates_dir = data_dir.path().join(FLOW_TEMPLATES_SUBDIR);
     assert!(templates_dir.join(".seeded").exists());
@@ -219,7 +219,7 @@ async fn duplicate_and_delete_flow_template_persists_on_disk_and_stays_deleted()
     let (list_status, all_templates): (_, Vec<FlowGraph>) =
         send_json(&daemon, Method::GET, "/api/flow-graph-templates", None).await?;
     assert_eq!(list_status, StatusCode::OK);
-    assert_eq!(all_templates.len(), 5);
+    assert_eq!(all_templates.len(), 8);
     assert!(all_templates.iter().any(|t| t.id == duplicated.id));
 
     // Delete the duplicated template and verify it stays deleted across subsequent GETs.
@@ -246,7 +246,7 @@ async fn duplicate_and_delete_flow_template_persists_on_disk_and_stays_deleted()
     let (after_del_status, remaining): (_, Vec<FlowGraph>) =
         send_json(&daemon, Method::GET, "/api/flow-graph-templates", None).await?;
     assert_eq!(after_del_status, StatusCode::OK);
-    assert_eq!(remaining.len(), 3);
+    assert_eq!(remaining.len(), 6);
     assert!(!remaining.iter().any(|t| t.id == duplicated.id));
     assert!(
         !remaining
@@ -270,11 +270,21 @@ async fn duplicate_and_delete_flow_template_persists_on_disk_and_stays_deleted()
 #[tokio::test]
 async fn created_flow_config_file_duplicate_delete_and_start_harness_end_execution() -> TestResult {
     let data_dir = TempDir::new()?;
+    let workspace_dir = TempDir::new()?;
     let daemon = start_spec005_daemon(data_dir.path()).await?;
     let fake_bin = fake_harness_bin()?;
 
     let start_kind = NodeKind::Start {};
     let (s_in, s_out) = default_ports_for_kind(&start_kind);
+    let ws_kind = NodeKind::Input {
+        value: flow_contracts::FlowValue::Workspace(flow_contracts::GitSnapshot {
+            repo_root: workspace_dir.path().to_path_buf(),
+            commit_sha: String::new(),
+            hidden_ref: String::new(),
+            diff_asset: None,
+        }),
+    };
+    let (w_in, w_out) = default_ports_for_kind(&ws_kind);
     let harness_kind = NodeKind::Harness {
         cli_bin: fake_bin,
         args_template: vec![
@@ -302,6 +312,15 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
                 kind: start_kind,
                 inputs: s_in,
                 outputs: s_out,
+                ui_meta: None,
+            },
+            FlowNode {
+                id: NodeId::from("input_workspace"),
+                label: "Workspace".to_owned(),
+                position: NodePosition { x: 180.0, y: 80.0 },
+                kind: ws_kind,
+                inputs: w_in,
+                outputs: w_out,
                 ui_meta: None,
             },
             FlowNode {

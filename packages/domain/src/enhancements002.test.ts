@@ -24,8 +24,7 @@ import {
 } from './flowEngineClass';
 import { useFlowGraphStore } from './flowGraphStore';
 import {
-  createCodeVerificationLoopTemplateFlow,
-  createSoftwareFactoryTemplateFlow,
+  findBuiltInFlowGraphTemplate,
   listBuiltInFlowConfigDefinitions,
   listBuiltInFlowGraphTemplates,
 } from './flowTemplatesLibrary';
@@ -146,6 +145,9 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       'tpl_nano_banana_studio',
       'tpl_code_qa_loop',
       'tpl_direct_cli_harness',
+      'flw_single_agent',
+      'tpl_parallel_fanout',
+      'tpl_bounded_loop',
     ]);
     for (const def of flowDefs) {
       const wsInput = def.inputs.find((i) => i.media_kind === 'Workspace');
@@ -585,7 +587,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
     // 3. Runtime DefinitionRegistry registration & discovery with zero code changes
     const registry = createDefinitionRegistry();
     expect(registry.listAgents()).toHaveLength(14);
-    expect(registry.listFlowTemplates()).toHaveLength(4);
+    expect(registry.listFlowTemplates()).toHaveLength(7);
     expect(registry.listCreatedFlows()).toHaveLength(0);
     expect(registry.listSessionTemplates()).toHaveLength(3);
 
@@ -619,7 +621,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       { asTemplate: true },
     );
     expect(regTemplate.ok).toBe(true);
-    expect(registry.listFlowTemplates()).toHaveLength(5);
+    expect(registry.listFlowTemplates()).toHaveLength(8);
     expect(
       registry.listFlowTemplates().some((g) => g.id === 'tpl_custom_factory'),
     ).toBe(true);
@@ -685,7 +687,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
     // Reset restores built-in baseline cleanly
     registry.reset();
     expect(registry.listAgents()).toHaveLength(14);
-    expect(registry.listFlowTemplates()).toHaveLength(4);
+    expect(registry.listFlowTemplates()).toHaveLength(7);
     expect(registry.listCreatedFlows()).toHaveLength(0);
     expect(registry.listSessionTemplates()).toHaveLength(3);
     expect(defaultDefinitionRegistry.listAgents()).toHaveLength(14);
@@ -815,7 +817,9 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
 
 describe('B. Strict End node semantics', () => {
   beforeEach(() => {
-    useFlowGraphStore.getState().loadFlow(createSoftwareFactoryTemplateFlow('/tmp/repo'));
+    useFlowGraphStore
+      .getState()
+      .loadFlow(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
   });
 
   it('derives final turn ID, keeps End portless/edgeless, and protects Start/End in flowGraphStore', () => {
@@ -1206,7 +1210,9 @@ describe('C. Conditional Kanban board & structured PM card sync', () => {
 
 describe('D. Agent & Node Replacement Compatibility Engine', () => {
   beforeEach(() => {
-    useFlowGraphStore.getState().loadFlow(createSoftwareFactoryTemplateFlow('/tmp/repo'));
+    useFlowGraphStore
+      .getState()
+      .loadFlow(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
   });
 
   it('prevents replacing Start/End, evaluates compatible vs incompatible replacements, and executes atomic replaceNode', () => {
@@ -1439,7 +1445,10 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
     ).toBe(true);
 
     // 5c. Forward edge into LoopController.in does NOT require until_data Verdict/Data output
-    const codeQaGraph = createCodeVerificationLoopTemplateFlow('/tmp/repo');
+    const codeQaGraph = findBuiltInFlowGraphTemplate(
+      'tpl_code_qa_loop',
+      '/tmp/repo',
+    );
     const archEval = evaluateNodeReplacements({
       graph: codeQaGraph,
       targetNodeId: 'agent-architect',
