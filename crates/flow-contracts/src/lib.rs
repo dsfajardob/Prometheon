@@ -33,9 +33,9 @@ pub use flow_schema::{FlowSettings, StepGateDef};
 pub use harness::{
     AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
     HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessDetection, HarnessId,
-    HarnessOverview, HarnessReportSection, HarnessStreamEvent, LoginState, McpServerSpec,
-    ReportFact, ReportMeter, ReportTone, RunHarnessCommandRequest, ScratchFile, StreamSource,
-    UsageScope,
+    HarnessOverview, HarnessReportSection, HarnessStreamEvent, InvocationPreview,
+    InvocationPreviewRequest, LoginState, McpServerSpec, ReportFact, ReportMeter, ReportTone,
+    RunHarnessCommandRequest, ScratchFile, StreamSource, UsageScope,
 };
 pub use overrides::{
     AgentOverride, ContextMode, DisabledNodeRef, OverrideLayer, ProjectAgentOverride,

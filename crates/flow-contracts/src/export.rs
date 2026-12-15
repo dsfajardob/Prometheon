@@ -30,7 +30,8 @@ use crate::{
     GitSnapshot, HarnessCapabilities, HarnessCommandDef,
     HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec,
     HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef,
-    HarnessOverview, HarnessReportSection, HarnessStreamEvent, InvocationBudgets, LimitKind,
+    HarnessOverview, HarnessReportSection, HarnessStreamEvent, InvocationBudgets,
+    InvocationPreview, InvocationPreviewRequest, LimitKind,
     LinkedFolder,
     LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec, MergeCardRequest,
     MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus,
@@ -258,6 +259,8 @@ pub fn collect_types() -> Types {
         .register::<AgentToolResult>()
         .register::<ToolCaller>()
         .register::<ToolEndpoint>()
+        .register::<InvocationPreviewRequest>()
+        .register::<InvocationPreview>()
         .register::<RunHarnessCommandRequest>()
         .register::<AgentConfigFile>()
         .register::<AgentConfigFileDocument>()

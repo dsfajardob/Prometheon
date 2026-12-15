@@ -1054,6 +1054,20 @@ export type InvocationBudgets = {
 	max_consults?: number | null,
 };
 
+/**  The command line a harness class builds for a previewed invocation. */
+export type InvocationPreview = {
+	program: string,
+	args: string[],
+};
+
+/**  Request body to preview the command line a harness class builds for one invocation. */
+export type InvocationPreviewRequest = {
+	model?: string | null,
+	effort?: EffortId | null,
+	system_prompt: string,
+	prompt: string,
+};
+
 export type LimitKind = "rounds" | "wall_clock" | "token_budget" | "quota";
 
 export type LinkedFolder = {

@@ -10,15 +10,15 @@ import type {
   HarnessCommandReport,
   HarnessId,
   HarnessOverview,
+  InvocationPreview,
+  InvocationPreviewRequest,
   ProjectId,
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import {
   Spec002ApiError,
-  buildAgentConfigFileDocument,
   defaultDefinitionRegistry,
-  listCliHarnessClasses,
   mapApiErrorsToFields,
   useAgentRosterStore,
   useNavigationStore,
@@ -123,22 +123,6 @@ const CORE_FILTER_CATEGORIES: readonly AgentCategory[] = [
   'Product',
   'Qa',
 ];
-
-function buildOfflineHarnessOverviews(): readonly HarnessOverview[] {
-  return listCliHarnessClasses().map((harness) => {
-    const descriptor = harness.toDescriptor();
-    return {
-      descriptor,
-      detection: {
-        harness_id: descriptor.harness_id,
-        installed: false,
-        version: null,
-        resolved_path: null,
-        login: 'unknown',
-      },
-    };
-  });
-}
 
 function buildProviderStripEntries(
   harnesses: readonly HarnessOverview[],
@@ -390,8 +374,6 @@ function buildDraftAgentFromDescription(
   const defaultModel =
     matchedHarness?.descriptor.default_model ??
     matchedHarness?.descriptor.models[0]?.id ??
-    defaultDefinitionRegistry.getHarness(providerId)?.default_model ??
-    defaultDefinitionRegistry.getHarness(providerId)?.models[0]?.id ??
     '';
 
   const now = Date.now();
@@ -624,12 +606,10 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       ? loadedHarnessesState.harnesses
       : null;
 
-  const resolvedHarnesses = useMemo<readonly HarnessOverview[]>(() => {
-    if (harnessClient === undefined) {
-      return buildOfflineHarnessOverviews();
-    }
-    return loadedHarnesses ?? [];
-  }, [harnessClient, loadedHarnesses]);
+  const resolvedHarnesses = useMemo<readonly HarnessOverview[]>(
+    () => loadedHarnesses ?? [],
+    [loadedHarnesses],
+  );
 
   const editingAgentId: AgentId | null =
     editorState !== null && editorState.mode === 'edit'
@@ -649,7 +629,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         }
       })
       .catch((): void => {
-        // Offline fallback uses buildAgentConfigFileDocument below.
+        // Offline fallback uses buildPreviewAgentConfigJson in AgentProfileForm.
       });
     return (): void => {
       cancelled = true;
@@ -666,7 +646,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     ) {
       return loadedConfigState.doc;
     }
-    return buildAgentConfigFileDocument(editorState.agent);
+    return null;
   }, [editorState, loadedConfigState]);
 
   const handleExecuteHarnessCommand = useMemo<
@@ -684,6 +664,23 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       req: RunHarnessCommandRequest,
     ): Promise<HarnessCommandReport> =>
       harnessClient.runHarnessCommand(harnessId, req);
+  }, [harnessClient]);
+
+  const handlePreviewHarnessInvocation = useMemo<
+    | ((
+        harnessId: HarnessId,
+        req: InvocationPreviewRequest,
+      ) => Promise<InvocationPreview>)
+    | undefined
+  >(() => {
+    const preview = harnessClient?.previewHarnessInvocation;
+    if (preview === undefined) {
+      return undefined;
+    }
+    return (
+      harnessId: HarnessId,
+      req: InvocationPreviewRequest,
+    ): Promise<InvocationPreview> => preview(harnessId, req);
   }, [harnessClient]);
 
   const isProjectContext = projectId !== null && projectId.trim().length > 0;
@@ -1286,6 +1283,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             submitting={submittingForm}
             configDocument={resolvedConfigDocument}
             onExecuteHarnessCommand={handleExecuteHarnessCommand}
+            onPreviewHarnessInvocation={handlePreviewHarnessInvocation}
             onSubmit={handleFormSubmit}
             onCancel={handleCloseEditor}
             onDelete={
