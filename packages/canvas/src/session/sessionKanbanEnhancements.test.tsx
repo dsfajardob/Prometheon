@@ -798,28 +798,29 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
       />,
     );
 
-    // Renders declarative templates; only Software Factory has Kanban Board badge
-    expect(
-      screen.getByTestId('new-session-template-tpl_session_software_factory'),
-    ).toBeDefined();
+    // Renders declarative templates in a select; only Software Factory has Kanban Board badge
+    const templateSelect = screen.getByTestId('new-session-template-select');
+    expect(templateSelect.textContent).toContain('Software Factory Session');
+    expect(templateSelect.textContent).toContain('Discovery & Verification Session');
+    expect(templateSelect.textContent).toContain('Direct CLI Harness');
     expect(
       screen.getByTestId(
         'new-session-template-kanban-tpl_session_software_factory',
       ),
     ).toBeDefined();
 
-    expect(
-      screen.getByTestId('new-session-template-tpl_session_code_verification'),
-    ).toBeDefined();
+    fireEvent.change(templateSelect, {
+      target: { value: 'tpl_session_code_verification' },
+    });
     expect(
       screen.queryByTestId(
         'new-session-template-kanban-tpl_session_code_verification',
       ),
     ).toBeNull();
 
-    expect(
-      screen.getByTestId('new-session-template-tpl_session_direct_harness'),
-    ).toBeDefined();
+    fireEvent.change(templateSelect, {
+      target: { value: 'tpl_session_direct_harness' },
+    });
     expect(
       screen.queryByTestId(
         'new-session-template-kanban-tpl_session_direct_harness',
@@ -904,9 +905,7 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
     });
     fireEvent.click(screen.getByTestId('new-session-import-template-submit'));
 
-    expect(
-      screen.getByTestId('new-session-template-tpl_session_custom_cards'),
-    ).toBeDefined();
+    expect(templateSelect.textContent).toContain('Custom Cards Workflow');
     expect(
       screen.getByTestId(
         'new-session-template-kanban-tpl_session_custom_cards',

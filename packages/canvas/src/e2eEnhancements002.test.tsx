@@ -1362,32 +1362,33 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
         savedReplacedNode.kind.Agent.agent_id,
     ).toBe('agt_starter_frontend');
 
-    // Simulate reload via getFlow (switch active store temporarily, then re-select saved flow from toolbar)
+    // Simulate reload via getFlow (switch active store temporarily, then reopen saved flow from Flows directory)
     act(() => {
       useFlowGraphStore.getState().loadFlow(findBuiltInFlowGraphTemplate('tpl_parallel_fanout'));
     });
     expect(useFlowGraphStore.getState().flowId).toBe('tpl_parallel_fanout');
 
+    fireEvent.click(screen.getByTestId('back-to-flows-directory'));
     await waitFor(() => {
       expect(
-        screen.getByTestId('toolbar-saved-flows').textContent,
-      ).toContain('Custom Cards Factory');
+        screen.getByTestId('open-created-flow-flw_custom_cards_factory'),
+      ).toBeTruthy();
     });
-
-    fireEvent.change(screen.getByTestId('toolbar-saved-flows'), {
-      target: { value: 'flw_custom_cards_factory' },
-    });
+    fireEvent.click(
+      screen.getByTestId('open-created-flow-flw_custom_cards_factory'),
+    );
     await waitFor(() => {
-      expect(clients.getFlowSpy).toHaveBeenCalledWith(
-        'flw_custom_cards_factory',
-      );
       expect(useFlowGraphStore.getState().flowId).toBe(
         'flw_custom_cards_factory',
       );
     });
-    const reloadedNode = useFlowGraphStore
-      .getState()
-      .nodes.find((n) => n.id === 'agent-backend-dev');
+    const persistedFlow = await clients.apiClient.getFlow(
+      'flw_custom_cards_factory',
+    );
+    expect(clients.getFlowSpy).toHaveBeenCalledWith('flw_custom_cards_factory');
+    const reloadedNode = persistedFlow.nodes.find(
+      (n) => n.id === 'agent-backend-dev',
+    );
     expect(reloadedNode?.label).toBe('Frontend Dev');
     expect(
       reloadedNode !== undefined &&
@@ -1402,22 +1403,19 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     fireEvent.click(screen.getByTestId('home-new-session-button'));
     const modalA = screen.getByTestId('new-session-modal');
 
-    // Verify declarative template Kanban badges
-    expect(
-      within(modalA).getByTestId(
-        'new-session-template-tpl_session_software_factory',
-      ),
-    ).toBeTruthy();
+    // Verify declarative template Kanban badges via the template select
+    const templateSelectA = within(modalA).getByTestId(
+      'new-session-template-select',
+    );
+    expect(templateSelectA.textContent).toContain('Software Factory Session');
     expect(
       within(modalA).getByTestId(
         'new-session-template-kanban-tpl_session_software_factory',
       ).textContent,
     ).toContain('Kanban Board');
-    expect(
-      within(modalA).getByTestId(
-        'new-session-template-tpl_session_code_verification',
-      ),
-    ).toBeTruthy();
+    fireEvent.change(templateSelectA, {
+      target: { value: 'tpl_session_code_verification' },
+    });
     expect(
       within(modalA).queryByTestId(
         'new-session-template-kanban-tpl_session_code_verification',
@@ -1425,11 +1423,9 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     ).toBeNull();
 
     // Create Session A using tpl_session_software_factory (starts with cards: [])
-    fireEvent.click(
-      within(modalA).getByTestId(
-        'new-session-template-tpl_session_software_factory',
-      ),
-    );
+    fireEvent.change(templateSelectA, {
+      target: { value: 'tpl_session_software_factory' },
+    });
     fireEvent.change(within(modalA).getByTestId('new-session-project'), {
       target: { value: 'prj_e2e_factory' },
     });
@@ -1571,10 +1567,9 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
 
     fireEvent.click(screen.getByTestId('home-new-session-button'));
     const modalB = screen.getByTestId('new-session-modal');
-    fireEvent.click(
-      within(modalB).getByTestId(
-        'new-session-template-tpl_session_code_verification',
-      ),
+    fireEvent.change(
+      within(modalB).getByTestId('new-session-template-select'),
+      { target: { value: 'tpl_session_code_verification' } },
     );
     fireEvent.change(within(modalB).getByTestId('new-session-project'), {
       target: { value: 'prj_e2e_factory' },

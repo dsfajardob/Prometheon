@@ -194,7 +194,7 @@ function HomePage(props: {
     return (
       <div
         data-testid="page-home"
-        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
       >
         {renderSessionWorkspace(activeSession)}
       </div>
@@ -333,7 +333,7 @@ function HomePage(props: {
     return (
       <div
         data-testid="page-home"
-        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
       >
         <ProjectWorkspaceView
           project={activeBackendProject}
@@ -930,7 +930,7 @@ function AgentsPage(props: {
     return (
       <div
         data-testid="page-agents"
-        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
       >
         <HarnessesPage
           harnessId={activeHarnessId}
@@ -947,7 +947,7 @@ function AgentsPage(props: {
   return (
     <div
       data-testid="page-agents"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
     >
       <AgentsTab
         projectId={null}

@@ -318,7 +318,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
   return (
     <section
       data-testid="flows-tab"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-background text-foreground"
+      className="prometheon-sidebar-scroll flex-1 overflow-y-auto text-foreground"
     >
       <PageContainer width="wide" className="gap-6">
         <div className="flex min-w-0 flex-col gap-1">

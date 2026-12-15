@@ -11,6 +11,12 @@ import type {
   NodeKind,
   NodePosition,
 } from '@prometheon/contracts';
+import {
+  TURN_GROUP_PAD_BOTTOM,
+  TURN_GROUP_PAD_TOP,
+  TURN_GROUP_PAD_X,
+  turnRoundFlowEngine,
+} from './flowEngineClass';
 import { useFlowGraphStore } from './flowGraphStore';
 import {
   detectLoopExecutionGroups,
@@ -104,7 +110,7 @@ describe('detectLoopExecutionGroups & getLoopParentMap', () => {
       x: 472,
       y: 120,
       width: 380,
-      height: 188,
+      height: 184 + ESTIMATED_NODE_CARD_HEIGHT + LOOP_PACKAGE_PADDING_BOTTOM - 120,
     });
 
     const inputNode = flow.nodes.find((node) => node.id === 'input-workspace');
@@ -171,6 +177,60 @@ describe('detectLoopExecutionGroups & getLoopParentMap', () => {
     ]);
     expect(LOOP_PACKAGE_MIN_WIDTH).toBe(380);
     expect(LOOP_PACKAGE_MIN_HEIGHT).toBe(176);
+  });
+
+  it('fits Code Verification Loop inside its step frame and encloses every member card', () => {
+    const flow = findBuiltInFlowGraphTemplate('tpl_code_qa_loop', '/tmp/repo');
+    expect(validateFlowGraph(flow)).toEqual([]);
+
+    const groups = detectLoopExecutionGroups(flow.nodes, flow.edges);
+    const verifyLoop = groups.find((g) => g.loopNodeId === 'verify-loop');
+    expect(verifyLoop).toBeDefined();
+    if (verifyLoop === undefined) {
+      return;
+    }
+
+    expect(verifyLoop.memberNodeIds).toEqual(['agent-backend-dev', 'agent-qa']);
+
+    for (const memberId of verifyLoop.memberNodeIds) {
+      const member = flow.nodes.find((node) => node.id === memberId);
+      expect(member).toBeDefined();
+      if (member === undefined) {
+        continue;
+      }
+      expect(member.position.x).toBeGreaterThanOrEqual(
+        verifyLoop.bounds.x + LOOP_PACKAGE_ROUTER_LANE_WIDTH,
+      );
+      expect(member.position.y).toBeGreaterThanOrEqual(
+        verifyLoop.bounds.y + LOOP_PACKAGE_HEADER_HEIGHT,
+      );
+      expect(
+        member.position.x + ESTIMATED_NODE_CARD_WIDTH + LOOP_PACKAGE_PADDING_X,
+      ).toBeLessThanOrEqual(verifyLoop.bounds.x + verifyLoop.bounds.width);
+      expect(
+        member.position.y + ESTIMATED_NODE_CARD_HEIGHT + LOOP_PACKAGE_PADDING_BOTTOM,
+      ).toBeLessThanOrEqual(verifyLoop.bounds.y + verifyLoop.bounds.height);
+    }
+
+    const stepFrames = turnRoundFlowEngine.computeTurnGroupContainers(flow);
+    const verifyStep = stepFrames.find((step) => step.turn.id === 'turn_2_verify');
+    expect(verifyStep).toBeDefined();
+    if (verifyStep === undefined) {
+      return;
+    }
+
+    expect(verifyLoop.bounds.x).toBeGreaterThanOrEqual(
+      verifyStep.x + TURN_GROUP_PAD_X,
+    );
+    expect(verifyLoop.bounds.y).toBeGreaterThanOrEqual(
+      verifyStep.y + TURN_GROUP_PAD_TOP,
+    );
+    expect(verifyLoop.bounds.x + verifyLoop.bounds.width).toBeLessThanOrEqual(
+      verifyStep.x + verifyStep.width - TURN_GROUP_PAD_X,
+    );
+    expect(verifyLoop.bounds.y + verifyLoop.bounds.height).toBeLessThanOrEqual(
+      verifyStep.y + verifyStep.height - TURN_GROUP_PAD_BOTTOM,
+    );
   });
 
   it('handles multi-step chains inside a loop and expands bounds around all packaged steps', () => {

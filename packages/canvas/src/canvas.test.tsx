@@ -219,17 +219,14 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     // Inspector is NOT mounted before a node is selected
     expect(screen.queryByTestId('lazy-inspector-host')).toBeNull();
 
-    // Saved flows dropdown hydrates via GET /api/flows and loads selected flow via GET /api/flows/{id}
+    // Toolbar omits redundant saved-flows select; saved flows open from the Flows directory
+    expect(screen.queryByTestId('toolbar-saved-flows')).toBeNull();
     await waitFor(() => {
       expect(mockApi.listFlowsMock).toHaveBeenCalledTimes(1);
-      expect(
-        screen.getByTestId('toolbar-saved-flows').textContent,
-      ).toContain('Custom Saved Flow');
     });
 
-    fireEvent.change(screen.getByTestId('toolbar-saved-flows'), {
-      target: { value: 'flow-saved-custom' },
-    });
+    fireEvent.click(screen.getByTestId('back-to-flows-directory'));
+    fireEvent.click(screen.getByTestId('open-created-flow-flow-saved-custom'));
     await waitFor(() => {
       expect(mockApi.getFlowMock).toHaveBeenCalledWith('flow-saved-custom');
     });

@@ -335,7 +335,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
     expect(avatar.getAttribute('width')).toBe('32');
 
     const missingBadge = screen.getByTestId('cli-missing-badge');
-    expect(missingBadge.textContent).toContain('CLI Missing');
+    expect(missingBadge.textContent).toContain('Not installed');
     expect(missingBadge.className).toContain('text-status-warning');
 
     const outputBadge = screen.getByTestId(
@@ -761,7 +761,7 @@ describe('SPEC-002 AgentCard, AgentProfileForm & BaseFlowSlotNode (1440x900 desk
     );
 
     expect(screen.getByTestId('cli-missing-badge').textContent).toContain(
-      'CLI Missing',
+      'Not installed',
     );
     expect(container.querySelector('[data-handleid="loop-in"]')).toBeNull();
 

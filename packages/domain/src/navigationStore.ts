@@ -15,7 +15,6 @@ export interface ProjectEntry {
   readonly name: string;
   readonly repoPath: string;
   readonly description: string;
-  readonly isDefault: boolean;
   readonly createdAtMs: number;
 }
 
@@ -34,7 +33,6 @@ export const APP_PAGES: readonly AppPage[] = [
   'flows',
 ];
 
-export const DEFAULT_PROJECT_ID: string = 'project-local-workspace';
 export const PROJECTS_STORAGE_KEY: string = 'prometheon.projects.v1';
 
 export interface NavigationStoreState {
@@ -44,7 +42,7 @@ export interface NavigationStoreState {
   readonly activeHarnessId: HarnessId | null;
   readonly sidebarCollapsed: boolean;
   readonly projects: readonly ProjectEntry[];
-  readonly activeProjectId: string;
+  readonly activeProjectId: string | null;
   readonly setActivePage: (page: AppPage) => void;
   readonly openSession: (sessionId: string, tab?: SessionViewTab) => void;
   readonly closeSession: () => void;
@@ -57,19 +55,6 @@ export interface NavigationStoreState {
   readonly addProject: (input: AddProjectInput) => ProjectEntry;
   readonly removeProject: (projectId: string) => void;
   readonly resetNavigation: () => void;
-}
-
-const DEFAULT_PROJECT: ProjectEntry = {
-  id: DEFAULT_PROJECT_ID,
-  name: 'Current Workspace',
-  repoPath: '.',
-  description: 'Local host Git repository',
-  isDefault: true,
-  createdAtMs: 0,
-};
-
-function createDefaultProjects(): readonly ProjectEntry[] {
-  return [DEFAULT_PROJECT];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -85,7 +70,6 @@ function parseProjectEntry(value: unknown): ProjectEntry | null {
   const name = value['name'];
   const repoPath = value['repoPath'];
   const description = value['description'];
-  const isDefault = value['isDefault'];
   const createdAtMs = value['createdAtMs'];
 
   if (
@@ -96,7 +80,6 @@ function parseProjectEntry(value: unknown): ProjectEntry | null {
     typeof repoPath !== 'string' ||
     repoPath.trim().length === 0 ||
     typeof description !== 'string' ||
-    typeof isDefault !== 'boolean' ||
     typeof createdAtMs !== 'number' ||
     !Number.isFinite(createdAtMs)
   ) {
@@ -108,7 +91,6 @@ function parseProjectEntry(value: unknown): ProjectEntry | null {
     name: name.trim(),
     repoPath: repoPath.trim(),
     description: description.trim(),
-    isDefault,
     createdAtMs,
   };
 }
@@ -117,18 +99,18 @@ export function parseStoredProjects(
   raw: string | null,
 ): readonly ProjectEntry[] {
   if (raw === null || raw.trim().length === 0) {
-    return createDefaultProjects();
+    return [];
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return createDefaultProjects();
+    return [];
   }
 
   if (!Array.isArray(parsed)) {
-    return createDefaultProjects();
+    return [];
   }
 
   const validProjects: ProjectEntry[] = [];
@@ -136,15 +118,11 @@ export function parseStoredProjects(
 
   for (const item of parsed) {
     const entry = parseProjectEntry(item);
-    if (entry === null || seenIds.has(entry.id)) {
+    if (entry === null || entry.repoPath === '.' || seenIds.has(entry.id)) {
       continue;
     }
     seenIds.add(entry.id);
     validProjects.push(entry);
-  }
-
-  if (validProjects.length === 0) {
-    return createDefaultProjects();
   }
 
   return validProjects;
@@ -171,12 +149,12 @@ export function getStorage(): Storage | null {
 function hydrateProjectsFromStorage(): readonly ProjectEntry[] {
   const storage = getStorage();
   if (storage === null) {
-    return createDefaultProjects();
+    return [];
   }
   try {
     return parseStoredProjects(storage.getItem(PROJECTS_STORAGE_KEY));
   } catch {
-    return createDefaultProjects();
+    return [];
   }
 }
 
@@ -227,10 +205,7 @@ function generateProjectId(
 }
 
 const initialProjects: readonly ProjectEntry[] = hydrateProjectsFromStorage();
-const initialActiveProjectId: string =
-  initialProjects.find((project) => project.id === DEFAULT_PROJECT_ID)?.id ??
-  initialProjects[0]?.id ??
-  DEFAULT_PROJECT_ID;
+const initialActiveProjectId: string | null = initialProjects[0]?.id ?? null;
 
 export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
   create<NavigationStoreState>((set, get) => ({
@@ -319,7 +294,6 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
         name,
         repoPath,
         description,
-        isDefault: false,
         createdAtMs: Date.now(),
       };
       const nextProjects = [...state.projects, entry];
@@ -334,28 +308,17 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
     removeProject(projectId: string): void {
       const state = get();
       const target = state.projects.find((project) => project.id === projectId);
-      if (
-        target === undefined ||
-        target.isDefault ||
-        target.id === DEFAULT_PROJECT_ID
-      ) {
+      if (target === undefined) {
         return;
       }
 
-      const filtered = state.projects.filter(
+      const nextProjects = state.projects.filter(
         (project) => project.id !== projectId,
       );
-      const nextProjects =
-        filtered.length === 0 ? createDefaultProjects() : filtered;
-
-      let nextActiveProjectId = state.activeProjectId;
-      if (state.activeProjectId === projectId) {
-        const fallbackDefault = nextProjects.find(
-          (project) => project.isDefault || project.id === DEFAULT_PROJECT_ID,
-        );
-        nextActiveProjectId =
-          fallbackDefault?.id ?? nextProjects[0]?.id ?? DEFAULT_PROJECT_ID;
-      }
+      const nextActiveProjectId =
+        state.activeProjectId === projectId
+          ? (nextProjects[0]?.id ?? null)
+          : state.activeProjectId;
 
       persistProjectsToStorage(nextProjects);
       set({
@@ -372,8 +335,8 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
         activeSessionTab: 'summary',
         activeHarnessId: null,
         sidebarCollapsed: false,
-        projects: createDefaultProjects(),
-        activeProjectId: DEFAULT_PROJECT_ID,
+        projects: [],
+        activeProjectId: null,
       });
     },
   }));
@@ -381,5 +344,8 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
 export function selectActiveProject(
   state: NavigationStoreState,
 ): ProjectEntry | undefined {
+  if (state.activeProjectId === null) {
+    return undefined;
+  }
   return state.projects.find((project) => project.id === state.activeProjectId);
 }

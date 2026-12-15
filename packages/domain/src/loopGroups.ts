@@ -23,7 +23,7 @@ export interface LoopExecutionGroup {
 export const LOOP_PACKAGE_HEADER_HEIGHT: number = 44;
 export const LOOP_PACKAGE_ROUTER_LANE_WIDTH: number = 136;
 export const LOOP_PACKAGE_PADDING_X: number = 28;
-export const LOOP_PACKAGE_PADDING_BOTTOM: number = 28;
+export const LOOP_PACKAGE_PADDING_BOTTOM: number = 44;
 export const LOOP_PACKAGE_MIN_WIDTH: number = 380;
 export const LOOP_PACKAGE_MIN_HEIGHT: number = 176;
 export const ESTIMATED_NODE_CARD_WIDTH: number = 212;

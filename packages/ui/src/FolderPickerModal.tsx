@@ -476,15 +476,15 @@ function FolderPickerDialogContent(
 
             <nav
               aria-label="Folder breadcrumbs"
-              className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-md border border-border bg-card px-2 py-1"
+              className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto py-1"
             >
               {breadcrumbs.length > 0 ? (
                 breadcrumbs.map((segment, index) => (
                   <span
                     key={segment.path}
-                    className="flex shrink-0 items-center gap-1"
+                    className="flex shrink-0 items-center gap-0.5"
                   >
-                    {index > 0 ? (
+                    {index > 0 && breadcrumbs[index - 1]?.label !== '/' ? (
                       <span aria-hidden="true" className="text-muted-foreground">
                         /
                       </span>
@@ -783,13 +783,10 @@ function FolderPickerDialogContent(
 
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3">
           <div className="min-w-0 flex-1">
-            <p className="truncate font-mono text-xs text-muted-foreground">
-              {targetPath.length > 0 ? targetPath : 'No folder selected'}
-            </p>
             {blockedByReadOnly ? (
               <p
                 data-testid="folder-picker-writable-warning"
-                className="mt-0.5 text-[11px] text-status-warning"
+                className="text-[11px] text-status-warning"
               >
                 Selected folder is read-only. Choose a writable folder.
               </p>

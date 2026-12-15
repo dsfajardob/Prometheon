@@ -20,7 +20,8 @@ export type {
 export { startNodePlugin } from './startNodePlugin';
 export { endNodePlugin } from './endNodePlugin';
 export { inputNodePlugin } from './inputNodePlugin';
-export { harnessNodePlugin } from './harnessNodePlugin';
+export { FlowStepsProvider, harnessNodePlugin } from './harnessNodePlugin';
+export type { FlowStepsProviderProps } from './harnessNodePlugin';
 export { loopControllerNodePlugin } from './loopControllerNodePlugin';
 
 export {
