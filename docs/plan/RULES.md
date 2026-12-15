@@ -1,0 +1,81 @@
+# Prometheon build rules
+
+Read this and `STATUS.md` at the start of every session, then the current epic's section of
+`IMPLEMENTATION_PLAN.md` by line range. Nothing else until needed.
+
+## Priorities, in order
+1. No quota drops faster than its budget (Antigravity weekly and 5-hour; Claude Code session and weekly; Fable; Opus).
+2. The hard constraints.
+3. Progress. Steady beats fast and stalled.
+
+## Hard constraints (non-negotiable)
+1. **Behavior is code; agents and flows are config.** Declarative config files validated by a typed schema; defining or changing an agent or a flow never needs a code change.
+2. **No credentials stored locally, ever.** No vaults, KMS, keychains, secret managers or encrypted stores. A feature that needs one is discarded and logged.
+3. **The product is mainly a graphical interface for generating AI agent flows.**
+4. **Minimalist design language**, with room for user personalization (`DESIGN.md`).
+5. **Interface-first.** Main components are interfaces; modules implement them with room for their own particularities (each harness CLI screen and its own command display).
+6. **Keep the existing UI component architecture** (`contracts → domain → ui → nodes / inspectors → canvas`, typed `PluginRegistry`).
+7. **Mainly functional programming**: pure functions, composition, immutable data, strong typing, little code.
+8. **Prometheon stores almost nothing in its own folders.** No code, assets, worktrees or turns. All agent work happens and stays in the target project/workspace folder (`<workspace>/.prometheon/` through `WorkspacePaths`, or the user's own files). The app's data folder holds only minimal configuration: definition files, settings, the list of known workspaces. A feature that keeps agent work, artifacts or history in Prometheon folders is discarded or reworked, and logged.
+
+## Sources and precedence
+- `product-decomposition/` (not tracked by Git, 49 MB) is the reference for WHAT must exist: 22 epics, 151 features. Never load it whole: query `epics.jsonl` / `features.jsonl` by script and read one feature or spec file at a time.
+- Precedence: hard constraints > `specs/` > epic and feature files > progress files. Every resolution is logged (plan §5 for decisions, §5.1 for per-epic rulings, or here).
+- The progress files describe another codebase (`apps/server`, `apps/web`): their "implemented" claims are not evidence. The code of this repository is the truth.
+- `IMPLEMENTATION_PLAN.md` is a frozen archive that `brief.py` parses: the §5.1 per-epic rulings table and the §6 task rows (`| **ID** | title | kind | model | files | depends | acceptance |` under `#### <feature> — branch …`). Never read it whole. Edit it only with targeted, asserted replacements that keep that structure, and check one brief afterwards.
+- `STATUS.md` is the only live status file (under 5 KB).
+
+## Orchestration tooling (use it; never call `agy` directly; never work around a guard)
+- `scripts/orchestration/dispatch.sh <task> [--note …]`: worktree `.worktrees/<task>`, brief, run. It detects fix rounds, downgrades them to `gemini-4-neon:medium` and resumes the conversation.
+- `scripts/orchestration/agy-run.sh <name> <tier> <cwd> <brief>`: quota guard (exit 75 = `QUOTA_PAUSED`); tiers `flash-lite | flash | neon-medium | neon | carbon-high`; `--resume-last`; `--timeout`.
+- `scripts/orchestration/brief.py <task> --field model|files|branch|kind`; `--fix-round [--include-diff]`.
+- `scripts/orchestration/gate.sh <dir> --fast --task <id>` is the sub-agent gate; `gate.sh <dir> [--rust]` is the full merge gate, run once per feature from the shell.
+- Always export `AGY_REFUSE_MICRO_FIX=1`.
+- Overrides that need a written reason in `STATUS.md` first: `--allow-root-dir`, `--full-gate`, `AGY_RAW_PLAN_MODELS=1`, `GATE_ALLOW_LARGE=1` / `[size-ok]`, `--model` on a fix round, raising `AGY_MIN_5H_PCT`, `AGY_MIN_WEEKLY_PCT` or `AGY_MAX_DAILY_WEEKLY_BURN_PCT` (lowering is always allowed).
+- Exploration: `agy-run.sh <name> flash "$PWD/.worktrees/EXPLORE" <brief> [--add-dir "$PWD/product-decomposition"]`. The run writes its full findings to a file in that worktree and replies in at most 15 lines. A script is cheaper than a run whenever the question is about ids, counts or paths.
+
+## Quota rules
+- Session start: weekly remaining ÷ days until reset. If below 14, export `AGY_MAX_DAILY_WEEKLY_BURN_PCT` at that lower number, and lower still when the 15% weekly floor is close.
+- Exit 75 / `QUOTA_PAUSED`: update `STATUS.md`, commit, end the session. No retry, no polling, no waiting loop.
+- At most 3 runs in parallel. At most 2 runs per task (the first and one fix); after that rewrite the brief or do it yourself.
+- A run killed by the timeout is a brief failure: fix the brief, never retry it unchanged.
+- Pace on the measured percentage, never on token counts. Record points per task by tier in `STATUS.md`.
+- Watch `cache=` on resumed fix rounds; if they cost more than fresh rounds, switch to `--fix-round --include-diff` and note it.
+- Claude side: sub-agent returns are 15 lines at most; Opus only at feature merges, epic closes and core tasks; checkpoint after every feature; end the session near 70% of a session limit.
+
+## Routing (take the tier from `brief.py --field model`; never upgrade it by hand)
+| Tier | Use for |
+|---|---|
+| Orchestrator, direct edit | Any fix under 25 lines across at most 2 files |
+| `gemini-3-flash:high` | Config JSON, codebase exploration, screenshot scripts |
+| `gemini-4-neon:medium` | Single-file tests and all fix rounds |
+| `gemini-4-neon:high` | Default: UI and route wiring. Never xhigh |
+| `gemini-4-carbon:high` | Round 1 only: cross-crate engine and concurrency work. Never fix rounds or merge conflicts |
+
+## Architecture and implementation rules
+- **Re-check each epic against its sources before starting it**: its plan section against its epic and feature files, the related specs and the progress files. Settle gaps and contradictions before any dispatch; record the rulings in §5.1.
+- **Contract first.** Before dispatching a feature the orchestrator writes and freezes its interfaces, wire types and config schema; the exact signatures go into the briefs.
+- **Storage boundary in every contract.** A feature that reads or writes files states where. The answer is the workspace folder, with paths from `WorkspacePaths`, never from the app's data folder.
+- **Budget up front.** Every task respects the size budget and the file list that `gate.sh --fast` enforces.
+- **Split oversized files first.** No task is dispatched into a file over about 800 lines before that file is split.
+- Rust: no `unwrap` / `expect` outside tests, no wildcard enum match arms, no `unsafe`. TypeScript: strict, no `any`, no unsafe `as`. Wire types come from Rust through specta; `bindings.ts` is never edited by hand.
+- Tests never call a real CLI (fake CLIs in `tests/fixtures/`). No Docker. No new third-party dependency without an orchestrator decision.
+
+## Review levels ("Ship" means merge; polish notes go into one cleanup task per feature)
+- Per task: `gate.sh --fast` plus the orchestrator's quick look at the diff.
+- Per task with an Opus review: only tasks that change core interfaces, the engine or where anything is stored.
+- Per feature merge: the full gate, then one Opus pass (ponytail-review; for UI also the frontend design skill, `DESIGN.md` and screenshots). It checks all eight hard constraints and names the storage boundary.
+- Per epic close: one Opus audit, which also confirms that every feature of that epic in `product-decomposition/` is implemented or explicitly discarded.
+- Sub-agents cannot ask mid-run: briefs pre-answer. A returned question gets one to three lines and its ruling is recorded here or in §5.1.
+
+## Safety
+- Work only in this repository, on task, feature and epic branches. Never commit or push to `main`, never force-push or rewrite history, never delete anything outside the repository. Nothing is pushed unless the user asks.
+- The user's own instance (ports 3000 and 5173, `/tmp/prometheon-data`) is never used. Screenshots go through `scripts/orchestration/capture.sh` (ports 3917 / 5917 / 9317), followed by an `lsof` check of those ports.
+- The user's email and other personal details never go to an outside service or into a fixture.
+
+## Standing rulings (add here or in §5.1 so a question is never asked twice)
+- Definition files are the truth for global agents and flows; `state.db` is an index plus the app's own state about a definition; a row from before that rule wins once (D-060).
+- A secret is a value, never a variable's bare name; the patterns live in `definitions/secret-patterns.json` and are read by both languages (D-059).
+- User text is never a CLI option; every flag a harness class passes is confirmed against that CLI's help (D-058).
+- A run never touches the user's branches; it publishes `prometheon/run-<8 hex>[/<node>]` (D-057). A flow file names agents by id and never holds a command line (D-051, D-054).
+- Workspace stores: reads open read-only and take no lock; only a write takes the folder lock and upgrades the schema. A GET never changes state and never starts a process.

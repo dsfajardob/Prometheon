@@ -2595,6 +2595,8 @@ Planner questions (answered in §5 where they needed a decision): Should agent-b
 
 **This file is about 770 KB. Do not read it whole.** Read §1, §2 and §5 (the first 700 lines or so) and this §7.1; for a task, search for its id (`| **FND-10** |`).
 
+> **Superseded on 2026-12-15: the live status is `STATUS.md` at the repository root and the rules are in `docs/plan/RULES.md`. This file is a frozen archive that `brief.py` parses; §7 is no longer updated.**
+>
 > **START HERE. The user paused the session on 2026-12-15 15:33. This block is newer than everything below it in §7.1.**
 >
 > **The user said they will send the next steps. Read their message before dispatching or merging anything.** If it only says to continue, resume at step 1.
