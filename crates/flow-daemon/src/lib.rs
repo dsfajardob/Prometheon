@@ -37,7 +37,10 @@ pub use folder_probe::{
     inspect_folder_for_field, probe_existing_folder_status,
 };
 pub use projects_db::ProjectsDbError;
-pub use routes::{AppState, build_router};
+pub use routes::{
+    AppState, NormalizedOrigin, OriginDecision, OriginPolicy, TAURI_APP_ORIGINS, build_router,
+    build_router_with_origin_policy, evaluate_origin_request,
+};
 pub use run_manager::{DaemonEventSink, LogCoalesceBuffer, RunManager, RunSubscription};
 
 /// Runtime configuration for booting `flow-daemon` (CLI, embedded Tauri, or tests).
@@ -48,6 +51,8 @@ pub struct DaemonConfig {
     pub port: u16,
     pub max_concurrency: usize,
     pub static_dir: Option<PathBuf>,
+    /// Additional allowed browser origins (e.g., Tauri app origins or a configured local dev server).
+    pub allowed_origins: Vec<String>,
 }
 
 impl Default for DaemonConfig {
@@ -58,6 +63,7 @@ impl Default for DaemonConfig {
             port: 3000,
             max_concurrency: 4,
             static_dir: None,
+            allowed_origins: Vec::new(),
         }
     }
 }
@@ -168,10 +174,14 @@ pub async fn start_daemon_with_detector(
         provider_detector,
     };
 
-    let router = build_router(state.clone(), config.static_dir.as_deref());
-
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
     let addr = listener.local_addr()?;
+    let origin_policy = OriginPolicy::for_bound_addr(addr, &config.allowed_origins);
+    let router = build_router_with_origin_policy(
+        state.clone(),
+        config.static_dir.as_deref(),
+        origin_policy,
+    );
     let shutdown_token = CancellationToken::new();
     let server_shutdown = shutdown_token.clone();
     let serve_router = router.clone();

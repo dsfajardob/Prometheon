@@ -124,6 +124,7 @@ async fn start_test_daemon(data_dir: &Path, static_dir: Option<PathBuf>) -> Test
         port: 0,
         max_concurrency: 4,
         static_dir,
+        allowed_origins: Vec::new(),
     })
     .await?;
     Ok(daemon)
@@ -146,7 +147,11 @@ async fn send_json<T: DeserializeOwned>(
     uri: &str,
     body: Option<serde_json::Value>,
 ) -> TestResult<(StatusCode, T)> {
-    let mut builder = Request::builder().method(method).uri(uri);
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, daemon.addr().to_string())
+        .header(header::ORIGIN, daemon.origin());
     let request = match body {
         Some(payload) => {
             builder = builder.header(header::CONTENT_TYPE, "application/json");
@@ -292,6 +297,7 @@ async fn collect_ws_run_events_stream<S: AsyncRead + AsyncWrite + Unpin>(
     let upgrade_req = format!(
         "GET {path} HTTP/1.1\r\n\
          Host: {host}\r\n\
+         Origin: http://{host}\r\n\
          Upgrade: websocket\r\n\
          Connection: Upgrade\r\n\
          Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
@@ -605,15 +611,19 @@ async fn flow_crud_roundtrip_sqlite_wal_health_and_spa_fallback() -> TestResult 
 
     let daemon = start_test_daemon(&tmp.path().join("data"), Some(static_dir)).await?;
 
-    // Wire-level HTTP health check + CORS header check
+    // Wire-level HTTP health check + exact Origin boundary check (wildcard CORS removed)
+    let daemon_origin = daemon.origin();
     let (health_code, health_head, health_body) =
-        send_raw_http_get(&daemon, "/api/health", &[("Origin", "http://localhost:5173")]).await?;
+        send_raw_http_get(&daemon, "/api/health", &[("Origin", daemon_origin.as_str())]).await?;
     assert_eq!(health_code, 200);
+    let lower_health_head = health_head.to_lowercase();
     assert!(
-        health_head
-            .to_lowercase()
-            .contains("access-control-allow-origin: *"),
-        "expected permissive CORS header in: {health_head}"
+        lower_health_head.contains(&format!("access-control-allow-origin: {daemon_origin}")),
+        "expected exact Origin echo header in: {health_head}"
+    );
+    assert!(
+        !lower_health_head.contains("access-control-allow-origin: *"),
+        "wildcard CORS header must not be emitted: {health_head}"
     );
     let health_json: serde_json::Value = serde_json::from_slice(&health_body)?;
     assert_eq!(health_json, serde_json::json!({"status": "ok"}));
@@ -722,6 +732,7 @@ async fn flow_crud_roundtrip_sqlite_wal_health_and_spa_fallback() -> TestResult 
         &daemon,
         "/api/runs/does-not-exist/ws",
         &[
+            ("Origin", daemon_origin.as_str()),
             ("Upgrade", "websocket"),
             ("Connection", "Upgrade"),
             ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="),

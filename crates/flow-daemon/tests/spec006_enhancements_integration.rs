@@ -146,7 +146,11 @@ async fn send_raw(
     uri: &str,
     body: Option<serde_json::Value>,
 ) -> TestResult<(StatusCode, Vec<u8>)> {
-    let mut builder = Request::builder().method(method).uri(uri);
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, daemon.addr().to_string())
+        .header(header::ORIGIN, daemon.origin());
     let request = match body {
         Some(payload) => {
             builder = builder.header(header::CONTENT_TYPE, "application/json");
@@ -402,6 +406,7 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
             port: 0,
             max_concurrency: 4,
             static_dir: None,
+            allowed_origins: Vec::new(),
         },
         Arc::new(StubDetector),
     )
@@ -539,6 +544,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
         port: 0,
         max_concurrency: 2,
         static_dir: None,
+        allowed_origins: Vec::new(),
     })
     .await?;
 
@@ -801,6 +807,7 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
         port: 0,
         max_concurrency: 2,
         static_dir: None,
+        allowed_origins: Vec::new(),
     })
     .await?;
 
