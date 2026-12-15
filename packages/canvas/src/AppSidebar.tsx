@@ -40,6 +40,7 @@ import {
   Workflow,
   X,
 } from 'lucide-react';
+import { FolderUnavailableNote } from './workspace/FolderUnavailableNote';
 import { getPrimaryFolder, sortProjectsByRecency } from './workspace/shared';
 
 export interface AppSidebarProps {
@@ -482,6 +483,9 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                       type="button"
                       data-testid={`workspace-switcher-item-${workspaceProject.id}`}
                       data-active={isWorkspaceActive ? 'true' : 'false'}
+                      data-available={
+                        workspaceProject.available === false ? 'false' : 'true'
+                      }
                       onClick={(): void => {
                         handleOpenWorkspaceProject(workspaceProject.id);
                       }}
@@ -543,6 +547,12 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                       >
                         {workspaceProject.root_path}
                       </span>
+                      {workspaceProject.available === false ? (
+                        <FolderUnavailableNote
+                          testId={`workspace-switcher-unavailable-${workspaceProject.id}`}
+                          className="block truncate pl-[26px]"
+                        />
+                      ) : null}
                     </button>
                   );
                 })}
