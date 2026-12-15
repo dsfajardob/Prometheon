@@ -622,7 +622,7 @@ mod tests {
             .await?;
 
         assert_eq!(outcome.exit_code, 0);
-        assert_eq!(outcome.token_usage, TokenUsage { input_tokens: 140, output_tokens: 45 });
+        assert_eq!(outcome.token_usage, TokenUsage { input_tokens: 150, output_tokens: 45 });
         assert_eq!(outcome.stdout_text, "OpenCode stream parsed.");
 
         let mut system_reports = String::new();

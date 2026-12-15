@@ -264,9 +264,9 @@ pub enum HarnessStreamEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call_id: Option<String>,
     },
-    /// Tokens spent. `usage.input_tokens` counts fresh input only; input served from the
-    /// provider's cache is reported separately in `cached_input_tokens`. The optional figures
-    /// are absent when the CLI reported nothing.
+    /// Tokens spent. `usage.input_tokens` counts fresh input, including what the provider wrote
+    /// to its cache; input served FROM the cache is reported separately in `cached_input_tokens`.
+    /// The optional figures are absent when the CLI reported nothing.
     Usage {
         usage: TokenUsage,
         scope: UsageScope,

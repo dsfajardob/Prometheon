@@ -152,19 +152,24 @@ fn parse_opencode_json(
             .get("tokens")
             .and_then(Value::as_object)
             .and_then(|t| {
-                let cached = t
-                    .get("cache")
-                    .and_then(Value::as_object)
-                    .and_then(|c| c.get("read"))
-                    .and_then(Value::as_u64);
-                map_usage_fields(
+                let cache = t.get("cache").and_then(Value::as_object);
+                let cached = cache.and_then(|c| c.get("read")).and_then(Value::as_u64);
+                let cache_write = cache
+                    .and_then(|c| c.get("write"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let mut ev = map_usage_fields(
                     t,
                     UsageScope::Delta,
                     ("input", "output"),
                     cached,
                     t.get("reasoning").and_then(Value::as_u64),
                     part.get("cost").and_then(Value::as_f64),
-                )
+                )?;
+                if let HarnessStreamEvent::Usage { ref mut usage, .. } = ev {
+                    usage.input_tokens = usage.input_tokens.saturating_add(cache_write);
+                }
+                Some(ev)
             })
             .into_iter()
             .collect(),

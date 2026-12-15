@@ -118,14 +118,22 @@ fn parse_claude_json(
         Some("result") => {
             let cost_usd = map.get("total_cost_usd").and_then(Value::as_f64);
             let usage_event = map.get("usage").and_then(Value::as_object).and_then(|u| {
-                map_usage_fields(
+                let cache_write = u
+                    .get("cache_creation_input_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let mut ev = map_usage_fields(
                     u,
                     UsageScope::Total,
                     ("input_tokens", "output_tokens"),
                     u.get("cache_read_input_tokens").and_then(Value::as_u64),
                     None,
                     cost_usd,
-                )
+                )?;
+                if let HarnessStreamEvent::Usage { ref mut usage, .. } = ev {
+                    usage.input_tokens = usage.input_tokens.saturating_add(cache_write);
+                }
+                Some(ev)
             });
             result_events(map, trimmed, source, usage_event)
         }

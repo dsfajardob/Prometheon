@@ -6,16 +6,28 @@ use serde_json::{Map, Value};
 const QUOTA_EXHAUSTED_PHRASES: &[&str] = &[
     "http 429",
     "429 too many requests",
+    "api error: 429",
     "status 429",
     "status: 429",
+    "too many requests",
     "rate_limit_exceeded",
     "rate limit exceeded",
+    "rate_limit_error",
+    "rate limit reached",
+    "resource_exhausted",
+    "usage limit",
+    "hour limit reached",
+    "weekly limit",
     "quota exhausted",
     "quota exceeded",
     "subscription limit",
 ];
 
-const QUOTA_WARNING_PHRASES: &[&str] = &["quota warning", "approaching limit", "80% of quota"];
+const QUOTA_WARNING_PHRASES: &[&str] = &[
+    "quota warning",
+    "approaching usage limit",
+    "80% of quota",
+];
 
 /// Pure shared stream-line parser for generic JSON usage/quota/result/error envelopes and plain text.
 #[must_use]
@@ -48,11 +60,19 @@ pub fn parse_non_json_stream_line(
     }
 }
 
-/// Pure helper building `Error` (and optional `Quota` checked on the extracted error message only).
+/// Pure helper building `Error` (and optional `Quota` checked on `error.data.statusCode == 429`
+/// or the extracted error message only).
 #[must_use]
 pub fn error_events(map: &Map<String, Value>, raw_trimmed: &str) -> Vec<HarnessStreamEvent> {
     let extracted = try_extract_error_message(map);
-    let quota = extracted.as_deref().and_then(detect_quota_in_text);
+    let quota = if has_error_status_code_429(map) {
+        Some(QuotaStatus::Exhausted {
+            provider: "cli".to_owned(),
+            reset_unix_ms: None,
+        })
+    } else {
+        extracted.as_deref().and_then(detect_quota_in_text)
+    };
     let mut events = vec![HarnessStreamEvent::Error {
         message: extracted.unwrap_or_else(|| raw_trimmed.to_owned()),
     }];
@@ -60,6 +80,16 @@ pub fn error_events(map: &Map<String, Value>, raw_trimmed: &str) -> Vec<HarnessS
         events.push(HarnessStreamEvent::Quota { status });
     }
     events
+}
+
+fn has_error_status_code_429(map: &Map<String, Value>) -> bool {
+    map.get("error")
+        .and_then(Value::as_object)
+        .and_then(|err| err.get("data"))
+        .and_then(Value::as_object)
+        .and_then(|data| data.get("statusCode"))
+        .and_then(Value::as_u64)
+        == Some(429)
 }
 
 /// Pure helper parsing a `"type": "result"` envelope with a pre-extracted optional `Usage` event.
@@ -282,10 +312,13 @@ fn extract_quota_envelope(map: &Map<String, Value>) -> Option<QuotaStatus> {
 #[must_use]
 pub fn detect_quota_in_text(trimmed: &str) -> Option<QuotaStatus> {
     let lower = trimmed.to_ascii_lowercase();
+    let without_warnings = QUOTA_WARNING_PHRASES
+        .iter()
+        .fold(lower.clone(), |acc, phrase| acc.replace(phrase, " "));
 
     if QUOTA_EXHAUSTED_PHRASES
         .iter()
-        .any(|phrase| lower.contains(phrase))
+        .any(|phrase| without_warnings.contains(phrase))
     {
         return Some(QuotaStatus::Exhausted {
             provider: "cli".to_owned(),
@@ -419,6 +452,8 @@ pub fn render_template(template: &str, vars: &BTreeMap<String, String>) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::classes::{AntigravityHarness, ClaudeCodeHarness, CodexHarness, OpenCodeHarness};
+    use flow_contracts::CliHarnessBackend;
     use serde_json::json;
 
     #[test]
@@ -495,6 +530,12 @@ mod tests {
                     message: "Notice: you have consumed 80% of quota today".to_owned(),
                 }),
             ),
+            (
+                "Warning: approaching usage limit",
+                Some(QuotaStatus::Warning {
+                    message: "Warning: approaching usage limit".to_owned(),
+                }),
+            ),
             // False positives on stderr: standalone numbers, durations, line numbers, and IDs.
             ("Request completed, took 429ms", None),
             ("spawned worker pid=14290 successfully", None),
@@ -512,6 +553,58 @@ mod tests {
                     }
                 });
             assert_eq!(&got, expected, "stderr quota mismatch for '{line}'");
+        }
+
+        let cli_quota_cases: &[(&dyn CliHarnessBackend, StreamSource, &str, Option<QuotaStatus>)] =
+            &[
+                (
+                    &ClaudeCodeHarness,
+                    StreamSource::Stdout,
+                    r#"{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached|1700000000"}"#,
+                    cli_exhausted.clone(),
+                ),
+                (
+                    &ClaudeCodeHarness,
+                    StreamSource::Stdout,
+                    r#"{"type":"result","subtype":"success","is_error":true,"result":"5-hour limit reached"}"#,
+                    cli_exhausted.clone(),
+                ),
+                (
+                    &CodexHarness,
+                    StreamSource::Stdout,
+                    r#"{"type":"turn.failed","error":{"message":"You've hit your usage limit"}}"#,
+                    cli_exhausted.clone(),
+                ),
+                (
+                    &AntigravityHarness,
+                    StreamSource::Stdout,
+                    r#"{"conversation_id":"ses_01","status":"FAILED","error":"RESOURCE_EXHAUSTED"}"#,
+                    cli_exhausted.clone(),
+                ),
+                (
+                    &OpenCodeHarness,
+                    StreamSource::Stdout,
+                    r#"{"type":"error","sessionID":"ses_01","error":{"name":"APIError","data":{"statusCode":429,"message":"Too Many Requests"}}}"#,
+                    cli_exhausted.clone(),
+                ),
+            ];
+        for (backend, source, line, expected) in cli_quota_cases {
+            let got = backend
+                .parse_stream_line(line, *source)
+                .into_iter()
+                .find_map(|ev| {
+                    if let HarnessStreamEvent::Quota { status } = ev {
+                        Some(status)
+                    } else {
+                        None
+                    }
+                });
+            assert_eq!(
+                &got,
+                expected,
+                "CLI quota mismatch for {} on '{line}'",
+                backend.class_name()
+            );
         }
 
         // Plain stdout lines never trigger free-text quota checks (even with "429" or "HTTP 429").
