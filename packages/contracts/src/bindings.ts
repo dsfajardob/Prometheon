@@ -191,6 +191,7 @@ export type AgentUiMetadata = {
 	context_mode?: ContextMode | null,
 	env_names?: string[] | null,
 	sort_index?: number | null,
+	avatar_file?: string | null,
 };
 
 export type AgentUsageReference = {
