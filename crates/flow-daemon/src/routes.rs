@@ -6,7 +6,7 @@ use std::{
 };
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Body,
     extract::{
         Path as AxumPath, Request, State,
@@ -21,14 +21,15 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    ApiErrorResponse, AssetStore, Blake3Hash, CancelRunResponse, CliProviderDetector, FlowGraph,
-    FlowId, FlowSummary, RunDetailsResponse, RunEvent, RunId, StartRunResponse,
+    ApiErrorResponse, AssetStore, Blake3Hash, CancelRunResponse, CliProviderDetector,
+    DetectedProvider, FlowGraph, FlowId, FlowSummary, RunDetailsResponse, RunEvent, RunId,
+    StartRunResponse,
 };
 use flow_engine::validate_flow;
 use flow_git_cas::validate_blake3_hash;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{RwLock, broadcast::error::RecvError};
 use tower::ServiceExt;
 use tower_http::{
     cors::{AllowOrigin, CorsLayer},
@@ -422,6 +423,28 @@ async fn enforce_origin_boundary(
     }
 }
 
+/// In-memory cache of the last detected CLI providers so GET endpoints never spawn probes.
+#[derive(Clone, Default)]
+pub struct ProviderCache {
+    providers: Arc<RwLock<Option<Vec<DetectedProvider>>>>,
+}
+
+impl ProviderCache {
+    /// Returns the last cached provider list (empty if no refresh has run yet).
+    pub async fn get(&self) -> Vec<DetectedProvider> {
+        self.providers
+            .read()
+            .await
+            .clone()
+            .unwrap_or_default()
+    }
+
+    /// Replaces the cached provider list after an explicit refresh or state-changing check.
+    pub async fn set(&self, providers: Vec<DetectedProvider>) {
+        *self.providers.write().await = Some(providers);
+    }
+}
+
 /// Shared Axum application state injected into every HTTP and WebSocket handler.
 #[derive(Clone)]
 pub struct AppState {
@@ -463,6 +486,7 @@ pub fn build_router(
         .merge(fs_browse_router())
         .merge(sessions_router())
         .fallback(api_not_found)
+        .layer(Extension(ProviderCache::default()))
         .with_state(state);
 
     let mut router = Router::new().nest("/api", api_router);

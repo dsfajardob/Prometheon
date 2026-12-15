@@ -4,8 +4,12 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
-import type { BrowseDirectoryResponse } from '@prometheon/contracts';
+import type {
+  BrowseDirectoryResponse,
+  CheckDirectoryResponse,
+} from '@prometheon/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FolderPickerModal } from './index';
 
@@ -215,6 +219,65 @@ describe('FolderPickerModal (1440x900 desktop baseline)', () => {
     }
     await waitFor(() => {
       expect(onBrowse).toHaveBeenCalledWith('/Users/dev/Workspace', false);
+    });
+  });
+
+  it('checks folder writability via POST callback only when the user confirms a selection', async () => {
+    const onBrowse = vi.fn<
+      (
+        path?: string,
+        includeHidden?: boolean,
+      ) => Promise<BrowseDirectoryResponse>
+    >(async (path) => makeBrowseFixture(path ?? '/Users/dev'));
+    const onCheckFolder = vi.fn<(path: string) => Promise<CheckDirectoryResponse>>(
+      async (path) => ({
+        canonical_path: path,
+        is_writable_on_disk: path === '/Users/dev/Workspace/Prometheon',
+        git_branch: null,
+      }),
+    );
+    const onSelect = vi.fn<(selectedPath: string, suggestedName: string) => void>();
+
+    render(
+      <FolderPickerModal
+        isOpen
+        initialPath="/Users/dev"
+        requireWritable
+        onBrowse={onBrowse}
+        onCheckFolder={onCheckFolder}
+        onSelect={onSelect}
+        onClose={vi.fn<() => void>()}
+      />,
+    );
+
+    await screen.findByTestId('folder-picker-enter-Workspace');
+    expect(onCheckFolder).not.toHaveBeenCalled();
+
+    // Picking Workspace checks writability via POST; non-writable response blocks selection.
+    fireEvent.click(
+      within(screen.getByTestId('folder-picker-entries')).getByText(
+        'Workspace',
+      ),
+    );
+    fireEvent.click(screen.getByTestId('folder-picker-confirm'));
+    await waitFor(() => {
+      expect(onCheckFolder).toHaveBeenCalledWith('/Users/dev/Workspace');
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(
+      screen.getByTestId('folder-picker-writable-warning').textContent,
+    ).toContain('read-only');
+
+    // Entering Workspace and picking a writable folder succeeds after POST check.
+    fireEvent.click(screen.getByTestId('folder-picker-enter-Workspace'));
+    await screen.findByTestId('folder-picker-enter-Prometheon');
+    fireEvent.click(screen.getByText('Prometheon'));
+    fireEvent.click(screen.getByTestId('folder-picker-confirm'));
+    await waitFor(() => {
+      expect(onSelect).toHaveBeenCalledWith(
+        '/Users/dev/Workspace/Prometheon',
+        'Prometheon',
+      );
     });
   });
 });

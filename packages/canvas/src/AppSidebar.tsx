@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import type {
   BrowseDirectoryResponse,
+  CheckDirectoryResponse,
   FlowId,
   FlowSummary,
   Project,
@@ -56,6 +57,9 @@ export interface AppSidebarProps {
         path?: string,
         includeHidden?: boolean,
       ) => Promise<BrowseDirectoryResponse>)
+    | undefined;
+  readonly onCheckDirectory?:
+    | ((path: string) => Promise<CheckDirectoryResponse>)
     | undefined;
   readonly onCreateDirectory?:
     | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
@@ -147,6 +151,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
     onSelectWorkspaceProject,
     onOpenAgentLibrary,
     onBrowseDirectory,
+    onCheckDirectory,
     onCreateDirectory,
   } = props;
 
@@ -932,6 +937,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
         }
         requireWritable={false}
         onBrowse={browseHandler}
+        onCheckFolder={onCheckDirectory}
         onCreateFolder={createFolderHandler}
         onSelect={(selectedPath, suggestedName): void => {
           setProjectRepoPath(selectedPath);

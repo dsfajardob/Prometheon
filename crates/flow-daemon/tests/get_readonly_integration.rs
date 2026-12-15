@@ -1,0 +1,274 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::wildcard_enum_match_arm)]
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::{AtomicUsize, Ordering}},
+    time::{Duration, SystemTime},
+};
+
+use async_trait::async_trait;
+use axum::{body::{Body, to_bytes}, http::{Method, Request, StatusCode, header}};
+use flow_contracts::{
+    AgentProfile, AssetKind, AssetStore, CheckDirectoryRequest, CheckDirectoryResponse,
+    CliProviderDetector, DetectedProvider, FlowGraph, FlowId, FlowNode, FlowValue, NodeId,
+    NodeKind, NodePosition, Project, ProjectSpecDetail, RunDetailsResponse, RunStatus, Session,
+    StartRunResponse, default_ports_for_kind,
+};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon, agent_configs::agent_config_path, flow_configs::flow_config_path,
+    start_daemon_with_detector,
+};
+use flow_harnesses::HostCliProviderDetector;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+struct CountingDetector {
+    inner: HostCliProviderDetector,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl CliProviderDetector for CountingDetector {
+    async fn detect_providers(&self, force_refresh: bool) -> Vec<DetectedProvider> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.detect_providers(force_refresh).await
+    }
+}
+
+fn snapshot_tree(root: &Path) -> TestResult<BTreeMap<PathBuf, (bool, u64, SystemTime)>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let meta = std::fs::symlink_metadata(&path)?;
+        out.insert(path.strip_prefix(root)?.to_path_buf(), (meta.is_dir(), meta.len(), meta.modified()?));
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(&path)? {
+                stack.push(entry?.path());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Scans every router module in `crates/flow-daemon/src/` so adding a GET route cannot escape this test.
+fn discover_source_get_routes() -> TestResult<BTreeSet<String>> {
+    let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut routes = BTreeSet::new();
+    for entry in std::fs::read_dir(&src_dir)? {
+        let path = entry?.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let body = std::fs::read_to_string(&path)?;
+        let mut cursor = body.as_str();
+        while let Some(idx) = cursor.find(".route(") {
+            cursor = &cursor[idx + 7..];
+            let mut depth = 1usize;
+            let Some(end) = cursor.char_indices().find_map(|(i, c)| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    }
+                    _ => {}
+                }
+                None
+            }) else {
+                break;
+            };
+            let snippet = &cursor[..end];
+            if let Some(q1) = snippet.find('"')
+                && let Some(q2) = snippet[q1 + 1..].find('"')
+            {
+                let route_path = &snippet[q1 + 1..q1 + 1 + q2];
+                let after_path = &snippet[q1 + 2 + q2..];
+                if after_path.contains("get(") {
+                    routes.insert(format!("/api{route_path}"));
+                }
+            }
+        }
+    }
+    Ok(routes)
+}
+
+async fn send_raw(daemon: &RunningDaemon, method: Method, uri: &str, body: Option<serde_json::Value>) -> TestResult<(StatusCode, Vec<u8>)> {
+    let builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, daemon.addr().to_string())
+        .header(header::ORIGIN, daemon.origin());
+    let req = match body {
+        Some(val) => builder.header(header::CONTENT_TYPE, "application/json").body(Body::from(serde_json::to_vec(&val)?))?,
+        None => builder.body(Body::empty())?,
+    };
+    let resp = daemon.router().oneshot(req).await?;
+    Ok((resp.status(), to_bytes(resp.into_body(), 8 * 1024 * 1024).await?.to_vec()))
+}
+
+async fn send_json<T: DeserializeOwned>(daemon: &RunningDaemon, method: Method, uri: &str, body: Option<serde_json::Value>) -> TestResult<(StatusCode, T)> {
+    let (status, bytes) = send_raw(daemon, method, uri, body).await?;
+    Ok((status, serde_json::from_slice(&bytes).map_err(|err| format!("{uri} ({status}): {err}; body={}", String::from_utf8_lossy(&bytes)))?))
+}
+
+#[tokio::test]
+async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
+    #[cfg(unix)]
+    if std::env::var_os("PROMETHEON_GET_AUDIT_CHILD").is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let spy_tmp = TempDir::new()?;
+        let spy_bin = spy_tmp.path().join("bin");
+        let spy_log = spy_tmp.path().join("spawns.log");
+        std::fs::create_dir_all(&spy_bin)?;
+        let log_str = spy_log.to_string_lossy();
+        for name in ["git", "claude", "codex", "agy", "pi", "hermes", "opencode"] {
+            let script = format!("#!/bin/sh\nprintf '%s %s\\n' '{name}' \"$*\" >> '{log_str}'\necho '{name} 1.0.0-spy'\n");
+            let p = spy_bin.join(name);
+            std::fs::write(&p, script)?;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let old_path = std::env::var_os("PATH").unwrap_or_default();
+        let new_path = std::env::join_paths(std::iter::once(spy_bin.clone()).chain(std::env::split_paths(&old_path)))?;
+        let out = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "every_get_route_is_read_only_and_spawns_no_process", "--nocapture"])
+            .env("PATH", new_path)
+            .env("PROMETHEON_GET_AUDIT_CHILD", "1")
+            .env("PROMETHEON_SPY_BIN", &spy_bin)
+            .env("PROMETHEON_SPY_LOG", &spy_log)
+            .output()?;
+        if !out.status.success() {
+            return Err(format!("child audit failed:\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).into());
+        }
+        return Ok(());
+    }
+
+    let tmp = TempDir::new()?;
+    let (data_dir, browse_dir, project_dir) = (tmp.path().join("data"), tmp.path().join("browse"), tmp.path().join("proj"));
+    for (dir, branch) in [(&browse_dir, "feat/browse"), (&project_dir, "feat/proj")] {
+        tokio::fs::create_dir_all(dir.join(".git")).await?;
+        tokio::fs::write(dir.join(".git/HEAD"), format!("ref: refs/heads/{branch}\n")).await?;
+    }
+
+    let spy_log_opt = std::env::var_os("PROMETHEON_SPY_LOG").map(PathBuf::from);
+    let detect_calls = Arc::new(AtomicUsize::new(0));
+    let detector = Arc::new(CountingDetector {
+        inner: HostCliProviderDetector::with_options(
+            Some(std::env::var_os("PROMETHEON_SPY_BIN").map(PathBuf::from).into_iter().collect()),
+            Duration::ZERO,
+            Duration::from_secs(2),
+        ),
+        calls: Arc::clone(&detect_calls),
+    });
+    let daemon = start_daemon_with_detector(
+        DaemonConfig { data_dir: data_dir.clone(), port: 0, max_concurrency: 2, ..DaemonConfig::default() },
+        detector,
+    ).await?;
+
+    // Seed sample entities via POST/PUT so every GET exercises real data paths.
+    let (_, project): (_, Project) = send_json(&daemon, Method::POST, "/api/projects", Some(json!({ "name": "Audit", "description": "", "root_path": project_dir }))).await?;
+    let (_, spec): (_, ProjectSpecDetail) = send_json(&daemon, Method::POST, &format!("/api/projects/{}/specs", project.id), Some(json!({ "title": "Spec", "markdown_body": "# S\n" }))).await?;
+    let (_, agent): (_, AgentProfile) = send_json(&daemon, Method::POST, "/api/agents", Some(json!({
+        "name": "Audit Agent", "role": "Tester",
+        "runtime": { "runtime_kind": "cli_harness", "provider": "ClaudeCode", "model": "claude-sonnet-4-6", "system_prompt": "t", "main_prompt": "{{brief}}", "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] } },
+        "output_contract": { "kind": "text", "expected_files": [] },
+        "budgets": { "timeout_secs": 30 }
+    }))).await?;
+
+    let input_kind = NodeKind::Input { value: FlowValue::Text("ok".to_owned()) };
+    let (inputs, outputs) = default_ports_for_kind(&input_kind);
+    let flow = FlowGraph {
+        id: FlowId::from("flw_get_audit"), name: "Audit".to_owned(), description: String::new(),
+        nodes: vec![FlowNode { id: NodeId::from("in_1"), label: "In".to_owned(), kind: input_kind, inputs, outputs, position: NodePosition { x: 0.0, y: 0.0 }, ui_meta: None }],
+        edges: Vec::new(), ui_meta: None,
+    };
+    let (st, _): (_, FlowGraph) = send_json(&daemon, Method::PUT, "/api/flows/flw_get_audit", Some(serde_json::to_value(&flow)?)).await?;
+    assert_eq!(st, StatusCode::OK);
+    let (_, started): (_, StartRunResponse) = send_json(&daemon, Method::POST, "/api/flows/flw_get_audit/runs", None).await?;
+    for _ in 0..50 {
+        let (_, details): (_, RunDetailsResponse) = send_json(&daemon, Method::GET, &format!("/api/runs/{}", started.run_id), None).await?;
+        if details.summary.status == RunStatus::Succeeded { break; }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let asset = daemon.state().asset_store.put_bytes(b"ok", "text/plain", AssetKind::Text, "a.txt", &NodeId::from("in_1")).await?;
+    let (_, session): (_, Session) = send_json(&daemon, Method::POST, "/api/sessions", Some(json!({ "project_id": project.id, "title": "S", "brief": "B", "yolo_enabled": false, "turns": [] }))).await?;
+
+    // Remove disk config files so GET /config-file proves it renders in memory without writing.
+    let _ = tokio::fs::remove_file(agent_config_path(&data_dir, &agent.id)).await;
+    let _ = tokio::fs::remove_file(flow_config_path(&data_dir, &flow.id)).await;
+    if let Some(ref spy_log) = spy_log_opt {
+        assert!(spy_log.exists(), "setup POSTs must trigger spy binaries");
+        tokio::fs::remove_file(spy_log).await?;
+    }
+    detect_calls.store(0, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    let (before_data, before_browse, before_project) = (snapshot_tree(&data_dir)?, snapshot_tree(&browse_dir)?, snapshot_tree(&project_dir)?);
+
+    let browse_q = browse_dir.to_string_lossy().replace('/', "%2F");
+    let cases: Vec<(&str, String, StatusCode)> = vec![
+        ("/api/health", "/api/health".to_owned(), StatusCode::OK),
+        ("/api/flows", "/api/flows".to_owned(), StatusCode::OK),
+        ("/api/flows/{id}", "/api/flows/flw_get_audit".to_owned(), StatusCode::OK),
+        ("/api/flows/{id}/export", "/api/flows/flw_get_audit/export".to_owned(), StatusCode::OK),
+        ("/api/flows/{id}/config-file", "/api/flows/flw_get_audit/config-file".to_owned(), StatusCode::OK),
+        ("/api/flow-graph-templates", "/api/flow-graph-templates".to_owned(), StatusCode::OK),
+        ("/api/flow-graph-templates/{id}/export", "/api/flow-graph-templates/tpl_software_factory/export".to_owned(), StatusCode::OK),
+        ("/api/flow-graph-templates/{id}/config-file", "/api/flow-graph-templates/tpl_software_factory/config-file".to_owned(), StatusCode::OK),
+        ("/api/runs/{id}", format!("/api/runs/{}", started.run_id), StatusCode::OK),
+        ("/api/runs/{id}/ws", format!("/api/runs/{}/ws", started.run_id), StatusCode::BAD_REQUEST),
+        ("/api/runs/{id}/events", format!("/api/runs/{}/events", started.run_id), StatusCode::BAD_REQUEST),
+        ("/api/assets/{hash}", format!("/api/assets/{}", asset.hash), StatusCode::OK),
+        ("/api/providers", "/api/providers?refresh=true".to_owned(), StatusCode::OK),
+        ("/api/harnesses", "/api/harnesses".to_owned(), StatusCode::OK),
+        ("/api/projects", "/api/projects".to_owned(), StatusCode::OK),
+        ("/api/projects/{id}", format!("/api/projects/{}", project.id), StatusCode::OK),
+        ("/api/projects/{id}/specs", format!("/api/projects/{}/specs", project.id), StatusCode::OK),
+        ("/api/specs/{id}", format!("/api/specs/{}", spec.spec.id), StatusCode::OK),
+        ("/api/flow-templates", "/api/flow-templates".to_owned(), StatusCode::OK),
+        ("/api/projects/{id}/flows", format!("/api/projects/{}/flows", project.id), StatusCode::OK),
+        ("/api/agents", "/api/agents".to_owned(), StatusCode::OK),
+        ("/api/agents/{id}", format!("/api/agents/{}", agent.id), StatusCode::OK),
+        ("/api/agents/{id}/export", format!("/api/agents/{}/export", agent.id), StatusCode::OK),
+        ("/api/agents/{id}/config-file", format!("/api/agents/{}/config-file", agent.id), StatusCode::OK),
+        ("/api/fs/browse", format!("/api/fs/browse?path={browse_q}"), StatusCode::OK),
+        ("/api/session-templates", "/api/session-templates".to_owned(), StatusCode::OK),
+        ("/api/session-templates/{id}/export", "/api/session-templates/tpl_session_software_factory/export".to_owned(), StatusCode::OK),
+        ("/api/sessions", "/api/sessions".to_owned(), StatusCode::OK),
+        ("/api/sessions/{id}", format!("/api/sessions/{}", session.id), StatusCode::OK),
+        ("/api/attention", "/api/attention".to_owned(), StatusCode::OK),
+    ];
+
+    let covered: BTreeSet<String> = cases.iter().map(|(p, _, _)| (*p).to_owned()).collect();
+    assert_eq!(covered, discover_source_get_routes()?, "every daemon GET route must be listed");
+    for (pattern, uri, expected) in &cases {
+        let (status, _) = send_raw(&daemon, Method::GET, uri, None).await?;
+        assert_eq!(status, *expected, "GET {pattern} ({uri})");
+    }
+
+    assert_eq!(snapshot_tree(&browse_dir)?, before_browse, "GET touched browse_dir");
+    assert_eq!(snapshot_tree(&project_dir)?, before_project, "GET touched project_dir");
+    assert_eq!(snapshot_tree(&data_dir)?, before_data, "GET wrote to data_dir");
+    assert_eq!(detect_calls.load(Ordering::SeqCst), 0, "GET triggered provider detection");
+    if let Some(ref spy_log) = spy_log_opt {
+        assert!(!spy_log.exists(), "GET spawned subprocess(es): {:?}", std::fs::read_to_string(spy_log));
+    }
+
+    // POST counterparts check writability and refresh providers explicitly.
+    let (st, checked): (_, CheckDirectoryResponse) = send_json(&daemon, Method::POST, "/api/fs/check", Some(serde_json::to_value(CheckDirectoryRequest { path: browse_dir.clone() })?)).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(checked.is_writable_on_disk);
+    let (st, refreshed): (_, Vec<DetectedProvider>) = send_json(&daemon, Method::POST, "/api/providers/refresh", None).await?;
+    assert_eq!((st, refreshed.len(), detect_calls.load(Ordering::SeqCst)), (StatusCode::OK, 6, 1));
+    let (st, cached): (_, Vec<DetectedProvider>) = send_json(&daemon, Method::GET, "/api/providers", None).await?;
+    assert_eq!((st, cached, detect_calls.load(Ordering::SeqCst)), (StatusCode::OK, refreshed, 1));
+
+    daemon.shutdown().await;
+    Ok(())
+}

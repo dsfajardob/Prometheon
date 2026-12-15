@@ -166,8 +166,8 @@ pub async fn delete_flow_config_file_on_disk(
     }
 }
 
-/// Loads the [`FlowConfigFileDocument`] for a persisted created flow, generating
-/// `{data_dir}/flows/{id}.json` on demand if missing on disk.
+/// Loads the [`FlowConfigFileDocument`] for a persisted created flow, rendering in memory
+/// without writing to disk when `{data_dir}/flows/{id}.json` is absent.
 pub async fn load_flow_config_document(
     data_dir: &Path,
     graph: &FlowGraph,
@@ -180,8 +180,9 @@ pub async fn load_flow_config_document(
     let raw_json = match tokio::fs::read_to_string(&path).await {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let _ = sync_flow_config_file_on_disk(data_dir, graph).await?;
-            tokio::fs::read_to_string(&path).await?
+            let config = TurnRoundFlowEngine.extract_config_file(graph, false);
+            let pretty = serde_json::to_string_pretty(&config)?;
+            format!("{pretty}\n")
         }
         Err(err) => return Err(DaemonError::Io(err)),
     };
@@ -523,8 +524,19 @@ pub async fn list_flow_template_graphs_from(
     custom_definitions_root: Option<&Path>,
 ) -> Result<Vec<FlowGraph>, DaemonError> {
     ensure_flow_templates_seeded_from(data_dir, custom_definitions_root).await?;
+    list_flow_template_graphs_readonly(data_dir).await
+}
 
+/// Read-only listing of flow templates for GET routes: reads `{data_dir}/flow-templates/*.json`
+/// when seeded, or returns the built-in templates in memory without writing to disk.
+pub async fn list_flow_template_graphs_readonly(
+    data_dir: &Path,
+) -> Result<Vec<FlowGraph>, DaemonError> {
     let templates_dir = data_dir.join(FLOW_TEMPLATES_SUBDIR);
+    if !templates_dir.join(FLOW_TEMPLATES_SEEDED_MARKER).exists() {
+        return Ok(preconfigured_flow_graph_templates_from(None));
+    }
+
     let mut entries = tokio::fs::read_dir(&templates_dir).await?;
     let engine = TurnRoundFlowEngine;
     let mut graphs = Vec::new();
@@ -561,19 +573,41 @@ pub async fn load_flow_template_config_document(
     template_id: &FlowId,
 ) -> Result<FlowConfigFileDocument, DaemonError> {
     ensure_flow_templates_seeded(data_dir).await?;
+    load_flow_template_config_document_readonly(data_dir, template_id).await
+}
+
+/// Read-only equivalent of [`load_flow_template_config_document`] for GET routes: never writes
+/// template files to disk when unseeded.
+pub async fn load_flow_template_config_document_readonly(
+    data_dir: &Path,
+    template_id: &FlowId,
+) -> Result<FlowConfigFileDocument, DaemonError> {
     let safe_id = validate_safe_flow_id(template_id)
         .map_err(map_safe_id_err)?
         .to_owned();
-    let path = flow_template_config_path(data_dir, template_id);
-
-    let raw_json = match tokio::fs::read_to_string(&path).await {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+    let templates_dir = data_dir.join(FLOW_TEMPLATES_SUBDIR);
+    let raw_json = if templates_dir.join(FLOW_TEMPLATES_SEEDED_MARKER).exists() {
+        let path = flow_template_config_path(data_dir, template_id);
+        match tokio::fs::read_to_string(&path).await {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(DaemonError::NotFound(format!(
+                    "flow template '{template_id}' not found"
+                )));
+            }
+            Err(err) => return Err(DaemonError::Io(err)),
+        }
+    } else {
+        let Some(template) = preconfigured_flow_graph_templates_from(None)
+            .into_iter()
+            .find(|candidate| candidate.id == *template_id)
+        else {
             return Err(DaemonError::NotFound(format!(
                 "flow template '{template_id}' not found"
             )));
-        }
-        Err(err) => return Err(DaemonError::Io(err)),
+        };
+        let config = TurnRoundFlowEngine.extract_config_file(&template, true);
+        format!("{}\n", serde_json::to_string_pretty(&config)?)
     };
 
     let config: FlowConfigFile = serde_json::from_str(&raw_json)?;
@@ -738,7 +772,7 @@ async fn export_flow_template(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<FlowConfigFile>, DaemonError> {
     let template_id = FlowId::new(id);
-    let doc = load_flow_template_config_document(&state.data_dir, &template_id).await?;
+    let doc = load_flow_template_config_document_readonly(&state.data_dir, &template_id).await?;
     Ok(Json(doc.config))
 }
 
@@ -803,7 +837,7 @@ async fn duplicate_flow(
 async fn list_flow_graph_templates(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<FlowGraph>>, DaemonError> {
-    let templates = list_flow_template_graphs(&state.data_dir).await?;
+    let templates = list_flow_template_graphs_readonly(&state.data_dir).await?;
     Ok(Json(templates))
 }
 
@@ -812,7 +846,7 @@ async fn get_flow_template_config_file(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<FlowConfigFileDocument>, DaemonError> {
     let template_id = FlowId::new(id);
-    let doc = load_flow_template_config_document(&state.data_dir, &template_id).await?;
+    let doc = load_flow_template_config_document_readonly(&state.data_dir, &template_id).await?;
     Ok(Json(doc))
 }
 

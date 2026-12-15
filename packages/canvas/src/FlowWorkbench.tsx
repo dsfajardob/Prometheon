@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import type {
   AgentProfile,
   BrowseDirectoryResponse,
+  CheckDirectoryResponse,
   DetectedProvider,
   EdgeInteraction,
   EdgeKind,
@@ -406,6 +407,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           useAgentRosterStore.getState().clearErrors();
         }
         if (
+          providersBootError === null &&
+          useAgentRosterStore.getState().providers.length === 0
+        ) {
+          void useAgentRosterStore
+            .getState()
+            .loadProviders(silentAgentsClient, true);
+        }
+        if (
           spec002Client === undefined &&
           useAgentRosterStore.getState().agents.length === 0
         ) {
@@ -802,6 +811,12 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [resolvedSpec003Client],
   );
 
+  const handleCheckDirectory = useCallback(
+    (path: string): Promise<CheckDirectoryResponse> =>
+      resolvedSpec003Client.checkDirectory(path),
+    [resolvedSpec003Client],
+  );
+
   const handleCreateDirectory = useCallback(
     (parentPath: string, dirName: string): Promise<BrowseDirectoryResponse> =>
       resolvedSpec003Client.createDirectory({
@@ -1048,6 +1063,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             onSelectWorkspaceProject={handleSelectWorkspaceProject}
             onOpenAgentLibrary={handleOpenAgentLibrary}
             onBrowseDirectory={handleBrowseDirectory}
+            onCheckDirectory={handleCheckDirectory}
             onCreateDirectory={handleCreateDirectory}
           />
 
@@ -1121,6 +1137,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 onSelectWorkspaceProject={handleSelectWorkspaceProject}
                 onRunSingleAgentFlow={handleRunSingleAgentFlow}
                 onBrowseDirectory={handleBrowseDirectory}
+                onCheckDirectory={handleCheckDirectory}
                 onCreateDirectory={handleCreateDirectory}
                 renderSessionWorkspace={effectiveRenderSessionWorkspace}
                 onOpenNewSessionModal={effectiveOpenNewSessionModal}

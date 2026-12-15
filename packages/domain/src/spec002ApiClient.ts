@@ -743,10 +743,12 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
 
   return {
     getProviders(refresh?: boolean): Promise<DetectedProvider[]> {
-      const query = refresh === true ? '?refresh=true' : '';
+      const isRefresh = refresh === true;
       return fetchJson(
-        `${normalizedBase}/api/providers${query}`,
-        { method: 'GET' },
+        isRefresh
+          ? `${normalizedBase}/api/providers/refresh`
+          : `${normalizedBase}/api/providers`,
+        { method: isRefresh ? 'POST' : 'GET' },
         (raw) =>
           expectArray(raw, 'DetectedProvider[]').map((item, idx) =>
             parseDetectedProvider(item, `DetectedProvider[${String(idx)}]`),

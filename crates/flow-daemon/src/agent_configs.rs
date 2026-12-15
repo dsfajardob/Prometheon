@@ -393,8 +393,8 @@ pub async fn delete_agent_config_file_on_disk(
     }
 }
 
-/// Loads the [`AgentConfigFileDocument`] for `profile`, generating `{data_dir}/agents/{id}.json`
-/// on demand for `ConfigFile` agents if missing on disk.
+/// Loads the [`AgentConfigFileDocument`] for `profile`, rendering in memory without writing to
+/// disk when `{data_dir}/agents/{id}.json` is absent.
 pub async fn load_agent_config_document(
     data_dir: &Path,
     profile: &AgentProfile,
@@ -446,8 +446,16 @@ pub async fn load_agent_config_document(
             let raw_json = match tokio::fs::read_to_string(&disk_path).await {
                 Ok(text) => text,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    let _ = sync_agent_config_file_on_disk(data_dir, profile).await?;
-                    tokio::fs::read_to_string(&disk_path).await?
+                    let config = build_agent_config_file(profile).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::NotFound,
+                            "Agent does not have a declarative config file",
+                        )
+                    })?;
+                    let pretty = serde_json::to_string_pretty(&config).map_err(|ser_err| {
+                        std::io::Error::new(std::io::ErrorKind::InvalidData, ser_err)
+                    })?;
+                    format!("{pretty}\n")
                 }
                 Err(err) => return Err(err),
             };
