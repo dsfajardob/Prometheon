@@ -349,11 +349,19 @@ pub enum OutputKind {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OutputContract {
     Any,
-    Text { expected_files: Vec<String> },
-    Code { check_command: Option<String> },
-    Data { json_schema: Option<serde_json::Value> },
+    Text {
+        expected_files: Vec<String>,
+    },
+    Code {
+        check_command: Option<String>,
+    },
+    Data {
+        json_schema: Option<serde_json::Value>,
+    },
     Verdict,
-    Asset { accepted_mimes: Vec<String> },
+    Asset {
+        accepted_mimes: Vec<String>,
+    },
     Cards {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placeholder_note: Option<String>,
