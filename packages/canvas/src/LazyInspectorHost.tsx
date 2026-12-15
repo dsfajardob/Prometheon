@@ -20,14 +20,15 @@ import type {
   PluginRegistry,
 } from '@prometheon/contracts';
 import {
-  defaultDefinitionRegistry,
   evaluateNodeReplacements,
   selectNodeLogs,
   selectNodeRuntime,
   useAgentRosterStore,
   useFlowGraphStore,
   useRunTelemetryStore,
+  useSessionStore,
 } from '@prometheon/domain';
+import { getOfflineBundledAgents } from './offlineDefinitions';
 import {
   NodeReplacementPanel,
   countAgentTurnsInGraph,
@@ -147,9 +148,10 @@ export function LazyInspectorHost(
     [flowId, flowName, flowDescription, storeNodes, storeEdges, flowUiMeta],
   );
 
+  const hasDaemonClient = useSessionStore((state) => state.client !== null);
   const fallbackRosterAgents = useMemo<readonly AgentProfile[]>(
-    () => defaultDefinitionRegistry.listAgents(),
-    [],
+    () => getOfflineBundledAgents(hasDaemonClient),
+    [hasDaemonClient],
   );
 
   const resolvedGraph = graph ?? currentStoreGraph;

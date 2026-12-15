@@ -27,7 +27,9 @@ import type {
   StartRunResponse,
 } from '@prometheon/contracts';
 import {
+  FlowApiError,
   Spec002ApiError,
+  createSpec002ApiClient,
   createStarterAgents,
   defaultDefinitionRegistry,
   deriveEndTerminationTurnId,
@@ -2517,5 +2519,125 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     expect(useFlowGraphStore.getState().nodes).toHaveLength(nodesBefore + 1);
     expect(useFlowGraphStore.getState().edges).toHaveLength(edgesBefore + 1);
+  });
+
+  it('saves dirty edits before running a flow, and aborts run with the save error when saving fails', async () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const callOrder: string[] = [];
+    const mockFlow = createMockFlowClient();
+    const saveFlowMock = vi
+      .fn<(graph: FlowGraph) => Promise<FlowGraph>>()
+      .mockImplementationOnce(async (graph) => {
+        callOrder.push(`save:${graph.name}`);
+        return graph;
+      })
+      .mockRejectedValueOnce(new FlowApiError(500, 'save_failed', 'Disk full while saving flow'));
+    const startRunMock = vi
+      .fn<(flowId: string) => Promise<StartRunResponse>>()
+      .mockImplementation(async (flowId) => {
+        callOrder.push(`run:${flowId}`);
+        return { run_id: 'run-after-save', flow_id: flowId, status: 'Queued' };
+      });
+    const flowClient: FlowApiClient = {
+      ...mockFlow,
+      saveFlow: saveFlowMock,
+      startRun: startRunMock,
+    };
+    const mockHarness = createMockHarnessClient(starterAgents);
+
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={flowClient}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
+    });
+    fireEvent.click(screen.getByTestId('use-flow-template-tpl_code_qa_loop'));
+    const baseGraph = useFlowGraphStore.getState().toFlowGraph();
+    act(() => {
+      useFlowGraphStore.getState().loadFlow({
+        ...baseGraph,
+        nodes: baseGraph.nodes.map((n) =>
+          'Input' in n.kind &&
+          n.kind.Input.value !== 'Skip' &&
+          'Workspace' in n.kind.Input.value
+            ? {
+                ...n,
+                kind: {
+                  Input: {
+                    value: {
+                      Workspace: {
+                        ...n.kind.Input.value.Workspace,
+                        repo_root: '/tmp/prometheon-save-first',
+                      },
+                    },
+                  },
+                },
+              }
+            : n,
+        ),
+      });
+      useFlowGraphStore.getState().setMetadata('Edited Before Run', baseGraph.description);
+    });
+    expect(useFlowGraphStore.getState().isDirty).toBe(true);
+
+    fireEvent.click(screen.getByTestId('toolbar-run'));
+    await waitFor(() => {
+      expect(startRunMock).toHaveBeenCalledTimes(1);
+    });
+    expect(saveFlowMock).toHaveBeenCalledTimes(1);
+    expect(callOrder[0]).toBe('save:Edited Before Run');
+    expect(callOrder[1]).toMatch(/^run:/);
+    expect(useFlowGraphStore.getState().isDirty).toBe(false);
+
+    // Edit again; when save fails, Run must NOT start and must show the save error.
+    act(() => {
+      useRunTelemetryStore.getState().reset();
+      useFlowGraphStore.getState().setMetadata('Failing Save Edit', baseGraph.description);
+    });
+    fireEvent.click(screen.getByTestId('toolbar-run'));
+    await waitFor(() => {
+      expect(screen.getByTestId('workbench-error-banner').textContent).toContain(
+        'Disk full while saving flow',
+      );
+    });
+    expect(saveFlowMock).toHaveBeenCalledTimes(2);
+    expect(startRunMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('calls harnessClient.seedDefaultAgents when clicking Load starter agents on the Agents page', async () => {
+    const customSeeded = [createStarterAgents(1_765_000_000_000)[0]!];
+    const mockFlow = createMockFlowClient();
+    const mockHarness = createMockHarnessClient(customSeeded);
+    const spec002Client = {
+      ...createSpec002ApiClient('http://127.0.0.1:4310'),
+      getProviders: vi.fn().mockResolvedValue([]),
+      listProjects: vi.fn().mockResolvedValue([]),
+      listAgents: vi.fn().mockResolvedValue([]),
+    };
+
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockFlow}
+        spec002Client={spec002Client}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-agents'));
+    const loadBtn = await screen.findByTestId('load-starter-agents-button');
+    fireEvent.click(loadBtn);
+
+    await waitFor(() => {
+      expect(mockHarness.seedDefaultAgentsMock).toHaveBeenCalledTimes(1);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(1);
+    });
+    expect(screen.getByTestId('agents-count-badge').textContent).toBe('1 agent');
   });
 });

@@ -42,7 +42,6 @@ import type {
 } from '@prometheon/contracts';
 import {
   listBuiltInSessionTemplates,
-  parseSessionTemplateConfigFile,
   parseSessionTemplateDocument,
 } from './definitionRegistry';
 import {
@@ -56,7 +55,6 @@ import {
   expectStringArray,
   fetchJson,
   fetchVoid,
-  isRecord,
   normalizeBaseUrl,
   parseNullableOutputKind,
   parseOutputKind,
@@ -109,7 +107,6 @@ export interface Spec003ApiClient {
   importSessionTemplate(
     config: SessionTemplateConfigFile,
   ): Promise<SessionTemplateDocument>;
-  exportSessionTemplate(id: string): Promise<SessionTemplateConfigFile>;
   listAttention(): Promise<AttentionItem[]>;
 }
 
@@ -892,40 +889,6 @@ export function createSpec003ApiClient(baseUrl: string): Spec003ApiClient {
         (raw) =>
           parseSessionTemplateDocument(raw, 'SessionTemplateDocument'),
       );
-    },
-
-    async exportSessionTemplate(
-      id: string,
-    ): Promise<SessionTemplateConfigFile> {
-      try {
-        return await fetchJson(
-          `${normalizedBase}/api/session-templates/${encodeURIComponent(id)}/config-file`,
-          { method: 'GET' },
-          (raw) => {
-            if (isRecord(raw) && isRecord(raw['config'])) {
-              return parseSessionTemplateConfigFile(
-                raw['config'],
-                'SessionTemplateDocument.config',
-              );
-            }
-            return parseSessionTemplateConfigFile(
-              raw,
-              'SessionTemplateConfigFile',
-            );
-          },
-        );
-      } catch (err: unknown) {
-        if (err instanceof Spec002ApiError) {
-          throw err;
-        }
-        const builtIn = listBuiltInSessionTemplates().find(
-          (doc) => doc.template_id === id,
-        );
-        if (builtIn !== undefined) {
-          return builtIn.config;
-        }
-        throw err;
-      }
     },
 
     listAttention(): Promise<AttentionItem[]> {

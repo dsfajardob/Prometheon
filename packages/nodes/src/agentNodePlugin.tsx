@@ -28,7 +28,7 @@ import { getOutputKindBadgeStyle } from './agentHelpers';
 import { joinClassNames } from './classNames';
 import { NodeCardShell } from './NodeCardShell';
 
-const HARNESS_ACCENT_CLASS: string =
+const AGENT_ACCENT_CLASS: string =
   'border-status-running/35 bg-status-running/12 text-status-running';
 
 const EDITOR_INPUT_CLASS: string = `${FIELD_CLASS} w-full`;
@@ -268,7 +268,7 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
         node.label.trim().length > 0 ? node.label : 'You · auto';
       const sublineText =
         described.state === 'unknown'
-          ? `${described.agentName} · ${described.agentId ?? ''}`
+          ? described.subtitle
           : described.state === 'resolved' &&
               described.role !== null &&
               described.role.length > 0
@@ -356,9 +356,9 @@ function GateVariantCard(props: GateVariantCardProps): ReactElement {
   );
 }
 
-function HarnessNodeCard(props: NodeCardProps): ReactElement {
+function AgentNodeCard(props: NodeCardProps): ReactElement {
   const { node, selected, runtime, footerSlot, rosterAgents } = props;
-  const ports = harnessNodePlugin.getPorts(node);
+  const ports = agentNodePlugin.getPorts(node);
 
   if (!('Agent' in node.kind) && !('Harness' in node.kind)) {
     return (
@@ -367,7 +367,7 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
         title={node.label}
         kindLabel="Agent"
         kindBadgeTone="info"
-        accentClass={HARNESS_ACCENT_CLASS}
+        accentClass={AGENT_ACCENT_CLASS}
         icon={<Terminal className="h-3 w-3" aria-hidden="true" />}
         selected={selected}
         runtime={runtime}
@@ -418,25 +418,6 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
     );
   }
 
-  const roleText =
-    described.state === 'resolved'
-      ? described.role !== null && described.role.length > 0
-        ? described.title.toLowerCase() !== described.agentName.toLowerCase()
-          ? `${described.agentName} · ${described.role}`
-          : described.role
-        : described.agentName
-      : described.state === 'unknown'
-        ? described.agentName
-        : 'Agent';
-  const trailingText =
-    described.state === 'unassigned'
-      ? described.agentName
-      : described.state === 'unknown'
-        ? described.agentId
-        : null;
-  const subtitleTitle =
-    trailingText !== null ? `${roleText} · ${trailingText}` : roleText;
-
   return (
     <NodeCardShell
       nodeId={node.id}
@@ -466,19 +447,11 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
         <div className="flex min-w-0 items-center justify-between gap-1.5 text-[10px] leading-3.5 text-muted-foreground">
           <span
             data-testid={`agent-node-subtitle-${node.id}`}
-            title={subtitleTitle}
+            title={described.subtitle}
             className="min-w-0 truncate"
           >
-            {roleText}
+            {described.subtitle}
           </span>
-          {trailingText !== null ? (
-            <span
-              data-testid={`harness-profile-${node.id}`}
-              className="max-w-[55%] shrink-0 truncate font-mono text-[9.5px] text-muted-foreground/85"
-            >
-              {trailingText}
-            </span>
-          ) : null}
         </div>
 
         {runtime === undefined && promptPreviewText !== null ? (
@@ -505,7 +478,7 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
   );
 }
 
-function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
+function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
   const { node, onChange } = props;
   const flowSteps = useContext(FlowStepsContext);
   const activeOutputGlobs =
@@ -765,12 +738,12 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
   );
 }
 
-export const harnessNodePlugin: NodePlugin = {
+export const agentNodePlugin: NodePlugin = {
   kind: 'Agent',
   displayName: 'Agent',
   description:
     'Runs a configured agent or local CLI harness over an isolated git worktree.',
-  accentClass: HARNESS_ACCENT_CLASS,
+  accentClass: AGENT_ACCENT_CLASS,
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = {
       Agent: {
@@ -802,6 +775,6 @@ export const harnessNodePlugin: NodePlugin = {
       outputs: node.outputs,
     };
   },
-  CardComponent: HarnessNodeCard,
-  ConfigEditorComponent: HarnessNodeConfigEditor,
+  CardComponent: AgentNodeCard,
+  ConfigEditorComponent: AgentNodeConfigEditor,
 };

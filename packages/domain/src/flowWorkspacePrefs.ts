@@ -1,5 +1,5 @@
 import type { FlowId, FlowNode } from '@prometheon/contracts';
-import { getStorage } from './navigationStore';
+import { getLocalStorage } from './navigationStore';
 
 export const FLOW_WORKSPACES_STORAGE_KEY: string =
   'prometheon.flowWorkspaces.v1';
@@ -34,7 +34,7 @@ export function flowHasExplicitWorkspaceInput(
 }
 
 function readFlowWorkspaceMap(): Record<string, string> {
-  const storage = getStorage();
+  const storage = getLocalStorage();
   if (storage === null) {
     return {};
   }
@@ -64,7 +64,7 @@ function readFlowWorkspaceMap(): Record<string, string> {
 }
 
 function writeFlowWorkspaceMap(map: Record<string, string>): void {
-  const storage = getStorage();
+  const storage = getLocalStorage();
   if (storage === null) {
     return;
   }

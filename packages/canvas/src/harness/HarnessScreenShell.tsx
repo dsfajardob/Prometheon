@@ -151,15 +151,20 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
                 ) : (
                   <span data-testid="harness-binary-name" className="font-mono text-foreground">{descriptor.binary_name}</span>
                 )}
+                <span aria-hidden="true">·</span>
                 {checked.length > 0 ? (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span data-testid="harness-checked-versions">
-                      {'Checked with '}
-                      <span className="font-mono tabular-nums">{checked}</span>
-                    </span>
-                  </>
-                ) : null}
+                  <span data-testid="harness-checked-versions">
+                    {'Checked with '}
+                    <span className="font-mono tabular-nums">{checked}</span>
+                  </span>
+                ) : (
+                  <span
+                    data-testid="harness-checked-versions"
+                    className="text-muted-foreground"
+                  >
+                    Not checked against the CLI
+                  </span>
+                )}
               </span>
               {detection.installed && resolvedPath.length > 0 ? (
                 <span data-testid="harness-resolved-path" title={resolvedPath} className="mt-1 block truncate font-mono text-xs text-muted-foreground">

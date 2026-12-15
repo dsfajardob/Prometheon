@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
-import { ALL_OUTPUT_KINDS, getOutputContractKind } from '@prometheon/contracts';
+import {
+  ALL_OUTPUT_KINDS,
+  buildAgentOutputContract,
+  getOutputContractKind,
+  validateAgentFields,
+} from '@prometheon/contracts';
 import type {
   AgentBackingKind,
   AgentCategory,
@@ -16,7 +21,6 @@ import type {
   HarnessOverview,
   InvocationPreview,
   InvocationPreviewRequest,
-  OutputContract,
   OutputKind,
   PlanQuotaWindow,
   ProjectId,
@@ -66,9 +70,7 @@ import {
   getHarnessClassNameForProvider,
   getSupportedEffortsForModel,
   isRunnableHarnessCommand,
-  isSafeRelativePath,
   matchSupportedEffort,
-  parseDelimitedList,
   parseEffortId,
   parseHarnessId,
   pickDefaultHarnessModel,
@@ -546,6 +548,13 @@ function getEffectiveModel(values: AgentFormValues): string {
   return values.isCustomModel ? values.customModel : values.catalogModelId;
 }
 
+function parseOptionalBudgetInt(text: string): number | null {
+  if (text.trim().length === 0) {
+    return null;
+  }
+  return parseStrictNonNegInt(text) ?? Number.NaN;
+}
+
 function validateFormValues(
   values: AgentFormValues,
   effectiveProjectId: ProjectId | null,
@@ -553,145 +562,33 @@ function validateFormValues(
   existingAgents: readonly AgentProfile[],
   editingAgentId: AgentId | undefined,
 ): Record<string, string> {
-  const errors: Record<string, string> = {};
-
-  const trimmedName = values.name.trim();
-  if (trimmedName.length === 0) {
-    errors['name'] = 'Agent name is required.';
-  } else {
-    const targetLower = trimmedName.toLowerCase();
-    const duplicate = existingAgents.find((existing) => {
-      if (editingAgentId !== undefined && existing.id === editingAgentId) {
-        return false;
-      }
-      const existingScope = existing.project_id ?? null;
-      if (existingScope !== effectiveProjectId) {
-        return false;
-      }
-      return existing.name.trim().toLowerCase() === targetLower;
-    });
-    if (duplicate !== undefined) {
-      errors['name'] =
-        `An agent named "${trimmedName}" already exists in this scope.`;
-    }
-  }
-
-  if (values.role.trim().length === 0) {
-    errors['role'] = 'Agent role is required.';
-  }
-
-  if (values.agentKind === 'cli_harness') {
-    if (values.provider === '') {
-      errors['runtime.provider'] = 'Select an installed CLI provider.';
-    } else {
-      const detected = findHarnessOverview(harnesses, values.provider);
-      if (detected === undefined || !detected.detection.installed) {
-        errors['runtime.provider'] =
-          'Selected CLI provider is not installed on this machine.';
-      }
-    }
-
-    const trimmedModel = getEffectiveModel(values).trim();
-    if (trimmedModel.length === 0) {
-      errors['runtime.model'] = 'Model name is required.';
-    } else if (values.provider !== '') {
-      const supportedEfforts = getSupportedEffortsForModel(
-        harnesses,
-        values.provider,
-        trimmedModel,
-      );
-      if (supportedEfforts !== null) {
-        if (supportedEfforts.length === 0) {
-          if (values.effort !== null) {
-            errors['runtime.effort'] =
-              `Model "${trimmedModel}" does not support effort levels.`;
-          }
-        } else if (
-          values.effort !== null &&
-          matchSupportedEffort(supportedEfforts, values.effort) === null
-        ) {
-          errors['runtime.effort'] =
-            `Model "${trimmedModel}" does not support effort "${values.effort}". Supported: ${supportedEfforts.join(', ')}.`;
-        }
-      }
-    }
-  } else {
-    if (values.customSourcePath.trim().length === 0) {
-      errors['runtime.source_path'] = 'Source file path is required.';
-    }
-  }
-
-  if (values.outputKind === 'Text') {
-    const files = parseDelimitedList(values.expectedFilesText);
-    const invalidPath = files.find((entry) => !isSafeRelativePath(entry));
-    if (invalidPath !== undefined) {
-      errors['output_contract.expected_files'] =
-        `Invalid relative file path "${invalidPath}". Paths must be relative and cannot traverse parent directories.`;
-    }
-  }
-
-  const parsedTimeout = parseStrictNonNegInt(values.timeoutSecsText);
-  if (parsedTimeout === null || parsedTimeout <= 0) {
-    errors['budgets.timeout_secs'] =
-      'Timeout must be a positive whole number of seconds.';
-  }
-
-  if (values.maxTurnsText.trim().length > 0) {
-    const parsedMaxTurns = parseStrictNonNegInt(values.maxTurnsText);
-    if (parsedMaxTurns === null || parsedMaxTurns <= 0) {
-      errors['budgets.max_turns'] = 'Max turns must be a positive whole number.';
-    }
-  }
-
-  if (values.maxConsultsText.trim().length > 0) {
-    const parsedMaxConsults = parseStrictNonNegInt(values.maxConsultsText);
-    if (parsedMaxConsults === null || parsedMaxConsults < 0) {
-      errors['budgets.max_consults'] =
-        'Max consults must be zero or a positive whole number.';
-    }
-  }
-
-  return errors;
-}
-
-function buildOutputContract(values: AgentFormValues): OutputContract {
-  switch (values.outputKind) {
-    case 'Any':
-      return { kind: 'any' };
-    case 'Text':
-      return {
-        kind: 'text',
-        expected_files: parseDelimitedList(values.expectedFilesText),
-      };
-    case 'Code': {
-      const trimmedCommand = values.checkCommand.trim();
-      return {
-        kind: 'code',
-        check_command: trimmedCommand.length > 0 ? trimmedCommand : null,
-      };
-    }
-    case 'Data':
-      return {
-        kind: 'data',
-        json_schema: values.jsonSchema,
-      };
-    case 'Verdict':
-      return {
-        kind: 'verdict',
-      };
-    case 'Asset':
-      return {
-        kind: 'asset',
-        accepted_mimes: parseDelimitedList(values.acceptedMimesText),
-      };
-    case 'Cards':
-      return {
-        kind: 'cards',
-        placeholder_note: 'Structured Kanban board cards output',
-      };
-    default:
-      return values.outputKind satisfies never;
-  }
+  const detected =
+    values.provider !== ''
+      ? findHarnessOverview(harnesses, values.provider)
+      : undefined;
+  const effectiveModel = getEffectiveModel(values);
+  return validateAgentFields({
+    projectId: effectiveProjectId,
+    name: values.name,
+    role: values.role,
+    agentKind: values.agentKind,
+    provider: values.provider,
+    providerInstalled: detected !== undefined && detected.detection.installed,
+    model: effectiveModel,
+    effort: values.effort,
+    supportedEfforts:
+      values.provider !== ''
+        ? getSupportedEffortsForModel(harnesses, values.provider, effectiveModel)
+        : null,
+    customSourcePath: values.customSourcePath,
+    outputKind: values.outputKind,
+    expectedFilesText: values.expectedFilesText,
+    timeoutSecs: parseStrictNonNegInt(values.timeoutSecsText),
+    maxTurns: parseOptionalBudgetInt(values.maxTurnsText),
+    maxConsults: parseOptionalBudgetInt(values.maxConsultsText),
+    existingAgents,
+    editingAgentId,
+  });
 }
 
 function buildRuntimePayload(
@@ -780,7 +677,7 @@ function buildPreviewProfileSnapshot(
     role: values.role.trim() || 'Configured Agent',
     avatar_cas_hash: values.avatarCasHash,
     runtime: buildRuntimePayload(values, effectiveEffort),
-    output_contract: buildOutputContract(values),
+    output_contract: buildAgentOutputContract(values),
     budgets: {
       timeout_secs: parsedTimeout,
       max_turns: parsedMaxTurns,
@@ -839,7 +736,7 @@ function buildSubmissionPayload(
     role: values.role.trim(),
     avatar_cas_hash: values.avatarCasHash,
     runtime: buildRuntimePayload(values, effectiveEffort),
-    output_contract: buildOutputContract(values),
+    output_contract: buildAgentOutputContract(values),
     budgets: {
       timeout_secs: parsedTimeout,
       max_turns: parsedMaxTurns,

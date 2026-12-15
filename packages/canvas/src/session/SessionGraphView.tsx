@@ -9,10 +9,8 @@ import type {
   TurnId,
   TurnStatus,
 } from '@prometheon/contracts';
-import {
-  defaultDefinitionRegistry,
-  useAgentRosterStore,
-} from '@prometheon/domain';
+import { useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
   ActionMenu,
   Button,
@@ -499,9 +497,10 @@ function partitionLoopStageAgents(
   if (verdictAgentKeys !== undefined) {
     verifierKeySet = new Set(verdictAgentKeys);
   } else {
+    const hasDaemonClient = useSessionStore.getState().client !== null;
     const index = buildAgentProfileIndex(
       useAgentRosterStore.getState().agents,
-      defaultDefinitionRegistry.listAgents(),
+      getOfflineBundledAgents(hasDaemonClient),
     );
     verifierKeySet = new Set(
       agents
@@ -997,9 +996,10 @@ export function buildSessionGraphTopology(params: {
     onJumpToConsultTarget,
   } = params;
 
+  const hasDaemonClient = useSessionStore.getState().client !== null;
   const agentProfileIndex = buildAgentProfileIndex(
     agents ?? useAgentRosterStore.getState().agents,
-    defaultDefinitionRegistry.listAgents(),
+    getOfflineBundledAgents(hasDaemonClient),
   );
 
   const fallbackJumpToConsultTarget = (

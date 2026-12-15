@@ -1,3 +1,8 @@
+import {
+  buildAgentOutputContract,
+  isSafeRelativePath,
+  validateAgentFields,
+} from '@prometheon/contracts';
 import type {
   AgentId,
   AgentProfile,
@@ -8,13 +13,14 @@ import type {
   EffortId,
   FieldValidationError,
   HarnessId,
-  OutputContract,
   OutputKind,
   ProjectId,
   ToolPermissions,
   UpdateAgentProfileRequest,
   Value,
 } from '@prometheon/contracts';
+
+export { isSafeRelativePath };
 
 export const PROMPT_TEMPLATE_VARIABLES: readonly string[] = [
   '{{brief}}',
@@ -34,8 +40,6 @@ const DEFAULT_INSTRUCTION_HEADINGS: ReadonlySet<string> = new Set([
   '## architecture guidelines',
   '## working with the folders',
 ]);
-
-const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:/;
 
 export interface AgentDraft {
   projectId: ProjectId | null;
@@ -77,34 +81,6 @@ export function estimateTokenCount(text: string): number {
   return Math.floor(text.length / 4);
 }
 
-export function isSafeRelativePath(raw: string): boolean {
-  if (raw.includes('\0')) {
-    return false;
-  }
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
-    return false;
-  }
-  if (trimmed.startsWith('/') || trimmed.startsWith('\\')) {
-    return false;
-  }
-  if (WINDOWS_DRIVE_PREFIX_RE.test(trimmed)) {
-    return false;
-  }
-
-  const segments = trimmed.split(/[/\\]/);
-  let hasContentSegment = false;
-  for (const segment of segments) {
-    if (segment === '..') {
-      return false;
-    }
-    if (segment.length > 0 && segment !== '.') {
-      hasContentSegment = true;
-    }
-  }
-  return hasContentSegment;
-}
-
 export function getModelsForProvider(
   providers: readonly DetectedProvider[],
   providerId: HarnessId,
@@ -138,13 +114,6 @@ function createDefaultTools(): ToolPermissions {
     web: false,
     library_item_ids: [],
   };
-}
-
-function parseDelimitedList(raw: string): string[] {
-  return raw
-    .split(/[\r\n,]+/)
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0);
 }
 
 export function createEmptyAgentDraft(
@@ -278,48 +247,6 @@ export function agentProfileToDraft(profile: AgentProfile): AgentDraft {
   return draft;
 }
 
-function buildOutputContract(draft: AgentDraft): OutputContract {
-  switch (draft.outputKind) {
-    case 'Any':
-      return { kind: 'any' };
-    case 'Text':
-      return {
-        kind: 'text',
-        expected_files: parseDelimitedList(draft.expectedFilesText),
-      };
-    case 'Code': {
-      const trimmedCommand = draft.checkCommand.trim();
-      return {
-        kind: 'code',
-        check_command: trimmedCommand.length > 0 ? trimmedCommand : null,
-      };
-    }
-    case 'Data':
-      return {
-        kind: 'data',
-        json_schema: draft.jsonSchema ?? null,
-      };
-    case 'Verdict':
-      return {
-        kind: 'verdict',
-      };
-    case 'Asset':
-      return {
-        kind: 'asset',
-        accepted_mimes: parseDelimitedList(draft.acceptedMimesText),
-      };
-    case 'Cards':
-      return {
-        kind: 'cards',
-        placeholder_note: 'Structured Kanban board cards output',
-      };
-    default: {
-      const unreachable: never = draft.outputKind;
-      return unreachable;
-    }
-  }
-}
-
 function buildSharedAgentPayload(draft: AgentDraft): UpdateAgentProfileRequest {
   if (draft.provider === '') {
     throw new Error(
@@ -346,7 +273,7 @@ function buildSharedAgentPayload(draft: AgentDraft): UpdateAgentProfileRequest {
         library_item_ids: [...draft.tools.library_item_ids],
       },
     },
-    output_contract: buildOutputContract(draft),
+    output_contract: buildAgentOutputContract(draft),
     budgets: {
       timeout_secs: Math.trunc(draft.timeoutSecs),
       max_turns: draft.maxTurns !== null ? Math.trunc(draft.maxTurns) : null,
@@ -377,106 +304,31 @@ export function validateAgentDraft(
   existingAgents: readonly AgentProfile[],
   editingAgentId?: AgentId,
 ): Record<string, string> {
-  const errors: Record<string, string> = {};
-
-  const trimmedName = draft.name.trim();
-  if (trimmedName.length === 0) {
-    errors['name'] = 'Agent name is required.';
-  } else {
-    const targetLower = trimmedName.toLowerCase();
-    const duplicate = existingAgents.find((existing) => {
-      if (editingAgentId !== undefined && existing.id === editingAgentId) {
-        return false;
-      }
-      const existingScope = existing.project_id ?? null;
-      if (existingScope !== draft.projectId) {
-        return false;
-      }
-      return existing.name.trim().toLowerCase() === targetLower;
-    });
-    if (duplicate !== undefined) {
-      errors['name'] =
-        `An agent named "${trimmedName}" already exists in this scope.`;
-    }
-  }
-
-  if (draft.role.trim().length === 0) {
-    errors['role'] = 'Agent role is required.';
-  }
-
-  if (draft.provider === '') {
-    errors['runtime.provider'] = 'Select an installed CLI provider.';
-  } else {
-    const detected = providers.find((item) => item.id === draft.provider);
-    if (detected === undefined || !detected.installed) {
-      errors['runtime.provider'] =
-        'Selected CLI provider is not installed on this machine.';
-    }
-  }
-
-  const trimmedModel = draft.model.trim();
-  if (trimmedModel.length === 0) {
-    errors['runtime.model'] = 'Model name is required.';
-  } else if (draft.provider !== '') {
-    const supportedEfforts = getSupportedEfforts(
-      providers,
-      draft.provider,
-      trimmedModel,
-    );
-    if (supportedEfforts !== null) {
-      if (supportedEfforts.length === 0) {
-        if (draft.effort !== null) {
-          errors['runtime.effort'] =
-            `Model "${trimmedModel}" does not support effort levels.`;
-        }
-      } else if (
-        draft.effort !== null &&
-        !supportedEfforts.includes(draft.effort)
-      ) {
-        errors['runtime.effort'] =
-          `Model "${trimmedModel}" does not support effort "${draft.effort}". Supported: ${supportedEfforts.join(', ')}.`;
-      }
-    }
-  }
-
-  if (draft.outputKind === 'Text') {
-    const files = parseDelimitedList(draft.expectedFilesText);
-    const invalidPath = files.find((entry) => !isSafeRelativePath(entry));
-    if (invalidPath !== undefined) {
-      errors['output_contract.expected_files'] =
-        `Invalid relative file path "${invalidPath}". Paths must be relative and cannot traverse parent directories.`;
-    }
-  }
-
-  if (
-    !Number.isFinite(draft.timeoutSecs) ||
-    !Number.isInteger(draft.timeoutSecs) ||
-    draft.timeoutSecs <= 0
-  ) {
-    errors['budgets.timeout_secs'] =
-      'Timeout must be a positive whole number of seconds.';
-  }
-
-  if (
-    draft.maxTurns !== null &&
-    (!Number.isFinite(draft.maxTurns) ||
-      !Number.isInteger(draft.maxTurns) ||
-      draft.maxTurns <= 0)
-  ) {
-    errors['budgets.max_turns'] = 'Max turns must be a positive whole number.';
-  }
-
-  if (
-    draft.maxConsults !== null &&
-    (!Number.isFinite(draft.maxConsults) ||
-      !Number.isInteger(draft.maxConsults) ||
-      draft.maxConsults < 0)
-  ) {
-    errors['budgets.max_consults'] =
-      'Max consults must be zero or a positive whole number.';
-  }
-
-  return errors;
+  const detected =
+    draft.provider !== ''
+      ? providers.find((item) => item.id === draft.provider)
+      : undefined;
+  return validateAgentFields({
+    projectId: draft.projectId,
+    name: draft.name,
+    role: draft.role,
+    agentKind: 'cli_harness',
+    provider: draft.provider,
+    providerInstalled: detected !== undefined && detected.installed,
+    model: draft.model,
+    effort: draft.effort,
+    supportedEfforts:
+      draft.provider !== ''
+        ? getSupportedEfforts(providers, draft.provider, draft.model)
+        : null,
+    outputKind: draft.outputKind,
+    expectedFilesText: draft.expectedFilesText,
+    timeoutSecs: draft.timeoutSecs,
+    maxTurns: draft.maxTurns,
+    maxConsults: draft.maxConsults,
+    existingAgents,
+    editingAgentId,
+  });
 }
 
 export function mapApiErrorsToFields(

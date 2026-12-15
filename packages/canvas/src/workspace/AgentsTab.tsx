@@ -18,12 +18,14 @@ import type {
 } from '@prometheon/contracts';
 import {
   Spec002ApiError,
-  defaultDefinitionRegistry,
+  exportAgentProfileJson,
   mapApiErrorsToFields,
+  parseAndValidateAgentConfigJson,
   useAgentRosterStore,
   useNavigationStore,
 } from '@prometheon/domain';
 import type { HarnessConfigApiClient } from '@prometheon/domain';
+import { getOfflineBundledAgents } from '../offlineDefinitions';
 import {
   AgentCard,
   InsideAgentEditor,
@@ -557,16 +559,20 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     return [...byId.values()];
   }, [agents, sessionImportedAgents]);
 
+  const hasDaemonClient = harnessClient !== undefined;
   const templateAgents = useMemo<readonly AgentProfile[]>(() => {
+    if (hasDaemonClient) {
+      return effectiveAgents;
+    }
     const byId = new Map<AgentId, AgentProfile>();
-    for (const def of defaultDefinitionRegistry.listAgents()) {
+    for (const def of getOfflineBundledAgents(false)) {
       byId.set(def.id, def);
     }
     for (const agent of effectiveAgents) {
       byId.set(agent.id, agent);
     }
     return [...byId.values()];
-  }, [effectiveAgents]);
+  }, [effectiveAgents, hasDaemonClient]);
 
   const chatTemplateSuggestions = useMemo<readonly AgentProfile[]>(
     () =>
@@ -918,7 +924,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     event: FormEvent<HTMLFormElement>,
   ): Promise<void> {
     event.preventDefault();
-    const parsed = defaultDefinitionRegistry.registerAgentJson(importJsonText);
+    const parsed = parseAndValidateAgentConfigJson(importJsonText);
     if (!parsed.ok) {
       setImportErrors(parsed.errors);
       return;
@@ -995,8 +1001,15 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     ) {
       return null;
     }
-    return defaultDefinitionRegistry.exportAgentJson(editorState.agent);
-  }, [editorState]);
+    const providerId = editorState.agent.runtime.provider;
+    const matchedHarness = resolvedHarnesses.find(
+      (item) => item.descriptor.harness_id === providerId,
+    );
+    return exportAgentProfileJson(
+      editorState.agent,
+      matchedHarness?.descriptor.harness_class ?? null,
+    );
+  }, [editorState, resolvedHarnesses]);
 
   function handleExportAgentJson(): void {
     if (

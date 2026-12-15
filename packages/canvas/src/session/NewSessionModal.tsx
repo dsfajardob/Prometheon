@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import {
   ALL_OUTPUT_KINDS,
@@ -8,6 +8,7 @@ import type {
   AgentProfile,
   CreateSessionRequest,
   CreateSessionTurnInput,
+  FlowGraph,
   FlowId,
   OutputKind,
   Project,
@@ -19,7 +20,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   computeSessionTemplateHasCardsContract,
-  defaultDefinitionRegistry,
+  parseAndValidateSessionTemplateJson,
   useSessionStore,
 } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
@@ -32,13 +33,23 @@ import {
   PopoverTrigger,
   SectionHeading,
 } from '@prometheon/ui';
+import {
+  getOfflineBundledAgents,
+  getOfflineBundledFlows,
+  getOfflineBundledSessionTemplates,
+} from '../offlineDefinitions';
 
 export interface NewSessionModalProps {
   readonly isOpen: boolean;
   readonly projects: readonly Project[];
   readonly defaultProjectId?: ProjectId | null | undefined;
   readonly agents: readonly AgentProfile[];
+  readonly flows?: readonly FlowGraph[] | undefined;
+  readonly preloadedTemplates?: readonly SessionTemplateDocument[] | undefined;
   readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly onTemplateImported?:
+    | ((doc: SessionTemplateDocument) => void)
+    | undefined;
   readonly onClose: () => void;
   readonly onCreated: (session: Session) => void;
 }
@@ -78,11 +89,8 @@ function buildCustomBlankTurnDraft(): EditableTurnDraft {
 function enrichTemplateDocument(
   doc: SessionTemplateDocument,
   agents: readonly AgentProfile[],
+  flows: readonly FlowGraph[],
 ): SessionTemplateDocument {
-  const flows = [
-    ...defaultDefinitionRegistry.listFlowTemplates(),
-    ...defaultDefinitionRegistry.listCreatedFlows(),
-  ];
   const hasCards =
     doc.has_cards_contract ||
     computeSessionTemplateHasCardsContract(doc.config, agents, flows);
@@ -94,9 +102,10 @@ function enrichTemplateDocument(
 function mapTemplateConfigToTurnDrafts(
   config: SessionTemplateConfigFile,
   agents: readonly AgentProfile[],
+  hasDaemonClient: boolean,
 ): readonly EditableTurnDraft[] {
   const agentById = new Map<string, AgentProfile>();
-  for (const agent of defaultDefinitionRegistry.listAgents()) {
+  for (const agent of getOfflineBundledAgents(hasDaemonClient)) {
     agentById.set(agent.id, agent);
   }
   for (const agent of agents) {
@@ -138,22 +147,40 @@ function NewSessionModalBody(
     projects,
     defaultProjectId,
     agents,
+    flows,
+    preloadedTemplates,
     spec003Client,
+    onTemplateImported,
     onClose,
     onCreated,
   } = props;
 
-  const initialTemplates = useMemo<readonly SessionTemplateDocument[]>(
-    () =>
-      defaultDefinitionRegistry
-        .listSessionTemplates()
-        .map((doc) => enrichTemplateDocument(doc, agents)),
-    [agents],
+  const hasDaemonClient = spec003Client !== undefined;
+  const resolvedFlows = useMemo<readonly FlowGraph[]>(
+    () => flows ?? getOfflineBundledFlows(hasDaemonClient),
+    [flows, hasDaemonClient],
   );
 
-  const [templates, setTemplates] =
-    useState<readonly SessionTemplateDocument[]>(initialTemplates);
+  const [rawTemplates, setRawTemplates] = useState<
+    readonly SessionTemplateDocument[]
+  >(() =>
+    preloadedTemplates !== undefined
+      ? preloadedTemplates
+      : getOfflineBundledSessionTemplates(hasDaemonClient),
+  );
+  const templates = useMemo<readonly SessionTemplateDocument[]>(
+    () =>
+      rawTemplates.map((doc) =>
+        enrichTemplateDocument(doc, agents, resolvedFlows),
+      ),
+    [rawTemplates, agents, resolvedFlows],
+  );
   const firstTemplate = templates[0];
+  const agentsRef = useRef<readonly AgentProfile[]>(agents);
+  useEffect(() => {
+    agentsRef.current = agents;
+  }, [agents]);
+  const userPickedTemplateRef = useRef<boolean>(false);
 
   const [projectId, setProjectId] = useState<string>(() => {
     if (defaultProjectId !== undefined && defaultProjectId !== null) {
@@ -179,7 +206,11 @@ function NewSessionModalBody(
   );
   const [turns, setTurns] = useState<readonly EditableTurnDraft[]>(() =>
     firstTemplate !== undefined
-      ? mapTemplateConfigToTurnDrafts(firstTemplate.config, agents)
+      ? mapTemplateConfigToTurnDrafts(
+          firstTemplate.config,
+          agents,
+          hasDaemonClient,
+        )
       : [buildCustomBlankTurnDraft()],
   );
   const [showImportTemplate, setShowImportTemplate] = useState<boolean>(false);
@@ -187,6 +218,7 @@ function NewSessionModalBody(
   const [importTemplateError, setImportTemplateError] = useState<string | null>(
     null,
   );
+  const [importingTemplate, setImportingTemplate] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
 
   useEffect(() => {
@@ -213,57 +245,95 @@ function NewSessionModalBody(
     void spec003Client
       .listSessionTemplates()
       .then((fetched) => {
-        if (cancelled || !Array.isArray(fetched) || fetched.length === 0) {
+        if (cancelled || !Array.isArray(fetched)) {
           return;
         }
-        setTemplates((prev) => {
-          const byId = new Map<string, SessionTemplateDocument>();
-          for (const existing of prev) {
-            byId.set(existing.template_id, existing);
+        setRawTemplates(fetched);
+        if (!userPickedTemplateRef.current) {
+          const first = fetched[0];
+          if (first !== undefined) {
+            setSelectedTemplateId(first.template_id);
+            setSelectedFlowId(first.config.flow_id ?? null);
+            setYoloEnabled(first.config.yolo_default);
+            setTurns(
+              mapTemplateConfigToTurnDrafts(
+                first.config,
+                agentsRef.current,
+                true,
+              ),
+            );
+          } else {
+            setSelectedTemplateId(CUSTOM_PRESET_ID);
+            setSelectedFlowId(null);
+            setYoloEnabled(false);
+            setTurns([buildCustomBlankTurnDraft()]);
           }
-          for (const doc of fetched) {
-            byId.set(doc.template_id, enrichTemplateDocument(doc, agents));
-          }
-          return Array.from(byId.values());
-        });
+        }
       })
       .catch(() => {
-        // Offline or mocked client: fall back seamlessly to registered declarative templates.
+        // Keep current templates list if daemon request fails.
       });
     return () => {
       cancelled = true;
     };
-  }, [spec003Client, agents]);
+  }, [spec003Client]);
 
   const handleSelectTemplate = (doc: SessionTemplateDocument): void => {
+    userPickedTemplateRef.current = true;
     setSelectedTemplateId(doc.template_id);
     setSelectedFlowId(doc.config.flow_id ?? null);
     setYoloEnabled(doc.config.yolo_default);
-    setTurns(mapTemplateConfigToTurnDrafts(doc.config, agents));
+    setTurns(mapTemplateConfigToTurnDrafts(doc.config, agents, hasDaemonClient));
   };
 
   const handleSelectCustom = (): void => {
+    userPickedTemplateRef.current = true;
     setSelectedTemplateId(CUSTOM_PRESET_ID);
     setSelectedFlowId(null);
     setYoloEnabled(false);
     setTurns([buildCustomBlankTurnDraft()]);
   };
 
-  const handleImportTemplate = (): void => {
-    const result =
-      defaultDefinitionRegistry.registerSessionTemplateJson(importTemplateJson);
+  const handleImportTemplate = async (): Promise<void> => {
+    if (importingTemplate) {
+      return;
+    }
+    const result = parseAndValidateSessionTemplateJson(
+      importTemplateJson,
+      agents,
+      resolvedFlows,
+    );
     if (!result.ok) {
       setImportTemplateError(result.errors.join(' '));
       return;
     }
     setImportTemplateError(null);
-    const enriched = enrichTemplateDocument(result.document, agents);
-    setTemplates((prev) => {
-      const filtered = prev.filter(
-        (item) => item.template_id !== enriched.template_id,
-      );
-      return [...filtered, enriched];
-    });
+
+    let importedDoc = result.document;
+    if (spec003Client !== undefined) {
+      setImportingTemplate(true);
+      try {
+        importedDoc = await spec003Client.importSessionTemplate(
+          result.document.config,
+        );
+      } catch (err: unknown) {
+        setImportTemplateError(
+          err instanceof Error && err.message.trim().length > 0
+            ? err.message
+            : 'Failed to import session template.',
+        );
+        return;
+      } finally {
+        setImportingTemplate(false);
+      }
+    }
+
+    const enriched = enrichTemplateDocument(importedDoc, agents, resolvedFlows);
+    setRawTemplates((prev) => [
+      ...prev.filter((item) => item.template_id !== importedDoc.template_id),
+      importedDoc,
+    ]);
+    onTemplateImported?.(importedDoc);
     handleSelectTemplate(enriched);
     setImportTemplateJson('');
     setShowImportTemplate(false);
@@ -567,8 +637,11 @@ function NewSessionModalBody(
                     <Button
                       variant="secondary"
                       size="sm"
+                      disabled={importingTemplate}
                       testId="new-session-import-template-submit"
-                      onClick={handleImportTemplate}
+                      onClick={(): void => {
+                        void handleImportTemplate();
+                      }}
                     >
                       Import template
                     </Button>

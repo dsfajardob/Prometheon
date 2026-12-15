@@ -16,7 +16,6 @@ import type {
   NodePosition,
   PluginRegistry,
   Session,
-  SessionTemplateConfigFile,
 } from '@prometheon/contracts';
 import {
   deriveEndTerminationTurnId,
@@ -793,14 +792,6 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
             new Response(JSON.stringify(sessionTemplate), { status: 200 }),
           );
         }
-        if (
-          url.endsWith(`/api/session-templates/${sessionTemplate.template_id}/config-file`) &&
-          method === 'GET'
-        ) {
-          return Promise.resolve(
-            new Response(JSON.stringify(sessionTemplate.config), { status: 200 }),
-          );
-        }
         return Promise.resolve(new Response('Not found', { status: 404 }));
       },
     );
@@ -821,11 +812,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
     expect(offlineTemplates).toHaveLength(3);
     const importedTpl = await spec003Client.importSessionTemplate(sessionTemplate.config);
     expect(importedTpl.template_id).toBe(sessionTemplate.template_id);
-    const exportedTpl: SessionTemplateConfigFile = await spec003Client.exportSessionTemplate(
-      sessionTemplate.template_id,
-    );
-    expect(exportedTpl.template_id).toBe(sessionTemplate.template_id);
-    expect(calls.length).toBe(7);
+    expect(calls.length).toBe(6);
   });
 });
 

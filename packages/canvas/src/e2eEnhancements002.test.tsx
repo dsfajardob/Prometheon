@@ -670,15 +670,6 @@ function createE2EClientsBundle(): E2EClientsBundle {
       sessionTemplates.push(parsed.document);
       return parsed.document;
     },
-    exportSessionTemplate: async (
-      id: string,
-    ): Promise<SessionTemplateConfigFile> => {
-      const found = sessionTemplates.find((tpl) => tpl.template_id === id);
-      if (found === undefined) {
-        throw new Error(`Template "${id}" not found`);
-      }
-      return found.config;
-    },
     listAttention: async (): Promise<AttentionItem[]> => [],
   };
 
@@ -1702,11 +1693,13 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
       within(sessionModal).getByTestId('new-session-import-template-submit'),
     );
 
-    expect(
-      within(sessionModal).getByTestId(
-        'new-session-template-kanban-tpl_session_custom_backlog',
-      ).textContent,
-    ).toContain('Kanban Board');
+    await waitFor(() => {
+      expect(
+        within(sessionModal).getByTestId(
+          'new-session-template-kanban-tpl_session_custom_backlog',
+        ).textContent,
+      ).toContain('Kanban Board');
+    });
 
     fireEvent.change(within(sessionModal).getByTestId('new-session-project'), {
       target: { value: 'prj_e2e_factory' },
