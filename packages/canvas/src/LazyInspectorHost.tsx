@@ -7,12 +7,13 @@ import {
   useState,
 } from 'react';
 import type { ComponentType, LazyExoticComponent, ReactElement } from 'react';
-import { describeNodeAgent, getNodeKindTag } from '@prometheon/contracts';
+import { describeNodeAgent } from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowEdge,
   FlowGraph,
   FlowNode,
+  FlowTurnDef,
   InspectorPanelProps,
   InspectorPlugin,
   NodeId,
@@ -28,6 +29,7 @@ import {
   useRunTelemetryStore,
 } from '@prometheon/domain';
 import { NodeReplacementPanel } from '@prometheon/inspectors';
+import { FlowStepsProvider } from '@prometheon/nodes';
 import { Button, DrawerShell, toast } from '@prometheon/ui';
 import {
   ArrowLeftRight,
@@ -178,6 +180,13 @@ export function LazyInspectorHost(
 
   const nodeTurnId = node.ui_meta?.turn_id ?? null;
   const graphTurns = resolvedGraph.ui_meta?.turns;
+  const orderedSteps = useMemo<readonly FlowTurnDef[]>(
+    () =>
+      [...(graphTurns ?? [])].sort(
+        (left, right) => left.order_index - right.order_index,
+      ),
+    [graphTurns],
+  );
   const currentTurnTitle = useMemo<string | null>(() => {
     if (nodeTurnId === null) {
       return null;
@@ -224,7 +233,6 @@ export function LazyInspectorHost(
         ? 'replace'
         : 'inspect';
 
-  const nodeKindTag = getNodeKindTag(node.kind);
   const resolvedNodeTitle =
     'Agent' in node.kind || 'Harness' in node.kind
       ? describeNodeAgent(node, resolvedRosterAgents).title
@@ -371,7 +379,6 @@ export function LazyInspectorHost(
         {effectiveMode === 'replace' && isReplaceableNode ? (
           <DrawerShell
             title={`Replace · ${resolvedNodeTitle}`}
-            subtitle={`${nodeKindTag} · ${node.id}`}
             onClose={onClose}
             testId="node-replace-drawer"
           >
@@ -388,15 +395,16 @@ export function LazyInspectorHost(
         ) : effectiveMode === 'config' && ConfigEditor !== undefined ? (
           <DrawerShell
             title={`Configure · ${resolvedNodeTitle}`}
-            subtitle={`${nodeKindTag} · ${node.id}`}
             onClose={onClose}
             testId="node-config-drawer"
           >
-            <ConfigEditor
-              node={node}
-              onChange={onUpdateNode}
-              rosterAgents={resolvedRosterAgents}
-            />
+            <FlowStepsProvider steps={orderedSteps}>
+              <ConfigEditor
+                node={node}
+                onChange={onUpdateNode}
+                rosterAgents={resolvedRosterAgents}
+              />
+            </FlowStepsProvider>
           </DrawerShell>
         ) : activeInspector !== undefined ? (
           <Suspense
@@ -423,7 +431,6 @@ export function LazyInspectorHost(
         ) : (
           <DrawerShell
             title={resolvedNodeTitle}
-            subtitle={`${nodeKindTag} · ${node.id}`}
             onClose={onClose}
             testId="node-inspector-empty"
           >

@@ -562,6 +562,7 @@ export function DedicatedFlowGraphView(
                 selectedStepId={selectedStepId}
                 activeRoundFilter={effectiveRoundFilter}
                 hideTalkLines={hideTalkLines}
+                inspectorOpen={inspectableNode !== null}
                 onChangeEdgeMode={onChangeEdgeMode}
                 onChangeEdgeInteraction={onChangeEdgeInteraction}
                 onToggleHideTalkLines={onToggleHideTalkLines}

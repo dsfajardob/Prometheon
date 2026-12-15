@@ -1080,26 +1080,12 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               Loading projects…
             </p>
           ) : sortedProjects.length === 0 ? (
-            <div
+            <p
               data-testid="projects-empty-state"
-              className="flex flex-wrap items-center gap-x-3 gap-y-2"
+              className="text-[13px] text-muted-foreground"
             >
-              <p className="text-[13px] text-muted-foreground">
-                No projects yet. Pick a local folder to start one.
-              </p>
-              <Button
-                variant="secondary"
-                size="sm"
-                testId="empty-browse-project-button"
-                onClick={(): void => {
-                  setShowNewProjectForm(true);
-                  setIsFolderPickerOpen(true);
-                }}
-              >
-                <FolderOpen aria-hidden="true" />
-                <span>Browse folders</span>
-              </Button>
-            </div>
+              No projects yet. Pick a local folder to start one.
+            </p>
           ) : (
             <div
               data-testid="projects-list"

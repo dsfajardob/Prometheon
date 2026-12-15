@@ -141,7 +141,6 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   const {
     savedFlows,
     activeFlowId,
-    flowNodeCount,
     onSelectFlow,
     onCreateNewFlowForProject,
     onApplyProjectRepo,
@@ -156,6 +155,13 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
     (state) => state.sidebarCollapsed,
   );
   const projects = useNavigationStore((state) => state.projects);
+  const visibleProjects = useMemo(
+    () =>
+      projects.filter(
+        (project) => !(project.isDefault && project.repoPath.trim() === '.'),
+      ),
+    [projects],
+  );
   const activeProjectId = useNavigationStore((state) => state.activeProjectId);
 
   const workspaceProjects = useProjectStore((state) => state.projects);
@@ -221,11 +227,11 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   const [formError, setFormError] = useState<string | null>(null);
 
   const normalizedQuery =
-    projects.length > 1 ? searchQuery.trim().toLowerCase() : '';
+    visibleProjects.length > 1 ? searchQuery.trim().toLowerCase() : '';
   const filteredProjects =
     normalizedQuery.length === 0
-      ? projects
-      : projects.filter(
+      ? visibleProjects
+      : visibleProjects.filter(
           (project) =>
             project.name.toLowerCase().includes(normalizedQuery) ||
             project.repoPath.toLowerCase().includes(normalizedQuery) ||
@@ -406,18 +412,6 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
               ) : null}
               {page === 'watch' ? (
                 <WatchLiveIndicator compact={sidebarCollapsed} />
-              ) : null}
-              {page === 'flows' && !sidebarCollapsed ? (
-                <span
-                  data-testid="nav-flows-node-count"
-                  className={
-                    isActive
-                      ? 'ml-auto text-[11px] leading-none tabular-nums text-muted-foreground'
-                      : 'ml-auto text-[11px] leading-none tabular-nums text-muted-foreground/70'
-                  }
-                >
-                  {String(flowNodeCount)}
-                </span>
               ) : null}
             </button>
           );
@@ -625,7 +619,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
               </button>
             </div>
 
-            {projects.length > 1 ? (
+            {visibleProjects.length > 1 ? (
               <div className="shrink-0 px-2.5 pb-2">
                 <div className="relative flex items-center">
                   <Search
@@ -764,7 +758,14 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
             ) : null}
 
             <div className="prometheon-sidebar-scroll min-h-0 flex-1 space-y-px overflow-y-auto px-2 pb-3">
-              {filteredProjects.length === 0 ? (
+              {visibleProjects.length === 0 ? (
+                <p
+                  data-testid="sidebar-projects-empty"
+                  className="px-2.5 py-1.5 text-[11px] text-muted-foreground"
+                >
+                  No projects yet.
+                </p>
+              ) : filteredProjects.length === 0 ? (
                 <p className="px-2 py-3 text-center text-[11px] text-muted-foreground">
                   No projects match "{searchQuery.trim()}"
                 </p>
@@ -816,12 +817,15 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                           <div className="truncate text-[13px] font-medium text-sidebar-foreground">
                             {project.name}
                           </div>
-                          <div
-                            title={project.repoPath}
-                            className="truncate font-mono text-[10px] text-muted-foreground/70"
-                          >
-                            {project.repoPath}
-                          </div>
+                          {project.repoPath.trim().length > 0 &&
+                          project.repoPath.trim() !== '.' ? (
+                            <div
+                              title={project.repoPath}
+                              className="truncate font-mono text-[10px] text-muted-foreground/70"
+                            >
+                              {project.repoPath}
+                            </div>
+                          ) : null}
                         </div>
                       </button>
 

@@ -720,7 +720,7 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     ).toBe('Cards');
     expect(
       screen.getByTestId(`agent-backing-class-badge-${pmAgent.id}`).textContent,
-    ).toBe('Class');
+    ).toBe('Harness');
     expect(
       screen.getByTestId(`agent-raw-cli-badge-${pmAgent.id}`).textContent,
     ).toBe('Raw CLI');

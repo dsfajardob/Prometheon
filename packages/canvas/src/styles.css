@@ -444,8 +444,15 @@ body {
   border: none !important;
   padding: 0 !important;
   box-shadow: none !important;
-  width: auto !important;
   border-radius: 0 !important;
+}
+
+.react-flow__node-prometheon-node,
+.react-flow__node-prometheon-turn-group,
+.react-flow__node-graph-turn,
+.react-flow__node-graph-gate,
+.react-flow__node-graph-terminal {
+  width: auto !important;
 }
 
 .react-flow__node-prometheon-node:focus,

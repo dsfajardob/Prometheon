@@ -155,26 +155,20 @@ function RunControlsTelemetry(props: RunControlsTelemetryProps): ReactElement {
   );
 }
 
-const QUIET_SELECT_CLASS =
-  'h-8 max-w-[180px] cursor-pointer rounded-md border border-transparent bg-transparent px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none disabled:opacity-50';
-
 export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
   const {
     edgeMode,
     edgeInteraction = 'OutputHandoff',
     showCatalog = true,
     showBottomRow = true,
-    savedFlows,
     isSaving,
     isStartingRun,
     isCancellingRun,
-    isLoadingFlow,
     onBackToFlows,
     onOpenConfigModal,
     onChangeEdgeMode,
     onChangeEdgeInteraction,
     onToggleCatalog,
-    onSelectSavedFlow,
     onRefreshSavedFlows,
     onAddNodeKind,
     onSave,
@@ -183,7 +177,6 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
     runFolderAction,
   } = props;
 
-  const flowId = useFlowGraphStore((state) => state.flowId);
   const name = useFlowGraphStore((state) => state.name);
   const description = useFlowGraphStore((state) => state.description);
   const nodeCount = useFlowGraphStore((state) => state.nodes.length);
@@ -195,9 +188,6 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
   const setMetadata = useFlowGraphStore((state) => state.setMetadata);
 
   const hasValidationErrors = validationErrorCount > 0;
-  const savedFlowSelectValue = savedFlows.some((flow) => flow.id === flowId)
-    ? flowId
-    : '';
 
   const validationLabel =
     validationErrorCount === 0
@@ -253,31 +243,6 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
               Unsaved
             </Badge>
           ) : null}
-
-          <select
-            aria-label="Saved flows"
-            data-testid="toolbar-saved-flows"
-            disabled={isLoadingFlow}
-            value={savedFlowSelectValue}
-            onChange={(event): void => {
-              const selectedId = event.target.value;
-              if (selectedId.length > 0) {
-                onSelectSavedFlow(selectedId);
-              }
-            }}
-            className={QUIET_SELECT_CLASS}
-          >
-            <option value="">
-              {savedFlows.length === 0
-                ? 'Saved flows (0)'
-                : `Saved flows (${String(savedFlows.length)})`}
-            </option>
-            {savedFlows.map((summary) => (
-              <option key={summary.id} value={summary.id}>
-                {summary.name}
-              </option>
-            ))}
-          </select>
 
           {onToggleCatalog !== undefined ? (
             <Button

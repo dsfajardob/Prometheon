@@ -51,27 +51,27 @@ function getToneStyles(tone: TurnGroupTone): ToneStyles {
       };
     case 'violet':
       return {
-        surfaceClass: 'bg-status-accent/6 border-status-accent/25',
+        surfaceClass: 'bg-primary/5 border-primary/20',
         checkClass: 'text-status-success',
-        dotClass: 'text-status-accent',
+        dotClass: 'text-primary',
       };
     case 'emerald':
       return {
-        surfaceClass: 'bg-status-success/6 border-status-success/25',
+        surfaceClass: 'bg-secondary/75 border-border-strong/60',
         checkClass: 'text-status-success',
-        dotClass: 'text-status-success',
+        dotClass: 'text-muted-foreground',
       };
     case 'amber':
       return {
-        surfaceClass: 'bg-status-warning/6 border-status-warning/25',
+        surfaceClass: 'bg-primary/8 border-primary/25',
         checkClass: 'text-status-success',
-        dotClass: 'text-status-warning',
+        dotClass: 'text-primary',
       };
     case 'sky':
       return {
-        surfaceClass: 'bg-status-running/6 border-status-running/25',
+        surfaceClass: 'bg-secondary/45 border-border',
         checkClass: 'text-status-success',
-        dotClass: 'text-status-running',
+        dotClass: 'text-muted-foreground',
       };
     default:
       return tone satisfies never;
@@ -229,7 +229,7 @@ export function TurnGroupContainer(
         height: `${String(height)}px`,
       }}
       className={joinClassNames(
-        'pointer-events-none select-none flex flex-col justify-between rounded-2xl border px-3.5 py-2.5 backdrop-blur-xs transition-[border-color,box-shadow,background-color]',
+        'pointer-events-none select-none flex flex-col justify-between rounded-2xl border px-3.5 pt-2.5 pb-2 backdrop-blur-xs transition-[border-color,box-shadow,background-color]',
         getContainerSurfaceClass(
           toneStyles,
           isCompleted,

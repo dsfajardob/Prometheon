@@ -81,7 +81,7 @@ function formatAgentOptionLabel(
     details.push(`incompatible — requires ${requiredOutput}`);
   }
   if (cliMissing) {
-    details.push('CLI Missing');
+    details.push('Not installed');
   }
 
   return `${agent.name} (${details.join(' · ')})`;
@@ -163,7 +163,7 @@ export function BaseFlowSlotNode(
       key: 'local-cli-missing',
       severity: 'warning',
       message:
-        'Assigned agent CLI is not installed on this host (CLI Missing).',
+        'Assigned agent CLI is not installed on this host (Not installed).',
     });
   }
 

@@ -1218,11 +1218,11 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       <section
         data-testid="agents-tab"
         data-scope={isProjectContext ? 'project' : 'global'}
-        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
       >
         <div
           data-testid="agent-profile-drawer"
-          className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto bg-background"
+          className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto"
         >
           <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-3 px-6 pt-6">
             <nav
@@ -1432,7 +1432,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     <section
       data-testid="agents-tab"
       data-scope={isProjectContext ? 'project' : 'global'}
-      className="flex min-h-0 flex-1 overflow-hidden bg-background text-foreground"
+      className="flex min-h-0 flex-1 overflow-hidden text-foreground"
     >
       <div className="prometheon-sidebar-scroll min-w-0 flex-1 overflow-y-auto">
         <PageContainer width="wide" className="gap-6">
@@ -1503,7 +1503,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     <span {...(onOpenHarness !== undefined ? { className: 'underline-offset-4 group-hover:underline' } : {})}>{entry.displayName}</span>
                     {versionText !== null ? (
                       <span className="font-mono text-xs text-muted-foreground">{versionText}</span>
-                    ) : !entry.installed ? <span>Uninstalled</span> : null}
+                    ) : !entry.installed ? <span>Not installed</span> : null}
                   </>
                 );
                 const base = `inline-flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-xs ${entry.installed ? 'text-foreground' : 'text-muted-foreground'}`;
@@ -1528,12 +1528,12 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
               })}
               <Button
                 variant="ghost"
-                size="xs"
+                size="icon-sm"
                 disabled={isRefreshing}
                 onClick={(): void => {
                   void runRefreshProviders();
                 }}
-                ariaLabel="Refresh CLIs"
+                ariaLabel={isRefreshing ? 'Refreshing CLIs' : 'Refresh CLIs'}
                 title="Re-detect installed host CLIs"
                 testId="refresh-clis-button"
               >
@@ -1543,7 +1543,6 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   }
                   aria-hidden="true"
                 />
-                <span>{isRefreshing ? 'Refreshing...' : 'Refresh'}</span>
               </Button>
             </div>
 

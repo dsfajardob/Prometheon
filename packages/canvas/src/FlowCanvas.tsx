@@ -28,6 +28,8 @@ import type {
   PluginRegistry,
 } from '@prometheon/contracts';
 import {
+  LOOP_PACKAGE_MIN_HEIGHT,
+  LOOP_PACKAGE_MIN_WIDTH,
   deriveEndTerminationTurnId,
   detectLoopExecutionGroups,
   formatFlowStepOutputBadge,
@@ -68,6 +70,7 @@ import {
 import {
   Background,
   BackgroundVariant,
+  BaseEdge,
   Controls,
   Handle,
   MarkerType,
@@ -80,6 +83,8 @@ import type {
   BuiltInEdge,
   Connection,
   Edge,
+  EdgeProps,
+  EdgeTypes,
   Node,
   NodeProps,
   NodeTypes,
@@ -290,6 +295,7 @@ export interface FlowCanvasProps {
   readonly selectedStepId?: string | null | undefined;
   readonly activeRoundFilter?: string | null | undefined;
   readonly hideTalkLines?: boolean | undefined;
+  readonly inspectorOpen?: boolean | undefined;
   readonly paletteAgents?: readonly AgentProfile[] | undefined;
   readonly onChangeTurnFilter?: ((turnId: string | null) => void) | undefined;
   readonly onSelectStep?: ((turnId: string | null) => void) | undefined;
@@ -588,6 +594,8 @@ function AgentDataInputsFooter(
     </button>
   );
 
+  const inputNamesTooltip = inputs.map((entry) => entry.label).join(', ');
+
   return (
     <div
       data-testid={`node-data-in-bar-${nodeId}`}
@@ -599,7 +607,7 @@ function AgentDataInputsFooter(
       }}
       className="flex h-[16px] min-w-0 items-center gap-0.5"
     >
-      {inputs.length > 0 ? (
+      {inputs.length > 0 && !compact ? (
         <div className="flex min-w-0 items-center gap-0.5 overflow-hidden">
           <ArrowDownRight
             className="h-2.5 w-2.5 shrink-0 text-status-running/80"
@@ -642,13 +650,7 @@ function AgentDataInputsFooter(
                   }}
                   className={cn(
                     'inline-flex h-[15px] min-w-0 cursor-pointer items-center truncate rounded px-0.5 font-mono text-[9.5px] leading-none text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
-                    compact
-                      ? visibleInputs.length === 1
-                        ? 'max-w-[92px]'
-                        : 'max-w-[44px]'
-                      : visibleInputs.length === 1
-                        ? 'max-w-[144px]'
-                        : 'max-w-[70px]',
+                    visibleInputs.length === 1 ? 'max-w-[144px]' : 'max-w-[70px]',
                   )}
                 >
                   <span className="min-w-0 truncate">{displayLabel}</span>
@@ -670,8 +672,8 @@ function AgentDataInputsFooter(
           testId={`node-data-in-trigger-${nodeId}`}
           ariaLabel={`Configure data inputs for ${nodeLabel}`}
           className={
-            inputs.length === 0
-              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-foreground'
+            inputs.length === 0 || compact
+              ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground hover:!bg-accent hover:text-foreground'
               : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-foreground'
           }
         >
@@ -683,6 +685,8 @@ function AgentDataInputsFooter(
               />
               <span>inputs</span>
             </>
+          ) : compact ? (
+            <span title={`Data inputs: ${inputNamesTooltip}`}>{`⇥ ${String(inputs.length)}`}</span>
           ) : overflowCount > 0 ? (
             <span>{`+${String(overflowCount)}`}</span>
           ) : (
@@ -1036,6 +1040,10 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
 
   const visiblePartners = partners.slice(0, 2);
   const overflowCount = Math.max(0, partners.length - visiblePartners.length);
+  const hasHighlightedPartner = partners.some((partner) => partner.highlighted);
+  const partnerNamesTooltip = partners
+    .map((partner) => partner.agentName)
+    .join(', ');
 
   return (
     <div
@@ -1048,7 +1056,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
       }}
       className="flex h-[16px] min-w-0 items-center gap-0.5"
     >
-      {partners.length > 0 ? (
+      {partners.length > 0 && !compact ? (
         <div className="flex min-w-0 items-center gap-0.5 overflow-hidden">
           <MessageCircle
             className="h-2.5 w-2.5 shrink-0 text-status-accent/80"
@@ -1087,13 +1095,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
                 }}
                 className={cn(
                   'inline-flex h-[15px] min-w-0 cursor-pointer items-center truncate rounded px-0.5 text-[9.5px] leading-none transition-colors',
-                  compact
-                    ? visiblePartners.length === 1
-                      ? 'max-w-[54px]'
-                      : 'max-w-[30px]'
-                    : visiblePartners.length === 1
-                      ? 'max-w-[116px]'
-                      : 'max-w-[58px]',
+                  visiblePartners.length === 1 ? 'max-w-[116px]' : 'max-w-[58px]',
                   partner.highlighted
                     ? 'bg-status-accent/15 font-medium text-status-accent ring-1 ring-status-accent/55'
                     : 'text-status-accent/90 hover:bg-status-accent/12 hover:text-status-accent',
@@ -1119,7 +1121,14 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           className={
             partners.length === 0
               ? '!border-0 !bg-transparent !shadow-none h-[15px] gap-0.5 rounded px-1 font-mono text-[9.5px] font-normal leading-none text-muted-foreground hover:!bg-accent hover:text-status-accent'
-              : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-status-accent'
+              : compact
+                ? cn(
+                    '!border-0 !shadow-none h-[15px] gap-0.5 rounded px-1 text-[9.5px] font-normal leading-none tabular-nums',
+                    hasHighlightedPartner
+                      ? '!bg-status-accent/15 font-medium text-status-accent ring-1 ring-status-accent/55'
+                      : '!bg-transparent text-status-accent/90 hover:!bg-status-accent/12 hover:text-status-accent',
+                  )
+                : '!border-0 !bg-transparent !shadow-none h-[15px] rounded px-0.5 font-mono text-[9.5px] font-normal leading-none tabular-nums text-muted-foreground/80 hover:!bg-accent hover:text-status-accent'
           }
         >
           {partners.length === 0 ? (
@@ -1130,6 +1139,8 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
               />
               <span>talk</span>
             </>
+          ) : compact ? (
+            <span title={`Can talk to: ${partnerNamesTooltip}`}>{`Talks to ${String(partners.length)}`}</span>
           ) : overflowCount > 0 ? (
             <span>{`+${String(overflowCount)}`}</span>
           ) : (
@@ -1349,6 +1360,8 @@ const PrometheonLoopPackageNode: ComponentType<
       selected={selected}
       runtime={runtime}
       packagedStepCount={data.packagedStepCount}
+      minWidth={LOOP_PACKAGE_MIN_WIDTH}
+      minHeight={LOOP_PACKAGE_MIN_HEIGHT}
       onAddStepInsideLoop={data.onAddStepInsideLoop}
     />
   );
@@ -1417,7 +1430,13 @@ function StepOutputEditorPopover(
           <span className="font-sans text-[9.5px] font-normal text-muted-foreground">
             Out:
           </span>
-          <span className="max-w-[140px] truncate">{badgeText}</span>
+          <span
+            title={badgeText}
+            className="inline-flex max-w-[164px] min-w-0 items-center"
+          >
+            <span className="min-w-0 truncate">{resolvedOutput.name}</span>
+            <span className="shrink-0 whitespace-nowrap">{` · ${resolvedOutput.kind}`}</span>
+          </span>
           <span aria-hidden="true" className="text-muted-foreground">
             →
           </span>
@@ -1728,6 +1747,47 @@ const PrometheonVisualLoopRouterNode: ComponentType<
     </div>
   );
 });
+
+const PrometheonLoopBackEdge: ComponentType<EdgeProps> = memo(
+  function PrometheonLoopBackEdgeInner(props: EdgeProps): ReactElement {
+    const { sourceX, sourceY, targetX, targetY, style, markerEnd, data } = props;
+    const rawRailY =
+      typeof data === 'object' &&
+      data !== null &&
+      'returnRailY' in data &&
+      typeof data['returnRailY'] === 'number'
+        ? data['returnRailY']
+        : undefined;
+    const railY = Math.max(
+      sourceY + 18,
+      targetY + 18,
+      rawRailY ?? Math.max(sourceY, targetY) + 72,
+    );
+    const rightX = sourceX + 14;
+    const radius = 8;
+    const path = [
+      `M ${String(sourceX)} ${String(sourceY)}`,
+      `L ${String(rightX - radius)} ${String(sourceY)}`,
+      `Q ${String(rightX)} ${String(sourceY)} ${String(rightX)} ${String(sourceY + radius)}`,
+      `L ${String(rightX)} ${String(railY - radius)}`,
+      `Q ${String(rightX)} ${String(railY)} ${String(rightX - radius)} ${String(railY)}`,
+      `L ${String(targetX + radius)} ${String(railY)}`,
+      `Q ${String(targetX)} ${String(railY)} ${String(targetX)} ${String(railY - radius)}`,
+      `L ${String(targetX)} ${String(targetY)}`,
+    ].join(' ');
+    return (
+      <BaseEdge
+        path={path}
+        {...(style !== undefined ? { style } : {})}
+        {...(markerEnd !== undefined ? { markerEnd } : {})}
+      />
+    );
+  },
+);
+
+const EDGE_TYPES: EdgeTypes = {
+  'prometheon-loop-back': PrometheonLoopBackEdge,
+};
 
 const NODE_TYPES: NodeTypes = {
   'prometheon-node': PrometheonCanvasNode,
@@ -2086,7 +2146,10 @@ function getMiniMapNodeColor(node: Node): string {
     return 'var(--secondary)';
   }
   if (node.id.startsWith(VISUAL_LOOP_ROUTER_PREFIX)) {
-    return 'var(--edge-internal)';
+    return 'var(--edge-default)';
+  }
+  if (node.selected === true) {
+    return 'var(--primary)';
   }
   const flowNode = useFlowGraphStore
     .getState()
@@ -2097,16 +2160,13 @@ function getMiniMapNodeColor(node: Node): string {
   const kindTag = getNodeKindTag(flowNode.kind);
   switch (kindTag) {
     case 'Start':
-      return 'var(--muted-foreground)';
     case 'End':
-      return 'var(--status-success)';
+      return 'var(--muted-foreground)';
     case 'Input':
-      return 'var(--status-running)';
     case 'Agent':
-      return 'var(--primary)';
+      return 'var(--edge-internal)';
     case 'LoopController':
-      // A loop package is a container: keep it a soft wash so the agents inside read.
-      return 'color-mix(in oklab, var(--status-warning) 32%, transparent)';
+      return 'color-mix(in oklab, var(--muted-foreground) 18%, transparent)';
     default:
       return kindTag satisfies never;
   }
@@ -3609,7 +3669,7 @@ function buildMacroSpineEdges(params: {
         : undefined;
     let payloadLabel: string | undefined;
     if (currStepOutput !== undefined) {
-      payloadLabel = formatFlowStepOutputBadge(currStepOutput);
+      payloadLabel = currStepOutput.kind;
     } else if (curr.blockKind !== 'inputs') {
       const crossingPayloadKinds: string[] = [];
       for (const edge of edges) {
@@ -4223,12 +4283,21 @@ export function buildFlowCanvasTopology(
         visualRouterLoopIds.has(edge.target_node)
       ) {
         const stroke = 'var(--status-warning)';
+        const targetGroup = loopGroupByControllerId.get(edge.target_node);
+        const returnRailY =
+          targetGroup !== undefined
+            ? targetGroup.bounds.y + targetGroup.bounds.height - 10
+            : undefined;
         return {
           ...base,
           target: `${VISUAL_LOOP_ROUTER_PREFIX}${edge.target_node}`,
           targetHandle: 'router-feedback',
-          type: 'smoothstep',
+          type: 'prometheon-loop-back',
           animated: false,
+          data: {
+            ...(base.data ?? {}),
+            ...(returnRailY !== undefined ? { returnRailY } : {}),
+          },
           style: {
             stroke,
             strokeOpacity: isSelected ? 1 : 0.5,
@@ -4353,6 +4422,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
     selectedStepId,
     activeRoundFilter,
     hideTalkLines = false,
+    inspectorOpen = false,
     paletteAgents,
     onChangeTurnFilter,
     onSelectStep,
@@ -6790,7 +6860,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
       ) : null}
 
       {/* Floating Selected Node Quick-Actions Bar */}
-      {selectedFlowNode !== null &&
+      {!inspectorOpen &&
+      selectedFlowNode !== null &&
       selectedEdge === null &&
       !('Start' in selectedFlowNode.kind) &&
       !('End' in selectedFlowNode.kind) ? (
@@ -6942,6 +7013,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         nodes={rfNodes}
         edges={rfEdges}
         nodeTypes={NODE_TYPES}
+        edgeTypes={EDGE_TYPES}
         onInit={handleInitInstance}
         onMove={handleViewportMove}
         onNodesChange={onNodesChange}
@@ -6991,6 +7063,7 @@ export function FlowCanvas(props: FlowCanvasProps): ReactElement {
         selectedStepId={props.selectedStepId}
         activeRoundFilter={props.activeRoundFilter}
         hideTalkLines={props.hideTalkLines}
+        inspectorOpen={props.inspectorOpen}
         paletteAgents={props.paletteAgents}
         onChangeTurnFilter={props.onChangeTurnFilter}
         onSelectStep={props.onSelectStep}

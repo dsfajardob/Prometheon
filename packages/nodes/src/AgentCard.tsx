@@ -323,7 +323,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     capabilityPills.push(
       <Badge key="cli-missing" tone="warning" testId="cli-missing-badge">
         <TriangleAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
-        <span>CLI Missing</span>
+        <span>Not installed</span>
       </Badge>,
     );
   }
@@ -363,10 +363,9 @@ export function AgentCard(props: AgentCardProps): ReactElement {
         title="Can run shell commands"
         className={joinClassNames(
           QUIET_PILL_CLASS,
-          'bg-status-warning/14 text-status-warning',
+          'bg-secondary text-muted-foreground',
         )}
       >
-        <TriangleAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
         <span>shell</span>
       </span>,
     );
@@ -586,9 +585,9 @@ export function AgentCard(props: AgentCardProps): ReactElement {
                 <MetaSeparator />
                 <span
                   data-testid={`agent-backing-class-badge-${agent.id}`}
-                  title={uiMeta?.harness_class ?? 'Direct CLI harness class'}
+                  title={uiMeta?.harness_class ?? 'Direct CLI harness'}
                 >
-                  Class
+                  Harness
                 </span>
               </>
             ) : null}

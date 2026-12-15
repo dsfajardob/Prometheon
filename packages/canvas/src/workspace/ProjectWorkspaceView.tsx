@@ -274,7 +274,7 @@ export function ProjectWorkspaceView(
       data-testid="project-workspace-view"
       data-project-id={project.id}
       data-active-tab={activeTab}
-      className="flex h-full min-h-0 flex-1 flex-col bg-background text-foreground"
+      className="flex h-full min-h-0 flex-1 flex-col text-foreground"
     >
       {/* Project Header Bar */}
       <header

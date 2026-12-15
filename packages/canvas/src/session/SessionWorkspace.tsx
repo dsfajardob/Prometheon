@@ -368,7 +368,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   return (
     <div
       data-testid="session-workspace"
-      className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background text-foreground"
+      className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto text-foreground"
     >
       {/* Row 1: Session header */}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 pt-3 pb-1">
@@ -677,7 +677,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       </nav>
 
       {/* Active View Panel */}
-      <main className="flex-1 bg-background">
+      <main className="flex-1">
         {activeView === undefined ? null : (
           <Suspense fallback={<SessionViewFallback />}>
             <SessionViewSlot

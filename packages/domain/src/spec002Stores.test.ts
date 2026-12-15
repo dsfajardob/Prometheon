@@ -329,6 +329,71 @@ describe('Spec002ApiClient', () => {
     ]);
   });
 
+  it('parses daemon {code, message, validation_errors} error bodies without falling back to raw JSON', async () => {
+    const responses: readonly { readonly status: number; readonly body: string }[] = [
+      {
+        status: 403,
+        body: JSON.stringify({
+          code: 'ORIGIN_FORBIDDEN',
+          message: 'Origin is not allowed for this local daemon',
+          validation_errors: [],
+        }),
+      },
+      {
+        status: 422,
+        body: JSON.stringify({
+          code: 'VALIDATION_FAILED',
+          message: 'Flow validation failed with 1 error(s)',
+          validation_errors: [
+            { UnknownAgent: { node_id: 'agent-1', agent_id: 'agt_missing' } },
+          ],
+        }),
+      },
+    ];
+    let callIndex = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>(async () => {
+        const next = responses[callIndex];
+        callIndex += 1;
+        return new Response(next?.body ?? '{}', {
+          status: next?.status ?? 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      }),
+    );
+
+    const client = createSpec002ApiClient('http://127.0.0.1:4321');
+    let firstErr: unknown = null;
+    try {
+      await client.getProviders(true);
+    } catch (err: unknown) {
+      firstErr = err;
+    }
+    expect(firstErr).toBeInstanceOf(Spec002ApiError);
+    if (firstErr instanceof Spec002ApiError) {
+      expect(firstErr.status).toBe(403);
+      expect(firstErr.detail).toBe('Origin is not allowed for this local daemon');
+      expect(firstErr.detail).not.toContain('ORIGIN_FORBIDDEN');
+      expect(firstErr.fields).toEqual([]);
+    }
+
+    let secondErr: unknown = null;
+    try {
+      await client.getProviders(true);
+    } catch (err: unknown) {
+      secondErr = err;
+    }
+    expect(secondErr).toBeInstanceOf(Spec002ApiError);
+    if (secondErr instanceof Spec002ApiError) {
+      expect(secondErr.status).toBe(422);
+      expect(secondErr.detail).toBe('Flow validation failed with 1 error(s)');
+      expect(secondErr.fields).toHaveLength(1);
+      expect(secondErr.fields[0]?.field).toBe('UnknownAgent');
+      expect(secondErr.fields[0]?.code).toBe('VALIDATION_FAILED');
+    }
+  });
+
   it('exercises project, spec, base-flow, run, and agent REST routes with runtime validation', async () => {
     const project = makeProject();
     const specDetail = makeSpecDetail({}, 1);

@@ -34,6 +34,8 @@ export interface LoopPackageContainerProps {
   readonly selected: boolean;
   readonly runtime: NodeRuntimeState | undefined;
   readonly packagedStepCount?: number;
+  readonly minWidth?: number | undefined;
+  readonly minHeight?: number | undefined;
   readonly onAddStepInsideLoop?: (loopNodeId: NodeId) => void;
 }
 
@@ -205,8 +207,15 @@ function getLoopStatusDotClass(
 export function LoopPackageContainer(
   props: LoopPackageContainerProps,
 ): ReactElement {
-  const { node, selected, runtime, packagedStepCount, onAddStepInsideLoop } =
-    props;
+  const {
+    node,
+    selected,
+    runtime,
+    packagedStepCount,
+    minWidth,
+    minHeight,
+    onAddStepInsideLoop,
+  } = props;
 
   const resolvedPorts =
     node.inputs.length === 0 && node.outputs.length === 0
@@ -295,20 +304,29 @@ export function LoopPackageContainer(
   const tokenBudgetText =
     policy !== null ? formatTokenBudgetSummary(policy) : 'Unlimited tokens';
 
+  const containerMinStyle =
+    minWidth !== undefined || minHeight !== undefined
+      ? {
+          ...(minWidth !== undefined ? { minWidth } : {}),
+          ...(minHeight !== undefined ? { minHeight } : {}),
+        }
+      : undefined;
+
   return (
     <div
       data-node-id={node.id}
       data-selected={selected ? 'true' : 'false'}
       data-testid={`node-card-${node.id}`}
+      style={containerMinStyle}
       className={joinClassNames(
-        'prometheon-node-card group/loop relative flex h-full w-full min-h-[300px] min-w-[460px] flex-col rounded-xl border border-dashed bg-card/95 text-card-foreground transition-[border-color,box-shadow,background-color]',
+        'prometheon-node-card group/loop relative flex h-full w-full flex-col rounded-xl border border-dashed bg-card/55 text-card-foreground transition-[border-color,box-shadow,background-color]',
         borderClass,
       )}
     >
       <NodeResizer
         isVisible={selected}
-        minWidth={460}
-        minHeight={300}
+        {...(minWidth !== undefined ? { minWidth } : {})}
+        {...(minHeight !== undefined ? { minHeight } : {})}
         color="var(--border-strong)"
         handleClassName="!h-2 !w-2 !rounded-sm !border-border-strong !bg-card"
         lineClassName="!border-border-strong/60"
@@ -493,11 +511,11 @@ export function LoopPackageContainer(
         </div>
       </header>
 
-      {/* Recessed Inner Execution Well & Accessible 14px Port Handle Rails */}
-      <div className="relative flex min-h-[200px] flex-1">
+      {/* Inner Execution Well & Accessible 14px Port Handle Rails */}
+      <div className="relative flex min-h-0 flex-1">
         <div
           data-testid={`loop-package-grid-${node.id}`}
-          className="relative flex-1 overflow-hidden rounded-b-xl bg-muted/65"
+          className="relative flex-1 overflow-hidden rounded-b-xl bg-card/40"
         >
           {stepCount === 0 ? (
             <div

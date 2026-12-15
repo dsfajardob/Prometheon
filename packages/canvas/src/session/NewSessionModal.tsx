@@ -23,8 +23,15 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
-import { AlertTriangle, FileUp, Kanban, Plus, Trash2, X, Zap } from 'lucide-react';
-import { Button, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
+import { AlertTriangle, Check, FileUp, Kanban, Plus, Trash2, X, Zap } from 'lucide-react';
+import {
+  Button,
+  FIELD_CLASS,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  SectionHeading,
+} from '@prometheon/ui';
 
 export interface NewSessionModalProps {
   readonly isOpen: boolean;
@@ -367,10 +374,8 @@ function NewSessionModalBody(
     }
   };
 
-  const templateOptionClass = (active: boolean): string =>
-    active
-      ? 'inline-flex h-8 items-center gap-2 rounded-md bg-primary/14 px-3 text-xs font-medium text-foreground ring-1 ring-primary/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
-      : 'inline-flex h-8 items-center gap-2 rounded-md bg-secondary px-3 text-xs text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
+  const selectedTemplateDoc =
+    templates.find((doc) => doc.template_id === selectedTemplateId) ?? null;
 
   return (
     <div
@@ -495,48 +500,45 @@ function NewSessionModalBody(
                   </Button>
                 }
               />
-              <div
-                role="group"
-                aria-label="Session template"
-                className="flex flex-wrap gap-1.5"
-              >
-                {templates.map((doc) => {
-                  const active = selectedTemplateId === doc.template_id;
-                  return (
-                    <button
-                      key={doc.template_id}
-                      type="button"
-                      aria-pressed={active}
-                      data-testid={`new-session-template-${doc.template_id}`}
-                      onClick={() => {
-                        handleSelectTemplate(doc);
-                      }}
-                      className={templateOptionClass(active)}
-                    >
-                      <span>{doc.config.name}</span>
-                      {doc.has_cards_contract ? (
-                        <span
-                          data-testid={`new-session-template-kanban-${doc.template_id}`}
-                          className="inline-flex items-center gap-1 rounded-sm bg-status-running/14 px-1.5 py-0.5 text-[10px] font-medium text-status-running"
-                        >
-                          <Kanban className="size-2.5" />
-                          Kanban Board
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  aria-pressed={selectedTemplateId === CUSTOM_PRESET_ID}
-                  data-testid="new-session-preset-custom"
-                  onClick={handleSelectCustom}
-                  className={templateOptionClass(
-                    selectedTemplateId === CUSTOM_PRESET_ID,
-                  )}
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Session template"
+                  data-testid="new-session-template-select"
+                  value={selectedTemplateId}
+                  onChange={(event): void => {
+                    const nextId = event.target.value;
+                    if (nextId === CUSTOM_PRESET_ID) {
+                      handleSelectCustom();
+                      return;
+                    }
+                    const matched = templates.find(
+                      (doc) => doc.template_id === nextId,
+                    );
+                    if (matched !== undefined) {
+                      handleSelectTemplate(matched);
+                    }
+                  }}
+                  className={`${FIELD_CLASS} min-w-[240px] flex-1`}
                 >
-                  Custom from scratch
-                </button>
+                  {templates.map((doc) => (
+                    <option key={doc.template_id} value={doc.template_id}>
+                      {doc.has_cards_contract
+                        ? `${doc.config.name} · Kanban Board`
+                        : doc.config.name}
+                    </option>
+                  ))}
+                  <option value={CUSTOM_PRESET_ID}>Custom from scratch</option>
+                </select>
+                {selectedTemplateDoc !== null &&
+                selectedTemplateDoc.has_cards_contract ? (
+                  <span
+                    data-testid={`new-session-template-kanban-${selectedTemplateDoc.template_id}`}
+                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-status-running/14 px-2 text-[11px] font-medium text-status-running"
+                  >
+                    <Kanban className="size-3" aria-hidden="true" />
+                    <span>Kanban Board</span>
+                  </span>
+                ) : null}
               </div>
 
               {showImportTemplate ? (
@@ -719,32 +721,72 @@ function NewSessionModalBody(
                       />
                     </div>
 
-                    {agents.length > 0 ? (
+                    {agents.length > 0 || turn.agentNames.length > 0 ? (
                       <div
                         role="group"
                         aria-label={`Agents for ${turn.title}`}
-                        className="flex flex-wrap gap-1"
+                        className="flex flex-wrap items-center gap-1.5"
                       >
-                        {agents.map((agent) => {
-                          const selected = turn.agentNames.includes(agent.name);
-                          return (
+                        {turn.agentNames.map((agentName) => (
+                          <span
+                            key={agentName}
+                            className="inline-flex items-center gap-1 rounded-sm bg-primary/14 py-0.5 pr-1 pl-2 text-[11px] font-medium text-foreground"
+                          >
+                            <span>{agentName}</span>
                             <button
-                              key={agent.id}
                               type="button"
-                              aria-pressed={selected}
+                              aria-label={`Remove ${agentName} from ${turn.title}`}
                               onClick={() => {
-                                toggleTurnAgent(turn.key, agent.name);
+                                toggleTurnAgent(turn.key, agentName);
                               }}
-                              className={
-                                selected
-                                  ? 'rounded-sm bg-primary/14 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
-                                  : 'rounded-sm px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
-                              }
+                              className="inline-flex size-3.5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground transition-colors hover:bg-primary/20 hover:text-foreground"
                             >
-                              {agent.name}
+                              <X className="size-2.5" aria-hidden="true" />
                             </button>
-                          );
-                        })}
+                          </span>
+                        ))}
+                        {agents.length > 0 ? (
+                          <Popover>
+                            <PopoverTrigger
+                              variant="ghost"
+                              ariaLabel={`Add agent to ${turn.title}`}
+                              testId={`new-session-turn-add-agent-${String(idx)}`}
+                              className="h-6 gap-1 rounded-sm px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                            >
+                              <Plus className="size-3" aria-hidden="true" />
+                              <span>Add agent</span>
+                            </PopoverTrigger>
+                            <PopoverContent
+                              align="start"
+                              className="z-50 max-h-52 w-52 overflow-y-auto p-1"
+                            >
+                              {agents.map((agent) => {
+                                const selected = turn.agentNames.includes(
+                                  agent.name,
+                                );
+                                return (
+                                  <button
+                                    key={agent.id}
+                                    type="button"
+                                    aria-pressed={selected}
+                                    onClick={() => {
+                                      toggleTurnAgent(turn.key, agent.name);
+                                    }}
+                                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2 py-1 text-left text-xs text-popover-foreground transition-colors hover:bg-accent"
+                                  >
+                                    <span className="truncate">{agent.name}</span>
+                                    {selected ? (
+                                      <Check
+                                        className="size-3.5 shrink-0 text-primary"
+                                        aria-hidden="true"
+                                      />
+                                    ) : null}
+                                  </button>
+                                );
+                              })}
+                            </PopoverContent>
+                          </Popover>
+                        ) : null}
                       </div>
                     ) : null}
                   </div>
@@ -754,33 +796,35 @@ function NewSessionModalBody(
           </div>
 
           <div className="flex items-center justify-between gap-2 border-t border-border px-5 py-3">
-            <Button
-              variant="ghost"
-              size="sm"
-              testId="new-session-yolo"
-              ariaPressed={yoloEnabled}
-              title="YOLO: run turns without stopping for approval"
-              onClick={() => {
-                setYoloEnabled((prev) => !prev);
-              }}
-              className={
-                yoloEnabled
-                  ? 'bg-status-warning/14 text-status-warning hover:bg-status-warning/20 hover:text-status-warning'
-                  : undefined
-              }
-            >
-              <Zap />
-              {yoloEnabled ? 'YOLO on' : 'YOLO off'}
-            </Button>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-3">
+              <Button
+                variant="ghost"
+                size="sm"
+                testId="new-session-yolo"
+                ariaPressed={yoloEnabled}
+                title="YOLO: run turns without stopping for approval"
+                onClick={() => {
+                  setYoloEnabled((prev) => !prev);
+                }}
+                className={
+                  yoloEnabled
+                    ? 'bg-status-warning/14 text-status-warning hover:bg-status-warning/20 hover:text-status-warning'
+                    : undefined
+                }
+              >
+                <Zap />
+                {yoloEnabled ? 'YOLO on' : 'YOLO off'}
+              </Button>
               {!hasChosenProject ? (
-                <span
+                <p
                   data-testid="new-session-project-hint"
-                  className="text-xs text-muted-foreground"
+                  className="text-[11px] text-muted-foreground"
                 >
-                  Choose a project
-                </span>
+                  Select a project to start
+                </p>
               ) : null}
+            </div>
+            <div className="flex items-center gap-2">
               <Button
                 variant="ghost"
                 onClick={onClose}
