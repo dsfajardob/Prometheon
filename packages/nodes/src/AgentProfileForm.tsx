@@ -46,6 +46,7 @@ import { PageHeaderSection } from './agentForm/PageHeaderSection';
 import { IdentitySection } from './agentForm/IdentitySection';
 import { ModelSection } from './agentForm/ModelSection';
 import { CustomSourceSection } from './agentForm/CustomSourceSection';
+import { RunSection } from './agentForm/RunSection';
 import { PromptsSection } from './agentForm/PromptsSection';
 import { SkillsAndToolsSection } from './agentForm/SkillsAndToolsSection';
 import { OutputSection } from './agentForm/OutputSection';
@@ -141,7 +142,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
 
   // Rich editor UI state
-  const [isPicturePickerOpen, setIsPicturePickerOpen] = useState<boolean>(false);
   const [uploadingAvatar, setUploadingAvatar] = useState<boolean>(false);
   const [isAddingFallback, setIsAddingFallback] = useState<boolean>(false);
   const [customFallbackInput, setCustomFallbackInput] = useState<string>('');
@@ -167,7 +167,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     useState<CommandPreviewState>(INITIAL_COMMAND_PREVIEW_STATE);
 
   const hasOpenPopover =
-    isPicturePickerOpen ||
     isPromptLabOpen ||
     isBuilderOpen ||
     isVersionsOpen;
@@ -179,7 +178,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     function handleEscapeKey(event: KeyboardEvent): void {
       if (event.key === 'Escape') {
         event.stopPropagation();
-        setIsPicturePickerOpen(false);
         setIsPromptLabOpen(false);
         setIsBuilderOpen(false);
         setIsVersionsOpen(false);
@@ -196,7 +194,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     setLastHarnesses(harnesses);
     setValues(createInitialFormValues(initialAgent, projectId, harnesses));
     setLocalErrors({});
-    setIsPicturePickerOpen(false);
     setUploadingAvatar(false);
     setIsAddingFallback(false);
     setIsPromptLabOpen(false);
@@ -583,7 +580,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         values={values}
         submitting={submitting}
         uploadingAvatar={uploadingAvatar}
-        isPicturePickerOpen={isPicturePickerOpen}
         avatarError={getFieldError('avatar')}
         nameError={nameError}
         roleError={roleError}
@@ -594,7 +590,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           void handleRemoveAvatar();
         }}
         setValues={setValues}
-        setIsPicturePickerOpen={setIsPicturePickerOpen}
         clearLocalErrors={clearLocalErrors}
       />
 
@@ -647,6 +642,15 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         />
       )}
 
+      {/* Run Section */}
+      <RunSection
+        values={values}
+        submitting={submitting}
+        getFieldError={getFieldError}
+        setValues={setValues}
+        clearLocalErrors={clearLocalErrors}
+      />
+
       {/* Prompts Section */}
       <PromptsSection
         values={values}
@@ -685,7 +689,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         timeoutError={timeoutError}
         maxTurnsError={maxTurnsError}
         maxConsultsError={maxConsultsError}
-        getFieldError={getFieldError}
         setValues={setValues}
         clearLocalErrors={clearLocalErrors}
       />

@@ -8,7 +8,8 @@ export type AppPage =
   | 'watch'
   | 'agents'
   | 'library'
-  | 'flows';
+  | 'flows'
+  | 'settings';
 
 export interface ProjectEntry {
   readonly id: string;
@@ -43,7 +44,11 @@ export interface NavigationStoreState {
   readonly sidebarCollapsed: boolean;
   readonly projects: readonly ProjectEntry[];
   readonly activeProjectId: string | null;
+  readonly beforeLeaveGuard: ((proceed: () => void) => boolean) | null;
   readonly setActivePage: (page: AppPage) => void;
+  readonly setBeforeLeaveGuard: (
+    guard: ((proceed: () => void) => boolean) | null,
+  ) => void;
   readonly openSession: (sessionId: string, tab?: SessionViewTab) => void;
   readonly closeSession: () => void;
   readonly setActiveSessionTab: (tab: SessionViewTab) => void;
@@ -216,8 +221,17 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
     sidebarCollapsed: false,
     projects: initialProjects,
     activeProjectId: initialActiveProjectId,
+    beforeLeaveGuard: null,
+
+    setBeforeLeaveGuard(guard: ((proceed: () => void) => boolean) | null): void {
+      set({ beforeLeaveGuard: guard });
+    },
 
     setActivePage(page: AppPage): void {
+      const { beforeLeaveGuard, activePage } = get();
+      if (beforeLeaveGuard !== null && page !== activePage && !beforeLeaveGuard(() => { set({ beforeLeaveGuard: null }); get().setActivePage(page); })) {
+        return;
+      }
       if (page === 'home') {
         set({ activePage: 'home', activeSessionId: null });
         return;
@@ -230,6 +244,10 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
     },
 
     openSession(sessionId: string, tab?: SessionViewTab): void {
+      const { beforeLeaveGuard, activePage } = get();
+      if (beforeLeaveGuard !== null && activePage !== 'home' && !beforeLeaveGuard(() => { set({ beforeLeaveGuard: null }); get().openSession(sessionId, tab); })) {
+        return;
+      }
       set({
         activePage: 'home',
         activeSessionId: sessionId,
@@ -246,6 +264,10 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
     },
 
     openHarness(harnessId: HarnessId): void {
+      const { beforeLeaveGuard, activePage } = get();
+      if (beforeLeaveGuard !== null && activePage !== 'agents' && !beforeLeaveGuard(() => { set({ beforeLeaveGuard: null }); get().openHarness(harnessId); })) {
+        return;
+      }
       set({
         activePage: 'agents',
         activeHarnessId: harnessId,
@@ -337,6 +359,7 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
         sidebarCollapsed: false,
         projects: [],
         activeProjectId: null,
+        beforeLeaveGuard: null,
       });
     },
   }));

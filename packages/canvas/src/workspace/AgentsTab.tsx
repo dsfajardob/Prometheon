@@ -5,8 +5,6 @@ import type {
   AgentConfigFileDocument,
   AgentId,
   AgentProfile,
-  BrowseDirectoryResponse,
-  CheckDirectoryResponse,
   CreateAgentProfileRequest,
   EffortId,
   HarnessCommandReport,
@@ -57,13 +55,11 @@ import {
   LayoutGrid,
   List,
   RefreshCw,
-  SlidersHorizontal,
   Sparkles,
   Terminal,
   Upload,
   X,
 } from 'lucide-react';
-import { RuntimeSettingsDrawer } from './RuntimeSettingsDrawer';
 import { extractSubmissionError } from './shared';
 
 export type AgentScopeFilter = 'all' | 'global' | 'project';
@@ -99,9 +95,6 @@ export interface AgentsTabProps {
   readonly onOpenHarness?: ((harnessId: HarnessId) => void) | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly workerClient?: WorkerApiClient | undefined;
-  readonly onBrowseDirectory?: ((path?: string, includeHidden?: boolean) => Promise<BrowseDirectoryResponse>) | undefined;
-  readonly onCheckDirectory?: ((path: string) => Promise<CheckDirectoryResponse>) | undefined;
-  readonly onCreateDirectory?: ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>) | undefined;
 }
 
 type EditorState =
@@ -466,9 +459,6 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onOpenHarness,
     harnessClient,
     workerClient,
-    onBrowseDirectory,
-    onCheckDirectory,
-    onCreateDirectory,
   } = props;
 
   const resolvedWorkerClient = useMemo<WorkerApiClient>(
@@ -477,8 +467,6 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   );
   const resolveAvatarUrl = (id: AgentId, updatedAtUtcMs: number): string =>
     versionedAgentAvatarUrl(resolvedWorkerClient, id, updatedAtUtcMs);
-  const [isRuntimeSettingsOpen, setIsRuntimeSettingsOpen] =
-    useState<boolean>(false);
 
   const [scopeFilter, setScopeFilter] = useState<AgentScopeFilter>('all');
   const [categoryFilter, setCategoryFilter] =
@@ -1417,15 +1405,6 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           <span>Import agent JSON</span>
           <Upload aria-hidden="true" />
         </DropdownMenuItem>
-        <DropdownMenuItem
-          testId="agents-runtime-settings-button"
-          onSelect={(): void => {
-            setIsRuntimeSettingsOpen(true);
-          }}
-        >
-          <span>Runtime settings</span>
-          <SlidersHorizontal aria-hidden="true" />
-        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
           testId="agents-show-archived"
@@ -2044,15 +2023,6 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
           </div>
         </div>
       ) : null}
-      <RuntimeSettingsDrawer
-        isOpen={isRuntimeSettingsOpen}
-        onClose={(): void => { setIsRuntimeSettingsOpen(false); }}
-        harnesses={resolvedHarnesses}
-        workerClient={resolvedWorkerClient}
-        onBrowseDirectory={onBrowseDirectory}
-        onCheckDirectory={onCheckDirectory}
-        onCreateDirectory={onCreateDirectory}
-      />
     </section>
   );
 }

@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import { ALL_DATA_FIELD_TYPES } from '@prometheon/contracts';
 import type { DataFieldDef, DataFieldType } from '@prometheon/contracts';
-import { Button, FieldErrorText } from '@prometheon/ui';
+import { Button, FieldErrorText, Select, SelectItem } from '@prometheon/ui';
 import { Plus, Trash2 } from 'lucide-react';
 import { joinClassNames } from '../classNames';
 import { INPUT_BASE_CLASS } from './shared';
@@ -35,10 +35,7 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
   return (
     <div data-testid="data-fields-editor" className="space-y-2.5">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-foreground">Data fields</span>
-          <span className="text-[11px] tabular-nums text-muted-foreground">{String(fields.length)}</span>
-        </div>
+        <span className="text-xs font-medium text-foreground">Data fields</span>
         <Button
           type="button" variant="ghost" size="sm" disabled={submitting} testId="data-field-add-btn"
           onClick={(): void => {
@@ -60,8 +57,8 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
             const nameErr = getFieldError(nameKey);
             const descErr = getFieldError(descKey);
             return (
-              <div key={index} data-testid={`data-field-row-${String(index)}`} className="space-y-1.5">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_8.5rem_auto_auto] sm:items-center">
+              <div key={index} data-testid={`data-field-row-${String(index)}`} className="space-y-1">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,10rem)_8.5rem_auto_minmax(0,1fr)_auto] sm:items-center">
                   <input
                     type="text" name={nameKey} aria-label={`Field ${String(index + 1)} name`}
                     data-testid={`data-field-name-${String(index)}`} disabled={submitting}
@@ -69,17 +66,18 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
                     onChange={(e): void => { updateField(index, { name: e.currentTarget.value }); }}
                     className={joinClassNames(INPUT_BASE_CLASS, 'font-mono', nameErr !== undefined ? errClass : okClass)}
                   />
-                  <select
-                    aria-label={`Field ${String(index + 1)} type`} data-testid={`data-field-type-${String(index)}`}
-                    disabled={submitting} value={fieldDef.field_type}
-                    onChange={(e): void => {
-                      const nextType = ALL_DATA_FIELD_TYPES.find((t) => t === e.currentTarget.value);
+                  <Select
+                    ariaLabel={`Field ${String(index + 1)} type`} testId={`data-field-type-${String(index)}`}
+                    disabled={submitting} value={fieldDef.field_type} className="w-full"
+                    onValueChange={(raw): void => {
+                      const nextType = ALL_DATA_FIELD_TYPES.find((t) => t === raw);
                       if (nextType !== undefined) updateField(index, { field_type: nextType });
                     }}
-                    className={joinClassNames(INPUT_BASE_CLASS, okClass)}
                   >
-                    {ALL_DATA_FIELD_TYPES.map((value) => (<option key={value} value={value}>{FIELD_TYPE_LABELS[value]}</option>))}
-                  </select>
+                    {ALL_DATA_FIELD_TYPES.map((value) => (
+                      <SelectItem key={value} value={value}>{FIELD_TYPE_LABELS[value]}</SelectItem>
+                    ))}
+                  </Select>
                   <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-foreground">
                     <input
                       type="checkbox" data-testid={`data-field-required-${String(index)}`}
@@ -89,6 +87,13 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
                     />
                     <span>Required</span>
                   </label>
+                  <input
+                    type="text" name={descKey} aria-label={`Field ${String(index + 1)} description`}
+                    data-testid={`data-field-description-${String(index)}`} disabled={submitting}
+                    value={fieldDef.description ?? ''} placeholder="Description (optional)" aria-invalid={descErr !== undefined}
+                    onChange={(e): void => { const v = e.currentTarget.value; updateField(index, { description: v.length > 0 ? v : null }); }}
+                    className={joinClassNames(INPUT_BASE_CLASS, descErr !== undefined ? errClass : okClass)}
+                  />
                   <Button
                     type="button" variant="ghost" size="icon-sm" disabled={submitting}
                     ariaLabel={`Remove field ${String(index + 1)}`} testId={`data-field-remove-${String(index)}`}
@@ -100,14 +105,6 @@ export function DataFieldsEditor(props: DataFieldsEditorProps): ReactElement {
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   </Button>
                 </div>
-                <input
-                  type="text" name={descKey} aria-label={`Field ${String(index + 1)} description`}
-                  data-testid={`data-field-description-${String(index)}`} disabled={submitting}
-                  value={fieldDef.description ?? ''} placeholder="Short one-line description (optional)"
-                  aria-invalid={descErr !== undefined}
-                  onChange={(e): void => { const v = e.currentTarget.value; updateField(index, { description: v.length > 0 ? v : null }); }}
-                  className={joinClassNames(INPUT_BASE_CLASS, descErr !== undefined ? errClass : okClass)}
-                />
                 <FieldErrorText id={`data-field-name-error-${String(index)}`} message={nameErr} />
                 <FieldErrorText id={`data-field-description-error-${String(index)}`} message={descErr} />
               </div>
