@@ -2976,3 +2976,110 @@ async fn run_in_unlisted_folder_registers_workspace_survives_restart_and_validat
     restarted.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn delete_project_during_active_run_returns_409_and_lets_run_finish() -> TestResult {
+    use flow_contracts::{ApiErrorEnvelope, CreateProjectRequest, Project, WorkspacePaths};
+
+    let tmp = TempDir::new()?;
+    let (data_dir, repo_dir, marker) = (
+        tmp.path().join("data"),
+        tmp.path().join("repo-active-delete"),
+        tmp.path().join("fake-cli-started.txt"),
+    );
+    let snap = init_temp_git_repo(&repo_dir).await?;
+    let daemon = start_test_daemon(&data_dir, None).await?;
+    let (_, project): (_, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Active Run Proj".to_owned(),
+            description: String::new(),
+            root_path: snap.repo_root.clone(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+
+    let flow = FlowGraph {
+        id: FlowId::from("flw-active-delete"),
+        name: "Active Delete Guard".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(snap) }),
+            make_node(
+                "worker",
+                NodeKind::Harness {
+                    cli_bin: fake_harness_bin()?,
+                    args_template: vec![
+                        "--write-artifact".to_owned(),
+                        marker.to_string_lossy().into_owned(),
+                        "--sleep-ms".to_owned(),
+                        "500".to_owned(),
+                    ],
+                    prompt_template: "work".to_owned(),
+                    output_globs: Vec::new(),
+                },
+            ),
+        ],
+        edges: vec![make_edge("e1", "ws_in", ports::INPUT_OUT, "worker", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward)],
+        ui_meta: None,
+    };
+    let _: (_, FlowGraph) = send_json(&daemon, Method::PUT, "/api/flows/flw-active-delete", Some(serde_json::to_value(&flow)?)).await?;
+    let (start_st, started): (_, StartRunResponse) =
+        send_json(&daemon, Method::POST, "/api/flows/flw-active-delete/runs", None).await?;
+    assert_eq!(start_st, StatusCode::ACCEPTED);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.is_file() {
+        if Instant::now() >= deadline {
+            return Err("timed out waiting for fake CLI marker".into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let proj_uri = format!("/api/projects/{}", project.id);
+    let (busy_st, busy_err): (_, ApiErrorEnvelope) = send_json(&daemon, Method::DELETE, &proj_uri, None).await?;
+    assert_eq!(busy_st, StatusCode::CONFLICT);
+    assert!(busy_err.fields.iter().any(|f| f.code == "project_has_active_run"));
+    assert_eq!(send_json::<Project>(&daemon, Method::GET, &proj_uri, None).await?.0, StatusCode::OK);
+
+    let mut final_status = RunStatus::Running;
+    for _ in 0..100 {
+        let (_, d): (_, RunDetailsResponse) =
+            send_json(&daemon, Method::GET, &format!("/api/runs/{}", started.run_id), None).await?;
+        if matches!(d.summary.status, RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled) {
+            final_status = d.summary.status;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(final_status, RunStatus::Succeeded);
+
+    let mut del_after = StatusCode::CONFLICT;
+    for _ in 0..40 {
+        let (st, _, _) = send_request(
+            &daemon,
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(&proj_uri)
+                .header(header::HOST, daemon.addr().to_string())
+                .header(header::ORIGIN, daemon.origin())
+                .body(Body::empty())?,
+        )
+        .await?;
+        del_after = st;
+        if st == StatusCode::NO_CONTENT {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(del_after, StatusCode::NO_CONTENT);
+    let paths = WorkspacePaths::of(&project.root_path);
+    assert!(paths.store_db.is_file());
+    drop(acquire_dir_lock(&paths.root)?);
+
+    daemon.shutdown().await;
+    Ok(())
+}
