@@ -14,6 +14,7 @@ pub mod overrides;
 pub mod projects_agents;
 pub mod session_runtime;
 pub mod sessions_turns;
+pub mod settings;
 pub mod tools;
 pub mod traits;
 pub mod workspace;
@@ -72,6 +73,7 @@ pub use sessions_turns::{
     TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateSessionCardRequest,
     UpdateSessionRequest, UpdateSessionTurnRequest,
 };
+pub use settings::AppSettings;
 pub use tools::{
     AgentToolCall, AgentToolName, AgentToolResult, RunTicket, ToolCaller, ToolEndpoint, ToolWiring,
 };

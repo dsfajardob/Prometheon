@@ -9,6 +9,7 @@
 //! cyclic execution engine.
 
 pub mod agent_binding;
+pub mod agent_profile_rules;
 pub mod coordinator;
 pub mod executors;
 pub mod flow_engine_class;
