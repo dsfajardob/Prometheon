@@ -161,7 +161,9 @@ export function UsageView(props: UsageViewProps): ReactElement {
                       {String(row.turnsCount)}
                     </td>
                     <td className="px-2.5 py-2.5 text-right text-foreground">
-                      {String(row.validOutputPercent)}%
+                      {row.validOutputPercent !== null
+                        ? `${String(row.validOutputPercent)}%`
+                        : '—'}
                     </td>
                     <td className="px-2.5 py-2.5 text-right text-muted-foreground">
                       {row.errorsCount > 0 ? String(row.errorsCount) : '-'}

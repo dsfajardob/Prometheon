@@ -20,6 +20,7 @@ import {
   computeContinueSessions,
   computeLast30DaysOverview,
   describeSessionStand,
+  useSessionStore,
 } from '@prometheon/domain';
 import type { AttentionResolutionDecision } from '@prometheon/domain';
 import {
@@ -250,6 +251,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const [localFieldErrors, setLocalFieldErrors] = useState<
     Record<string, string>
   >({});
+
+  const sessionErrorMessage = useSessionStore((state) => state.errorMessage);
 
   const attentionItems = useMemo<readonly AttentionItem[]>(
     () => computeAttentionItems(sessions, agents),
@@ -814,12 +817,25 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           />
 
           {displayedSessions.length === 0 ? (
-            <p
-              data-testid="home-continue-empty"
-              className="text-[13px] text-muted-foreground"
-            >
-              No sessions yet. Start one to put an agent or a team to work.
-            </p>
+            sessionErrorMessage !== null &&
+            sessionErrorMessage.trim().length > 0 ? (
+              <p
+                role="alert"
+                data-testid="home-continue-error"
+                title={sessionErrorMessage}
+                className="text-[13px] text-muted-foreground"
+              >
+                Can&apos;t reach the daemon. Your sessions will show here when
+                it&apos;s back.
+              </p>
+            ) : (
+              <p
+                data-testid="home-continue-empty"
+                className="text-[13px] text-muted-foreground"
+              >
+                No sessions yet. Start one to put an agent or a team to work.
+              </p>
+            )
           ) : (
             <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
               {displayedSessions.map((session) => {
@@ -912,119 +928,130 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             title="The last 30 days"
           />
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-            <StatTile
-              label="Sessions completed"
-              value={`${String(overview.completedSessions)} / ${String(overview.totalSessions)}`}
-              hint={`${String(overview.activeSessions)} active`}
-            />
-            <StatTile
-              label="Turns completed"
-              value={String(overview.turnsCompleted)}
-            />
-            <StatTile
-              label="Cards done"
-              value={`${String(overview.cardsDone)} / ${String(overview.cardsTotal)}`}
-            />
-            <StatTile
-              label="Tokens"
-              value={formatCompactTokens(
-                overview.totalInputTokens + overview.totalOutputTokens,
-              )}
-              hint={`${formatCompactTokens(overview.totalInputTokens)} in · ${formatCompactTokens(overview.totalOutputTokens)} out`}
-            />
-            <StatTile
-              label="Cost"
-              value={
-                <>
-                  {`$${overview.billedUsd.toFixed(2)}`}{' '}
-                  <span className="text-xs font-normal tracking-normal text-muted-foreground">
-                    CLI
-                  </span>
-                </>
-              }
-              hint={`$${overview.apiEquivalentUsd.toFixed(2)} API-eq`}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-5">
-            <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-card lg:col-span-2">
-              <h3 className="text-xs font-medium text-muted-foreground">
-                Daily activity
-              </h3>
-              <div
-                aria-label="30-day daily activity sparkline"
-                className="flex h-16 items-end gap-1"
-              >
-                {overview.dailyBuckets.map((bucket) => {
-                  const score =
-                    bucket.totalTokens > 0
-                      ? bucket.totalTokens
-                      : bucket.turnsCompleted * 1000;
-                  const heightPercent =
-                    score === 0
-                      ? 6
-                      : Math.max(
-                          18,
-                          Math.round((score / maxBucketActivity) * 100),
-                        );
-                  const hasActivity =
-                    bucket.totalTokens > 0 || bucket.turnsCompleted > 0;
-                  return (
-                    <div
-                      key={bucket.dayIso}
-                      title={`${bucket.dayIso}: ${String(bucket.turnsCompleted)} turns · ${formatCompactTokens(bucket.totalTokens)} tokens`}
-                      style={{ height: `${String(heightPercent)}%` }}
-                      className={
-                        hasActivity
-                          ? 'flex-1 rounded-xs bg-primary/85 transition-colors hover:bg-primary'
-                          : 'flex-1 rounded-xs bg-accent'
-                      }
-                    />
-                  );
-                })}
+          {overview.totalSessions === 0 ? (
+            <p
+              data-testid="home-last-30-days-empty"
+              className="text-[13px] text-muted-foreground"
+            >
+              No activity in the last 30 days yet.
+            </p>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                <StatTile
+                  label="Sessions completed"
+                  value={`${String(overview.completedSessions)} / ${String(overview.totalSessions)}`}
+                  hint={`${String(overview.activeSessions)} active`}
+                />
+                <StatTile
+                  label="Turns completed"
+                  value={String(overview.turnsCompleted)}
+                />
+                <StatTile
+                  label="Cards done"
+                  value={`${String(overview.cardsDone)} / ${String(overview.cardsTotal)}`}
+                />
+                <StatTile
+                  label="Tokens"
+                  value={formatCompactTokens(
+                    overview.totalInputTokens + overview.totalOutputTokens,
+                  )}
+                  hint={`${formatCompactTokens(overview.totalInputTokens)} in · ${formatCompactTokens(overview.totalOutputTokens)} out`}
+                />
+                <StatTile
+                  label="Cost"
+                  value={
+                    <>
+                      {`$${overview.billedUsd.toFixed(2)}`}{' '}
+                      <span className="text-xs font-normal tracking-normal text-muted-foreground">
+                        CLI
+                      </span>
+                    </>
+                  }
+                  hint={`$${overview.apiEquivalentUsd.toFixed(2)} API-eq`}
+                />
               </div>
-            </div>
 
-            <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-card lg:col-span-3">
-              <h3 className="text-xs font-medium text-muted-foreground">
-                What happened
-              </h3>
-              {overview.recentActivity.length === 0 ? (
-                <p className="text-[13px] text-muted-foreground">
-                  No turn activity in the last 30 days.
-                </p>
-              ) : (
-                <ul className="space-y-1.5">
-                  {overview.recentActivity.slice(0, 5).map((entry) => (
-                    <li
-                      key={entry.id}
-                      className="flex items-center justify-between gap-3 text-xs"
-                    >
-                      <div className="flex min-w-0 flex-1 items-center gap-2">
-                        <span
-                          aria-hidden="true"
-                          className="size-1.5 shrink-0 rounded-full bg-status-idle"
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-5">
+                <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-card lg:col-span-2">
+                  <h3 className="text-xs font-medium text-muted-foreground">
+                    Daily activity
+                  </h3>
+                  <div
+                    aria-label="30-day daily activity sparkline"
+                    className="flex h-16 items-end gap-1"
+                  >
+                    {overview.dailyBuckets.map((bucket) => {
+                      const score =
+                        bucket.totalTokens > 0
+                          ? bucket.totalTokens
+                          : bucket.turnsCompleted * 1000;
+                      const heightPercent =
+                        score === 0
+                          ? 6
+                          : Math.max(
+                              18,
+                              Math.round((score / maxBucketActivity) * 100),
+                            );
+                      const hasActivity =
+                        bucket.totalTokens > 0 || bucket.turnsCompleted > 0;
+                      return (
+                        <div
+                          key={bucket.dayIso}
+                          title={`${bucket.dayIso}: ${String(bucket.turnsCompleted)} turns · ${formatCompactTokens(bucket.totalTokens)} tokens`}
+                          style={{ height: `${String(heightPercent)}%` }}
+                          className={
+                            hasActivity
+                              ? 'flex-1 rounded-xs bg-primary/85 transition-colors hover:bg-primary'
+                              : 'flex-1 rounded-xs bg-accent'
+                          }
                         />
-                        <span className="truncate text-card-foreground">
-                          {entry.text}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(): void => {
-                          onOpenSession(entry.sessionId);
-                        }}
-                        className="max-w-[40%] shrink-0 cursor-pointer truncate text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-                      >
-                        {entry.sessionTitle}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-card lg:col-span-3">
+                  <h3 className="text-xs font-medium text-muted-foreground">
+                    What happened
+                  </h3>
+                  {overview.recentActivity.length === 0 ? (
+                    <p className="text-[13px] text-muted-foreground">
+                      No turn activity in the last 30 days.
+                    </p>
+                  ) : (
+                    <ul className="space-y-1.5">
+                      {overview.recentActivity.slice(0, 5).map((entry) => (
+                        <li
+                          key={entry.id}
+                          className="flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="flex min-w-0 flex-1 items-center gap-2">
+                            <span
+                              aria-hidden="true"
+                              className="size-1.5 shrink-0 rounded-full bg-status-idle"
+                            />
+                            <span className="truncate text-card-foreground">
+                              {entry.text}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(): void => {
+                              onOpenSession(entry.sessionId);
+                            }}
+                            className="max-w-[40%] shrink-0 cursor-pointer truncate text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+                          >
+                            {entry.sessionTitle}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
         </section>
 
         {/* 4. Projects */}
