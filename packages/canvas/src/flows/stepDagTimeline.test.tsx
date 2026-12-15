@@ -8,8 +8,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlowGraph, NodeRunStatus } from '@prometheon/contracts';
 import {
+  createStarterAgents,
   getTurnContainerTone,
   listBuiltInFlowGraphTemplates,
+  useAgentRosterStore,
   useFlowGraphStore,
   useRunTelemetryStore,
 } from '@prometheon/domain';
@@ -64,10 +66,16 @@ describe('Step DAG timeline rail', () => {
   beforeEach(() => {
     useRunTelemetryStore.getState().reset();
     useStepHoverStore.getState().setHoveredStepId(null);
+    useAgentRosterStore.setState({
+      agents: [...createStarterAgents(1_700_000_000_000)],
+      errorMessage: null,
+      fieldErrors: {},
+    });
   });
 
   afterEach(() => {
     cleanup();
+    useAgentRosterStore.getState().reset();
   });
 
   it('draws one node per step in the same tint as its canvas frame and tracks live run progress', () => {

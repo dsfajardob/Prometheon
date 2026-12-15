@@ -1,6 +1,10 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import { getNodeKindTag, isPortCompatible } from '@prometheon/contracts';
+import {
+  describeNodeAgent,
+  getNodeKindTag,
+  isPortCompatible,
+} from '@prometheon/contracts';
 import type {
   AgentProfile,
   EdgeInteraction,
@@ -86,7 +90,10 @@ interface NodeKindBadgeInfo {
   readonly className: string;
 }
 
-function getNodeKindBadgeInfo(node: FlowNode): NodeKindBadgeInfo {
+function getNodeKindBadgeInfo(
+  node: FlowNode,
+  rosterAgents: readonly AgentProfile[],
+): NodeKindBadgeInfo {
   const tag = getNodeKindTag(node.kind);
   switch (tag) {
     case 'Start':
@@ -108,17 +115,24 @@ function getNodeKindBadgeInfo(node: FlowNode): NodeKindBadgeInfo {
         className: 'bg-status-running/14 text-status-running',
       };
     }
-    case 'Harness':
+    case 'Agent': {
       if (node.ui_meta?.gate_role === 'AutoDecision') {
         return {
           label: 'Auto gate',
           className: 'bg-secondary text-secondary-foreground',
         };
       }
+      const described = describeNodeAgent(node, rosterAgents);
       return {
-        label: node.ui_meta?.agent_role ?? 'Agent',
+        label:
+          described.state === 'resolved'
+            ? (described.role ?? described.agentName)
+            : described.state === 'unknown' && described.agentId !== null
+              ? `${described.agentName} · ${described.agentId}`
+              : described.agentName,
         className: 'bg-secondary text-secondary-foreground',
       };
+    }
     case 'LoopController':
       return {
         label: 'Loop',
@@ -129,10 +143,12 @@ function getNodeKindBadgeInfo(node: FlowNode): NodeKindBadgeInfo {
   }
 }
 
-function resolveNodeOutputKind(node: FlowNode): OutputKind {
-  const metaOutput = node.ui_meta?.agent_output_kind;
-  if (metaOutput !== undefined && metaOutput !== null) {
-    return metaOutput;
+function resolveNodeOutputKind(
+  node: FlowNode,
+  rosterAgents: readonly AgentProfile[],
+): OutputKind {
+  if ('Agent' in node.kind || 'Harness' in node.kind) {
+    return describeNodeAgent(node, rosterAgents).outputKind;
   }
   const firstOutputType = node.outputs[0]?.data_type;
   switch (firstOutputType) {
@@ -399,9 +415,13 @@ export function FlowGraphListView(
               </thead>
               <tbody>
                 {nodes.map((node) => {
-                  const kindBadge = getNodeKindBadgeInfo(node);
-                  const outputKind = resolveNodeOutputKind(node);
+                  const kindBadge = getNodeKindBadgeInfo(node, rosterAgents);
+                  const outputKind = resolveNodeOutputKind(node, rosterAgents);
                   const outputStyle = getOutputKindBadgeStyle(outputKind);
+                  const displayName =
+                    'Agent' in node.kind || 'Harness' in node.kind
+                      ? describeNodeAgent(node, rosterAgents).title
+                      : node.label;
                   const isStart = 'Start' in node.kind;
                   const isEnd = 'End' in node.kind;
                   const isStartOrEnd = isStart || isEnd;
@@ -428,7 +448,7 @@ export function FlowGraphListView(
                             data-testid={`flow-list-inspect-node-${node.id}`}
                             className="font-medium text-card-foreground"
                           >
-                            {node.label}
+                            {displayName}
                           </span>
                         ) : (
                           <button
@@ -439,7 +459,7 @@ export function FlowGraphListView(
                             }}
                             className="cursor-pointer text-left font-medium text-card-foreground underline-offset-2 hover:text-primary hover:underline"
                           >
-                            {node.label}
+                            {displayName}
                           </button>
                         )}
                         <div

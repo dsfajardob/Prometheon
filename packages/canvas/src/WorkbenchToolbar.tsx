@@ -373,7 +373,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                 variant="secondary"
                 size="sm"
                 onClick={(): void => {
-                  onAddNodeKind('Harness');
+                  onAddNodeKind('Agent');
                 }}
                 testId="palette-add-harness"
               >

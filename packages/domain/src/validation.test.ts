@@ -350,7 +350,7 @@ describe('flow graph validation', () => {
           kind: { Agent: { agent_id: null, overrides: null, output_globs: [] } },
           inputs: [],
           outputs: [],
-          ui_meta: { agent_name: 'Architect' },
+          ui_meta: {},
         },
       ],
       edges: [],
@@ -379,7 +379,7 @@ describe('flow graph validation', () => {
         },
         graph,
       ),
-    ).toBe('Architect cannot run: its CLI ClaudeCode is not installed');
+    ).toBe('Architecture Reviewer cannot run: its CLI ClaudeCode is not installed');
     expect(
       formatValidationError(
         {
@@ -391,7 +391,7 @@ describe('flow graph validation', () => {
         },
         graph,
       ),
-    ).toBe('Architect cannot run: unknown CLI harness GhostCli');
+    ).toBe('Architecture Reviewer cannot run: unknown CLI harness GhostCli');
     expect(
       formatValidationError(
         {
@@ -403,7 +403,7 @@ describe('flow graph validation', () => {
         },
         graph,
       ),
-    ).toBe('Architect cannot run: custom-program agents cannot run in a flow yet');
+    ).toBe('Architecture Reviewer cannot run: custom-program agents cannot run in a flow yet');
     expect(
       formatValidationError(
         { RawCommandNode: { node_id: 'slot_arch' } },

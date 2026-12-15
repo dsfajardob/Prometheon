@@ -9,6 +9,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultPortsForKind } from '@prometheon/contracts';
 import type {
+  AgentProfile,
   AssetHandle,
   FlowNode,
   FlowValue,
@@ -45,13 +46,32 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function makeHarnessNode(id: string, label: string): FlowNode {
+function makeRosterAgent(id: string, name: string, role: string): AgentProfile {
+  return {
+    id, project_id: null, name, role, avatar_cas_hash: null,
+    runtime: {
+      runtime_kind: 'cli_harness', provider: 'Codex', model: 'gpt-5.4', effort: null,
+      system_prompt: '', main_prompt: '{{prompt}}',
+      tools: { read: true, edit: true, shell: true, web: false, library_item_ids: [] },
+    },
+    output_contract: { kind: 'code', check_command: null },
+    budgets: { timeout_secs: 300, max_turns: null, max_consults: null },
+    created_at_utc_ms: 0, updated_at_utc_ms: 0,
+  };
+}
+
+function makeHarnessNode(
+  id: string,
+  label: string,
+  agentId: string | null = 'agt_coder',
+): FlowNode {
   const kind: NodeKind = {
     Harness: {
       cli_bin: 'codex',
       args_template: ['exec', '--json'],
       prompt_template: 'Fix failing unit tests in crates/flow-engine.',
       output_globs: ['target/test-report.txt'],
+      ...(agentId !== null ? { agent_id: agentId } : {}),
     },
   };
   const ports = createDefaultPortsForKind(kind);
@@ -351,6 +371,9 @@ describe('@prometheon/inspectors (1440x900 desktop baseline)', () => {
     ];
 
     const onClose = vi.fn<() => void>();
+    const rosterAgents = [
+      makeRosterAgent('agt_coder', 'Codex Builder', 'Backend Engineer'),
+    ];
 
     const { rerender } = render(
       <NodeInspectorDrawer
@@ -359,6 +382,7 @@ describe('@prometheon/inspectors (1440x900 desktop baseline)', () => {
         logs={initialLogs}
         apiBaseUrl={apiBaseUrl}
         onClose={onClose}
+        rosterAgents={rosterAgents}
       />,
     );
 
@@ -414,6 +438,7 @@ describe('@prometheon/inspectors (1440x900 desktop baseline)', () => {
         logs={updatedLogs}
         apiBaseUrl={apiBaseUrl}
         onClose={onClose}
+        rosterAgents={rosterAgents}
       />,
     );
     expect(screen.getByTestId('inspector-xterm-logs').textContent).toContain(
@@ -473,14 +498,25 @@ describe('@prometheon/inspectors (1440x900 desktop baseline)', () => {
       ).toContain('All 12 unit tests passed.');
     });
 
-    // 3. Switch to Details tab
+    // 3. Switch to Details tab: shows agent from roster, zero raw CLI/args/prompt fields
     fireEvent.click(screen.getByTestId('inspector-tab-details'));
     expect(screen.getByTestId('inspector-node-metadata').textContent).toContain(
       'node_coder',
     );
-    expect(screen.getByTestId('inspector-kind-metadata').textContent).toContain(
-      'codex',
+    expect(screen.getByTestId('inspector-agent-name').textContent).toBe(
+      'Codex Builder',
     );
+    expect(screen.queryByTestId('inspector-agent-role')).toBeNull();
+    expect(screen.queryByTestId('inspector-agent-output-kind')).toBeNull();
+    expect(
+      screen.getByTestId('inspector-kind-metadata').textContent,
+    ).not.toContain('CLI Harness Binary');
+    expect(
+      screen.getByTestId('inspector-kind-metadata').textContent,
+    ).not.toContain('Arguments Template');
+    expect(
+      screen.getByTestId('inspector-kind-metadata').textContent,
+    ).not.toContain('Prompt Template');
     expect(screen.getByTestId('inspector-raw-outputs').textContent).toContain(
       'refs/flows/run_99/node_coder/iter_3',
     );
@@ -862,6 +898,26 @@ describe('output renderer plugins', () => {
         <Renderer kind={entry.kind} name={entry.kind.toLowerCase()} value={entry.value} check={null} apiBaseUrl="http://127.0.0.1:4310" />,
       );
       expect(screen.getByTestId(entry.testId).textContent).toContain(entry.expected);
+      unmount();
+    }
+  });
+
+  it('shows current roster agent, No agent chosen, and Unknown agent with id in NodeInspectorDrawer details', () => {
+    const cases: readonly { id: string; agentId: string | null; roster: readonly AgentProfile[]; expected: string; unknownId?: string }[] = [
+      { id: 'n_live', agentId: 'agt_live', roster: [makeRosterAgent('agt_live', 'Current Name', 'Lead Reviewer')], expected: 'Current Name' },
+      { id: 'n_empty', agentId: null, roster: [], expected: 'No agent chosen' },
+      { id: 'n_missing', agentId: 'agt_gone_77', roster: [], expected: 'Unknown agent', unknownId: 'agt_gone_77' },
+    ];
+    for (const c of cases) {
+      const node: FlowNode = { ...makeHarnessNode(c.id, 'Stale Label', c.agentId), kind: { Agent: { agent_id: c.agentId, overrides: null, output_globs: [] } } };
+      const { unmount } = render(
+        <NodeInspectorDrawer node={node} runtime={undefined} logs={[]} apiBaseUrl="http://127.0.0.1:4310" onClose={(): void => undefined} rosterAgents={c.roster} />,
+      );
+      fireEvent.click(screen.getByTestId('inspector-tab-details'));
+      expect(screen.getByTestId('inspector-agent-name').textContent).toContain(c.expected);
+      if (c.unknownId !== undefined) {
+        expect(screen.getByTestId('inspector-agent-unknown-id').textContent).toBe(c.unknownId);
+      }
       unmount();
     }
   });

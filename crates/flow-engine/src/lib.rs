@@ -16,7 +16,9 @@ pub mod loop_eval;
 pub mod project_rules;
 pub mod validator;
 
-pub use agent_binding::{authored_graph, bind_agent_nodes, resolve_agent};
+pub use agent_binding::{
+    authored_graph, authored_graph_from_json, bind_agent_nodes, resolve_agent,
+};
 pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
     RunExecutionReport,

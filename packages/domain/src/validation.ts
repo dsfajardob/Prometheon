@@ -331,8 +331,7 @@ export function formatValidationError(
     const { node_id: nodeId, agent_id: agentId, reason } =
       error.AgentNotRunnable;
     const matched = graph?.nodes.find((n) => n.id === nodeId);
-    const agentLabel =
-      matched?.ui_meta?.agent_name?.trim() || matched?.label.trim() || agentId;
+    const agentLabel = matched?.label.trim() || agentId;
     if (reason === 'CustomProgram') {
       return `${agentLabel} cannot run: custom-program agents cannot run in a flow yet`;
     }

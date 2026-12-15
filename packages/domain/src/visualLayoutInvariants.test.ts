@@ -264,10 +264,6 @@ function buildSyntheticMultiTurnGraph(turnCount: number): FlowGraph {
           extras?.consultAgentNames !== undefined
             ? [...extras.consultAgentNames]
             : null,
-        agent_id: null,
-        agent_name: extras?.agentName ?? label,
-        agent_role: 'Agent',
-        agent_output_kind: 'Text',
         input_media_kind: null,
         loop_member_ids: null,
       },
@@ -586,7 +582,6 @@ describe('Visual layout invariants & multi-resolution anti-clipping guarantees',
         pmPlanning.kind.Agent.agent_id,
     ).toBe('agt_starter_pm');
     expect(reviewGate?.label).toBe('You · auto');
-    expect(reviewGate?.ui_meta?.agent_name).toBe('You · auto');
 
     const sfContainers = turnRoundFlowEngine.computeTurnGroupContainers(sf);
     expect(sfContainers).toHaveLength(5);

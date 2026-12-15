@@ -2211,6 +2211,7 @@ mod tests {
                 args_template: vec!["--json".to_owned()],
                 prompt_template: "execute".to_owned(),
                 output_globs: Vec::new(),
+                agent_id: None,
                 harness_id: None,
                 env: None,
                 scratch_files: None,

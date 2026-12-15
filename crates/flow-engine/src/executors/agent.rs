@@ -110,6 +110,7 @@ impl NodeExecutor for AgentExecutor {
                 args_template,
                 prompt_template,
                 output_globs,
+                agent_id: _,
                 harness_id,
                 env,
                 scratch_files,

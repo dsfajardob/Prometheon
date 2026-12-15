@@ -35,7 +35,7 @@ function nodePlugin(kind: NodeKindTag): NodePlugin {
 }
 
 const NODE_PLUGINS = (
-  ['Start', 'End', 'Input', 'Harness', 'LoopController'] as const
+  ['Start', 'End', 'Input', 'Agent', 'LoopController'] as const
 ).map(nodePlugin);
 
 function harnessScreen(harnessClass: string): HarnessScreenPlugin {

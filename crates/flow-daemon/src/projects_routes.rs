@@ -890,10 +890,15 @@ async fn load_flow_definition_configs(
 async fn list_flow_templates(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<FlowTemplate>>, Spec002ApiError> {
+    let agents_map: HashMap<AgentId, AgentProfile> = list_agents_for_scope(&state, None)
+        .await?
+        .into_iter()
+        .map(|agent| (agent.id.clone(), agent))
+        .collect();
     let templates = load_flow_definition_configs(&state)
         .await?
         .iter()
-        .map(flow_template_from_config)
+        .map(|config| flow_template_from_config(config, &agents_map))
         .collect();
     Ok(Json(templates))
 }
@@ -909,10 +914,17 @@ async fn list_project_flows(
         )));
     };
 
+    let agents_map: HashMap<AgentId, AgentProfile> =
+        list_agents_for_scope(&state, Some(&project_id))
+            .await?
+            .into_iter()
+            .map(|agent| (agent.id.clone(), agent))
+            .collect();
+
     let templates: Vec<FlowTemplate> = load_flow_definition_configs(&state)
         .await?
         .iter()
-        .map(flow_template_from_config)
+        .map(|config| flow_template_from_config(config, &agents_map))
         .collect();
     let bindings = match state.workspaces.lookup(&entry.root_path).await? {
         WorkspaceLookup::Open(store) => {
@@ -924,13 +936,6 @@ async fn list_project_flows(
         .into_iter()
         .map(|binding| (binding.flow_template_id.clone(), binding))
         .collect();
-
-    let agents_map: HashMap<AgentId, AgentProfile> =
-        list_agents_for_scope(&state, Some(&project_id))
-            .await?
-            .into_iter()
-            .map(|agent| (agent.id.clone(), agent))
-            .collect();
 
     let detected_providers = apply_harness_catalog(&state, state.provider_cache.get().await);
 
@@ -985,16 +990,15 @@ async fn update_project_flow_binding(
             "Flow template '{flow_id}' not found"
         )));
     };
-    let template = flow_template_from_config(&config);
-
-    let store = open_project_store_for_write(&state, &entry.root_path).await?;
-
     let agents_map: HashMap<AgentId, AgentProfile> =
         list_agents_for_scope(&state, Some(&project_id))
             .await?
             .into_iter()
             .map(|agent| (agent.id.clone(), agent))
             .collect();
+    let template = flow_template_from_config(&config, &agents_map);
+
+    let store = open_project_store_for_write(&state, &entry.root_path).await?;
 
     let detected_providers =
         apply_harness_catalog(&state, resolve_providers_for_mutation(&state).await);
@@ -1119,11 +1123,15 @@ async fn run_project_flow(
         .filter(|node| matches!(node.kind, NodeKind::Harness { .. }))
         .collect();
     let effective_output_kind = if !harness_nodes.is_empty()
-        && harness_nodes.iter().all(|node| {
-            node.ui_meta
+        && harness_nodes.iter().all(|node| match &node.kind {
+            NodeKind::Harness { agent_id, .. } | NodeKind::Agent { agent_id, .. } => agent_id
                 .as_ref()
-                .and_then(|meta| meta.agent_output_kind)
-                == Some(OutputKind::Asset)
+                .and_then(|id| agents_map.get(id))
+                .is_some_and(|profile| profile.output_contract.kind() == OutputKind::Asset),
+            NodeKind::Start {}
+            | NodeKind::End {}
+            | NodeKind::Input { .. }
+            | NodeKind::LoopController { .. } => false,
         })
     {
         OutputKind::Asset

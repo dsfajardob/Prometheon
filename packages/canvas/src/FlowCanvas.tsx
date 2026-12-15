@@ -6,6 +6,7 @@ import type {
   ReactElement,
 } from 'react';
 import {
+  describeNodeAgent,
   getFlowNodeAgentId,
   getNodeKindTag,
   isPortCompatible,
@@ -175,6 +176,7 @@ export interface NodeConsultCandidateOption {
 export type PrometheonStandardNodeData = {
   readonly flowNode: FlowNode;
   readonly registry: PluginRegistry;
+  readonly rosterAgents?: readonly AgentProfile[] | undefined;
   readonly heatMode?: FlowCanvasHeatMode | undefined;
   readonly isSameAgentHighlighted?: boolean | undefined;
   readonly consultPartners?: readonly NodeConsultPartnerEntry[] | undefined;
@@ -422,7 +424,7 @@ const QUICK_ADD_NODE_OPTIONS: readonly QuickAddItem[] = [
   {
     kind: 'node',
     id: 'quick-node-agent',
-    nodeKind: 'Harness',
+    nodeKind: 'Agent',
     label: 'Agent',
     subtitle: 'Generic CLI harness node',
     testId: 'quick-add-node-agent',
@@ -989,7 +991,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           event.stopPropagation();
           useFlowGraphStore
             .getState()
-            .toggleNodeConsultPartner(nodeId, option.agentName);
+            .toggleNodeConsultPartner(nodeId, option.agentName, option.agentId);
         }}
         className={cn(
           'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors',
@@ -1248,8 +1250,9 @@ const PrometheonCanvasNode: ComponentType<
     data.hideTalkLines !== true &&
     (consultPartners.length > 0 || selected || isConsultPopoverOpen);
 
-  const nodeDisplayLabel =
-    data.flowNode.ui_meta?.agent_name?.trim() || data.flowNode.label;
+  const nodeDisplayLabel = isWorkingAgentNode
+    ? describeNodeAgent(data.flowNode, data.rosterAgents).title
+    : data.flowNode.label;
 
   const footerSlot = showDataFeedsFooter ? (
     <InputDataFeedsFooter
@@ -1319,6 +1322,7 @@ const PrometheonCanvasNode: ComponentType<
         selected={selected}
         runtime={runtime}
         footerSlot={footerSlot}
+        rosterAgents={data.rosterAgents}
       />
       <Handle
         type="source"
@@ -2098,7 +2102,7 @@ function getMiniMapNodeColor(node: Node): string {
       return 'var(--status-success)';
     case 'Input':
       return 'var(--status-running)';
-    case 'Harness':
+    case 'Agent':
       return 'var(--primary)';
     case 'LoopController':
       // A loop package is a container: keep it a soft wash so the agents inside read.
@@ -2412,8 +2416,9 @@ function buildNodeConsultData(params: {
         matchedIds.push(candidate.id);
         continue;
       }
+      const candInfo = describeNodeAgent(candidate, availableAgents);
       const candName = (
-        candidate.ui_meta?.agent_name?.trim() || candidate.label.trim()
+        candInfo.state === 'resolved' ? candInfo.agentName : candInfo.title
       ).toLowerCase();
       if (candName.length > 0 && candName === partnerNameLower) {
         matchedIds.push(candidate.id);
@@ -2519,14 +2524,13 @@ function buildNodeConsultData(params: {
       ) {
         continue;
       }
-      const displayRef =
-        peerNode.ui_meta?.agent_name?.trim() || peerNode.label.trim();
+      const peerInfo = describeNodeAgent(peerNode, availableAgents);
       const partner = resolveConsultPartnerProfile(
-        displayRef,
+        peerInfo.state === 'resolved' ? peerInfo.agentName : peerInfo.title,
         agentById,
         agentByNameLower,
         fallbackIndex,
-        getFlowNodeAgentId(peerNode),
+        peerInfo.agentId,
       );
       registerNodePartner(partner, peerNode.id);
     }
@@ -2588,24 +2592,25 @@ function buildNodeConsultData(params: {
   let candidateColorIdx = 0;
 
   for (const flowAgentNode of workingAgentNodes) {
-    const rawName =
-      flowAgentNode.ui_meta?.agent_name?.trim() || flowAgentNode.label.trim();
+    const flowAgentInfo = describeNodeAgent(flowAgentNode, availableAgents);
     const resolved = resolveConsultPartnerProfile(
-      rawName,
+      flowAgentInfo.state === 'resolved'
+        ? flowAgentInfo.agentName
+        : flowAgentInfo.title,
       agentById,
       agentByNameLower,
       candidateColorIdx,
-      getFlowNodeAgentId(flowAgentNode),
+      flowAgentInfo.agentId,
     );
     if (resolved === null) {
       continue;
     }
     const turnId = effectiveTurnByNodeId.get(flowAgentNode.id) ?? null;
-    const matchedProfile =
-      resolved.agentId !== null ? agentById.get(resolved.agentId) : undefined;
     const roleLabel =
-      flowAgentNode.ui_meta?.agent_role?.trim() ||
-      matchedProfile?.role ||
+      flowAgentInfo.role ??
+      (resolved.agentId !== null
+        ? agentById.get(resolved.agentId)?.role
+        : undefined) ??
       'Agent';
 
     const existing = baseCandidatesByKey.get(resolved.key);
@@ -2663,9 +2668,10 @@ function buildNodeConsultData(params: {
   >();
 
   for (const selfNode of workingAgentNodes) {
-    const selfAgentId = getFlowNodeAgentId(selfNode) ?? '';
+    const selfInfo = describeNodeAgent(selfNode, availableAgents);
+    const selfAgentId = selfInfo.agentId ?? '';
     const selfNameLower = (
-      selfNode.ui_meta?.agent_name?.trim() || selfNode.label.trim()
+      selfInfo.state === 'resolved' ? selfInfo.agentName : selfInfo.title
     ).toLowerCase();
     const currentPartners = partnersByNodeId.get(selfNode.id) ?? [];
 
@@ -2779,6 +2785,7 @@ function resolveNodeDataPayloadKind(
   node: FlowNode,
   nodeById: ReadonlyMap<NodeId, FlowNode>,
   loopGroupByControllerId: ReadonlyMap<NodeId, LoopExecutionGroup>,
+  availableAgents: readonly AgentProfile[],
 ): string {
   if ('Input' in node.kind) {
     if (isWorkspaceInputNode(node)) {
@@ -2787,7 +2794,7 @@ function resolveNodeDataPayloadKind(
     return node.ui_meta?.input_media_kind ?? 'Data';
   }
   if ('Agent' in node.kind || 'Harness' in node.kind) {
-    const outKind = node.ui_meta?.agent_output_kind ?? 'Any';
+    const outKind = describeNodeAgent(node, availableAgents).outputKind;
     return outKind === 'Any' ? 'Output' : outKind;
   }
   if ('LoopController' in node.kind) {
@@ -2800,7 +2807,10 @@ function resolveNodeDataPayloadKind(
           ('Agent' in member.kind || 'Harness' in member.kind) &&
           (member.ui_meta?.gate_role ?? null) === null
         ) {
-          const memberOut = member.ui_meta?.agent_output_kind ?? 'Any';
+          const memberOut = describeNodeAgent(
+            member,
+            availableAgents,
+          ).outputKind;
           if (memberOut !== 'Any' && memberOut !== 'Verdict') {
             return memberOut;
           }
@@ -3108,12 +3118,12 @@ function buildNodeWirelessData(params: {
         seenTargets.add(targetNode.id);
         feedList.push({
           nodeId: targetNode.id,
-          label:
-            targetNode.ui_meta?.agent_name?.trim() || targetNode.label.trim(),
+          label: describeNodeAgent(targetNode, availableAgents).title,
           dataKindLabel: resolveNodeDataPayloadKind(
             targetNode,
             nodeById,
             loopGroupByControllerId,
+            availableAgents,
           ),
           turnBadge: resolveNodeTurnBadge(targetNode.id),
           dotColor: resolveNodeDotColor(targetNode, idx),
@@ -3153,13 +3163,12 @@ function buildNodeWirelessData(params: {
             }
           : {
               nodeId: sourceNode.id,
-              label:
-                sourceNode.ui_meta?.agent_name?.trim() ||
-                sourceNode.label.trim(),
+              label: describeNodeAgent(sourceNode, availableAgents).title,
               dataKindLabel: resolveNodeDataPayloadKind(
                 sourceNode,
                 nodeById,
                 loopGroupByControllerId,
+                availableAgents,
               ),
               turnBadge: resolveNodeTurnBadge(sourceNode.id),
               dotColor: resolveNodeDotColor(sourceNode, idx),
@@ -3217,12 +3226,12 @@ function buildNodeWirelessData(params: {
       }
       candidates.push({
         nodeId: targetNode.id,
-        label:
-          targetNode.ui_meta?.agent_name?.trim() || targetNode.label.trim(),
+        label: describeNodeAgent(targetNode, availableAgents).title,
         dataKindLabel: resolveNodeDataPayloadKind(
           targetNode,
           nodeById,
           loopGroupByControllerId,
+          availableAgents,
         ),
         turnBadge: resolveNodeTurnBadge(targetNode.id),
         dotColor: resolveNodeDotColor(targetNode, idx),
@@ -3276,12 +3285,12 @@ function buildNodeWirelessData(params: {
 
       candidates.push({
         nodeId: sourceNode.id,
-        label:
-          sourceNode.ui_meta?.agent_name?.trim() || sourceNode.label.trim(),
+        label: describeNodeAgent(sourceNode, availableAgents).title,
         dataKindLabel: resolveNodeDataPayloadKind(
           sourceNode,
           nodeById,
           loopGroupByControllerId,
+          availableAgents,
         ),
         turnBadge: resolveNodeTurnBadge(sourceNode.id),
         dotColor: resolveNodeDotColor(sourceNode, idx),
@@ -3359,6 +3368,7 @@ function buildMacroSpineEdges(params: {
   readonly loopGroupByControllerId: ReadonlyMap<NodeId, LoopExecutionGroup>;
   readonly loopParentMap: ReadonlyMap<NodeId, LoopExecutionGroup>;
   readonly liveTurnPositions: ReadonlyMap<string, NodePosition>;
+  readonly availableAgents: readonly AgentProfile[];
 }): readonly Edge[] {
   const {
     nodes,
@@ -3370,6 +3380,7 @@ function buildMacroSpineEdges(params: {
     loopGroupByControllerId,
     loopParentMap,
     liveTurnPositions,
+    availableAgents,
   } = params;
 
   if (turnContainers.length === 0) {
@@ -3623,6 +3634,7 @@ function buildMacroSpineEdges(params: {
             sourceNode,
             nodeById,
             loopGroupByControllerId,
+            availableAgents,
           ),
         );
       }
@@ -3769,7 +3781,7 @@ export function buildFlowCanvasTopology(
       .filter((n): n is FlowNode => n !== undefined);
     stepOutputByTurnId.set(
       layout.turn.id,
-      resolveFlowStepOutputSpec(layout.turn, memberNodes),
+      resolveFlowStepOutputSpec(layout.turn, memberNodes, availableAgents),
     );
     const explicitTurns = layout.turn.conversation_turns ?? null;
     if (explicitTurns !== null && explicitTurns >= 1) {
@@ -3971,9 +3983,12 @@ export function buildFlowCanvasTopology(
     }
 
     const matchesTurn = matchesFocusTurn(effectiveTurnByNodeId.get(flowNode.id));
-    const nodeAgentId = getFlowNodeAgentId(flowNode) ?? '';
+    const flowNodeAgentInfo = describeNodeAgent(flowNode, availableAgents);
+    const nodeAgentId = flowNodeAgentInfo.agentId ?? '';
     const nodeAgentNameLower = (
-      flowNode.ui_meta?.agent_name?.trim() || flowNode.label.trim()
+      flowNodeAgentInfo.state === 'resolved'
+        ? flowNodeAgentInfo.agentName
+        : flowNodeAgentInfo.title
     ).toLowerCase();
     const isSameAgentHighlighted =
       (highlightedAgentId !== null &&
@@ -4022,6 +4037,7 @@ export function buildFlowCanvasTopology(
         data: {
           flowNode,
           registry,
+          rosterAgents: availableAgents,
           heatMode,
           isSameAgentHighlighted,
           consultPartners: nodeConsultPartners,
@@ -4057,6 +4073,7 @@ export function buildFlowCanvasTopology(
       data: {
         flowNode,
         registry,
+        rosterAgents: availableAgents,
         heatMode,
         isSameAgentHighlighted,
         consultPartners: nodeConsultPartners,
@@ -4243,6 +4260,7 @@ export function buildFlowCanvasTopology(
       loopGroupByControllerId,
       loopParentMap,
       liveTurnPositions,
+      availableAgents,
     });
     rfEdges.push(...spineEdges);
   } else {
@@ -4715,7 +4733,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         (group) => group.loopNodeId === loopNodeId,
       );
       const nextStepNumber = (targetGroup?.memberNodeIds.length ?? 0) + 1;
-      const created = registry.nodes.Harness.createDefaultNode(nextId, {
+      const created = registry.nodes.Agent.createDefaultNode(nextId, {
         x: 0,
         y: 0,
       });
@@ -6032,7 +6050,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         const createdNode = createPaletteFlowNode({
           registry,
           existingNodes: storeState.nodes,
-          kind: kind === 'input' ? 'Input' : 'Harness',
+          kind: kind === 'input' ? 'Input' : 'Agent',
           position,
           turnId: resolvedTurnId,
           roundId: storeState.flowUiMeta?.active_round_id ?? null,
@@ -6619,7 +6637,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
                           className="h-3.5 w-3.5 shrink-0 text-status-running"
                           aria-hidden="true"
                         />
-                      ) : item.nodeKind === 'Harness' ? (
+                      ) : item.nodeKind === 'Agent' ? (
                         <Bot
                           className="h-3.5 w-3.5 shrink-0 text-primary"
                           aria-hidden="true"

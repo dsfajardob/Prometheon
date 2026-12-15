@@ -1,9 +1,11 @@
 import {
   createDefaultPortsForKind,
+  describeNodeAgent,
   getFlowNodeAgentId,
 } from '@prometheon/contracts';
 import type {
   AgentOverride,
+  AgentProfile,
   EdgeInteraction,
   FlowAgentBindingDef,
   FlowConfigFile,
@@ -88,6 +90,7 @@ export function deriveDefaultStepOutputName(
 export function resolveFlowStepOutputSpec(
   turn: FlowTurnDef,
   memberNodes: readonly FlowNode[],
+  roster?: readonly AgentProfile[],
 ): FlowStepOutputSpec {
   const explicitName = turn.output_name?.trim() ?? '';
   const explicitKind = turn.output_kind ?? null;
@@ -96,12 +99,16 @@ export function resolveFlowStepOutputSpec(
     const member = memberNodes[i];
     if (
       member !== undefined &&
-      ('Agent' in member.kind || 'Harness' in member.kind) &&
-      member.ui_meta?.agent_output_kind !== undefined &&
-      member.ui_meta.agent_output_kind !== null
+      ('Agent' in member.kind || 'Harness' in member.kind)
     ) {
-      inferredKind = member.ui_meta.agent_output_kind;
-      break;
+      const described = describeNodeAgent(member, roster);
+      if (
+        described.state === 'resolved' ||
+        (member.ui_meta?.gate_role ?? null) !== null
+      ) {
+        inferredKind = described.outputKind;
+        break;
+      }
     }
   }
   return {
@@ -361,10 +368,6 @@ function makeEmptyNodeUiMeta(): FlowNodeUiMeta {
     parent_loop_id: null,
     gate_role: null,
     consult_agent_names: null,
-    agent_id: null,
-    agent_name: null,
-    agent_role: null,
-    agent_output_kind: null,
     input_media_kind: null,
     loop_member_ids: null,
   };
@@ -919,14 +922,6 @@ function resolveEffectiveNodeTurnId(
 }
 
 function resolveConsultPartnerLabel(node: FlowNode): string {
-  const agentName = node.ui_meta?.agent_name;
-  if (
-    agentName !== undefined &&
-    agentName !== null &&
-    agentName.trim().length > 0
-  ) {
-    return agentName.trim();
-  }
   return node.label.trim();
 }
 
@@ -1891,15 +1886,13 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
         continue;
       }
       if ('Agent' in node.kind) {
-        const outputKind: OutputKind = node.ui_meta?.agent_output_kind ?? 'Any';
         const clonedOverrides = cloneAgentOverride(node.kind.Agent.overrides);
+        const requiredOutput = node.kind.Agent.required_output ?? null;
         agents.push({
           node_id: node.id,
           label: node.label,
           agent_id: getFlowNodeAgentId(node),
-          agent_name: node.ui_meta?.agent_name ?? node.label,
-          agent_role: node.ui_meta?.agent_role ?? 'Agent',
-          output_kind: outputKind,
+          ...(requiredOutput !== null ? { output_kind: requiredOutput } : {}),
           turn_id: node.ui_meta?.turn_id ?? null,
           round_id: node.ui_meta?.round_id ?? null,
           parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
@@ -2067,6 +2060,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
             agentDef.output_globs !== null
               ? [...agentDef.output_globs]
               : [],
+          required_output: agentDef.output_kind ?? null,
         },
       };
       const ports = createDefaultPortsForKind(kind);
@@ -2088,10 +2082,6 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
             agentDef.consult_agent_names !== null
               ? [...agentDef.consult_agent_names]
               : null,
-          agent_id: null,
-          agent_name: agentDef.agent_name,
-          agent_role: agentDef.agent_role,
-          agent_output_kind: agentDef.output_kind,
         },
       });
     }

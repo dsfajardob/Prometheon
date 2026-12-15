@@ -1,6 +1,7 @@
 import {
   CANONICAL_PORTS,
   createDefaultPortsForKind,
+  describeNodeAgent,
   getFlowNodeAgentId,
   getNodeKindTag,
   getOutputContractKind,
@@ -142,11 +143,16 @@ function buildAgentReplacementNode(
     existingTask !== null && existingTask.trim().length > 0
       ? { main_prompt: existingTask }
       : null;
+  const existingRequiredOutput =
+    'Agent' in targetNode.kind
+      ? (targetNode.kind.Agent.required_output ?? null)
+      : null;
   const kind: NodeKind = {
     Agent: {
       agent_id: agent.id,
       overrides: preservedOverrides,
       output_globs: outputGlobs,
+      required_output: existingRequiredOutput,
     },
   };
   const ports = createDefaultPortsForKind(kind);
@@ -169,10 +175,6 @@ function buildAgentReplacementNode(
         targetNode.ui_meta.consult_agent_names !== null
           ? [...targetNode.ui_meta.consult_agent_names]
           : null,
-      agent_id: null,
-      agent_name: agent.name,
-      agent_role: agent.role,
-      agent_output_kind: outputKind,
       input_media_kind: null,
       loop_member_ids: null,
     },
@@ -221,10 +223,6 @@ function buildInputReplacementNode(
         targetNode.ui_meta.consult_agent_names !== null
           ? [...targetNode.ui_meta.consult_agent_names]
           : null,
-      agent_id: null,
-      agent_name: null,
-      agent_role: null,
-      agent_output_kind: null,
       input_media_kind: mode,
       loop_member_ids: null,
     },
@@ -257,10 +255,6 @@ function buildLoopReplacementNode(
         targetNode.ui_meta.consult_agent_names !== null
           ? [...targetNode.ui_meta.consult_agent_names]
           : null,
-      agent_id: null,
-      agent_name: null,
-      agent_role: null,
-      agent_output_kind: null,
       input_media_kind: null,
       loop_member_ids:
         targetNode.ui_meta?.loop_member_ids !== undefined &&
@@ -553,6 +547,7 @@ function computeLostConfigWarnings(
 function evaluateCandidate(params: {
   readonly graph: FlowGraph;
   readonly targetNode: FlowNode;
+  readonly targetOutputKind: OutputKind | null;
   readonly candidateId: string;
   readonly candidateKind: ReplacementCandidateKind;
   readonly label: string;
@@ -565,6 +560,7 @@ function evaluateCandidate(params: {
   const {
     graph,
     targetNode,
+    targetOutputKind,
     candidateId,
     candidateKind,
     label,
@@ -581,7 +577,7 @@ function evaluateCandidate(params: {
   let preservedDownstreamCount = 0;
 
   const replacementTag = getNodeKindTag(replacementNode.kind);
-  const targetIsCardsProducer = targetNode.ui_meta?.agent_output_kind === 'Cards';
+  const targetIsCardsProducer = targetOutputKind === 'Cards';
 
   for (const edge of graph.edges) {
     const isIncoming = edge.target_node === targetNode.id;
@@ -681,7 +677,7 @@ function evaluateCandidate(params: {
         targetPort.data_type === 'Asset';
       if (
         isAssetSourceOrTarget &&
-        replacementTag === 'Harness' &&
+        replacementTag === 'Agent' &&
         outputKind !== 'Asset' &&
         outputKind !== 'Any'
       ) {
@@ -699,7 +695,7 @@ function evaluateCandidate(params: {
         downstreamNode.kind.LoopController.policy.until_data.length > 0
       ) {
         const supportsJsonPredicate =
-          replacementTag === 'Harness' &&
+          replacementTag === 'Agent' &&
           isStructuredVerdictOrDataOutput(outputKind);
         if (!supportsJsonPredicate) {
           reasons.push(
@@ -714,7 +710,7 @@ function evaluateCandidate(params: {
         downstreamNode.ui_meta?.gate_role === 'AutoDecision'
       ) {
         const supportsAutoDecision =
-          replacementTag === 'Harness' &&
+          replacementTag === 'Agent' &&
           isStructuredVerdictOrDataOutput(outputKind);
         if (!supportsAutoDecision) {
           reasons.push(
@@ -809,6 +805,10 @@ export function evaluateNodeReplacements(params: {
   const beforeErrorKeys = new Set<string>(
     validateFlowGraph(graph).map((err) => JSON.stringify(err)),
   );
+  const targetOutputKind: OutputKind | null =
+    'Agent' in targetNode.kind || 'Harness' in targetNode.kind
+      ? describeNodeAgent(targetNode, rosterAgents).outputKind
+      : null;
 
   const compatible: ReplacementCandidateResult[] = [];
   const incompatible: ReplacementCandidateResult[] = [];
@@ -829,6 +829,7 @@ export function evaluateNodeReplacements(params: {
     const result = evaluateCandidate({
       graph,
       targetNode,
+      targetOutputKind,
       candidateId: `agent:${agent.id}`,
       candidateKind: 'agent',
       label: agent.name,
@@ -859,6 +860,7 @@ export function evaluateNodeReplacements(params: {
     const result = evaluateCandidate({
       graph,
       targetNode,
+      targetOutputKind,
       candidateId: `input:${mode}`,
       candidateKind: 'node-kind',
       label: `${mode} Input`,
@@ -880,6 +882,7 @@ export function evaluateNodeReplacements(params: {
     const result = evaluateCandidate({
       graph,
       targetNode,
+      targetOutputKind,
       candidateId: 'node:LoopController',
       candidateKind: 'node-kind',
       label: registry.nodes.LoopController.displayName,
