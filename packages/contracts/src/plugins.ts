@@ -115,10 +115,7 @@ export interface HarnessScreenProps {
   readonly descriptor: HarnessDescriptor;
   readonly detection: HarnessDetection;
   /** Runs one of the harness's personalized commands for real and returns what it reported. */
-  readonly runCommand: (
-    command: string,
-    extraArgs?: readonly string[],
-  ) => Promise<HarnessCommandReport>;
+  readonly runCommand: (command: string) => Promise<HarnessCommandReport>;
 }
 
 export interface HarnessCommandDisplayProps {

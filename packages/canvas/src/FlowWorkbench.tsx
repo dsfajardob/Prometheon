@@ -1163,6 +1163,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 spec002Client={resolvedSpec002Client}
                 spec003Client={resolvedSpec003Client}
                 harnessClient={resolvedHarnessClient}
+                registry={resolvedRegistry}
                 onOpenFlows={handleOpenFlows}
                 onOpenWatch={handleOpenWatch}
                 onSelectFlow={handleSelectSavedFlow}

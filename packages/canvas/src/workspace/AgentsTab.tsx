@@ -81,6 +81,7 @@ export interface AgentsTabProps {
   readonly onClearErrors?: (() => void) | undefined;
   readonly onOpenLibrary?: (() => void) | undefined;
   readonly onLoadStarterAgents?: (() => void | Promise<void>) | undefined;
+  readonly onOpenHarness?: ((harnessId: HarnessId) => void) | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
 }
 
@@ -460,6 +461,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     onClearErrors,
     onOpenLibrary,
     onLoadStarterAgents,
+    onOpenHarness,
     harnessClient,
   } = props;
 
@@ -1495,39 +1497,37 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   {`Host CLIs ${String(installedCount)}/${String(providerStrip.length)}`}
                 </span>
               </span>
-              {providerStrip.map((entry) => (
-                <span
-                  key={entry.id}
-                  data-testid={`provider-pill-${entry.id}`}
-                  title={
-                    entry.installed
-                      ? `${entry.displayName} is installed${entry.version !== null ? ` (${entry.version})` : ''}`
-                      : `${entry.displayName} is not installed`
-                  }
-                  className={
-                    entry.installed
-                      ? 'inline-flex items-center gap-1.5 px-1 text-xs text-foreground'
-                      : 'inline-flex items-center gap-1.5 px-1 text-xs text-muted-foreground'
-                  }
-                >
+              {providerStrip.map((entry) => {
+                const versionText = entry.installed && entry.version !== null ? formatProviderVersion(entry.version) : null;
+                const inner = (
+                  <>
+                    <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${entry.installed ? 'bg-status-success' : 'bg-status-idle'}`} />
+                    <span {...(onOpenHarness !== undefined ? { className: 'underline-offset-4 group-hover:underline' } : {})}>{entry.displayName}</span>
+                    {versionText !== null ? (
+                      <span className="font-mono text-xs text-muted-foreground">{versionText}</span>
+                    ) : !entry.installed ? <span>Uninstalled</span> : null}
+                  </>
+                );
+                const base = `inline-flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-xs ${entry.installed ? 'text-foreground' : 'text-muted-foreground'}`;
+                return onOpenHarness !== undefined ? (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    data-testid={`provider-pill-${entry.id}`}
+                    aria-label={entry.installed ? `Open ${entry.displayName} harness${versionText !== null ? ` (${versionText})` : ''}` : `Open ${entry.displayName} harness (not installed)`}
+                    title={`Open ${entry.displayName}`}
+                    onClick={(): void => { onOpenHarness(entry.id); }}
+                    className={`group cursor-pointer transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${base}`}
+                  >{inner}</button>
+                ) : (
                   <span
-                    aria-hidden="true"
-                    className={
-                      entry.installed
-                        ? 'size-1.5 shrink-0 rounded-full bg-status-success'
-                        : 'size-1.5 shrink-0 rounded-full bg-status-idle'
-                    }
-                  />
-                  <span>{entry.displayName}</span>
-                  {entry.installed && entry.version !== null ? (
-                    <span className="font-mono text-[11px] text-muted-foreground">
-                      {formatProviderVersion(entry.version)}
-                    </span>
-                  ) : !entry.installed ? (
-                    <span>Uninstalled</span>
-                  ) : null}
-                </span>
-              ))}
+                    key={entry.id}
+                    data-testid={`provider-pill-${entry.id}`}
+                    title={entry.installed ? `${entry.displayName} is installed${entry.version !== null ? ` (${entry.version})` : ''}` : `${entry.displayName} is not installed`}
+                    className={base}
+                  >{inner}</span>
+                );
+              })}
               <Button
                 variant="ghost"
                 size="xs"

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
-import type { SessionViewTab } from '@prometheon/contracts';
+import type { HarnessId, SessionViewTab } from '@prometheon/contracts';
 
 export type AppPage =
   | 'home'
@@ -41,6 +41,7 @@ export interface NavigationStoreState {
   readonly activePage: AppPage;
   readonly activeSessionId: string | null;
   readonly activeSessionTab: SessionViewTab;
+  readonly activeHarnessId: HarnessId | null;
   readonly sidebarCollapsed: boolean;
   readonly projects: readonly ProjectEntry[];
   readonly activeProjectId: string;
@@ -48,6 +49,8 @@ export interface NavigationStoreState {
   readonly openSession: (sessionId: string, tab?: SessionViewTab) => void;
   readonly closeSession: () => void;
   readonly setActiveSessionTab: (tab: SessionViewTab) => void;
+  readonly openHarness: (harnessId: HarnessId) => void;
+  readonly closeHarness: () => void;
   readonly toggleSidebar: () => void;
   readonly setSidebarCollapsed: (collapsed: boolean) => void;
   readonly selectProject: (projectId: string) => void;
@@ -234,6 +237,7 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
     activePage: 'home',
     activeSessionId: null,
     activeSessionTab: 'summary',
+    activeHarnessId: null,
     sidebarCollapsed: false,
     projects: initialProjects,
     activeProjectId: initialActiveProjectId,
@@ -241,6 +245,10 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
     setActivePage(page: AppPage): void {
       if (page === 'home') {
         set({ activePage: 'home', activeSessionId: null });
+        return;
+      }
+      if (page === 'agents') {
+        set({ activePage: 'agents', activeHarnessId: null });
         return;
       }
       set({ activePage: page });
@@ -260,6 +268,17 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
 
     setActiveSessionTab(tab: SessionViewTab): void {
       set({ activeSessionTab: tab });
+    },
+
+    openHarness(harnessId: HarnessId): void {
+      set({
+        activePage: 'agents',
+        activeHarnessId: harnessId,
+      });
+    },
+
+    closeHarness(): void {
+      set({ activeHarnessId: null });
     },
 
     toggleSidebar(): void {
@@ -351,6 +370,7 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
         activePage: 'home',
         activeSessionId: null,
         activeSessionTab: 'summary',
+        activeHarnessId: null,
         sidebarCollapsed: false,
         projects: createDefaultProjects(),
         activeProjectId: DEFAULT_PROJECT_ID,
