@@ -14,11 +14,10 @@ Checkout: `epic/EPC-001-workers`. E00 is closed. The pilot (Phase 1) has started
 - **EPC-001 Workers: started.** 35 tasks (32 `neon:high`, 3 `carbon:high`). Re-checked against its sources on 12-15: findings in `.worktrees/_orchestration/recheck/EPC-001.md` (17 source items no row covers, 6 contradictions, 5 extras). Its §5.1 row holds the rulings: library content per workspace and only a source list in the data folder; avatar as one file beside the definition; trials in a chosen workspace; overrides in the workspace store; definition history as at most 20 files beside the definition; no schema bump or migration for agent files; an unsupported effort maps to no effort. Source items no row covers yet are listed in section A of the findings: assign or discard each when its feature starts.
 - Then (plan §7.2): EPC-002 003 005 004 009 007 008 012 011 013 006 018 016 015 010 014 017 019 020 021 022.
 
-## Phase 0 results (2026-12-15, details in Git history of this file)
-- Tooling works after small fixes of mine (`02f9268`, `7434bc3`); the flash tier runs on `gemini-4-neon:low` because the installed `agy` has no `gemini-3-flash`.
-- Coverage: all 22 epics and 151 features of `product-decomposition/` are in the plan (120 kept with task rows, 31 discarded with reasons); the progress files' claims point at another codebase and count for nothing.
-- Storage: E00 keeps all agent work in the workspace; every epic's §5.1 row ends with its HC8 ruling (`.worktrees/_orchestration/phase0/`).
-- About 30 source files exceed 800 lines (largest: `FlowCanvas.tsx` 6951, `coordinator.rs` 4536).
+## Phase 0 results (2026-12-15; details in this file's Git history)
+- Tooling fixed (`02f9268`, `7434bc3`): the flash tier runs on `gemini-4-neon:low` (the installed `agy` has no `gemini-3-flash`).
+- All 22 epics and 151 features of `product-decomposition/` are in the plan (120 kept, 31 discarded with reasons); the progress files' claims describe another codebase.
+- E00 keeps all agent work in the workspace; every epic's §5.1 row ends with its HC8 ruling. About 30 source files exceed 800 lines.
 
 ## Quota ledger (Antigravity, Gemini models)
 | When | Weekly / 5 h left | Note |
