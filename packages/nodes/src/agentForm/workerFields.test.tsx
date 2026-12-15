@@ -160,6 +160,19 @@ describe('WORKER-03 agent profile v2 fields & avatar (1440x900)', () => {
     // HC2: Zero password inputs in the entire form.
     expect(container.querySelectorAll('input[type="password"]').length).toBe(0);
 
+    // Run section groups Context mode and Environment variables without counters.
+    const runSection = screen.getByTestId('agent-run-section');
+    expect(runSection.querySelector('h2')?.textContent).toBe('Run');
+    expect(runSection.contains(screen.getByTestId('agent-context-mode'))).toBe(true);
+    expect(runSection.contains(screen.getByTestId('agent-env-names-field'))).toBe(true);
+    expect(screen.getByTestId('agent-env-names-field').textContent).not.toMatch(/\b1\b/);
+    // Data fields editor has no counter and uses shared Select with chevron.
+    const dataFieldsEditor = screen.getByTestId('data-fields-editor');
+    expect(dataFieldsEditor.textContent).not.toMatch(/\b1\b/);
+    expect(
+      screen.getByTestId('data-field-type-0').parentElement?.querySelector('svg'),
+    ).not.toBeNull();
+
     // Reject KEY=value and case-insensitive duplicates; accept valid name.
     const envInput = screen.getByTestId('agent-env-name-input');
     fireEvent.change(envInput, { target: { value: 'SECRET=123' } });
@@ -268,9 +281,30 @@ describe('WORKER-03 agent profile v2 fields & avatar (1440x900)', () => {
     fireEvent.submit(screen.getByTestId('agent-profile-form'));
     expect(onSubmit.mock.calls[0]?.[0]?.ui_meta?.avatar_file).toBe('agt_worker_01.avatar.png');
 
+    // Open Picture popover, check actions, and remove picture.
+    const pictureTrigger = screen.getByRole('button', { name: 'Picture' });
+    fireEvent.click(pictureTrigger);
+    expect(screen.getByTestId('agent-avatar-upload-btn')).toBeDefined();
+    expect(screen.getByTestId('agent-avatar-icon-color-btn')).toBeDefined();
+    expect(document.activeElement).toBe(screen.getByTestId('agent-avatar-upload-btn'));
+
+    // Switch to Icon and colour inside popover, then Escape returns focus to trigger.
+    fireEvent.click(screen.getByTestId('agent-avatar-icon-color-btn'));
+    expect(screen.getByTestId('agent-glyph-⬡')).toBeDefined();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('agent-picture-picker')).toBeNull();
+    expect(document.activeElement).toBe(pictureTrigger);
+
+    // Reopen popover and click Remove picture.
+    fireEvent.click(pictureTrigger);
     fireEvent.click(screen.getByTestId('agent-avatar-remove-btn'));
     await waitFor(() => { expect(onDeleteAvatar).toHaveBeenCalledWith('agt_worker_01'); });
     expect(screen.getByTestId('agent-identity-icon-preview').tagName).not.toBe('IMG');
+
+    // Remove picture is hidden when no picture is set.
+    fireEvent.click(pictureTrigger);
+    expect(screen.queryByTestId('agent-avatar-remove-btn')).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
 
     cleanup();
     const { rerender } = render(<AgentCard agent={withAvatar} harnesses={HARNESSES} avatarUrl={resolveAvatarUrl(withAvatar.id, withAvatar.updated_at_utc_ms)} />);

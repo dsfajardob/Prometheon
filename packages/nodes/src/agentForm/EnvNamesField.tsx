@@ -48,13 +48,13 @@ export function EnvNamesField(props: EnvNamesFieldProps): ReactElement {
   }
 
   return (
-    <div data-testid="agent-env-names-field" className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <label htmlFor="agent-env-name-input" className="text-xs font-medium text-foreground">
-          Environment variables (names only)
-        </label>
-        <span className="text-[11px] tabular-nums text-muted-foreground">{String(envNames.length)}</span>
-      </div>
+    <div data-testid="agent-env-names-field" className="flex flex-col gap-1.5">
+      <label
+        htmlFor="agent-env-name-input"
+        className="text-xs font-medium text-foreground"
+      >
+        Environment variables (names only)
+      </label>
       {envNames.length > 0 ? (
         <div className="flex flex-wrap gap-1.5">
           {envNames.map((name, idx) => (

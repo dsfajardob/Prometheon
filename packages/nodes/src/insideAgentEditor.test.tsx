@@ -270,8 +270,9 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
       'not in a sandbox on any CLI',
     );
 
-    // Choose picture glyph & color
-    fireEvent.click(screen.getByTestId('agent-choose-picture-btn'));
+    // Choose picture glyph & color via single Picture popover
+    fireEvent.click(screen.getByTestId('agent-picture-trigger'));
+    fireEvent.click(screen.getByTestId('agent-avatar-icon-color-btn'));
     fireEvent.click(screen.getByTestId('agent-glyph-⬡'));
     fireEvent.click(screen.getByTestId('agent-icon-color-emerald'));
 
@@ -954,15 +955,17 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('agent-prompt-lab-panel')).toBeNull();
 
-    fireEvent.click(screen.getByTestId('agent-choose-picture-btn'));
+    const pictureTrigger = screen.getByTestId('agent-picture-trigger');
+    fireEvent.click(pictureTrigger);
     expect(screen.getByTestId('agent-picture-picker')).toBeDefined();
-    fireEvent.click(screen.getByTestId('agent-picture-picker-close'));
+    fireEvent.click(pictureTrigger);
     expect(screen.queryByTestId('agent-picture-picker')).toBeNull();
 
-    fireEvent.click(screen.getByTestId('agent-choose-picture-btn'));
+    fireEvent.click(pictureTrigger);
     expect(screen.getByTestId('agent-picture-picker')).toBeDefined();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('agent-picture-picker')).toBeNull();
+    expect(document.activeElement).toBe(pictureTrigger);
   });
 
   it('shows a one-line empty state for plan usage when quota_windows is empty and renders reported windows only when present', () => {

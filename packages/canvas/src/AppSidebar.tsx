@@ -36,6 +36,7 @@ import {
   PanelLeftOpen,
   Plus,
   Search,
+  Settings,
   Trash2,
   Workflow,
   X,
@@ -107,6 +108,12 @@ function getNavPageMeta(page: AppPage): NavPageMeta {
         label: 'Flows',
         testId: 'nav-item-flows',
         icon: <GitBranch className="h-4 w-4 shrink-0" aria-hidden="true" />,
+      };
+    case 'settings':
+      return {
+        label: 'Settings',
+        testId: 'nav-item-settings',
+        icon: <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     default:
       return page satisfies never;
@@ -365,7 +372,10 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
               title={meta.label}
               onClick={(): void => {
                 useNavigationStore.getState().setActivePage(page);
-                if (page === 'home') {
+                if (
+                  page === 'home' &&
+                  useNavigationStore.getState().activePage === 'home'
+                ) {
                   handleOpenWorkspaceProject(null);
                 }
               }}
@@ -914,16 +924,35 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
         )}
       </section>
 
-      {/* Theme Switcher Footer */}
+      {/* Sidebar Footer: Theme & Settings */}
       <div
         data-testid="sidebar-theme-footer"
         className={
           sidebarCollapsed
-            ? 'flex shrink-0 items-center justify-center p-2'
-            : 'flex shrink-0 items-center px-2 py-2'
+            ? 'flex shrink-0 flex-col items-center justify-center gap-1 p-2'
+            : 'flex shrink-0 items-center gap-1 px-2 py-2'
         }
       >
         <ThemeToggle compact />
+        <button
+          type="button"
+          data-testid="nav-item-settings"
+          aria-label="Settings"
+          title="Settings"
+          {...(activePage === 'settings'
+            ? { 'aria-current': 'page' as const }
+            : {})}
+          onClick={(): void => {
+            useNavigationStore.getState().setActivePage('settings');
+          }}
+          className={
+            activePage === 'settings'
+              ? 'inline-flex size-8 cursor-pointer items-center justify-center rounded-md bg-primary/14 text-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40'
+              : 'inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40'
+          }
+        >
+          <Settings className="h-4 w-4" aria-hidden="true" />
+        </button>
       </div>
 
       <FolderPickerModal

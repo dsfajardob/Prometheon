@@ -78,6 +78,7 @@ import {
 } from 'lucide-react';
 import { HarnessesPage } from '../harness/HarnessesPage';
 import { HomeOverviewPage } from '../home';
+import { SettingsPage } from '../settings/SettingsPage';
 import { AgentsTab, ProjectWorkspaceView } from '../workspace';
 
 export interface WorkspacePagesProps {
@@ -882,12 +883,9 @@ function AgentsPage(props: {
   readonly spec002Client: Spec002ApiClient;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly workerClient?: WorkerApiClient | undefined;
-  readonly onBrowseDirectory?: WorkspacePagesProps['onBrowseDirectory'];
-  readonly onCheckDirectory?: WorkspacePagesProps['onCheckDirectory'];
-  readonly onCreateDirectory?: WorkspacePagesProps['onCreateDirectory'];
   readonly registry: PluginRegistry;
 }): ReactElement {
-  const { spec002Client, harnessClient, workerClient, onBrowseDirectory, onCheckDirectory, onCreateDirectory, registry } = props;
+  const { spec002Client, harnessClient, workerClient, registry } = props;
 
   const activeHarnessId = useNavigationStore((state) => state.activeHarnessId);
   const agents = useAgentRosterStore((state) => state.agents);
@@ -998,9 +996,6 @@ function AgentsPage(props: {
         }}
         harnessClient={harnessClient}
         workerClient={workerClient}
-        onBrowseDirectory={onBrowseDirectory}
-        onCheckDirectory={onCheckDirectory}
-        onCreateDirectory={onCreateDirectory}
       />
     </div>
   );
@@ -1232,9 +1227,6 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
           spec002Client={spec002Client}
           harnessClient={harnessClient}
           workerClient={workerClient}
-          onBrowseDirectory={onBrowseDirectory}
-          onCheckDirectory={onCheckDirectory}
-          onCreateDirectory={onCreateDirectory}
           registry={registry}
         />
       );
@@ -1244,6 +1236,15 @@ export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
           harnessClient={harnessClient}
           onOpenFlows={onOpenFlows}
           onOpenNewSession={onOpenNewSessionModal}
+        />
+      );
+    case 'settings':
+      return (
+        <SettingsPage
+          workerClient={workerClient}
+          onBrowseDirectory={onBrowseDirectory}
+          onCheckDirectory={onCheckDirectory}
+          onCreateDirectory={onCreateDirectory}
         />
       );
     default:
