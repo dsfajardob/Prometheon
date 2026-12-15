@@ -28,6 +28,7 @@ import {
 } from './generatedDefinitions';
 import { parseAgentConfigFile, parseFlowConfigFile } from './harnessApiClient';
 import { isFlowCardProducing } from './kanbanRules';
+import { findSecretPatternMatches } from './secretScan';
 import { formatValidationError, validateFlowGraph } from './validation';
 import {
   expectArray,
@@ -94,36 +95,9 @@ export interface DefinitionRegistry {
   reset(): void;
 }
 
-const SECRET_PREFIX_PATTERNS: readonly string[] = ['sk-ant-', 'sk-proj-'];
-const SECRET_ENV_JSON_KEY_REGEX =
-  /"(OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY)"\s*:\s*"[ \t]*(?:\\[^ \t\r\n]|[^"\\\s\r\n])/g;
-const SECRET_ENV_ASSIGN_REGEX =
-  /(?:^|[^A-Za-z0-9_])(OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY)[ \t]*[=:][ \t]*(?:\\"[ \t]*[^"\\\s\r\n]|'[ \t]*[^'\s\r\n]|"[ \t]*[^"\s\r\n,}\]]|(?!(?:\\n|\\r))[^"'\s,}\];])/g;
+export { findSecretPatternMatches };
 
-const GENERIC_SK_KEY_REGEX = /(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{8,}/;
 const SAFE_DEFINITION_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
-
-export function findSecretPatternMatches(rawText: string): readonly string[] {
-  const hits: string[] = [];
-  for (const pattern of SECRET_PREFIX_PATTERNS) {
-    if (rawText.includes(pattern)) {
-      hits.push(pattern);
-    }
-  }
-  for (const regex of [SECRET_ENV_JSON_KEY_REGEX, SECRET_ENV_ASSIGN_REGEX]) {
-    regex.lastIndex = 0;
-    for (const match of rawText.matchAll(regex)) {
-      const name = match[1];
-      if (name !== undefined && !hits.includes(name)) {
-        hits.push(name);
-      }
-    }
-  }
-  if (GENERIC_SK_KEY_REGEX.test(rawText) && !hits.includes('sk-*')) {
-    hits.push('sk-*');
-  }
-  return hits;
-}
 
 function isSafeDefinitionId(id: string): boolean {
   const trimmed = id.trim();
