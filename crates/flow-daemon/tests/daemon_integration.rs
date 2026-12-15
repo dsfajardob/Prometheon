@@ -2897,6 +2897,7 @@ async fn locked_workspace_is_reported_unavailable_without_failing_other_projects
 
     let _external_lock = acquire_dir_lock(&WorkspacePaths::of(&ws_locked).root)?;
     let restarted = start_test_daemon(&data_dir, None).await?;
+    // Reads never touch the folder lock file (WAL allows concurrent readers beside a writer).
     let (st, projects): (_, Vec<Project>) =
         send_json(&restarted, Method::GET, "/api/projects", None).await?;
     assert_eq!(st, StatusCode::OK);
@@ -2906,11 +2907,30 @@ async fn locked_workspace_is_reported_unavailable_without_failing_other_projects
     );
     assert_eq!(
         projects.iter().find(|p| p.id == ids[1]).and_then(|p| p.available),
-        Some(false)
+        Some(true)
     );
     let (ses_st, _): (_, Vec<Session>) =
         send_json(&restarted, Method::GET, "/api/sessions", None).await?;
     assert_eq!(ses_st, StatusCode::OK);
+
+    // Writes to the externally locked workspace return 409 without failing writes to other projects.
+    let (lock_st, lock_err): (_, flow_contracts::ApiErrorEnvelope) = send_json(
+        &restarted,
+        Method::POST,
+        &format!("/api/projects/{}/specs", ids[1]),
+        Some(serde_json::json!({ "title": "Blocked", "markdown_body": "#" })),
+    )
+    .await?;
+    assert_eq!(lock_st, StatusCode::CONFLICT);
+    assert!(lock_err.fields.iter().any(|f| f.code == "workspace_unavailable"));
+    let (ok_st, _): (_, flow_contracts::ProjectSpecDetail) = send_json(
+        &restarted,
+        Method::POST,
+        &format!("/api/projects/{}/specs", ids[0]),
+        Some(serde_json::json!({ "title": "Allowed", "markdown_body": "#" })),
+    )
+    .await?;
+    assert_eq!(ok_st, StatusCode::CREATED);
 
     restarted.shutdown().await;
     Ok(())
@@ -4424,19 +4444,35 @@ async fn secrets_and_unsafe_cli_ids_refused_at_every_write_and_load_point() -> T
     }
     assert!(!tokio::fs::read_to_string(agent_config_path(&data_dir, &global_ok.id)).await?.contains(secret));
 
-    // 3. PUT /api/flows/{id} refuses secrets (prompt + env_names) and unsafe override model/effort IDs.
-    for (flow_id, ov, expected_field) in [
-        ("flw_sec_p", AgentOverride { main_prompt: Some(format!("use {secret}")), ..AgentOverride::default() }, "overrides.main_prompt"),
-        ("flw_sec_e", AgentOverride { env_names: Some(vec!["OPENAI_API_KEY".to_owned()]), ..AgentOverride::default() }, "overrides.env_names"),
-        ("flw_bad_m", AgentOverride { model: Some("-flag".to_owned()), ..AgentOverride::default() }, "overrides.model"),
-        ("flw_bad_e", AgentOverride { effort: Some(EffortId::new("high extra")), ..AgentOverride::default() }, "overrides.effort"),
+    // 3. PUT /api/flows/{id} allows bare env var names and refuses assigned secrets / unsafe CLI IDs with structured fields.
+    let ok_env_flow = flow_with_override(
+        "flw_env_name_ok",
+        AgentOverride {
+            main_prompt: Some("Never print ANTHROPIC_API_KEY".to_owned()),
+            env_names: Some(vec!["OPENAI_API_KEY".to_owned()]),
+            ..AgentOverride::default()
+        },
+    );
+    let (ok_st, _): (_, FlowGraph) = send_json(
+        &daemon, Method::PUT, "/api/flows/flw_env_name_ok", Some(serde_json::to_value(&ok_env_flow)?),
+    ).await?;
+    assert_eq!(ok_st, StatusCode::OK);
+
+    for (flow_id, ov, expected_field, expected_code) in [
+        ("flw_sec_p", AgentOverride { main_prompt: Some(format!("use {secret}")), ..AgentOverride::default() }, "nodes[0].kind.Agent.overrides.main_prompt", "forbidden_secret"),
+        ("flw_sec_e", AgentOverride { env_names: Some(vec!["OPENAI_API_KEY=secret123".to_owned()]), ..AgentOverride::default() }, "nodes[0].kind.Agent.overrides.env_names[0]", "forbidden_secret"),
+        ("flw_bad_m", AgentOverride { model: Some("-flag".to_owned()), ..AgentOverride::default() }, "nodes[0].overrides.model", "invalid_cli_id"),
+        ("flw_bad_e", AgentOverride { effort: Some(EffortId::new("high extra")), ..AgentOverride::default() }, "nodes[0].overrides.effort", "invalid_cli_id"),
     ] {
         let flow = flow_with_override(flow_id, ov);
         let (st, err): (_, ApiErrorResponse) = send_json(
             &daemon, Method::PUT, &format!("/api/flows/{flow_id}"), Some(serde_json::to_value(&flow)?),
         ).await?;
         assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(err.message.contains(expected_field), "{flow_id}: {err:?}");
+        assert!(
+            err.fields.as_deref().unwrap_or(&[]).iter().any(|f| f.field == expected_field && f.code == expected_code),
+            "{flow_id}: {err:?}"
+        );
         assert!(daemon.state().db.get_flow(&flow.id).await?.is_none());
         assert!(!flow_config_path(&data_dir, &flow.id).exists());
     }

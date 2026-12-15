@@ -756,3 +756,117 @@ async fn legacy_schema_store_is_unavailable_and_byte_identical_on_get_until_writ
     restarted.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_write_searches()
+-> TestResult {
+    use flow_contracts::HarnessId;
+    use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
+
+    struct InstalledHermesDetector;
+    #[async_trait]
+    impl CliProviderDetector for InstalledHermesDetector {
+        async fn detect_providers(&self, _: bool) -> Vec<DetectedProvider> {
+            vec![DetectedProvider {
+                id: HarnessId::from("Hermes"),
+                display_name: "Hermes".to_owned(),
+                binary_name: "hermes".to_owned(),
+                installed: true,
+                version: Some("1.0.0-test".to_owned()),
+                resolved_path: Some(PathBuf::from("/usr/bin/true")),
+                catalog_models: Vec::new(),
+            }]
+        }
+    }
+
+    let tmp = TempDir::new()?;
+    let (data_dir, ws_dir, extra_dir) = (
+        tmp.path().join("data"),
+        tmp.path().join("ws-older"),
+        tmp.path().join("extra-folder"),
+    );
+    tokio::fs::create_dir_all(&ws_dir).await?;
+    tokio::fs::create_dir_all(&extra_dir).await?;
+    let detector: Arc<dyn CliProviderDetector> = Arc::new(InstalledHermesDetector);
+    let cfg = DaemonConfig { data_dir, port: 0, max_concurrency: 2, ..DaemonConfig::default() };
+
+    let daemon = start_daemon_with_detector(cfg.clone(), detector.clone()).await?;
+    let (_, proj): (_, Project) = send_json(
+        &daemon, Method::POST, "/api/projects",
+        Some(json!({ "name": "Orig", "description": "Keep this desc", "root_path": ws_dir, "asset_output_subdir": "artifacts" })),
+    ).await?;
+    let (_, proj): (_, Project) = send_json(
+        &daemon, Method::PATCH, &format!("/api/projects/{}", proj.id),
+        Some(json!({
+            "core_instruction": "Custom core instruction",
+            "linked_folders": [
+                { "id": proj.linked_folders[0].id, "path": proj.root_path, "label": "Root", "is_primary_output": true, "access": "ReadWrite", "description": "primary" },
+                { "path": extra_dir, "label": "Docs", "is_primary_output": false, "access": "ReadOnly", "description": "docs" }
+            ]
+        })),
+    ).await?;
+    let (_, spec): (_, ProjectSpecDetail) = send_json(
+        &daemon, Method::POST, &format!("/api/projects/{}/specs", proj.id),
+        Some(json!({ "title": "Spec 1", "markdown_body": "# Body" })),
+    ).await?;
+    let (_, ses): (_, Session) = send_json(
+        &daemon, Method::POST, "/api/sessions",
+        Some(json!({ "project_id": proj.id, "title": "Ses 1", "brief": "B", "yolo_enabled": false, "turns": [] })),
+    ).await?;
+    let (_, agt): (_, AgentProfile) = send_json(
+        &daemon, Method::POST, "/api/agents",
+        Some(json!({
+            "project_id": proj.id, "name": "Scoped", "role": "Dev",
+            "runtime": { "runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "system_prompt": "", "main_prompt": "ok", "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] } },
+            "output_contract": { "kind": "any" }, "budgets": { "timeout_secs": 30 }
+        })),
+    ).await?;
+    daemon.shutdown().await;
+
+    let store_db = WorkspacePaths::of(&proj.root_path).store_db;
+    let reset_user_version = |path: PathBuf| async move {
+        let pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(&path)).await?;
+        sqlx::query("PRAGMA user_version = 0").execute(&pool).await?;
+        pool.close().await;
+        Ok::<(), sqlx::Error>(())
+    };
+    reset_user_version(store_db.clone()).await?;
+    let before_bytes = std::fs::read(&store_db)?;
+
+    // All tables exist, user_version == 0 -> GET reports unavailable and leaves store.db byte-identical.
+    let daemon2 = start_daemon_with_detector(cfg, detector).await?;
+    let (_, fetched): (_, Project) = send_json(&daemon2, Method::GET, &format!("/api/projects/{}", proj.id), None).await?;
+    assert_eq!(fetched.available, Some(false));
+    assert_eq!(std::fs::read(&store_db)?, before_bytes);
+
+    // PATCH /api/projects/{id} opens for write first, upgrades, and preserves existing fields.
+    let (patch_st, patched): (_, Project) = send_json(
+        &daemon2, Method::PATCH, &format!("/api/projects/{}", proj.id), Some(json!({ "name": "Renamed" })),
+    ).await?;
+    assert_eq!(patch_st, StatusCode::OK);
+    assert_eq!(patched.name, "Renamed");
+    assert_eq!(patched.description, "Keep this desc");
+    assert_eq!(patched.core_instruction, "Custom core instruction");
+    assert_eq!(patched.asset_output_subdir, "artifacts");
+    assert_eq!(patched.linked_folders.len(), 2);
+
+    // Write searches (spec, session, agent update/delete) also upgrade an outdated store instead of 409.
+    for (method, uri, body, expected_st) in [
+        (Method::PATCH, format!("/api/specs/{}", spec.spec.id), Some(json!({ "title": "Spec 2" })), StatusCode::OK),
+        (Method::PATCH, format!("/api/sessions/{}", ses.id), Some(json!({ "title": "Ses 2" })), StatusCode::OK),
+        (Method::PUT, format!("/api/agents/{}", agt.id), Some(json!({
+            "name": "Scoped 2", "role": "Dev",
+            "runtime": { "runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "system_prompt": "", "main_prompt": "ok", "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] } },
+            "output_contract": { "kind": "any" }, "budgets": { "timeout_secs": 30 }
+        })), StatusCode::OK),
+        (Method::DELETE, format!("/api/agents/{}", agt.id), None, StatusCode::NO_CONTENT),
+    ] {
+        daemon2.state().workspaces.close_all().await;
+        reset_user_version(store_db.clone()).await?;
+        let (st, _) = send_raw(&daemon2, method, &uri, body).await?;
+        assert_eq!(st, expected_st, "{uri}");
+    }
+
+    daemon2.shutdown().await;
+    Ok(())
+}

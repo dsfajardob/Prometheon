@@ -854,7 +854,7 @@ impl RunManager {
 
         let store_opt = match self.workspaces.lookup(workspace_root).await? {
             WorkspaceLookup::Open(store) => Some(store),
-            WorkspaceLookup::Unavailable(u) if u.reason.contains("schema is older") => Some(
+            WorkspaceLookup::Outdated(_) => Some(
                 self.workspaces
                     .open(workspace_root)
                     .await

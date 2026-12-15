@@ -27,9 +27,8 @@ use crate::{
     agent_configs::preconfigured_flow_template_configs_from,
     db::DaemonDb,
     definitions::{
-        definition_sort_key, find_secret_in_json, find_secret_in_value, format_secret_rejection,
-        scan_json_defs, validate_flow_config_override_cli_ids,
-        validate_flow_graph_override_cli_ids,
+        definition_sort_key, ensure_flow_config_cli_ids, ensure_flow_graph_cli_ids,
+        ensure_no_secret, scan_json_defs,
     },
     error::DaemonError,
     routes::AppState,
@@ -138,29 +137,28 @@ fn map_safe_id_err(err: std::io::Error) -> DaemonError {
     }
 }
 
+/// Validates a [`FlowGraph`] once before persisting it to SQLite and disk (zero-credential
+/// check, flag-safe override CLI IDs, and authored graph validation).
+pub(crate) fn validate_flow_for_write(graph: &FlowGraph) -> Result<(), DaemonError> {
+    ensure_no_secret(graph)?;
+    ensure_flow_graph_cli_ids(graph)?;
+    validate_authored_flow(graph).map_err(DaemonError::Validation)
+}
+
+pub(crate) async fn write_flow_config_file(data_dir: &Path, graph: &FlowGraph) -> Result<(), DaemonError> {
+    let _ = validate_safe_flow_id(&graph.id).map_err(map_safe_id_err)?;
+    let config = TurnRoundFlowEngine.extract_config_file(graph, false)?;
+    let pretty = serde_json::to_string_pretty(&config)?;
+    atomic_write_text(&flow_config_path(data_dir, &graph.id), &format!("{pretty}\n")).await?;
+    Ok(())
+}
+
 /// Extracts a declarative [`FlowConfigFile`] using [`TurnRoundFlowEngine`] and writes
 /// `{data_dir}/flows/{flow_id}.json` atomically.
-pub async fn sync_flow_config_file_on_disk(
-    data_dir: &Path,
-    graph: &FlowGraph,
-) -> Result<(), DaemonError> {
-    let _ = validate_safe_flow_id(&graph.id).map_err(map_safe_id_err)?;
-    if let Some((field, pattern)) = find_secret_in_value(graph) {
-        return Err(DaemonError::Unprocessable(format_secret_rejection(
-            &field, pattern,
-        )));
-    }
-    validate_flow_graph_override_cli_ids(graph).map_err(DaemonError::Unprocessable)?;
-    let config = TurnRoundFlowEngine.extract_config_file(graph, false)?;
-    if let Some((field, pattern)) = find_secret_in_value(&config) {
-        return Err(DaemonError::Unprocessable(format_secret_rejection(
-            &field, pattern,
-        )));
-    }
-    let path = flow_config_path(data_dir, &graph.id);
-    let pretty = serde_json::to_string_pretty(&config)?;
-    atomic_write_text(&path, &format!("{pretty}\n")).await?;
-    Ok(())
+pub async fn sync_flow_config_file_on_disk(data_dir: &Path, graph: &FlowGraph) -> Result<(), DaemonError> {
+    ensure_no_secret(graph)?;
+    ensure_flow_graph_cli_ids(graph)?;
+    write_flow_config_file(data_dir, graph).await
 }
 
 /// Removes `{data_dir}/flows/{flow_id}.json` if present.
@@ -489,8 +487,7 @@ fn validate_flow_config_structure(
         }
     }
 
-    validate_flow_config_override_cli_ids(config).map_err(DaemonError::Unprocessable)?;
-
+    ensure_flow_config_cli_ids(config)?;
     Ok(())
 }
 
@@ -703,12 +700,8 @@ pub async fn duplicate_flow_template_on_disk(
         return Err(DaemonError::Validation(raw_errors));
     }
     let mut config: FlowConfigFile = serde_json::from_value(raw_val)?;
-    if let Some((field, pattern)) = find_secret_in_value(&config) {
-        return Err(DaemonError::Unprocessable(format_secret_rejection(
-            &field, pattern,
-        )));
-    }
-    validate_flow_config_override_cli_ids(&config).map_err(DaemonError::Unprocessable)?;
+    ensure_no_secret(&config)?;
+    ensure_flow_config_cli_ids(&config)?;
     let copy_id = FlowId::new(generate_prefixed_ulid("tpl"));
     config.flow_id = copy_id.clone();
     config.name = format!("{} Copy", config.name);
@@ -770,11 +763,7 @@ fn validate_and_compile_imported_flow(
     raw_value: serde_json::Value,
     is_template: bool,
 ) -> Result<(FlowConfigFile, FlowGraph), DaemonError> {
-    if let Some((field, pattern)) = find_secret_in_json(&raw_value) {
-        return Err(DaemonError::Unprocessable(format_secret_rejection(
-            &field, pattern,
-        )));
-    }
+    ensure_no_secret(&raw_value)?;
 
     let raw_errors = detect_raw_command_nodes_in_json(&raw_value);
     if !raw_errors.is_empty() {
@@ -805,7 +794,7 @@ async fn import_flow(
 ) -> Result<(StatusCode, Json<FlowGraph>), DaemonError> {
     let (_config, graph) = validate_and_compile_imported_flow(raw_value, false)?;
     state.db.upsert_flow(&graph).await?;
-    sync_flow_config_file_on_disk(&state.data_dir, &graph).await?;
+    write_flow_config_file(&state.data_dir, &graph).await?;
     Ok((StatusCode::CREATED, Json(graph)))
 }
 
@@ -891,19 +880,9 @@ async fn duplicate_flow(
         ui_meta.config_file_path = Some(format!("{FLOWS_SUBDIR}/{new_id}.json"));
     }
 
-    if let Some((field, pattern)) = find_secret_in_value(&graph) {
-        return Err(DaemonError::Unprocessable(format_secret_rejection(
-            &field, pattern,
-        )));
-    }
-    validate_flow_graph_override_cli_ids(&graph).map_err(DaemonError::Unprocessable)?;
-
-    if let Err(errors) = validate_authored_flow(&graph) {
-        return Err(DaemonError::Validation(errors));
-    }
-
+    validate_flow_for_write(&graph)?;
     state.db.upsert_flow(&graph).await?;
-    sync_flow_config_file_on_disk(&state.data_dir, &graph).await?;
+    write_flow_config_file(&state.data_dir, &graph).await?;
 
     Ok((StatusCode::CREATED, Json(graph)))
 }

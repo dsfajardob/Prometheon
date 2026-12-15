@@ -858,6 +858,8 @@ pub struct ApiErrorResponse {
     pub code: String,
     pub message: String,
     pub validation_errors: Vec<ValidationError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Vec<FieldValidationError>>,
 }
 
 /// Canonical port IDs shared by engine, harnesses, daemon, and UI plugins.

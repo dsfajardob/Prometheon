@@ -32,6 +32,7 @@ import { createHarnessConfigApiClient } from './harnessApiClient';
 import {
   createDefinitionRegistry,
   defaultDefinitionRegistry,
+  findSecretPatternMatches,
   listBuiltInSessionTemplates,
   parseAndValidateAgentConfigJson,
   parseAndValidateFlowConfigJson,
@@ -419,6 +420,30 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
     if (!genericSkAgent.ok) {
       expect(genericSkAgent.errors[0]).toContain('sk-*');
     }
+
+    const secretCases: readonly (readonly [string, boolean])[] = [
+      ['OPENAI_API_KEY', false],
+      ['Never print ANTHROPIC_API_KEY or GEMINI_API_KEY', false],
+      ['{"env_names":["OPENAI_API_KEY","ANTHROPIC_API_KEY"]}', false],
+      ['OPENAI_API_KEY=', false],
+      ['{"OPENAI_API_KEY":""}', false],
+      ['{"prompt":"OPENAI_API_KEY=","name":"ok"}', false],
+      ['OPENAI_API_KEY=sk-12345678', true],
+      ['ANTHROPIC_API_KEY: secret-value', true],
+      ['{"GEMINI_API_KEY":"secret-value"}', true],
+      ['sk-abcdefgh1234', true],
+    ];
+    for (const [sample, refused] of secretCases) {
+      expect(findSecretPatternMatches(sample).length > 0, sample).toBe(refused);
+    }
+    const bareEnvAgent = parseAndValidateAgentConfigJson(
+      JSON.stringify({
+        ...validAgentTemplate,
+        system_prompt: 'Never print ANTHROPIC_API_KEY',
+        env_names: ['OPENAI_API_KEY'],
+      }),
+    );
+    expect(bareEnvAgent.ok).toBe(true);
 
     const baseFlowConfig: FlowConfigFile = {
       schema_version: 1,

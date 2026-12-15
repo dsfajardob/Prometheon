@@ -205,6 +205,7 @@ export type ApiErrorResponse = {
 	code: string,
 	message: string,
 	validation_errors: ValidationError[],
+	fields?: FieldValidationError[] | null,
 };
 
 export type AssetHandle = {

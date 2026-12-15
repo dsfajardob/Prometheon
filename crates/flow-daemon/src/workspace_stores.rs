@@ -18,10 +18,8 @@ use tokio::sync::{Mutex, RwLock};
 use crate::{
     db::{DaemonDb, PersistingAssetStore, WorkspaceDb},
     error::{DaemonError, Spec002ApiError},
-    lock::{
-        DirLockError, DirectoryLock, LOCK_FILE_NAME, LOCK_OWNER_FILE_NAME, LockOwner,
-        acquire_dir_lock,
-    },
+    lock::{DirLockError, DirectoryLock, acquire_dir_lock},
+    projects_db::WorkspaceListEntry,
 };
 
 /// Failure reason recorded when a write open reconciles runs left `Queued` or `Running` after a
@@ -219,35 +217,6 @@ impl Drop for ActiveWorkspaceRunGuard {
     }
 }
 
-fn probe_dir_lock_held(dir: &Path) -> Result<(), DirLockError> {
-    let lock_path = dir.join(LOCK_FILE_NAME);
-    let file = match std::fs::OpenOptions::new().read(true).open(&lock_path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => return Err(DirLockError::Io { path: lock_path, source }),
-    };
-    match file.try_lock_shared() {
-        Ok(()) => {
-            let _ = file.unlock();
-            Ok(())
-        }
-        Err(std::fs::TryLockError::WouldBlock) => {
-            let holder = std::fs::read_to_string(dir.join(LOCK_OWNER_FILE_NAME))
-                .ok()
-                .and_then(|raw| serde_json::from_str::<LockOwner>(&raw).ok());
-            Err(DirLockError::AlreadyLocked { dir: dir.to_path_buf(), holder })
-        }
-        Err(std::fs::TryLockError::Error(source)) => Err(DirLockError::Io { path: lock_path, source }),
-    }
-}
-
-async fn probe_dir_lock_held_async(dir: PathBuf) -> Result<(), DaemonError> {
-    tokio::task::spawn_blocking(move || probe_dir_lock_held(&dir))
-        .await
-        .map_err(|err| DaemonError::Internal(format!("workspace lock probe failed: {err}")))??;
-    Ok(())
-}
-
 fn classify_io_reason(err: &std::io::Error) -> String {
     if err.kind() == std::io::ErrorKind::NotFound {
         "folder is missing".to_owned()
@@ -273,6 +242,7 @@ fn unavailable_reason_on_open(err: &DaemonError) -> Option<String> {
         }
         DaemonError::Unprocessable(msg) => Some(msg.clone()),
         DaemonError::Validation(_)
+        | DaemonError::FieldValidation(_)
         | DaemonError::NotFound(_)
         | DaemonError::BadRequest(_)
         | DaemonError::Database(_)
@@ -306,6 +276,15 @@ impl WorkspaceUnavailable {
         Self {
             root_path: root_path.to_path_buf(),
             reason: unavailable_reason_on_open(err).unwrap_or_else(|| err.to_string()),
+        }
+    }
+
+    #[must_use]
+    pub fn outdated(root_path: &Path) -> Self {
+        Self {
+            root_path: root_path.to_path_buf(),
+            reason: "workspace store schema is older than expected; open for writing to upgrade"
+                .to_owned(),
         }
     }
 
@@ -385,6 +364,7 @@ impl<T> WorkspaceSearch<T> {
 pub enum WorkspaceLookup {
     Unavailable(WorkspaceUnavailable),
     Uninitialized(WorkspacePaths),
+    Outdated(WorkspacePaths),
     Open(Arc<WorkspaceStore>),
 }
 
@@ -487,19 +467,23 @@ impl WorkspaceStores {
         }
     }
 
+    async fn validate_or_evict(&self, raw_root: &Path) -> Result<WorkspacePaths, DaemonError> {
+        match validate_workspace_dir(raw_root, self.data_dir.as_deref()).await {
+            Ok(workspace) => Ok(workspace),
+            Err(err) => {
+                self.evict_key(raw_root).await;
+                Err(err)
+            }
+        }
+    }
+
     /// Opens (creating `<workspace>/.prometheon/store.db` if needed) and caches the writable store
     /// for `raw_root`, acquiring the directory lock on `<workspace>/.prometheon/`, pruning expired
     /// worktree leases, and marking any orphaned `Queued`/`Running` runs as `Failed` once per
     /// write open.
     pub async fn open(&self, raw_root: &Path) -> Result<Arc<WorkspaceStore>, DaemonError> {
-        let workspace = match validate_workspace_dir(raw_root, self.data_dir.as_deref()).await {
-            Ok(workspace) => workspace,
-            Err(err) => {
-                self.evict_key(raw_root).await;
-                return Err(err);
-            }
-        };
-        self.open_validated(workspace, true).await
+        let workspace = self.validate_or_evict(raw_root).await?;
+        self.open_writable(workspace).await
     }
 
     /// Opens the writable store for `raw_root` and atomically registers `run_id` as an active run
@@ -509,96 +493,106 @@ impl WorkspaceStores {
         raw_root: &Path,
         run_id: RunId,
     ) -> Result<(Arc<WorkspaceStore>, ActiveWorkspaceRunGuard), DaemonError> {
-        let workspace = match validate_workspace_dir(raw_root, self.data_dir.as_deref()).await {
-            Ok(workspace) => workspace,
-            Err(err) => {
-                self.evict_key(raw_root).await;
-                return Err(err);
-            }
-        };
+        let workspace = self.validate_or_evict(raw_root).await?;
         loop {
-            let store = self.open_validated(workspace.clone(), true).await?;
+            let store = self.open_writable(workspace.clone()).await?;
             let cache = self.stores.read().await;
-            if cache
-                .get(&workspace.workspace_root)
-                .is_some_and(|cached| Arc::ptr_eq(cached, &store))
-            {
-                let guard = self.register_active_run(run_id, workspace.workspace_root);
-                return Ok((store, guard));
+            if cache.get(&workspace.workspace_root).is_some_and(|cached| Arc::ptr_eq(cached, &store)) {
+                return Ok((store, self.register_active_run(run_id, workspace.workspace_root)));
             }
         }
     }
 
-    /// Read-only probe for a known workspace folder without taking an exclusive lock or running
+    /// Read-only probe for a known workspace folder without touching the lock file or running
     /// migrations, and without evicting any store that has an active run.
     pub async fn lookup(&self, raw_root: &Path) -> Result<WorkspaceLookup, DaemonError> {
-        let workspace = match validate_workspace_dir(raw_root, self.data_dir.as_deref()).await {
+        let workspace = match self.validate_or_evict(raw_root).await {
             Ok(workspace) => workspace,
-            Err(err) => {
-                self.evict_key(raw_root).await;
-                return Ok(WorkspaceLookup::Unavailable(
-                    WorkspaceUnavailable::from_error(raw_root, &err),
-                ));
-            }
+            Err(err) => return Ok(WorkspaceLookup::Unavailable(WorkspaceUnavailable::from_error(raw_root, &err))),
         };
-
         if !store_db_is_regular_file(&workspace).await {
             if self.has_active_runs(&workspace.workspace_root) {
                 return Ok(WorkspaceLookup::Unavailable(WorkspaceUnavailable {
                     root_path: workspace.workspace_root,
-                    reason: "workspace store is temporarily unavailable while a run is active"
-                        .to_owned(),
+                    reason: "workspace store is temporarily unavailable while a run is active".to_owned(),
                 }));
             }
             self.evict_key(&workspace.workspace_root).await;
             return Ok(WorkspaceLookup::Uninitialized(workspace));
         }
-
         let root = workspace.workspace_root.clone();
-        match self.open_validated(workspace, false).await {
-            Ok(store) => Ok(WorkspaceLookup::Open(store)),
+        match self.open_readonly(workspace.clone()).await {
+            Ok(Some(store)) => Ok(WorkspaceLookup::Open(store)),
+            Ok(None) => Ok(WorkspaceLookup::Outdated(workspace)),
             Err(err) => {
-                tracing::warn!(
-                    workspace = %root.display(),
-                    error = %err,
-                    "failed to open workspace store; marking workspace unavailable"
-                );
-                Ok(WorkspaceLookup::Unavailable(
-                    WorkspaceUnavailable::from_error(&root, &err),
-                ))
+                tracing::warn!(workspace = %root.display(), error = %err, "failed to open workspace store; marking workspace unavailable");
+                Ok(WorkspaceLookup::Unavailable(WorkspaceUnavailable::from_error(&root, &err)))
             }
         }
     }
 
-    fn build_store(
+    /// Like [`Self::lookup`], except when `upgrade_outdated` is `true` an [`WorkspaceLookup::Outdated`]
+    /// store is opened for writing (upgrading its schema) so write-side searches can proceed.
+    pub async fn lookup_for_write_search(&self, raw_root: &Path) -> Result<WorkspaceLookup, DaemonError> {
+        match self.lookup(raw_root).await? {
+            WorkspaceLookup::Outdated(paths) => match self.open(&paths.workspace_root).await {
+                Ok(store) => Ok(WorkspaceLookup::Open(store)),
+                Err(err) => Ok(WorkspaceLookup::Unavailable(WorkspaceUnavailable::from_error(&paths.workspace_root, &err))),
+            },
+            other @ (WorkspaceLookup::Unavailable(_)
+            | WorkspaceLookup::Uninitialized(_)
+            | WorkspaceLookup::Open(_)) => Ok(other),
+        }
+    }
+
+    /// Scans all known workspaces in `daemon_db`, opening outdated stores for writing when
+    /// `for_write` is `true`, and returns the first match or all unavailable workspaces.
+    pub(crate) async fn search<T, F, Fut>(
         &self,
-        workspace: WorkspacePaths,
-        db: WorkspaceDb,
-        dir_lock: Option<DirectoryLock>,
-    ) -> Arc<WorkspaceStore> {
-        let asset_store = Arc::new(PersistingAssetStore::new(&workspace.assets, db.clone()));
-        let worktree_driver: Arc<dyn WorktreeDriver> = Arc::new(
-            GitWorktreeDriver::with_repo_locks(
-                db.pool().clone(),
-                Arc::clone(&asset_store) as Arc<dyn AssetStore>,
-                Arc::clone(&self.repo_locks),
-            ),
-        );
-        Arc::new(WorkspaceStore {
-            paths: workspace,
-            db,
-            asset_store,
-            worktree_driver,
-            dir_lock,
+        daemon_db: &DaemonDb,
+        for_write: bool,
+        mut probe: F,
+    ) -> Result<WorkspaceSearch<T>, Spec002ApiError>
+    where
+        F: FnMut(WorkspaceListEntry, Arc<WorkspaceStore>) -> Fut,
+        Fut: std::future::Future<Output = Result<Option<T>, Spec002ApiError>>,
+    {
+        let mut unavailable = Vec::new();
+        for entry in daemon_db.list_workspaces().await? {
+            let lookup = if for_write {
+                self.lookup_for_write_search(&entry.root_path).await?
+            } else {
+                self.lookup(&entry.root_path).await?
+            };
+            match lookup {
+                WorkspaceLookup::Open(store) => {
+                    if let Some(found) = probe(entry, store).await? {
+                        return Ok(WorkspaceSearch::Found(found));
+                    }
+                }
+                WorkspaceLookup::Unavailable(reason) => unavailable.push(reason),
+                WorkspaceLookup::Outdated(paths) => unavailable.push(WorkspaceUnavailable::outdated(&paths.workspace_root)),
+                WorkspaceLookup::Uninitialized(_) => {}
+            }
+        }
+        Ok(if unavailable.is_empty() {
+            WorkspaceSearch::NotFound
+        } else {
+            WorkspaceSearch::Unavailable(unavailable)
         })
     }
 
-    async fn try_reuse_cached(
-        &self,
-        workspace: &WorkspacePaths,
-        for_write: bool,
-        under_gate: bool,
-    ) -> Result<Option<Arc<WorkspaceStore>>, DaemonError> {
+    fn build_store(&self, workspace: WorkspacePaths, db: WorkspaceDb, dir_lock: Option<DirectoryLock>) -> Arc<WorkspaceStore> {
+        let asset_store = Arc::new(PersistingAssetStore::new(&workspace.assets, db.clone()));
+        let worktree_driver: Arc<dyn WorktreeDriver> = Arc::new(GitWorktreeDriver::with_repo_locks(
+            db.pool().clone(),
+            Arc::clone(&asset_store) as Arc<dyn AssetStore>,
+            Arc::clone(&self.repo_locks),
+        ));
+        Arc::new(WorkspaceStore { paths: workspace, db, asset_store, worktree_driver, dir_lock })
+    }
+
+    async fn try_reuse_cached(&self, workspace: &WorkspacePaths, for_write: bool, under_gate: bool) -> Result<Option<Arc<WorkspaceStore>>, DaemonError> {
         let Some(existing) = self.stores.read().await.get(&workspace.workspace_root).cloned() else {
             return Ok(None);
         };
@@ -609,97 +603,61 @@ impl WorkspaceStores {
                     workspace.workspace_root.display()
                 )));
             }
-            if under_gate {
-                self.evict_key(&workspace.workspace_root).await;
-            }
+            if under_gate { self.evict_key(&workspace.workspace_root).await; }
             return Ok(None);
         }
-        if existing.is_writable() {
+        if existing.is_writable() || !for_write {
             return Ok(Some(existing));
         }
-        if for_write {
-            if under_gate {
-                self.evict_key(&workspace.workspace_root).await;
-            }
-            return Ok(None);
-        }
-        match probe_dir_lock_held_async(workspace.root.clone()).await {
-            Ok(()) => Ok(Some(existing)),
-            Err(err) => {
-                self.evict_key(&workspace.workspace_root).await;
-                Err(err)
-            }
-        }
+        if under_gate { self.evict_key(&workspace.workspace_root).await; }
+        Ok(None)
     }
 
-    async fn open_validated(
-        &self,
-        workspace: WorkspacePaths,
-        for_write: bool,
-    ) -> Result<Arc<WorkspaceStore>, DaemonError> {
-        if let Some(existing) = self.try_reuse_cached(&workspace, for_write, false).await? {
-            return Ok(existing);
-        }
-
+    async fn open_readonly(&self, workspace: WorkspacePaths) -> Result<Option<Arc<WorkspaceStore>>, DaemonError> {
+        if let Some(existing) = self.try_reuse_cached(&workspace, false, false).await? { return Ok(Some(existing)); }
         let _guard = self.open_gate.lock().await;
-        if let Some(existing) = self.try_reuse_cached(&workspace, for_write, true).await? {
-            return Ok(existing);
-        }
-
-        let store = if !for_write {
-            probe_dir_lock_held_async(workspace.root.clone()).await?;
-            let db = match WorkspaceDb::connect_readonly(&workspace.store_db).await {
-                Ok(db) => db,
-                Err(err) => {
-                    if tokio::fs::metadata(&workspace.root)
-                        .await
-                        .is_ok_and(|meta| meta.permissions().readonly())
-                    {
-                        return Err(DaemonError::Io(std::io::Error::new(
-                            std::io::ErrorKind::PermissionDenied,
-                            format!("'{}' is read-only", workspace.root.display()),
-                        )));
-                    }
-                    return Err(err);
+        if let Some(existing) = self.try_reuse_cached(&workspace, false, true).await? { return Ok(Some(existing)); }
+        let db = match WorkspaceDb::connect_readonly(&workspace.store_db).await {
+            Ok(Some(db)) => db,
+            Ok(None) => return Ok(None),
+            Err(err) => {
+                if tokio::fs::metadata(&workspace.root).await.is_ok_and(|m| m.permissions().readonly()) {
+                    return Err(DaemonError::Io(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("'{}' is read-only", workspace.root.display()),
+                    )));
                 }
-            };
-            self.build_store(workspace.clone(), db, None)
-        } else {
-            ensure_workspace_git_exclude(&workspace.workspace_root).await?;
-            let lock_dir = workspace.root.clone();
-            let dir_lock = tokio::task::spawn_blocking(move || acquire_dir_lock(&lock_dir))
-                .await
-                .map_err(|err| {
-                    DaemonError::Internal(format!("workspace directory lock task failed: {err}"))
-                })??;
-            let db = match WorkspaceDb::connect(&workspace.store_db).await {
-                Ok(db) => db,
-                Err(err) => {
-                    dir_lock.release();
-                    return Err(err);
-                }
-            };
-            let store = self.build_store(workspace.clone(), db, Some(dir_lock));
-            if let Err(err) = store.worktree_driver.prune_expired_leases().await {
-                store.close().await;
-                return Err(DaemonError::Contract(err));
-            }
-            let active_ids = self.active_run_ids();
-            if let Err(err) = store
-                .db
-                .fail_orphaned_runs(&active_ids, ORPHANED_RUN_REASON)
-                .await
-            {
-                store.close().await;
                 return Err(err);
             }
-            store
         };
+        let store = self.build_store(workspace.clone(), db, None);
+        self.stores.write().await.insert(workspace.workspace_root, Arc::clone(&store));
+        Ok(Some(store))
+    }
 
-        self.stores
-            .write()
+    async fn open_writable(&self, workspace: WorkspacePaths) -> Result<Arc<WorkspaceStore>, DaemonError> {
+        if let Some(existing) = self.try_reuse_cached(&workspace, true, false).await? { return Ok(existing); }
+        let _guard = self.open_gate.lock().await;
+        if let Some(existing) = self.try_reuse_cached(&workspace, true, true).await? { return Ok(existing); }
+        ensure_workspace_git_exclude(&workspace.workspace_root).await?;
+        let lock_dir = workspace.root.clone();
+        let dir_lock = tokio::task::spawn_blocking(move || acquire_dir_lock(&lock_dir))
             .await
-            .insert(workspace.workspace_root, Arc::clone(&store));
+            .map_err(|err| DaemonError::Internal(format!("workspace directory lock task failed: {err}")))??;
+        let db = match WorkspaceDb::connect(&workspace.store_db).await {
+            Ok(db) => db,
+            Err(err) => { dir_lock.release(); return Err(err); }
+        };
+        let store = self.build_store(workspace.clone(), db, Some(dir_lock));
+        if let Err(err) = store.worktree_driver.prune_expired_leases().await {
+            store.close().await;
+            return Err(DaemonError::Contract(err));
+        }
+        if let Err(err) = store.db.fail_orphaned_runs(&self.active_run_ids(), ORPHANED_RUN_REASON).await {
+            store.close().await;
+            return Err(err);
+        }
+        self.stores.write().await.insert(workspace.workspace_root, Arc::clone(&store));
         Ok(store)
     }
 
@@ -762,7 +720,9 @@ impl WorkspaceStores {
             {
                 let metadata = match self.lookup(&workspace.workspace_root).await? {
                     WorkspaceLookup::Open(store) => store.db.get_asset_metadata(hash).await?,
-                    WorkspaceLookup::Unavailable(_) | WorkspaceLookup::Uninitialized(_) => None,
+                    WorkspaceLookup::Unavailable(_)
+                    | WorkspaceLookup::Uninitialized(_)
+                    | WorkspaceLookup::Outdated(_) => None,
                 };
                 return Ok((blob_path, metadata));
             }
