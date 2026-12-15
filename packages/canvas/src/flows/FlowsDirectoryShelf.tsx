@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import type { ReactElement } from 'react';
+import { describeNodeAgent } from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowGraph,
@@ -9,8 +10,6 @@ import type {
   OutputKind,
 } from '@prometheon/contracts';
 import {
-  defaultDefinitionRegistry,
-  describeNodeAgent,
   listBuiltInFlowGraphTemplates,
   useAgentRosterStore,
 } from '@prometheon/domain';
@@ -36,6 +35,7 @@ export interface FlowsDirectoryShelfProps {
   readonly activeFlowTurnCount: number;
   readonly activeFlowIsTemplate: boolean;
   readonly templates?: readonly FlowGraph[] | undefined;
+  readonly rosterAgents?: readonly AgentProfile[] | undefined;
   readonly collapsed: boolean;
   readonly onToggleCollapse: () => void;
   readonly onCreateNewFlow: () => void;
@@ -96,6 +96,7 @@ export function FlowsDirectoryShelf(
     activeFlowTurnCount,
     activeFlowIsTemplate,
     templates,
+    rosterAgents: rosterAgentsProp,
     collapsed,
     onToggleCollapse,
     onCreateNewFlow,
@@ -107,13 +108,7 @@ export function FlowsDirectoryShelf(
   } = props;
 
   const storeAgents = useAgentRosterStore((state) => state.agents);
-  const rosterAgents = useMemo<readonly AgentProfile[]>(
-    () =>
-      storeAgents.length > 0
-        ? storeAgents
-        : defaultDefinitionRegistry.listAgents(),
-    [storeAgents],
-  );
+  const rosterAgents = rosterAgentsProp ?? storeAgents;
 
   const resolvedTemplates = useMemo<readonly FlowGraph[]>(
     () =>

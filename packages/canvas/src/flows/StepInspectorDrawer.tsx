@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
+import { describeNodeAgent } from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowEdge,
@@ -9,7 +10,6 @@ import type {
   OutputKind,
 } from '@prometheon/contracts';
 import {
-  describeNodeAgent,
   formatFlowStepOutputBadge,
   resolveFlowStepOutputSpec,
   useFlowGraphStore,
@@ -200,14 +200,17 @@ export function StepInspectorDrawer(
         continue;
       }
       seenKeys.add(dedupeKey);
-      const mediaKind =
+      const sourceAgent =
         'Input' in sourceNode.kind
-          ? (sourceNode.ui_meta?.input_media_kind ?? 'Text')
-          : describeNodeAgent(sourceNode, rosterAgents).outputKind;
+          ? null
+          : describeNodeAgent(sourceNode, rosterAgents);
       rows.push({
         key: dedupeKey,
-        label: sourceNode.label,
-        kindLabel: mediaKind,
+        label: sourceAgent !== null ? sourceAgent.title : sourceNode.label,
+        kindLabel:
+          sourceAgent !== null
+            ? sourceAgent.outputKind
+            : (sourceNode.ui_meta?.input_media_kind ?? 'Text'),
         provenanceLabel: 'Entry input',
         isStepOutput: false,
         targetStepId: null,
@@ -628,24 +631,21 @@ export function StepInspectorDrawer(
                 const agentInfo = isInputMember
                   ? null
                   : describeNodeAgent(member, rosterAgents);
-                const memberTitle = isInputMember
-                  ? member.label
-                  : agentInfo?.status === 'resolved'
-                    ? agentInfo.name
-                    : agentInfo?.status === 'unknown'
-                      ? agentInfo.name
-                      : member.label;
+                const memberTitle =
+                  agentInfo !== null ? agentInfo.title : member.label;
                 const subtitleText = isInputMember
                   ? 'Input'
-                  : agentInfo?.status === 'resolved'
-                    ? agentInfo.role
-                    : agentInfo?.status === 'unknown'
-                      ? (agentInfo.agentId ?? '')
-                      : 'No agent chosen';
-                const isUnknownAgent = agentInfo?.status === 'unknown';
-                const outKind: OutputKind = isInputMember
-                  ? 'Any'
-                  : (agentInfo?.outputKind ?? 'Any');
+                  : agentInfo?.state === 'resolved'
+                    ? agentInfo.role !== null && agentInfo.role.length > 0
+                      ? agentInfo.title.toLowerCase() !==
+                        agentInfo.agentName.toLowerCase()
+                        ? `${agentInfo.agentName} · ${agentInfo.role}`
+                        : agentInfo.role
+                      : agentInfo.agentName
+                    : (agentInfo?.agentName ?? 'No agent chosen');
+                const unknownId =
+                  agentInfo?.state === 'unknown' ? agentInfo.agentId : null;
+                const outKind: OutputKind = agentInfo?.outputKind ?? 'Any';
                 return (
                   <button
                     key={member.id}
@@ -665,13 +665,13 @@ export function StepInspectorDrawer(
                         <span className="block truncate font-medium text-foreground">
                           {memberTitle}
                         </span>
-                        <span
-                          className={cn(
-                            'block truncate text-[10.5px] text-muted-foreground',
-                            isUnknownAgent ? 'font-mono' : '',
-                          )}
-                        >
+                        <span className="block truncate text-[10.5px] text-muted-foreground">
                           {subtitleText}
+                          {unknownId !== null ? (
+                            <span className="ml-1.5 font-mono">
+                              {unknownId}
+                            </span>
+                          ) : null}
                         </span>
                       </span>
                     </span>

@@ -563,10 +563,19 @@ pub fn flow_template_from_config(
     config: &FlowConfigFile,
     agents: &HashMap<AgentId, AgentProfile>,
 ) -> FlowTemplate {
-    let turn_meta: HashMap<&str, (&str, &str)> = config
+    let turn_meta: HashMap<&str, (&str, &str, Option<OutputKind>)> = config
         .turns
         .iter()
-        .map(|turn| (turn.id.as_str(), (turn.title.as_str(), turn.description.as_str())))
+        .map(|turn| {
+            (
+                turn.id.as_str(),
+                (
+                    turn.title.as_str(),
+                    turn.description.as_str(),
+                    turn.output_kind,
+                ),
+            )
+        })
         .collect();
     let loop_members: HashSet<&str> = config
         .loops
@@ -577,6 +586,28 @@ pub fn flow_template_from_config(
         .agents
         .iter()
         .map(|agent| agent.node_id.as_str())
+        .collect();
+    let predicate_loop_ids: HashSet<&str> = config
+        .loops
+        .iter()
+        .filter(|lp| lp.member_node_ids.len() > 1 && !lp.policy.until_data.is_empty())
+        .map(|lp| lp.node_id.as_str())
+        .collect();
+    let forward_producers: HashSet<&str> = config
+        .connections
+        .iter()
+        .filter(|c| c.kind == EdgeKind::Forward && c.interaction == EdgeInteraction::OutputHandoff)
+        .map(|c| c.from_node.as_str())
+        .collect();
+    let loop_verifiers: HashSet<&str> = config
+        .connections
+        .iter()
+        .filter(|c| {
+            c.kind == EdgeKind::LoopBack
+                && predicate_loop_ids.contains(c.to_node.as_str())
+                && !forward_producers.contains(c.from_node.as_str())
+        })
+        .map(|c| c.from_node.as_str())
         .collect();
 
     let role_slots: Vec<FlowRoleSlot> = config
@@ -595,14 +626,19 @@ pub fn flow_template_from_config(
                 .turn_id
                 .as_ref()
                 .and_then(|tid| turn_meta.get(tid.as_str()).copied());
-            let turn_title = turn_entry.map(|(title, _)| title.to_owned());
+            let turn_title = turn_entry.map(|(title, _, _)| title.to_owned());
             let description = turn_entry
-                .map(|(_, desc)| desc.trim())
+                .map(|(_, desc, _)| desc.trim())
                 .filter(|desc| !desc.is_empty())
                 .map_or_else(|| label.clone(), str::to_owned);
-            let required_output = profile
-                .map(|found| found.output_contract.kind())
-                .filter(|kind| *kind != OutputKind::Any);
+            let required_output = if loop_verifiers.contains(agent.node_id.as_str()) {
+                Some(OutputKind::Verdict)
+            } else {
+                turn_entry
+                    .and_then(|(_, _, kind)| kind)
+                    .or_else(|| profile.map(|found| found.output_contract.kind()))
+                    .filter(|kind| *kind != OutputKind::Any)
+            };
             let in_loop =
                 agent.parent_loop_id.is_some() || loop_members.contains(agent.node_id.as_str());
 
@@ -1693,6 +1729,8 @@ mod tests {
 
         let tpl = flow_template_from_config(&config, &HashMap::new());
         assert_eq!(tpl.role_slots[0].description, "Implement code in worktree");
+        assert_eq!(tpl.role_slots[0].required_output, Some(OutputKind::Code));
+        assert_eq!(tpl.role_slots[1].required_output, Some(OutputKind::Verdict));
         assert_eq!(
             tpl.slot_edges,
             Some(vec![FlowSlotEdge {

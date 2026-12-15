@@ -7,7 +7,7 @@ import {
   useState,
 } from 'react';
 import type { ComponentType, LazyExoticComponent, ReactElement } from 'react';
-import { getNodeKindTag } from '@prometheon/contracts';
+import { describeNodeAgent, getNodeKindTag } from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowEdge,
@@ -20,7 +20,6 @@ import type {
 } from '@prometheon/contracts';
 import {
   defaultDefinitionRegistry,
-  describeNodeAgent,
   evaluateNodeReplacements,
   selectNodeLogs,
   selectNodeRuntime,
@@ -227,14 +226,8 @@ export function LazyInspectorHost(
 
   const nodeKindTag = getNodeKindTag(node.kind);
   const resolvedNodeTitle =
-    ('Agent' in node.kind || 'Harness' in node.kind) &&
-    (node.ui_meta?.gate_role ?? null) === null
-      ? (() => {
-          const desc = describeNodeAgent(node, resolvedRosterAgents);
-          return desc.status === 'resolved' || desc.status === 'unknown'
-            ? desc.name
-            : node.label;
-        })()
+    'Agent' in node.kind || 'Harness' in node.kind
+      ? describeNodeAgent(node, resolvedRosterAgents).title
       : node.label;
 
   return (

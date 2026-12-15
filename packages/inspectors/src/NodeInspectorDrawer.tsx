@@ -1,9 +1,8 @@
 import { useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import {
-  getFlowNodeAgentId,
+  describeNodeAgent,
   getNodeKindTag,
-  getOutputContractKind,
 } from '@prometheon/contracts';
 import type {
   AgentProfile,
@@ -183,19 +182,11 @@ function renderNodeKindMetadata(
   }
 
   if ('Agent' in kind || 'Harness' in kind) {
-    const agentId = getFlowNodeAgentId(node);
-    const matchedAgent =
-      agentId !== null
-        ? rosterAgents?.find((entry) => entry.id === agentId)
-        : undefined;
+    const described = describeNodeAgent(node, rosterAgents);
     const outputGlobs =
       'Agent' in kind && kind.Agent !== undefined
         ? kind.Agent.output_globs
         : (kind.Harness?.output_globs ?? []);
-    const stepTask =
-      'Agent' in kind && kind.Agent !== undefined
-        ? (kind.Agent.overrides?.main_prompt?.trim() ?? '')
-        : '';
 
     return (
       <dl className="space-y-2 text-xs">
@@ -205,55 +196,17 @@ function renderNodeKindMetadata(
             data-testid="inspector-agent-name"
             className="mt-0.5 font-medium text-card-foreground"
           >
-            {agentId === null ? (
-              'No agent chosen'
-            ) : matchedAgent !== undefined ? (
-              matchedAgent.name
-            ) : (
-              <>
-                <span>Unknown agent</span>
-                <span
-                  data-testid="inspector-agent-unknown-id"
-                  className="ml-1.5 font-mono font-normal text-muted-foreground"
-                >
-                  {agentId}
-                </span>
-              </>
-            )}
+            {described.agentName}
+            {described.state === 'unknown' && described.agentId !== null ? (
+              <span
+                data-testid="inspector-agent-unknown-id"
+                className="ml-1.5 font-mono font-normal text-muted-foreground"
+              >
+                {described.agentId}
+              </span>
+            ) : null}
           </dd>
         </div>
-        {matchedAgent !== undefined ? (
-          <>
-            <div>
-              <dt className="text-muted-foreground">Role</dt>
-              <dd
-                data-testid="inspector-agent-role"
-                className="mt-0.5 text-card-foreground"
-              >
-                {matchedAgent.role}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground">Output</dt>
-              <dd
-                data-testid="inspector-agent-output-kind"
-                className="mt-0.5 font-mono text-muted-foreground"
-              >
-                {getOutputContractKind(matchedAgent.output_contract)}
-              </dd>
-            </div>
-          </>
-        ) : null}
-        {stepTask.length > 0 ? (
-          <div>
-            <dt className="text-muted-foreground">Task for this step</dt>
-            <dd className="mt-0.5">
-              <pre className="max-h-36 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] leading-5 text-foreground whitespace-pre-wrap break-words">
-                {stepTask}
-              </pre>
-            </dd>
-          </div>
-        ) : null}
         {renderOutputGlobsRow(outputGlobs)}
       </dl>
     );
@@ -335,19 +288,9 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
 
   const nodeKindTag = getNodeKindTag(node.kind);
   const nodeKindLabel = formatNodeKindDisplayLabel(nodeKindTag);
-  const resolvedAgentId = getFlowNodeAgentId(node);
-  const matchedDrawerAgent =
-    resolvedAgentId !== null
-      ? rosterAgents?.find((entry) => entry.id === resolvedAgentId)
-      : undefined;
   const drawerTitle =
-    ('Agent' in node.kind || 'Harness' in node.kind) &&
-    (node.ui_meta?.gate_role ?? null) === null
-      ? matchedDrawerAgent !== undefined
-        ? matchedDrawerAgent.name
-        : resolvedAgentId !== null
-          ? 'Unknown agent'
-          : node.label
+    'Agent' in node.kind || 'Harness' in node.kind
+      ? describeNodeAgent(node, rosterAgents).title
       : node.label;
   const snapshots = extractWorkspaceSnapshots(runtime);
   const assets = extractAssetHandles(runtime);

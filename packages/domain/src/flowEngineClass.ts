@@ -1,10 +1,9 @@
 import {
   createDefaultPortsForKind,
+  describeNodeAgent,
   getFlowNodeAgentId,
-  getOutputContractKind,
 } from '@prometheon/contracts';
 import type {
-  AgentId,
   AgentOverride,
   AgentProfile,
   EdgeInteraction,
@@ -88,40 +87,6 @@ export function deriveDefaultStepOutputName(
   return `step_${String(Math.max(1, orderIndex))}_out`;
 }
 
-export interface NodeAgentDescription {
-  readonly status: 'resolved' | 'unassigned' | 'unknown';
-  readonly agentId: AgentId | null;
-  readonly agent: AgentProfile | null;
-  readonly name: string;
-  readonly role: string;
-  readonly outputKind: OutputKind;
-  readonly harnessDisplayName: string | null;
-}
-
-export function describeNodeAgent(
-  node: FlowNode,
-  roster: readonly AgentProfile[] | undefined,
-): NodeAgentDescription {
-  const agentId = getFlowNodeAgentId(node);
-  if (agentId === null) {
-    return { status: 'unassigned', agentId: null, agent: null, name: 'No agent chosen', role: 'Agent', outputKind: 'Any', harnessDisplayName: null };
-  }
-  const matched = roster?.find((entry) => entry.id === agentId);
-  if (matched === undefined) {
-    return { status: 'unknown', agentId, agent: null, name: 'Unknown agent', role: agentId, outputKind: 'Any', harnessDisplayName: null };
-  }
-  return {
-    status: 'resolved',
-    agentId: matched.id,
-    agent: matched,
-    name: matched.name,
-    role: matched.role,
-    outputKind: getOutputContractKind(matched.output_contract),
-    harnessDisplayName:
-      matched.runtime.runtime_kind === 'cli_harness' ? matched.runtime.provider : null,
-  };
-}
-
 export function resolveFlowStepOutputSpec(
   turn: FlowTurnDef,
   memberNodes: readonly FlowNode[],
@@ -137,7 +102,10 @@ export function resolveFlowStepOutputSpec(
       ('Agent' in member.kind || 'Harness' in member.kind)
     ) {
       const described = describeNodeAgent(member, roster);
-      if (described.status === 'resolved') {
+      if (
+        described.state === 'resolved' ||
+        (member.ui_meta?.gate_role ?? null) !== null
+      ) {
         inferredKind = described.outputKind;
         break;
       }

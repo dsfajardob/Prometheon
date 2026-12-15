@@ -1,9 +1,8 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import {
-  getFlowNodeAgentId,
+  describeNodeAgent,
   getNodeKindTag,
-  getOutputContractKind,
 } from '@prometheon/contracts';
 import type {
   AgentProfile,
@@ -212,14 +211,15 @@ function NodeReplacementPanelBody(
   const nodeKindTag = getNodeKindTag(node.kind);
   const nodeKindLabel = formatNodeKindDisplayLabel(nodeKindTag);
   const assignedTurnLabel = resolveAssignedTurnLabel(node, currentTurnTitle);
-  const currentAgentId = getFlowNodeAgentId(node);
-  const matchedRosterAgent =
-    currentAgentId !== null
-      ? rosterAgents?.find((entry) => entry.id === currentAgentId)
-      : undefined;
+  const describedAgent =
+    'Agent' in node.kind || 'Harness' in node.kind
+      ? describeNodeAgent(node, rosterAgents)
+      : null;
   const currentOutputKind: OutputKind | null =
-    matchedRosterAgent !== undefined
-      ? getOutputContractKind(matchedRosterAgent.output_contract)
+    describedAgent !== null &&
+    (describedAgent.state === 'resolved' ||
+      (node.ui_meta?.gate_role ?? null) !== null)
+      ? describedAgent.outputKind
       : null;
   const incidentCounts = useMemo(
     () =>
@@ -254,7 +254,7 @@ function NodeReplacementPanelBody(
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="truncate text-sm font-semibold text-card-foreground">
-            {node.label}
+            {describedAgent !== null ? describedAgent.title : node.label}
           </span>
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge tone="neutral">{nodeKindLabel}</Badge>

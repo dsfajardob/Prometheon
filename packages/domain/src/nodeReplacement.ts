@@ -1,6 +1,7 @@
 import {
   CANONICAL_PORTS,
   createDefaultPortsForKind,
+  describeNodeAgent,
   getFlowNodeAgentId,
   getNodeKindTag,
   getOutputContractKind,
@@ -21,7 +22,6 @@ import type {
   PortSpec,
   ValidationError,
 } from '@prometheon/contracts';
-import { describeNodeAgent } from './flowEngineClass';
 import { formatValidationError, validateFlowGraph } from './validation';
 
 export interface LostConfigWarning {

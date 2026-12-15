@@ -1,6 +1,10 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import { getNodeKindTag, isPortCompatible } from '@prometheon/contracts';
+import {
+  describeNodeAgent,
+  getNodeKindTag,
+  isPortCompatible,
+} from '@prometheon/contracts';
 import type {
   AgentProfile,
   EdgeInteraction,
@@ -11,10 +15,7 @@ import type {
   OutputKind,
   PortSpec,
 } from '@prometheon/contracts';
-import {
-  describeNodeAgent,
-  useFlowGraphStore,
-} from '@prometheon/domain';
+import { useFlowGraphStore } from '@prometheon/domain';
 import { getOutputKindBadgeStyle } from '@prometheon/nodes';
 import { toast } from '@prometheon/ui';
 import {
@@ -124,11 +125,11 @@ function getNodeKindBadgeInfo(
       const described = describeNodeAgent(node, rosterAgents);
       return {
         label:
-          described.status === 'resolved'
-            ? described.role
-            : described.status === 'unknown'
-              ? 'Unknown agent'
-              : 'No agent chosen',
+          described.state === 'resolved'
+            ? (described.role ?? described.agentName)
+            : described.state === 'unknown' && described.agentId !== null
+              ? `${described.agentName} · ${described.agentId}`
+              : described.agentName,
         className: 'bg-secondary text-secondary-foreground',
       };
     }
@@ -417,19 +418,9 @@ export function FlowGraphListView(
                   const kindBadge = getNodeKindBadgeInfo(node, rosterAgents);
                   const outputKind = resolveNodeOutputKind(node, rosterAgents);
                   const outputStyle = getOutputKindBadgeStyle(outputKind);
-                  const isAgentOrHarness =
-                    'Agent' in node.kind || 'Harness' in node.kind;
-                  const agentDesc = isAgentOrHarness
-                    ? describeNodeAgent(node, rosterAgents)
-                    : null;
                   const displayName =
-                    agentDesc !== null &&
-                    (node.ui_meta?.gate_role ?? null) === null
-                      ? agentDesc.status === 'resolved'
-                        ? agentDesc.name
-                        : agentDesc.status === 'unknown'
-                          ? agentDesc.name
-                          : node.label
+                    'Agent' in node.kind || 'Harness' in node.kind
+                      ? describeNodeAgent(node, rosterAgents).title
                       : node.label;
                   const isStart = 'Start' in node.kind;
                   const isEnd = 'End' in node.kind;
@@ -472,16 +463,10 @@ export function FlowGraphListView(
                           </button>
                         )}
                         <div
-                          title={
-                            agentDesc?.status === 'unknown'
-                              ? (agentDesc.agentId ?? node.id)
-                              : node.id
-                          }
+                          title={node.id}
                           className="max-w-44 truncate font-mono text-[10px] text-muted-foreground"
                         >
-                          {agentDesc?.status === 'unknown'
-                            ? agentDesc.agentId
-                            : node.id}
+                          {node.id}
                         </div>
                       </td>
                       <td className="px-4 py-2.5">

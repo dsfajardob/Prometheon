@@ -1,10 +1,14 @@
 import type {
   AgentCategory,
+  AgentId,
+  AgentProfile,
   BoardColumn,
+  FlowNode,
   OutputContract,
   OutputKind,
   TurnOutputRequirement,
 } from './bindings';
+import { getFlowNodeAgentId } from './plugins';
 
 export const DEFAULT_CORE_INSTRUCTION: string =
   '## Global rules\n\n## Architecture guidelines\n\n## Working with the folders\n';
@@ -89,4 +93,42 @@ export function getOutputContractKind(contract: OutputContract): OutputKind {
       return unreachable;
     }
   }
+}
+
+export type NodeAgentState = 'resolved' | 'unassigned' | 'unknown';
+
+export interface NodeAgentDescription {
+  readonly state: NodeAgentState;
+  readonly agentId: AgentId | null;
+  readonly title: string;
+  readonly agentName: string;
+  readonly role: string | null;
+  readonly outputKind: OutputKind;
+}
+
+export function describeNodeAgent(
+  node: FlowNode,
+  roster: readonly AgentProfile[] | undefined,
+): NodeAgentDescription {
+  const agentId = getFlowNodeAgentId(node);
+  const trimmedLabel = node.label.trim();
+  const matched =
+    agentId !== null ? roster?.find((entry) => entry.id === agentId) : undefined;
+  const state: NodeAgentState =
+    agentId === null ? 'unassigned' : matched !== undefined ? 'resolved' : 'unknown';
+  const agentName =
+    matched?.name ?? (state === 'unassigned' ? 'No agent chosen' : 'Unknown agent');
+  return {
+    state,
+    agentId: matched?.id ?? agentId,
+    title: trimmedLabel.length > 0 ? trimmedLabel : agentName,
+    agentName,
+    role: matched?.role ?? null,
+    outputKind:
+      matched !== undefined
+        ? getOutputContractKind(matched.output_contract)
+        : (node.ui_meta?.gate_role ?? null) !== null
+          ? 'Verdict'
+          : 'Any',
+  };
 }

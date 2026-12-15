@@ -6,6 +6,7 @@ import type {
   ReactElement,
 } from 'react';
 import {
+  describeNodeAgent,
   getFlowNodeAgentId,
   getNodeKindTag,
   isPortCompatible,
@@ -28,7 +29,6 @@ import type {
 } from '@prometheon/contracts';
 import {
   deriveEndTerminationTurnId,
-  describeNodeAgent,
   detectLoopExecutionGroups,
   formatFlowStepOutputBadge,
   getLoopParentMap,
@@ -991,7 +991,7 @@ function AgentCanTalkFooter(props: AgentCanTalkFooterProps): ReactElement {
           event.stopPropagation();
           useFlowGraphStore
             .getState()
-            .toggleNodeConsultPartner(nodeId, option.agentName);
+            .toggleNodeConsultPartner(nodeId, option.agentName, option.agentId);
         }}
         className={cn(
           'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition-colors',
@@ -1250,13 +1250,9 @@ const PrometheonCanvasNode: ComponentType<
     data.hideTalkLines !== true &&
     (consultPartners.length > 0 || selected || isConsultPopoverOpen);
 
-  const nodeAgentInfo = isWorkingAgentNode
-    ? describeNodeAgent(data.flowNode, data.rosterAgents)
-    : null;
-  const nodeDisplayLabel =
-    nodeAgentInfo?.status === 'resolved'
-      ? nodeAgentInfo.name
-      : data.flowNode.label;
+  const nodeDisplayLabel = isWorkingAgentNode
+    ? describeNodeAgent(data.flowNode, data.rosterAgents).title
+    : data.flowNode.label;
 
   const footerSlot = showDataFeedsFooter ? (
     <InputDataFeedsFooter
@@ -2422,7 +2418,7 @@ function buildNodeConsultData(params: {
       }
       const candInfo = describeNodeAgent(candidate, availableAgents);
       const candName = (
-        candInfo.status === 'resolved' ? candInfo.name : candidate.label.trim()
+        candInfo.state === 'resolved' ? candInfo.agentName : candInfo.title
       ).toLowerCase();
       if (candName.length > 0 && candName === partnerNameLower) {
         matchedIds.push(candidate.id);
@@ -2529,14 +2525,12 @@ function buildNodeConsultData(params: {
         continue;
       }
       const peerInfo = describeNodeAgent(peerNode, availableAgents);
-      const displayRef =
-        peerInfo.status === 'resolved' ? peerInfo.name : peerNode.label.trim();
       const partner = resolveConsultPartnerProfile(
-        displayRef,
+        peerInfo.state === 'resolved' ? peerInfo.agentName : peerInfo.title,
         agentById,
         agentByNameLower,
         fallbackIndex,
-        getFlowNodeAgentId(peerNode),
+        peerInfo.agentId,
       );
       registerNodePartner(partner, peerNode.id);
     }
@@ -2599,27 +2593,25 @@ function buildNodeConsultData(params: {
 
   for (const flowAgentNode of workingAgentNodes) {
     const flowAgentInfo = describeNodeAgent(flowAgentNode, availableAgents);
-    const rawName =
-      flowAgentInfo.status === 'resolved'
-        ? flowAgentInfo.name
-        : flowAgentNode.label.trim();
     const resolved = resolveConsultPartnerProfile(
-      rawName,
+      flowAgentInfo.state === 'resolved'
+        ? flowAgentInfo.agentName
+        : flowAgentInfo.title,
       agentById,
       agentByNameLower,
       candidateColorIdx,
-      getFlowNodeAgentId(flowAgentNode),
+      flowAgentInfo.agentId,
     );
     if (resolved === null) {
       continue;
     }
     const turnId = effectiveTurnByNodeId.get(flowAgentNode.id) ?? null;
-    const matchedProfile =
-      resolved.agentId !== null ? agentById.get(resolved.agentId) : undefined;
     const roleLabel =
-      flowAgentInfo.status === 'resolved'
-        ? flowAgentInfo.role
-        : (matchedProfile?.role ?? 'Agent');
+      flowAgentInfo.role ??
+      (resolved.agentId !== null
+        ? agentById.get(resolved.agentId)?.role
+        : undefined) ??
+      'Agent';
 
     const existing = baseCandidatesByKey.get(resolved.key);
     if (existing !== undefined) {
@@ -2676,10 +2668,10 @@ function buildNodeConsultData(params: {
   >();
 
   for (const selfNode of workingAgentNodes) {
-    const selfAgentId = getFlowNodeAgentId(selfNode) ?? '';
     const selfInfo = describeNodeAgent(selfNode, availableAgents);
+    const selfAgentId = selfInfo.agentId ?? '';
     const selfNameLower = (
-      selfInfo.status === 'resolved' ? selfInfo.name : selfNode.label.trim()
+      selfInfo.state === 'resolved' ? selfInfo.agentName : selfInfo.title
     ).toLowerCase();
     const currentPartners = partnersByNodeId.get(selfNode.id) ?? [];
 
@@ -3124,16 +3116,9 @@ function buildNodeWirelessData(params: {
       }
       if (!seenTargets.has(targetNode.id)) {
         seenTargets.add(targetNode.id);
-        const targetInfo =
-          'Agent' in targetNode.kind || 'Harness' in targetNode.kind
-            ? describeNodeAgent(targetNode, availableAgents)
-            : null;
         feedList.push({
           nodeId: targetNode.id,
-          label:
-            targetInfo?.status === 'resolved'
-              ? targetInfo.name
-              : targetNode.label.trim(),
+          label: describeNodeAgent(targetNode, availableAgents).title,
           dataKindLabel: resolveNodeDataPayloadKind(
             targetNode,
             nodeById,
@@ -3164,10 +3149,6 @@ function buildNodeWirelessData(params: {
         upstreamStepOutput !== undefined && srcTurnId !== null
           ? `step:${srcTurnId}`
           : `node:${sourceNode.id}`;
-      const srcInfo =
-        'Agent' in sourceNode.kind || 'Harness' in sourceNode.kind
-          ? describeNodeAgent(sourceNode, availableAgents)
-          : null;
       const entry: NodeWirelessDataEntry =
         upstreamStepOutput !== undefined
           ? {
@@ -3182,10 +3163,7 @@ function buildNodeWirelessData(params: {
             }
           : {
               nodeId: sourceNode.id,
-              label:
-                srcInfo?.status === 'resolved'
-                  ? srcInfo.name
-                  : sourceNode.label.trim(),
+              label: describeNodeAgent(sourceNode, availableAgents).title,
               dataKindLabel: resolveNodeDataPayloadKind(
                 sourceNode,
                 nodeById,
@@ -3246,16 +3224,9 @@ function buildNodeWirelessData(params: {
       ) {
         return;
       }
-      const targetInfo =
-        'Agent' in targetNode.kind || 'Harness' in targetNode.kind
-          ? describeNodeAgent(targetNode, availableAgents)
-          : null;
       candidates.push({
         nodeId: targetNode.id,
-        label:
-          targetInfo?.status === 'resolved'
-            ? targetInfo.name
-            : targetNode.label.trim(),
+        label: describeNodeAgent(targetNode, availableAgents).title,
         dataKindLabel: resolveNodeDataPayloadKind(
           targetNode,
           nodeById,
@@ -3312,16 +3283,9 @@ function buildNodeWirelessData(params: {
         }
       }
 
-      const sourceInfo =
-        'Agent' in sourceNode.kind || 'Harness' in sourceNode.kind
-          ? describeNodeAgent(sourceNode, availableAgents)
-          : null;
       candidates.push({
         nodeId: sourceNode.id,
-        label:
-          sourceInfo?.status === 'resolved'
-            ? sourceInfo.name
-            : sourceNode.label.trim(),
+        label: describeNodeAgent(sourceNode, availableAgents).title,
         dataKindLabel: resolveNodeDataPayloadKind(
           sourceNode,
           nodeById,
@@ -4019,15 +3983,12 @@ export function buildFlowCanvasTopology(
     }
 
     const matchesTurn = matchesFocusTurn(effectiveTurnByNodeId.get(flowNode.id));
-    const nodeAgentId = getFlowNodeAgentId(flowNode) ?? '';
-    const flowNodeAgentInfo =
-      'Agent' in flowNode.kind || 'Harness' in flowNode.kind
-        ? describeNodeAgent(flowNode, availableAgents)
-        : null;
+    const flowNodeAgentInfo = describeNodeAgent(flowNode, availableAgents);
+    const nodeAgentId = flowNodeAgentInfo.agentId ?? '';
     const nodeAgentNameLower = (
-      flowNodeAgentInfo?.status === 'resolved'
-        ? flowNodeAgentInfo.name
-        : flowNode.label.trim()
+      flowNodeAgentInfo.state === 'resolved'
+        ? flowNodeAgentInfo.agentName
+        : flowNodeAgentInfo.title
     ).toLowerCase();
     const isSameAgentHighlighted =
       (highlightedAgentId !== null &&

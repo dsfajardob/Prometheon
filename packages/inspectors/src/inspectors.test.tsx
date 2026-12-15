@@ -506,12 +506,8 @@ describe('@prometheon/inspectors (1440x900 desktop baseline)', () => {
     expect(screen.getByTestId('inspector-agent-name').textContent).toBe(
       'Codex Builder',
     );
-    expect(screen.getByTestId('inspector-agent-role').textContent).toBe(
-      'Backend Engineer',
-    );
-    expect(screen.getByTestId('inspector-agent-output-kind').textContent).toBe(
-      'Code',
-    );
+    expect(screen.queryByTestId('inspector-agent-role')).toBeNull();
+    expect(screen.queryByTestId('inspector-agent-output-kind')).toBeNull();
     expect(
       screen.getByTestId('inspector-kind-metadata').textContent,
     ).not.toContain('CLI Harness Binary');

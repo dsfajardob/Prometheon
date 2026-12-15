@@ -3,9 +3,11 @@ import type { StoreApi, UseBoundStore } from 'zustand';
 import {
   CANONICAL_PORTS,
   createDefaultPortsForKind,
+  getFlowNodeAgentId,
   isPortCompatible,
 } from '@prometheon/contracts';
 import type {
+  AgentId,
   AgentProfile,
   EdgeInteraction,
   EdgeKind,
@@ -130,6 +132,7 @@ export interface FlowGraphStoreState {
   readonly toggleNodeConsultPartner: (
     nodeId: NodeId,
     partnerName: string,
+    partnerAgentId?: AgentId | null,
   ) => void;
   readonly clearNodeConsultPartners: (nodeId: NodeId) => void;
   readonly toggleWirelessDataLink: (
@@ -1465,12 +1468,18 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       return true;
     },
 
-    toggleNodeConsultPartner(nodeId: NodeId, partnerName: string): void {
+    toggleNodeConsultPartner(
+      nodeId: NodeId,
+      partnerName: string,
+      partnerAgentId?: AgentId | null,
+    ): void {
       const trimmed = partnerName.trim();
-      if (trimmed.length === 0) {
+      const trimmedAgentId = partnerAgentId?.trim() ?? '';
+      if (trimmed.length === 0 && trimmedAgentId.length === 0) {
         return;
       }
       const trimmedLower = trimmed.toLowerCase();
+      const trimmedAgentIdLower = trimmedAgentId.toLowerCase();
 
       set((state) => {
         const target = state.nodes.find((node) => node.id === nodeId);
@@ -1489,16 +1498,27 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         }
 
         const existingNames = target.ui_meta?.consult_agent_names ?? [];
-        const hasDeclarativeMatch = existingNames.some(
-          (entry) => entry.trim().toLowerCase() === trimmedLower,
-        );
+        const matchesDeclarativeEntry = (entry: string): boolean => {
+          const lower = entry.trim().toLowerCase();
+          return (
+            (trimmedLower.length > 0 && lower === trimmedLower) ||
+            (trimmedAgentIdLower.length > 0 && lower === trimmedAgentIdLower)
+          );
+        };
+        const hasDeclarativeMatch = existingNames.some(matchesDeclarativeEntry);
 
         const matchesPartnerNode = (other: FlowNode | undefined): boolean => {
           if (other === undefined) {
             return false;
           }
-          const otherLabel = other.label.trim();
-          return otherLabel.toLowerCase() === trimmedLower;
+          const otherAgentId = getFlowNodeAgentId(other);
+          if (otherAgentId !== null) {
+            return trimmedAgentId.length > 0 && otherAgentId === trimmedAgentId;
+          }
+          return (
+            trimmedLower.length > 0 &&
+            other.label.trim().toLowerCase() === trimmedLower
+          );
         };
 
         const matchingConvEdgeIds = new Set<string>();
@@ -1528,14 +1548,17 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
 
         if (isCurrentlyActive) {
           nextConsultNames = existingNames.filter(
-            (entry) => entry.trim().toLowerCase() !== trimmedLower,
+            (entry) => !matchesDeclarativeEntry(entry),
           );
           nextEdges =
             matchingConvEdgeIds.size > 0
               ? state.edges.filter((edge) => !matchingConvEdgeIds.has(edge.id))
               : state.edges;
         } else {
-          nextConsultNames = [...existingNames, trimmed];
+          nextConsultNames = [
+            ...existingNames,
+            trimmed.length > 0 ? trimmed : trimmedAgentId,
+          ];
           nextEdges = state.edges;
         }
 

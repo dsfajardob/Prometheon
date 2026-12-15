@@ -423,6 +423,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     expect(screen.getByTestId('agent-editor-agent-name').textContent).toContain(
       'Backend Dev',
     );
+    expect(agentContainer.textContent).not.toContain('Change the agent from the Replace tab.');
     expect(screen.queryByLabelText('CLI Binary')).toBeNull();
     expect(screen.queryByLabelText('Args Template (one per line)')).toBeNull();
     expect(screen.queryByLabelText('Prompt Template')).toBeNull();
@@ -467,6 +468,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     expect(screen.getByTestId('agent-editor-agent-name').textContent).toContain(
       'Backend Dev',
     );
+    expect(agentContainer.textContent).not.toContain('Change the agent from the Replace tab.');
     expect(screen.queryByLabelText('CLI Binary')).toBeNull();
     expect(screen.queryByLabelText('Args Template (one per line)')).toBeNull();
     expect(screen.queryByLabelText('Prompt Template')).toBeNull();
@@ -481,15 +483,15 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     const updatedAgent = makeRosterAgent('agt_live', 'Renamed Architect', 'Principal Systems', { kind: 'verdict' });
     const liveNode: FlowNode = {
       ...baseAgent,
-      label: 'Original Name',
+      label: 'Branch A Worker',
       kind: { Agent: { agent_id: 'agt_live', overrides: null, output_globs: [] } },
     };
 
     const { rerender, unmount } = renderInReactFlow(
       <AgentCardComp node={liveNode} selected={false} runtime={undefined} rosterAgents={[initialAgent]} />,
     );
-    expect(screen.getByTestId('node-card-agent_roster').textContent).toContain('Original Name');
-    expect(screen.getByTestId('agent-node-subtitle-agent_roster').textContent).toBe('Original Role');
+    expect(screen.getByTestId('node-card-agent_roster').textContent).toContain('Branch A Worker');
+    expect(screen.getByTestId('agent-node-subtitle-agent_roster').textContent).toBe('Original Name · Original Role');
     expect(screen.getByTestId('agent-node-output-kind').textContent).toBe('Output: Code');
 
     rerender(
@@ -497,23 +499,27 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
         <AgentCardComp node={liveNode} selected={false} runtime={undefined} rosterAgents={[updatedAgent]} />
       </ReactFlowProvider>,
     );
-    expect(screen.getByTestId('node-card-agent_roster').textContent).toContain('Renamed Architect');
+    expect(screen.getByTestId('node-card-agent_roster').textContent).toContain('Branch A Worker');
+    expect(screen.getByTestId('agent-node-subtitle-agent_roster').textContent).toBe('Renamed Architect · Principal Systems');
     expect(screen.getByTestId('node-card-agent_roster').textContent).not.toContain('Original Name');
-    expect(screen.getByTestId('agent-node-subtitle-agent_roster').textContent).toBe('Principal Systems');
     expect(screen.getByTestId('agent-node-output-kind').textContent).toBe('Output: Verdict');
 
-    const extraCases: readonly { id: string; kind: FlowNode['kind']; expectedTitle: string; expectedSubtitle: string; forbidden?: string }[] = [
-      { id: 'agent_unknown', kind: { Agent: { agent_id: 'agt_removed_99', overrides: null, output_globs: [] } }, expectedTitle: 'Unknown agent', expectedSubtitle: 'agt_removed_99' },
-      { id: 'agent_bound', kind: { Harness: { cli_bin: '/opt/bin/claude', args_template: ['--print'], prompt_template: 'Run', output_globs: [], agent_id: 'agt_live' } }, expectedTitle: 'Renamed Architect', expectedSubtitle: 'Principal Systems', forbidden: '/opt/bin/claude' },
+    const extraCases: readonly { id: string; label: string; kind: FlowNode['kind']; expectedTitle: string; expectedSubtitle: string; expectedTrailing?: string; forbidden?: string }[] = [
+      { id: 'agent_empty_label', label: '', kind: liveNode.kind, expectedTitle: 'Renamed Architect', expectedSubtitle: 'Principal Systems' },
+      { id: 'agent_unknown', label: 'Branch A Worker', kind: { Agent: { agent_id: 'agt_removed_99', overrides: null, output_globs: [] } }, expectedTitle: 'Branch A Worker', expectedSubtitle: 'Unknown agent', expectedTrailing: 'agt_removed_99' },
+      { id: 'agent_bound', label: 'Worker', kind: { Harness: { cli_bin: '/opt/bin/claude', args_template: ['--print'], prompt_template: 'Run', output_globs: [], agent_id: 'agt_live' } }, expectedTitle: 'Worker', expectedSubtitle: 'Renamed Architect · Principal Systems', forbidden: '/opt/bin/claude' },
     ];
     for (const c of extraCases) {
       rerender(
         <ReactFlowProvider>
-          <AgentCardComp node={{ ...baseAgent, id: c.id, label: 'Stale Label', kind: c.kind }} selected={false} runtime={undefined} rosterAgents={[updatedAgent]} />
+          <AgentCardComp node={{ ...baseAgent, id: c.id, label: c.label, kind: c.kind }} selected={false} runtime={undefined} rosterAgents={[updatedAgent]} />
         </ReactFlowProvider>,
       );
       expect(screen.getByTestId(`node-card-${c.id}`).textContent).toContain(c.expectedTitle);
       expect(screen.getByTestId(`agent-node-subtitle-${c.id}`).textContent).toBe(c.expectedSubtitle);
+      if (c.expectedTrailing !== undefined) {
+        expect(screen.getByTestId(`harness-profile-${c.id}`).textContent).toBe(c.expectedTrailing);
+      }
       if (c.forbidden !== undefined) {
         expect(screen.getByTestId(`node-card-${c.id}`).textContent).not.toContain(c.forbidden);
       }
@@ -1384,6 +1390,9 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     const gateCard = screen.getByTestId('node-card-gate_diamond');
     expect(gateCard.className).toContain('w-[132px]');
     expect(gateCard.getAttribute('data-gate-role')).toBe('AutoDecision');
+    expect(screen.getByTestId('agent-node-output-kind').textContent).toContain(
+      'Verdict',
+    );
     const diamond = gateCard.querySelector('.rotate-45');
     expect(diamond).not.toBeNull();
     expect(diamond?.className).toContain('h-[34px]');

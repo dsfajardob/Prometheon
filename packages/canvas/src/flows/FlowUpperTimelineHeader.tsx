@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
+import { describeNodeAgent } from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowNode,
@@ -8,7 +9,6 @@ import type {
   NodeRuntimeState,
 } from '@prometheon/contracts';
 import {
-  describeNodeAgent,
   formatFlowStepOutputBadge,
   getTurnContainerTone,
   resolveFlowStepOutputSpec,
@@ -592,14 +592,7 @@ export function FlowUpperTimelineHeader(
     previewTurn !== null ? (membersByTurnId.get(previewTurn.id) ?? []) : [];
   const previewAgentNames = previewMembers
     .filter((member) => 'Agent' in member.kind || 'Harness' in member.kind)
-    .map((member) => {
-      const described = describeNodeAgent(member, effectiveRosterAgents);
-      return described.status === 'resolved'
-        ? described.name
-        : described.status === 'unknown'
-          ? `${described.name} (${described.agentId ?? ''})`
-          : described.name;
-    });
+    .map((member) => describeNodeAgent(member, effectiveRosterAgents).title);
 
   return (
     <>

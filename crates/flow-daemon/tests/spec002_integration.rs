@@ -23,7 +23,7 @@ use flow_contracts::{
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
     CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider, EffortId, FlowTemplate,
     FolderAccessMode, HarnessId, InvocationBudgets, LinkedFolderInput, NodeRunStatus,
-    OutputContract, Project, ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
+    OutputContract, OutputKind, Project, ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
     ProjectSpecSummary, RunDetailsResponse, RunProjectFlowRequest, RunStatus, StartRunResponse,
     ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
     UpdateProjectSpecRequest,
@@ -1411,6 +1411,16 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
             "tpl_bounded_loop",
         ]
     );
+    let software_factory = templates
+        .iter()
+        .find(|t| t.id.as_str() == "tpl_software_factory")
+        .ok_or("missing tpl_software_factory template")?;
+    let pm_spec_slot = software_factory
+        .role_slots
+        .iter()
+        .find(|slot| slot.slot_key == "agent-pm-spec")
+        .ok_or("missing agent-pm-spec slot")?;
+    assert_eq!(pm_spec_slot.required_output, Some(OutputKind::Text));
 
     // 2. Create project and verify all 7 flow definitions appear
     let (_, project): (StatusCode, Project) = send_json(

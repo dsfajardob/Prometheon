@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CANONICAL_PORTS } from '@prometheon/contracts';
+import { CANONICAL_PORTS, describeNodeAgent } from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowGraph,
   FlowNode,
+  NodeAgentState,
   OutputKind,
 } from '@prometheon/contracts';
 import { useFlowGraphStore } from './flowGraphStore';
 import {
   autoLayoutFlowGraph,
   deriveDefaultStepOutputName,
-  describeNodeAgent,
   formatFlowStepOutputBadge,
   getFlowEngineClass,
   getNodeCardDimensions,
@@ -521,8 +521,9 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
       expect(firstNode.kind.Agent.overrides).toBeNull();
     }
     const firstDesc = describeNodeAgent(firstNode, starterAgents);
-    expect(firstDesc.status).toBe('resolved');
-    expect(firstDesc.name).toBe('Backend Dev');
+    expect(firstDesc.state).toBe('resolved');
+    expect(firstDesc.title).toBe('Backend Dev');
+    expect(firstDesc.agentName).toBe('Backend Dev');
     expect(firstDesc.outputKind).toBe('Code');
 
     const secondNode = useFlowGraphStore
@@ -902,16 +903,32 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       { ...backend, name: 'Lead Systems Engineer', role: 'Rust & Systems', output_contract: { kind: 'verdict' } },
     ];
     const baseNode = useFlowGraphStore.getState().addAgentProfileNode(backend, { x: 200, y: 120 }, 'turn_1');
-    const cases: readonly { kind: FlowNode['kind']; status: 'resolved' | 'unassigned' | 'unknown'; name: string; outputKind: OutputKind }[] = [
-      { kind: baseNode.kind, status: 'resolved', name: 'Lead Systems Engineer', outputKind: 'Verdict' },
-      { kind: { Agent: { agent_id: null, overrides: null, output_globs: [] } }, status: 'unassigned', name: 'No agent chosen', outputKind: 'Any' },
-      { kind: { Agent: { agent_id: 'agt_deleted_42', overrides: null, output_globs: [] } }, status: 'unknown', name: 'Unknown agent', outputKind: 'Any' },
-      { kind: { Harness: { cli_bin: '/usr/bin/codex', args_template: ['exec'], prompt_template: '{{prompt}}', output_globs: [], agent_id: backend.id } }, status: 'resolved', name: 'Lead Systems Engineer', outputKind: 'Verdict' },
+    const cases: readonly {
+      label: string;
+      kind: FlowNode['kind'];
+      gateRole?: 'AutoDecision';
+      state: NodeAgentState;
+      title: string;
+      agentName: string;
+      role: string | null;
+      outputKind: OutputKind;
+    }[] = [
+      { label: 'Branch A Worker', kind: baseNode.kind, state: 'resolved', title: 'Branch A Worker', agentName: 'Lead Systems Engineer', role: 'Rust & Systems', outputKind: 'Verdict' },
+      { label: '', kind: baseNode.kind, state: 'resolved', title: 'Lead Systems Engineer', agentName: 'Lead Systems Engineer', role: 'Rust & Systems', outputKind: 'Verdict' },
+      { label: 'Draft Node', kind: { Agent: { agent_id: null, overrides: null, output_globs: [] } }, state: 'unassigned', title: 'Draft Node', agentName: 'No agent chosen', role: null, outputKind: 'Any' },
+      { label: 'select · auto', kind: { Agent: { agent_id: null, overrides: null, output_globs: [] } }, gateRole: 'AutoDecision', state: 'unassigned', title: 'select · auto', agentName: 'No agent chosen', role: null, outputKind: 'Verdict' },
+      { label: 'Branch A Worker', kind: { Agent: { agent_id: 'agt_deleted_42', overrides: null, output_globs: [] } }, state: 'unknown', title: 'Branch A Worker', agentName: 'Unknown agent', role: null, outputKind: 'Any' },
+      { label: 'Worker', kind: { Harness: { cli_bin: '/usr/bin/codex', args_template: ['exec'], prompt_template: '{{prompt}}', output_globs: [], agent_id: backend.id } }, state: 'resolved', title: 'Worker', agentName: 'Lead Systems Engineer', role: 'Rust & Systems', outputKind: 'Verdict' },
     ];
     for (const c of cases) {
-      const desc = describeNodeAgent({ ...baseNode, kind: c.kind }, renamed);
-      expect(desc.status).toBe(c.status);
-      expect(desc.name).toBe(c.name);
+      const desc = describeNodeAgent(
+        { ...baseNode, label: c.label, kind: c.kind, ui_meta: { ...(baseNode.ui_meta ?? {}), gate_role: c.gateRole ?? null } },
+        renamed,
+      );
+      expect(desc.state).toBe(c.state);
+      expect(desc.title).toBe(c.title);
+      expect(desc.agentName).toBe(c.agentName);
+      expect(desc.role).toBe(c.role);
       expect(desc.outputKind).toBe(c.outputKind);
     }
 
@@ -928,5 +945,37 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify(legacyFlowDoc), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     const parsedDoc = await createHarnessConfigApiClient('http://127.0.0.1:4321').getFlowConfigFile('flw_legacy');
     expect(parsedDoc.config.agents[0]?.agent_id).toBe(backend.id);
+  });
+
+  it('toggleNodeConsultPartner removes a conversation edge by agent id when the peer label differs from its agent name', () => {
+    const store = useFlowGraphStore.getState();
+    const graph: FlowGraph = {
+      id: 'flw_consult_id',
+      name: 'Consult By Agent Id',
+      description: '',
+      nodes: [
+        { id: 'node-start', label: 'Start', position: { x: 0, y: 0 }, kind: { Start: {} }, inputs: [], outputs: [{ id: 'out', label: 'Out', data_type: 'Text', required: false, is_loop_feedback: false }] },
+        { id: 'node-a', label: 'Reviewer', position: { x: 160, y: 0 }, kind: { Agent: { agent_id: 'agt_starter_qa', overrides: null, output_globs: [] } }, inputs: [{ id: 'feedback', label: 'Feedback', data_type: 'Any', required: false, is_loop_feedback: false }], outputs: [{ id: 'text', label: 'Text', data_type: 'Text', required: false, is_loop_feedback: false }], ui_meta: { turn_id: 't1' } },
+        { id: 'node-b', label: 'Iterative Worker', position: { x: 360, y: 0 }, kind: { Agent: { agent_id: 'agt_starter_backend', overrides: null, output_globs: [] } }, inputs: [{ id: 'feedback', label: 'Feedback', data_type: 'Any', required: false, is_loop_feedback: false }], outputs: [{ id: 'text', label: 'Text', data_type: 'Text', required: false, is_loop_feedback: false }], ui_meta: { turn_id: 't1' } },
+        { id: 'node-c', label: 'Draft Helper', position: { x: 560, y: 0 }, kind: { Agent: { agent_id: null, overrides: null, output_globs: [] } }, inputs: [{ id: 'feedback', label: 'Feedback', data_type: 'Any', required: false, is_loop_feedback: false }], outputs: [{ id: 'text', label: 'Text', data_type: 'Text', required: false, is_loop_feedback: false }], ui_meta: { turn_id: 't1' } },
+        { id: 'node-end', label: 'End', position: { x: 760, y: 0 }, kind: { End: {} }, inputs: [], outputs: [] },
+      ],
+      edges: [
+        { id: 'e-conv-agent', source_node: 'node-a', source_port: 'text', target_node: 'node-b', target_port: 'feedback', kind: 'Forward', interaction: 'Conversation' },
+        { id: 'e-conv-unassigned', source_node: 'node-a', source_port: 'text', target_node: 'node-c', target_port: 'feedback', kind: 'Forward', interaction: 'Conversation' },
+      ],
+      ui_meta: { is_template: false, turns: [{ id: 't1', order_index: 1, title: 'Step 1', description: '' }], rounds: [] },
+    };
+    store.loadFlow(graph);
+
+    useFlowGraphStore.getState().toggleNodeConsultPartner('node-a', 'Systems Engineer', 'agt_starter_backend');
+    let next = useFlowGraphStore.getState();
+    expect(next.edges.some((e) => e.id === 'e-conv-agent')).toBe(false);
+    expect(next.nodes.find((n) => n.id === 'node-a')?.ui_meta?.consult_agent_names ?? []).toEqual([]);
+
+    // Fallback by label still works when the peer node has no agent assigned.
+    useFlowGraphStore.getState().toggleNodeConsultPartner('node-a', 'Draft Helper', null);
+    next = useFlowGraphStore.getState();
+    expect(next.edges.some((e) => e.id === 'e-conv-unassigned')).toBe(false);
   });
 });
