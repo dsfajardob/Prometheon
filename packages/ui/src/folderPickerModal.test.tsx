@@ -280,4 +280,92 @@ describe('FolderPickerModal (1440x900 desktop baseline)', () => {
       );
     });
   });
+
+  it('drops an in-flight writability check when the user switches selection before it settles', async () => {
+    const onBrowse = vi.fn<
+      (
+        path?: string,
+        includeHidden?: boolean,
+      ) => Promise<BrowseDirectoryResponse>
+    >(async () => ({
+      current_path: '/Users/dev',
+      parent_path: '/Users',
+      is_writable_on_disk: true,
+      git_branch: null,
+      shortcuts: [{ label: 'Home', path: '/Users/dev' }],
+      entries: [
+        {
+          name: 'Alpha',
+          path: '/Users/dev/Alpha',
+          is_writable_on_disk: true,
+          git_branch: null,
+          is_hidden: false,
+        },
+        {
+          name: 'Beta',
+          path: '/Users/dev/Beta',
+          is_writable_on_disk: true,
+          git_branch: null,
+          is_hidden: false,
+        },
+      ],
+    }));
+
+    let resolveAlpha: ((result: CheckDirectoryResponse) => void) | undefined;
+    const onCheckFolder = vi.fn<(path: string) => Promise<CheckDirectoryResponse>>(
+      (path) => {
+        if (path === '/Users/dev/Alpha') {
+          return new Promise<CheckDirectoryResponse>((resolve) => {
+            resolveAlpha = resolve;
+          });
+        }
+        return Promise.resolve({
+          canonical_path: path,
+          is_writable_on_disk: true,
+          git_branch: null,
+        });
+      },
+    );
+    const onSelect = vi.fn<(selectedPath: string, suggestedName: string) => void>();
+
+    render(
+      <FolderPickerModal
+        isOpen
+        initialPath="/Users/dev"
+        requireWritable
+        onBrowse={onBrowse}
+        onCheckFolder={onCheckFolder}
+        onSelect={onSelect}
+        onClose={vi.fn<() => void>()}
+      />,
+    );
+
+    await screen.findByTestId('folder-picker-enter-Alpha');
+
+    fireEvent.click(screen.getByText('Alpha'));
+    fireEvent.click(screen.getByTestId('folder-picker-confirm'));
+    expect(screen.getByTestId('folder-picker-confirm').textContent).toBe(
+      'Checking...',
+    );
+
+    // Switch target to Beta while Alpha's POST check is still in flight.
+    fireEvent.click(screen.getByText('Beta'));
+    resolveAlpha?.({
+      canonical_path: '/Users/dev/Alpha',
+      is_writable_on_disk: true,
+      git_branch: null,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('folder-picker-confirm').textContent).toBe(
+        'Select Folder',
+      );
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('folder-picker-confirm'));
+    await waitFor(() => {
+      expect(onSelect).toHaveBeenCalledWith('/Users/dev/Beta', 'Beta');
+    });
+  });
 });

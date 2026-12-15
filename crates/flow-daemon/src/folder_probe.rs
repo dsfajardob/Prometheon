@@ -34,17 +34,19 @@ pub struct FolderInspection {
     pub git_branch: Option<String>,
 }
 
-/// Checks OS-level directory write permission metadata without touching the filesystem.
+/// Checks OS-level directory write access for the current user without creating files or
+/// spawning processes.
 #[must_use]
-pub fn is_metadata_writable(metadata: &Metadata) -> bool {
+pub fn is_path_writable_readonly(path: &Path, metadata: &Metadata) -> bool {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        (metadata.permissions().mode() & 0o222) != 0
+        let _ = metadata;
+        rustix::fs::access(path, rustix::fs::Access::WRITE_OK).is_ok()
     }
 
     #[cfg(not(unix))]
     {
+        let _ = path;
         !metadata.permissions().readonly()
     }
 }
@@ -206,7 +208,7 @@ pub async fn inspect_folder_readonly_for_field(
     field: &str,
 ) -> Result<FolderInspection, FieldValidationError> {
     let (canonical_path, metadata) = validate_directory_path(raw_path, field).await?;
-    let is_writable_on_disk = is_metadata_writable(&metadata);
+    let is_writable_on_disk = is_path_writable_readonly(&canonical_path, &metadata);
     let git_branch = detect_git_branch_readonly(&canonical_path).await;
 
     Ok(FolderInspection {
@@ -214,21 +216,6 @@ pub async fn inspect_folder_readonly_for_field(
         is_writable_on_disk,
         git_branch,
     })
-}
-
-/// Read-only equivalent of [`probe_existing_folder_status`] for GET routes: writes no probe file
-/// and spawns no subprocesses.
-pub async fn read_existing_folder_status(path: &Path) -> (bool, Option<String>) {
-    let Ok(metadata) = tokio::fs::metadata(path).await else {
-        return (false, None);
-    };
-    if !metadata.is_dir() {
-        return (false, None);
-    }
-
-    let is_writable = is_metadata_writable(&metadata);
-    let git_branch = detect_git_branch_readonly(path).await;
-    (is_writable, git_branch)
 }
 
 /// Refreshes live `(is_writable_on_disk, git_branch)` for an already-linked directory without

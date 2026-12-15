@@ -31,7 +31,7 @@ use crate::{
     agent_configs::preconfigured_agent_profiles,
     definitions::{detect_secret_pattern, load_session_definition_entries},
     error::Spec002ApiError,
-    flow_configs::list_flow_template_graphs_readonly,
+    flow_configs::list_flow_template_graphs,
     routes::AppState,
     sessions_db::{
         apply_turn_status_transition, build_session_turn, compute_session_status,
@@ -933,7 +933,7 @@ async fn resolve_flow_graph_for_lookup(
     if let Ok(Some(graph)) = state.db.get_flow(flow_id).await {
         return Some(graph);
     }
-    if let Ok(templates) = list_flow_template_graphs_readonly(&state.data_dir).await {
+    if let Ok(templates) = list_flow_template_graphs(&state.data_dir).await {
         return templates.into_iter().find(|t| &t.id == flow_id);
     }
     None
@@ -1410,7 +1410,7 @@ async fn load_contract_lookup_maps(
     }
 
     let mut flows_by_id: HashMap<String, FlowGraph> = HashMap::new();
-    if let Ok(templates) = list_flow_template_graphs_readonly(&state.data_dir).await {
+    if let Ok(templates) = list_flow_template_graphs(&state.data_dir).await {
         for tpl in templates {
             flows_by_id.insert(tpl.id.as_str().to_owned(), tpl);
         }

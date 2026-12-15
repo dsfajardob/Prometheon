@@ -130,6 +130,8 @@ function FolderPickerDialogContent(
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const browseSeqRef = useRef<number>(0);
+  const checkSeqRef = useRef<number>(0);
+  const targetPathRef = useRef<string>('');
   const mountedRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -228,6 +230,10 @@ function FolderPickerDialogContent(
     response !== null ? buildBreadcrumbSegments(response.current_path) : [];
 
   const targetPath = selectedEntry?.path ?? response?.current_path ?? '';
+
+  useEffect(() => {
+    targetPathRef.current = targetPath;
+  }, [targetPath]);
   const targetWritable =
     selectedEntry !== null
       ? selectedEntry.is_writable_on_disk
@@ -319,6 +325,13 @@ function FolderPickerDialogContent(
     }
   }
 
+  function handleSelectEntry(entry: FsDirectoryEntry): void {
+    targetPathRef.current = entry.path;
+    checkSeqRef.current += 1;
+    setSelectedEntry(entry);
+    setIsChecking(false);
+  }
+
   async function handleConfirmSelection(): Promise<void> {
     if (!canConfirm) {
       return;
@@ -326,11 +339,18 @@ function FolderPickerDialogContent(
     if (requireWritable && onCheckFolder !== undefined) {
       const candidatePath = targetPath;
       const requestId = browseSeqRef.current;
+      const checkId = checkSeqRef.current + 1;
+      checkSeqRef.current = checkId;
       setIsChecking(true);
       setErrorMessage(null);
+      const isCurrent = (): boolean =>
+        mountedRef.current &&
+        browseSeqRef.current === requestId &&
+        checkSeqRef.current === checkId &&
+        targetPathRef.current === candidatePath;
       try {
         const checked = await onCheckFolder(candidatePath);
-        if (!mountedRef.current || browseSeqRef.current !== requestId) {
+        if (!isCurrent()) {
           return;
         }
         if (!checked.is_writable_on_disk) {
@@ -340,12 +360,12 @@ function FolderPickerDialogContent(
         const confirmedPath = checked.canonical_path;
         onSelect(confirmedPath, deriveFolderBasename(confirmedPath));
       } catch (err: unknown) {
-        if (!mountedRef.current || browseSeqRef.current !== requestId) {
+        if (!isCurrent()) {
           return;
         }
         setErrorMessage(formatErrorMessage(err));
       } finally {
-        if (mountedRef.current && browseSeqRef.current === requestId) {
+        if (isCurrent()) {
           setIsChecking(false);
         }
       }
@@ -662,7 +682,7 @@ function FolderPickerDialogContent(
                           tabIndex={0}
                           aria-pressed={isSelected}
                           onClick={(): void => {
-                            setSelectedEntry(entry);
+                            handleSelectEntry(entry);
                           }}
                           onDoubleClick={(): void => {
                             void loadDirectory(entry.path, includeHidden);
@@ -673,7 +693,7 @@ function FolderPickerDialogContent(
                               void loadDirectory(entry.path, includeHidden);
                             } else if (event.key === ' ') {
                               event.preventDefault();
-                              setSelectedEntry(entry);
+                              handleSelectEntry(entry);
                             }
                           }}
                           className={cn(

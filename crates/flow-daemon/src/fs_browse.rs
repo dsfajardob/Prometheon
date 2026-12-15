@@ -22,12 +22,11 @@ use flow_contracts::{
 };
 use serde::Deserialize;
 
-pub use crate::folder_probe::parse_git_head_content;
 use crate::{
     error::Spec002ApiError,
     folder_probe::{
         detect_git_branch_in_dir, inspect_folder_for_field, inspect_folder_readonly_for_field,
-        is_metadata_writable,
+        is_path_writable_readonly,
     },
     routes::AppState,
 };
@@ -158,7 +157,7 @@ async fn browse_directory_impl(
             continue;
         }
 
-        let entry_writable = is_metadata_writable(&meta);
+        let entry_writable = is_path_writable_readonly(&entry_path, &meta);
         let entry_branch = detect_git_branch_in_dir(&entry_path).await;
 
         entries.push(FsDirectoryEntry {
@@ -344,6 +343,8 @@ async fn create_directory(
 #[cfg(test)]
 mod tests {
     use tempfile::TempDir;
+
+    use crate::folder_probe::parse_git_head_content;
 
     use super::*;
 

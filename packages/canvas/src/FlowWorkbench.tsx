@@ -407,14 +407,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           useAgentRosterStore.getState().clearErrors();
         }
         if (
-          providersBootError === null &&
-          useAgentRosterStore.getState().providers.length === 0
-        ) {
-          void useAgentRosterStore
-            .getState()
-            .loadProviders(silentAgentsClient, true);
-        }
-        if (
           spec002Client === undefined &&
           useAgentRosterStore.getState().agents.length === 0
         ) {
@@ -1063,7 +1055,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             onSelectWorkspaceProject={handleSelectWorkspaceProject}
             onOpenAgentLibrary={handleOpenAgentLibrary}
             onBrowseDirectory={handleBrowseDirectory}
-            onCheckDirectory={handleCheckDirectory}
             onCreateDirectory={handleCreateDirectory}
           />
 

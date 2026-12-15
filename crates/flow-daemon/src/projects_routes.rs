@@ -8,7 +8,7 @@
 use std::{collections::HashMap, path::PathBuf};
 
 use axum::{
-    Extension, Json, Router,
+    Json, Router,
     extract::{Path as AxumPath, Query, State},
     http::StatusCode,
     routing::{get, post, put},
@@ -37,9 +37,9 @@ use crate::{
     error::Spec002ApiError,
     folder_probe::{
         atomic_write_spec_to_project, inspect_folder, inspect_folder_for_field,
-        probe_existing_folder_status, read_existing_folder_status,
+        inspect_folder_readonly_for_field, probe_existing_folder_status,
     },
-    routes::{AppState, ProviderCache},
+    routes::AppState,
 };
 
 #[derive(Debug, Deserialize)]
@@ -93,18 +93,19 @@ async fn refresh_project_folders_live(project: &mut Project) {
 
 async fn refresh_project_folders_readonly(project: &mut Project) {
     for folder in &mut project.linked_folders {
-        let (is_writable_on_disk, git_branch) = read_existing_folder_status(&folder.path).await;
-        folder.is_writable_on_disk = is_writable_on_disk;
-        folder.git_branch = git_branch;
+        let inspected = inspect_folder_readonly_for_field(&folder.path, "path")
+            .await
+            .ok();
+        folder.is_writable_on_disk = inspected
+            .as_ref()
+            .is_some_and(|info| info.is_writable_on_disk);
+        folder.git_branch = inspected.and_then(|info| info.git_branch);
     }
 }
 
-async fn resolve_providers_for_mutation(
-    state: &AppState,
-    provider_cache: &ProviderCache,
-) -> Vec<DetectedProvider> {
+async fn resolve_providers_for_mutation(state: &AppState) -> Vec<DetectedProvider> {
     let detected = state.provider_detector.detect_providers(false).await;
-    provider_cache.set(detected.clone()).await;
+    state.provider_cache.set(detected.clone());
     detected
 }
 
@@ -148,18 +149,13 @@ fn normalize_author_label(raw: Option<&str>) -> String {
 
 // ─── PROVIDERS ──────────────────────────────────────────────────────────────
 
-async fn get_providers(
-    Extension(provider_cache): Extension<ProviderCache>,
-) -> Json<Vec<DetectedProvider>> {
-    Json(provider_cache.get().await)
+async fn get_providers(State(state): State<AppState>) -> Json<Vec<DetectedProvider>> {
+    Json(state.provider_cache.get().await)
 }
 
-async fn refresh_providers(
-    State(state): State<AppState>,
-    Extension(provider_cache): Extension<ProviderCache>,
-) -> Json<Vec<DetectedProvider>> {
+async fn refresh_providers(State(state): State<AppState>) -> Json<Vec<DetectedProvider>> {
     let detected = state.provider_detector.detect_providers(true).await;
-    provider_cache.set(detected.clone()).await;
+    state.provider_cache.set(detected.clone());
     Json(detected)
 }
 
@@ -634,7 +630,6 @@ async fn list_flow_templates() -> Json<Vec<FlowTemplate>> {
 
 async fn list_project_flows(
     State(state): State<AppState>,
-    Extension(provider_cache): Extension<ProviderCache>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Vec<ProjectFlowView>>, Spec002ApiError> {
     let project_id = ProjectId::new(id);
@@ -659,7 +654,7 @@ async fn list_project_flows(
         .map(|agent| (agent.id.clone(), agent))
         .collect();
 
-    let detected_providers = provider_cache.get().await;
+    let detected_providers = state.provider_cache.get().await;
 
     let mut views = Vec::with_capacity(templates.len());
     for template in templates {
@@ -693,7 +688,6 @@ async fn list_project_flows(
 
 async fn update_project_flow_binding(
     State(state): State<AppState>,
-    Extension(provider_cache): Extension<ProviderCache>,
     AxumPath((id, flow_id)): AxumPath<(String, String)>,
     Json(req): Json<UpdateFlowBindingRequest>,
 ) -> Result<Json<ProjectFlowView>, Spec002ApiError> {
@@ -721,7 +715,7 @@ async fn update_project_flow_binding(
         .map(|agent| (agent.id.clone(), agent))
         .collect();
 
-    let detected_providers = resolve_providers_for_mutation(&state, &provider_cache).await;
+    let detected_providers = resolve_providers_for_mutation(&state).await;
 
     let evaluation = evaluate_flow_binding(
         &template,
@@ -757,7 +751,6 @@ async fn update_project_flow_binding(
 
 async fn run_project_flow(
     State(state): State<AppState>,
-    Extension(provider_cache): Extension<ProviderCache>,
     AxumPath((id, flow_id)): AxumPath<(String, String)>,
     Json(req): Json<RunSingleAgentFlowRequest>,
 ) -> Result<(StatusCode, Json<StartRunResponse>), Spec002ApiError> {
@@ -818,7 +811,7 @@ async fn run_project_flow(
         .map(|agent| (agent.id.clone(), agent))
         .collect();
 
-    let detected_providers = resolve_providers_for_mutation(&state, &provider_cache).await;
+    let detected_providers = resolve_providers_for_mutation(&state).await;
     let evaluation = evaluate_flow_binding(
         &template,
         &binding.slot_assignments,
@@ -1115,7 +1108,6 @@ async fn list_agents(
 
 async fn create_agent(
     State(state): State<AppState>,
-    Extension(provider_cache): Extension<ProviderCache>,
     Json(req): Json<CreateAgentProfileRequest>,
 ) -> Result<(StatusCode, Json<AgentProfile>), Spec002ApiError> {
     if let Some(ref project_id) = req.project_id
@@ -1126,7 +1118,7 @@ async fn create_agent(
         )));
     }
 
-    let detected_providers = resolve_providers_for_mutation(&state, &provider_cache).await;
+    let detected_providers = resolve_providers_for_mutation(&state).await;
     let validation_errors = validate_agent_profile_fields(
         &req.name,
         &req.role,
@@ -1181,7 +1173,6 @@ async fn get_agent(
 
 async fn update_agent(
     State(state): State<AppState>,
-    Extension(provider_cache): Extension<ProviderCache>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<UpdateAgentProfileRequest>,
 ) -> Result<Json<AgentProfile>, Spec002ApiError> {
@@ -1192,7 +1183,7 @@ async fn update_agent(
         )));
     };
 
-    let detected_providers = resolve_providers_for_mutation(&state, &provider_cache).await;
+    let detected_providers = resolve_providers_for_mutation(&state).await;
     let validation_errors = validate_agent_profile_fields(
         &req.name,
         &req.role,

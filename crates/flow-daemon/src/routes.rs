@@ -6,7 +6,7 @@ use std::{
 };
 
 use axum::{
-    Extension, Json, Router,
+    Json, Router,
     body::Body,
     extract::{
         Path as AxumPath, Request, State,
@@ -29,7 +29,8 @@ use flow_engine::validate_flow;
 use flow_git_cas::validate_blake3_hash;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
-use tokio::sync::{RwLock, broadcast::error::RecvError};
+use tokio::sync::{broadcast::error::RecvError, watch};
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use tower_http::{
     cors::{AllowOrigin, CorsLayer},
@@ -424,24 +425,51 @@ async fn enforce_origin_boundary(
 }
 
 /// In-memory cache of the last detected CLI providers so GET endpoints never spawn probes.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ProviderCache {
-    providers: Arc<RwLock<Option<Vec<DetectedProvider>>>>,
+    providers: Arc<watch::Sender<Option<Vec<DetectedProvider>>>>,
 }
 
 impl ProviderCache {
-    /// Returns the last cached provider list (empty if no refresh has run yet).
+    /// Spawns a one-time daemon-boot probe on `detector` (cancelled via `shutdown`) so initial GET
+    /// requests see detected providers without ever spawning probes themselves.
+    #[must_use]
+    pub fn spawn_warmup(
+        detector: Arc<dyn CliProviderDetector>,
+        shutdown: CancellationToken,
+    ) -> Self {
+        let (tx, _) = watch::channel(None);
+        let cache = Self {
+            providers: Arc::new(tx),
+        };
+        let task_cache = cache.clone();
+        tokio::spawn(async move {
+            let detected = tokio::select! {
+                () = shutdown.cancelled() => Vec::new(),
+                found = detector.detect_providers(false) => found,
+            };
+            task_cache.providers.send_if_modified(|slot| {
+                if slot.is_none() {
+                    *slot = Some(detected);
+                    true
+                } else {
+                    false
+                }
+            });
+        });
+        cache
+    }
+
+    /// Returns the last cached provider list, waiting only while the boot warm-up is in flight.
     pub async fn get(&self) -> Vec<DetectedProvider> {
-        self.providers
-            .read()
-            .await
-            .clone()
-            .unwrap_or_default()
+        let mut rx = self.providers.subscribe();
+        let _ = rx.wait_for(Option::is_some).await;
+        rx.borrow().clone().unwrap_or_default()
     }
 
     /// Replaces the cached provider list after an explicit refresh or state-changing check.
-    pub async fn set(&self, providers: Vec<DetectedProvider>) {
-        *self.providers.write().await = Some(providers);
+    pub fn set(&self, providers: Vec<DetectedProvider>) {
+        self.providers.send_replace(Some(providers));
     }
 }
 
@@ -453,6 +481,7 @@ pub struct AppState {
     pub asset_store: Arc<PersistingAssetStore>,
     pub run_manager: Arc<RunManager>,
     pub provider_detector: Arc<dyn CliProviderDetector>,
+    pub provider_cache: ProviderCache,
 }
 
 #[derive(Serialize)]
@@ -486,7 +515,6 @@ pub fn build_router(
         .merge(fs_browse_router())
         .merge(sessions_router())
         .fallback(api_not_found)
-        .layer(Extension(ProviderCache::default()))
         .with_state(state);
 
     let mut router = Router::new().nest("/api", api_router);

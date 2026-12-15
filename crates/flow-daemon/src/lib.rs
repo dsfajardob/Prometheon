@@ -38,8 +38,8 @@ pub use folder_probe::{
 };
 pub use projects_db::ProjectsDbError;
 pub use routes::{
-    AppState, NormalizedOrigin, OriginDecision, OriginPolicy, TAURI_APP_ORIGINS, build_router,
-    evaluate_origin_request,
+    AppState, NormalizedOrigin, OriginDecision, OriginPolicy, ProviderCache, TAURI_APP_ORIGINS,
+    build_router, evaluate_origin_request,
 };
 pub use run_manager::{DaemonEventSink, LogCoalesceBuffer, RunManager, RunSubscription};
 
@@ -122,22 +122,27 @@ impl RunningDaemon {
 }
 
 /// Initializes isolated daemon state (`data_dir`, SQLite WAL, CAS, Git worktree lease pruning),
-/// binds the configured TCP listener (including `127.0.0.1:0`), and spawns the Axum HTTP/WS server
-/// using the default host-native [`HostCliProviderDetector`].
+/// seeds built-in agents and flow templates before binding the TCP listener (including
+/// `127.0.0.1:0`), warms the CLI provider cache in the background, and spawns the Axum HTTP/WS
+/// server using the default host-native [`HostCliProviderDetector`].
 pub async fn start_daemon(config: DaemonConfig) -> Result<RunningDaemon, DaemonError> {
-    let data_dir = config.data_dir.clone();
-    let daemon =
-        start_daemon_with_detector(config, Arc::new(HostCliProviderDetector::new())).await?;
-    agent_configs::seed_preconfigured_agents(&daemon.state().db, &data_dir).await?;
-    flow_configs::ensure_flow_templates_seeded(&data_dir).await?;
-    Ok(daemon)
+    start_daemon_inner(config, Arc::new(HostCliProviderDetector::new()), true).await
 }
 
 /// Same as [`start_daemon`], accepting a custom [`CliProviderDetector`] implementation (e.g.,
-/// deterministic fake-`PATH` detectors in automated tests).
+/// deterministic fake-`PATH` detectors in automated tests) without seeding the default agent
+/// roster into SQLite.
 pub async fn start_daemon_with_detector(
     config: DaemonConfig,
     provider_detector: Arc<dyn CliProviderDetector>,
+) -> Result<RunningDaemon, DaemonError> {
+    start_daemon_inner(config, provider_detector, false).await
+}
+
+async fn start_daemon_inner(
+    config: DaemonConfig,
+    provider_detector: Arc<dyn CliProviderDetector>,
+    seed_default_agents: bool,
 ) -> Result<RunningDaemon, DaemonError> {
     tokio::fs::create_dir_all(&config.data_dir).await?;
 
@@ -153,6 +158,10 @@ pub async fn start_daemon_with_detector(
     worktree_driver.prune_expired_leases().await?;
 
     agent_configs::sync_disk_agents_into_db(&db, &config.data_dir).await?;
+    if seed_default_agents {
+        agent_configs::seed_preconfigured_agents(&db, &config.data_dir).await?;
+    }
+    flow_configs::ensure_flow_templates_seeded(&config.data_dir).await?;
     flow_configs::sync_disk_flows_into_db(&db, &config.data_dir).await?;
 
     let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(HeadlessHarnessAdapter::default());
@@ -166,14 +175,6 @@ pub async fn start_daemon_with_detector(
         harness_adapter,
     ));
 
-    let state = AppState {
-        data_dir: config.data_dir.clone(),
-        db,
-        asset_store,
-        run_manager,
-        provider_detector,
-    };
-
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
     let addr = listener.local_addr()?;
     if !addr.ip().is_loopback() {
@@ -183,9 +184,22 @@ pub async fn start_daemon_with_detector(
             "flow-daemon is listening on a non-loopback address; an Origin check is not authentication"
         );
     }
+
+    let shutdown_token = CancellationToken::new();
+    let provider_cache =
+        ProviderCache::spawn_warmup(Arc::clone(&provider_detector), shutdown_token.clone());
+
+    let state = AppState {
+        data_dir: config.data_dir.clone(),
+        db,
+        asset_store,
+        run_manager,
+        provider_detector,
+        provider_cache,
+    };
+
     let origin_policy = OriginPolicy::new(addr, &config.allowed_origins);
     let router = build_router(state.clone(), config.static_dir.as_deref(), origin_policy);
-    let shutdown_token = CancellationToken::new();
     let server_shutdown = shutdown_token.clone();
     let serve_router = router.clone();
 

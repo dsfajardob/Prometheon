@@ -811,17 +811,7 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
 
     let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
 
-    // Verify GET /api/providers returns cached-only (empty before refresh) and POST /api/providers/refresh detects fake claude
-    let (cold_status, cold_providers): (StatusCode, Vec<DetectedProvider>) =
-        send_json(&daemon, Method::GET, "/api/providers", None).await?;
-    assert_eq!(cold_status, StatusCode::OK);
-    assert!(cold_providers.is_empty());
-
-    let (refresh_status, refreshed_init): (StatusCode, Vec<DetectedProvider>) =
-        send_json(&daemon, Method::POST, "/api/providers/refresh", None).await?;
-    assert_eq!(refresh_status, StatusCode::OK);
-    assert_eq!(refreshed_init.len(), 6);
-
+    // Verify GET /api/providers is populated from daemon boot warm-up without any POST
     let (prov_status, providers): (StatusCode, Vec<DetectedProvider>) =
         send_json(&daemon, Method::GET, "/api/providers", None).await?;
     assert_eq!(prov_status, StatusCode::OK);
