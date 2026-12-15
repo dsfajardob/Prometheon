@@ -1282,7 +1282,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
     });
     expect(
       screen.getByTestId('provider-pill-Antigravity').textContent,
-    ).toContain('Uninstalled');
+    ).toContain('Not installed');
 
     // Refresh CLIs -> calls GET /api/providers?refresh=true
     fireEvent.click(screen.getByTestId('refresh-clis-button'));

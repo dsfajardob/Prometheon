@@ -1074,7 +1074,7 @@ describe('AgentsTab', () => {
     const missingCard = screen.getByTestId('agent-card-agt_project_missing_cli');
     expect(
       within(missingCard).getByTestId('cli-missing-badge').textContent,
-    ).toContain('CLI Missing');
+    ).toContain('Not installed');
 
     // Scope filter tabs filter cards cleanly
     fireEvent.click(screen.getByTestId('agent-scope-tab-project'));

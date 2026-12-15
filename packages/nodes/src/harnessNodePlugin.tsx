@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import type { ReactElement } from 'react';
+import { createContext, useContext, useState } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import {
   createDefaultPortsForKind,
   describeNodeAgent,
@@ -10,6 +10,7 @@ import type {
   FlowGateRole,
   FlowNode,
   FlowNodeUiMeta,
+  FlowTurnDef,
   NodeAgentDescription,
   NodeCardProps,
   NodeConfigEditorProps,
@@ -20,7 +21,7 @@ import type {
   NodeRuntimeState,
   PortSchema,
 } from '@prometheon/contracts';
-import { NodeStatusBadge } from '@prometheon/ui';
+import { FIELD_CLASS, NodeStatusBadge } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import { ArrowLeftRight, Play, Terminal, User } from 'lucide-react';
 import { getOutputKindBadgeStyle } from './agentHelpers';
@@ -30,11 +31,26 @@ import { NodeCardShell } from './NodeCardShell';
 const HARNESS_ACCENT_CLASS: string =
   'border-status-running/35 bg-status-running/12 text-status-running';
 
-const EDITOR_INPUT_CLASS: string =
-  'w-full rounded-md border border-input bg-muted px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring';
+const EDITOR_INPUT_CLASS: string = `${FIELD_CLASS} w-full`;
 
-const EDITOR_MONO_TEXTAREA_CLASS: string =
-  'w-full rounded-md border border-input bg-muted px-2.5 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none focus:ring-1 focus:ring-ring';
+const EDITOR_MONO_TEXTAREA_CLASS: string = `${FIELD_CLASS} h-auto w-full py-2 font-mono`;
+
+const EDITOR_LABEL_CLASS: string = 'block text-xs font-medium text-muted-foreground';
+
+const FlowStepsContext = createContext<readonly FlowTurnDef[]>([]);
+
+export interface FlowStepsProviderProps {
+  readonly steps: readonly FlowTurnDef[];
+  readonly children: ReactNode;
+}
+
+export function FlowStepsProvider(props: FlowStepsProviderProps): ReactElement {
+  return (
+    <FlowStepsContext.Provider value={props.steps}>
+      {props.children}
+    </FlowStepsContext.Provider>
+  );
+}
 
 function parseGateRole(raw: string): FlowGateRole | null {
   switch (raw) {
@@ -490,7 +506,8 @@ function HarnessNodeCard(props: NodeCardProps): ReactElement {
 }
 
 function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
-  const { node, onChange, rosterAgents } = props;
+  const { node, onChange } = props;
+  const flowSteps = useContext(FlowStepsContext);
   const activeOutputGlobs =
     'Agent' in node.kind
       ? node.kind.Agent.output_globs
@@ -524,35 +541,12 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
     }
   }
 
-  const described = describeNodeAgent(node, rosterAgents);
-  const agentSummary = (
-    <div className="space-y-1">
-      <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-        Agent
-      </p>
-      <p
-        data-testid="agent-editor-agent-name"
-        className="text-xs font-medium text-foreground"
-      >
-        {described.agentName}
-        {described.state === 'unknown' && described.agentId !== null ? (
-          <span className="ml-1.5 font-mono font-normal text-muted-foreground">
-            {described.agentId}
-          </span>
-        ) : null}
-      </p>
-    </div>
-  );
-
   if ('Harness' in node.kind) {
     const harnessPayload = node.kind.Harness;
     return (
       <div className="space-y-4">
-        {agentSummary}
         <div className="space-y-1">
-          <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-            Output Globs
-          </p>
+          <p className={EDITOR_LABEL_CLASS}>Output globs</p>
           <p className="font-mono text-xs text-muted-foreground">
             {harnessPayload.output_globs.length > 0
               ? harnessPayload.output_globs.join(', ')
@@ -576,6 +570,9 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
 
   const agentPayload = node.kind.Agent;
   const currentTurnId: string = node.ui_meta?.turn_id ?? '';
+  const hasCurrentTurnInSteps =
+    currentTurnId.length === 0 ||
+    flowSteps.some((step) => step.id === currentTurnId);
   const currentGateRole: FlowGateRole | '' = node.ui_meta?.gate_role ?? '';
 
   function emitAgentUpdate(
@@ -618,14 +615,9 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
 
   return (
     <div className="space-y-4">
-      {agentSummary}
-
       <div className="space-y-1">
-        <label
-          htmlFor={`harness-label-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
-        >
-          Node Label
+        <label htmlFor={`harness-label-${node.id}`} className={EDITOR_LABEL_CLASS}>
+          Node label
         </label>
         <input
           id={`harness-label-${node.id}`}
@@ -641,18 +633,14 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         />
       </div>
 
-      {/* Turn Assignment */}
+      {/* Step Assignment */}
       <div className="space-y-1">
-        <label
-          htmlFor={`agent-node-turn-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
-        >
-          Turn ID
+        <label htmlFor={`agent-node-turn-${node.id}`} className={EDITOR_LABEL_CLASS}>
+          Step
         </label>
-        <input
+        <select
           id={`agent-node-turn-${node.id}`}
           data-testid="agent-node-turn-input"
-          type="text"
           value={currentTurnId}
           onChange={(event) => {
             const nextVal = event.target.value;
@@ -660,18 +648,27 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
               turn_id: nextVal.trim().length > 0 ? nextVal : null,
             });
           }}
-          placeholder="e.g. turn-1"
-          className={joinClassNames(EDITOR_INPUT_CLASS, 'font-mono')}
-        />
+          className={EDITOR_INPUT_CLASS}
+        >
+          <option value="">No step</option>
+          {flowSteps.map((step) => (
+            <option key={step.id} value={step.id}>
+              {step.title}
+            </option>
+          ))}
+          {!hasCurrentTurnInSteps ? (
+            <option value={currentTurnId}>{currentTurnId}</option>
+          ) : null}
+        </select>
       </div>
 
       {/* Gate Role Selector */}
       <div className="space-y-1">
         <label
           htmlFor={`agent-node-gate-role-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+          className={EDITOR_LABEL_CLASS}
         >
-          Gate Role
+          Gate role
         </label>
         <select
           id={`agent-node-gate-role-${node.id}`}
@@ -683,10 +680,10 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           }}
           className={EDITOR_INPUT_CLASS}
         >
-          <option value="">None (Standard Agent)</option>
-          <option value="AutoDecision">AutoDecision</option>
-          <option value="LoopRouter">LoopRouter</option>
-          <option value="HumanReview">HumanReview</option>
+          <option value="">None (standard agent)</option>
+          <option value="AutoDecision">Auto decision</option>
+          <option value="LoopRouter">Loop router</option>
+          <option value="HumanReview">Human review</option>
         </select>
       </div>
 
@@ -694,9 +691,9 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       <div className="space-y-1">
         <label
           htmlFor={`agent-node-consults-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+          className={EDITOR_LABEL_CLASS}
         >
-          Can Talk To (Consult Agents)
+          Can talk to
         </label>
         <input
           id={`agent-node-consults-${node.id}`}
@@ -721,10 +718,7 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       </div>
 
       <div className="space-y-1">
-        <label
-          htmlFor={`agent-step-task-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
-        >
+        <label htmlFor={`agent-step-task-${node.id}`} className={EDITOR_LABEL_CLASS}>
           Task for this step
         </label>
         <textarea
@@ -751,11 +745,8 @@ function HarnessNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
       </div>
 
       <div className="space-y-1">
-        <label
-          htmlFor={`harness-globs-${node.id}`}
-          className="block text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
-        >
-          Output Globs (comma or newline separated)
+        <label htmlFor={`harness-globs-${node.id}`} className={EDITOR_LABEL_CLASS}>
+          Output globs (comma or newline separated)
         </label>
         <textarea
           id={`harness-globs-${node.id}`}

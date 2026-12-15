@@ -218,7 +218,12 @@ function summarizeFlowValue(value: FlowValue): ValueSummary {
     return {
       mode: 'Workspace',
       tone: 'warning',
-      primary: repoPath.length > 0 ? repoPath : '(unset repo path)',
+      primary:
+        repoPath.length === 0
+          ? '(unset repo path)'
+          : repoPath === '.'
+            ? 'Project folder'
+            : repoPath,
       secondary,
     };
   }

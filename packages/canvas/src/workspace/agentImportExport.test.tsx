@@ -642,7 +642,7 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
         '2.1.332',
       );
       const hermesPill = screen.getByTestId('provider-pill-Hermes');
-      expect(hermesPill.textContent).toContain('Uninstalled');
+      expect(hermesPill.textContent).toContain('Not installed');
     });
     expect(listHarnessesSpy).toHaveBeenCalledTimes(1);
 
@@ -717,9 +717,9 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
       screen.getByTestId('agent-card-agt_custom_sprint_planner'),
     ).toBeTruthy();
     expect(screen.queryByTestId('cli-missing-badge')).toBeNull();
-    expect(screen.getByTestId('refresh-clis-button').textContent).toContain(
-      'Refreshing...',
-    );
+    expect(
+      screen.getByTestId('refresh-clis-button').getAttribute('aria-label'),
+    ).toBe('Refreshing CLIs');
 
     rejectListHarnesses?.(new Error('Daemon offline'));
     await waitFor(() => {

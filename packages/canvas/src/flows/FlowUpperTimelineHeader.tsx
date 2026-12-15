@@ -138,15 +138,9 @@ function getToneNodeClass(tone: TurnContainerTone): string {
   switch (tone) {
     case 'slate':
       // Translucent ink so the neutral node still reads on the hover and selected fills.
-      return 'bg-foreground/10 text-foreground';
+      return 'bg-foreground/8 text-foreground';
     case 'violet':
-      return 'bg-status-accent/16 text-status-accent';
-    case 'emerald':
-      return 'bg-status-success/16 text-status-success';
-    case 'amber':
-      return 'bg-status-warning/16 text-status-warning';
-    case 'sky':
-      return 'bg-status-running/16 text-status-running';
+      return 'bg-foreground/15 text-foreground';
     default:
       return tone satisfies never;
   }
@@ -485,9 +479,12 @@ export function FlowUpperTimelineHeader(
     const runState = stepRunStateById.get(turn.id) ?? 'idle';
     const stepNumber = parseTurnNumber(turn, fallbackIndex);
     const shortName = parseTurnShortName(turn);
-    const stepOutputLabel = formatFlowStepOutputBadge(
-      resolveFlowStepOutputSpec(turn, members, effectiveRosterAgents),
+    const stepOutput = resolveFlowStepOutputSpec(
+      turn,
+      members,
+      effectiveRosterAgents,
     );
+    const stepOutputLabel = formatFlowStepOutputBadge(stepOutput);
     const tone = getTurnContainerTone(
       turnIndexById.get(turn.id) ?? fallbackIndex,
     );
@@ -572,12 +569,23 @@ export function FlowUpperTimelineHeader(
               />
             ) : null}
           </span>
-          <span className="flex min-w-0 items-center gap-1.5 font-mono text-[10px] leading-3 text-muted-foreground">
+          <span
+            title={stepOutputLabel}
+            className="flex max-w-[168px] min-w-0 items-center gap-1.5 font-mono text-[10px] leading-3 text-muted-foreground"
+          >
             <span
               aria-hidden="true"
               className="size-1.5 shrink-0 rounded-[1.5px] bg-muted-foreground/60"
             />
-            <span className="max-w-[132px] truncate">{stepOutputLabel}</span>
+            <span className="inline-flex min-w-0 items-center">
+              <span className="min-w-0 truncate">{stepOutput.name}</span>
+              <span aria-hidden="true" className="shrink-0 px-1">
+                {' · '}
+              </span>
+              <span className="shrink-0 whitespace-nowrap">
+                {stepOutput.kind}
+              </span>
+            </span>
           </span>
         </span>
       </button>

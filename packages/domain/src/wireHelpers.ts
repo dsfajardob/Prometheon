@@ -159,42 +159,107 @@ export function parseFieldValidationError(
   };
 }
 
-function tryParseApiErrorEnvelope(value: unknown): ApiErrorEnvelope | null {
+function parseDaemonValidationErrors(
+  rawErrors: readonly unknown[],
+  fallbackCode: string,
+): FieldValidationError[] {
+  const fields: FieldValidationError[] = [];
+  for (const item of rawErrors) {
+    if (!isRecord(item)) {
+      continue;
+    }
+    if (
+      typeof item['field'] === 'string' &&
+      typeof item['code'] === 'string' &&
+      typeof item['message'] === 'string'
+    ) {
+      fields.push({
+        field: item['field'],
+        code: item['code'],
+        message: item['message'],
+      });
+      continue;
+    }
+    const first = Object.entries(item)[0];
+    if (first !== undefined) {
+      const [variant, payload] = first;
+      fields.push({
+        field: variant,
+        code: fallbackCode,
+        message: `${variant}: ${JSON.stringify(payload)}`,
+      });
+    }
+  }
+  return fields;
+}
+
+function tryParseApiErrorEnvelope(
+  value: unknown,
+  fallbackStatus: number,
+): ApiErrorEnvelope | null {
   if (!isRecord(value)) {
     return null;
   }
   const rawStatus = value['status'];
   const rawDetail = value['detail'];
   if (
-    typeof rawStatus !== 'number' ||
-    !Number.isFinite(rawStatus) ||
-    typeof rawDetail !== 'string'
+    typeof rawStatus === 'number' &&
+    Number.isFinite(rawStatus) &&
+    typeof rawDetail === 'string'
+  ) {
+    const rawFields = value['fields'];
+    if (rawFields === undefined) {
+      return {
+        status: rawStatus,
+        detail: rawDetail,
+        fields: [],
+      };
+    }
+    if (!Array.isArray(rawFields)) {
+      return null;
+    }
+    try {
+      const fields = rawFields.map((item, idx) =>
+        parseFieldValidationError(item, `fields[${String(idx)}]`),
+      );
+      return {
+        status: rawStatus,
+        detail: rawDetail,
+        fields,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  const rawMessage = value['message'];
+  if (typeof rawMessage !== 'string') {
+    return null;
+  }
+  const rawValidationErrors = value['validation_errors'];
+  if (
+    rawValidationErrors !== undefined &&
+    !Array.isArray(rawValidationErrors)
   ) {
     return null;
   }
-  const rawFields = value['fields'];
-  if (rawFields === undefined) {
-    return {
-      status: rawStatus,
-      detail: rawDetail,
-      fields: [],
-    };
-  }
-  if (!Array.isArray(rawFields)) {
-    return null;
-  }
-  try {
-    const fields = rawFields.map((item, idx) =>
-      parseFieldValidationError(item, `fields[${String(idx)}]`),
-    );
-    return {
-      status: rawStatus,
-      detail: rawDetail,
-      fields,
-    };
-  } catch {
-    return null;
-  }
+  const fallbackCode =
+    typeof value['code'] === 'string' && value['code'].trim().length > 0
+      ? value['code']
+      : 'DAEMON_ERROR';
+  const resolvedStatus =
+    typeof rawStatus === 'number' && Number.isFinite(rawStatus)
+      ? rawStatus
+      : fallbackStatus;
+  const fields =
+    rawValidationErrors !== undefined
+      ? parseDaemonValidationErrors(rawValidationErrors, fallbackCode)
+      : [];
+  return {
+    status: resolvedStatus,
+    detail: rawMessage,
+    fields,
+  };
 }
 
 export function normalizeBaseUrl(baseUrl: string): string {
@@ -214,7 +279,7 @@ async function throwForErrorResponse(response: Response): Promise<never> {
   if (rawText.trim().length > 0) {
     try {
       const parsedJson: unknown = JSON.parse(rawText);
-      const envelope = tryParseApiErrorEnvelope(parsedJson);
+      const envelope = tryParseApiErrorEnvelope(parsedJson, status);
       if (envelope !== null) {
         throw new Spec002ApiError(status, envelope.detail, envelope.fields);
       }

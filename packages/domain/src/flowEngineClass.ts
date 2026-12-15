@@ -43,12 +43,7 @@ import {
 } from './loopGroups';
 import type { LoopExecutionGroup } from './loopGroups';
 
-export type TurnContainerTone =
-  | 'slate'
-  | 'violet'
-  | 'emerald'
-  | 'amber'
-  | 'sky';
+export type TurnContainerTone = 'slate' | 'violet';
 
 export interface NodeCardDimensions {
   readonly width: number;
@@ -156,9 +151,6 @@ export interface FlowEngineBackendInterface {
 const TURN_CONTAINER_TONES: readonly TurnContainerTone[] = [
   'slate',
   'violet',
-  'emerald',
-  'amber',
-  'sky',
 ];
 
 /**
@@ -177,7 +169,7 @@ export function getTurnContainerTone(stepIndex: number): TurnContainerTone {
 
 export const TURN_GROUP_PAD_X: number = 28;
 export const TURN_GROUP_PAD_TOP: number = 54;
-export const TURN_GROUP_PAD_BOTTOM: number = 24;
+export const TURN_GROUP_PAD_BOTTOM: number = 34;
 export const TURN_GROUP_CONSULT_FOOTER_HEIGHT: number = 48;
 export const TURN_GROUP_MIN_WIDTH: number = 268;
 export const TURN_GROUP_MIN_HEIGHT: number = 184;

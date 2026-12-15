@@ -12,6 +12,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  FlowStepsProvider,
   LoopPackageContainer,
   STARTER_NODE_PLUGINS,
   TurnGroupContainer,
@@ -420,9 +421,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
         rosterAgents={[backendAgent]}
       />,
     );
-    expect(screen.getByTestId('agent-editor-agent-name').textContent).toContain(
-      'Backend Dev',
-    );
+    expect(screen.queryByTestId('agent-editor-agent-name')).toBeNull();
     expect(agentContainer.textContent).not.toContain('Change the agent from the Replace tab.');
     expect(screen.queryByLabelText('CLI Binary')).toBeNull();
     expect(screen.queryByLabelText('Args Template (one per line)')).toBeNull();
@@ -465,9 +464,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       />,
     );
 
-    expect(screen.getByTestId('agent-editor-agent-name').textContent).toContain(
-      'Backend Dev',
-    );
+    expect(screen.queryByTestId('agent-editor-agent-name')).toBeNull();
     expect(agentContainer.textContent).not.toContain('Change the agent from the Replace tab.');
     expect(screen.queryByLabelText('CLI Binary')).toBeNull();
     expect(screen.queryByLabelText('Args Template (one per line)')).toBeNull();
@@ -685,7 +682,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     // Sober inner container (no neon grid lines or HUD stickers)
     const grid = screen.getByTestId('loop-package-grid-loop_pkg');
     expect(grid.className).not.toContain('prometheon-loop-grid');
-    expect(grid.className).toContain('bg-muted');
+    expect(grid.className).toContain('bg-card/40');
     expect(grid.textContent).not.toContain('LOOP EXECUTION GRID • 20px');
     expect(grid.textContent).not.toContain('LoopBack → feedback');
     const loopRoot = screen.getByTestId('node-card-loop_pkg');
@@ -911,10 +908,25 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       return;
     }
 
-    render(<ConfigEditor node={node} onChange={onChange} />);
+    const sampleSteps: readonly FlowTurnDef[] = [
+      {
+        id: 'turn-42',
+        order_index: 1,
+        title: '1 Architecture',
+        description: 'Define boundaries',
+      },
+    ];
+    render(
+      <FlowStepsProvider steps={sampleSteps}>
+        <ConfigEditor node={node} onChange={onChange} />
+      </FlowStepsProvider>,
+    );
 
     expect(screen.queryByTestId('agent-node-output-select')).toBeNull();
-    fireEvent.change(screen.getByTestId('agent-node-turn-input'), {
+    const stepSelect = screen.getByTestId('agent-node-turn-input');
+    expect(stepSelect.tagName).toBe('SELECT');
+    expect(stepSelect.textContent).toContain('1 Architecture');
+    fireEvent.change(stepSelect, {
       target: { value: 'turn-42' },
     });
     const turnUpdated = onChange.mock.calls[0]?.[0];
@@ -1024,13 +1036,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       description: 'Specification turn',
     };
 
-    const tones: readonly TurnGroupTone[] = [
-      'slate',
-      'violet',
-      'emerald',
-      'amber',
-      'sky',
-    ];
+    const tones: readonly TurnGroupTone[] = ['slate', 'violet'];
 
     for (const tone of tones) {
       const { unmount } = render(
@@ -1077,7 +1083,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     render(
       <TurnGroupContainer
         turn={integrationTurn}
-        tone="sky"
+        tone="slate"
         width={420}
         height={260}
         memberCount={3}
@@ -1286,7 +1292,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     render(
       <TurnGroupContainer
         turn={numberedTurn}
-        tone="emerald"
+        tone="violet"
         width={320}
         height={240}
         memberCount={0}

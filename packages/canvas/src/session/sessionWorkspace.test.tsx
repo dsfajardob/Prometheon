@@ -370,7 +370,9 @@ describe('SessionWorkspace & 9 Views', () => {
     fireEvent.change(screen.getByTestId('new-session-brief'), {
       target: { value: 'Experiment with optional outputs per turn' },
     });
-    fireEvent.click(screen.getByTestId('new-session-preset-custom'));
+    fireEvent.change(screen.getByTestId('new-session-template-select'), {
+      target: { value: 'custom' },
+    });
     fireEvent.click(screen.getByTestId('new-session-add-turn'));
     fireEvent.click(screen.getByTestId('new-session-yolo'));
     fireEvent.click(screen.getByTestId('new-session-submit'));
@@ -394,7 +396,7 @@ describe('SessionWorkspace & 9 Views', () => {
       <NewSessionModal isOpen projects={[unavailable, available]} defaultProjectId={unavailable.id} agents={[]} onClose={vi.fn()} onCreated={onCreated} />,
     );
     fireEvent.change(screen.getByTestId('new-session-title'), { target: { value: 'Blocked Session' } });
-    expect(screen.getByTestId('new-session-project-hint').textContent).toBe('Choose a project');
+    expect(screen.getByTestId('new-session-project-hint').textContent).toBe('Select a project to start');
     expect(screen.getByTestId('new-session-submit').hasAttribute('disabled')).toBe(true);
     expect(screen.getByTestId('new-session-project').textContent).toContain('Folder unavailable');
 

@@ -31,6 +31,7 @@ import {
   extractWorkspaceSnapshots,
 } from './AssetAndDiffPanel';
 import { XtermLogViewer } from './XtermLogViewer';
+import { countAgentTurnsInGraph } from './agentTurns';
 
 type InspectorTab = 'logs' | 'assets' | 'details';
 
@@ -277,7 +278,8 @@ function renderNodeKindMetadata(
 }
 
 export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
-  const { node, runtime, logs, apiBaseUrl, onClose, rosterAgents } = props;
+  const { node, runtime, logs, apiBaseUrl, onClose, graph, rosterAgents } =
+    props;
   const [activeTab, setActiveTab] = useState<InspectorTab>('logs');
   const instanceId = useId();
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
@@ -336,12 +338,24 @@ export function NodeInspectorDrawer(props: InspectorPanelProps): ReactElement {
     tabRefs.current[nextTab]?.focus();
   };
 
-  const headerActions: ReactElement =
-    runtime !== undefined ? (
-      <NodeStatusBadge status={runtime.status} />
-    ) : (
-      <Badge tone="neutral">Idle</Badge>
-    );
+  const sameAgentTurnCount = countAgentTurnsInGraph(node, graph, rosterAgents);
+  const headerActions: ReactElement = (
+    <>
+      {sameAgentTurnCount >= 2 ? (
+        <span
+          data-testid="same-agent-multi-turn-badge"
+          className="inline-flex h-5 items-center rounded-sm bg-status-warning/14 px-1.5 text-[11px] font-medium tabular-nums text-status-warning"
+        >
+          {`Same agent · ${String(sameAgentTurnCount)} turns`}
+        </span>
+      ) : null}
+      {runtime !== undefined ? (
+        <NodeStatusBadge status={runtime.status} />
+      ) : (
+        <Badge tone="neutral">Idle</Badge>
+      )}
+    </>
+  );
 
   const renderTelemetryHeader = (): ReactElement => {
     if (runtime === undefined) {

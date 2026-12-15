@@ -231,7 +231,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isStartingRun, setIsStartingRun] = useState<boolean>(false);
   const [isCancellingRun, setIsCancellingRun] = useState<boolean>(false);
-  const [isLoadingFlow, setIsLoadingFlow] = useState<boolean>(false);
   const [apiErrors, setApiErrors] = useState<readonly string[]>([]);
   const [isNewSessionModalOpen, setIsNewSessionModalOpen] =
     useState<boolean>(false);
@@ -506,7 +505,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     (targetFlowId: FlowId): void => {
       setFlowsSubView('graph');
       setActivePage('flows');
-      setIsLoadingFlow(true);
       setApiErrors([]);
       void resolvedApiClient
         .getFlow(targetFlowId)
@@ -518,9 +516,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         })
         .catch((err: unknown) => {
           setApiErrors(formatApiErrorMessages(err, 'Failed to load flow.'));
-        })
-        .finally(() => {
-          setIsLoadingFlow(false);
         });
     },
     [disconnectRunStream, loadFlow, resolvedApiClient, setActivePage],
@@ -1092,7 +1087,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           <AppSidebar
             savedFlows={savedFlows}
             activeFlowId={flowId}
-            flowNodeCount={nodes.length}
             onSelectFlow={handleSelectSavedFlow}
             onCreateNewFlowForProject={handleCreateNewFlowForProject}
             onApplyProjectRepo={handleApplyProjectRepo}
@@ -1135,7 +1129,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   isSaving={isSaving}
                   isStartingRun={isStartingRun}
                   isCancellingRun={isCancellingRun}
-                  isLoadingFlow={isLoadingFlow}
                   selectedNode={selectedNode}
                   bannerTitle={bannerTitle}
                   bannerMessages={bannerMessages}
@@ -1147,7 +1140,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   onToggleHideTalkLines={(): void => {
                     setHideTalkLines((prev) => !prev);
                   }}
-                  onSelectSavedFlow={handleSelectSavedFlow}
                   onRefreshSavedFlows={handleRefreshSavedFlows}
                   onSave={handleSave}
                   onRun={handleRun}

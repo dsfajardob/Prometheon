@@ -46,3 +46,4 @@ export type {
   ReplacementCandidateView,
   ReplacementLostConfigView,
 } from './NodeReplacementPanel';
+export { countAgentTurnsInGraph } from './agentTurns';
