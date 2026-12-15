@@ -839,7 +839,7 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
           schema_version: 1,
           template_id: 'tpl_bad_secret',
           name: 'Bad Secret Template',
-          description: 'sk-ant-secret-key-should-be-rejected',
+          description: 'sk-ant-a1a1a1a1a1a1a1a1a1a1-rejected',
           delivery_policy: 'Manual',
           commit_author_mode: 'KeepAgentName',
           yolo_default: false,

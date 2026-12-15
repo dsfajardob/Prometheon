@@ -1327,7 +1327,7 @@ mod tests {
         legacy.id = AgentId::new("agt_legacy_unexportable");
         legacy.name = "Legacy Unexportable".to_owned();
         if let AgentRuntimeConfig::CliHarness { ref mut system_prompt, .. } = legacy.runtime {
-            *system_prompt = "legacy sk-ant-secret123".to_owned();
+            *system_prompt = "legacy sk-ant-a1a1a1a1a1a1a1a1a1a1".to_owned();
         }
         sqlx::query(
             "INSERT INTO agent_profiles (id, project_id, name, role, avatar_cas_hash, runtime_json, output_contract_json, budgets_json, created_at_utc_ms, updated_at_utc_ms)

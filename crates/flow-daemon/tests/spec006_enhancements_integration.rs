@@ -678,7 +678,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
     assert!(mismatch_err.detail.contains("harness_class"));
 
     // 6. Agent import with embedded sk-ant-... and sk-live-... secrets -> 422.
-    for secret in ["sk-ant-api03-forbidden-secret", "sk-live-9876543210"] {
+    for secret in ["sk-ant-api03-forbidden-secret", "sk-live-a1a1a1a1a1a1a1a1a1a1"] {
         let mut secret_agent = make_custom_agent_config("agt_bad_secret", "Secret Agent");
         secret_agent.system_prompt = format!("Use key {secret}");
         let (secret_status, secret_err): (_, ApiErrorEnvelope) = send_json(
@@ -782,7 +782,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
         schema_version: 1,
         template_id: "tpl_session_secret".to_owned(),
         name: "Secret Session".to_owned(),
-        description: "sk-ant-forbidden-key".to_owned(),
+        description: "sk-ant-a1a1a1a1a1a1a1a1a1a1".to_owned(),
         flow_id: None,
         delivery_policy: DeliveryPolicy::Manual,
         commit_author_mode: CommitAuthorMode::KeepAgentName,

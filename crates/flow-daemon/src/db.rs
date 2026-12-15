@@ -32,9 +32,8 @@ const MIGRATION_0003_SESSIONS_TURNS: &str = include_str!("../migrations/0003_ses
 const MIGRATION_0004_WORKSPACE_STORE: &str = include_str!("../migrations/0004_workspace_store.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
-/// Bump both constants together whenever a migration is added to `run_workspace_migrations`.
+/// Bump this constant whenever a migration is added to `run_workspace_migrations`.
 pub const WORKSPACE_SCHEMA_VERSION: i64 = 1;
-const SET_WORKSPACE_SCHEMA_VERSION_SQL: &str = "PRAGMA user_version = 1";
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -776,9 +775,11 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
 
     init_worktree_leases_schema(pool).await?;
 
-    sqlx::query(SET_WORKSPACE_SCHEMA_VERSION_SQL)
-        .execute(pool)
-        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
+    )))
+    .execute(pool)
+    .await?;
 
     Ok(())
 }

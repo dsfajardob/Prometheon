@@ -1515,7 +1515,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     const secretErrorBanner = within(importModal).getByTestId(
       'flow-import-error-banner',
     );
-    expect(secretErrorBanner.textContent).toContain('sk-ant-');
+    expect(secretErrorBanner.textContent).toContain('sk-*');
     expect(screen.getByTestId('flow-import-json-modal')).toBeTruthy();
 
     // 3. Surface daemon 422 Spec002ApiError if daemon rejects
