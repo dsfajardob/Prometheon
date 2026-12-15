@@ -95,18 +95,19 @@ impl WorkspacePaths {
         Some(self.run_dir(run_id)?.join("logs"))
     }
 
-    /// `worktrees/<run_id>/<node_id>`: the checkout one node of a flow run works in.
+    /// `worktrees/runs/<run_id>/<node_id>`: the checkout one node of a flow run works in.
     #[must_use]
     pub fn run_worktree(&self, run_id: &RunId, node_id: &NodeId) -> Option<PathBuf> {
         Some(
             self.worktrees
+                .join("runs")
                 .join(segment(run_id.as_str())?)
                 .join(segment(node_id.as_str())?),
         )
     }
 
-    /// `worktrees/<session_id>/<folder_id>/<card_id>`: the checkout of one card in one linked
-    /// folder of the project.
+    /// `worktrees/sessions/<session_id>/<folder_id>/<card_id>`: the checkout of one card in one
+    /// linked folder of the project.
     #[must_use]
     pub fn card_worktree(
         &self,
@@ -116,6 +117,7 @@ impl WorkspacePaths {
     ) -> Option<PathBuf> {
         Some(
             self.worktrees
+                .join("sessions")
                 .join(segment(session_id.as_str())?)
                 .join(segment(folder_id)?)
                 .join(segment(card_id.as_str())?),
