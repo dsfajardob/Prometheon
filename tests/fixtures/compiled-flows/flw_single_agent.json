@@ -1,0 +1,79 @@
+{
+  "flow_id": "flw_single_agent",
+  "step_ids": [
+    "turn_1_work"
+  ],
+  "nodes": [
+    {
+      "id": "input-brief",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "input-workspace",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "worker",
+      "kind": "Agent",
+      "agent_id": "agt_cli_claude",
+      "required_output": "Any",
+      "step_id": "turn_1_work",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    }
+  ],
+  "edges": [
+    {
+      "source_node": "input-brief",
+      "source_port": "out",
+      "target_node": "worker",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-workspace",
+      "source_port": "out",
+      "target_node": "worker",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "worker",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

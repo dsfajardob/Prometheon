@@ -4,8 +4,9 @@ import type { FlowConfigFile, FlowGraph } from '@prometheon/contracts';
 import {
   FlowApiError,
   Spec002ApiError,
-  defaultDefinitionRegistry,
   formatValidationError,
+  parseAndValidateFlowConfigJson,
+  turnRoundFlowEngine,
 } from '@prometheon/domain';
 import { Button, ErrorBanner } from '@prometheon/ui';
 import { Upload, X } from 'lucide-react';
@@ -139,18 +140,24 @@ export function FlowImportModal(
       return;
     }
 
-    const result = defaultDefinitionRegistry.registerFlowJson(rawJson, {
-      asTemplate,
-    });
+    const result = parseAndValidateFlowConfigJson(rawJson);
     if (!result.ok) {
       setErrors(result.errors);
       return;
     }
+    const resolvedConfig: FlowConfigFile =
+      asTemplate === result.config.is_template
+        ? result.config
+        : { ...result.config, is_template: asTemplate };
+    const resolvedGraph: FlowGraph =
+      asTemplate === result.config.is_template
+        ? result.graph
+        : turnRoundFlowEngine.compileConfigToGraph(resolvedConfig);
 
     setErrors([]);
     setIsSubmitting(true);
     try {
-      await onImportValidatedFlow?.(result.config, result.graph, asTemplate);
+      await onImportValidatedFlow?.(resolvedConfig, resolvedGraph, asTemplate);
       setRawJson('');
       setSelectedFileName(null);
       setAsTemplate(false);

@@ -12,8 +12,6 @@ import type {
   OutputKind,
 } from '@prometheon/contracts';
 
-const WINDOWS_DRIVE_PREFIX_RE: RegExp = /^[A-Za-z]:/;
-
 export interface OutputKindBadgeStyle {
   readonly label: string;
   readonly className: string;
@@ -244,41 +242,6 @@ export function getOutputKindBadgeStyle(
     default:
       return kind satisfies never;
   }
-}
-
-export function parseDelimitedList(raw: string): string[] {
-  return raw
-    .split(/[\r\n,]+/)
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0);
-}
-
-export function isSafeRelativePath(raw: string): boolean {
-  if (raw.includes('\0')) {
-    return false;
-  }
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
-    return false;
-  }
-  if (trimmed.startsWith('/') || trimmed.startsWith('\\')) {
-    return false;
-  }
-  if (WINDOWS_DRIVE_PREFIX_RE.test(trimmed)) {
-    return false;
-  }
-
-  const segments = trimmed.split(/[/\\]/);
-  let hasContentSegment = false;
-  for (const segment of segments) {
-    if (segment === '..') {
-      return false;
-    }
-    if (segment.length > 0 && segment !== '.') {
-      hasContentSegment = true;
-    }
-  }
-  return hasContentSegment;
 }
 
 export interface AgentCategoryMeta {

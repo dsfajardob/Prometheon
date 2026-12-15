@@ -180,6 +180,18 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
     expect(screen.getByTestId('harness-install-hint').textContent).toContain('Install the agy CLI');
     expect(screen.queryByTestId('harness-command-run-/usage')).toBeNull();
     expect(screen.getByTestId('harness-command-uninstalled-/usage').textContent).toBe('Needs agy installed');
+
+    const uncheckedOverview: HarnessOverview = {
+      ...makeDefaultOverview(),
+      descriptor: {
+        ...makeDefaultOverview().descriptor,
+        checked_versions: null,
+      },
+    };
+    rerender(<HarnessScreenShell overview={uncheckedOverview} plugin={defaultHarnessScreenPlugin} runCommand={runCommand} />);
+    const uncheckedEl = screen.getByTestId('harness-checked-versions');
+    expect(uncheckedEl.textContent).toBe('Not checked against the CLI');
+    expect(uncheckedEl.className).toContain('text-muted-foreground');
   });
 
   it('orders runnable commands first, disables Run with aria-busy while pending, surfaces daemon errors, and renders default display outcomes', async () => {

@@ -40,11 +40,7 @@ import type {
   UpdateSessionRequest,
   UpdateSessionTurnRequest,
 } from '@prometheon/contracts';
-import {
-  listBuiltInSessionTemplates,
-  parseSessionTemplateConfigFile,
-  parseSessionTemplateDocument,
-} from './definitionRegistry';
+import { parseSessionTemplateDocument } from './definitionRegistry';
 import {
   expectArray,
   expectBoolean,
@@ -56,11 +52,9 @@ import {
   expectStringArray,
   fetchJson,
   fetchVoid,
-  isRecord,
   normalizeBaseUrl,
   parseNullableOutputKind,
   parseOutputKind,
-  Spec002ApiError,
 } from './wireHelpers';
 
 export interface Spec003ApiClient {
@@ -109,7 +103,6 @@ export interface Spec003ApiClient {
   importSessionTemplate(
     config: SessionTemplateConfigFile,
   ): Promise<SessionTemplateDocument>;
-  exportSessionTemplate(id: string): Promise<SessionTemplateConfigFile>;
   listAttention(): Promise<AttentionItem[]>;
 }
 
@@ -858,25 +851,18 @@ export function createSpec003ApiClient(baseUrl: string): Spec003ApiClient {
       );
     },
 
-    async listSessionTemplates(): Promise<SessionTemplateDocument[]> {
-      try {
-        return await fetchJson(
-          `${normalizedBase}/api/session-templates`,
-          { method: 'GET' },
-          (raw) =>
-            expectArray(raw, 'SessionTemplateDocument[]').map((item, idx) =>
-              parseSessionTemplateDocument(
-                item,
-                `SessionTemplateDocument[${String(idx)}]`,
-              ),
+    listSessionTemplates(): Promise<SessionTemplateDocument[]> {
+      return fetchJson(
+        `${normalizedBase}/api/session-templates`,
+        { method: 'GET' },
+        (raw) =>
+          expectArray(raw, 'SessionTemplateDocument[]').map((item, idx) =>
+            parseSessionTemplateDocument(
+              item,
+              `SessionTemplateDocument[${String(idx)}]`,
             ),
-        );
-      } catch (err: unknown) {
-        if (err instanceof Spec002ApiError) {
-          throw err;
-        }
-        return [...listBuiltInSessionTemplates()];
-      }
+          ),
+      );
     },
 
     importSessionTemplate(
@@ -892,40 +878,6 @@ export function createSpec003ApiClient(baseUrl: string): Spec003ApiClient {
         (raw) =>
           parseSessionTemplateDocument(raw, 'SessionTemplateDocument'),
       );
-    },
-
-    async exportSessionTemplate(
-      id: string,
-    ): Promise<SessionTemplateConfigFile> {
-      try {
-        return await fetchJson(
-          `${normalizedBase}/api/session-templates/${encodeURIComponent(id)}/config-file`,
-          { method: 'GET' },
-          (raw) => {
-            if (isRecord(raw) && isRecord(raw['config'])) {
-              return parseSessionTemplateConfigFile(
-                raw['config'],
-                'SessionTemplateDocument.config',
-              );
-            }
-            return parseSessionTemplateConfigFile(
-              raw,
-              'SessionTemplateConfigFile',
-            );
-          },
-        );
-      } catch (err: unknown) {
-        if (err instanceof Spec002ApiError) {
-          throw err;
-        }
-        const builtIn = listBuiltInSessionTemplates().find(
-          (doc) => doc.template_id === id,
-        );
-        if (builtIn !== undefined) {
-          return builtIn.config;
-        }
-        throw err;
-      }
     },
 
     listAttention(): Promise<AttentionItem[]> {

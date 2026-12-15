@@ -27,6 +27,7 @@ import type {
   StartRunResponse,
 } from '@prometheon/contracts';
 import {
+  FlowApiError,
   Spec002ApiError,
   createStarterAgents,
   defaultDefinitionRegistry,
@@ -2195,35 +2196,13 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(screen.queryByTestId('step-output-popover-turn_1_spec')).toBeNull();
   });
 
-  it('11) opens StepInspectorDrawer on clicking a Step, edits step output & conversation turns, transitions between Step and Agent/Loop side panels, and upgrades stale daemon templates', async () => {
+  it('11) opens StepInspectorDrawer on clicking a Step, edits step output & conversation turns, and transitions between Step and Agent/Loop side panels', async () => {
     const starterAgents = createStarterAgents(1_765_000_000_000);
     const mockFlow = createMockFlowClient();
     const freshTemplates = listBuiltInFlowGraphTemplates('/tmp/prometheon-repo');
-    const staleSoftwareFactory: FlowGraph = {
-      ...freshTemplates[0]!,
-      ui_meta: {
-        ...freshTemplates[0]!.ui_meta!,
-        rounds: [
-          {
-            id: 'legacy_r1',
-            order_index: 1,
-            short_label: 'R1',
-            title: 'Legacy Round',
-            turn_ids: ['turn_1_spec'],
-            auto_advance: true,
-          },
-        ],
-        turns: freshTemplates[0]!.ui_meta!.turns.map((t) => ({
-          id: t.id,
-          order_index: t.order_index,
-          title: t.title,
-          description: t.description,
-        })),
-      },
-    };
     const listTemplatesMock = vi
       .fn<() => Promise<FlowGraph[]>>()
-      .mockResolvedValue([staleSoftwareFactory, ...freshTemplates.slice(1)]);
+      .mockResolvedValue([...freshTemplates]);
     const mockHarness = createMockHarnessClient(starterAgents);
     const customHarnessClient: HarnessConfigApiClient = {
       ...mockHarness.client,
@@ -2248,7 +2227,6 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     );
     expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
 
-    // Stale pre-Step-DAG daemon response was normalized to fresh Step-DAG (0 legacy rounds, explicit output_name)
     expect(useFlowGraphStore.getState().flowUiMeta?.rounds ?? []).toHaveLength(0);
     expect(
       useFlowGraphStore.getState().flowUiMeta?.turns[0]?.output_name,
@@ -2520,5 +2498,206 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     expect(useFlowGraphStore.getState().nodes).toHaveLength(nodesBefore + 1);
     expect(useFlowGraphStore.getState().edges).toHaveLength(edgesBefore + 1);
+  });
+
+  it('saves dirty edits before running a flow, and aborts run with the save error when saving fails', async () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const callOrder: string[] = [];
+    const mockFlow = createMockFlowClient();
+    const saveFlowMock = vi
+      .fn<(graph: FlowGraph) => Promise<FlowGraph>>()
+      .mockImplementationOnce(async (graph) => {
+        callOrder.push(`save:${graph.name}`);
+        return graph;
+      })
+      .mockRejectedValueOnce(new FlowApiError(500, 'save_failed', 'Disk full while saving flow'));
+    const startRunMock = vi
+      .fn<(flowId: string) => Promise<StartRunResponse>>()
+      .mockImplementation(async (flowId) => {
+        callOrder.push(`run:${flowId}`);
+        return { run_id: 'run-after-save', flow_id: flowId, status: 'Queued' };
+      });
+    const flowClient: FlowApiClient = {
+      ...mockFlow,
+      saveFlow: saveFlowMock,
+      startRun: startRunMock,
+    };
+    const mockHarness = createMockHarnessClient(starterAgents);
+
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={flowClient}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
+    });
+    fireEvent.click(screen.getByTestId('use-flow-template-tpl_code_qa_loop'));
+    const baseGraph = useFlowGraphStore.getState().toFlowGraph();
+    act(() => {
+      useFlowGraphStore.getState().loadFlow({
+        ...baseGraph,
+        nodes: baseGraph.nodes.map((n) =>
+          'Input' in n.kind &&
+          n.kind.Input.value !== 'Skip' &&
+          'Workspace' in n.kind.Input.value
+            ? {
+                ...n,
+                kind: {
+                  Input: {
+                    value: {
+                      Workspace: {
+                        ...n.kind.Input.value.Workspace,
+                        repo_root: '/tmp/prometheon-save-first',
+                      },
+                    },
+                  },
+                },
+              }
+            : n,
+        ),
+      });
+      useFlowGraphStore.getState().setMetadata('Edited Before Run', baseGraph.description);
+    });
+    expect(useFlowGraphStore.getState().isDirty).toBe(true);
+
+    fireEvent.click(screen.getByTestId('toolbar-run'));
+    await waitFor(() => {
+      expect(startRunMock).toHaveBeenCalledTimes(1);
+    });
+    expect(saveFlowMock).toHaveBeenCalledTimes(1);
+    expect(callOrder[0]).toBe('save:Edited Before Run');
+    expect(callOrder[1]).toMatch(/^run:/);
+    expect(useFlowGraphStore.getState().isDirty).toBe(false);
+
+    // Edit again; when save fails, Run must NOT start and must show the save error.
+    act(() => {
+      useRunTelemetryStore.getState().reset();
+      useFlowGraphStore.getState().setMetadata('Failing Save Edit', baseGraph.description);
+    });
+    fireEvent.click(screen.getByTestId('toolbar-run'));
+    await waitFor(() => {
+      expect(screen.getByTestId('workbench-error-banner').textContent).toContain(
+        'Disk full while saving flow',
+      );
+    });
+    expect(saveFlowMock).toHaveBeenCalledTimes(2);
+    expect(startRunMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads flow templates and agents from the daemon on the production path without falling back to the bundle on errors', async () => {
+    const roleStarter = createStarterAgents(1_765_000_000_000).find(
+      (agent) => agent.ui_meta?.category !== 'Cli',
+    )!;
+    const customSeeded = [roleStarter];
+    const baseTemplate = listBuiltInFlowGraphTemplates()[0]!;
+    // Keep same id as a bundled template with no step output_name to prove daemon data is never swapped for the bundle.
+    const daemonTemplate: FlowGraph = {
+      ...baseTemplate,
+      name: 'Daemon Custom Software Factory',
+      ui_meta: {
+        ...baseTemplate.ui_meta!,
+        turns: baseTemplate.ui_meta!.turns.map((turn) => ({
+          id: turn.id,
+          order_index: turn.order_index,
+          title: turn.title,
+          description: turn.description,
+        })),
+      },
+    };
+    let seedCalls = 0;
+    let failTemplates = true;
+    let failSeed = true;
+
+    const jsonResponse = (body: unknown): Response =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/api/flow-graph-templates') && method === 'GET') {
+        if (failTemplates) {
+          throw new TypeError('templates daemon unreachable');
+        }
+        return jsonResponse([daemonTemplate]);
+      }
+      if (url.endsWith('/api/agents/seed-defaults') && method === 'POST') {
+        seedCalls += 1;
+        if (failSeed) {
+          throw new TypeError('seed daemon unreachable');
+        }
+        return jsonResponse(customSeeded);
+      }
+      if (url.endsWith('/api/harnesses') && method === 'GET') {
+        return jsonResponse(makeHarnessOverviewsFromDefinitions());
+      }
+      if (
+        url.endsWith('/api/flows') ||
+        url.endsWith('/api/projects') ||
+        url.endsWith('/api/providers') ||
+        url.endsWith('/api/agents') ||
+        url.endsWith('/api/sessions') ||
+        url.endsWith('/api/attention')
+      ) {
+        return jsonResponse([]);
+      }
+      return jsonResponse([]);
+    });
+
+    // 1. Failed template & seed requests keep lists empty and show errors (no bundle fallback).
+    const firstMount = render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" />);
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(screen.getByTestId('flows-overview-error-banner').textContent).toContain(
+        'templates daemon unreachable',
+      );
+    });
+    expect(screen.getByTestId('flows-templates-count').textContent).toBe('0');
+    expect(screen.queryByTestId('flow-template-card-tpl_software_factory')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('nav-item-agents'));
+    await waitFor(() => {
+      expect(seedCalls).toBe(1);
+      expect(useAgentRosterStore.getState().errorMessage).toContain('seed daemon unreachable');
+    });
+    expect(useAgentRosterStore.getState().agents).toHaveLength(0);
+
+    // 2. Clicking "Load starter agents" calls POST /api/agents/seed-defaults and loads only daemon data.
+    failSeed = false;
+    const loadBtn = await screen.findByTestId('load-starter-agents-button');
+    fireEvent.click(loadBtn);
+    await waitFor(() => {
+      expect(seedCalls).toBe(2);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(1);
+    });
+    expect(screen.getByTestId('agents-count-badge').textContent).toBe('1 agent');
+
+    act(() => {
+      useNavigationStore.getState().setActivePage('library');
+    });
+    expect(screen.getByTestId('library-pack-starter-agents').textContent).toContain(
+      '0 CLI harness and 1 role agent definitions',
+    );
+    firstMount.unmount();
+
+    // 3. Successful daemon template fetch renders the daemon's copy verbatim without swapping for the bundle.
+    failTemplates = false;
+    useNavigationStore.getState().resetNavigation();
+    render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" />);
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(screen.getByTestId('flows-templates-count').textContent).toBe('1');
+    });
+    expect(screen.getByTestId('flow-template-card-tpl_software_factory').textContent).toContain(
+      'Daemon Custom Software Factory',
+    );
+    expect(screen.queryByTestId('flow-template-card-tpl_code_qa_loop')).toBeNull();
   });
 });

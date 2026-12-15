@@ -14,6 +14,7 @@ import {
   Button,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  ErrorBanner,
   PageContainer,
   PageHeader,
   SectionHeading,
@@ -62,6 +63,8 @@ export interface FlowsOverviewPageProps {
         asTemplate: boolean,
       ) => void | Promise<void>)
     | undefined;
+  readonly errorMessages?: readonly string[] | undefined;
+  readonly onDismissErrors?: (() => void) | undefined;
 }
 
 interface CreatedFlowCardItem {
@@ -144,6 +147,8 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     onDuplicateTemplate,
     onDeleteTemplate,
     onImportFlow,
+    errorMessages,
+    onDismissErrors,
   } = props;
 
   const [confirmState, setConfirmState] = useState<PendingConfirmState>({
@@ -298,6 +303,15 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
             </Button>
           }
         />
+
+        {errorMessages !== undefined && errorMessages.length > 0 ? (
+          <ErrorBanner
+            title="API / Validation Error"
+            messages={errorMessages}
+            onDismiss={onDismissErrors}
+            testId="flows-overview-error-banner"
+          />
+        ) : null}
 
         {/* Section 1 (Beginning): Created Flows */}
         <section
