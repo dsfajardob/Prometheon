@@ -248,26 +248,7 @@ pub struct ProjectFlowBinding {
     pub updated_at_utc_ms: i64,
 }
 
-// ─── 3. AGENT PROFILES, PROVIDERS & VALIDATION ERRORS ───────────────────────
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct CatalogModel {
-    pub id: String,
-    pub label: String,
-    pub supported_efforts: Vec<EffortId>, // Empty = effort dropdown disabled
-}
-
-/// Superseded by `HarnessDetection` and `HarnessDescriptor` (`harness.rs`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct DetectedProvider {
-    pub id: HarnessId,
-    pub display_name: String,
-    pub binary_name: String,
-    pub installed: bool,
-    pub version: Option<String>,
-    pub resolved_path: Option<PathBuf>,
-    pub catalog_models: Vec<CatalogModel>,
-}
+// ─── 3. AGENT PROFILES & VALIDATION ERRORS ──────────────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ToolPermissions {

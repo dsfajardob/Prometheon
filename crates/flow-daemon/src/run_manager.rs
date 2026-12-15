@@ -30,16 +30,16 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    agent_configs::build_harness_overviews,
     db::{DaemonDb, WorkspaceDb, now_unix_ms},
     error::{DaemonError, Spec002ApiError},
     event_store::WorkspaceEventStore,
     folder_probe::inspect_folder,
     projects_db::ProjectsDbError,
     projects_routes::{
-        apply_harness_catalog_with, build_project_from_parts, default_workspace_record,
-        refresh_project_folders_live,
+        build_project_from_parts, default_workspace_record, refresh_project_folders_live,
     },
-    routes::ProviderCache,
+    routes::HarnessDetectionCache,
     workspace_stores::{
         WorkspaceLookup, WorkspaceStore, WorkspaceStores, is_blank_or_relative_path,
         validate_workspace_dir, workspace_open_error,
@@ -708,7 +708,7 @@ pub struct RunManager {
     workspaces: Arc<WorkspaceStores>,
     harness_adapter: Arc<dyn HarnessAdapter>,
     harness_registry: Arc<dyn HarnessRegistry>,
-    provider_cache: ProviderCache,
+    detection_cache: HarnessDetectionCache,
     registry: Arc<RwLock<RunRegistry>>,
 }
 
@@ -766,7 +766,7 @@ impl RunManager {
         workspaces: Arc<WorkspaceStores>,
         harness_adapter: Arc<dyn HarnessAdapter>,
         harness_registry: Arc<dyn HarnessRegistry>,
-        provider_cache: ProviderCache,
+        detection_cache: HarnessDetectionCache,
     ) -> Self {
         Self {
             max_concurrency: max_concurrency.max(1),
@@ -774,7 +774,7 @@ impl RunManager {
             workspaces,
             harness_adapter,
             harness_registry,
-            provider_cache,
+            detection_cache,
             registry: Arc::new(RwLock::new(RunRegistry::default())),
         }
     }
@@ -950,10 +950,7 @@ impl RunManager {
             .iter()
             .map(|p| (p.id.clone(), p.clone()))
             .collect();
-        let detected_providers = apply_harness_catalog_with(
-            self.harness_registry.as_ref(),
-            self.provider_cache.get().await,
-        );
+        let detections = self.detection_cache.get().await;
 
         let mut flow = match launch {
             RunLaunch::Config {
@@ -981,11 +978,15 @@ impl RunManager {
                     });
                 let agents_hash: HashMap<AgentId, AgentProfile> =
                     agents_list.iter().map(|a| (a.id.clone(), a.clone())).collect();
+                let harnesses = build_harness_overviews(
+                    self.harness_registry.descriptors(),
+                    detections,
+                );
                 let mut bound = bind_flow_config(
                     &config,
                     &binding,
                     &agents_hash,
-                    &detected_providers,
+                    &harnesses,
                     self.harness_registry.as_ref(),
                     project,
                     &brief,
@@ -1016,7 +1017,7 @@ impl RunManager {
                     project,
                     binding,
                     &agents_btree,
-                    &detected_providers,
+                    &detections,
                     self.harness_registry.as_ref(),
                     None,
                 )

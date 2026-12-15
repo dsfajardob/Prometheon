@@ -18,9 +18,9 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    ApiErrorResponse, Blake3Hash, CancelRunResponse, CliProviderDetector, DetectedProvider,
-    EventFilter, EventStore, FlowGraph, FlowId, FlowSummary, HarnessRegistry, RunDetailsResponse,
-    RunId, StartRunRequest, StartRunResponse, StoredEvent,
+    ApiErrorResponse, Blake3Hash, CancelRunResponse, CliProviderDetector, EventFilter, EventStore,
+    FlowGraph, FlowId, FlowSummary, HarnessDetection, HarnessRegistry, RunDetailsResponse, RunId,
+    StartRunRequest, StartRunResponse, StoredEvent,
 };
 use flow_git_cas::validate_blake3_hash;
 use futures_util::{SinkExt, StreamExt};
@@ -424,11 +424,11 @@ async fn enforce_origin_boundary(
 }
 
 /// Ensures the warm-up cache slot is always populated (with an empty list on panic or cancellation)
-/// so callers waiting in [`ProviderCache::get`] always wake.
-struct WarmupSlotGuard(Arc<watch::Sender<Option<Vec<DetectedProvider>>>>);
+/// so callers waiting in [`HarnessDetectionCache::get`] always wake.
+struct WarmupSlotGuard(Arc<watch::Sender<Option<Vec<HarnessDetection>>>>);
 
 impl WarmupSlotGuard {
-    fn fill_if_empty(&self, detected: Vec<DetectedProvider>) {
+    fn fill_if_empty(&self, detected: Vec<HarnessDetection>) {
         self.0.send_if_modified(|slot| {
             if slot.is_none() {
                 *slot = Some(detected);
@@ -446,15 +446,15 @@ impl Drop for WarmupSlotGuard {
     }
 }
 
-/// In-memory cache of the last detected CLI providers so GET endpoints never spawn probes.
+/// Single daemon-owned cache of detected CLI harnesses so GET endpoints never spawn probes.
 #[derive(Clone)]
-pub struct ProviderCache {
-    providers: Arc<watch::Sender<Option<Vec<DetectedProvider>>>>,
+pub struct HarnessDetectionCache {
+    detections: Arc<watch::Sender<Option<Vec<HarnessDetection>>>>,
 }
 
-impl ProviderCache {
+impl HarnessDetectionCache {
     /// Spawns a one-time daemon-boot probe on `detector` (cancelled via `shutdown`) so initial GET
-    /// requests see detected providers without ever spawning probes themselves.
+    /// requests see detected harnesses without ever spawning probes themselves.
     #[must_use]
     pub fn spawn_warmup(
         detector: Arc<dyn CliProviderDetector>,
@@ -462,29 +462,29 @@ impl ProviderCache {
     ) -> Self {
         let (tx, _) = watch::channel(None);
         let cache = Self {
-            providers: Arc::new(tx),
+            detections: Arc::new(tx),
         };
-        let guard = WarmupSlotGuard(Arc::clone(&cache.providers));
+        let guard = WarmupSlotGuard(Arc::clone(&cache.detections));
         tokio::spawn(async move {
             let detected = tokio::select! {
                 () = shutdown.cancelled() => return,
-                found = detector.detect_providers(false) => found,
+                found = detector.detect() => found,
             };
             guard.fill_if_empty(detected);
         });
         cache
     }
 
-    /// Returns the last cached provider list, waiting only while the boot warm-up is in flight.
-    pub async fn get(&self) -> Vec<DetectedProvider> {
-        let mut rx = self.providers.subscribe();
+    /// Returns the last cached detection list, waiting only while the boot warm-up is in flight.
+    pub async fn get(&self) -> Vec<HarnessDetection> {
+        let mut rx = self.detections.subscribe();
         let _ = rx.wait_for(Option::is_some).await;
         rx.borrow().clone().unwrap_or_default()
     }
 
-    /// Replaces the cached provider list after an explicit refresh or state-changing check.
-    pub fn set(&self, providers: Vec<DetectedProvider>) {
-        self.providers.send_replace(Some(providers));
+    /// Replaces the cached detection list after an explicit `POST /api/harnesses/refresh`.
+    pub fn set(&self, detections: Vec<HarnessDetection>) {
+        self.detections.send_replace(Some(detections));
     }
 }
 
@@ -498,7 +498,7 @@ pub struct AppState {
     pub run_manager: Arc<RunManager>,
     pub harness_registry: Arc<dyn HarnessRegistry>,
     pub provider_detector: Arc<dyn CliProviderDetector>,
-    pub provider_cache: ProviderCache,
+    pub detection_cache: HarnessDetectionCache,
 }
 
 #[derive(Serialize)]
@@ -906,11 +906,12 @@ mod tests {
 
     use async_trait::async_trait;
     use axum::http::Method;
-    use flow_contracts::{CliProviderDetector, DetectedProvider};
+    use flow_contracts::{CliProviderDetector, HarnessDetection};
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        OriginDecision, OriginPolicy, ProviderCache, TAURI_APP_ORIGINS, evaluate_origin_request,
+        HarnessDetectionCache, OriginDecision, OriginPolicy, TAURI_APP_ORIGINS,
+        evaluate_origin_request,
     };
 
     #[test]
@@ -1156,9 +1157,9 @@ mod tests {
 
     #[async_trait]
     impl CliProviderDetector for PanickingDetector {
-        async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
+        async fn detect(&self) -> Vec<HarnessDetection> {
             tokio::task::yield_now().await;
-            panic!("simulated provider warmup panic");
+            panic!("simulated harness warmup panic");
         }
     }
 
@@ -1166,22 +1167,24 @@ mod tests {
 
     #[async_trait]
     impl CliProviderDetector for PendingDetector {
-        async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
+        async fn detect(&self) -> Vec<HarnessDetection> {
             std::future::pending().await
         }
     }
 
     #[tokio::test]
-    async fn provider_cache_get_wakes_with_empty_list_on_warmup_panic_or_cancellation()
+    async fn detection_cache_get_wakes_with_empty_list_on_warmup_panic_or_cancellation()
     -> Result<(), Box<dyn std::error::Error>> {
-        let panicking_cache =
-            ProviderCache::spawn_warmup(Arc::new(PanickingDetector), CancellationToken::new());
-        let providers = tokio::time::timeout(Duration::from_secs(2), panicking_cache.get()).await?;
-        assert!(providers.is_empty());
+        let panicking_cache = HarnessDetectionCache::spawn_warmup(
+            Arc::new(PanickingDetector),
+            CancellationToken::new(),
+        );
+        let detections = tokio::time::timeout(Duration::from_secs(2), panicking_cache.get()).await?;
+        assert!(detections.is_empty());
 
         let shutdown = CancellationToken::new();
         let cancelled_cache =
-            ProviderCache::spawn_warmup(Arc::new(PendingDetector), shutdown.clone());
+            HarnessDetectionCache::spawn_warmup(Arc::new(PendingDetector), shutdown.clone());
         let waiter = tokio::spawn({
             let cache = cancelled_cache.clone();
             async move { cache.get().await }

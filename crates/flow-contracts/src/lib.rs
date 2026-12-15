@@ -44,10 +44,9 @@ pub use overrides::{
 pub use projects_agents::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope,
-    CatalogModel, ComposedPromptPart, ComposedSystemPrompt, CopySpecToProjectRequest,
-    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider, FieldValidationError,
-    FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FolderAccessMode,
+    ComposedPromptPart, ComposedSystemPrompt, CopySpecToProjectRequest, CopySpecToProjectResponse,
+    CreateAgentProfileRequest, CreateProjectRequest, CreateProjectSpecRequest,
+    DEFAULT_CORE_INSTRUCTION, FieldValidationError, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FolderAccessMode,
     HarnessCommandSpec, InvocationBudgets, LinkedFolder, LinkedFolderInput,
     OutputContract, OutputKind, PlanQuotaWindow, Project, ProjectFlowBinding, ProjectFlowView,
     ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion,

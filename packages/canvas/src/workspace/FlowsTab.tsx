@@ -3,8 +3,8 @@ import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type {
   AgentId,
   AgentProfile,
-  DetectedProvider,
   FlowTemplateId,
+  HarnessOverview,
   Project,
   ProjectFlowView,
   ProjectId,
@@ -35,7 +35,7 @@ export interface FlowsTabProps {
   readonly project: Project;
   readonly projectFlows: readonly ProjectFlowView[];
   readonly agents: readonly AgentProfile[];
-  readonly providers: readonly DetectedProvider[];
+  readonly harnesses: readonly HarnessOverview[];
   readonly specs: readonly ProjectSpecSummary[];
   readonly loading?: boolean | undefined;
   readonly errorMessage?: string | null | undefined;
@@ -145,7 +145,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
     project,
     projectFlows,
     agents,
-    providers,
+    harnesses,
     specs,
     loading = false,
     errorMessage,
@@ -482,7 +482,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                     project={project}
                     flowView={activeFlowView}
                     availableAgents={agents}
-                    providers={providers}
+                    harnesses={harnesses}
                     disabled={assigningSlot}
                     onAssignSlot={handleAssignSlot}
                   />

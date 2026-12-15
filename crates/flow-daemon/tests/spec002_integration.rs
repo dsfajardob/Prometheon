@@ -21,15 +21,15 @@ use axum::{
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, ApiErrorEnvelope, CopySpecToProjectRequest,
     CopySpecToProjectResponse, CreateAgentProfileRequest, CreateProjectRequest,
-    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, DetectedProvider, EffortId, FlowTemplate,
-    FolderAccessMode, HarnessId, InvocationBudgets, LinkedFolderInput, NodeRunStatus,
-    OutputContract, OutputKind, Project, ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecSummary, RunDetailsResponse, RunProjectFlowRequest, RunStatus, StartRunResponse,
-    ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
-    UpdateProjectSpecRequest,
+    CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, EffortId, FlowTemplate, FolderAccessMode,
+    HarnessId, HarnessOverview, InvocationBudgets, LinkedFolderInput, NodeRunStatus,
+    OutputContract, OutputKind, Project, ProjectFlowView, ProjectId, ProjectSpecDetail,
+    ProjectSpecStatus, ProjectSpecSummary, RunDetailsResponse, RunProjectFlowRequest, RunStatus,
+    StartRunResponse, ToolPermissions, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
+    UpdateProjectRequest, UpdateProjectSpecRequest,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
-use flow_harnesses::{DEFAULT_CACHE_TTL, HostCliProviderDetector};
+use flow_harnesses::HostCliProviderDetector;
 use serde::de::DeserializeOwned;
 use tempfile::TempDir;
 use tokio::process::Command;
@@ -106,7 +106,6 @@ fn install_fake_cli_shim(
 async fn start_spec002_daemon(data_dir: &Path, bin_dir: &Path) -> TestResult<RunningDaemon> {
     let detector = Arc::new(HostCliProviderDetector::with_options(
         Some(vec![bin_dir.to_path_buf()]),
-        DEFAULT_CACHE_TTL,
         Duration::from_millis(1_500),
     ));
 
@@ -835,17 +834,20 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
 
     let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
 
-    // Verify GET /api/providers is populated from daemon boot warm-up without any POST
-    let (prov_status, providers): (StatusCode, Vec<DetectedProvider>) =
-        send_json(&daemon, Method::GET, "/api/providers", None).await?;
-    assert_eq!(prov_status, StatusCode::OK);
-    assert_eq!(providers.len(), 6);
-    let claude_prov = providers
+    // Verify GET /api/harnesses is populated from daemon boot warm-up without any POST
+    let (harnesses_status, harnesses): (StatusCode, Vec<HarnessOverview>) =
+        send_json(&daemon, Method::GET, "/api/harnesses", None).await?;
+    assert_eq!(harnesses_status, StatusCode::OK);
+    assert_eq!(harnesses.len(), 6);
+    let claude_harness = harnesses
         .iter()
-        .find(|p| p.id.as_str() == "ClaudeCode")
-        .ok_or("missing ClaudeCode provider")?;
-    assert!(claude_prov.installed);
-    assert_eq!(claude_prov.version.as_deref(), Some("claude 2.1.0-fake"));
+        .find(|h| h.descriptor.harness_id.as_str() == "ClaudeCode")
+        .ok_or("missing ClaudeCode harness")?;
+    assert!(claude_harness.detection.installed);
+    assert_eq!(
+        claude_harness.detection.version.as_deref(),
+        Some("claude 2.1.0-fake")
+    );
 
     // Create project with custom core_instruction prose
     let (_, project): (StatusCode, Project) = send_json(
@@ -1089,24 +1091,27 @@ async fn ac3_single_agent_flow_prompt_composition_and_root_path_execution() -> T
         "default empty headings must be omitted from composed system prompt:\n{asset_deliverable}"
     );
 
-    // Add fake codex binary on disk: GET /api/providers?refresh=true returns cached list; POST /api/providers/refresh observes it
+    // Add fake codex binary on disk: GET /api/harnesses returns cached list; POST /api/harnesses/refresh observes it
     install_fake_cli_shim(&bin_dir, "codex", &[])?;
-    let (_, still_cached): (StatusCode, Vec<DetectedProvider>) =
-        send_json(&daemon, Method::GET, "/api/providers?refresh=true", None).await?;
+    let (_, still_cached): (StatusCode, Vec<HarnessOverview>) =
+        send_json(&daemon, Method::GET, "/api/harnesses", None).await?;
     let codex_cached = still_cached
         .iter()
-        .find(|p| p.id.as_str() == "Codex")
-        .ok_or("missing Codex provider in cache")?;
-    assert!(!codex_cached.installed);
+        .find(|h| h.descriptor.harness_id.as_str() == "Codex")
+        .ok_or("missing Codex harness in cache")?;
+    assert!(!codex_cached.detection.installed);
 
-    let (_, refreshed): (StatusCode, Vec<DetectedProvider>) =
-        send_json(&daemon, Method::POST, "/api/providers/refresh", None).await?;
+    let (_, refreshed): (StatusCode, Vec<HarnessOverview>) =
+        send_json(&daemon, Method::POST, "/api/harnesses/refresh", None).await?;
     let codex = refreshed
         .iter()
-        .find(|p| p.id.as_str() == "Codex")
-        .ok_or("missing Codex provider")?;
-    assert!(codex.installed);
-    assert_eq!(codex.version.as_deref(), Some("codex 0.114.0-fake"));
+        .find(|h| h.descriptor.harness_id.as_str() == "Codex")
+        .ok_or("missing Codex harness")?;
+    assert!(codex.detection.installed);
+    assert_eq!(
+        codex.detection.version.as_deref(),
+        Some("codex 0.114.0-fake")
+    );
 
     daemon.shutdown().await;
     Ok(())
@@ -1727,12 +1732,12 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
         bin_dir.join("claude")
     };
     tokio::fs::remove_file(&claude_bin).await?;
-    let (_, refreshed_providers): (StatusCode, Vec<DetectedProvider>) =
-        send_json(&daemon, Method::POST, "/api/providers/refresh", None).await?;
+    let (_, refreshed_harnesses): (StatusCode, Vec<HarnessOverview>) =
+        send_json(&daemon, Method::POST, "/api/harnesses/refresh", None).await?;
     assert!(
-        refreshed_providers
+        refreshed_harnesses
             .iter()
-            .all(|provider| !provider.installed)
+            .all(|harness| !harness.detection.installed)
     );
 
     let (flows_after_status, flows_after): (StatusCode, Vec<ProjectFlowView>) = send_json(
@@ -2554,7 +2559,7 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
     assert_eq!(put_st, StatusCode::OK);
 
     // Assign the project-scoped agent to `slot_worker` on the project, and add an uncached CLI binary
-    // to confirm run start reads `provider_cache` rather than re-probing host CLIs.
+    // to confirm run start reads `detection_cache` rather than re-probing host CLIs.
     let (bind_st, _): (StatusCode, ProjectFlowView) = send_json(
         &daemon,
         Method::PUT,
@@ -2569,11 +2574,15 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
     .await?;
     assert_eq!(bind_st, StatusCode::OK);
 
-    // Clear provider cache entry for Codex after install by resetting cache to ClaudeCode-only snapshot,
-    // then install codex on disk: starting runs on either route must NOT re-probe codex into cache.
-    let (_, before_providers): (StatusCode, Vec<DetectedProvider>) =
-        send_json(&daemon, Method::GET, "/api/providers", None).await?;
-    assert!(before_providers.iter().any(|p| p.id.as_str() == "Codex" && !p.installed));
+    // Verify cached detection shows Codex uninstalled, then install codex on disk:
+    // starting runs on either route must NOT re-probe codex into the detection cache.
+    let (_, before_harnesses): (StatusCode, Vec<HarnessOverview>) =
+        send_json(&daemon, Method::GET, "/api/harnesses", None).await?;
+    assert!(
+        before_harnesses
+            .iter()
+            .any(|h| h.descriptor.harness_id.as_str() == "Codex" && !h.detection.installed)
+    );
     install_fake_cli_shim(&bin_dir, "codex", &[])?;
 
     let (run_st, started): (StatusCode, StartRunResponse) = send_json(
@@ -2590,11 +2599,13 @@ async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project
         poll_run_until_terminal(&daemon, started.run_id.as_str(), Duration::from_secs(15)).await?;
     assert_eq!(details.summary.status, RunStatus::Succeeded);
 
-    let (_, after_providers): (StatusCode, Vec<DetectedProvider>) =
-        send_json(&daemon, Method::GET, "/api/providers", None).await?;
+    let (_, after_harnesses): (StatusCode, Vec<HarnessOverview>) =
+        send_json(&daemon, Method::GET, "/api/harnesses", None).await?;
     assert!(
-        after_providers.iter().any(|p| p.id.as_str() == "Codex" && !p.installed),
-        "starting a run must use provider_cache without re-probing CLIs"
+        after_harnesses
+            .iter()
+            .any(|h| h.descriptor.harness_id.as_str() == "Codex" && !h.detection.installed),
+        "starting a run must use detection_cache without re-probing CLIs"
     );
 
     let deliverable = tokio::fs::read_to_string(project.root_path.join("agent-output.md")).await?;
