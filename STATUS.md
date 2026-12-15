@@ -1,11 +1,11 @@
 # STATUS
 
-Updated 2026-12-15 18:45. The only live status file (keep under 5 KB). Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges).
+Updated 2026-12-15 19:20. The only live status file (keep under 5 KB). Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges).
 
 ## Resume here
 Checkout: `epic/EPC-001-workers`. Feature WORKER: reviewed as a whole, **Ship after must-fixes** (as merged it loses what a user saved).
-1. WORKER-01, 02, 03, 04 are on `feature/EPC-001-WORKER` (checked out in `.worktrees/WORKER-03`). The review's findings became three rows: **WORKER-05** (daemon: a profile PUT wiped `avatar_file`; cleanup) and **WORKER-06** (UI data path: the shared parser dropped the new fields; pictures bypassed the client; rules existed four times), both dispatched 18:40 in parallel; **WORKER-07** (design: one Settings page per ruling G3 instead of a drawer; one picture control; a Run group), notes ready in `briefs/WORKER-07.notes.txt`, to dispatch after WORKER-06 merges.
-2. For each: fast gate, a look at the diff, merge into the feature in `.worktrees/WORKER-03` (`git merge --no-ff task/<id>`), remove its worktree. After WORKER-07: update the capture script if test ids changed, `gate.sh .worktrees/WORKER-03 --rust`, capture, a look at the screenshots myself (no second Opus pass unless a must-fix was reworked), `git merge --no-ff feature/EPC-001-WORKER` into the epic, remove `.worktrees/WORKER-03`.
+1. On `feature/EPC-001-WORKER` (checked out in `.worktrees/WORKER-03`): WORKER-01 to 06. WORKER-05 (daemon cleanup; a profile PUT no longer wipes `avatar_file`) and WORKER-06 (UI data path; one fresh fix round moved the shared rules into `packages/contracts` because the first round had made `nodes` depend on `domain`) are merged. **WORKER-07** (design: one Settings page per ruling G3, one picture control, a Run group) was dispatched 19:15; notes `briefs/WORKER-07.notes.txt`.
+2. When it returns: fast gate, a look at the diff, merge into the feature (`git -C .worktrees/WORKER-03 merge --no-ff task/WORKER-07`), remove its worktree. Then: adapt `captures/EPC-001-WORKER/capture-worker.mjs` to the test ids it lists as changed (the settings drawer becomes a page), `gate.sh .worktrees/WORKER-03 --rust`, capture, look at the screenshots, `git merge --no-ff feature/EPC-001-WORKER` into the epic, remove `.worktrees/WORKER-03`, mark the feature done.
 3. Next features by dependency: VERSIONS-01, TRIAL-01, LIBRARY-01 (contracts). Their rows still name data-folder storage: rewrite each row from the §5.1 rulings before its dispatch, with the exact signatures in the brief.
 
 ## Tracker
@@ -18,6 +18,7 @@ Checkout: `epic/EPC-001-workers`. Feature WORKER: reviewed as a whole, **Ship af
 - UI rows with more than two screens are split into two tasks before dispatch (WORKER-03 came back at 1,120 lines).
 - Fix rounds always `dispatch.sh <task> --fresh --note …`; a must-fix under 25 lines I apply myself.
 - Flash tier = `gemini-4-neon:low` (the installed `agy` has no `gemini-3-flash`).
+- Package graph, exactly: `domain` and `ui` depend only on `contracts`; `nodes` and `inspectors` on `contracts` and `ui`; only `canvas` on all. Shared pure rules live in `packages/contracts/src/`. The brief template said otherwise until `2ea479a`.
 
 ## Quota ledger (Antigravity, Gemini models)
 | When | Weekly / 5 h left | Note |
