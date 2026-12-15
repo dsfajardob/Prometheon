@@ -1,12 +1,12 @@
 # STATUS
 
-Updated 2026-12-15 17:50. The only live status file (keep under 5 KB). Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges).
+Updated 2026-12-15 18:20. The only live status file (keep under 5 KB). Rules: `docs/plan/RULES.md`. Archive: `IMPLEMENTATION_PLAN.md` (frozen; reach it through `brief.py`, grep or line ranges).
 
 ## Resume here
 Checkout: `epic/EPC-001-workers`. E00 is closed. The pilot (Phase 1) has started.
-1. WORKER-01, WORKER-02 and WORKER-04 (the form split: `AgentProfileForm.tsx` 3308 -> 644 lines, 12 section files, no test edited) are merged into `feature/EPC-001-WORKER`.
-2. **WORKER-03** (UI; `neon:high`; dispatched 17:45; notes `briefs/WORKER-03.notes.txt`): when it returns, `gate.sh .worktrees/WORKER-03 --fast --task WORKER-03`, look at the diff, merge into the feature branch (no Opus per task: it changes no core type).
-3. Close the feature: add and dispatch one cleanup row (list below); `gate.sh <feature checkout> --rust`; capture with a driver that opens the agent form and the settings drawer; ONE Opus pass over `git diff epic/EPC-001-workers...feature/EPC-001-WORKER` with the screenshots and `DESIGN.md`; merge into the epic.
+1. Feature WORKER: WORKER-01, 02, 03 and 04 are merged into `feature/EPC-001-WORKER` (checked out in `.worktrees/WORKER-03`, tip `d541dc3`); `gate.sh --rust` exit 0 there (287 UI tests); 7 screenshots in `.worktrees/_orchestration/captures/EPC-001-WORKER/` (driver `capture-worker.mjs`). **The feature-level Opus pass is running.**
+2. When it reports: add ONE cleanup row `WORKER-05` (kind daemon, `neon-xhigh`) with the list below plus the review's items, dispatch it, fast gate, look at the diff, merge it into the feature, `gate.sh --rust` once more, then `git merge --no-ff feature/EPC-001-WORKER` into the epic, remove `.worktrees/WORKER-03`, mark the feature done here.
+3. UI rows with more than two screens are split into two tasks before dispatch (WORKER-03 was 1,120 lines).
 4. Next feature by dependency: VERSIONS-01, TRIAL-01, LIBRARY-01 (contracts; rows still name data-folder storage: rewrite each row from the §5.1 rulings before its dispatch).
 
 ## Tracker
@@ -14,10 +14,8 @@ Checkout: `epic/EPC-001-workers`. E00 is closed. The pilot (Phase 1) has started
 - **EPC-001 Workers: started.** 35 tasks (32 `neon:high`, 3 `carbon:high`). Re-checked against its sources on 12-15: findings in `.worktrees/_orchestration/recheck/EPC-001.md` (17 source items no row covers, 6 contradictions, 5 extras). Its §5.1 row holds the rulings: library content per workspace and only a source list in the data folder; avatar as one file beside the definition; trials in a chosen workspace; overrides in the workspace store; definition history as at most 20 files beside the definition; no schema bump or migration for agent files; an unsupported effort maps to no effort. Source items no row covers yet are listed in section A of the findings: assign or discard each when its feature starts.
 - Then (plan §7.2): EPC-002 003 005 004 009 007 008 012 011 013 006 018 016 015 010 014 017 019 020 021 022.
 
-## Phase 0 results (2026-12-15; details in this file's Git history)
-- Tooling fixed (`02f9268`, `7434bc3`): the flash tier runs on `gemini-4-neon:low` (the installed `agy` has no `gemini-3-flash`).
-- All 22 epics and 151 features of `product-decomposition/` are in the plan (120 kept, 31 discarded with reasons); the progress files' claims describe another codebase.
-- E00 keeps all agent work in the workspace; every epic's §5.1 row ends with its HC8 ruling. About 30 source files exceed 800 lines.
+## Phase 0 (done 12-15; details in this file's Git history)
+Flash tier = `gemini-4-neon:low` (no `gemini-3-flash` in the installed `agy`). All 22 epics and 151 features are in the plan (120 kept, 31 discarded). Every epic's §5.1 row ends with its HC8 ruling. About 30 source files exceed 800 lines.
 
 ## Quota ledger (Antigravity, Gemini models)
 | When | Weekly / 5 h left | Note |
@@ -34,8 +32,8 @@ Checkout: `epic/EPC-001-workers`. E00 is closed. The pilot (Phase 1) has started
 - E00 awaits your merge to `main`. Nothing has been pushed.
 
 ## Overrides used
-- `[size-ok]` for WORKER-03, allowed after the fact: its row held four UI surfaces and should have been two tasks (1,120 lines in 16 small files; the sub-agent had marked its own commit, which the gate no longer accepts).
+- `[size-ok]` for WORKER-03, allowed after the fact (four screens in one row; the sub-agent had marked its own commit, which the gate no longer accepts: `gate.sh` now needs the mark in the task row too).
 - `[size-ok]` for WORKER-04 only: the split moves about 2,700 lines verbatim, which the fast gate's 650-line cap would refuse. Written here before the dispatch, as the rules require.
 
 ## Cleanup list for feature WORKER (one task at its end)
-One byte writer instead of `atomic_write_bytes` beside `atomic_write_file` (and remove the `.tmp` on failure); `settings.rs` builds `AppSettings` from the struct instead of `KNOWN_KEYS` and `parse_opt`; a test for a secret in an existing unknown settings key; `preserve_agent_app_state` lets `brain_write` come from the file; deleting an agent does not answer 500 when only its picture could not be removed.
+One byte writer instead of `atomic_write_bytes` beside `atomic_write_file` (and remove the `.tmp` on failure); `settings.rs` builds `AppSettings` from the struct instead of `KNOWN_KEYS` and `parse_opt`; a test for a secret in an existing unknown settings key; `preserve_agent_app_state` lets `brain_write` come from the file; deleting an agent does not answer 500 when only its picture could not be removed; the shared parser in `packages/domain/src/spec002ApiClient.ts` drops `fields`, `context_mode`, `env_names`, `sort_index`, `avatar_file` (move the parsing there, delete `parseAgentProfileWithV2`); `InsideAgentEditor.tsx` forwards the picture callbacks.
