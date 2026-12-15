@@ -14,9 +14,9 @@ use specta::Type;
 
 use crate::{
     AgentId, AssetHandle, AttentionKind, Blake3Hash, BoardColumn, CardId, FlowId, FlowSettings,
-    FlowValue, HarnessId, MergeOutcome, NodeId, OutputContract, OutputKind, ProjectId,
-    QuotaStatus, RunEvent, RunId, RunStatus, SessionId, SessionStatus, StructuredCardDraft,
-    TokenUsage, TurnId, TurnStatus,
+    FlowValue, HarnessId, MergeOutcome, NodeId, OutputContract, OutputKind, ProjectId, QuotaStatus,
+    RunEvent, RunId, RunStatus, SessionId, SessionStatus, StructuredCardDraft, TokenUsage, TurnId,
+    TurnStatus,
 };
 
 macro_rules! impl_runtime_id {

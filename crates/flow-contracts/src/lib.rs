@@ -17,12 +17,7 @@ pub mod traits;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::{
-    collections::BTreeMap,
-    fmt,
-    num::NonZeroU32,
-    path::PathBuf,
-};
+use std::{collections::BTreeMap, fmt, num::NonZeroU32, path::PathBuf};
 
 pub use delivery::{
     CardWorktree, DeliverRequest, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary,
@@ -31,9 +26,9 @@ pub use delivery::{
 pub use flow_schema::{FlowSettings, StepGateDef};
 pub use harness::{
     AgentInvocation, ConversationMode, EnvChanges, HarnessCapabilities, HarnessCommandLine,
-    HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessId,
-    HarnessReportSection, HarnessStreamEvent, LoginState, McpServerSpec, ReportFact,
-    ReportMeter, ReportTone, ScratchFile, StreamSource, UsageScope,
+    HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor, HarnessId, HarnessReportSection,
+    HarnessStreamEvent, LoginState, McpServerSpec, ReportFact, ReportMeter, ReportTone,
+    ScratchFile, StreamSource, UsageScope,
 };
 pub use projects_agents::{
     ALL_CLI_PROVIDERS, AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument,
@@ -55,8 +50,8 @@ pub use projects_agents::{
 pub use session_runtime::{
     Actor, CheckCommandEvidence, CutRunReason, DeliveryId, DeliveryOutcome, EventFilter,
     EventPayload, FindingSeverity, GateDecision, GateId, GateKind, LimitKind, NewEvent,
-    OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason,
-    QuestionId, QuestionTarget, SessionCommand, SessionEvent, StepId, StoredEvent,
+    OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, QuestionId,
+    QuestionTarget, SessionCommand, SessionEvent, StepId, StoredEvent,
 };
 pub use sessions_turns::{
     AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardId, CardSize,
@@ -70,16 +65,14 @@ pub use sessions_turns::{
     UpdateSessionTurnRequest,
 };
 pub use tools::{
-    AgentToolCall, AgentToolName, AgentToolResult, RunTicket, ToolCaller, ToolEndpoint,
-    ToolWiring,
+    AgentToolCall, AgentToolName, AgentToolResult, RunTicket, ToolCaller, ToolEndpoint, ToolWiring,
 };
 pub use traits::{
-    AssetStore, CliHarnessBackend, CliProviderDetector, ContractError, ContractResult,
-    AgentToolService, AgentToolTransport, DeliveryDriver, EventStore, FlowEngineBackend,
-    HarnessAdapter, HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard,
-    NodeExecutionRequest, NodeExecutorRegistry, OutputCheck, PlatformServices,
-    SessionCommandRunner,
-    NodeExecutionResult, NodeExecutor, RunEventSink, WorktreeDriver,
+    AgentToolService, AgentToolTransport, AssetStore, CliHarnessBackend, CliProviderDetector,
+    ContractError, ContractResult, DeliveryDriver, EventStore, FlowEngineBackend, HarnessAdapter,
+    HarnessOutcome, HarnessRegistry, HarnessRequest, KeepAwakeGuard, NodeExecutionRequest,
+    NodeExecutionResult, NodeExecutor, NodeExecutorRegistry, OutputCheck, PlatformServices,
+    RunEventSink, SessionCommandRunner, WorktreeDriver,
 };
 
 macro_rules! impl_branded_id {
@@ -167,26 +160,11 @@ impl PortDataType {
             | (Self::Json, Self::Json)
             | (Self::Asset, Self::Asset)
             | (Self::Workspace, Self::Workspace) => true,
-            (
-                Self::Any,
-                Self::Text | Self::Json | Self::Asset | Self::Workspace,
-            )
-            | (
-                Self::Text,
-                Self::Json | Self::Asset | Self::Workspace,
-            )
-            | (
-                Self::Json,
-                Self::Text | Self::Asset | Self::Workspace,
-            )
-            | (
-                Self::Asset,
-                Self::Text | Self::Json | Self::Workspace,
-            )
-            | (
-                Self::Workspace,
-                Self::Text | Self::Json | Self::Asset,
-            ) => false,
+            (Self::Any, Self::Text | Self::Json | Self::Asset | Self::Workspace)
+            | (Self::Text, Self::Json | Self::Asset | Self::Workspace)
+            | (Self::Json, Self::Text | Self::Asset | Self::Workspace)
+            | (Self::Asset, Self::Text | Self::Json | Self::Workspace)
+            | (Self::Workspace, Self::Text | Self::Json | Self::Asset) => false,
         }
     }
 }
@@ -315,7 +293,9 @@ pub enum BreakReason {
     TimeoutReached,
     LoopTokenBudgetReached,
     RunTokenBudgetReached,
-    QuotaTriggered { status: QuotaStatus },
+    QuotaTriggered {
+        status: QuotaStatus,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

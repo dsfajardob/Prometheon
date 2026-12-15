@@ -238,9 +238,13 @@ pub enum UsageScope {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HarnessStreamEvent {
     /// Text the agent wrote for the reader.
-    Text { text: String },
+    Text {
+        text: String,
+    },
     /// The agent's reasoning, when the harness streams it.
-    Reasoning { text: String },
+    Reasoning {
+        text: String,
+    },
     /// The agent started using a tool. `call_id` pairs it with its result when the CLI runs
     /// tools in parallel.
     ToolCall {
@@ -280,18 +284,26 @@ pub enum HarnessStreamEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kind: Option<AssetKind>,
     },
-    Quota { status: QuotaStatus },
+    Quota {
+        status: QuotaStatus,
+    },
     /// The id to pass back in `ConversationMode::Resume` or `Fork`.
-    Conversation { conversation_id: String },
+    Conversation {
+        conversation_id: String,
+    },
     /// The final answer of the invocation.
     Result {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         json: Option<serde_json::Value>,
     },
-    Error { message: String },
+    Error {
+        message: String,
+    },
     /// A structured line of a kind this harness class does not map.
-    Unknown { kind: String },
+    Unknown {
+        kind: String,
+    },
 }
 
 /// What a finished subprocess printed. Input of the pure output parsers.

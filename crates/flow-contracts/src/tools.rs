@@ -20,7 +20,9 @@ use crate::{
 
 /// The tools the app offers to agents. Which of them a step's agents get is declared in the
 /// flow, never decided by an agent's name or role.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentToolName {
     AskAgent,
@@ -38,31 +40,44 @@ pub enum AgentToolName {
 #[serde(tag = "tool", rename_all = "snake_case")]
 pub enum AgentToolCall {
     /// Consult another agent of the flow and wait for its answer.
-    AskAgent { agent_id: AgentId, question: String },
+    AskAgent {
+        agent_id: AgentId,
+        question: String,
+    },
     /// Ask the person running the session. `choices` is empty for a free answer.
     AskUser {
         question: String,
         choices: Vec<String>,
     },
     /// Hand in the output of the agent's node.
-    SubmitOutput { value: FlowValue },
+    SubmitOutput {
+        value: FlowValue,
+    },
     /// Keep a piece of text under a name for later steps.
     SaveArtifact {
         name: String,
         mime: String,
         text: String,
     },
-    GetArtifact { name: String },
+    GetArtifact {
+        name: String,
+    },
     /// Read a value the flow keeps between rounds.
-    StateGet { key: String },
+    StateGet {
+        key: String,
+    },
     StateSet {
         key: String,
         value: serde_json::Value,
     },
     /// Read a context file pinned to the flow or project.
-    OpenContext { name: String },
+    OpenContext {
+        name: String,
+    },
     /// Ask again for the answer to a question that was still pending.
-    GetAnswer { question_id: QuestionId },
+    GetAnswer {
+        question_id: QuestionId,
+    },
 }
 
 /// The answer to one tool call. `Refused` is an answer too: the agent reads the reason and

@@ -77,9 +77,13 @@ pub struct MergeCardRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum MergeOutcome {
-    Merged { commit: String },
+    Merged {
+        commit: String,
+    },
     /// Nothing was merged; the session branch is unchanged.
-    Conflict { files: Vec<String> },
+    Conflict {
+        files: Vec<String>,
+    },
     NothingToMerge,
 }
 
@@ -104,9 +108,13 @@ pub struct DeliverRequest {
 pub enum TakeBackOutcome {
     TakenBack,
     /// The target branch has new commits since the delivery; nothing was changed.
-    Moved { current_head: String },
+    Moved {
+        current_head: String,
+    },
     /// Nothing was changed, for the stated reason (uncommitted work in the target).
-    Refused { reason: String },
+    Refused {
+        reason: String,
+    },
 }
 
 /// A delivery that reached the user's branch, with what is needed to take it back.

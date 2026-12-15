@@ -232,8 +232,11 @@ pub trait DeliveryDriver: Send + Sync {
     ) -> ContractResult<CardWorktree>;
 
     /// Removes a card's checkout once its work is merged or abandoned. Its branch stays.
-    async fn remove_card_worktree(&self, repo: &Path, worktree: &CardWorktree)
-    -> ContractResult<()>;
+    async fn remove_card_worktree(
+        &self,
+        repo: &Path,
+        worktree: &CardWorktree,
+    ) -> ContractResult<()>;
 
     async fn diff(&self, repo: &Path, base: &str, head: &str) -> ContractResult<DiffSummary>;
 
@@ -259,7 +262,11 @@ pub trait AgentToolService: Send + Sync {
     /// A call the caller is not allowed, or with an unknown ticket, is answered with
     /// `AgentToolResult::Refused`. A question whose answer is not there yet is answered with
     /// `AgentToolResult::Pending`. `Err` is for failures of the service itself.
-    async fn call(&self, ticket: &RunTicket, call: AgentToolCall) -> ContractResult<AgentToolResult>;
+    async fn call(
+        &self,
+        ticket: &RunTicket,
+        call: AgentToolCall,
+    ) -> ContractResult<AgentToolResult>;
 }
 
 /// One way for a running CLI to reach the tool service (an MCP helper, a helper on `PATH`).
