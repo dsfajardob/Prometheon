@@ -31,7 +31,7 @@ import type {
 import {
   computeLast30DaysOverview,
   computeSessionUsage,
-  createStarterAgents,
+  defaultDefinitionRegistry,
   describeSessionStand,
   formatBreakReason,
   selectActiveProjectRecord,
@@ -882,7 +882,7 @@ function AgentsPage(props: {
   const fieldErrors = useAgentRosterStore((state) => state.fieldErrors);
 
   const handleLoadStarterAgents = async (): Promise<void> => {
-    const starterList = createStarterAgents();
+    const starterList = defaultDefinitionRegistry.listAgents();
     const installedProviders = new Set(
       providers.filter((item) => item.installed).map((item) => item.id),
     );
@@ -978,6 +978,12 @@ function LibraryPage(props: {
   readonly onOpenFlows: () => void;
   readonly onOpenNewSession?: (() => void) | undefined;
 }): ReactElement {
+  const agentDefinitions = defaultDefinitionRegistry.listAgents();
+  const cliDefinitionCount = agentDefinitions.filter(
+    (agent) => agent.ui_meta?.category === 'Cli',
+  ).length;
+  const roleDefinitionCount = agentDefinitions.length - cliDefinitionCount;
+
   return (
     <main
       data-testid="page-library"
@@ -1079,8 +1085,7 @@ function LibraryPage(props: {
                 </span>
               </div>
               <p className="flex-1 text-xs leading-relaxed text-muted-foreground">
-                Your installed CLI harnesses plus Architect, Backend, Frontend,
-                PM, QA and Artist roles.
+                {`${String(cliDefinitionCount)} CLI harness and ${String(roleDefinitionCount)} role agent definitions ready to use in your flows.`}
               </p>
               <Button
                 variant="secondary"

@@ -8,6 +8,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use axum::{
@@ -35,11 +36,13 @@ use crate::{
     },
     error::Spec002ApiError,
     flow_configs::list_flow_template_graphs,
+    projects_routes::{list_agents_for_scope, open_project_store_for_write},
     routes::AppState,
     sessions_db::{
         apply_turn_status_transition, build_session_turn, compute_session_status,
         derive_attention_items, find_next_active_turn_id, make_turn_activity_item, next_card_code,
     },
+    workspace_stores::{WorkspaceLookup, WorkspaceStore},
 };
 
 const SESSION_TEMPLATES_SUBDIR: &str = "session-templates";
@@ -97,11 +100,67 @@ async fn load_agents_by_name_lower(
     state: &AppState,
     project_id: Option<&ProjectId>,
 ) -> Result<HashMap<String, AgentProfile>, Spec002ApiError> {
-    let agents = state.db.list_agents(project_id).await?;
+    let agents = list_agents_for_scope(state, project_id).await?;
     Ok(agents
         .into_iter()
         .map(|agent| (agent.name.trim().to_lowercase(), agent))
         .collect())
+}
+
+async fn list_sessions_across_workspaces(
+    state: &AppState,
+    project_id: Option<&ProjectId>,
+) -> Result<Vec<Session>, Spec002ApiError> {
+    if let Some(pid) = project_id {
+        let Some(entry) = state.db.get_workspace(pid).await? else {
+            return Ok(Vec::new());
+        };
+        let sessions = match state.workspaces.lookup(&entry.root_path).await? {
+            WorkspaceLookup::Open(store) => {
+                store
+                    .db()
+                    .list_sessions(Some((&entry.id, &entry.name)))
+                    .await?
+            }
+            WorkspaceLookup::Unavailable | WorkspaceLookup::Uninitialized(_) => Vec::new(),
+        };
+        return Ok(sessions);
+    }
+
+    let mut sessions = Vec::new();
+    for entry in state.db.list_workspaces().await? {
+        if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await? {
+            sessions.extend(
+                store
+                    .db()
+                    .list_sessions(Some((&entry.id, &entry.name)))
+                    .await?,
+            );
+        }
+    }
+    sessions.sort_by(|a, b| {
+        b.updated_at_utc_ms
+            .cmp(&a.updated_at_utc_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok(sessions)
+}
+
+async fn find_session_store(
+    state: &AppState,
+    session_id: &SessionId,
+) -> Result<Option<(Arc<WorkspaceStore>, Session)>, Spec002ApiError> {
+    for entry in state.db.list_workspaces().await? {
+        if let WorkspaceLookup::Open(store) = state.workspaces.lookup(&entry.root_path).await?
+            && let Some(session) = store
+                .db()
+                .get_session(session_id, Some((&entry.id, &entry.name)))
+                .await?
+        {
+            return Ok(Some((store, session)));
+        }
+    }
+    Ok(None)
 }
 
 // ─── SESSIONS ───────────────────────────────────────────────────────────────
@@ -117,7 +176,7 @@ async fn list_sessions(
         .filter(|value| !value.is_empty())
         .map(ProjectId::from);
 
-    let sessions = state.db.list_sessions(project_id.as_ref()).await?;
+    let sessions = list_sessions_across_workspaces(&state, project_id.as_ref()).await?;
     Ok(Json(sessions))
 }
 
@@ -145,6 +204,14 @@ async fn create_session(
         }
     }
 
+    if req.project_id.is_none() {
+        errors.push(FieldValidationError {
+            field: "project_id".to_owned(),
+            code: "required".to_owned(),
+            message: "Session requires a project workspace".to_owned(),
+        });
+    }
+
     if !errors.is_empty() {
         return Err(Spec002ApiError::unprocessable(
             "Session validation failed",
@@ -152,23 +219,18 @@ async fn create_session(
         ));
     }
 
-    let project_name = if let Some(ref project_id) = req.project_id {
-        let Some(project) = state.db.get_project(project_id).await? else {
-            return Err(Spec002ApiError::not_found(format!(
-                "Project '{project_id}' not found"
-            )));
-        };
-        project.name
-    } else {
-        req.project_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .unwrap_or("Workspace")
-            .to_owned()
+    let Some(project_id) = req.project_id else {
+        return Err(Spec002ApiError::internal("missing validated project_id"));
     };
+    let Some(entry) = state.db.get_workspace(&project_id).await? else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Project '{project_id}' not found"
+        )));
+    };
+    let store = open_project_store_for_write(&state, &entry.root_path).await?;
+    let project_name = entry.name;
 
-    let agents_map = load_agents_by_name_lower(&state, req.project_id.as_ref()).await?;
+    let agents_map = load_agents_by_name_lower(&state, Some(&project_id)).await?;
     let session_id = SessionId::generate();
     let now = now_utc_ms();
 
@@ -189,7 +251,7 @@ async fn create_session(
 
     let session = Session {
         id: session_id,
-        project_id: req.project_id,
+        project_id: Some(project_id),
         flow_id: req.flow_id,
         project_name,
         title: trimmed_title.to_owned(),
@@ -210,7 +272,7 @@ async fn create_session(
         updated_at_utc_ms: now,
     };
 
-    let created = state.db.create_session(&session).await?;
+    let created = store.db().create_session(&session).await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -219,7 +281,7 @@ async fn get_session(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = SessionId::new(id);
-    let Some(session) = state.db.get_session(&session_id).await? else {
+    let Some((_, session)) = find_session_store(&state, &session_id).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -233,7 +295,7 @@ async fn update_session(
     Json(req): Json<UpdateSessionRequest>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = SessionId::new(id);
-    let Some(mut session) = state.db.get_session(&session_id).await? else {
+    let Some((store, mut session)) = find_session_store(&state, &session_id).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -297,7 +359,7 @@ async fn update_session(
 
     session.updated_at_utc_ms = now_utc_ms();
 
-    let Some(saved) = state.db.update_session(&session).await? else {
+    let Some(saved) = store.db().update_session(&session).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -310,7 +372,12 @@ async fn delete_session(
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, Spec002ApiError> {
     let session_id = SessionId::new(id);
-    let deleted = state.db.delete_session(&session_id).await?;
+    let Some((store, _)) = find_session_store(&state, &session_id).await? else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Session '{session_id}' not found"
+        )));
+    };
+    let deleted = store.db().delete_session(&session_id).await?;
     if !deleted {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
@@ -327,7 +394,7 @@ async fn create_session_turn(
     Json(input): Json<CreateSessionTurnInput>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
     let session_id = SessionId::new(id);
-    let Some(mut session) = state.db.get_session(&session_id).await? else {
+    let Some((store, mut session)) = find_session_store(&state, &session_id).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -357,7 +424,7 @@ async fn create_session_turn(
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now_utc_ms();
 
-    let Some(saved) = state.db.update_session(&session).await? else {
+    let Some(saved) = store.db().update_session(&session).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -373,7 +440,7 @@ async fn update_session_turn(
     let session_id = SessionId::new(id);
     let turn_id = TurnId::new(turn_id_raw);
 
-    let Some(mut session) = state.db.get_session(&session_id).await? else {
+    let Some((store, mut session)) = find_session_store(&state, &session_id).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -459,7 +526,7 @@ async fn update_session_turn(
     recompute_status_preserving_explicit_pause(&mut session, turn_status_changed);
     session.updated_at_utc_ms = now;
 
-    let Some(saved) = state.db.update_session(&session).await? else {
+    let Some(saved) = store.db().update_session(&session).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -474,7 +541,7 @@ async fn delete_session_turn(
     let session_id = SessionId::new(id);
     let turn_id = TurnId::new(turn_id_raw);
 
-    let Some(mut session) = state.db.get_session(&session_id).await? else {
+    let Some((store, mut session)) = find_session_store(&state, &session_id).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -507,7 +574,7 @@ async fn delete_session_turn(
     recompute_status_preserving_explicit_pause(&mut session, true);
     session.updated_at_utc_ms = now_utc_ms();
 
-    let Some(saved) = state.db.update_session(&session).await? else {
+    let Some(saved) = store.db().update_session(&session).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -523,7 +590,7 @@ async fn create_session_card(
     Json(req): Json<CreateSessionCardRequest>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
     let session_id = SessionId::new(id);
-    let Some(mut session) = state.db.get_session(&session_id).await? else {
+    let Some((store, mut session)) = find_session_store(&state, &session_id).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -611,7 +678,7 @@ async fn create_session_card(
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
 
-    let Some(saved) = state.db.update_session(&session).await? else {
+    let Some(saved) = store.db().update_session(&session).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -627,7 +694,7 @@ async fn update_session_card(
     let session_id = SessionId::new(id);
     let card_id = CardId::new(card_id_raw);
 
-    let Some(mut session) = state.db.get_session(&session_id).await? else {
+    let Some((store, mut session)) = find_session_store(&state, &session_id).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -736,7 +803,7 @@ async fn update_session_card(
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
 
-    let Some(saved) = state.db.update_session(&session).await? else {
+    let Some(saved) = store.db().update_session(&session).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -751,7 +818,7 @@ async fn delete_session_card(
     let session_id = SessionId::new(id);
     let card_id = CardId::new(card_id_raw);
 
-    let Some(mut session) = state.db.get_session(&session_id).await? else {
+    let Some((store, mut session)) = find_session_store(&state, &session_id).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -767,7 +834,7 @@ async fn delete_session_card(
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now_utc_ms();
 
-    let Some(saved) = state.db.update_session(&session).await? else {
+    let Some(saved) = store.db().update_session(&session).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -952,11 +1019,7 @@ async fn turn_declares_cards_contract(
     }
 
     let mut all_agents = preconfigured_agent_profiles();
-    all_agents.extend(state.db.list_agents(None).await?);
-    if session.project_id.is_some() {
-        let scoped = state.db.list_agents(session.project_id.as_ref()).await?;
-        all_agents.extend(scoped);
-    }
+    all_agents.extend(list_agents_for_scope(state, session.project_id.as_ref()).await?);
 
     let mut agents_by_id: HashMap<String, &AgentProfile> = HashMap::new();
     let mut agents_by_name_lower: HashMap<String, &AgentProfile> = HashMap::new();
@@ -1039,7 +1102,7 @@ async fn sync_turn_cards(
     let session_id = SessionId::new(id);
     let turn_id = TurnId::new(turn_id_raw);
 
-    let Some(mut session) = state.db.get_session(&session_id).await? else {
+    let Some((store, mut session)) = find_session_store(&state, &session_id).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -1207,7 +1270,7 @@ async fn sync_turn_cards(
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
 
-    let Some(saved) = state.db.update_session(&session).await? else {
+    let Some(saved) = store.db().update_session(&session).await? else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
@@ -1574,6 +1637,6 @@ async fn export_session_template(
 async fn list_attention_items(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<AttentionItem>>, Spec002ApiError> {
-    let sessions = state.db.list_sessions(None).await?;
+    let sessions = list_sessions_across_workspaces(&state, None).await?;
     Ok(Json(derive_attention_items(&sessions)))
 }

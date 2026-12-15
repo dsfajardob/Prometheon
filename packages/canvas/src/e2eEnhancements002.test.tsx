@@ -1113,7 +1113,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     );
 
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
       expect(useProjectStore.getState().projects).toHaveLength(1);
     });
 
@@ -1617,7 +1617,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     );
 
     await waitFor(() => {
-      expect(useAgentRosterStore.getState().agents).toHaveLength(14);
+      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
       expect(useProjectStore.getState().projects).toHaveLength(1);
     });
 

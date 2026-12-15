@@ -21,25 +21,17 @@ pub mod routes;
 pub mod run_manager;
 pub mod sessions_db;
 pub mod sessions_routes;
+pub mod workspace_stores;
 
-use std::{
-    net::SocketAddr,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
-use async_trait::async_trait;
 use axum::Router;
-use flow_contracts::{
-    AssetHandle, AssetKind, AssetStore, Blake3Hash, CliProviderDetector, ContractError,
-    ContractResult, HarnessAdapter, HarnessRegistry, NodeId, WorktreeDriver,
-};
-use flow_git_cas::GitWorktreeDriver;
+use flow_contracts::{CliProviderDetector, HarnessAdapter, HarnessRegistry};
 use flow_harnesses::{HeadlessHarnessAdapter, HostCliProviderDetector};
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
-pub use db::{DaemonDb, PersistingAssetStore};
+pub use db::{DaemonDb, PersistingAssetStore, WorkspaceDb};
 pub use error::{DaemonError, Spec002ApiError};
 pub use folder_probe::{
     FolderInspection, atomic_write_spec_to_project, detect_git_branch, inspect_folder,
@@ -54,6 +46,7 @@ pub use routes::{
     build_router, evaluate_origin_request,
 };
 pub use run_manager::{DaemonEventSink, LogCoalesceBuffer, RunManager, RunSubscription};
+pub use workspace_stores::{WorkspaceLookup, WorkspaceStore, WorkspaceStores};
 
 /// Runtime configuration for booting `flow-daemon` (CLI, embedded Tauri, or tests).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,63 +122,13 @@ impl RunningDaemon {
             }
         }
 
+        self.state.workspaces.close_all().await;
         self.state.db.pool().close().await;
         self.state.dir_lock.release();
     }
 }
 
-/// Fail-closed [`AssetStore`] used only by the daemon's lease-maintenance [`GitWorktreeDriver`]
-/// (`prune_expired_leases` and historical `release`), guaranteeing no blob is ever written outside
-/// a workspace's `.prometheon/assets` folder.
-struct UnboundAssetStore;
-
-#[async_trait]
-impl AssetStore for UnboundAssetStore {
-    async fn put_file(
-        &self,
-        _path: &Path,
-        _kind: AssetKind,
-        _mime: &str,
-        _producer: &NodeId,
-    ) -> ContractResult<AssetHandle> {
-        Err(ContractError::Cas(
-            "no workspace asset store is bound for lease maintenance".to_owned(),
-        ))
-    }
-
-    async fn put_bytes(
-        &self,
-        _bytes: &[u8],
-        _filename: &str,
-        _kind: AssetKind,
-        _mime: &str,
-        _producer: &NodeId,
-    ) -> ContractResult<AssetHandle> {
-        Err(ContractError::Cas(
-            "no workspace asset store is bound for lease maintenance".to_owned(),
-        ))
-    }
-
-    async fn open_read(&self, _hash: &Blake3Hash) -> ContractResult<tokio::fs::File> {
-        Err(ContractError::Cas(
-            "no workspace asset store is bound for lease maintenance".to_owned(),
-        ))
-    }
-
-    fn blob_path(&self, _hash: &Blake3Hash) -> ContractResult<PathBuf> {
-        Err(ContractError::Cas(
-            "no workspace asset store is bound for lease maintenance".to_owned(),
-        ))
-    }
-
-    async fn materialize(&self, _hash: &Blake3Hash, _dest_path: &Path) -> ContractResult<()> {
-        Err(ContractError::Cas(
-            "no workspace asset store is bound for lease maintenance".to_owned(),
-        ))
-    }
-}
-
-/// Initializes isolated daemon state (`data_dir`, SQLite WAL, Git worktree lease pruning),
+/// Initializes isolated daemon state (`data_dir`, SQLite WAL, definition sync),
 /// seeds built-in agents and flow templates before binding the TCP listener (including
 /// `127.0.0.1:0`), warms the CLI provider cache in the background, and spawns the Axum HTTP/WS
 /// server using the default host-native [`HostCliProviderDetector`].
@@ -224,12 +167,6 @@ async fn start_daemon_inner(
     );
 
     let db = DaemonDb::connect(&config.data_dir).await?;
-    let lease_driver: Arc<dyn WorktreeDriver> = Arc::new(GitWorktreeDriver::new(
-        db.pool().clone(),
-        Arc::new(UnboundAssetStore),
-    ));
-
-    lease_driver.prune_expired_leases().await?;
 
     agent_configs::sync_disk_agents_into_db(&db, &config.data_dir, harness_registry.as_ref())
         .await?;
@@ -240,6 +177,7 @@ async fn start_daemon_inner(
     flow_configs::ensure_flow_templates_seeded(&config.data_dir).await?;
     flow_configs::sync_disk_flows_into_db(&db, &config.data_dir).await?;
 
+    let workspaces = Arc::new(WorkspaceStores::new());
     let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(HeadlessHarnessAdapter::with_registry(
         Arc::clone(&harness_registry),
     ));
@@ -247,7 +185,7 @@ async fn start_daemon_inner(
     let run_manager = Arc::new(RunManager::new(
         config.max_concurrency,
         db.clone(),
-        lease_driver,
+        Arc::clone(&workspaces),
         harness_adapter,
     ));
 
@@ -268,6 +206,7 @@ async fn start_daemon_inner(
     let state = AppState {
         data_dir: config.data_dir.clone(),
         db,
+        workspaces,
         dir_lock,
         run_manager,
         harness_registry,

@@ -262,6 +262,12 @@ export function StepInspectorDrawer(
             variant="ghost"
             size="sm"
             testId="step-inspector-add-agent"
+            disabled={rosterAgents.length === 0}
+            title={
+              rosterAgents.length === 0
+                ? 'Define an agent first'
+                : `Add agent to ${step.title}`
+            }
             onClick={(): void => {
               onAddAgentToStep(step.id, rosterAgents[0]);
             }}

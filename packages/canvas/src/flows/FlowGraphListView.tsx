@@ -11,11 +11,7 @@ import type {
   OutputKind,
   PortSpec,
 } from '@prometheon/contracts';
-import {
-  createStarterAgents,
-  useAgentRosterStore,
-  useFlowGraphStore,
-} from '@prometheon/domain';
+import { useFlowGraphStore } from '@prometheon/domain';
 import { getOutputKindBadgeStyle } from '@prometheon/nodes';
 import { toast } from '@prometheon/ui';
 import {
@@ -182,7 +178,6 @@ export function FlowGraphListView(
   );
   const removeEdge = useFlowGraphStore((state) => state.removeEdge);
   const autoLayoutGraph = useFlowGraphStore((state) => state.autoLayoutGraph);
-  const storeAgents = useAgentRosterStore((state) => state.agents);
 
   const [manualSourceId, setManualSourceId] = useState<string>('');
   const [manualTargetId, setManualTargetId] = useState<string>('');
@@ -202,11 +197,7 @@ export function FlowGraphListView(
     return map;
   }, [nodes]);
 
-  const defaultAgent = useMemo<AgentProfile | undefined>(
-    () =>
-      rosterAgents[0] ?? storeAgents[0] ?? createStarterAgents()[0] ?? undefined,
-    [rosterAgents, storeAgents],
-  );
+  const defaultAgent = rosterAgents[0];
 
   const connectableSourceNodes = useMemo<readonly FlowNode[]>(
     () =>

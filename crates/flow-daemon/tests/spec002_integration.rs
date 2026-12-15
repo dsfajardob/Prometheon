@@ -353,8 +353,11 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
     assert_eq!(primary.label, "Project Root");
     assert_eq!(primary.git_branch.as_deref(), Some("feat/ac1-branch"));
 
-    // Clean Repo Guarantee: zero orchestrator files inside git_dir
-    assert_eq!(dir_entry_names(&git_dir)?, vec![".git", "README.md"]);
+    // Project store lives under `.prometheon/` (excluded via `.git/info/exclude`), zero tracked clutter
+    assert_eq!(
+        dir_entry_names(&git_dir)?,
+        vec![".git", ".prometheon", "README.md"]
+    );
 
     // Flow definitions appear for the project in sort_index order
     let (flows_status, flows): (StatusCode, Vec<ProjectFlowView>) = send_json(
@@ -419,9 +422,10 @@ async fn ac1_folder_backed_project_git_non_git_readonly_guard_and_clean_delete()
         .ok_or("expected non-git primary folder")?;
     assert!(ng_primary.is_writable_on_disk);
     assert_eq!(ng_primary.git_branch, None);
-    assert!(
-        dir_entry_names(&non_git_dir)?.is_empty(),
-        "non-git project root must remain completely empty"
+    assert_eq!(
+        dir_entry_names(&non_git_dir)?,
+        vec![".prometheon"],
+        "non-git project root must contain only .prometheon"
     );
 
     // 3. Invalid directory & unsafe asset_output_subdir -> 422
@@ -648,10 +652,11 @@ async fn ac2_spec_versioning_copy_to_project_and_archived_guard() -> TestResult 
     assert_eq!(created.versions.len(), 1);
     assert_eq!(created.versions[0].author_label, "user");
 
-    // Zero files written to root_path before clicking "Copy to project"
-    assert!(
-        dir_entry_names(&project_dir)?.is_empty(),
-        "creating a spec must not touch root_path"
+    // Zero deliverable files written outside `.prometheon/` before clicking "Copy to project"
+    assert_eq!(
+        dir_entry_names(&project_dir)?,
+        vec![".prometheon"],
+        "creating a spec must only write inside .prometheon"
     );
 
     // Edit markdown appends v2 while keeping v1 intact
@@ -680,9 +685,10 @@ async fn ac2_spec_versioning_copy_to_project_and_archived_guard() -> TestResult 
         "# Product Spec v2\nExpanded technical details.\n"
     );
     assert_eq!(updated.versions[1].author_label, "reviewer");
-    assert!(
-        dir_entry_names(&project_dir)?.is_empty(),
-        "editing a spec must not touch root_path"
+    assert_eq!(
+        dir_entry_names(&project_dir)?,
+        vec![".prometheon"],
+        "editing a spec must only write inside .prometheon"
     );
 
     // Copy latest version (v2) to project -> {root_path}/docs/product-spec.md
@@ -1955,7 +1961,10 @@ async fn single_agent_definition_preserves_existing_flw_single_agent_bindings() 
     let (daemon, project, agent) = setup_binding_fixture_daemon(&tmp, "Saved Worker").await?;
     daemon
         .state()
-        .db
+        .workspaces
+        .open(&project.root_path)
+        .await?
+        .db()
         .upsert_project_flow_binding(&flow_contracts::ProjectFlowBinding {
             project_id: project.id.clone(),
             flow_template_id: flow_contracts::FlowTemplateId::new("flw_single_agent"),
@@ -1991,7 +2000,10 @@ async fn delete_agent_ignores_bindings_for_unloaded_flow_definitions() -> TestRe
     let (daemon, project, agent) = setup_binding_fixture_daemon(&tmp, "Orphaned Agent").await?;
     daemon
         .state()
-        .db
+        .workspaces
+        .open(&project.root_path)
+        .await?
+        .db()
         .upsert_project_flow_binding(&flow_contracts::ProjectFlowBinding {
             project_id: project.id.clone(),
             flow_template_id: flow_contracts::FlowTemplateId::new("flw_removed_definition"),
@@ -2009,5 +2021,79 @@ async fn delete_agent_ignores_bindings_for_unloaded_flow_definitions() -> TestRe
     .await?;
     assert_eq!(del_status, StatusCode::NO_CONTENT);
     daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn project_agent_stays_only_in_its_project_after_restart() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (data_dir, bin_dir, ws_a, ws_b) = (
+        tmp.path().join("flow-data"),
+        tmp.path().join("fake-bin"),
+        tmp.path().join("proj-a"),
+        tmp.path().join("proj-b"),
+    );
+    for dir in [&bin_dir, &ws_a, &ws_b] {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    install_fake_cli_shim(&bin_dir, "claude", &[])?;
+
+    let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
+    let mut proj_ids = Vec::new();
+    for (name, root) in [("Project A", ws_a), ("Project B", ws_b)] {
+        let (_, p): (StatusCode, Project) = send_json(
+            &daemon,
+            Method::POST,
+            "/api/projects",
+            Some(serde_json::to_value(CreateProjectRequest {
+                name: name.to_owned(),
+                description: String::new(),
+                root_path: root,
+                asset_output_subdir: None,
+            })?),
+        )
+        .await?;
+        proj_ids.push(p.id);
+    }
+    let (create_st, scoped): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: Some(proj_ids[0].clone()),
+                name: "Scoped Only",
+                role: "Reviewer",
+                provider: "ClaudeCode",
+                model: "claude-sonnet-4-6",
+                effort: None,
+                system_prompt: "Scoped.",
+                main_prompt: "{{brief}}",
+                output_contract: OutputContract::Any,
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+    assert_eq!(create_st, StatusCode::CREATED);
+    assert!(!flow_daemon::agent_configs::agent_config_path(&data_dir, &scoped.id).exists());
+    daemon.shutdown().await;
+
+    let restarted = start_spec002_daemon(&data_dir, &bin_dir).await?;
+    for uri in ["/api/agents".to_owned(), format!("/api/agents?project_id={}", proj_ids[1])] {
+        let (_, agents): (StatusCode, Vec<AgentProfile>) =
+            send_json(&restarted, Method::GET, &uri, None).await?;
+        assert!(agents.iter().all(|a| a.id != scoped.id), "{uri}");
+    }
+    let (_, proj_a_agents): (StatusCode, Vec<AgentProfile>) = send_json(
+        &restarted,
+        Method::GET,
+        &format!("/api/agents?project_id={}", proj_ids[0]),
+        None,
+    )
+    .await?;
+    assert!(proj_a_agents.iter().any(|a| a.id == scoped.id && a.project_id == Some(proj_ids[0].clone())));
+
+    restarted.shutdown().await;
     Ok(())
 }

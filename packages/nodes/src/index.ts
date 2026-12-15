@@ -64,7 +64,6 @@ export type {
 } from './BaseFlowSlotNode';
 
 export {
-  AGENT_BUILDER_PRESETS,
   AGENT_CATEGORIES_META,
   AGENT_ICON_COLORS,
   AGENT_ICON_GLYPHS,
@@ -80,7 +79,6 @@ export {
   runFallbackHarnessCommand,
 } from './agentHelpers';
 export type {
-  AgentBuilderPreset,
   AgentCategoryMeta,
   AgentIconColorMeta,
   OutputKindBadgeStyle,

@@ -358,13 +358,17 @@ pub async fn ensure_workspace_git_exclude(workspace_root: &Path) -> ContractResu
     Ok(())
 }
 
+/// Shared per-repository async lock map so multiple workspace drivers never run concurrent
+/// `git worktree add/remove/update-ref` commands against the same underlying Git repository.
+pub type SharedRepoLocks = Arc<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>>;
+
 /// Host-native Git worktree driver with per-repository locking, crash-safe SQLite lease tracking,
 /// and detached hidden-ref checkpoints (`refs/flows/{run_id}/{node_id}/iter_{n}`).
 pub struct GitWorktreeDriver {
     pool: SqlitePool,
     asset_store: Arc<dyn AssetStore>,
     lease_ttl_ms: u64,
-    repo_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+    repo_locks: SharedRepoLocks,
 }
 
 impl fmt::Debug for GitWorktreeDriver {
@@ -379,11 +383,21 @@ impl GitWorktreeDriver {
     /// Creates a new `GitWorktreeDriver` writing checkouts only to caller-supplied destinations.
     #[must_use]
     pub fn new(pool: SqlitePool, asset_store: Arc<dyn AssetStore>) -> Self {
+        Self::with_repo_locks(pool, asset_store, Arc::new(Mutex::new(HashMap::new())))
+    }
+
+    /// Creates a new `GitWorktreeDriver` sharing `repo_locks` with sibling workspace drivers.
+    #[must_use]
+    pub fn with_repo_locks(
+        pool: SqlitePool,
+        asset_store: Arc<dyn AssetStore>,
+        repo_locks: SharedRepoLocks,
+    ) -> Self {
         Self {
             pool,
             asset_store,
             lease_ttl_ms: DEFAULT_LEASE_TTL_MS,
-            repo_locks: Mutex::new(HashMap::new()),
+            repo_locks,
         }
     }
 

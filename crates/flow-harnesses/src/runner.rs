@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     fmt,
     path::{Path, PathBuf},
     process::Stdio,
@@ -9,9 +10,9 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    CliHarnessBackend, ContractError, ContractResult, FlowValue, HarnessAdapter, HarnessOutcome,
+    CliHarnessBackend, ContractError, ContractResult, EnvChanges, HarnessAdapter, HarnessOutcome,
     HarnessRegistry, HarnessRequest, HarnessStreamEvent, LogStream, NodeId, QuotaStatus,
-    RawLogChunk, StreamSource, TokenUsage, UsageScope,
+    RawLogChunk, ScratchFile, StreamSource, TokenUsage, UsageScope,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -24,7 +25,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    parser::{merge_quota_status, parse_generic_stream_line, render_template},
+    parser::{merge_quota_status, parse_generic_stream_line},
     platform::{ProcessTreeGuard, configure_process_group, terminate_process_tree},
     registry::{DefaultHarnessRegistry, find_harness_by_binary},
 };
@@ -47,6 +48,14 @@ pub enum HarnessError {
     ProcessGuard(#[source] std::io::Error),
     #[error("invalid output glob pattern '{pattern}': {message}")]
     InvalidGlob { pattern: String, message: String },
+    #[error("invalid scratch file relative path '{path}'")]
+    InvalidScratchPath { path: String },
+    #[error("invalid environment variable name '{name}'")]
+    InvalidEnvVarName { name: String },
+    #[error("tool_access ticket_var must be a non-empty environment variable name")]
+    InvalidTicketVar,
+    #[error("invalid tool_access path_prepend: {0}")]
+    InvalidPathPrepend(String),
     #[error("log reader task failed: {0}")]
     StreamJoin(String),
 }
@@ -54,9 +63,11 @@ pub enum HarnessError {
 impl From<HarnessError> for ContractError {
     fn from(value: HarnessError) -> Self {
         match value {
-            HarnessError::InvalidGlob { pattern, message } => {
-                Self::InvalidInput(format!("invalid output glob pattern '{pattern}': {message}"))
-            }
+            HarnessError::InvalidGlob { .. }
+            | HarnessError::InvalidScratchPath { .. }
+            | HarnessError::InvalidEnvVarName { .. }
+            | HarnessError::InvalidTicketVar
+            | HarnessError::InvalidPathPrepend(_) => Self::InvalidInput(value.to_string()),
             HarnessError::Spawn { .. }
             | HarnessError::ProcessGuard(_)
             | HarnessError::StreamJoin(_) => Self::Harness(value.to_string()),
@@ -205,43 +216,100 @@ impl StreamSummary {
     }
 }
 
-/// Pure helper that builds template substitution variables and expands `args_template`.
-#[must_use]
-pub fn expand_request_templates(req: &HarnessRequest) -> (String, Vec<String>) {
-    let mut vars = BTreeMap::new();
+fn is_valid_env_var_name(name: &str) -> bool {
+    !name.is_empty() && name.trim() == name && !name.contains('=') && !name.contains('\0')
+}
 
-    for (port_id, value) in &req.inputs {
-        match value {
-            FlowValue::Text(text) => {
-                vars.insert(port_id.as_str().to_owned(), text.clone());
-            }
-            FlowValue::Json(_)
-            | FlowValue::Asset(_)
-            | FlowValue::Workspace(_)
-            | FlowValue::Skip => {}
+fn apply_env_changes(
+    cmd: &mut Command,
+    effective_path: &mut Option<OsString>,
+    changes: &EnvChanges,
+) -> Result<(), HarnessError> {
+    for name in &changes.remove {
+        if !is_valid_env_var_name(name) {
+            return Err(HarnessError::InvalidEnvVarName { name: name.clone() });
+        }
+        cmd.env_remove(name);
+        if name.eq_ignore_ascii_case("PATH") {
+            *effective_path = None;
         }
     }
+    for (key, value) in &changes.set {
+        if !is_valid_env_var_name(key) {
+            return Err(HarnessError::InvalidEnvVarName { name: key.clone() });
+        }
+        cmd.env(key, value);
+        if key.eq_ignore_ascii_case("PATH") {
+            *effective_path = Some(OsString::from(value));
+        }
+    }
+    Ok(())
+}
 
-    vars.insert("iteration".to_owned(), req.iteration.to_string());
-    vars.insert(
-        "workdir".to_owned(),
-        req.workdir.to_string_lossy().into_owned(),
-    );
-    vars.insert("node_id".to_owned(), req.node_id.as_str().to_owned());
-    vars.insert("run_id".to_owned(), req.run_id.as_str().to_owned());
-
-    let rendered_prompt = render_template(&req.prompt_template, &vars);
-    if !rendered_prompt.is_empty() || !vars.contains_key("prompt") {
-        vars.insert("prompt".to_owned(), rendered_prompt.clone());
+/// Pure validator ensuring a scratch file path stays strictly relative inside `scratch_dir`.
+///
+/// Rejects empty strings, surrounding whitespace (never trims), NUL bytes, absolute paths,
+/// Windows drive prefixes, `.`, and `..` traversal segments.
+pub fn validate_scratch_relative_path(relative_path: &str) -> Result<PathBuf, HarnessError> {
+    let invalid = || HarnessError::InvalidScratchPath {
+        path: relative_path.to_owned(),
+    };
+    if relative_path.is_empty()
+        || relative_path.trim() != relative_path
+        || relative_path.contains('\0')
+        || relative_path.starts_with(['/', '\\'])
+    {
+        return Err(invalid());
     }
 
-    let expanded_args = req
-        .args_template
-        .iter()
-        .map(|arg| render_template(arg, &vars))
-        .collect();
+    let mut clean = PathBuf::new();
+    for segment in relative_path.split(['/', '\\']) {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".."
+            || matches!(segment.as_bytes(), [first, b':', ..] if first.is_ascii_alphabetic())
+        {
+            return Err(invalid());
+        }
+        clean.push(segment);
+    }
 
-    (rendered_prompt, expanded_args)
+    if clean.as_os_str().is_empty() {
+        return Err(invalid());
+    }
+    Ok(clean)
+}
+
+async fn stage_scratch_files(scratch_dir: &Path, files: &[ScratchFile]) -> ContractResult<()> {
+    let mut resolved = Vec::with_capacity(files.len());
+    for file in files {
+        let relative = validate_scratch_relative_path(&file.relative_path)?;
+        let mut cursor = scratch_dir.to_path_buf();
+        for segment in &relative {
+            cursor.push(segment);
+            match fs::symlink_metadata(&cursor).await {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(HarnessError::InvalidScratchPath {
+                        path: file.relative_path.clone(),
+                    }
+                    .into());
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+                Err(err) => return Err(err.into()),
+            }
+        }
+        resolved.push((scratch_dir.join(relative), file.contents.as_bytes()));
+    }
+    fs::create_dir_all(scratch_dir).await?;
+    for (dest, bytes) in resolved {
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).await?;
+        }
+        fs::write(&dest, bytes).await?;
+    }
+    Ok(())
 }
 
 fn collect_output_globs(workdir: &Path, patterns: &[String]) -> ContractResult<Vec<PathBuf>> {
@@ -392,7 +460,54 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             return Err(ContractError::Cancelled);
         }
 
-        fs::create_dir_all(&req.scratch_dir).await?;
+        let program = req.command_line.program;
+        let stdin_payload = req.command_line.stdin;
+        let harness = find_harness_by_binary(self.registry.as_ref(), &program);
+        let stdin_cfg = if stdin_payload.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        };
+
+        let mut cmd = Command::new(&program);
+        cmd.args(&req.command_line.args)
+            .current_dir(&req.workdir)
+            .stdin(stdin_cfg)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // Preserve inherited host environment (PATH, HOME, USERPROFILE, SSH_AUTH_SOCK, etc.)
+            // while isolating temp directories and injecting Flow execution metadata.
+            .env("TMPDIR", &req.scratch_dir)
+            .env("TEMP", &req.scratch_dir)
+            .env("TMP", &req.scratch_dir)
+            .env("FLOW_RUN_ID", req.run_id.as_str())
+            .env("FLOW_NODE_ID", req.node_id.as_str())
+            .env("FLOW_ITERATION", req.iteration.to_string());
+
+        let mut effective_path = std::env::var_os("PATH");
+        if let Some(backend) = harness.as_deref() {
+            apply_env_changes(&mut cmd, &mut effective_path, &backend.clean_run_env())?;
+        }
+        apply_env_changes(&mut cmd, &mut effective_path, &req.command_line.env)?;
+
+        if let Some(access) = &req.tool_access {
+            if !is_valid_env_var_name(&access.wiring.ticket_var) {
+                return Err(HarnessError::InvalidTicketVar.into());
+            }
+            apply_env_changes(&mut cmd, &mut effective_path, &access.wiring.env)?;
+            if !access.wiring.path_prepend.is_empty() {
+                let mut combined = access.wiring.path_prepend.clone();
+                if let Some(existing) = effective_path.as_deref() {
+                    combined.extend(std::env::split_paths(existing));
+                }
+                let joined = std::env::join_paths(combined)
+                    .map_err(|err| HarnessError::InvalidPathPrepend(err.to_string()))?;
+                cmd.env("PATH", joined);
+            }
+            cmd.env(&access.wiring.ticket_var, access.ticket.expose());
+        }
+
+        stage_scratch_files(&req.scratch_dir, &req.command_line.scratch_files).await?;
         if let Some(parent) = req.log_file.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -406,45 +521,33 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             .await?;
         let shared_log_file = Arc::new(Mutex::new(log_file));
 
-        let (_rendered_prompt, expanded_args) = expand_request_templates(&req);
-
-        let mut cmd = Command::new(&req.cli_bin);
-        cmd.args(&expanded_args)
-            .current_dir(&req.workdir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // Preserve inherited host environment (PATH, HOME, USERPROFILE, SSH_AUTH_SOCK, etc.)
-            // while isolating temp directories and injecting Flow execution metadata.
-            .env("TMPDIR", &req.scratch_dir)
-            .env("TEMP", &req.scratch_dir)
-            .env("TMP", &req.scratch_dir)
-            .env("FLOW_RUN_ID", req.run_id.as_str())
-            .env("FLOW_NODE_ID", req.node_id.as_str())
-            .env("FLOW_ITERATION", req.iteration.to_string());
-
-        for (key, value) in &req.env_overrides {
-            cmd.env(key, value);
-        }
-
         configure_process_group(&mut cmd);
 
         tracing::debug!(
             run_id = %req.run_id,
             node_id = %req.node_id,
             iteration = req.iteration,
-            cli_bin = %req.cli_bin,
+            cli_bin = %program,
             workdir = %req.workdir.display(),
             "spawning headless harness"
         );
 
         let mut child = cmd.spawn().map_err(|source| HarnessError::Spawn {
-            binary: req.cli_bin.clone(),
+            binary: program.clone(),
             source,
         })?;
         let mut guard = ProcessTreeGuard::attach(&child).map_err(HarnessError::ProcessGuard)?;
 
-        let harness = find_harness_by_binary(self.registry.as_ref(), &req.cli_bin);
+        let stdin_task = child
+            .stdin
+            .take()
+            .zip(stdin_payload)
+            .map(|(mut stdin_pipe, payload)| {
+                tokio::spawn(async move {
+                    let _ = stdin_pipe.write_all(payload.as_bytes()).await;
+                    let _ = stdin_pipe.shutdown().await;
+                })
+            });
 
         let stdout_task = child.stdout.take().map(|stdout| {
             tokio::spawn(drain_stream(
@@ -472,6 +575,10 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             biased;
             () = cancel.cancelled() => {
                 terminate_process_tree(&mut child, &mut guard, self.grace_period_ms).await;
+                if let Some(task) = stdin_task {
+                    task.abort();
+                    let _ = task.await;
+                }
                 if let Some(task) = stdout_task {
                     task.abort();
                     let _ = task.await;
@@ -487,6 +594,10 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
                 wait_res?
             }
         };
+
+        if let Some(task) = stdin_task {
+            task.abort();
+        }
 
         let stdout_acc = match stdout_task {
             Some(task) => task
@@ -506,7 +617,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             tracing::warn!(
                 run_id = %req.run_id,
                 node_id = %req.node_id,
-                cli_bin = %req.cli_bin,
+                cli_bin = %program,
                 unknown_event_count = summary.unknown_event_count,
                 "{report}"
             );
@@ -543,45 +654,51 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flow_contracts::{PortId, RunId};
+    use flow_contracts::{HarnessCommandLine, RunId};
+
+    #[tokio::test]
+    async fn validates_scratch_relative_paths_and_rejects_surrounding_spaces()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            validate_scratch_relative_path("mcp/config.json").ok(),
+            Some(PathBuf::from("mcp").join("config.json"))
+        );
+        assert_eq!(
+            validate_scratch_relative_path("./run.txt").ok(),
+            Some(PathBuf::from("run.txt"))
+        );
+        for invalid in [
+            "", "   ", " cfg/run.txt", "cfg/run.txt ", " cfg/run.txt ", "\tcfg/run.txt", ".",
+            "../escape.json", "nested/../../escape.json", "nested\\..\\escape.json", "a\0b",
+            "/etc/passwd", "\\Windows\\System32", "C:\\escape.txt",
+        ] {
+            assert!(validate_scratch_relative_path(invalid).is_err(), "accepted '{invalid}'");
+        }
+
+        let tmp = tempfile::TempDir::new()?;
+        let (scratch, outside) = (tmp.path().join("scratch"), tmp.path().join("outside"));
+        std::fs::create_dir_all(&scratch)?;
+        std::fs::create_dir_all(&outside)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, scratch.join("cfg"))?;
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&outside, scratch.join("cfg"))?;
+        let via_symlink = [ScratchFile {
+            relative_path: "cfg/run.txt".to_owned(),
+            contents: "must-not-write".to_owned(),
+        }];
+        let res = stage_scratch_files(&scratch, &via_symlink).await;
+        assert!(matches!(res, Err(ContractError::InvalidInput(_))));
+        assert!(!outside.join("run.txt").exists());
+        Ok(())
+    }
 
     #[test]
-    fn expands_prompt_and_args_templates_with_text_inputs() {
-        let mut inputs = BTreeMap::new();
-        inputs.insert(PortId::from("prompt"), FlowValue::Text("Fix auth".to_owned()));
-        inputs.insert(PortId::from("topic"), FlowValue::Text("JWT".to_owned()));
-
-        let req = HarnessRequest {
-            run_id: RunId::from("run-1"),
-            node_id: NodeId::from("coder"),
-            iteration: 2,
-            cli_bin: "fake-harness".to_owned(),
-            args_template: vec![
-                "--prompt".to_owned(),
-                "{{prompt}}".to_owned(),
-                "--edit".to_owned(),
-                "notes-{{node_id}}-{{iteration}}.txt".to_owned(),
-            ],
-            prompt_template: "Task: {{prompt}} about {{topic}} (iter {{iteration}})".to_owned(),
-            output_globs: Vec::new(),
-            workdir: PathBuf::from("/tmp/work"),
-            scratch_dir: PathBuf::from("/tmp/scratch"),
-            log_file: PathBuf::from("/tmp/run.log"),
-            inputs,
-            env_overrides: BTreeMap::new(),
-        };
-
-        let (prompt, args) = expand_request_templates(&req);
-        assert_eq!(prompt, "Task: Fix auth about JWT (iter 2)");
-        assert_eq!(
-            args,
-            vec![
-                "--prompt",
-                "Task: Fix auth about JWT (iter 2)",
-                "--edit",
-                "notes-coder-2.txt",
-            ]
-        );
+    fn refuses_empty_tool_access_ticket_var() {
+        assert!(is_valid_env_var_name("PROMETHEON_RUN_TICKET"));
+        for bad_var in ["", "   ", " BAD_TICKET ", "BAD=VAR", "BAD\0VAR"] {
+            assert!(!is_valid_env_var_name(bad_var), "accepted '{bad_var}'");
+        }
     }
 
     #[tokio::test]
@@ -619,20 +736,22 @@ mod tests {
             run_id: RunId::from("run-fnd11"),
             node_id: NodeId::from("opencode-worker"),
             iteration: 1,
-            cli_bin: shim_path.to_string_lossy().into_owned(),
-            args_template: vec![
-                "--stream-fixture".to_owned(),
-                stream_fixture.to_string_lossy().into_owned(),
-                "--unknown-event".to_owned(),
-                "trace_alpha".to_owned(),
-            ],
-            prompt_template: String::new(),
+            command_line: HarnessCommandLine {
+                program: shim_path.to_string_lossy().into_owned(),
+                args: vec![
+                    "--stream-fixture".to_owned(),
+                    stream_fixture.to_string_lossy().into_owned(),
+                    "--unknown-event".to_owned(),
+                    "trace_alpha".to_owned(),
+                ],
+                ..HarnessCommandLine::default()
+            },
             output_globs: Vec::new(),
             workdir,
             scratch_dir,
             log_file: log_file.clone(),
             inputs: BTreeMap::new(),
-            env_overrides: BTreeMap::new(),
+            tool_access: None,
         };
 
         let (log_tx, mut log_rx) = mpsc::channel::<RawLogChunk>(64);

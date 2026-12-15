@@ -105,9 +105,9 @@ describe('OOP CLI harness classes & config serializer', () => {
     expect(nanoRes.stdout).toContain('Nano Banana');
   });
 
-  it('creates 14 starter agents and differentiates CliHarnessClass vs ConfigFile documents', () => {
+  it('creates 15 starter agents and differentiates CliHarnessClass vs ConfigFile documents', () => {
     const agents = createStarterAgents(1_700_000_000_000);
-    expect(agents).toHaveLength(14);
+    expect(agents).toHaveLength(15);
 
     const rawCliAgents = agents.filter(
       (a) => a.ui_meta?.backing_kind === 'CliHarnessClass',
@@ -115,7 +115,7 @@ describe('OOP CLI harness classes & config serializer', () => {
     const configAgents = agents.filter(
       (a) => a.ui_meta?.backing_kind === 'ConfigFile',
     );
-    expect(rawCliAgents).toHaveLength(5);
+    expect(rawCliAgents).toHaveLength(6);
     expect(configAgents).toHaveLength(9);
 
     for (const rawAgent of rawCliAgents) {
@@ -390,7 +390,7 @@ describe('HarnessConfigApiClient wire parsing', () => {
 
     const client = createHarnessConfigApiClient('http://127.0.0.1:4321/');
     expect(await client.listHarnesses()).toHaveLength(6);
-    expect(await client.seedDefaultAgents()).toHaveLength(14);
+    expect(await client.seedDefaultAgents()).toHaveLength(15);
     expect((await client.getAgentConfigFile(architect.id)).backing_kind).toBe(
       'ConfigFile',
     );
