@@ -18,13 +18,14 @@ use axum::{
 };
 use flow_contracts::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
-    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ContractError,
-    ExecuteHarnessCommandRequest, ExecuteHarnessCommandResponse, FieldValidationError,
-    FlowConfigFile, FlowEngineBackend, FlowGraph, HarnessClassDescriptor, HarnessRegistry,
-    OutputContract, now_utc_ms,
+    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, FieldValidationError, FlowConfigFile,
+    FlowEngineBackend, FlowGraph, HarnessClassDescriptor, HarnessCommandReport, HarnessId,
+    HarnessRegistry, OutputContract, RunHarnessCommandRequest, now_utc_ms,
 };
 use flow_engine::TurnRoundFlowEngine;
-use flow_harnesses::{execute_harness_command, known_harness_ids};
+use flow_harnesses::{
+    DEFAULT_COMMAND_TIMEOUT, RunHarnessCommandError, known_harness_ids, run_harness_command,
+};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
@@ -752,11 +753,14 @@ pub fn preconfigured_flow_graph_templates() -> Vec<FlowGraph> {
 pub fn harness_templates_router() -> Router<AppState> {
     Router::new()
         .route("/harnesses", get(list_harnesses))
+        .route(
+            "/harnesses/{harness_id}/commands",
+            post(run_harness_command_handler),
+        )
         .route("/agents/seed-defaults", post(seed_default_agents))
         .route("/agents/import", post(import_agent_config))
         .route("/agents/{id}/export", get(export_agent_config))
         .route("/agents/{id}/config-file", get(get_agent_config_file))
-        .route("/agents/{id}/commands", post(execute_agent_command))
 }
 
 async fn list_harnesses(State(state): State<AppState>) -> Json<Vec<HarnessClassDescriptor>> {
@@ -912,87 +916,59 @@ async fn get_agent_config_file(
     Ok(Json(doc))
 }
 
-async fn execute_agent_command(
+async fn run_harness_command_handler(
     State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    Json(req): Json<ExecuteHarnessCommandRequest>,
-) -> Result<Json<ExecuteHarnessCommandResponse>, Spec002ApiError> {
-    let agent_id = AgentId::new(id);
-    let Some(agent) = state.db.get_agent(&agent_id).await? else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Agent '{agent_id}' not found"
-        )));
-    };
-
-    let AgentRuntimeConfig::CliHarness { provider, .. } = agent.runtime else {
-        return Err(Spec002ApiError::unprocessable(
-            "CustomProgram agents do not support CLI harness slash commands",
-            vec![FieldValidationError {
-                field: "runtime".to_owned(),
-                code: "unsupported_runtime_kind".to_owned(),
-                message: "Only CliHarness agents support personalized slash commands".to_owned(),
-            }],
-        ));
-    };
-
-    let Some(backend) = state.harness_registry.get(&provider) else {
-        let message = format!(
-            "Unknown harness '{}' (known harnesses: {})",
-            provider,
-            known_harness_ids(state.harness_registry.as_ref()).join(", ")
-        );
-        return Err(Spec002ApiError::unprocessable(
-            message.clone(),
-            vec![FieldValidationError {
-                field: "runtime.provider".to_owned(),
-                code: "unknown_harness".to_owned(),
-                message,
-            }],
-        ));
-    };
-    let commands = state
-        .harness_registry
-        .descriptor(&provider)
-        .map(|d| d.commands)
-        .unwrap_or_default();
+    AxumPath(raw_harness_id): AxumPath<String>,
+    Json(req): Json<RunHarnessCommandRequest>,
+) -> Result<Json<HarnessCommandReport>, Spec002ApiError> {
+    let harness_id = HarnessId::new(raw_harness_id);
     let detected = state.provider_detector.detect_providers(false).await;
     let resolved_path = detected
         .into_iter()
-        .find(|item| item.id == provider && item.installed)
+        .find(|item| item.id == harness_id && item.installed)
         .and_then(|item| item.resolved_path);
 
-    let response = execute_harness_command(
-        backend.as_ref(),
-        &commands,
-        &agent.id,
+    let report = run_harness_command(
+        state.harness_registry.as_ref(),
+        &harness_id,
         &req.command,
-        req.extra_args.as_deref(),
         resolved_path.as_deref(),
+        DEFAULT_COMMAND_TIMEOUT,
     )
     .await
-    .map_err(|err| match err {
-        ContractError::InvalidInput(message) => Spec002ApiError::unprocessable(
-            message.clone(),
-            vec![FieldValidationError {
-                field: "command".to_owned(),
-                code: "unsupported_command".to_owned(),
-                message,
-            }],
-        ),
-        ContractError::Io(io_err) => {
-            Spec002ApiError::internal(format!("Harness command I/O failure: {io_err}"))
-        }
-        ContractError::Git(msg)
-        | ContractError::Cas(msg)
-        | ContractError::Harness(msg)
-        | ContractError::Database(msg)
-        | ContractError::Other(msg) => Spec002ApiError::internal(msg),
-        ContractError::Cancelled => {
-            Spec002ApiError::internal("Harness command execution was cancelled")
+    .map_err(|err| {
+        let message = err.to_string();
+        match err {
+            RunHarnessCommandError::UnknownHarness { .. } => Spec002ApiError::not_found(message),
+            RunHarnessCommandError::UnlistedCommand { .. } => Spec002ApiError::unprocessable(
+                message.clone(),
+                vec![FieldValidationError {
+                    field: "command".to_owned(),
+                    code: "unlisted_command".to_owned(),
+                    message,
+                }],
+            ),
+            RunHarnessCommandError::InteractiveOnly { .. } => Spec002ApiError::unprocessable(
+                message.clone(),
+                vec![FieldValidationError {
+                    field: "command".to_owned(),
+                    code: "interactive_only".to_owned(),
+                    message,
+                }],
+            ),
+            RunHarnessCommandError::NotInstalled { .. } => Spec002ApiError::unprocessable(
+                message.clone(),
+                vec![FieldValidationError {
+                    field: "harness_id".to_owned(),
+                    code: "harness_not_installed".to_owned(),
+                    message,
+                }],
+            ),
+            RunHarnessCommandError::Execution(_) => Spec002ApiError::internal(message),
         }
     })?;
 
-    Ok(Json(response))
+    Ok(Json(report))
 }
 
 #[cfg(test)]

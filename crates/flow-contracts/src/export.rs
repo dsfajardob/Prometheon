@@ -18,8 +18,7 @@ use crate::{
     CreateSessionTurnInput, CutRunReason, DataPredicate, DeliverRequest, DeliveryId,
     DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DetectedProvider, DiffFileStat,
     DiffFileStatus, DiffSummary, DisabledNodeRef, EdgeInteraction, EdgeKind, EffortId,
-    EnvChanges, EventFilter, EventPayload, ExecuteHarnessCommandRequest,
-    ExecuteHarnessCommandResponse, ExecutionContext, FieldValidationError, FindingSeverity,
+    EnvChanges, EventFilter, EventPayload, ExecutionContext, FieldValidationError, FindingSeverity,
     FlowAgentBindingDef, FlowConfigFile, FlowConfigFileDocument, FlowConnectionDef, FlowEdge,
     FlowEndpointNodeDef, FlowGateRole, FlowGraph, FlowGraphUiMeta, FlowId, FlowInputBindingDef,
     FlowInputMediaKind, FlowLoopBindingDef, FlowNode, FlowNodeUiMeta, FlowRoleSlot, FlowRoundDef,
@@ -38,8 +37,9 @@ use crate::{
     PortSpec, Project, ProjectAgentOverride, ProjectFlowBinding, ProjectFlowView, ProjectId,
     ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
     ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus, ReportFact,
-    ReportMeter, ReportTone, ResolvedAgent, RunDetailsResponse, RunEvent, RunId,
-    RunSingleAgentFlowRequest, RunStatus, RunSummary, ScratchFile, Session, SessionAssetRecord,
+    ReportMeter, ReportTone, ResolvedAgent, RunDetailsResponse, RunEvent,
+    RunHarnessCommandRequest, RunId, RunSingleAgentFlowRequest, RunStatus, RunSummary, ScratchFile,
+    Session, SessionAssetRecord,
     SessionBranch, SessionCard, SessionCommand, SessionEvent, SessionId, SessionStatus,
     SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
     SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecId, StartRunResponse,
@@ -253,8 +253,7 @@ pub fn collect_types() -> Types {
         .register::<AgentToolResult>()
         .register::<ToolCaller>()
         .register::<ToolEndpoint>()
-        .register::<ExecuteHarnessCommandRequest>()
-        .register::<ExecuteHarnessCommandResponse>()
+        .register::<RunHarnessCommandRequest>()
         .register::<AgentConfigFile>()
         .register::<AgentConfigFileDocument>()
         .register::<EdgeInteraction>()

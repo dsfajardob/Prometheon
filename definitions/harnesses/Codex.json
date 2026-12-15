@@ -4,6 +4,7 @@
   "harness_class": "CodexHarness",
   "display_name": "Codex",
   "binary_name": "codex",
+  "checked_versions": "0.177.1",
   "default_model": "gpt-5.4",
   "sort_index": 20,
   "commands": [

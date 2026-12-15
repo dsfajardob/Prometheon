@@ -12,13 +12,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use async_trait::async_trait;
 use flow_contracts::{
-    AgentId, CliHarnessBackend, ContractError, ContractResult, EffortId, EnvChanges,
-    ExecuteHarnessCommandResponse, FlowValue, HarnessAdapter, HarnessCapabilities,
-    HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry, HarnessRequest, LogStream,
-    NodeId, PortId, QuotaStatus, RawLogChunk, RunId, RunTicket, ScratchFile, TokenUsage,
-    ToolWiring, traits::ToolAccess,
+    CliHarnessBackend, ContractError, EffortId, EnvChanges, FlowValue, HarnessAdapter,
+    HarnessCapabilities, HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry,
+    HarnessRequest, LogStream, NodeId, PortId, QuotaStatus, RawLogChunk, RunId, RunTicket,
+    ScratchFile, TokenUsage, ToolWiring, traits::ToolAccess,
 };
 use flow_harnesses::{
     CoalescedLogFrame, HeadlessHarnessAdapter, LOG_COALESCE_INTERVAL_MS, is_process_alive,
@@ -436,7 +434,6 @@ async fn e2e_cancellation_escalates_to_sigkill_when_sigterm_is_ignored()
 
 struct TestCleanEnvHarness;
 
-#[async_trait]
 impl CliHarnessBackend for TestCleanEnvHarness {
     fn harness_id(&self) -> HarnessId {
         HarnessId::new("TestCli")
@@ -462,15 +459,6 @@ impl CliHarnessBackend for TestCleanEnvHarness {
         _caps: &[String],
     ) -> Vec<String> {
         Vec::new()
-    }
-    async fn execute_personalized_command(
-        &self,
-        _agent: &AgentId,
-        _cmd: &str,
-        _args: Option<&str>,
-        _bin: Option<&Path>,
-    ) -> ContractResult<ExecuteHarnessCommandResponse> {
-        Err(ContractError::InvalidInput("unused".to_owned()))
     }
     fn clean_run_env(&self) -> EnvChanges {
         EnvChanges {

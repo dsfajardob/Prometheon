@@ -10,16 +10,15 @@ use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AgentId, AgentInvocation, AgentToolCall, AgentToolName, AgentToolResult, AssetHandle,
-    AssetKind, Blake3Hash, CardId, CardWorktree, DeliverRequest, DeliveryOutcome, DeliveryRecord,
-    DetectedProvider, DiffSummary, EffortId, EnvChanges, EventFilter,
-    ExecuteHarnessCommandResponse, FlowConfigFile, FlowGraph, FlowNode, FlowValue, GitIdentity,
-    GitSnapshot, HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec,
-    HarnessDescriptor, HarnessId, HarnessReportSection, HarnessStreamEvent, LoginState,
-    MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind, OutputCheckContext,
-    OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent, RunId, RunTicket,
-    SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource, TakeBackOutcome,
-    TokenUsage, ToolCaller, ToolEndpoint, ToolWiring, WorkspacePaths,
+    AgentInvocation, AgentToolCall, AgentToolName, AgentToolResult, AssetHandle, AssetKind,
+    Blake3Hash, CardId, CardWorktree, DeliverRequest, DeliveryOutcome, DeliveryRecord,
+    DetectedProvider, DiffSummary, EffortId, EnvChanges, EventFilter, FlowConfigFile, FlowGraph,
+    FlowNode, FlowValue, GitIdentity, GitSnapshot, HarnessCapabilities, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessId, HarnessReportSection,
+    HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
+    OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent,
+    RunId, RunTicket, SessionBranch, SessionCommand, SessionId, StoredEvent, StreamSource,
+    TakeBackOutcome, TokenUsage, ToolCaller, ToolEndpoint, ToolWiring, WorkspacePaths,
 };
 
 #[derive(Debug, Error)]
@@ -396,7 +395,6 @@ pub trait CliProviderDetector: Send + Sync {
 /// Unified backend interface implemented by each concrete CLI harness class
 /// (`AntigravityHarness`, `ClaudeCodeHarness`, `CodexHarness`, `PiHarness`,
 /// `OpenCodeHarness`, `HermesHarness`) and referenced by declarative agent config files.
-#[async_trait]
 pub trait CliHarnessBackend: Send + Sync {
     /// The open id of this harness. Agent definitions name it and the registry is keyed by it.
     fn harness_id(&self) -> HarnessId;
@@ -417,14 +415,6 @@ pub trait CliHarnessBackend: Send + Sync {
         rendered_main_prompt: &str,
         capabilities: &[String],
     ) -> Vec<String>;
-
-    async fn execute_personalized_command(
-        &self,
-        agent_id: &AgentId,
-        command: &str,
-        extra_args: Option<&str>,
-        resolved_binary: Option<&Path>,
-    ) -> ContractResult<ExecuteHarnessCommandResponse>;
 
     // ── The harness contract of IMPLEMENTATION_PLAN.md §2.3 ──────────────────────────────
     // Each method has a default so a harness class can adopt them one at a time.
@@ -464,13 +454,14 @@ pub trait CliHarnessBackend: Send + Sync {
 
     /// Pure. The command line that runs one personalized command for real, or `None` when the
     /// command cannot run outside the CLI's interactive session. `spec` comes from the harness
-    /// definition file; `extra_args` come from the user and stay discrete arguments.
+    /// definition file. `extra_args` stay discrete arguments; the runner passes none today,
+    /// because no command definition declares which arguments it accepts (D-047).
     fn command_invocation(
         &self,
         spec: &HarnessCommandSpec,
         extra_args: &[String],
     ) -> Option<HarnessCommandLine> {
-        let args = spec.args.as_ref().filter(|_| spec.supports_inline_run)?;
+        let args = spec.args.as_ref()?;
         Some(HarnessCommandLine {
             program: self.binary_name().to_owned(),
             args: args.iter().chain(extra_args).cloned().collect(),

@@ -1,6 +1,7 @@
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, HarnessCommandLine, HarnessId, HarnessStreamEvent,
-    StreamSource, UsageScope,
+    AgentInvocation, CliHarnessBackend, HarnessCommandLine, HarnessCommandOutput,
+    HarnessCommandSpec, HarnessId, HarnessReportSection, HarnessStreamEvent, ReportMeter,
+    ReportTone, StreamSource, UsageScope,
 };
 use serde_json::{Map, Value};
 
@@ -62,7 +63,173 @@ impl_cli_harness_backend! {
         fn parse_stream_line(&self, line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
             parse_structured_or_text_line(line, source, parse_antigravity_json)
         }
+
+        fn output_parsers(&self) -> &'static [&'static str] {
+            &["usage"]
+        }
+
+        fn parse_command_output(
+            &self,
+            spec: &HarnessCommandSpec,
+            output: &HarnessCommandOutput,
+        ) -> Vec<HarnessReportSection> {
+            if output.timed_out
+                || output.exit_code.is_some_and(|code| code != 0)
+                || spec.output_parser.as_deref() != Some("usage")
+            {
+                return Vec::new();
+            }
+            parse_antigravity_usage(&output.stdout)
+        }
     }
+}
+
+fn parse_antigravity_usage(stdout: &str) -> Vec<HarnessReportSection> {
+    let mut meters = Vec::new();
+    for line in stdout.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Some(meter) = parse_usage_meter_line(line) else {
+            return Vec::new();
+        };
+        meters.push(meter);
+    }
+    if meters.is_empty() {
+        Vec::new()
+    } else {
+        vec![HarnessReportSection::Meters {
+            title: "Usage".to_owned(),
+            meters,
+        }]
+    }
+}
+
+fn strip_ascii_case_suffix<'a>(value: &'a str, suffix: &str) -> Option<&'a str> {
+    let split_at = value.len().checked_sub(suffix.len())?;
+    let (head, tail) = value.split_at(split_at);
+    tail.eq_ignore_ascii_case(suffix).then_some(head)
+}
+
+fn parse_usage_meter_line(line: &str) -> Option<ReportMeter> {
+    let cols: Vec<&str> = line.split('\t').collect();
+    if cols.len() != 3 && cols.len() != 4 {
+        return None;
+    }
+    let group = cols.first()?.trim();
+    let window = cols.get(1)?.trim();
+    if group.is_empty() || window.is_empty() {
+        return None;
+    }
+    let pct_num: u8 = cols.get(2)?.trim().strip_suffix('%')?.parse().ok()?;
+    if pct_num > 100 {
+        return None;
+    }
+
+    let (label, used_percent, base_note) =
+        if let Some(window_base) = strip_ascii_case_suffix(window, " Remaining") {
+            (
+                format!("{group} · {}", window_base.trim()),
+                100_u8.saturating_sub(pct_num),
+                Some(format!("{pct_num}% remaining")),
+            )
+        } else {
+            (format!("{group} · {window}"), pct_num, None)
+        };
+
+    let reset_raw = cols.get(3).map(|s| s.trim()).unwrap_or("");
+    let (resets_at_utc_ms, note) = if reset_raw.is_empty() {
+        (None, base_note)
+    } else if let Some(ms) = parse_rfc3339_utc_ms(reset_raw) {
+        (Some(ms), base_note)
+    } else {
+        let combined = match base_note {
+            Some(prefix) => format!("{prefix} · {reset_raw}"),
+            None => reset_raw.to_owned(),
+        };
+        (None, Some(combined))
+    };
+
+    let tone = if used_percent >= 95 {
+        ReportTone::Critical
+    } else if used_percent >= 85 {
+        ReportTone::Warning
+    } else {
+        ReportTone::Good
+    };
+
+    Some(ReportMeter {
+        label,
+        used_percent,
+        resets_at_utc_ms,
+        note,
+        tone,
+    })
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn parse_rfc3339_utc_ms(raw: &str) -> Option<i64> {
+    let body = raw
+        .strip_suffix('Z')
+        .or_else(|| raw.strip_suffix('z'))?;
+    let (date_part, time_part) = body.split_once('T').or_else(|| body.split_once('t'))?;
+
+    let mut date_it = date_part.splitn(3, '-');
+    let year: i64 = date_it.next()?.parse().ok()?;
+    let month: u32 = date_it.next()?.parse().ok()?;
+    let day: u32 = date_it.next()?.parse().ok()?;
+    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
+        return None;
+    }
+
+    let (hms_part, frac_ms) = match time_part.split_once('.') {
+        Some((hms, frac)) => {
+            if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let padded = format!("{frac:0<3}");
+            let ms: i64 = padded.get(..3)?.parse().ok()?;
+            (hms, ms)
+        }
+        None => (time_part, 0),
+    };
+
+    let mut time_it = hms_part.splitn(3, ':');
+    let hour: u32 = time_it.next()?.parse().ok()?;
+    let minute: u32 = time_it.next()?.parse().ok()?;
+    let second: u32 = time_it.next()?.parse().ok()?;
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+
+    let days = days_from_civil(year, month, day);
+    let total_secs = days
+        .checked_mul(86_400)?
+        .checked_add(i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second))?;
+    total_secs.checked_mul(1_000)?.checked_add(frac_ms)
 }
 
 fn parse_antigravity_json(

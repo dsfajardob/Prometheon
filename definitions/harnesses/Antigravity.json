@@ -4,7 +4,7 @@
   "harness_class": "AntigravityHarness",
   "display_name": "Antigravity",
   "binary_name": "agy",
-  "checked_versions": "1.5.30",
+  "checked_versions": "1.5.31",
   "default_model": "gemini-4-carbon",
   "sort_index": 30,
   "commands": [
@@ -17,7 +17,8 @@
       "command": "/usage",
       "label": "Usage & Rolling Windows",
       "description": "Show 5h and weekly token/quota usage windows",
-      "args": ["usage"]
+      "args": ["usage"],
+      "output_parser": "usage"
     },
     {
       "command": "/nano-banana",

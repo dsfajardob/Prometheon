@@ -27,7 +27,6 @@ pub fn harness_commands_to_specs(
                 Some(args) => format!("{binary_name} {}", args.join(" ")),
                 None => cmd.command.clone(),
             },
-            supports_inline_run: cmd.args.is_some(),
             args: cmd.args.clone(),
             output_parser: cmd.output_parser.clone(),
         })
@@ -128,6 +127,20 @@ impl DefaultHarnessRegistry {
                             expected_class = class_name,
                             found_class = %def.harness_class,
                             "ignoring harness definition with mismatched harness_class"
+                        );
+                        return false;
+                    }
+                    let supported_parsers = backend.output_parsers();
+                    if let Some(bad_cmd) = def.commands.iter().find(|cmd| {
+                        cmd.output_parser
+                            .as_deref()
+                            .is_some_and(|parser| !supported_parsers.contains(&parser))
+                    }) {
+                        tracing::warn!(
+                            harness_id = %id,
+                            command = %bad_cmd.command,
+                            output_parser = ?bad_cmd.output_parser,
+                            "ignoring harness definition with unsupported output_parser"
                         );
                         return false;
                     }
@@ -332,9 +345,9 @@ mod tests {
             codex_desc.commands[0].cli_args_preview,
             "codex-custom usage --json"
         );
-        assert!(codex_desc.commands[0].supports_inline_run);
+        assert!(codex_desc.commands[0].args.is_some());
         assert_eq!(codex_desc.commands[1].cli_args_preview, "/compact");
-        assert!(!codex_desc.commands[1].supports_inline_run);
+        assert!(codex_desc.commands[1].args.is_none());
         assert_eq!(
             codex_desc.models[0].efforts,
             vec![EffortId::new("low"), EffortId::new("xhigh")]

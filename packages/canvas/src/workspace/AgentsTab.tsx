@@ -8,19 +8,17 @@ import type {
   CreateAgentProfileRequest,
   DetectedProvider,
   EffortId,
-  ExecuteHarnessCommandRequest,
-  ExecuteHarnessCommandResponse,
   HarnessClassDescriptor,
+  HarnessCommandReport,
   HarnessId,
   ProjectId,
+  RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import {
   Spec002ApiError,
   buildAgentConfigFileDocument,
   defaultDefinitionRegistry,
-  formatUnknownHarnessLabel,
-  getHarnessClass,
   listCliHarnessClasses,
   mapApiErrorsToFields,
   useAgentRosterStore,
@@ -671,48 +669,20 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
 
   const handleExecuteHarnessCommand = useMemo<
     | ((
-        agentId: AgentId,
-        req: ExecuteHarnessCommandRequest,
-      ) => Promise<ExecuteHarnessCommandResponse>)
+        harnessId: HarnessId,
+        req: RunHarnessCommandRequest,
+      ) => Promise<HarnessCommandReport>)
     | undefined
   >(() => {
-    if (editorState === null || editorState.mode !== 'edit') {
+    if (harnessClient === undefined) {
       return undefined;
     }
-    const targetAgent = editorState.agent;
-    const provider: HarnessId =
-      targetAgent.runtime.runtime_kind === 'cli_harness'
-        ? targetAgent.runtime.provider
-        : '';
-    return async (
-      agentId: AgentId,
-      req: ExecuteHarnessCommandRequest,
-    ): Promise<ExecuteHarnessCommandResponse> => {
-      if (harnessClient !== undefined) {
-        try {
-          return await harnessClient.executeAgentCommand(agentId, req);
-        } catch {
-          // Fallback to deterministic offline harness execution when daemon is offline.
-        }
-      }
-      const harness = getHarnessClass(provider);
-      if (harness === undefined) {
-        const unknownLabel = formatUnknownHarnessLabel(provider);
-        return {
-          agent_id: agentId,
-          provider,
-          harness_class: unknownLabel,
-          command: req.command,
-          invoked_cli: req.command,
-          live_host_output: false,
-          exit_code: 1,
-          stdout: `${unknownLabel}.`,
-          executed_at_utc_ms: Date.now(),
-        };
-      }
-      return harness.executeOfflineCommand(agentId, req);
-    };
-  }, [editorState, harnessClient]);
+    return (
+      harnessId: HarnessId,
+      req: RunHarnessCommandRequest,
+    ): Promise<HarnessCommandReport> =>
+      harnessClient.runHarnessCommand(harnessId, req);
+  }, [harnessClient]);
 
   const isProjectContext = projectId !== null && projectId.trim().length > 0;
   const effectiveScopeFilter: AgentScopeFilter = isProjectContext
