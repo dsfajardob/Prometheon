@@ -1,14 +1,9 @@
 import { useEffect, useState } from 'react';
-import type { ChangeEvent, FormEvent, ReactElement } from 'react';
-import {
-  ALL_OUTPUT_KINDS,
-  buildAgentOutputContract,
-} from '@prometheon/contracts';
+import type { FormEvent, ReactElement } from 'react';
+import { ALL_OUTPUT_KINDS } from '@prometheon/contracts';
 import type {
-  AgentBackingKind,
   AgentConfigFileDocument,
   AgentProfile,
-  AgentUiMetadata,
   CreateAgentProfileRequest,
   EffortId,
   HarnessCommandReport,
@@ -17,41 +12,24 @@ import type {
   InvocationPreview,
   InvocationPreviewRequest,
   OutputKind,
-  PlanQuotaWindow,
   ProjectId,
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
 import {
   Badge,
-  Button,
   ErrorBanner,
   FieldErrorText,
   NativeSelect,
   PromptTextarea,
 } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
+import { TriangleAlert } from 'lucide-react';
 import {
-  Code2,
-  Plus,
-  ShieldCheck,
-  Terminal,
-  TriangleAlert,
-  X,
-} from 'lucide-react';
-import {
-  buildPreviewAgentConfigJson,
-  findHarnessOverview,
-  formatEffortLabel,
   getAvailableEffortsForProvider,
   getCatalogModelsForProvider,
-  getDefaultProviderBinaryName,
-  getHarnessClassNameForProvider,
   getSupportedEffortsForModel,
-  isRunnableHarnessCommand,
   matchSupportedEffort,
-  parseEffortId,
-  parseHarnessId,
   pickDefaultHarnessModel,
   resolveProviderDisplayName,
 } from './agentHelpers';
@@ -59,22 +37,15 @@ import { joinClassNames } from './classNames';
 import {
   AGENT_PROMPT_VARIABLES,
   COMMAND_PREVIEW_DEBOUNCE_MS,
-  CUSTOM_MODEL_SENTINEL,
-  DEFAULT_TIMEOUT_SECS,
   INITIAL_COMMAND_PREVIEW_STATE,
   KNOWN_INLINE_ERROR_FIELDS,
-  buildRuntimePayload,
   buildSubmissionPayload,
   classifyCommandPreviewError,
   createInitialFormValues,
   getEffectiveModel,
-  parseStrictNonNegInt,
   validateFormValues,
 } from './agentForm/helpers';
-import type {
-  CommandPreviewState,
-  EffectiveCommandPreview,
-} from './agentForm/helpers';
+import type { CommandPreviewState } from './agentForm/helpers';
 import {
   DrawerFooterActions,
   INPUT_BASE_CLASS,
@@ -88,6 +59,8 @@ import type {
 } from './agentForm/shared';
 import { PageHeaderSection } from './agentForm/PageHeaderSection';
 import { IdentitySection } from './agentForm/IdentitySection';
+import { ModelSection } from './agentForm/ModelSection';
+import { CustomSourceSection } from './agentForm/CustomSourceSection';
 
 export { AGENT_PROMPT_VARIABLES } from './agentForm/helpers';
 export type {
@@ -96,25 +69,6 @@ export type {
   AgentScopeChoice,
   AgentVersionSnapshot,
 } from './agentForm/shared';
-
-function formatInvocationPreview(preview: InvocationPreview): string {
-  return [preview.program, ...preview.args]
-    .map((token) =>
-      token.length === 0
-        ? "''"
-        : /[\s"'\\]/.test(token)
-          ? JSON.stringify(token)
-          : token,
-    )
-    .join(' ');
-}
-
-const CUSTOM_FRAMEWORK_OPTIONS: readonly NativeSelectOption[] = [
-  { value: 'Python', label: 'Python' },
-  { value: 'LangGraph', label: 'LangGraph' },
-  { value: 'ADK', label: 'ADK' },
-  { value: 'CrewAI', label: 'CrewAI' },
-];
 
 export interface AgentProfileFormProps {
   readonly initialAgent?: AgentProfile | null | undefined;
@@ -184,67 +138,6 @@ function getOutputKindDescription(kind: OutputKind): string {
     default:
       return kind satisfies never;
   }
-}
-
-function buildPreviewProfileSnapshot(
-  values: AgentFormValues,
-  initialAgent: AgentProfile | null | undefined,
-  effectiveProjectId: ProjectId | null,
-  effectiveEffort: EffortId | null,
-): AgentProfile {
-  const parsedTimeout =
-    parseStrictNonNegInt(values.timeoutSecsText) ?? DEFAULT_TIMEOUT_SECS;
-  const parsedMaxTurns =
-    values.maxTurnsText.trim().length > 0
-      ? parseStrictNonNegInt(values.maxTurnsText)
-      : null;
-  const parsedMaxConsults =
-    values.maxConsultsText.trim().length > 0
-      ? parseStrictNonNegInt(values.maxConsultsText)
-      : null;
-
-  const existingMeta = initialAgent?.ui_meta;
-  const uiMeta: AgentUiMetadata = {
-    category: values.category,
-    archived: values.archived,
-    icon_glyph: values.iconGlyph.trim().length > 0 ? values.iconGlyph : null,
-    icon_color: values.iconColor.trim().length > 0 ? values.iconColor : null,
-    brain_write: values.brainWrite,
-    stop_on_repeat: values.stopOnRepeat,
-    fallback_models: [...values.fallbackModels],
-    fallback_when_judging: values.fallbackWhenJudging,
-    quota_windows: [...values.quotaWindows],
-    ...(existingMeta?.backing_kind !== undefined
-      ? { backing_kind: existingMeta.backing_kind }
-      : {}),
-    ...(existingMeta?.harness_class !== undefined
-      ? { harness_class: existingMeta.harness_class }
-      : {}),
-    ...(existingMeta?.config_file_path !== undefined
-      ? { config_file_path: existingMeta.config_file_path }
-      : {}),
-    ...(existingMeta?.capabilities !== undefined
-      ? { capabilities: existingMeta.capabilities }
-      : {}),
-  };
-
-  return {
-    id: initialAgent?.id ?? 'agt_preview_draft',
-    project_id: effectiveProjectId,
-    name: values.name.trim() || 'Draft Agent',
-    role: values.role.trim() || 'Configured Agent',
-    avatar_cas_hash: values.avatarCasHash,
-    runtime: buildRuntimePayload(values, effectiveEffort),
-    output_contract: buildAgentOutputContract(values),
-    budgets: {
-      timeout_secs: parsedTimeout,
-      max_turns: parsedMaxTurns,
-      max_consults: parsedMaxConsults,
-    },
-    ui_meta: uiMeta,
-    created_at_utc_ms: initialAgent?.created_at_utc_ms ?? 0,
-    updated_at_utc_ms: initialAgent?.updated_at_utc_ms ?? 0,
-  };
 }
 
 export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
@@ -437,48 +330,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     }
   }
 
-  const providerOptions: readonly NativeSelectOption[] = harnesses.map(
-    (entry) => {
-      const name =
-        entry.descriptor.display_name.trim().length > 0
-          ? entry.descriptor.display_name
-          : entry.descriptor.harness_id;
-      const version = entry.detection.version?.trim() ?? '';
-      return {
-        value: entry.descriptor.harness_id,
-        label: entry.detection.installed
-          ? version.length > 0
-            ? `${name} (${version})`
-            : name
-          : `${name} (Not installed)`,
-        disabled: !entry.detection.installed,
-      };
-    },
-  );
-
-  const catalogModels =
-    values.provider !== ''
-      ? getCatalogModelsForProvider(harnesses, values.provider)
-      : [];
-
-  const modelOptions: readonly NativeSelectOption[] = [
-    ...catalogModels.map((model) => ({
-      value: model.id,
-      label:
-        model.label.trim() === model.id
-          ? model.id
-          : `${model.label} (${model.id})`,
-    })),
-    {
-      value: CUSTOM_MODEL_SENTINEL,
-      label: 'Custom model...',
-    },
-  ];
-
-  const modelSelectValue = values.isCustomModel
-    ? CUSTOM_MODEL_SENTINEL
-    : values.catalogModelId;
-
   const effectiveModel = getEffectiveModel(values);
   const catalogSupportedEfforts =
     values.provider !== ''
@@ -498,25 +349,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     values.effort,
   );
 
-  const effortOptions: readonly NativeSelectOption[] =
-    effortNotSupportedByCatalog
-      ? [{ value: '', label: 'None' }]
-      : catalogSupportedEfforts !== null
-        ? [
-            { value: '', label: 'Default' },
-            ...catalogSupportedEfforts.map((level) => ({
-              value: level,
-              label: formatEffortLabel(level),
-            })),
-          ]
-        : [
-            { value: '', label: 'Default' },
-            ...customModelEfforts.map((level) => ({
-              value: level,
-              label: formatEffortLabel(level),
-            })),
-          ];
-
   const resolvedEffortValue: EffortId | null = effortNotSupportedByCatalog
     ? null
     : catalogSupportedEfforts !== null
@@ -524,124 +356,12 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       : matchSupportedEffort(customModelEfforts, values.effort) ??
         values.effort;
 
-  const effortHint = effortNotSupportedByCatalog
-    ? 'Not supported by this model'
-    : catalogSupportedEfforts !== null
-      ? `Supported levels: ${catalogSupportedEfforts.join(', ')}.`
-      : customModelEfforts.length > 0
-        ? `Custom model — available levels: ${customModelEfforts.join(', ')}.`
-        : 'Custom model — uses CLI default effort.';
-
   const outputKindOptions: readonly NativeSelectOption[] = ALL_OUTPUT_KINDS.map(
     (kind) => ({
       value: kind,
       label: kind,
     }),
   );
-
-  function handleProviderChange(raw: string): void {
-    const nextProvider = parseHarnessId(raw);
-    const nextHarness =
-      nextProvider !== ''
-        ? findHarnessOverview(harnesses, nextProvider)
-        : undefined;
-    const firstModel =
-      nextHarness !== undefined
-        ? pickDefaultHarnessModel(nextHarness.descriptor)
-        : undefined;
-
-    setValues((prev) => {
-      let nextEffort = prev.effort;
-      if (firstModel !== undefined) {
-        nextEffort =
-          firstModel.efforts.length === 0
-            ? null
-            : matchSupportedEffort(firstModel.efforts, nextEffort);
-      }
-
-      return {
-        ...prev,
-        provider: nextProvider,
-        isCustomModel: firstModel === undefined,
-        catalogModelId: firstModel !== undefined ? firstModel.id : '',
-        customModel: firstModel !== undefined ? '' : prev.customModel,
-        effort: nextEffort,
-      };
-    });
-    setHarnessCommandOutput(null);
-    setHarnessCommandError(null);
-    setCommandPreviewState((prev) =>
-      prev.error !== null ? { preview: prev.preview, error: null } : prev,
-    );
-    clearLocalErrors(['runtime.provider', 'runtime.model', 'runtime.effort']);
-  }
-
-  function handleModelSelectChange(raw: string): void {
-    if (raw === CUSTOM_MODEL_SENTINEL) {
-      setValues((prev) => ({
-        ...prev,
-        isCustomModel: true,
-      }));
-      clearLocalErrors(['runtime.model', 'runtime.effort']);
-      return;
-    }
-
-    setValues((prev) => {
-      const supported =
-        prev.provider !== ''
-          ? getSupportedEffortsForModel(harnesses, prev.provider, raw)
-          : null;
-      let nextEffort = prev.effort;
-      if (supported !== null) {
-        nextEffort =
-          supported.length === 0
-            ? null
-            : matchSupportedEffort(supported, nextEffort);
-      }
-      return {
-        ...prev,
-        isCustomModel: false,
-        catalogModelId: raw,
-        effort: nextEffort,
-      };
-    });
-    clearLocalErrors(['runtime.model', 'runtime.effort']);
-  }
-
-  function handleCustomModelChange(event: ChangeEvent<HTMLInputElement>): void {
-    const nextCustom = event.currentTarget.value;
-    setValues((prev) => {
-      const supported =
-        prev.provider !== ''
-          ? getSupportedEffortsForModel(
-              harnesses,
-              prev.provider,
-              nextCustom,
-            )
-          : null;
-      let nextEffort = prev.effort;
-      if (supported !== null) {
-        nextEffort =
-          supported.length === 0
-            ? null
-            : matchSupportedEffort(supported, nextEffort);
-      }
-      return {
-        ...prev,
-        customModel: nextCustom,
-        effort: nextEffort,
-      };
-    });
-    clearLocalErrors(['runtime.model', 'runtime.effort']);
-  }
-
-  function handleEffortChange(raw: string): void {
-    setValues((prev) => ({
-      ...prev,
-      effort: parseEffortId(raw),
-    }));
-    clearLocalErrors(['runtime.effort']);
-  }
 
   function handleToolToggle(
     toolKey: 'read' | 'edit' | 'shell' | 'web',
@@ -653,29 +373,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
         ...prev.tools,
         [toolKey]: checked,
       },
-    }));
-  }
-
-  function handleAddFallbackModel(modelLabel: string): void {
-    const trimmed = modelLabel.trim();
-    if (trimmed.length === 0) {
-      return;
-    }
-    setValues((prev) => {
-      if (prev.fallbackModels.includes(trimmed)) {
-        return prev;
-      }
-      return {
-        ...prev,
-        fallbackModels: [...prev.fallbackModels, trimmed],
-      };
-    });
-  }
-
-  function handleRemoveFallbackModel(modelLabel: string): void {
-    setValues((prev) => ({
-      ...prev,
-      fallbackModels: prev.fallbackModels.filter((item) => item !== modelLabel),
     }));
   }
 
@@ -772,28 +469,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
   const inputBaseClass = INPUT_BASE_CLASS;
 
-  const providerDisplayName =
-    values.provider !== ''
-      ? resolveProviderDisplayName(harnesses, values.provider)
-      : 'Selected Provider';
-
-  const quotaWindowsToRender: readonly PlanQuotaWindow[] = values.quotaWindows;
-
-  const fallbackSuggestions: readonly {
-    readonly id: string;
-    readonly label: string;
-  }[] = (
-    availableFallbackModels !== undefined
-      ? Array.from(new Set(availableFallbackModels)).map((id) => ({
-          id,
-          label: id,
-        }))
-      : catalogModels.map((model) => ({
-          id: model.id,
-          label: model.label,
-        }))
-  ).filter((candidate) => !values.fallbackModels.includes(candidate.id));
-
   const promptsAreEmpty =
     values.systemPrompt.trim() === '' && values.mainPrompt.trim() === '';
 
@@ -850,46 +525,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     onPreviewHarnessInvocation,
   ]);
 
-  const effectiveCommandPreview: EffectiveCommandPreview =
-    onPreviewHarnessInvocation === undefined || activeProvider === null
-      ? { status: 'offline' }
-      : commandPreviewState.error !== null
-        ? commandPreviewState.error.kind === 'offline'
-          ? { status: 'offline' }
-          : { status: 'error', message: commandPreviewState.error.message }
-        : commandPreviewState.preview !== null
-          ? { status: 'ready', preview: commandPreviewState.preview }
-          : { status: 'loading' };
-
-  const backingKind: AgentBackingKind =
-    configDocument?.backing_kind ??
-    initialAgent?.ui_meta?.backing_kind ??
-    'ConfigFile';
-
-  const selectedHarness =
-    activeProvider !== null
-      ? findHarnessOverview(harnesses, activeProvider)
-      : undefined;
-
-  const resolvedHarnessClass: string | null =
-    activeProvider !== null
-      ? (configDocument?.harness_class ??
-        initialAgent?.ui_meta?.harness_class ??
-        getHarnessClassNameForProvider(activeProvider, harnesses))
-      : null;
-
-  const resolvedBinaryName: string | null =
-    activeProvider !== null
-      ? getDefaultProviderBinaryName(activeProvider, harnesses)
-      : null;
-
-  const resolvedConfigPath: string =
-    configDocument?.file_path ??
-    initialAgent?.ui_meta?.config_file_path ??
-    (isEditing ? `agents/${initialAgent.id}.json` : 'agents/draft-agent.json');
-
-  const personalizedCommands = selectedHarness?.descriptor.commands ?? [];
-
   async function handleRunPersonalizedCommand(command: string): Promise<void> {
     if (
       activeProvider === null ||
@@ -914,25 +549,6 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
       setRunningHarnessCmd(null);
     }
   }
-
-  const previewConfigJson: string =
-    configDocument?.raw_json !== undefined &&
-    configDocument.raw_json.trim().length > 0
-      ? configDocument.raw_json
-      : activeProvider !== null
-        ? buildPreviewAgentConfigJson(
-            buildPreviewProfileSnapshot(
-              {
-                ...values,
-                effort: resolvedEffortValue,
-              },
-              initialAgent,
-              effectiveProjectId,
-              resolvedEffortValue,
-            ),
-            harnesses,
-          )
-        : '';
 
   return (
     <form
@@ -1000,590 +616,51 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
       {/* Runtime / Model Section */}
       {values.agentKind === 'cli_harness' ? (
-        <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold tracking-tight text-foreground">Model</h2>
-            <span className="inline-flex items-center gap-1 text-[11px] text-status-success">
-              <ShieldCheck
-                className="h-3.5 w-3.5 shrink-0"
-                aria-hidden="true"
-              />
-              <span>Zero credentials stored</span>
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <NativeSelect
-              id="agent-provider"
-              name="runtime.provider"
-              label="Provider"
-              required
-              disabled={submitting}
-              value={values.provider}
-              placeholder="Select an installed CLI provider"
-              options={providerOptions}
-              hint="Inherits active host CLI login — no API keys stored."
-              error={providerError}
-              onChange={handleProviderChange}
-            />
-
-            <div className="flex flex-col gap-2">
-              <NativeSelect
-                id="agent-model"
-                name="runtime.model"
-                label="Model"
-                required
-                disabled={submitting || values.provider === ''}
-                value={modelSelectValue}
-                options={modelOptions}
-                error={values.isCustomModel ? undefined : modelError}
-                onChange={handleModelSelectChange}
-              />
-
-              {values.isCustomModel ? (
-                <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="agent-custom-model"
-                    className="text-xs font-medium text-foreground"
-                  >
-                    Custom Model Name
-                  </label>
-                  <input
-                    id="agent-custom-model"
-                    name="runtime.custom_model"
-                    type="text"
-                    required
-                    disabled={submitting}
-                    value={values.customModel}
-                    placeholder="Enter custom model id"
-                    aria-invalid={modelError !== undefined}
-                    {...(modelError !== undefined
-                      ? { 'aria-describedby': 'agent-custom-model-error' }
-                      : {})}
-                    onChange={handleCustomModelChange}
-                    className={joinClassNames(
-                      inputBaseClass,
-                      'font-mono text-xs',
-                      modelError !== undefined
-                        ? 'border-status-error/70 focus:border-status-error focus:ring-status-error/25'
-                        : 'border-input hover:border-border-strong',
-                    )}
-                  />
-                  <FieldErrorText
-                    id="agent-custom-model-error"
-                    message={modelError}
-                  />
-                </div>
-              ) : null}
-            </div>
-
-            <NativeSelect
-              id="agent-effort"
-              name="runtime.effort"
-              label="Effort"
-              disabled={submitting || effortNotSupportedByCatalog}
-              value={resolvedEffortValue ?? ''}
-              options={effortOptions}
-              hint={effortHint}
-              error={effortError}
-              onChange={handleEffortChange}
-            />
-          </div>
-
-          {/* Plan Quota Window Card */}
-          <div
-            data-testid="agent-plan-quota-card"
-            className={
-              quotaWindowsToRender.length > 0
-                ? 'space-y-3 rounded-md bg-muted/50 p-3.5'
-                : 'space-y-1.5'
-            }
-          >
-            <p className="text-xs font-medium text-foreground">
-              {`Plan of ${providerDisplayName}`}
-            </p>
-            {quotaWindowsToRender.length === 0 ? (
-              <p
-                data-testid="agent-plan-quota-empty"
-                className="text-xs text-muted-foreground"
-              >
-                No plan usage reported yet.
-              </p>
-            ) : (
-              <div className="space-y-2.5">
-                {quotaWindowsToRender.map((win, idx) => {
-                  const clamped = Math.max(0, Math.min(100, win.used_percent));
-                  const rounded = Math.round(clamped);
-                  const isCritical = clamped >= 95;
-                  return (
-                    <div
-                      key={`${win.label}-${String(idx)}`}
-                      className="space-y-1"
-                    >
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="text-muted-foreground">
-                          {win.label}
-                        </span>
-                        <span
-                          className={joinClassNames(
-                            'inline-flex items-center gap-1 tabular-nums',
-                            isCritical
-                              ? 'font-medium text-status-error'
-                              : 'text-muted-foreground',
-                          )}
-                        >
-                          <span>{`${String(rounded)}%`}</span>
-                          {isCritical ? (
-                            <TriangleAlert
-                              className="h-3.5 w-3.5 shrink-0 text-status-error"
-                              aria-hidden="true"
-                            />
-                          ) : null}
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
-                        <div
-                          style={{ width: `${String(clamped)}%` }}
-                          className={joinClassNames(
-                            'h-full rounded-full transition-[width] duration-200',
-                            isCritical ? 'bg-status-error' : 'bg-primary/70',
-                          )}
-                        />
-                      </div>
-                      {win.reset_note.trim().length > 0 ? (
-                        <p className="text-[11px] text-muted-foreground">
-                          {win.reset_note}
-                        </p>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* If it runs out fallback selector */}
-          <div data-testid="agent-fallback-section" className="space-y-2.5">
-            <p className="text-xs font-medium text-foreground">If it runs out</p>
-
-            {values.fallbackModels.length === 0 ? (
-              <p className="text-xs text-muted-foreground">
-                Nothing is chosen. When its model cannot be used, the agent stops
-                and goes on when it is back.
-              </p>
-            ) : (
-              <div className="flex flex-wrap gap-1.5">
-                {values.fallbackModels.map((fallbackModel, idx) => (
-                  <span
-                    key={fallbackModel}
-                    data-testid={`agent-fallback-selected-${String(idx)}`}
-                    className="inline-flex items-center gap-1.5 rounded-sm bg-secondary px-2 py-1 text-xs text-secondary-foreground"
-                  >
-                    <span>{fallbackModel}</span>
-                    <button
-                      type="button"
-                      aria-label={`Remove fallback ${fallbackModel}`}
-                      onClick={(): void => {
-                        handleRemoveFallbackModel(fallbackModel);
-                      }}
-                      className="rounded-full text-muted-foreground transition-colors hover:text-foreground"
-                    >
-                      <X className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {fallbackSuggestions.map((candidate) => (
-                <button
-                  key={candidate.id}
-                  type="button"
-                  disabled={submitting}
-                  onClick={(): void => {
-                    handleAddFallbackModel(candidate.id);
-                  }}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-sm px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-                >
-                  <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>{candidate.label}</span>
-                </button>
-              ))}
-
-              <button
-                type="button"
-                disabled={submitting}
-                data-testid="agent-fallback-add-btn"
-                onClick={(): void => {
-                  setIsAddingFallback((prev) => !prev);
-                }}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/10"
-              >
-                <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>Add a model</span>
-              </button>
-            </div>
-
-            {isAddingFallback ? (
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  data-testid="agent-fallback-custom-input"
-                  aria-label="Custom fallback model"
-                  value={customFallbackInput}
-                  onChange={(event): void => {
-                    setCustomFallbackInput(event.currentTarget.value);
-                  }}
-                  placeholder="Enter fallback model id"
-                  className="h-8 min-w-0 flex-1 rounded-md border border-input bg-field px-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  testId="agent-fallback-custom-submit"
-                  disabled={customFallbackInput.trim().length === 0}
-                  onClick={(): void => {
-                    handleAddFallbackModel(customFallbackInput);
-                    setCustomFallbackInput('');
-                    setIsAddingFallback(false);
-                  }}
-                >
-                  Add
-                </Button>
-              </div>
-            ) : null}
-
-            <label
-              htmlFor="agent-fallback-when-judging"
-              className="flex cursor-pointer items-center gap-2 pt-1 text-xs text-foreground"
-            >
-              <input
-                id="agent-fallback-when-judging"
-                type="checkbox"
-                disabled={submitting}
-                checked={values.fallbackWhenJudging}
-                onChange={(event): void => {
-                  const checked = event.currentTarget.checked;
-                  setValues((prev) => ({
-                    ...prev,
-                    fallbackWhenJudging: checked,
-                  }));
-                }}
-                className="h-3.5 w-3.5 accent-primary"
-              />
-              <span className="underline decoration-dotted underline-offset-4">
-                Also when it judges
-              </span>
-              <span className="text-muted-foreground">
-                Otherwise it waits for its own model whenever it gives a verdict
-              </span>
-            </label>
-          </div>
-
-          {/* CLI Harness Class & Personalized Commands Panel */}
-          {activeProvider !== null && resolvedHarnessClass !== null ? (
-            <div
-              data-testid="agent-personalized-commands"
-              className="space-y-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <Terminal
-                    className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <span className="font-mono text-xs font-medium text-foreground">
-                    {`${resolvedHarnessClass} (${resolvedBinaryName ?? ''})`}
-                  </span>
-                  <span
-                    className={joinClassNames(
-                      'inline-flex items-center rounded-sm px-1.5 py-0.5 text-[11px] font-medium leading-4',
-                      backingKind === 'CliHarnessClass'
-                        ? 'bg-status-running/14 text-status-running'
-                        : 'bg-secondary text-secondary-foreground',
-                    )}
-                  >
-                    {backingKind === 'CliHarnessClass'
-                      ? 'Direct CLI Harness Class'
-                      : `Config File -> ${resolvedHarnessClass}`}
-                  </span>
-                  {backingKind !== 'CliHarnessClass' ? (
-                    <span className="font-mono text-[11px] text-muted-foreground">
-                      {resolvedConfigPath}
-                    </span>
-                  ) : null}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    testId="agent-toggle-command-preview"
-                    onClick={(): void => {
-                      if (!isCommandPreviewOpen) {
-                        setCommandPreviewState((prev) =>
-                          prev.error !== null
-                            ? { preview: prev.preview, error: null }
-                            : prev,
-                        );
-                      }
-                      setIsCommandPreviewOpen((prev) => !prev);
-                    }}
-                  >
-                    <Terminal
-                      className="h-3.5 w-3.5 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {isCommandPreviewOpen
-                        ? 'Hide Command Preview'
-                        : 'View Command Preview'}
-                    </span>
-                  </Button>
-                  {backingKind !== 'CliHarnessClass' ? (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      testId="agent-toggle-config-json"
-                      onClick={(): void => {
-                        setIsConfigJsonOpen((prev) => !prev);
-                      }}
-                    >
-                      <Code2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>
-                        {isConfigJsonOpen ? 'Hide Config JSON' : 'View Config JSON'}
-                      </span>
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-
-              {isCommandPreviewOpen ? (
-                <pre
-                  data-testid="agent-invocation-preview"
-                  className={joinClassNames(
-                    'min-h-10 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono text-[11px] leading-relaxed',
-                    effectiveCommandPreview.status === 'ready'
-                      ? 'text-foreground'
-                      : effectiveCommandPreview.status === 'error'
-                        ? 'text-status-error'
-                        : 'text-muted-foreground',
-                  )}
-                >
-                  {effectiveCommandPreview.status === 'ready' ? (
-                    <span data-testid="agent-invocation-preview-command">
-                      {formatInvocationPreview(effectiveCommandPreview.preview)}
-                    </span>
-                  ) : effectiveCommandPreview.status === 'loading' ? (
-                    <span data-testid="agent-invocation-preview-loading">
-                      Loading command preview...
-                    </span>
-                  ) : effectiveCommandPreview.status === 'error' ? (
-                    <span data-testid="agent-invocation-preview-error">
-                      {effectiveCommandPreview.message}
-                    </span>
-                  ) : (
-                    <span data-testid="agent-invocation-preview-offline">
-                      Command preview unavailable while the daemon is offline.
-                    </span>
-                  )}
-                </pre>
-              ) : null}
-
-              {isConfigJsonOpen && previewConfigJson.length > 0 ? (
-                <pre
-                  data-testid="agent-config-json-preview"
-                  className="max-h-64 overflow-auto rounded-md bg-muted p-3 font-mono text-[11px] leading-relaxed text-foreground"
-                >
-                  {previewConfigJson}
-                </pre>
-              ) : null}
-
-              <div className="space-y-1.5">
-                <p className="text-xs font-medium text-muted-foreground">
-                  Personalized commands
-                </p>
-                <div className="space-y-1.5">
-                  {personalizedCommands.map((cmd) => {
-                    const runnable = isRunnableHarnessCommand(cmd);
-                    const isRunningThis = runningHarnessCmd === cmd.command;
-                    return (
-                      <div
-                        key={cmd.command}
-                        data-testid={
-                          runnable ? undefined : `harness-cmd-info-${cmd.command}`
-                        }
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-foreground">
-                              {cmd.command}
-                            </span>
-                            <span className="font-medium text-foreground">
-                              {cmd.label}
-                            </span>
-                            {!runnable ? (
-                              <span className="text-[11px] text-muted-foreground">
-                                Interactive session only
-                              </span>
-                            ) : null}
-                          </div>
-                          <p className="text-[11px] text-muted-foreground">
-                            {cmd.description}
-                          </p>
-                        </div>
-                        {runnable ? (
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            testId={`harness-cmd-${cmd.command}`}
-                            disabled={
-                              runningHarnessCmd !== null ||
-                              onExecuteHarnessCommand === undefined
-                            }
-                            onClick={(): void => {
-                              void handleRunPersonalizedCommand(cmd.command);
-                            }}
-                          >
-                            {isRunningThis ? 'Running...' : 'Run'}
-                          </Button>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {harnessCommandError !== null ? (
-                <div
-                  data-testid="harness-command-output"
-                  className="rounded-md bg-status-error/10 p-2.5 font-mono text-[11px] text-status-error"
-                >
-                  {harnessCommandError}
-                </div>
-              ) : harnessCommandOutput !== null ? (
-                <div
-                  data-testid="harness-command-output"
-                  className="space-y-1.5 rounded-md bg-muted p-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <span className="font-mono text-foreground">
-                      {harnessCommandOutput.invoked}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2 tabular-nums text-muted-foreground">
-                      {harnessCommandOutput.exit_code !== undefined &&
-                      harnessCommandOutput.exit_code !== null ? (
-                        <span
-                          className={
-                            harnessCommandOutput.exit_code === 0
-                              ? 'text-muted-foreground'
-                              : 'text-status-error'
-                          }
-                        >
-                          {`exit ${String(harnessCommandOutput.exit_code)}`}
-                        </span>
-                      ) : !harnessCommandOutput.timed_out ? (
-                        <span className="text-status-error">
-                          ended by signal
-                        </span>
-                      ) : null}
-                      {harnessCommandOutput.timed_out ? (
-                        <span className="text-status-warning">timed out</span>
-                      ) : null}
-                    </div>
-                  </div>
-                  <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-foreground">
-                    {harnessCommandOutput.raw.length > 0
-                      ? harnessCommandOutput.raw
-                      : '(no output)'}
-                  </pre>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-        </section>
+        <ModelSection
+          harnesses={harnesses}
+          values={values}
+          submitting={submitting}
+          initialAgent={initialAgent}
+          effectiveProjectId={effectiveProjectId}
+          activeProvider={activeProvider}
+          catalogSupportedEfforts={catalogSupportedEfforts}
+          effortNotSupportedByCatalog={effortNotSupportedByCatalog}
+          customModelEfforts={customModelEfforts}
+          resolvedEffortValue={resolvedEffortValue}
+          providerError={providerError}
+          modelError={modelError}
+          effortError={effortError}
+          availableFallbackModels={availableFallbackModels}
+          configDocument={configDocument}
+          isAddingFallback={isAddingFallback}
+          customFallbackInput={customFallbackInput}
+          isCommandPreviewOpen={isCommandPreviewOpen}
+          isConfigJsonOpen={isConfigJsonOpen}
+          commandPreviewState={commandPreviewState}
+          hasPreviewCallback={onPreviewHarnessInvocation !== undefined}
+          hasExecuteCommandCallback={onExecuteHarnessCommand !== undefined}
+          runningHarnessCmd={runningHarnessCmd}
+          harnessCommandOutput={harnessCommandOutput}
+          harnessCommandError={harnessCommandError}
+          setValues={setValues}
+          setIsAddingFallback={setIsAddingFallback}
+          setCustomFallbackInput={setCustomFallbackInput}
+          setIsCommandPreviewOpen={setIsCommandPreviewOpen}
+          setIsConfigJsonOpen={setIsConfigJsonOpen}
+          setCommandPreviewState={setCommandPreviewState}
+          setHarnessCommandOutput={setHarnessCommandOutput}
+          setHarnessCommandError={setHarnessCommandError}
+          clearLocalErrors={clearLocalErrors}
+          onRunPersonalizedCommand={handleRunPersonalizedCommand}
+        />
       ) : (
-        <section className="space-y-4">
-          <h2 className="text-sm font-semibold tracking-tight text-foreground">Custom Source Runtime</h2>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="flex flex-col gap-1">
-              <label
-                htmlFor="agent-custom-source-path"
-                className="text-xs font-medium text-foreground"
-              >
-                Source File Path
-              </label>
-              <input
-                id="agent-custom-source-path"
-                name="runtime.source_path"
-                type="text"
-                disabled={submitting}
-                value={values.customSourcePath}
-                placeholder="agents/custom_worker.py"
-                aria-invalid={sourcePathError !== undefined}
-                onChange={(event): void => {
-                  const nextPath = event.currentTarget.value;
-                  setValues((prev) => ({
-                    ...prev,
-                    customSourcePath: nextPath,
-                  }));
-                  clearLocalErrors(['runtime.source_path']);
-                }}
-                className={joinClassNames(
-                  inputBaseClass,
-                  'font-mono text-xs',
-                  sourcePathError !== undefined
-                    ? 'border-status-error/70 focus:border-status-error focus:ring-status-error/25'
-                    : 'border-input hover:border-border-strong',
-                )}
-              />
-              <FieldErrorText
-                id="agent-custom-source-path-error"
-                message={sourcePathError}
-              />
-            </div>
-
-            <NativeSelect
-              id="agent-custom-framework"
-              name="runtime.recognized_framework"
-              label="Recognized Framework"
-              disabled={submitting}
-              value={values.customRecognizedFramework}
-              options={CUSTOM_FRAMEWORK_OPTIONS}
-              onChange={(nextFramework): void => {
-                setValues((prev) => ({
-                  ...prev,
-                  customRecognizedFramework: nextFramework,
-                }));
-              }}
-            />
-          </div>
-
-          <label
-            htmlFor="agent-custom-enabled"
-            className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
-          >
-            <input
-              id="agent-custom-enabled"
-              type="checkbox"
-              disabled={submitting}
-              checked={values.customEnabled}
-              onChange={(event): void => {
-                const checked = event.currentTarget.checked;
-                setValues((prev) => ({ ...prev, customEnabled: checked }));
-              }}
-              className="h-3.5 w-3.5 accent-primary"
-            />
-            <span>I have read this code, enable</span>
-          </label>
-        </section>
+        <CustomSourceSection
+          values={values}
+          submitting={submitting}
+          sourcePathError={sourcePathError}
+          setValues={setValues}
+          clearLocalErrors={clearLocalErrors}
+        />
       )}
 
       {/* Prompts Section */}
