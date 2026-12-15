@@ -46,7 +46,6 @@ import { getPrimaryFolder, sortProjectsByRecency } from './workspace/shared';
 export interface AppSidebarProps {
   readonly savedFlows: readonly FlowSummary[];
   readonly activeFlowId: FlowId;
-  readonly flowNodeCount: number;
   readonly onSelectFlow: (flowId: FlowId) => void;
   readonly onCreateNewFlowForProject: (project: ProjectEntry) => void;
   readonly onApplyProjectRepo: (project: ProjectEntry) => void;
@@ -155,13 +154,6 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
     (state) => state.sidebarCollapsed,
   );
   const projects = useNavigationStore((state) => state.projects);
-  const visibleProjects = useMemo(
-    () =>
-      projects.filter(
-        (project) => !(project.isDefault && project.repoPath.trim() === '.'),
-      ),
-    [projects],
-  );
   const activeProjectId = useNavigationStore((state) => state.activeProjectId);
 
   const workspaceProjects = useProjectStore((state) => state.projects);
@@ -227,11 +219,11 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   const [formError, setFormError] = useState<string | null>(null);
 
   const normalizedQuery =
-    visibleProjects.length > 1 ? searchQuery.trim().toLowerCase() : '';
+    projects.length > 1 ? searchQuery.trim().toLowerCase() : '';
   const filteredProjects =
     normalizedQuery.length === 0
-      ? visibleProjects
-      : visibleProjects.filter(
+      ? projects
+      : projects.filter(
           (project) =>
             project.name.toLowerCase().includes(normalizedQuery) ||
             project.repoPath.toLowerCase().includes(normalizedQuery) ||
@@ -619,7 +611,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
               </button>
             </div>
 
-            {visibleProjects.length > 1 ? (
+            {projects.length > 1 ? (
               <div className="shrink-0 px-2.5 pb-2">
                 <div className="relative flex items-center">
                   <Search
@@ -758,7 +750,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
             ) : null}
 
             <div className="prometheon-sidebar-scroll min-h-0 flex-1 space-y-px overflow-y-auto px-2 pb-3">
-              {visibleProjects.length === 0 ? (
+              {projects.length === 0 ? (
                 <p
                   data-testid="sidebar-projects-empty"
                   className="px-2.5 py-1.5 text-[11px] text-muted-foreground"
@@ -852,25 +844,23 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
                             >
                               + Flow
                             </button>
-                            {!project.isDefault ? (
-                              <button
-                                type="button"
-                                data-testid={`project-remove-${project.id}`}
-                                aria-label={`Remove ${project.name}`}
-                                title={`Remove ${project.name}`}
-                                onClick={(): void => {
-                                  useNavigationStore
-                                    .getState()
-                                    .removeProject(project.id);
-                                }}
-                                className="ml-auto inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-status-error/14 hover:text-status-error"
-                              >
-                                <Trash2
-                                  className="h-3 w-3"
-                                  aria-hidden="true"
-                                />
-                              </button>
-                            ) : null}
+                            <button
+                              type="button"
+                              data-testid={`project-remove-${project.id}`}
+                              aria-label={`Remove ${project.name}`}
+                              title={`Remove ${project.name}`}
+                              onClick={(): void => {
+                                useNavigationStore
+                                  .getState()
+                                  .removeProject(project.id);
+                              }}
+                              className="ml-auto inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-status-error/14 hover:text-status-error"
+                            >
+                              <Trash2
+                                className="h-3 w-3"
+                                aria-hidden="true"
+                              />
+                            </button>
                           </div>
 
                           <div className="space-y-1">

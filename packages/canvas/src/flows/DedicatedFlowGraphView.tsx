@@ -55,7 +55,6 @@ export interface DedicatedFlowGraphViewProps {
   readonly isSaving: boolean;
   readonly isStartingRun: boolean;
   readonly isCancellingRun: boolean;
-  readonly isLoadingFlow: boolean;
   readonly selectedNode: FlowNode | null;
   readonly bannerTitle: string;
   readonly bannerMessages: readonly string[];
@@ -65,7 +64,6 @@ export interface DedicatedFlowGraphViewProps {
   readonly onChangeEdgeInteraction: (interaction: EdgeInteraction) => void;
   readonly onChangeTurnFilter: (turnId: string | null) => void;
   readonly onToggleHideTalkLines: () => void;
-  readonly onSelectSavedFlow: (flowId: FlowId) => void;
   readonly onRefreshSavedFlows: () => void;
   readonly onSave: () => void;
   readonly onRun: (workspaceRoot?: string) => Promise<void>;
@@ -107,7 +105,6 @@ export function DedicatedFlowGraphView(
     isSaving,
     isStartingRun,
     isCancellingRun,
-    isLoadingFlow,
     selectedNode,
     bannerTitle,
     bannerMessages,
@@ -117,7 +114,6 @@ export function DedicatedFlowGraphView(
     onChangeEdgeInteraction,
     onChangeTurnFilter,
     onToggleHideTalkLines,
-    onSelectSavedFlow,
     onRefreshSavedFlows,
     onSave,
     onRun,
@@ -455,14 +451,12 @@ export function DedicatedFlowGraphView(
         isSaving={isSaving}
         isStartingRun={isStartingRun}
         isCancellingRun={isCancellingRun}
-        isLoadingFlow={isLoadingFlow}
         onBackToFlows={onBackToFlows}
         onOpenConfigModal={(): void => {
           setIsConfigModalOpen(true);
         }}
         onChangeEdgeMode={onChangeEdgeMode}
         onChangeEdgeInteraction={onChangeEdgeInteraction}
-        onSelectSavedFlow={onSelectSavedFlow}
         onRefreshSavedFlows={onRefreshSavedFlows}
         onAddNodeKind={(kind): void => {
           handleAddPaletteNodeKind(kind);
@@ -562,7 +556,6 @@ export function DedicatedFlowGraphView(
                 selectedStepId={selectedStepId}
                 activeRoundFilter={effectiveRoundFilter}
                 hideTalkLines={hideTalkLines}
-                inspectorOpen={inspectableNode !== null}
                 onChangeEdgeMode={onChangeEdgeMode}
                 onChangeEdgeInteraction={onChangeEdgeInteraction}
                 onToggleHideTalkLines={onToggleHideTalkLines}

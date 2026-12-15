@@ -2,7 +2,6 @@ import type { ReactElement, ReactNode } from 'react';
 import type {
   EdgeInteraction,
   EdgeKind,
-  FlowId,
   FlowSummary,
   NodeKindTag,
 } from '@prometheon/contracts';
@@ -38,7 +37,6 @@ export interface WorkbenchToolbarProps {
   readonly isSaving: boolean;
   readonly isStartingRun: boolean;
   readonly isCancellingRun: boolean;
-  readonly isLoadingFlow: boolean;
   readonly onBackToFlows?: (() => void) | undefined;
   readonly onOpenConfigModal?: (() => void) | undefined;
   readonly onChangeEdgeMode: (mode: EdgeKind) => void;
@@ -46,7 +44,6 @@ export interface WorkbenchToolbarProps {
     | ((interaction: EdgeInteraction) => void)
     | undefined;
   readonly onToggleCatalog?: (() => void) | undefined;
-  readonly onSelectSavedFlow: (flowId: FlowId) => void;
   readonly onRefreshSavedFlows: () => void;
   readonly onAddNodeKind: (kind: NodeKindTag) => void;
   readonly onSave: () => void;

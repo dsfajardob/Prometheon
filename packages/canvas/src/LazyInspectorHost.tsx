@@ -28,12 +28,16 @@ import {
   useFlowGraphStore,
   useRunTelemetryStore,
 } from '@prometheon/domain';
-import { NodeReplacementPanel } from '@prometheon/inspectors';
+import {
+  NodeReplacementPanel,
+  countAgentTurnsInGraph,
+} from '@prometheon/inspectors';
 import { FlowStepsProvider } from '@prometheon/nodes';
 import { Button, DrawerShell, toast } from '@prometheon/ui';
 import {
   ArrowLeftRight,
   Copy,
+  Plus,
   SlidersHorizontal,
   Terminal,
   Trash2,
@@ -78,12 +82,14 @@ function getLazyInspectorComponent(
 
 function InspectorSuspenseFallback(props: {
   readonly label: string;
+  readonly headerActions?: ReactElement | undefined;
   readonly onClose: () => void;
 }): ReactElement {
   return (
     <DrawerShell
       title={props.label}
       subtitle="Loading inspector..."
+      headerActions={props.headerActions}
       onClose={props.onClose}
       testId="inspector-loading-fallback"
     >
@@ -238,6 +244,21 @@ export function LazyInspectorHost(
       ? describeNodeAgent(node, resolvedRosterAgents).title
       : node.label;
 
+  const sameAgentTurnCount = countAgentTurnsInGraph(
+    node,
+    resolvedGraph,
+    resolvedRosterAgents,
+  );
+  const sameAgentTurnBadge =
+    sameAgentTurnCount >= 2 ? (
+      <span
+        data-testid="same-agent-multi-turn-badge"
+        className="inline-flex h-5 items-center rounded-sm bg-status-warning/14 px-1.5 text-[11px] font-medium tabular-nums text-status-warning"
+      >
+        {`Same agent · ${String(sameAgentTurnCount)} turns`}
+      </span>
+    ) : undefined;
+
   return (
     <div
       data-testid="lazy-inspector-host"
@@ -312,7 +333,7 @@ export function LazyInspectorHost(
           ) : null}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           {effectiveMode === 'inspect' && matchingInspectors.length > 1 ? (
             <select
               aria-label="Inspector plugin"
@@ -330,6 +351,22 @@ export function LazyInspectorHost(
               ))}
             </select>
           ) : null}
+
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={(): void => {
+              useFlowGraphStore
+                .getState()
+                .quickConnectNewAgent(node.id, resolvedRosterAgents[0]);
+            }}
+            ariaLabel="Add connected agent"
+            title="Add connected agent"
+            testId="inspector-connect-agent"
+          >
+            <Plus className="h-3 w-3" aria-hidden="true" />
+            <span>Add connected agent</span>
+          </Button>
 
           <Button
             variant="ghost"
@@ -379,6 +416,7 @@ export function LazyInspectorHost(
         {effectiveMode === 'replace' && isReplaceableNode ? (
           <DrawerShell
             title={`Replace · ${resolvedNodeTitle}`}
+            headerActions={sameAgentTurnBadge}
             onClose={onClose}
             testId="node-replace-drawer"
           >
@@ -395,6 +433,7 @@ export function LazyInspectorHost(
         ) : effectiveMode === 'config' && ConfigEditor !== undefined ? (
           <DrawerShell
             title={`Configure · ${resolvedNodeTitle}`}
+            headerActions={sameAgentTurnBadge}
             onClose={onClose}
             testId="node-config-drawer"
           >
@@ -411,6 +450,7 @@ export function LazyInspectorHost(
             fallback={
               <InspectorSuspenseFallback
                 label={resolvedNodeTitle}
+                headerActions={sameAgentTurnBadge}
                 onClose={onClose}
               />
             }
@@ -431,6 +471,7 @@ export function LazyInspectorHost(
         ) : (
           <DrawerShell
             title={resolvedNodeTitle}
+            headerActions={sameAgentTurnBadge}
             onClose={onClose}
             testId="node-inspector-empty"
           >

@@ -164,10 +164,11 @@ function parseDaemonValidationErrors(
   fallbackCode: string,
 ): FieldValidationError[] {
   const fields: FieldValidationError[] = [];
-  for (let idx = 0; idx < rawErrors.length; idx += 1) {
-    const item = rawErrors[idx];
+  for (const item of rawErrors) {
+    if (!isRecord(item)) {
+      continue;
+    }
     if (
-      isRecord(item) &&
       typeof item['field'] === 'string' &&
       typeof item['code'] === 'string' &&
       typeof item['message'] === 'string'
@@ -179,30 +180,13 @@ function parseDaemonValidationErrors(
       });
       continue;
     }
-    if (isRecord(item)) {
-      const entries = Object.entries(item);
-      const first = entries[0];
-      if (first !== undefined) {
-        const [variant, payload] = first;
-        const message =
-          typeof payload === 'string'
-            ? payload
-            : isRecord(payload) && typeof payload['message'] === 'string'
-              ? payload['message']
-              : `${variant}: ${JSON.stringify(payload)}`;
-        fields.push({
-          field: variant,
-          code: fallbackCode,
-          message,
-        });
-        continue;
-      }
-    }
-    if (typeof item === 'string' && item.trim().length > 0) {
+    const first = Object.entries(item)[0];
+    if (first !== undefined) {
+      const [variant, payload] = first;
       fields.push({
-        field: `validation_errors[${String(idx)}]`,
+        field: variant,
         code: fallbackCode,
-        message: item,
+        message: `${variant}: ${JSON.stringify(payload)}`,
       });
     }
   }

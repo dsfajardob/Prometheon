@@ -575,19 +575,15 @@ export function AgentCard(props: AgentCardProps): ReactElement {
             {isRawCli ? (
               <>
                 <MetaSeparator />
-                <span data-testid={`agent-raw-cli-badge-${agent.id}`}>
-                  Raw CLI
-                </span>
-              </>
-            ) : null}
-            {isDirectClass ? (
-              <>
-                <MetaSeparator />
                 <span
-                  data-testid={`agent-backing-class-badge-${agent.id}`}
-                  title={uiMeta?.harness_class ?? 'Direct CLI harness'}
+                  data-testid={`agent-raw-cli-badge-${agent.id}`}
+                  title={
+                    isDirectClass
+                      ? (uiMeta?.harness_class ?? 'Direct CLI harness')
+                      : undefined
+                  }
                 >
-                  Harness
+                  Raw CLI
                 </span>
               </>
             ) : null}

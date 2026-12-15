@@ -719,11 +719,11 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
       screen.getByTestId(`agent-output-badge-${pmAgent.id}`).textContent,
     ).toBe('Cards');
     expect(
-      screen.getByTestId(`agent-backing-class-badge-${pmAgent.id}`).textContent,
-    ).toBe('Harness');
-    expect(
-      screen.getByTestId(`agent-raw-cli-badge-${pmAgent.id}`).textContent,
-    ).toBe('Raw CLI');
+      screen.queryByTestId(`agent-backing-class-badge-${pmAgent.id}`),
+    ).toBeNull();
+    const rawCliBadge = screen.getByTestId(`agent-raw-cli-badge-${pmAgent.id}`);
+    expect(rawCliBadge.textContent).toBe('Raw CLI');
+    expect(rawCliBadge.getAttribute('title')).toBe('AntigravityHarness');
 
     // When the harness descriptor declares asset_generation: true, the generic badge renders.
     const harnessesWithAssets = baseHarnesses.map((entry) =>

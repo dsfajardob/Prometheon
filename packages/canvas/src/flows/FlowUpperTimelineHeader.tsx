@@ -137,14 +137,10 @@ function parseStepRunStates(key: string): ReadonlyMap<string, StepRunState> {
 function getToneNodeClass(tone: TurnContainerTone): string {
   switch (tone) {
     case 'slate':
-    case 'sky':
       // Translucent ink so the neutral node still reads on the hover and selected fills.
-      return 'bg-foreground/10 text-foreground';
+      return 'bg-foreground/8 text-foreground';
     case 'violet':
-    case 'amber':
-      return 'bg-primary/14 text-primary';
-    case 'emerald':
-      return 'bg-foreground/12 text-foreground';
+      return 'bg-foreground/15 text-foreground';
     default:
       return tone satisfies never;
   }
@@ -583,7 +579,12 @@ export function FlowUpperTimelineHeader(
             />
             <span className="inline-flex min-w-0 items-center">
               <span className="min-w-0 truncate">{stepOutput.name}</span>
-              <span className="shrink-0 whitespace-nowrap">{` · ${stepOutput.kind}`}</span>
+              <span aria-hidden="true" className="shrink-0 px-1">
+                {' · '}
+              </span>
+              <span className="shrink-0 whitespace-nowrap">
+                {stepOutput.kind}
+              </span>
             </span>
           </span>
         </span>

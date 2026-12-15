@@ -43,12 +43,7 @@ import {
 } from './loopGroups';
 import type { LoopExecutionGroup } from './loopGroups';
 
-export type TurnContainerTone =
-  | 'slate'
-  | 'violet'
-  | 'emerald'
-  | 'amber'
-  | 'sky';
+export type TurnContainerTone = 'slate' | 'violet';
 
 export interface NodeCardDimensions {
   readonly width: number;

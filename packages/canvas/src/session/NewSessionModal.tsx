@@ -522,9 +522,7 @@ function NewSessionModalBody(
                 >
                   {templates.map((doc) => (
                     <option key={doc.template_id} value={doc.template_id}>
-                      {doc.has_cards_contract
-                        ? `${doc.config.name} · Kanban Board`
-                        : doc.config.name}
+                      {doc.config.name}
                     </option>
                   ))}
                   <option value={CUSTOM_PRESET_ID}>Custom from scratch</option>

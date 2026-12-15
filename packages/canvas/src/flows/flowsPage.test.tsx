@@ -58,7 +58,6 @@ import { FlowGraphListView } from './FlowGraphListView';
 import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
 import { StepInspectorDrawer } from './StepInspectorDrawer';
 import {
-  FlowCanvas,
   buildFlowCanvasTopology,
   isHandleCompatibleWithDragSource,
   toReactFlowEdge,
@@ -1011,10 +1010,19 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       .flowUiMeta?.turns.find((turn) => turn.id === 'turn_1_spec');
     expect(renamedTurn?.title).toBe('1 Product Spec');
 
-    // Select node on canvas -> inspector drawer opens and hides floating quick-bar so it never overlaps minimap
+    // Select node on canvas -> inspector drawer opens with "Add connected agent" and no floating quick-bar
+    const countBeforeQuickConnect = useFlowGraphStore.getState().nodes.length;
+    const edgesBeforeQuickConnect = useFlowGraphStore.getState().edges.length;
     fireEvent.click(screen.getByTestId('node-card-agent-pm'));
-    expect(screen.getByTestId('lazy-inspector-host')).toBeTruthy();
+    const drawer = screen.getByTestId('lazy-inspector-host');
     expect(screen.queryByTestId('flow-node-quick-bar')).toBeNull();
+    fireEvent.click(within(drawer).getByTestId('inspector-connect-agent'));
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(
+      countBeforeQuickConnect + 1,
+    );
+    expect(useFlowGraphStore.getState().edges).toHaveLength(
+      edgesBeforeQuickConnect + 1,
+    );
 
     // Switch to List view via Graph | List toggle, edit edge mode & node turn, and switch back
     fireEvent.click(screen.getByTestId('flow-view-mode-list'));
@@ -1699,13 +1707,39 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(srConsultsTurn3.className).toContain('sr-only');
     expect(srConsultsTurn3.textContent).toContain('Architect');
 
-    // 3. Selecting agent-pm opens inspector (hiding floating quick-bar) & highlights PM compact talk triggers across steps
+    // 3. Selecting agent-pm opens inspector with "Same agent · 4 turns" badge and no floating quick-bar
     fireEvent.click(within(canvas).getByTestId('node-card-agent-pm'));
-    expect(screen.getByTestId('lazy-inspector-host')).toBeTruthy();
+    const pmDrawer = screen.getByTestId('lazy-inspector-host');
     expect(screen.queryByTestId('flow-node-quick-bar')).toBeNull();
     expect(
-      within(canvas).getByTestId('node-can-talk-trigger-agent-writer').className,
-    ).toContain('ring-status-accent/55');
+      within(pmDrawer).getByTestId('same-agent-multi-turn-badge').textContent,
+    ).toBe('Same agent · 4 turns');
+
+    // 4. On a card with consult partners and no data inputs (non-compact), clicking a partner pill highlights same-agent pills and sets flowCheckNotice without mutating graph
+    act(() => {
+      useFlowGraphStore.getState().selectNode(null);
+      useFlowGraphStore
+        .getState()
+        .toggleWirelessDataLink('agent-review-gate', 'agent-writer');
+    });
+    const chipWriterPm = within(canvas).getByTestId(
+      'node-can-talk-partner-agent-writer-pm',
+    );
+    const nodeCountBeforeChipClick = useFlowGraphStore.getState().nodes.length;
+    const edgeCountBeforeChipClick = useFlowGraphStore.getState().edges.length;
+    fireEvent.click(chipWriterPm);
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(
+      nodeCountBeforeChipClick,
+    );
+    expect(useFlowGraphStore.getState().edges).toHaveLength(
+      edgeCountBeforeChipClick,
+    );
+    const checkChip = screen.getByTestId('flow-canvas-check-chip');
+    expect(checkChip.textContent).toContain('Same agent: PM');
+    expect(checkChip.textContent).toContain('4 turns');
+    expect(chipWriterPm.getAttribute('data-same-agent-highlight')).toBe('true');
+    // Restore Technical Writer's data link before remaining assertions
+    fireEvent.click(screen.getByTestId('flow-canvas-undo'));
 
     // 1-click On-Card "Can talk" Popover checklist edits consult_agent_names and supports Undo
     fireEvent.click(
@@ -1810,21 +1844,24 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
         'node-data-in-option-agent-pm-input-workspace',
       ),
     );
+    // Once a card has more than one data input it collapses to the count ("⇥ 2") rather than truncating names
     expect(
-      within(canvas).getByTestId(
+      within(canvas).getByTestId('node-data-in-trigger-agent-pm').textContent,
+    ).toBe('⇥ 2');
+    expect(
+      within(canvas).queryByTestId(
         'node-data-in-source-agent-pm-input-workspace',
       ),
-    ).toBeTruthy();
+    ).toBeNull();
     expect(
       within(canvas).getByTestId('node-data-feeds-bar-input-workspace')
         .textContent,
     ).toContain('Feeds 5');
     fireEvent.click(screen.getByTestId('flow-canvas-undo'));
     expect(
-      within(canvas).queryByTestId(
-        'node-data-in-source-agent-pm-input-workspace',
-      ),
-    ).toBeNull();
+      within(canvas).getByTestId('node-data-in-source-agent-pm-agent-architect')
+        .textContent,
+    ).toBe('spec · Text');
     expect(
       within(canvas).getByTestId('node-data-feeds-bar-input-workspace')
         .textContent,
@@ -2435,22 +2472,34 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(screen.getByTestId('step-inspector-member-n_bound').textContent).not.toContain('/usr/bin/codex');
   });
 
-  it('hides the floating node quick-bar while the inspector drawer is open', () => {
-    const registry = createDefaultPluginRegistry();
-    const graph = findBuiltInFlowGraphTemplate('tpl_code_qa_loop', '/tmp/repo');
-    act(() => {
-      useFlowGraphStore.getState().loadFlow(graph);
-      useFlowGraphStore.getState().selectNode('agent-architect');
+  it('renders "Add connected agent" in the inspector drawer when a node is selected and adds a connected node', async () => {
+    const starterAgents = createStarterAgents(1_765_000_000_000);
+    const mockFlow = createMockFlowClient();
+    const mockHarness = createMockHarnessClient(starterAgents);
+    render(
+      <FlowWorkbench
+        apiBaseUrl="http://127.0.0.1:4310"
+        apiClient={mockFlow}
+        harnessClient={mockHarness.client}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => {
+      expect(useAgentRosterStore.getState().agents).toHaveLength(15);
     });
+    fireEvent.click(screen.getByTestId('use-flow-template-tpl_code_qa_loop'));
 
-    const { rerender } = render(
-      <FlowCanvas registry={registry} edgeMode="Forward" inspectorOpen={false} />,
-    );
-    expect(screen.getByTestId('flow-node-quick-bar')).toBeTruthy();
+    const nodesBefore = useFlowGraphStore.getState().nodes.length;
+    const edgesBefore = useFlowGraphStore.getState().edges.length;
 
-    rerender(
-      <FlowCanvas registry={registry} edgeMode="Forward" inspectorOpen />,
-    );
+    fireEvent.click(screen.getByTestId('node-card-agent-architect'));
+    const drawer = screen.getByTestId('lazy-inspector-host');
     expect(screen.queryByTestId('flow-node-quick-bar')).toBeNull();
+
+    fireEvent.click(within(drawer).getByTestId('inspector-connect-agent'));
+
+    expect(useFlowGraphStore.getState().nodes).toHaveLength(nodesBefore + 1);
+    expect(useFlowGraphStore.getState().edges).toHaveLength(edgesBefore + 1);
   });
 });

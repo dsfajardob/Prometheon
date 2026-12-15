@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   APP_PAGES,
-  DEFAULT_PROJECT_ID,
   parseStoredProjects,
   PROJECTS_STORAGE_KEY,
   selectActiveProject,
@@ -19,7 +18,7 @@ describe('useNavigationStore', () => {
     window.localStorage.clear();
   });
 
-  it('starts on the home page with the default local workspace project at 1440x900 baseline', () => {
+  it('starts on the home page with no seeded project at 1440x900 baseline', () => {
     expect(window.innerWidth).toBe(1440);
     expect(window.innerHeight).toBe(900);
 
@@ -28,18 +27,9 @@ describe('useNavigationStore', () => {
     expect(state.activeSessionId).toBeNull();
     expect(state.activeSessionTab).toBe('summary');
     expect(state.sidebarCollapsed).toBe(false);
-    expect(state.activeProjectId).toBe(DEFAULT_PROJECT_ID);
-    expect(state.projects).toEqual([
-      {
-        id: DEFAULT_PROJECT_ID,
-        name: 'Current Workspace',
-        repoPath: '.',
-        description: 'Local host Git repository',
-        isDefault: true,
-        createdAtMs: 0,
-      },
-    ]);
-    expect(selectActiveProject(state)?.id).toBe(DEFAULT_PROJECT_ID);
+    expect(state.activeProjectId).toBeNull();
+    expect(state.projects).toEqual([]);
+    expect(selectActiveProject(state)).toBeUndefined();
   });
 
   it('switches across all 6 AppPages and toggles sidebar state', () => {
@@ -117,7 +107,7 @@ describe('useNavigationStore', () => {
     expect(useNavigationStore.getState().activeHarnessId).toBeNull();
   });
 
-  it('adds, selects, and removes projects with localStorage persistence and default deletion guard', () => {
+  it('adds, selects, and removes projects with localStorage persistence', () => {
     const added = useNavigationStore.getState().addProject({
       name: '  Prometheon Core  ',
       repoPath: '  /Users/dev/prometheon  ',
@@ -135,8 +125,8 @@ describe('useNavigationStore', () => {
     const rawStored = window.localStorage.getItem(PROJECTS_STORAGE_KEY);
     expect(rawStored).not.toBeNull();
     const reparsed = parseStoredProjects(rawStored);
-    expect(reparsed.length).toBe(2);
-    expect(reparsed[1]?.id).toBe(added.id);
+    expect(reparsed.length).toBe(1);
+    expect(reparsed[0]?.id).toBe(added.id);
 
     // Duplicate name produces a distinct ID
     const second = useNavigationStore.getState().addProject({
@@ -153,24 +143,18 @@ describe('useNavigationStore', () => {
     useNavigationStore.getState().selectProject('nonexistent-project-id');
     expect(useNavigationStore.getState().activeProjectId).toBe(added.id);
 
-    // Default project cannot be deleted
-    useNavigationStore.getState().removeProject(DEFAULT_PROJECT_ID);
-    expect(
-      useNavigationStore
-        .getState()
-        .projects.some((project) => project.id === DEFAULT_PROJECT_ID),
-    ).toBe(true);
-
-    // Removing the currently active project falls back to the default project
+    // Removing the currently active project falls back to the next remaining project, then null
     useNavigationStore.getState().removeProject(added.id);
-    expect(useNavigationStore.getState().activeProjectId).toBe(
-      DEFAULT_PROJECT_ID,
-    );
+    expect(useNavigationStore.getState().activeProjectId).toBe(second.id);
     expect(
       useNavigationStore
         .getState()
         .projects.some((project) => project.id === added.id),
     ).toBe(false);
+
+    useNavigationStore.getState().removeProject(second.id);
+    expect(useNavigationStore.getState().projects).toEqual([]);
+    expect(useNavigationStore.getState().activeProjectId).toBeNull();
 
     // Rejects blank name or repoPath
     expect(() =>
@@ -188,29 +172,37 @@ describe('useNavigationStore', () => {
   });
 
   it('recovers cleanly from malformed or invalid localStorage payloads and hydrates persisted projects', async () => {
-    // Pure parser recovery tests
-    expect(parseStoredProjects(null)[0]?.id).toBe(DEFAULT_PROJECT_ID);
-    expect(parseStoredProjects('{not-valid-json')[0]?.id).toBe(
-      DEFAULT_PROJECT_ID,
-    );
-    expect(parseStoredProjects('{"wrong":"shape"}')[0]?.id).toBe(
-      DEFAULT_PROJECT_ID,
-    );
-    expect(parseStoredProjects('[]')[0]?.id).toBe(DEFAULT_PROJECT_ID);
+    // Pure parser recovery tests (including stripping legacy "." default entries)
+    expect(parseStoredProjects(null)).toEqual([]);
+    expect(parseStoredProjects('{not-valid-json')).toEqual([]);
+    expect(parseStoredProjects('{"wrong":"shape"}')).toEqual([]);
+    expect(parseStoredProjects('[]')).toEqual([]);
     expect(
-      parseStoredProjects(JSON.stringify([{ id: '', name: 123 }]))[0]?.id,
-    ).toBe(DEFAULT_PROJECT_ID);
+      parseStoredProjects(JSON.stringify([{ id: '', name: 123 }])),
+    ).toEqual([]);
+    expect(
+      parseStoredProjects(
+        JSON.stringify([
+          {
+            id: 'project-local-workspace',
+            name: 'Current Workspace',
+            repoPath: '.',
+            description: 'Local host Git repository',
+            isDefault: true,
+            createdAtMs: 0,
+          },
+        ]),
+      ),
+    ).toEqual([]);
 
     // Fresh store module reload with malformed JSON recovers without throwing
     window.localStorage.setItem(PROJECTS_STORAGE_KEY, '{corrupt json!!!');
     vi.resetModules();
     const recoveredModule = await import('./navigationStore');
-    expect(recoveredModule.useNavigationStore.getState().projects.length).toBe(
-      1,
-    );
+    expect(recoveredModule.useNavigationStore.getState().projects).toEqual([]);
     expect(
       recoveredModule.useNavigationStore.getState().activeProjectId,
-    ).toBe(DEFAULT_PROJECT_ID);
+    ).toBeNull();
 
     // Fresh store module reload with persisted custom projects hydrates cleanly
     const persistedProjects: readonly ProjectEntry[] = [
@@ -247,11 +239,12 @@ describe('useNavigationStore', () => {
       persistedProjects[0],
     );
 
-    // resetNavigation clears localStorage and restores defaults
+    // resetNavigation clears localStorage and restores empty projects list
     hydratedState.resetNavigation();
     expect(window.localStorage.getItem(PROJECTS_STORAGE_KEY)).toBeNull();
+    expect(hydratedModule.useNavigationStore.getState().projects).toEqual([]);
     expect(
       hydratedModule.useNavigationStore.getState().activeProjectId,
-    ).toBe(DEFAULT_PROJECT_ID);
+    ).toBeNull();
   });
 });

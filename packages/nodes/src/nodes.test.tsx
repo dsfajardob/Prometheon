@@ -1036,13 +1036,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       description: 'Specification turn',
     };
 
-    const tones: readonly TurnGroupTone[] = [
-      'slate',
-      'violet',
-      'emerald',
-      'amber',
-      'sky',
-    ];
+    const tones: readonly TurnGroupTone[] = ['slate', 'violet'];
 
     for (const tone of tones) {
       const { unmount } = render(
@@ -1089,7 +1083,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     render(
       <TurnGroupContainer
         turn={integrationTurn}
-        tone="sky"
+        tone="slate"
         width={420}
         height={260}
         memberCount={3}
@@ -1298,7 +1292,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     render(
       <TurnGroupContainer
         turn={numberedTurn}
-        tone="emerald"
+        tone="violet"
         width={320}
         height={240}
         memberCount={0}

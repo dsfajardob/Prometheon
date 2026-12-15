@@ -162,8 +162,7 @@ export function BaseFlowSlotNode(
     displayIssues.push({
       key: 'local-cli-missing',
       severity: 'warning',
-      message:
-        'Assigned agent CLI is not installed on this host (Not installed).',
+      message: 'Assigned agent CLI is not installed on this host.',
     });
   }
 

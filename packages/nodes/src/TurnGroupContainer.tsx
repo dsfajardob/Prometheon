@@ -4,7 +4,7 @@ import type { FlowTurnDef } from '@prometheon/contracts';
 import { Pencil, Plus } from 'lucide-react';
 import { joinClassNames } from './classNames';
 
-export type TurnGroupTone = 'slate' | 'violet' | 'emerald' | 'amber' | 'sky';
+export type TurnGroupTone = 'slate' | 'violet';
 
 export interface TurnGroupContainerProps {
   readonly turn: FlowTurnDef;
@@ -45,31 +45,13 @@ function getToneStyles(tone: TurnGroupTone): ToneStyles {
   switch (tone) {
     case 'slate':
       return {
-        surfaceClass: 'bg-secondary/55 border-border',
+        surfaceClass: 'bg-secondary/45 border-border',
         checkClass: 'text-status-success',
         dotClass: 'text-muted-foreground',
       };
     case 'violet':
       return {
-        surfaceClass: 'bg-primary/5 border-primary/20',
-        checkClass: 'text-status-success',
-        dotClass: 'text-primary',
-      };
-    case 'emerald':
-      return {
-        surfaceClass: 'bg-secondary/75 border-border-strong/60',
-        checkClass: 'text-status-success',
-        dotClass: 'text-muted-foreground',
-      };
-    case 'amber':
-      return {
-        surfaceClass: 'bg-primary/8 border-primary/25',
-        checkClass: 'text-status-success',
-        dotClass: 'text-primary',
-      };
-    case 'sky':
-      return {
-        surfaceClass: 'bg-secondary/45 border-border',
+        surfaceClass: 'bg-card/55 border-border',
         checkClass: 'text-status-success',
         dotClass: 'text-muted-foreground',
       };
