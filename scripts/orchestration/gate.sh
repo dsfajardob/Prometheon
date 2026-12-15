@@ -1,7 +1,8 @@
 #!/bin/sh
 # Verification gate for a checkout or worktree. Exit 0 only when everything passes.
 # usage: gate.sh <dir> [--rust]
-#   always: tsc --build, oxlint --type-aware, vitest, DESIGN.md token grep, credential grep
+#   always: tsc --build, oxlint --type-aware, vitest, DESIGN.md token grep, credential grep,
+#           generated definitions bundle check
 #   --rust: also Specta sync check, cargo clippy -D warnings, cargo test (shared target dir)
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 case "$ROOT" in */.worktrees/*) ROOT="${ROOT%%/.worktrees/*}" ;; esac
@@ -17,6 +18,7 @@ n=$(grep -rnE "(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|
 [ "$n" = "0" ] && echo "== design token grep ok" || { fail=1; echo "== design token grep: $n matches (must be 0)"; }
 c=$(grep -rniE "keychain|keyring|secret[-_ ]?service|libsecret|api[_-]?key|access[_-]?token|client[_-]?secret" crates/*/src packages/*/src --include="*.rs" --include="*.ts" --include="*.tsx" 2>/dev/null | grep -viE "\.test\.|/tests/|never store|no api key|zero[- ]credential|secret[-_ ]scan|forbidden|SECRET_PATTERN|looks like a secret|redact" | wc -l | tr -d ' ')
 echo "== credential grep: $c candidate lines (review any new ones; hard constraint 2)"
+node scripts/sync-definitions.mjs --check > "$tmp.sync" 2>&1 && echo "== definitions bundle ok" || { fail=1; echo "== definitions bundle STALE (run: node scripts/sync-definitions.mjs)"; tail -10 "$tmp.sync"; }
 if [ "$rust" = "--rust" ]; then
   # One target folder per worktree, built fresh: parallel sub-agents sharing one replace each
   # other's artifacts mid-test. Remove target/wt-<name> when the worktree is removed.
