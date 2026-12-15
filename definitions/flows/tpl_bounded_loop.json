@@ -160,15 +160,6 @@
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-loop-entry",
-      "from_node": "input-workspace",
-      "from_port": "out",
-      "to_node": "loop-controller",
-      "to_port": "in",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
       "id": "edge-loop-prompt",
       "from_node": "input-prompt",
       "from_port": "out",

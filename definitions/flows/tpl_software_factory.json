@@ -336,6 +336,15 @@
     },
     {
       "id": "edge-sf-ws-pm-spec",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-pm-spec",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-ws-arch-pm-spec",
       "from_node": "agent-architect",
       "from_port": "workspace",
       "to_node": "agent-pm-spec",
@@ -408,6 +417,24 @@
     },
     {
       "id": "edge-sf-ws-backend",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-backend-dev",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-ws-frontend",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-frontend-dev",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-ws-pm-backend",
       "from_node": "agent-pm",
       "from_port": "workspace",
       "to_node": "agent-backend-dev",
@@ -416,7 +443,7 @@
       "interaction": "OutputHandoff"
     },
     {
-      "id": "edge-sf-ws-frontend",
+      "id": "edge-sf-ws-pm-frontend",
       "from_node": "agent-pm",
       "from_port": "workspace",
       "to_node": "agent-frontend-dev",
