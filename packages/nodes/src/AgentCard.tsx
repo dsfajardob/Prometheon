@@ -18,6 +18,7 @@ import {
 } from '@prometheon/ui';
 import { Copy, Pencil, Terminal, Trash2, TriangleAlert } from 'lucide-react';
 import {
+  findHarnessOverview,
   formatEffortLabel,
   getAgentCategoryMeta,
   getAgentIconColorMeta,
@@ -191,8 +192,12 @@ export function AgentCard(props: AgentCardProps): ReactElement {
   const quotaWindows = !compact ? (uiMeta?.quota_windows ?? []) : [];
 
   const isDirectClass = uiMeta?.backing_kind === 'CliHarnessClass';
-  const hasNanoBanana =
-    uiMeta?.capabilities?.includes('nano-banana') ?? false;
+  const harnessOverview =
+    agent.runtime.runtime_kind === 'cli_harness' && harnesses !== undefined
+      ? findHarnessOverview(harnesses, agent.runtime.provider)
+      : undefined;
+  const canGenerateAssets =
+    harnessOverview?.descriptor.capabilities.asset_generation ?? false;
   const isRawCli =
     isDirectClass ||
     (agent.runtime.runtime_kind === 'cli_harness' &&
@@ -336,17 +341,17 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       {outputBadge.label}
     </span>,
   );
-  if (hasNanoBanana) {
+  if (canGenerateAssets) {
     capabilityPills.push(
       <span
-        key="nano-banana"
-        data-testid={`agent-nano-banana-badge-${agent.id}`}
+        key="asset-generation"
+        data-testid={`agent-asset-generation-badge-${agent.id}`}
         className={joinClassNames(
           QUIET_PILL_CLASS,
           'bg-status-warning/14 text-status-warning',
         )}
       >
-        Nano Banana
+        Generates assets
       </span>,
     );
   }

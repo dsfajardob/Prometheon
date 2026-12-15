@@ -18,10 +18,11 @@ use axum::{
 };
 use flow_contracts::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
-    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, DetectedProvider, FieldValidationError,
-    FlowConfigFile, FlowEngineBackend, FlowGraph, HarnessCommandReport, HarnessDescriptor,
-    HarnessDetection, HarnessId, HarnessOverview, HarnessRegistry, LoginState, OutputContract,
-    RunHarnessCommandRequest, now_utc_ms,
+    AgentInvocation, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, ConversationMode,
+    DetectedProvider, FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph,
+    HarnessCommandReport, HarnessDescriptor, HarnessDetection, HarnessId, HarnessOverview,
+    HarnessRegistry, InvocationPreview, InvocationPreviewRequest, LoginState, OutputContract,
+    RunHarnessCommandRequest, ToolPermissions, now_utc_ms,
 };
 use flow_engine::TurnRoundFlowEngine;
 use flow_harnesses::{
@@ -758,6 +759,10 @@ pub fn harness_templates_router() -> Router<AppState> {
             "/harnesses/{harness_id}/commands",
             post(run_harness_command_handler),
         )
+        .route(
+            "/harnesses/{harness_id}/invocation-preview",
+            post(preview_harness_invocation_handler),
+        )
         .route("/agents/seed-defaults", post(seed_default_agents))
         .route("/agents/import", post(import_agent_config))
         .route("/agents/{id}/export", get(export_agent_config))
@@ -926,6 +931,44 @@ async fn get_agent_config_file(
         })?;
 
     Ok(Json(doc))
+}
+
+async fn preview_harness_invocation_handler(
+    State(state): State<AppState>,
+    AxumPath(raw_harness_id): AxumPath<String>,
+    Json(req): Json<InvocationPreviewRequest>,
+) -> Result<Json<InvocationPreview>, Spec002ApiError> {
+    let harness_id = HarnessId::new(raw_harness_id);
+    let Some(backend) = state.harness_registry.get(&harness_id) else {
+        let known = known_harness_ids(state.harness_registry.as_ref());
+        return Err(Spec002ApiError::not_found(format!(
+            "Unknown harness '{harness_id}' (known harnesses: {})",
+            known.join(", ")
+        )));
+    };
+    let invocation = AgentInvocation {
+        model: req.model,
+        effort: req.effort,
+        system_prompt: req.system_prompt,
+        prompt: req.prompt,
+        conversation: ConversationMode::Fresh,
+        permissions: ToolPermissions {
+            read: false,
+            edit: false,
+            shell: false,
+            web: false,
+            library_item_ids: Vec::new(),
+        },
+        working_dir: PathBuf::new(),
+        extra_dirs: Vec::new(),
+        mcp_servers: Vec::new(),
+        scratch_dir: PathBuf::new(),
+    };
+    let cmd = backend.build_invocation(&invocation);
+    Ok(Json(InvocationPreview {
+        program: cmd.program,
+        args: cmd.args,
+    }))
 }
 
 async fn run_harness_command_handler(

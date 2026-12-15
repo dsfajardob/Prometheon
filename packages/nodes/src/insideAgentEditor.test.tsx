@@ -14,6 +14,8 @@ import type {
   HarnessCommandReport,
   HarnessId,
   HarnessOverview,
+  InvocationPreview,
+  InvocationPreviewRequest,
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
@@ -664,8 +666,8 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     ).toBe(true);
   });
 
-  it('AgentCard renders Nano Banana pill, Cards badge, and Class indicator', () => {
-    const providers = makeProvidersFixture();
+  it('AgentCard decides the asset-generation badge from descriptor.capabilities.asset_generation with a generic label', () => {
+    const baseHarnesses = makeHarnessesFixture();
     const pmAgent = makeRichAgentFixture({
       id: 'agt_01JPM00000000000000000001',
       name: 'PM',
@@ -705,11 +707,13 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
       },
     });
 
-    render(<AgentCard agent={pmAgent} providers={providers} />);
-
+    // When the harness descriptor does not declare asset_generation, no badge renders even if ui_meta lists legacy strings.
+    const { rerender } = render(
+      <AgentCard agent={pmAgent} harnesses={baseHarnesses} />,
+    );
     expect(
-      screen.getByTestId(`agent-nano-banana-badge-${pmAgent.id}`).textContent,
-    ).toBe('Nano Banana');
+      screen.queryByTestId(`agent-asset-generation-badge-${pmAgent.id}`),
+    ).toBeNull();
     expect(
       screen.getByTestId(`agent-output-badge-${pmAgent.id}`).textContent,
     ).toBe('Cards');
@@ -719,6 +723,129 @@ describe('AgentCard redesign & InsideAgentEditor (1440x900 desktop baseline)', (
     expect(
       screen.getByTestId(`agent-raw-cli-badge-${pmAgent.id}`).textContent,
     ).toBe('Raw CLI');
+
+    // When the harness descriptor declares asset_generation: true, the generic badge renders.
+    const harnessesWithAssets = baseHarnesses.map((entry) =>
+      entry.descriptor.harness_id === 'Antigravity'
+        ? {
+            ...entry,
+            descriptor: {
+              ...entry.descriptor,
+              capabilities: {
+                ...entry.descriptor.capabilities,
+                asset_generation: true,
+              },
+            },
+          }
+        : entry,
+    );
+    rerender(<AgentCard agent={pmAgent} harnesses={harnessesWithAssets} />);
+    expect(
+      screen.getByTestId(`agent-asset-generation-badge-${pmAgent.id}`)
+        .textContent,
+    ).toBe('Generates assets');
+  });
+
+  it('InsideAgentEditor fetches debounced command preview from daemon (last answer wins) and shows offline state when unreachable', async () => {
+    const harnesses = makeHarnessesFixture();
+    const agent = makeRichAgentFixture();
+
+    type DeferredPreview = {
+      readonly req: InvocationPreviewRequest;
+      readonly resolve: (value: InvocationPreview) => void;
+      readonly reject: (err: Error) => void;
+    };
+    const pending: DeferredPreview[] = [];
+    const onPreview = vi.fn<
+      (
+        harnessId: HarnessId,
+        req: InvocationPreviewRequest,
+      ) => Promise<InvocationPreview>
+    >(
+      (_harnessId, req) =>
+        new Promise<InvocationPreview>((resolve, reject) => {
+          pending.push({ req, resolve, reject });
+        }),
+    );
+
+    const { rerender } = render(
+      <InsideAgentEditor
+        agent={agent}
+        harnesses={harnesses}
+        existingAgents={[agent]}
+        onPreviewHarnessInvocation={onPreview}
+        onSubmit={vi.fn<
+          (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
+        >()}
+        onCancel={vi.fn<() => void>()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(pending).toHaveLength(1);
+    });
+    expect(onPreview).toHaveBeenCalledWith(
+      'ClaudeCode',
+      expect.objectContaining({ model: 'claude-opus-4-6' }),
+    );
+
+    // Change model before the first preview settles -> second request fires; resolve newer first, older later.
+    fireEvent.change(screen.getByLabelText(/^Model/i), {
+      target: { value: 'claude-sonnet-4-6' },
+    });
+    await waitFor(() => {
+      expect(pending).toHaveLength(2);
+    });
+
+    pending[1]?.resolve({
+      program: 'claude',
+      args: ['--print', '--model', 'claude-sonnet-4-6', 'Build {{brief}}'],
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('agent-invocation-preview-command').textContent,
+      ).toBe('claude --print --model claude-sonnet-4-6 "Build {{brief}}"');
+    });
+
+    // Stale first response must not overwrite the newer preview.
+    pending[0]?.resolve({
+      program: 'claude',
+      args: ['--print', '--model', 'claude-opus-4-6', 'STALE'],
+    });
+    await Promise.resolve();
+    expect(
+      screen.getByTestId('agent-invocation-preview-command').textContent,
+    ).toBe('claude --print --model claude-sonnet-4-6 "Build {{brief}}"');
+
+    // Daemon error -> switches to offline state instead of guessing locally.
+    fireEvent.change(screen.getByLabelText(/^Model/i), {
+      target: { value: 'claude-haiku-4-5' },
+    });
+    await waitFor(() => {
+      expect(pending).toHaveLength(3);
+    });
+    pending[2]?.reject(new Error('Daemon offline'));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('agent-invocation-preview-offline').textContent,
+      ).toContain('offline');
+    });
+
+    // Without a preview callback -> shows offline state immediately.
+    rerender(
+      <InsideAgentEditor
+        agent={agent}
+        harnesses={harnesses}
+        existingAgents={[agent]}
+        onSubmit={vi.fn<
+          (payload: CreateAgentProfileRequest | UpdateAgentProfileRequest) => void
+        >()}
+        onCancel={vi.fn<() => void>()}
+      />,
+    );
+    expect(
+      screen.getByTestId('agent-invocation-preview-offline').textContent,
+    ).toContain('offline');
   });
 
   it('closes Versions, Builder, Prompt lab, and Choose picture popovers via Escape or Close button with zero placeholder/CustomProgram text', () => {

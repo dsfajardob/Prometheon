@@ -18,6 +18,8 @@ import type {
   HarnessCommandReport,
   HarnessId,
   HarnessOverview,
+  InvocationPreview,
+  InvocationPreviewRequest,
   RunHarnessCommandRequest,
 } from '@prometheon/contracts';
 import {
@@ -605,9 +607,21 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
           },
         },
       ]);
+    const previewInvocationSpy = vi
+      .fn<
+        (
+          harnessId: HarnessId,
+          req: InvocationPreviewRequest,
+        ) => Promise<InvocationPreview>
+      >()
+      .mockImplementation(async (_harnessId, req) => ({
+        program: 'claude',
+        args: ['--print', '--model', req.model ?? 'default', req.prompt],
+      }));
     const harnessClient: HarnessConfigApiClient = {
       ...makeMockHarnessClient(() => Promise.resolve(planner)),
       listHarnesses: listHarnessesSpy,
+      previewHarnessInvocation: previewInvocationSpy,
     };
 
     render(
@@ -656,6 +670,16 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
     const hermesOpt = providerSelect.querySelector('option[value="Hermes"]');
     expect(hermesOpt instanceof HTMLOptionElement && hermesOpt.disabled).toBe(
       true,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('agent-invocation-preview-command').textContent,
+      ).toContain('claude --print --model claude-custom-override');
+    });
+    expect(previewInvocationSpy).toHaveBeenCalledWith(
+      'ClaudeCode',
+      expect.objectContaining({ model: 'claude-custom-override' }),
     );
   });
 

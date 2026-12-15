@@ -21,8 +21,8 @@ use flow_contracts::{
     AgentRuntimeConfig, AgentUiMetadata, ApiErrorEnvelope, CliProviderDetector,
     CreateAgentProfileRequest, DetectedProvider, EffortId, FlowGraph, HarnessCommandReport,
     HarnessId, HarnessOverview, HarnessRegistry, HarnessReportSection, InvocationBudgets,
-    LoginState, OutputContract, OutputKind, RunHarnessCommandRequest, ToolPermissions,
-    UpdateAgentProfileRequest,
+    InvocationPreview, InvocationPreviewRequest, LoginState, OutputContract, OutputKind,
+    RunHarnessCommandRequest, ToolPermissions, UpdateAgentProfileRequest,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, agent_configs::agent_config_path, start_daemon,
@@ -677,6 +677,105 @@ async fn flow_graph_templates_returns_4_templates_that_all_pass_put_flows_valida
         .await?;
         assert_eq!(put_status, StatusCode::OK);
         assert_eq!(saved.id, template.id);
+    }
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn invocation_preview_builds_command_line_and_rejects_unknown_harness() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let daemon = start_spec004_daemon(data_dir.path(), None).await?;
+
+    let cases = [
+        (
+            "ClaudeCode",
+            InvocationPreviewRequest {
+                model: Some("claude-opus-4-6".to_owned()),
+                effort: Some(EffortId::new("high")),
+                system_prompt: "Keep types strict.".to_owned(),
+                prompt: "Run checks".to_owned(),
+            },
+            "claude",
+            vec![
+                "--print",
+                "--output-format",
+                "json",
+                "--model",
+                "claude-opus-4-6",
+                "--effort",
+                "high",
+                "--append-system-prompt",
+                "Keep types strict.",
+                "Run checks",
+            ],
+        ),
+        (
+            "Codex",
+            InvocationPreviewRequest {
+                model: Some("gpt-5.4".to_owned()),
+                effort: Some(EffortId::new("high")),
+                system_prompt: "Sys".to_owned(),
+                prompt: "Task".to_owned(),
+            },
+            "codex",
+            vec![
+                "exec",
+                "--json",
+                "--model",
+                "gpt-5.4",
+                "-c",
+                "model_reasoning_effort=\"high\"",
+                "Sys\n\nTask",
+            ],
+        ),
+        (
+            "Hermes",
+            InvocationPreviewRequest {
+                model: None,
+                effort: None,
+                system_prompt: String::new(),
+                prompt: "Hello".to_owned(),
+            },
+            "hermes",
+            vec!["chat", "--query", "Hello"],
+        ),
+    ];
+
+    for (harness_id, req, expected_program, expected_args) in cases {
+        let (status, preview): (_, InvocationPreview) = send_json(
+            &daemon,
+            Method::POST,
+            &format!("/api/harnesses/{harness_id}/invocation-preview"),
+            Some(serde_json::to_value(&req)?),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "unexpected status for {harness_id}");
+        assert_eq!(preview.program, expected_program);
+        assert_eq!(preview.args, expected_args);
+    }
+
+    let (missing_status, err): (_, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/harnesses/MysteryCli/invocation-preview",
+        Some(serde_json::to_value(InvocationPreviewRequest {
+            model: None,
+            effort: None,
+            system_prompt: String::new(),
+            prompt: "Hi".to_owned(),
+        })?),
+    )
+    .await?;
+    assert_eq!(missing_status, StatusCode::NOT_FOUND);
+    assert!(err.detail.contains("MysteryCli"));
+    for known in ["ClaudeCode", "Codex", "Antigravity", "Pi", "Hermes", "OpenCode"] {
+        assert!(
+            err.detail.contains(known),
+            "expected '{known}' in 404 detail: {}",
+            err.detail
+        );
     }
 
     daemon.shutdown().await;

@@ -14,6 +14,8 @@ import type {
   HarnessCommandReport,
   HarnessId,
   HarnessOverview,
+  InvocationPreview,
+  InvocationPreviewRequest,
   OutputContract,
   OutputKind,
   PlanQuotaWindow,
@@ -90,7 +92,25 @@ export const AGENT_PROMPT_VARIABLES: readonly string[] = [
 
 const CUSTOM_MODEL_SENTINEL = '__custom__';
 const DEFAULT_TIMEOUT_SECS = 1800;
+const COMMAND_PREVIEW_DEBOUNCE_MS = 150;
 const STRICT_NON_NEG_INT_RE = /^\d+$/;
+
+type CommandPreviewState =
+  | { readonly status: 'offline' }
+  | { readonly status: 'loading' }
+  | { readonly status: 'ready'; readonly preview: InvocationPreview };
+
+function formatInvocationPreview(preview: InvocationPreview): string {
+  return [preview.program, ...preview.args]
+    .map((token) =>
+      token.length === 0
+        ? "''"
+        : /[\s"'\\]/.test(token)
+          ? JSON.stringify(token)
+          : token,
+    )
+    .join(' ');
+}
 
 const CUSTOM_FRAMEWORK_OPTIONS: readonly NativeSelectOption[] = [
   { value: 'Python', label: 'Python' },
@@ -198,6 +218,12 @@ export interface AgentProfileFormProps {
         harnessId: HarnessId,
         req: RunHarnessCommandRequest,
       ) => Promise<HarnessCommandReport>)
+    | undefined;
+  readonly onPreviewHarnessInvocation?:
+    | ((
+        harnessId: HarnessId,
+        req: InvocationPreviewRequest,
+      ) => Promise<InvocationPreview>)
     | undefined;
   readonly configDocument?: AgentConfigFileDocument | null | undefined;
   readonly availableFallbackModels?: readonly string[] | undefined;
@@ -819,6 +845,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     onCancel,
     onDelete,
     onExecuteHarnessCommand,
+    onPreviewHarnessInvocation,
     configDocument,
     availableFallbackModels,
     librarySkills = [],
@@ -865,6 +892,8 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const [harnessCommandError, setHarnessCommandError] = useState<string | null>(
     null,
   );
+  const [commandPreviewState, setCommandPreviewState] =
+    useState<CommandPreviewState>({ status: 'loading' });
 
   const hasOpenPopover =
     isPicturePickerOpen ||
@@ -906,6 +935,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     setRunningHarnessCmd(null);
     setHarnessCommandOutput(null);
     setHarnessCommandError(null);
+    setCommandPreviewState({ status: 'loading' });
   } else if (lastHarnesses !== harnesses) {
     setLastHarnesses(harnesses);
     if (isEditing && values.provider !== '' && values.isCustomModel) {
@@ -1121,6 +1151,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     });
     setHarnessCommandOutput(null);
     setHarnessCommandError(null);
+    setCommandPreviewState({ status: 'loading' });
     clearLocalErrors(['runtime.provider', 'runtime.model', 'runtime.effort']);
   }
 
@@ -1384,6 +1415,48 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     values.agentKind === 'cli_harness' && values.provider !== ''
       ? values.provider
       : null;
+
+  useEffect((): (() => void) | undefined => {
+    if (activeProvider === null || onPreviewHarnessInvocation === undefined) {
+      return undefined;
+    }
+    let cancelled = false;
+    const trimmedModel = effectiveModel.trim();
+    const timer = setTimeout((): void => {
+      void onPreviewHarnessInvocation(activeProvider, {
+        model: trimmedModel.length > 0 ? trimmedModel : null,
+        effort: resolvedEffortValue,
+        system_prompt: values.systemPrompt,
+        prompt: values.mainPrompt,
+      })
+        .then((preview) => {
+          if (!cancelled) {
+            setCommandPreviewState({ status: 'ready', preview });
+          }
+        })
+        .catch((): void => {
+          if (!cancelled) {
+            setCommandPreviewState({ status: 'offline' });
+          }
+        });
+    }, COMMAND_PREVIEW_DEBOUNCE_MS);
+    return (): void => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    activeProvider,
+    effectiveModel,
+    resolvedEffortValue,
+    values.systemPrompt,
+    values.mainPrompt,
+    onPreviewHarnessInvocation,
+  ]);
+
+  const effectiveCommandPreview: CommandPreviewState =
+    onPreviewHarnessInvocation === undefined || activeProvider === null
+      ? { status: 'offline' }
+      : commandPreviewState;
 
   const backingKind: AgentBackingKind =
     configDocument?.backing_kind ??
@@ -2454,6 +2527,34 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
                   {previewConfigJson}
                 </pre>
               ) : null}
+
+              <div className="space-y-1.5" data-testid="agent-invocation-preview">
+                <p className="text-xs font-medium text-muted-foreground">
+                  Command preview
+                </p>
+                {effectiveCommandPreview.status === 'ready' ? (
+                  <pre
+                    data-testid="agent-invocation-preview-command"
+                    className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-muted px-3 py-2 font-mono text-[11px] leading-relaxed text-foreground"
+                  >
+                    {formatInvocationPreview(effectiveCommandPreview.preview)}
+                  </pre>
+                ) : effectiveCommandPreview.status === 'loading' ? (
+                  <p
+                    data-testid="agent-invocation-preview-loading"
+                    className="text-xs text-muted-foreground"
+                  >
+                    Loading command preview...
+                  </p>
+                ) : (
+                  <p
+                    data-testid="agent-invocation-preview-offline"
+                    className="text-xs text-muted-foreground"
+                  >
+                    Command preview unavailable while the daemon is offline.
+                  </p>
+                )}
+              </div>
 
               <div className="space-y-1.5">
                 <p className="text-xs font-medium text-muted-foreground">
