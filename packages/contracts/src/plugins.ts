@@ -175,8 +175,12 @@ export interface SessionViewProps extends SessionViewContext {
   /** The turn the views share as their selection. */
   readonly selectedTurnId: TurnId | null;
   readonly onSelectTurn: (turnId: TurnId) => void;
-  /** Jumps to another view of the same session. */
+  /** Jumps to another view of the same session. A view that is not visible is ignored. */
   readonly onOpenView: (viewId: SessionViewId) => void;
+  /** The views this session shows, in order, so a view can hide a link to one that is not. */
+  readonly visibleViewIds: readonly SessionViewId[];
+  /** Opens the one dialog that adds a turn to the session. */
+  readonly onAddTurn: () => void;
 }
 
 export interface SessionViewPlugin {

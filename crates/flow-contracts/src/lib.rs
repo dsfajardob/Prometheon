@@ -65,7 +65,8 @@ pub use session_runtime::{
 };
 pub use sessions_turns::{
     AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardId, CardSize,
-    CommitAuthorMode, CreateDirectoryRequest, CreateSessionCardRequest, CreateSessionRequest,
+    CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode, CreateDirectoryRequest,
+    CreateSessionCardRequest, CreateSessionRequest,
     CreateSessionTurnInput, DeliveryPolicy, FsDirectoryEntry, FsShortcut, Session,
     SessionAssetRecord, SessionCard, SessionId, SessionStatus, SessionTemplateConfigFile,
     SessionTemplateDocument, SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn,

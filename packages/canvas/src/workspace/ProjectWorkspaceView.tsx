@@ -74,6 +74,7 @@ export interface ProjectWorkspaceViewProps {
   readonly onSaveInstruction: InstructionTabProps['onSaveInstruction'];
   readonly onUpdateFolders: FoldersTabProps['onUpdateFolders'];
   readonly onBrowseDirectory?: FoldersTabProps['onBrowseDirectory'];
+  readonly onCheckDirectory?: FoldersTabProps['onCheckDirectory'];
   readonly onCreateDirectory?: FoldersTabProps['onCreateDirectory'];
   readonly onOpenLibrary?: (() => void) | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
@@ -158,6 +159,7 @@ export function ProjectWorkspaceView(
     onSaveInstruction,
     onUpdateFolders,
     onBrowseDirectory,
+    onCheckDirectory,
     onCreateDirectory,
     onOpenLibrary,
     harnessClient,
@@ -258,6 +260,7 @@ export function ProjectWorkspaceView(
             onUpdateFolders={onUpdateFolders}
             onClearErrors={onClearProjectErrors}
             onBrowseDirectory={onBrowseDirectory}
+            onCheckDirectory={onCheckDirectory}
             onCreateDirectory={onCreateDirectory}
           />
         );

@@ -1,10 +1,9 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
-  Session,
   SessionTimelineSpan,
+  SessionViewProps,
   TimelineSpanKind,
-  TurnId,
 } from '@prometheon/contracts';
 import { ZoomIn, ZoomOut } from 'lucide-react';
 import { Button } from '@prometheon/ui';
@@ -12,11 +11,6 @@ import {
   formatDurationCompact,
   formatTimelineTick,
 } from './sessionFormatters';
-
-export interface TimelineViewProps {
-  readonly session: Session;
-  readonly onSelectTurn?: ((turnId: TurnId) => void) | undefined;
-}
 
 const ZOOM_LEVELS: readonly number[] = [0.5, 1, 2, 4];
 
@@ -85,8 +79,8 @@ function getSpanBarClass(kind: TimelineSpanKind): string {
   }
 }
 
-export function TimelineView(props: TimelineViewProps): ReactElement {
-  const { session, onSelectTurn } = props;
+export function TimelineView(props: SessionViewProps): ReactElement {
+  const { session, onSelectTurn, onOpenView } = props;
   const [zoomIndex, setZoomIndex] = useState<number>(1);
   const [selectedSpan, setSelectedSpan] = useState<SessionTimelineSpan | null>(
     null,
@@ -283,8 +277,7 @@ export function TimelineView(props: TimelineViewProps): ReactElement {
             </div>
           </div>
           {selectedSpan.turn_id !== null &&
-          selectedSpan.turn_id !== undefined &&
-          onSelectTurn !== undefined ? (
+          selectedSpan.turn_id !== undefined ? (
             <Button
               variant="secondary"
               size="sm"
@@ -294,6 +287,7 @@ export function TimelineView(props: TimelineViewProps): ReactElement {
                   selectedSpan.turn_id !== undefined
                 ) {
                   onSelectTurn(selectedSpan.turn_id);
+                  onOpenView('turn');
                 }
               }}
             >
@@ -346,3 +340,5 @@ export function TimelineView(props: TimelineViewProps): ReactElement {
     </div>
   );
 }
+
+export default TimelineView;

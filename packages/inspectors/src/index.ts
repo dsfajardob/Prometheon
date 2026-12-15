@@ -18,6 +18,14 @@ export const STARTER_INSPECTOR_PLUGINS: readonly InspectorPlugin[] = [
 ];
 
 export {
+  STARTER_OUTPUT_RENDERER_PLUGINS,
+  dataOutputRendererPlugin,
+  defaultOutputRendererPlugin,
+  textOutputRendererPlugin,
+  verdictOutputRendererPlugin,
+} from './outputs';
+
+export {
   AssetAndDiffPanel,
   extractAssetHandles,
   extractWorkspaceSnapshots,

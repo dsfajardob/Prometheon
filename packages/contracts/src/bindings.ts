@@ -282,6 +282,16 @@ export type CheckCommandEvidence = {
 	output_tail: string,
 };
 
+export type CheckDirectoryRequest = {
+	path: string,
+};
+
+export type CheckDirectoryResponse = {
+	canonical_path: string,
+	is_writable_on_disk: boolean,
+	git_branch?: string | null,
+};
+
 export type CliProviderId = "ClaudeCode" | "Codex" | "Antigravity" | "Pi" | "Hermes" | "OpenCode";
 
 export type CommitAuthorMode = "KeepAgentName" | "UseGitConfig";

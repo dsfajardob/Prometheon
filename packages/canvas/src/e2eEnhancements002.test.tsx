@@ -15,6 +15,7 @@ import type {
   AgentProfile,
   AttentionItem,
   BrowseDirectoryResponse,
+  CheckDirectoryResponse,
   CancelRunResponse,
   CardId,
   CreateDirectoryRequest,
@@ -395,6 +396,11 @@ function createE2EClientsBundle(): E2EClientsBundle {
       git_branch: 'main',
       entries: [],
       shortcuts: [],
+    }),
+    checkDirectory: async (path: string): Promise<CheckDirectoryResponse> => ({
+      canonical_path: path,
+      is_writable_on_disk: true,
+      git_branch: 'main',
     }),
     createDirectory: async (
       req: CreateDirectoryRequest,
@@ -1442,12 +1448,12 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     const sessionABoardTab = screen.getByTestId('session-tab-board');
     expect(sessionABoardTab).toBeTruthy();
     fireEvent.click(sessionABoardTab);
-    expect(screen.getByTestId('session-view-board')).toBeTruthy();
+    expect(await screen.findByTestId('session-view-board')).toBeTruthy();
     expect(screen.getByTestId('board-empty-state')).toBeTruthy();
 
     // Switch to Turn (2 Planning) via Turn line / tab and sync C-1 and C-2 (depends on C-1)
     fireEvent.click(screen.getByTestId('board-empty-open-planning-turn'));
-    expect(screen.getByTestId('session-view-turn')).toBeTruthy();
+    expect(await screen.findByTestId('session-view-turn')).toBeTruthy();
 
     const sessionAObj = useSessionStore
       .getState()
@@ -1708,7 +1714,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
 
     expect(screen.getByTestId('session-tab-board')).toBeTruthy();
     fireEvent.click(screen.getByTestId('session-tab-turn'));
-    const cardsPanel = screen.getByTestId('turn-structured-cards-panel');
+    const cardsPanel = await screen.findByTestId('turn-structured-cards-panel');
     expect(cardsPanel.textContent).toContain('author: Backlog Architect');
   });
 });

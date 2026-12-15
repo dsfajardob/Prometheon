@@ -23,7 +23,10 @@ use flow_contracts::{
     NodeRunStatus, PortDataType, PortId, QuotaStatus, RunDetailsResponse, RunEvent, RunId,
     RunStatus, StartRunResponse, TokenUsage, ValidationError, default_ports_for_kind, ports,
 };
-use flow_daemon::{DaemonConfig, DaemonDb, RunningDaemon, start_daemon};
+use flow_daemon::{
+    DaemonConfig, DaemonDb, DaemonError, DirLockError, LOCK_FILE_NAME, LOCK_OWNER_FILE_NAME,
+    LockOwner, RunningDaemon, acquire_dir_lock, start_daemon,
+};
 use flow_git_cas::{WorktreeLease, list_all_leases, list_leases_for_run, upsert_lease};
 use flow_harnesses::is_process_alive;
 use serde::de::DeserializeOwned;
@@ -124,6 +127,7 @@ async fn start_test_daemon(data_dir: &Path, static_dir: Option<PathBuf>) -> Test
         port: 0,
         max_concurrency: 4,
         static_dir,
+        allowed_origins: Vec::new(),
     })
     .await?;
     Ok(daemon)
@@ -146,7 +150,11 @@ async fn send_json<T: DeserializeOwned>(
     uri: &str,
     body: Option<serde_json::Value>,
 ) -> TestResult<(StatusCode, T)> {
-    let mut builder = Request::builder().method(method).uri(uri);
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, daemon.addr().to_string())
+        .header(header::ORIGIN, daemon.origin());
     let request = match body {
         Some(payload) => {
             builder = builder.header(header::CONTENT_TYPE, "application/json");
@@ -292,6 +300,7 @@ async fn collect_ws_run_events_stream<S: AsyncRead + AsyncWrite + Unpin>(
     let upgrade_req = format!(
         "GET {path} HTTP/1.1\r\n\
          Host: {host}\r\n\
+         Origin: http://{host}\r\n\
          Upgrade: websocket\r\n\
          Connection: Upgrade\r\n\
          Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
@@ -605,15 +614,19 @@ async fn flow_crud_roundtrip_sqlite_wal_health_and_spa_fallback() -> TestResult 
 
     let daemon = start_test_daemon(&tmp.path().join("data"), Some(static_dir)).await?;
 
-    // Wire-level HTTP health check + CORS header check
+    // Wire-level HTTP health check + exact Origin boundary check (wildcard CORS removed)
+    let daemon_origin = daemon.origin();
     let (health_code, health_head, health_body) =
-        send_raw_http_get(&daemon, "/api/health", &[("Origin", "http://localhost:5173")]).await?;
+        send_raw_http_get(&daemon, "/api/health", &[("Origin", daemon_origin.as_str())]).await?;
     assert_eq!(health_code, 200);
+    let lower_health_head = health_head.to_lowercase();
     assert!(
-        health_head
-            .to_lowercase()
-            .contains("access-control-allow-origin: *"),
-        "expected permissive CORS header in: {health_head}"
+        lower_health_head.contains(&format!("access-control-allow-origin: {daemon_origin}")),
+        "expected exact Origin echo header in: {health_head}"
+    );
+    assert!(
+        !lower_health_head.contains("access-control-allow-origin: *"),
+        "wildcard CORS header must not be emitted: {health_head}"
     );
     let health_json: serde_json::Value = serde_json::from_slice(&health_body)?;
     assert_eq!(health_json, serde_json::json!({"status": "ok"}));
@@ -706,6 +719,7 @@ async fn flow_crud_roundtrip_sqlite_wal_health_and_spa_fallback() -> TestResult 
         Request::builder()
             .method(Method::GET)
             .uri("/flows/flow-alpha/runs")
+            .header(header::HOST, daemon.addr().to_string())
             .body(Body::empty())?,
     )
     .await?;
@@ -722,6 +736,7 @@ async fn flow_crud_roundtrip_sqlite_wal_health_and_spa_fallback() -> TestResult 
         &daemon,
         "/api/runs/does-not-exist/ws",
         &[
+            ("Origin", daemon_origin.as_str()),
             ("Upgrade", "websocket"),
             ("Connection", "Upgrade"),
             ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="),
@@ -761,6 +776,7 @@ async fn asset_endpoint_serves_immutable_cache_and_http_range_206() -> TestResul
         Request::builder()
             .method(Method::GET)
             .uri(format!("/api/assets/{}", handle.hash))
+            .header(header::HOST, daemon.addr().to_string())
             .body(Body::empty())?,
     )
     .await?;
@@ -1044,6 +1060,7 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
         Request::builder()
             .method(Method::GET)
             .uri(format!("/api/assets/{}", diff_asset.hash))
+            .header(header::HOST, daemon.addr().to_string())
             .body(Body::empty())?,
     )
     .await?;
@@ -1067,6 +1084,7 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
         Request::builder()
             .method(Method::GET)
             .uri(format!("/api/assets/{}", log_asset_a.hash))
+            .header(header::HOST, daemon.addr().to_string())
             .body(Body::empty())?,
     )
     .await?;
@@ -1087,6 +1105,7 @@ async fn parallel_fan_out_vertical_slice_verifies_git_refs_cas_logs_and_ws() -> 
         Request::builder()
             .method(Method::GET)
             .uri(format!("/api/assets/{}", captured_asset_a.hash))
+            .header(header::HOST, daemon.addr().to_string())
             .body(Body::empty())?,
     )
     .await?;
@@ -1835,5 +1854,219 @@ async fn run_without_workspace_or_with_relative_path_is_refused() -> TestResult 
 
     assert!(!data_dir.join("runs").exists() && !data_dir.join("worktrees").exists());
     daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn origin_boundary_enforces_http_and_websocket_origins() -> TestResult {
+    let tmp = TempDir::new()?;
+    let dev_origin = "http://127.0.0.1:5173";
+    let daemon = start_daemon(DaemonConfig {
+        data_dir: tmp.path().join("data"),
+        host: "127.0.0.1".to_owned(),
+        port: 0,
+        max_concurrency: 2,
+        static_dir: None,
+        allowed_origins: vec![dev_origin.to_owned()],
+    })
+    .await?;
+
+    let host = daemon.addr().to_string();
+    let foreign_port = if daemon.addr().port() == 9999 { 9998 } else { 9999 };
+    let foreign_origin = format!("http://127.0.0.1:{foreign_port}");
+
+    let flow = FlowGraph {
+        id: FlowId::from("origin-check"),
+        name: "Origin Check".to_owned(),
+        description: String::new(),
+        nodes: vec![make_node(
+            "in_1",
+            NodeKind::Input {
+                value: FlowValue::Text("ok".to_owned()),
+            },
+        )],
+        edges: Vec::new(),
+        ui_meta: None,
+    };
+    let (put_status, _): (StatusCode, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/origin-check",
+        Some(serde_json::to_value(&flow)?),
+    )
+    .await?;
+    assert_eq!(put_status, StatusCode::OK);
+
+    // 1. Allowed POST (configured dev origin) -> 2xx with exact Access-Control-Allow-Origin
+    let (allowed_status, allowed_headers, allowed_body) = send_request(
+        &daemon,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/flows/origin-check/runs")
+            .header(header::HOST, &host)
+            .header(header::ORIGIN, dev_origin)
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert!(allowed_status.is_success());
+    assert_eq!(
+        allowed_headers
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some(dev_origin)
+    );
+    let started: StartRunResponse = serde_json::from_slice(&allowed_body)?;
+
+    // 2. Foreign-port POST -> 403 without Access-Control-Allow-Origin
+    let (foreign_status, foreign_headers, _) = send_request(
+        &daemon,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/flows/origin-check/runs")
+            .header(header::HOST, &host)
+            .header(header::ORIGIN, &foreign_origin)
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(foreign_status, StatusCode::FORBIDDEN);
+    assert!(foreign_headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+
+    // 3. POST without Origin -> 403 without Access-Control-Allow-Origin
+    let (missing_status, missing_headers, _) = send_request(
+        &daemon,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/flows/origin-check/runs")
+            .header(header::HOST, &host)
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(missing_status, StatusCode::FORBIDDEN);
+    assert!(missing_headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+
+    // 4. Cross-origin WebSocket -> 403 before 101 Switching Protocols
+    let (ws_code, ws_head, _) = send_raw_http_get(
+        &daemon,
+        &format!("/api/runs/{}/ws", started.run_id),
+        &[
+            ("Origin", foreign_origin.as_str()),
+            ("Upgrade", "websocket"),
+            ("Connection", "Upgrade"),
+            ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="),
+            ("Sec-WebSocket-Version", "13"),
+        ],
+    )
+    .await?;
+    assert_eq!(ws_code, 403, "expected 403 before 101; got:\n{ws_head}");
+    assert!(!ws_head.to_ascii_lowercase().contains("access-control-allow-origin"));
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn data_dir_lock_rejects_second_daemon_and_names_holder() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let expected_pid = std::process::id();
+    let expected_process = std::env::current_exe()?
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or("current_exe has no file name")?;
+
+    let daemon = start_test_daemon(&data_dir, None).await?;
+
+    let err = match start_test_daemon(&data_dir, None).await {
+        Ok(second) => {
+            second.shutdown().await;
+            daemon.shutdown().await;
+            return Err("second daemon must fail when data_dir is locked".into());
+        }
+        Err(err) => err,
+    };
+    let message = err.to_string();
+    let Some(DaemonError::Locked(DirLockError::AlreadyLocked {
+        holder: Some(holder),
+        ..
+    })) = err.downcast_ref::<DaemonError>()
+    else {
+        daemon.shutdown().await;
+        return Err(format!("expected DaemonError::Locked(AlreadyLocked), got: {err}").into());
+    };
+    assert_eq!(holder.pid, expected_pid);
+    assert_eq!(holder.process, expected_process);
+    assert!(holder.since_unix_secs > 0);
+    assert!(
+        message.contains(&expected_process)
+            && message.contains(&expected_pid.to_string())
+            && message.contains(&holder.since_unix_secs.to_string())
+            && message.ends_with("stop that process or start with a different --data-dir"),
+        "lock refusal must name holder, timestamp, and recovery hint; got: {message}"
+    );
+
+    // Direct acquire_dir_lock works on any folder and stops a daemon before it creates state.db.
+    let other_dir = tmp.path().join("workspace-meta");
+    let guard = acquire_dir_lock(&other_dir)?;
+    let blocked = start_test_daemon(&other_dir, None).await;
+    assert!(blocked.is_err());
+    assert!(
+        !other_dir.join("state.db").exists(),
+        "blocked daemon must stop before touching state.db"
+    );
+
+    drop(guard);
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn data_dir_lock_takes_over_stale_lock_from_dead_process() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    std::fs::create_dir_all(&data_dir)?;
+
+    std::fs::write(data_dir.join(LOCK_FILE_NAME), b"")?;
+    let stale_owner = LockOwner {
+        pid: 999_999,
+        process: "crashed-daemon".to_owned(),
+        since_unix_secs: 1,
+    };
+    std::fs::write(
+        data_dir.join(LOCK_OWNER_FILE_NAME),
+        serde_json::to_vec(&stale_owner)?,
+    )?;
+
+    let daemon = start_test_daemon(&data_dir, None).await?;
+    let current_owner: LockOwner =
+        serde_json::from_str(&std::fs::read_to_string(data_dir.join(LOCK_OWNER_FILE_NAME))?)?;
+    assert_eq!(current_owner.pid, std::process::id());
+    assert_ne!(current_owner.process, "crashed-daemon");
+    assert!(current_owner.since_unix_secs > stale_owner.since_unix_secs);
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn data_dir_lock_releases_on_clean_stop() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let owner_path = data_dir.join(LOCK_OWNER_FILE_NAME);
+
+    let first = start_test_daemon(&data_dir, None).await?;
+    assert!(
+        owner_path.is_file(),
+        "lock owner file must exist while daemon is running"
+    );
+
+    first.shutdown().await;
+    assert!(
+        !owner_path.exists(),
+        "lock owner file must be removed after clean shutdown"
+    );
+
+    let second = start_test_daemon(&data_dir, None).await?;
+    assert!(owner_path.is_file());
+    second.shutdown().await;
     Ok(())
 }

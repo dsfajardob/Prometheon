@@ -261,7 +261,15 @@ describe('Spec002ApiClient', () => {
         const method = init?.method ?? 'GET';
         seenRequests.push({ url, method });
 
-        if (url.endsWith('/api/providers?refresh=true') && method === 'GET') {
+        if (url.endsWith('/api/providers') && method === 'GET') {
+          return Promise.resolve(
+            new Response(JSON.stringify(makeProviders()), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        if (url.endsWith('/api/providers/refresh') && method === 'POST') {
           return Promise.resolve(
             new Response(JSON.stringify(makeProviders()), {
               status: 200,
@@ -285,6 +293,8 @@ describe('Spec002ApiClient', () => {
     );
 
     const client = createSpec002ApiClient('http://127.0.0.1:4321/');
+    const cachedProviders = await client.getProviders();
+    expect(cachedProviders).toHaveLength(2);
     const providers = await client.getProviders(true);
     expect(providers).toHaveLength(2);
     expect(providers[0]?.id).toBe('ClaudeCode');
@@ -314,7 +324,8 @@ describe('Spec002ApiClient', () => {
 
     await client.deleteAgent('agt_1');
     expect(seenRequests).toEqual([
-      { url: 'http://127.0.0.1:4321/api/providers?refresh=true', method: 'GET' },
+      { url: 'http://127.0.0.1:4321/api/providers', method: 'GET' },
+      { url: 'http://127.0.0.1:4321/api/providers/refresh', method: 'POST' },
       { url: 'http://127.0.0.1:4321/api/agents', method: 'POST' },
       { url: 'http://127.0.0.1:4321/api/agents/agt_1', method: 'DELETE' },
     ]);

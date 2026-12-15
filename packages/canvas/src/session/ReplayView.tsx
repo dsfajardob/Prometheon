@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { Session } from '@prometheon/contracts';
+import type { SessionViewProps } from '@prometheon/contracts';
 import { computeReplaySnapshot } from '@prometheon/domain';
 import type { ReplayAgentState, ReplayTurnState } from '@prometheon/domain';
 import {
@@ -20,10 +20,6 @@ const HUD_BUTTON_CLASS =
   'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
 const HUD_ICON_BUTTON_CLASS =
   'inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
-
-export interface ReplayViewProps {
-  readonly session: Session;
-}
 
 function getReplayTurnBoxClass(state: ReplayTurnState): string {
   switch (state) {
@@ -55,7 +51,7 @@ function getReplayAgentDotClass(status: ReplayAgentState): string {
   }
 }
 
-export function ReplayView(props: ReplayViewProps): ReactElement {
+export function ReplayView(props: SessionViewProps): ReactElement {
   const { session } = props;
   const [progressPercent, setProgressPercent] = useState<number>(100);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -335,3 +331,5 @@ export function ReplayView(props: ReplayViewProps): ReactElement {
     </div>
   );
 }
+
+export default ReplayView;

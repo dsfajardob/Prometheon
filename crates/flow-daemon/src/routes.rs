@@ -1,6 +1,8 @@
 use std::{
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use axum::{
@@ -10,22 +12,28 @@ use axum::{
         Path as AxumPath, Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::{HeaderValue, StatusCode, header},
+    http::{
+        HeaderMap, HeaderValue, Method, StatusCode, Uri, header,
+        uri::Authority,
+    },
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use flow_contracts::{
-    AssetStore, Blake3Hash, CancelRunResponse, CliProviderDetector, FlowGraph, FlowId, FlowSummary,
-    RunDetailsResponse, RunEvent, RunId, StartRunResponse,
+    ApiErrorResponse, AssetStore, Blake3Hash, CancelRunResponse, CliProviderDetector,
+    DetectedProvider, FlowGraph, FlowId, FlowSummary, RunDetailsResponse, RunEvent, RunId,
+    StartRunResponse,
 };
 use flow_engine::validate_flow;
 use flow_git_cas::validate_blake3_hash;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast::error::RecvError, watch};
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use tower_http::{
-    cors::CorsLayer,
+    cors::{AllowOrigin, CorsLayer},
     services::{ServeDir, ServeFile},
     trace::TraceLayer,
 };
@@ -36,21 +44,462 @@ use crate::{
     error::DaemonError,
     flow_configs::{delete_flow_handler, flow_configs_router, sync_flow_config_file_on_disk},
     fs_browse::fs_browse_router,
+    lock::DirectoryLock,
     projects_routes::spec002_router,
     run_manager::{RunManager, RunSubscription, is_terminal_run_event},
     sessions_routes::sessions_router,
 };
 
 const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
+const SEC_FETCH_SITE: header::HeaderName = header::HeaderName::from_static("sec-fetch-site");
+
+/// Built-in Tauri v2 desktop WebView origins for the current platform:
+/// `http(s)://tauri.localhost` on Windows WebView2 and `tauri://localhost` elsewhere.
+#[cfg(windows)]
+pub const TAURI_APP_ORIGINS: &[&str] = &["http://tauri.localhost", "https://tauri.localhost"];
+
+/// Built-in Tauri v2 desktop WebView origins for the current platform:
+/// `http(s)://tauri.localhost` on Windows WebView2 and `tauri://localhost` elsewhere.
+#[cfg(not(windows))]
+pub const TAURI_APP_ORIGINS: &[&str] = &["tauri://localhost"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum OriginScheme {
+    Http,
+    Https,
+    Tauri,
+}
+
+impl OriginScheme {
+    fn parse(raw: &str) -> Option<Self> {
+        if raw.eq_ignore_ascii_case("http") {
+            Some(Self::Http)
+        } else if raw.eq_ignore_ascii_case("https") {
+            Some(Self::Https)
+        } else if raw.eq_ignore_ascii_case("tauri") {
+            Some(Self::Tauri)
+        } else {
+            None
+        }
+    }
+
+    const fn default_port(self) -> Option<u16> {
+        match self {
+            Self::Http => Some(80),
+            Self::Https => Some(443),
+            Self::Tauri => None,
+        }
+    }
+}
+
+/// Strictly validated, canonicalized browser `Origin` (`scheme://host[:port]`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NormalizedOrigin {
+    scheme: OriginScheme,
+    host: String,
+    port: Option<u16>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HostAuthority {
+    host: String,
+    port: u16,
+}
+
+fn parse_authority(auth: &Authority, default_port: u16) -> Option<HostAuthority> {
+    let raw = auth.as_str();
+    if raw.contains('@') {
+        return None;
+    }
+
+    let raw_host = auth.host();
+    if raw_host.is_empty() || raw_host.contains('*') {
+        return None;
+    }
+
+    let suffix = &raw[raw_host.len()..];
+    let port = if suffix.is_empty() {
+        default_port
+    } else if suffix.starts_with(':') {
+        auth.port_u16().filter(|&p| p > 0)?
+    } else {
+        return None;
+    };
+
+    let host = if let Some(inner) = raw_host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+    {
+        format!("[{}]", inner.parse::<Ipv6Addr>().ok()?)
+    } else {
+        raw_host.to_ascii_lowercase()
+    };
+
+    Some(HostAuthority { host, port })
+}
+
+fn parse_host_header(raw: &str) -> Option<HostAuthority> {
+    let auth: Authority = raw.parse().ok()?;
+    parse_authority(&auth, 80)
+}
+
+impl NormalizedOrigin {
+    /// Parses a raw HTTP `Origin` header value strictly (no path, query, fragment, userinfo,
+    /// port 0, `"null"`, or `"*"`).
+    #[must_use]
+    pub fn parse_header(raw: &str) -> Option<Self> {
+        if raw.ends_with('/') {
+            return None;
+        }
+        let uri: Uri = raw.parse().ok()?;
+        if uri.path() != "/" || uri.query().is_some() {
+            return None;
+        }
+        let scheme = OriginScheme::parse(uri.scheme_str()?)?;
+        let auth = uri.authority()?;
+
+        match scheme {
+            OriginScheme::Tauri => {
+                if auth.as_str().contains('@') || auth.as_str().contains(':') {
+                    return None;
+                }
+                let host = auth.host();
+                if host.is_empty() || host.contains('*') {
+                    return None;
+                }
+                Some(Self {
+                    scheme,
+                    host: host.to_ascii_lowercase(),
+                    port: None,
+                })
+            }
+            OriginScheme::Http | OriginScheme::Https => {
+                let parsed = parse_authority(auth, scheme.default_port()?)?;
+                Some(Self {
+                    scheme,
+                    host: parsed.host,
+                    port: Some(parsed.port),
+                })
+            }
+        }
+    }
+
+    /// Parses a configured allowed origin string (trimming surrounding whitespace and trailing
+    /// slashes, while still rejecting paths, wildcards, and opaque origins).
+    #[must_use]
+    pub fn parse_configured(raw: &str) -> Option<Self> {
+        Self::parse_header(raw.trim().trim_end_matches('/'))
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    if host == "localhost" {
+        return true;
+    }
+    if let Ok(v4) = host.parse::<Ipv4Addr>() {
+        return v4.is_loopback();
+    }
+    host.strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .and_then(|s| s.parse::<Ipv6Addr>().ok())
+        .is_some_and(|v6| v6.is_loopback())
+}
+
+fn host_matches_bound_addr(host: &str, bound_addr: SocketAddr) -> bool {
+    let bound_ip = bound_addr.ip();
+    if bound_ip.is_loopback() || bound_ip.is_unspecified() {
+        return is_loopback_host(host);
+    }
+    match bound_ip {
+        IpAddr::V4(v4) => host.parse::<Ipv4Addr>().ok() == Some(v4),
+        IpAddr::V6(v6) => {
+            host.strip_prefix('[')
+                .and_then(|inner| inner.strip_suffix(']'))
+                .and_then(|inner| inner.parse::<Ipv6Addr>().ok())
+                == Some(v6)
+        }
+    }
+}
+
+/// Immutable Host/Origin-boundary policy enforced on every HTTP and WebSocket request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OriginPolicy {
+    bound_addr: SocketAddr,
+    allowed_origins: Vec<NormalizedOrigin>,
+}
+
+impl OriginPolicy {
+    /// Builds a policy for a daemon listening on `bound_addr` plus any explicitly configured
+    /// allowed origins (e.g., platform Tauri origins or a configured dev server). Malformed or
+    /// wildcard entries in `configured_origins` are ignored with a warning.
+    #[must_use]
+    pub fn new(bound_addr: SocketAddr, configured_origins: &[String]) -> Self {
+        let mut allowed_origins = Vec::new();
+        for raw in configured_origins {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            match NormalizedOrigin::parse_configured(trimmed) {
+                Some(parsed) => {
+                    if !allowed_origins.contains(&parsed) {
+                        allowed_origins.push(parsed);
+                    }
+                }
+                None => {
+                    tracing::warn!(
+                        configured_origin = %trimmed,
+                        "ignoring invalid or wildcard entry in allowed_origins"
+                    );
+                }
+            }
+        }
+        Self {
+            bound_addr,
+            allowed_origins,
+        }
+    }
+
+    /// Returns the parsed, deduplicated explicitly allowed origins.
+    #[must_use]
+    pub fn allowed_origins(&self) -> &[NormalizedOrigin] {
+        &self.allowed_origins
+    }
+
+    fn is_host_allowed(&self, target_host: &HostAuthority) -> bool {
+        target_host.port == self.bound_addr.port()
+            && host_matches_bound_addr(&target_host.host, self.bound_addr)
+    }
+
+    fn is_origin_allowed(&self, origin: &NormalizedOrigin, target_host: &HostAuthority) -> bool {
+        self.allowed_origins.contains(origin)
+            || (origin.scheme == OriginScheme::Http
+                && origin.host == target_host.host
+                && origin.port == Some(target_host.port))
+    }
+}
+
+/// Pure result of evaluating a request against an [`OriginPolicy`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OriginDecision {
+    Allow,
+    Reject(&'static str),
+}
+
+fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
+    if headers.contains_key(header::SEC_WEBSOCKET_KEY)
+        || headers.contains_key(header::SEC_WEBSOCKET_VERSION)
+    {
+        return true;
+    }
+
+    headers.get_all(header::UPGRADE).iter().any(|value| {
+        value.to_str().is_ok_and(|raw| {
+            raw.split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("websocket"))
+        })
+    })
+}
+
+fn single_header<'a>(
+    headers: &'a HeaderMap,
+    name: &header::HeaderName,
+) -> Result<Option<&'a str>, &'static str> {
+    let mut values = headers.get_all(name).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err("Duplicate security header is not permitted");
+    }
+    first
+        .to_str()
+        .map(Some)
+        .map_err(|_| "Request header is not valid UTF-8")
+}
+
+fn is_immutable_asset_path(path: &str) -> bool {
+    path.strip_prefix("/api/assets/")
+        .is_some_and(|hash| validate_blake3_hash(&Blake3Hash::new(hash)).is_ok())
+}
+
+/// Pure decision function enforcing the local Host, Origin, and `Sec-Fetch-Site` boundary across
+/// HTTP and WebSocket requests.
+#[must_use]
+pub fn evaluate_origin_request(
+    method: &Method,
+    path: &str,
+    host: Option<&str>,
+    origin: Option<&str>,
+    sec_fetch_site: Option<&str>,
+    is_websocket: bool,
+    policy: &OriginPolicy,
+) -> OriginDecision {
+    let Some(host_auth) = host.and_then(parse_host_header) else {
+        return OriginDecision::Reject("Host header is missing or malformed");
+    };
+    if !policy.is_host_allowed(&host_auth) {
+        return OriginDecision::Reject("Host header does not match this local daemon");
+    }
+
+    let Some(raw_origin) = origin else {
+        if is_websocket {
+            return OriginDecision::Reject("WebSocket upgrades require an allowed Origin header");
+        }
+        if *method != Method::GET && *method != Method::HEAD {
+            return OriginDecision::Reject(
+                "State-changing requests require an allowed Origin header",
+            );
+        }
+        if !is_immutable_asset_path(path)
+            && let Some(site) = sec_fetch_site
+            && !site.trim().eq_ignore_ascii_case("same-origin")
+            && !site.trim().eq_ignore_ascii_case("none")
+        {
+            return OriginDecision::Reject("Cross-site requests without Origin are not allowed");
+        }
+        return OriginDecision::Allow;
+    };
+
+    let Some(parsed_origin) = NormalizedOrigin::parse_header(raw_origin) else {
+        return OriginDecision::Reject("Origin header is malformed or opaque");
+    };
+    if !policy.is_origin_allowed(&parsed_origin, &host_auth) {
+        return OriginDecision::Reject("Origin is not allowed for this local daemon");
+    }
+    OriginDecision::Allow
+}
+
+fn evaluate_request_headers(
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    policy: &OriginPolicy,
+) -> OriginDecision {
+    let host = match single_header(headers, &header::HOST) {
+        Ok(Some(value)) => Some(value),
+        Ok(None) => uri.authority().map(Authority::as_str),
+        Err(reason) => return OriginDecision::Reject(reason),
+    };
+    let origin = match single_header(headers, &header::ORIGIN) {
+        Ok(value) => value,
+        Err(reason) => return OriginDecision::Reject(reason),
+    };
+    let sec_fetch_site = match single_header(headers, &SEC_FETCH_SITE) {
+        Ok(value) => value,
+        Err(reason) => return OriginDecision::Reject(reason),
+    };
+
+    evaluate_origin_request(
+        method,
+        uri.path(),
+        host,
+        origin,
+        sec_fetch_site,
+        is_websocket_upgrade(headers),
+        policy,
+    )
+}
+
+async fn enforce_origin_boundary(
+    State(policy): State<OriginPolicy>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    match evaluate_request_headers(req.method(), req.uri(), req.headers(), &policy) {
+        OriginDecision::Allow => next.run(req).await,
+        OriginDecision::Reject(reason) => {
+            tracing::warn!(
+                method = %req.method(),
+                path = %req.uri().path(),
+                reason,
+                "refused request failing local origin boundary"
+            );
+            let body = ApiErrorResponse {
+                code: "ORIGIN_FORBIDDEN".to_owned(),
+                message: reason.to_owned(),
+                validation_errors: Vec::new(),
+            };
+            (StatusCode::FORBIDDEN, Json(body)).into_response()
+        }
+    }
+}
+
+/// Ensures the warm-up cache slot is always populated (with an empty list on panic or cancellation)
+/// so callers waiting in [`ProviderCache::get`] always wake.
+struct WarmupSlotGuard(Arc<watch::Sender<Option<Vec<DetectedProvider>>>>);
+
+impl WarmupSlotGuard {
+    fn fill_if_empty(&self, detected: Vec<DetectedProvider>) {
+        self.0.send_if_modified(|slot| {
+            if slot.is_none() {
+                *slot = Some(detected);
+                true
+            } else {
+                false
+            }
+        });
+    }
+}
+
+impl Drop for WarmupSlotGuard {
+    fn drop(&mut self) {
+        self.fill_if_empty(Vec::new());
+    }
+}
+
+/// In-memory cache of the last detected CLI providers so GET endpoints never spawn probes.
+#[derive(Clone)]
+pub struct ProviderCache {
+    providers: Arc<watch::Sender<Option<Vec<DetectedProvider>>>>,
+}
+
+impl ProviderCache {
+    /// Spawns a one-time daemon-boot probe on `detector` (cancelled via `shutdown`) so initial GET
+    /// requests see detected providers without ever spawning probes themselves.
+    #[must_use]
+    pub fn spawn_warmup(
+        detector: Arc<dyn CliProviderDetector>,
+        shutdown: CancellationToken,
+    ) -> Self {
+        let (tx, _) = watch::channel(None);
+        let cache = Self {
+            providers: Arc::new(tx),
+        };
+        let guard = WarmupSlotGuard(Arc::clone(&cache.providers));
+        tokio::spawn(async move {
+            let detected = tokio::select! {
+                () = shutdown.cancelled() => return,
+                found = detector.detect_providers(false) => found,
+            };
+            guard.fill_if_empty(detected);
+        });
+        cache
+    }
+
+    /// Returns the last cached provider list, waiting only while the boot warm-up is in flight.
+    pub async fn get(&self) -> Vec<DetectedProvider> {
+        let mut rx = self.providers.subscribe();
+        let _ = rx.wait_for(Option::is_some).await;
+        rx.borrow().clone().unwrap_or_default()
+    }
+
+    /// Replaces the cached provider list after an explicit refresh or state-changing check.
+    pub fn set(&self, providers: Vec<DetectedProvider>) {
+        self.providers.send_replace(Some(providers));
+    }
+}
 
 /// Shared Axum application state injected into every HTTP and WebSocket handler.
 #[derive(Clone)]
 pub struct AppState {
     pub data_dir: PathBuf,
     pub db: DaemonDb,
+    pub dir_lock: Arc<DirectoryLock>,
     pub asset_store: Arc<PersistingAssetStore>,
     pub run_manager: Arc<RunManager>,
     pub provider_detector: Arc<dyn CliProviderDetector>,
+    pub provider_cache: ProviderCache,
 }
 
 #[derive(Serialize)]
@@ -58,9 +507,13 @@ struct HealthResponse {
     status: &'static str,
 }
 
-/// Builds the complete Axum router for the SPEC-001 & SPEC-002 HTTP/WS API, optional SPA static
-/// fallback, permissive local CORS, and HTTP tracing.
-pub fn build_router(state: AppState, static_dir: Option<&Path>) -> Router {
+/// Builds the complete Axum router with an explicit [`OriginPolicy`] covering every HTTP route,
+/// WebSocket upgrade, and optional SPA static fallback.
+pub fn build_router(
+    state: AppState,
+    static_dir: Option<&Path>,
+    origin_policy: OriginPolicy,
+) -> Router {
     let api_router = Router::new()
         .route("/health", get(health_check))
         .route("/flows", get(list_flows))
@@ -92,8 +545,37 @@ pub fn build_router(state: AppState, static_dir: Option<&Path>) -> Router {
         router = router.fallback_service(spa_service);
     }
 
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::mirror_request())
+        .allow_methods([
+            Method::GET,
+            Method::HEAD,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::ACCEPT,
+            header::RANGE,
+            header::IF_NONE_MATCH,
+            header::IF_MODIFIED_SINCE,
+        ])
+        .expose_headers([
+            header::CONTENT_LENGTH,
+            header::CONTENT_RANGE,
+            header::ACCEPT_RANGES,
+        ])
+        .max_age(Duration::from_secs(600));
+
     router
-        .layer(CorsLayer::permissive())
+        .layer(cors)
+        .layer(middleware::from_fn_with_state(
+            origin_policy,
+            enforce_origin_boundary,
+        ))
         .layer(TraceLayer::new_for_http())
 }
 
@@ -349,4 +831,124 @@ async fn get_asset(
     }
 
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        net::{IpAddr, Ipv4Addr, SocketAddr},
+        sync::Arc,
+        time::Duration,
+    };
+
+    use async_trait::async_trait;
+    use axum::http::Method;
+    use flow_contracts::{CliProviderDetector, DetectedProvider};
+    use tokio_util::sync::CancellationToken;
+
+    use super::{
+        OriginDecision, OriginPolicy, ProviderCache, TAURI_APP_ORIGINS, evaluate_origin_request,
+    };
+
+    #[test]
+    fn evaluate_origin_request_enforces_host_origin_and_fetch_site() {
+        let bound = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8421);
+        let mut configured: Vec<String> = TAURI_APP_ORIGINS
+            .iter()
+            .map(|origin| (*origin).to_owned())
+            .collect();
+        configured.push("  http://127.0.0.1:5173/  ".to_owned());
+        configured.push("*".to_owned());
+        configured.push("http://127.0.0.1:5173/api".to_owned());
+
+        let policy = OriginPolicy::new(bound, &configured);
+        assert_eq!(policy.allowed_origins().len(), TAURI_APP_ORIGINS.len() + 1);
+
+        let allowed_tauri = if cfg!(windows) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        };
+        let wrong_os_tauri = if cfg!(windows) {
+            "tauri://localhost"
+        } else {
+            "http://tauri.localhost"
+        };
+
+        const ASSET_PATH: &str =
+            "/api/assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        let cases = [
+            ("bound address POST", Method::POST, "/api/flows", Some("127.0.0.1:8421"), Some("http://127.0.0.1:8421"), Some("same-origin"), false, true),
+            ("localhost loopback POST", Method::POST, "/api/flows", Some("localhost:8421"), Some("http://localhost:8421"), None, false, true),
+            ("platform Tauri POST", Method::POST, "/api/flows", Some("127.0.0.1:8421"), Some(allowed_tauri), Some("cross-site"), false, true),
+            ("configured dev server POST", Method::POST, "/api/flows", Some("127.0.0.1:8421"), Some("http://127.0.0.1:5173"), Some("same-site"), false, true),
+            ("GET without Origin (no Fetch-Site)", Method::GET, "/api/flows", Some("127.0.0.1:8421"), None, None, false, true),
+            ("GET without Origin (same-origin)", Method::GET, "/api/flows", Some("127.0.0.1:8421"), None, Some("same-origin"), false, true),
+            ("GET without Origin (none)", Method::GET, "/api/flows", Some("127.0.0.1:8421"), None, Some("none"), false, true),
+            ("cross-site GET asset link without Origin", Method::GET, ASSET_PATH, Some("127.0.0.1:8421"), None, Some("cross-site"), false, true),
+            ("same-site HEAD asset link without Origin", Method::HEAD, ASSET_PATH, Some("127.0.0.1:8421"), None, Some("same-site"), false, true),
+            ("DNS rebinding Host on GET asset link", Method::GET, ASSET_PATH, Some("evil.example:8421"), None, Some("cross-site"), false, false),
+            ("cross-site GET non-hash assets path without Origin", Method::GET, "/api/assets/not-a-hash", Some("127.0.0.1:8421"), None, Some("cross-site"), false, false),
+            ("DNS rebinding Host on GET without Origin", Method::GET, "/api/flows", Some("evil.example:8421"), None, None, false, false),
+            ("cross-site GET without Origin", Method::GET, "/api/flows", Some("127.0.0.1:8421"), None, Some("cross-site"), false, false),
+            ("same-site GET without Origin", Method::GET, "/api/flows", Some("127.0.0.1:8421"), None, Some("same-site"), false, false),
+            ("missing Origin on POST", Method::POST, "/api/flows", Some("127.0.0.1:8421"), None, None, false, false),
+            ("missing Origin on WebSocket", Method::GET, "/api/runs/r1/ws", Some("127.0.0.1:8421"), None, None, true, false),
+            ("foreign local port Origin", Method::POST, "/api/flows", Some("127.0.0.1:8421"), Some("http://127.0.0.1:9999"), Some("same-site"), false, false),
+            ("wrong-OS Tauri origin", Method::POST, "/api/flows", Some("127.0.0.1:8421"), Some(wrong_os_tauri), Some("cross-site"), false, false),
+            ("userinfo origin rejected", Method::GET, "/api/flows", Some("127.0.0.1:8421"), Some("http://user@127.0.0.1:8421"), None, false, false),
+        ];
+
+        for (label, method, path, host, origin, sec_fetch_site, is_ws, expect_allow) in cases {
+            let decision =
+                evaluate_origin_request(&method, path, host, origin, sec_fetch_site, is_ws, &policy);
+            assert_eq!(
+                decision == OriginDecision::Allow,
+                expect_allow,
+                "case '{label}' produced unexpected decision: {decision:?}"
+            );
+        }
+    }
+
+    struct PanickingDetector;
+
+    #[async_trait]
+    impl CliProviderDetector for PanickingDetector {
+        async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
+            tokio::task::yield_now().await;
+            panic!("simulated provider warmup panic");
+        }
+    }
+
+    struct PendingDetector;
+
+    #[async_trait]
+    impl CliProviderDetector for PendingDetector {
+        async fn detect_providers(&self, _force_refresh: bool) -> Vec<DetectedProvider> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_cache_get_wakes_with_empty_list_on_warmup_panic_or_cancellation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let panicking_cache =
+            ProviderCache::spawn_warmup(Arc::new(PanickingDetector), CancellationToken::new());
+        let providers = tokio::time::timeout(Duration::from_secs(2), panicking_cache.get()).await?;
+        assert!(providers.is_empty());
+
+        let shutdown = CancellationToken::new();
+        let cancelled_cache =
+            ProviderCache::spawn_warmup(Arc::new(PendingDetector), shutdown.clone());
+        let waiter = tokio::spawn({
+            let cache = cancelled_cache.clone();
+            async move { cache.get().await }
+        });
+        tokio::task::yield_now().await;
+        shutdown.cancel();
+        let cancelled = tokio::time::timeout(Duration::from_secs(2), waiter).await??;
+        assert!(cancelled.is_empty());
+        Ok(())
+    }
 }

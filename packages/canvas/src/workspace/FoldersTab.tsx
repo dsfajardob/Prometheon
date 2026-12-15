@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type {
   BrowseDirectoryResponse,
+  CheckDirectoryResponse,
   FolderAccessMode,
   LinkedFolderInput,
   Project,
@@ -59,6 +60,9 @@ export interface FoldersTabProps {
         includeHidden?: boolean,
       ) => Promise<BrowseDirectoryResponse>)
     | undefined;
+  readonly onCheckDirectory?:
+    | ((path: string) => Promise<CheckDirectoryResponse>)
+    | undefined;
   readonly onCreateDirectory?:
     | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
     | undefined;
@@ -113,6 +117,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     onUpdateFolders,
     onClearErrors,
     onBrowseDirectory,
+    onCheckDirectory,
     onCreateDirectory,
   } = props;
 
@@ -827,6 +832,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
         }
         requireWritable={newAccess === 'ReadWrite'}
         onBrowse={browseHandler}
+        onCheckFolder={onCheckDirectory}
         onCreateFolder={createFolderHandler}
         onSelect={(selectedPath, suggestedName): void => {
           setNewPath(selectedPath);
