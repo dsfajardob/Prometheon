@@ -166,7 +166,7 @@ async fn send_json<T: DeserializeOwned>(
     Ok((status, parsed))
 }
 
-async fn run_git(cwd: &Path, args: &[&str]) -> TestResult {
+async fn run_git_stdout(cwd: &Path, args: &[&str]) -> TestResult<String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(cwd)
@@ -186,7 +186,11 @@ async fn run_git(cwd: &Path, args: &[&str]) -> TestResult {
         )
         .into());
     }
-    Ok(())
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+async fn run_git(cwd: &Path, args: &[&str]) -> TestResult {
+    run_git_stdout(cwd, args).await.map(|_| ())
 }
 
 async fn init_git_repo(dir: &Path, branch: &str) -> TestResult {
@@ -2264,8 +2268,12 @@ async fn project_run_of_tpl_code_qa_loop_delivers_brief_to_qa_step_without_unren
         .ok_or("missing agent-qa execution snapshot")?;
     assert_eq!(qa_snap.status, NodeRunStatus::Succeeded);
 
-    let qa_deliverable =
-        tokio::fs::read_to_string(project.root_path.join("qa-deliverable.md")).await?;
+    assert!(
+        !project.root_path.join("qa-deliverable.md").exists(),
+        "Git project run must work in its node worktree, never writing into the user's checkout"
+    );
+    let qa_ref = format!("refs/flows/{}/agent-qa/iter_1:qa-deliverable.md", started.run_id);
+    let qa_deliverable = run_git_stdout(&project.root_path, &["show", &qa_ref]).await?;
     assert!(
         qa_deliverable.contains(brief),
         "expected QA step fake CLI to receive run brief, got:\n{qa_deliverable}"
@@ -2344,6 +2352,185 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
             .ok_or_else(|| format!("missing execution snapshot for '{slot}'"))?;
         assert_eq!(snap.status, NodeRunStatus::Succeeded, "slot '{slot}'");
     }
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_run_in_project_workspace_applies_project_agent_slots_and_project_system_prompt()
+-> TestResult {
+    use flow_contracts::{
+        EdgeKind, FlowEdge, FlowGraph, FlowId, FlowNode, FlowValue, GitSnapshot, NodeId, NodeKind,
+        NodePosition, PortId, StartRunRequest, default_ports_for_kind, ports,
+    };
+
+    let tmp = TempDir::new()?;
+    let (data_dir, bin_dir, project_dir) = (
+        tmp.path().join("flow-data"),
+        tmp.path().join("fake-bin"),
+        tmp.path().join("direct-proj-ws"),
+    );
+    for dir in [&bin_dir, &project_dir] {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    install_fake_cli_shim(&bin_dir, "claude", &["--deliverable", "agent-output.md"])?;
+    let daemon = start_spec002_daemon(&data_dir, &bin_dir).await?;
+
+    let (_, project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Direct Run Project".to_owned(),
+            description: String::new(),
+            root_path: project_dir.clone(),
+            asset_output_subdir: None,
+        })?),
+    )
+    .await?;
+    let (_, project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::PATCH,
+        &format!("/api/projects/{}", project.id),
+        Some(serde_json::to_value(UpdateProjectRequest {
+            name: None,
+            description: None,
+            asset_output_subdir: None,
+            core_instruction: Some("## Global rules\nDIRECT_RUN_PROJECT_RULE\n".to_owned()),
+            linked_folders: None,
+        })?),
+    )
+    .await?;
+
+    let (_, scoped_agent): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(
+            AgentDraft {
+                project_id: Some(project.id.clone()),
+                name: "Scoped Direct Worker",
+                role: "Engineer",
+                provider: "ClaudeCode",
+                model: "claude-sonnet-4-6",
+                effort: Some("medium"),
+                system_prompt: "SCOPED_AGENT_SYSTEM_PROMPT",
+                main_prompt: "proj={{project.name}} brief={{brief}}",
+                output_contract: OutputContract::Code { check_command: None },
+            }
+            .into_request(),
+        )?),
+    )
+    .await?;
+
+    let mk_node = |id: &str, kind: NodeKind| {
+        let (inputs, outputs) = default_ports_for_kind(&kind);
+        FlowNode {
+            id: NodeId::from(id),
+            label: id.to_owned(),
+            position: NodePosition { x: 0.0, y: 0.0 },
+            kind,
+            inputs,
+            outputs,
+            ui_meta: None,
+        }
+    };
+    let flow = FlowGraph {
+        id: FlowId::from("flw_direct_proj"),
+        name: "Direct Project Flow".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            mk_node("node_start", NodeKind::Start {}),
+            mk_node(
+                "in_ws",
+                NodeKind::Input {
+                    value: FlowValue::Workspace(GitSnapshot {
+                        repo_root: project.root_path.clone(),
+                        commit_sha: String::new(),
+                        hidden_ref: String::new(),
+                        diff_asset: None,
+                    }),
+                },
+            ),
+            mk_node("in_brief", NodeKind::Input { value: FlowValue::Text("DIRECT_BRIEF_PAYLOAD".to_owned()) }),
+            mk_node(
+                "slot_worker",
+                NodeKind::Agent {
+                    agent_id: None,
+                    overrides: None,
+                    output_globs: Vec::new(),
+                    required_output: None,
+                },
+            ),
+            mk_node("node_end", NodeKind::End {}),
+        ],
+        edges: vec![FlowEdge {
+            id: "e1".to_owned(),
+            source_node: NodeId::from("node_start"),
+            source_port: PortId::from(ports::START_OUT),
+            target_node: NodeId::from("slot_worker"),
+            target_port: PortId::from(ports::HARNESS_IN_PROMPT),
+            kind: EdgeKind::Forward,
+            interaction: None,
+        }],
+        ui_meta: None,
+    };
+    let (put_st, _): (StatusCode, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw_direct_proj",
+        Some(serde_json::to_value(&flow)?),
+    )
+    .await?;
+    assert_eq!(put_st, StatusCode::OK);
+
+    // Assign the project-scoped agent to `slot_worker` on the project, and add an uncached CLI binary
+    // to confirm run start reads `provider_cache` rather than re-probing host CLIs.
+    let (bind_st, _): (StatusCode, ProjectFlowView) = send_json(
+        &daemon,
+        Method::PUT,
+        &format!("/api/projects/{}/flows/flw_direct_proj", project.id),
+        Some(serde_json::to_value(UpdateFlowBindingRequest {
+            slot_assignments: HashMap::from([("slot_worker".to_owned(), scoped_agent.id)]),
+        })?),
+    )
+    .await?;
+    assert_eq!(bind_st, StatusCode::OK);
+
+    // Clear provider cache entry for Codex after install by resetting cache to ClaudeCode-only snapshot,
+    // then install codex on disk: starting runs on either route must NOT re-probe codex into cache.
+    let (_, before_providers): (StatusCode, Vec<DetectedProvider>) =
+        send_json(&daemon, Method::GET, "/api/providers", None).await?;
+    assert!(before_providers.iter().any(|p| p.id.as_str() == "Codex" && !p.installed));
+    install_fake_cli_shim(&bin_dir, "codex", &[])?;
+
+    let (run_st, started): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw_direct_proj/runs",
+        Some(serde_json::to_value(StartRunRequest {
+            workspace_root: Some(project.root_path.clone()),
+        })?),
+    )
+    .await?;
+    assert_eq!(run_st, StatusCode::ACCEPTED);
+    let details =
+        poll_run_until_terminal(&daemon, started.run_id.as_str(), Duration::from_secs(15)).await?;
+    assert_eq!(details.summary.status, RunStatus::Succeeded);
+
+    let (_, after_providers): (StatusCode, Vec<DetectedProvider>) =
+        send_json(&daemon, Method::GET, "/api/providers", None).await?;
+    assert!(
+        after_providers.iter().any(|p| p.id.as_str() == "Codex" && !p.installed),
+        "starting a run must use provider_cache without re-probing CLIs"
+    );
+
+    let deliverable = tokio::fs::read_to_string(project.root_path.join("agent-output.md")).await?;
+    assert!(deliverable.contains("SCOPED_AGENT_SYSTEM_PROMPT"), "{deliverable}");
+    assert!(deliverable.contains("DIRECT_RUN_PROJECT_RULE"), "{deliverable}");
+    assert!(deliverable.contains("## Project Folders"), "{deliverable}");
+    assert!(deliverable.contains("proj=Direct Run Project brief=DIRECT_BRIEF_PAYLOAD"), "{deliverable}");
 
     daemon.shutdown().await;
     Ok(())

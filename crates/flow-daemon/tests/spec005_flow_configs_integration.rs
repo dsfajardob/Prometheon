@@ -509,11 +509,8 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
     };
 
     assert_eq!(final_details.summary.status, RunStatus::Succeeded);
-    let worker_scratch = flow_contracts::WorkspacePaths::of(workspace_dir.path())
-        .run_scratch_dir(&started.run_id, &NodeId::from("node_worker"))
-        .ok_or("missing scratch_dir for node_worker")?;
     let worker_deliverable =
-        tokio::fs::read_to_string(worker_scratch.join("agent-output.md")).await?;
+        tokio::fs::read_to_string(workspace_dir.path().join("agent-output.md")).await?;
     assert!(
         worker_deliverable.contains("Execute Start -> Agent -> End")
             && worker_deliverable.contains("UPSTREAM_STEP_INPUT_PAYLOAD"),
@@ -773,10 +770,8 @@ async fn direct_flow_run_binds_agent_node_and_editing_agent_prompt_updates_next_
     assert_eq!(run1_status, StatusCode::ACCEPTED);
     let details1 = wait_for_run_completion(&daemon, &run1.run_id).await?;
     assert_eq!(details1.summary.status, RunStatus::Succeeded);
-    let scratch1 = flow_contracts::WorkspacePaths::of(workspace_dir.path())
-        .run_scratch_dir(&run1.run_id, &NodeId::from("node_worker"))
-        .ok_or("missing scratch_dir for run1")?;
-    let output1 = tokio::fs::read_to_string(scratch1.join("agent-output.md")).await?;
+    let output1 =
+        tokio::fs::read_to_string(workspace_dir.path().join("agent-output.md")).await?;
     assert!(
         output1.contains("FIRST_RUN_PROMPT_V1"),
         "expected initial agent prompt in fake CLI output, got:\n{output1}"
@@ -825,10 +820,8 @@ async fn direct_flow_run_binds_agent_node_and_editing_agent_prompt_updates_next_
     assert_eq!(run2_status, StatusCode::ACCEPTED);
     let details2 = wait_for_run_completion(&daemon, &run2.run_id).await?;
     assert_eq!(details2.summary.status, RunStatus::Succeeded);
-    let scratch2 = flow_contracts::WorkspacePaths::of(workspace_dir.path())
-        .run_scratch_dir(&run2.run_id, &NodeId::from("node_worker"))
-        .ok_or("missing scratch_dir for run2")?;
-    let output2 = tokio::fs::read_to_string(scratch2.join("agent-output.md")).await?;
+    let output2 =
+        tokio::fs::read_to_string(workspace_dir.path().join("agent-output.md")).await?;
     assert!(
         output2.contains("UPDATED_AGENT_PROMPT_V2"),
         "expected updated agent prompt in second run output, got:\n{output2}"

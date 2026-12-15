@@ -2932,7 +2932,17 @@ async fn run_in_unlisted_folder_registers_workspace_survives_restart_and_validat
         edges: vec![make_edge("e_bad", "in_ws", ports::INPUT_OUT, "end_1", "in", EdgeKind::Forward)],
         ui_meta: None,
     };
-    assert!(daemon.state().run_manager.start_run(invalid_flow).await.is_err());
+    assert!(
+        daemon
+            .state()
+            .run_manager
+            .start_run(flow_daemon::run_manager::RunLaunch::Graph {
+                flow: invalid_flow,
+                workspace_root: None,
+            })
+            .await
+            .is_err()
+    );
     assert!(!WorkspacePaths::of(&invalid_ws).store_db.exists());
 
     let valid_flow = FlowGraph {
@@ -3568,6 +3578,262 @@ async fn authored_flows_refuse_raw_command_nodes_and_convert_legacy_stored_rows_
             required_output: None,
         }
     );
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn project_run_isolates_worktree_snapshots_iter_1_and_parallel_branches_do_not_see_each_other()
+-> TestResult {
+    use std::collections::HashMap;
+    use flow_contracts::{
+        CreateAgentProfileRequest, CreateProjectRequest, Project, ProjectFlowView,
+        RunProjectFlowRequest, UpdateFlowBindingRequest, WorkspacePaths,
+    };
+
+    let tmp = TempDir::new()?;
+    let (data_dir, repo_dir) = (tmp.path().join("data"), tmp.path().join("proj-repo"));
+    let ws_snap = init_temp_git_repo(&repo_dir).await?;
+    let daemon = start_test_daemon(&data_dir, None).await?;
+
+    let (_, project): (StatusCode, Project) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(serde_json::to_value(CreateProjectRequest {
+            name: "Isolated Repo".to_owned(),
+            description: String::new(),
+            root_path: repo_dir.clone(),
+            asset_output_subdir: Some("gen-assets".to_owned()),
+        })?),
+    )
+    .await?;
+
+    let par_flow = FlowGraph {
+        id: FlowId::from("flw_proj_parallel"),
+        name: "Project Parallel".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap) }),
+            make_agent_node("branch_a", Some("#fake edit=branch-a.txt content=\"cwd={{workdir}}\" sleep_ms=250\n{{brief}}"), &[]),
+            make_agent_node("branch_b", Some("#fake edit=branch-b.txt content=\"cwd={{workdir}}\" sleep_ms=250\n{{brief}}"), &[]),
+        ],
+        edges: vec![
+            make_edge("ea", "ws_in", ports::INPUT_OUT, "branch_a", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge("eb", "ws_in", ports::INPUT_OUT, "branch_b", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+        ],
+        ui_meta: None,
+    };
+    assert_eq!(send_json::<FlowGraph>(&daemon, Method::PUT, "/api/flows/flw_proj_parallel", Some(serde_json::to_value(&par_flow)?)).await?.0, StatusCode::OK);
+
+    let slots = HashMap::from([("branch_a".to_owned(), AgentId::new(FAKE_AGENT_ID)), ("branch_b".to_owned(), AgentId::new(FAKE_AGENT_ID))]);
+    assert_eq!(send_json::<ProjectFlowView>(&daemon, Method::PUT, &format!("/api/projects/{}/flows/flw_proj_parallel", project.id), Some(serde_json::to_value(UpdateFlowBindingRequest { slot_assignments: slots })?)).await?.0, StatusCode::OK);
+
+    let (run_st, started): (StatusCode, StartRunResponse) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/projects/{}/flows/flw_proj_parallel/runs", project.id),
+        Some(serde_json::to_value(RunProjectFlowRequest { brief: "parallel worktree check".to_owned(), spec_id: None })?),
+    )
+    .await?;
+    assert_eq!(run_st, StatusCode::ACCEPTED);
+
+    let ws_paths = WorkspacePaths::of(&project.root_path);
+    let wt_a = ws_paths.run_worktree(&started.run_id, &NodeId::from("branch_a")).ok_or("wt_a")?;
+    let wt_b = ws_paths.run_worktree(&started.run_id, &NodeId::from("branch_b")).ok_or("wt_b")?;
+    let mut observed_live_worktrees = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if wt_a.join("branch-a.txt").is_file() && wt_b.join("branch-b.txt").is_file() {
+            assert!(!wt_a.join("branch-b.txt").exists() && !wt_b.join("branch-a.txt").exists());
+            assert!(!project.root_path.join("branch-a.txt").exists() && !project.root_path.join("branch-b.txt").exists());
+            observed_live_worktrees = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(observed_live_worktrees, "expected both parallel worktrees populated concurrently during run");
+
+    let events = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", started.run_id), Duration::from_secs(15)).await?;
+    assert!(matches!(events.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Succeeded, .. })));
+    assert!(!project.root_path.join("branch-a.txt").exists() && !project.root_path.join("branch-b.txt").exists());
+
+    for (node, own, other, wt) in [("branch_a", "branch-a.txt", "branch-b.txt", &wt_a), ("branch_b", "branch-b.txt", "branch-a.txt", &wt_b)] {
+        let git_ref = format!("refs/flows/{}/{node}/iter_1", started.run_id);
+        let tree = run_git(&project.root_path, &["ls-tree", "-r", "--name-only", &git_ref]).await?;
+        assert!(tree.lines().any(|l| l == own) && !tree.lines().any(|l| l == other), "{node}: {tree}");
+        let body = run_git(&project.root_path, &["show", &format!("{git_ref}:{own}")]).await?;
+        assert_eq!(body.trim(), format!("cwd={}", wt.display()));
+    }
+
+    // OutputContract::Asset subdir is relative to the node's worktree, leaving checkout untouched.
+    let (_, asset_agent): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(CreateAgentProfileRequest {
+            project_id: Some(project.id.clone()),
+            name: "Asset Worker".to_owned(),
+            role: "Artist".to_owned(),
+            avatar_cas_hash: None,
+            runtime: AgentRuntimeConfig::CliHarness {
+                provider: HarnessId::new("Hermes"),
+                model: "hermes-default".to_owned(),
+                effort: None,
+                system_prompt: String::new(),
+                main_prompt: "#fake edit=hero.png content=\"png\"\n{{brief}}".to_owned(),
+                tools: ToolPermissions { read: true, edit: true, shell: false, web: false, library_item_ids: Vec::new() },
+            },
+            output_contract: OutputContract::Asset { accepted_mimes: vec!["image/png".to_owned()] },
+            budgets: fake_agent_profile().budgets,
+            ui_meta: None,
+        })?),
+    )
+    .await?;
+    let _: (StatusCode, ProjectFlowView) = send_json(&daemon, Method::PUT, &format!("/api/projects/{}/flows/flw_single_agent", project.id), Some(serde_json::to_value(UpdateFlowBindingRequest { slot_assignments: HashMap::from([("worker".to_owned(), asset_agent.id)]) })?)).await?;
+    let (_, asset_run): (StatusCode, StartRunResponse) = send_json(&daemon, Method::POST, &format!("/api/projects/{}/flows/flw_single_agent/runs", project.id), Some(serde_json::to_value(RunProjectFlowRequest { brief: "render".to_owned(), spec_id: None })?)).await?;
+    let asset_ev = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", asset_run.run_id), Duration::from_secs(15)).await?;
+    assert!(matches!(asset_ev.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Succeeded, .. })));
+    assert!(!project.root_path.join("gen-assets").exists());
+    let asset_tree = run_git(&project.root_path, &["ls-tree", "-r", "--name-only", &format!("refs/flows/{}/worker/iter_1", asset_run.run_id)]).await?;
+    assert!(asset_tree.lines().any(|l| l == "gen-assets/hero.png"), "tree: {asset_tree}");
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn subfolder_workspaces_work_at_subfolder_inside_worktree_and_run_concurrently() -> TestResult {
+    use std::collections::HashMap;
+    use flow_contracts::{
+        CreateAgentProfileRequest, CreateProjectRequest, Project, ProjectFlowView,
+        RunProjectFlowRequest, UpdateFlowBindingRequest,
+    };
+
+    let tmp = TempDir::new()?;
+    let (data_dir, monorepo) = (tmp.path().join("data"), tmp.path().join("monorepo"));
+    let _ = init_temp_git_repo(&monorepo).await?;
+    for sub in ["apps/web", "apps/api"] {
+        tokio::fs::create_dir_all(monorepo.join(sub)).await?;
+        tokio::fs::write(monorepo.join(sub).join("keep.txt"), sub).await?;
+    }
+    run_git(&monorepo, &["add", "-A"]).await?;
+    run_git(&monorepo, &["-c", "user.name=T", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-m", "add subfolders"]).await?;
+
+    let daemon = start_test_daemon(&data_dir, None).await?;
+    let (_, worker): (StatusCode, AgentProfile) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/agents",
+        Some(serde_json::to_value(CreateAgentProfileRequest {
+            project_id: None,
+            name: "Subfolder Worker".to_owned(),
+            role: "Engineer".to_owned(),
+            avatar_cas_hash: None,
+            runtime: AgentRuntimeConfig::CliHarness {
+                provider: HarnessId::new("Hermes"),
+                model: "hermes-default".to_owned(),
+                effort: None,
+                system_prompt: String::new(),
+                main_prompt: "#fake edit=sub-out.txt content=\"cwd={{workdir}}\" sleep_ms=120\n{{brief}}".to_owned(),
+                tools: ToolPermissions { read: true, edit: true, shell: false, web: false, library_item_ids: Vec::new() },
+            },
+            output_contract: OutputContract::Code { check_command: None },
+            budgets: fake_agent_profile().budgets,
+            ui_meta: None,
+        })?),
+    )
+    .await?;
+
+    let mut projects = Vec::new();
+    for (name, sub) in [("Web App", "apps/web"), ("API App", "apps/api")] {
+        let (_, p): (StatusCode, Project) = send_json(&daemon, Method::POST, "/api/projects", Some(serde_json::to_value(CreateProjectRequest { name: name.to_owned(), description: String::new(), root_path: monorepo.join(sub), asset_output_subdir: None })?)).await?;
+        let _: (StatusCode, ProjectFlowView) = send_json(&daemon, Method::PUT, &format!("/api/projects/{}/flows/flw_single_agent", p.id), Some(serde_json::to_value(UpdateFlowBindingRequest { slot_assignments: HashMap::from([("worker".to_owned(), worker.id.clone())]) })?)).await?;
+        projects.push((p, sub));
+    }
+
+    let req_body = serde_json::to_value(RunProjectFlowRequest { brief: "build subfolder".to_owned(), spec_id: None })?;
+    let (uri_a, uri_b) = (
+        format!("/api/projects/{}/flows/flw_single_agent/runs", projects[0].0.id),
+        format!("/api/projects/{}/flows/flw_single_agent/runs", projects[1].0.id),
+    );
+    let (res_a, res_b) = tokio::join!(
+        send_json::<StartRunResponse>(&daemon, Method::POST, &uri_a, Some(req_body.clone())),
+        send_json::<StartRunResponse>(&daemon, Method::POST, &uri_b, Some(req_body)),
+    );
+    let ((st_a, run_a), (st_b, run_b)) = (res_a?, res_b?);
+    assert_eq!((st_a, st_b), (StatusCode::ACCEPTED, StatusCode::ACCEPTED));
+
+    let (ws_a, ws_b) = (format!("/api/runs/{}/ws", run_a.run_id), format!("/api/runs/{}/ws", run_b.run_id));
+    let (ev_a, ev_b) = tokio::join!(
+        collect_ws_run_events(&daemon, &ws_a, Duration::from_secs(15)),
+        collect_ws_run_events(&daemon, &ws_b, Duration::from_secs(15)),
+    );
+    for (events, run, (proj, sub)) in [(ev_a?, &run_a, &projects[0]), (ev_b?, &run_b, &projects[1])] {
+        assert!(matches!(events.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Succeeded, .. })));
+        assert!(!proj.root_path.join("sub-out.txt").exists());
+        let shown = run_git(&monorepo, &["show", &format!("refs/flows/{}/worker/iter_1:{sub}/sub-out.txt", run.run_id)]).await?;
+        let cwd_str = shown.trim().strip_prefix("cwd=").ok_or("missing cwd=")?;
+        assert!(Path::new(cwd_str).ends_with(sub), "expected workdir ending with '{sub}', got '{cwd_str}'");
+    }
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn non_git_workspace_runs_agents_in_folder_one_after_another() -> TestResult {
+    use flow_contracts::WorkspacePaths;
+
+    let tmp = TempDir::new()?;
+    let (data_dir, plain_ws) = (tmp.path().join("data"), tmp.path().join("plain-folder"));
+    tokio::fs::create_dir_all(&plain_ws).await?;
+    let canonical_ws = tokio::fs::canonicalize(&plain_ws).await?;
+    let daemon = start_test_daemon(&data_dir, None).await?;
+
+    let ws_snap = GitSnapshot { repo_root: plain_ws.clone(), commit_sha: String::new(), hidden_ref: String::new(), diff_asset: None };
+    let flow = FlowGraph {
+        id: FlowId::from("flw_non_git_seq"),
+        name: "Non-Git Sequential".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_node("ws_in", NodeKind::Input { value: FlowValue::Workspace(ws_snap) }),
+            make_agent_node("branch_a", Some("#fake edit=a.txt content=\"cwd={{workdir}}\" sleep_ms=120\na"), &[]),
+            make_agent_node("branch_b", Some("#fake edit=b.txt content=\"cwd={{workdir}}\" sleep_ms=120\nb"), &[]),
+        ],
+        edges: vec![
+            make_edge("ea", "ws_in", ports::INPUT_OUT, "branch_a", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+            make_edge("eb", "ws_in", ports::INPUT_OUT, "branch_b", ports::HARNESS_IN_WORKSPACE, EdgeKind::Forward),
+        ],
+        ui_meta: None,
+    };
+    assert_eq!(send_json::<FlowGraph>(&daemon, Method::PUT, "/api/flows/flw_non_git_seq", Some(serde_json::to_value(&flow)?)).await?.0, StatusCode::OK);
+    let (run_st, started): (StatusCode, StartRunResponse) = send_json(&daemon, Method::POST, "/api/flows/flw_non_git_seq/runs", None).await?;
+    assert_eq!(run_st, StatusCode::ACCEPTED);
+
+    let events = collect_ws_run_events(&daemon, &format!("/api/runs/{}/ws", started.run_id), Duration::from_secs(15)).await?;
+    assert!(matches!(events.last(), Some(RunEvent::RunStateChanged { status: RunStatus::Succeeded, .. })));
+    assert!(!WorkspacePaths::of(&canonical_ws).worktrees.exists());
+    for file in ["a.txt", "b.txt"] {
+        assert_eq!(tokio::fs::read_to_string(canonical_ws.join(file)).await?.trim(), format!("cwd={}", canonical_ws.display()));
+    }
+
+    let mut running_indices = Vec::new();
+    let mut sealed_indices = Vec::new();
+    for (idx, ev) in events.iter().enumerate() {
+        if let RunEvent::NodeStateChanged { node_id, status: NodeRunStatus::Running, .. } = ev
+            && matches!(node_id.as_str(), "branch_a" | "branch_b")
+        {
+            running_indices.push(idx);
+        } else if let RunEvent::NodeLogSealed { node_id, .. } = ev
+            && matches!(node_id.as_str(), "branch_a" | "branch_b")
+        {
+            sealed_indices.push(idx);
+        }
+    }
+    assert_eq!((running_indices.len(), sealed_indices.len()), (2, 2));
+    assert!(sealed_indices[0] < running_indices[1], "running={running_indices:?} sealed={sealed_indices:?}");
 
     daemon.shutdown().await;
     Ok(())

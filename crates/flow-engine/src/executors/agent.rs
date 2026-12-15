@@ -18,6 +18,17 @@ use tokio::sync::mpsc;
 use super::LeaseTrackingWorktreeDriver;
 use crate::project_rules::render_agent_main_prompt;
 
+const INTERNAL_VAR_PREFIX: &str = "__prometheon.";
+/// Internal bound-node static var recording whether the run workspace is a Git working tree.
+pub const WORKSPACE_MODE_STATIC_VAR: &str = "__prometheon.workspace_mode";
+/// Value of [`WORKSPACE_MODE_STATIC_VAR`] when the workspace lies inside a Git working tree.
+pub const WORKSPACE_MODE_GIT: &str = "git";
+/// Value of [`WORKSPACE_MODE_STATIC_VAR`] when the workspace is a plain non-Git directory.
+pub const WORKSPACE_MODE_FOLDER: &str = "folder";
+/// Internal bound-node static var carrying a safe relative output subfolder inside the node's
+/// worktree (or inside the workspace folder when not a Git repository).
+pub const WORKDIR_SUBDIR_STATIC_VAR: &str = "__prometheon.output_subdir";
+
 /// [`NodeExecutor`] for CLI harness-backed `Agent` (`NodeKind::Harness`) nodes.
 pub struct AgentExecutor {
     worktree_driver: Arc<LeaseTrackingWorktreeDriver>,
@@ -168,9 +179,33 @@ impl NodeExecutor for AgentExecutor {
         tokio::fs::create_dir_all(&logs_dir).await?;
 
         let base_workspace = extract_workspace_input(&req.inputs);
-        let mut worktree_path: Option<PathBuf> = None;
+        let workspace_mode = static_vars
+            .as_ref()
+            .and_then(|sv| sv.get(WORKSPACE_MODE_STATIC_VAR))
+            .map(String::as_str);
+        let output_subdir = static_vars
+            .as_ref()
+            .and_then(|sv| sv.get(WORKDIR_SUBDIR_STATIC_VAR))
+            .map(String::as_str)
+            .filter(|sub| flow_contracts::is_safe_relative_path(sub));
 
-        let workdir = if let Some(base_snap) = base_workspace {
+        let mut worktree_path: Option<PathBuf> = None;
+        let mut passthrough_workspace: Option<GitSnapshot> = None;
+        let effective_base = match workspace_mode {
+            Some(WORKSPACE_MODE_FOLDER) => {
+                passthrough_workspace = base_workspace;
+                None
+            }
+            Some(WORKSPACE_MODE_GIT) => Some(base_workspace.unwrap_or_else(|| GitSnapshot {
+                repo_root: req.workspace.workspace_root.clone(),
+                commit_sha: String::new(),
+                hidden_ref: String::new(),
+                diff_asset: None,
+            })),
+            Some(_) | None => base_workspace,
+        };
+
+        let base_dir = if let Some(base_snap) = effective_base {
             let dest = req
                 .workspace
                 .run_worktree(&req.run_id, &node_id)
@@ -188,8 +223,18 @@ impl NodeExecutor for AgentExecutor {
                 .await?;
             worktree_path = Some(path.clone());
             path
+        } else if workspace_mode == Some(WORKSPACE_MODE_FOLDER) {
+            req.workspace.workspace_root.clone()
         } else {
             scratch_dir.clone()
+        };
+
+        let workdir = if let Some(sub) = output_subdir {
+            let target = base_dir.join(sub);
+            tokio::fs::create_dir_all(&target).await?;
+            target
+        } else {
+            base_dir
         };
 
         for (port_id, value) in &req.inputs {
@@ -371,6 +416,11 @@ impl NodeExecutor for AgentExecutor {
                     FlowValue::Workspace(snap),
                 );
             }
+        } else if let Some(snap) = passthrough_workspace {
+            outputs.insert(
+                PortId::from(ports::HARNESS_OUT_WORKSPACE),
+                FlowValue::Workspace(snap),
+            );
         }
 
         let mut first_captured_asset = None;
@@ -537,7 +587,9 @@ fn build_node_command_line(
 
     if let Some(sv) = static_vars {
         for (key, value) in sv {
-            vars.insert(key.as_str(), value.clone());
+            if !key.starts_with(INTERNAL_VAR_PREFIX) {
+                vars.insert(key.as_str(), value.clone());
+            }
         }
     }
 

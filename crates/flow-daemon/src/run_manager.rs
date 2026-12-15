@@ -10,33 +10,47 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AgentId, AgentProfile, AssetStore, CancelRunResponse, ContractResult, EventPayload, EventStore,
-    FlowGraph, FlowValue, HarnessAdapter, HarnessId, HarnessOutcome, HarnessRegistry,
-    HarnessRequest, LogStream, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
-    QuotaStatus, RawLogChunk, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus,
-    StartRunResponse, StoredEvent, TokenUsage, WorkspacePaths, WorktreeDriver,
+    AgentId, AgentProfile, AssetStore, CancelRunResponse, EventPayload, EventStore, FlowConfigFile,
+    FlowGraph, FlowId, FlowTemplateId, FlowValue, HarnessAdapter, HarnessId, HarnessRegistry,
+    LogStream, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputContract,
+    OutputKind, Project, ProjectFlowBinding, QuotaStatus, RunDetailsResponse, RunEvent,
+    RunEventSink, RunId, RunStatus, StartRunResponse, StoredEvent, TokenUsage, WorkspacePaths,
+    WorktreeDriver, is_safe_relative_path,
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, bind_agent_nodes,
-    executors::is_visual_only_kind, validate_authored_flow,
+    bind_flow_config, compose_system_prompt,
+    executors::{
+        agent::{
+            WORKDIR_SUBDIR_STATIC_VAR, WORKSPACE_MODE_FOLDER, WORKSPACE_MODE_GIT,
+            WORKSPACE_MODE_STATIC_VAR,
+        },
+        is_visual_only_kind,
+    },
+    validate_authored_flow, validate_flow,
 };
-use flow_git_cas::list_leases_for_run;
+use flow_git_cas::{list_leases_for_run, worktree::probe_git_workspace};
 use flow_harnesses::LOG_COALESCE_INTERVAL_MS;
 use tokio::{
-    sync::{Mutex, RwLock, broadcast, mpsc, watch},
+    sync::{Mutex, RwLock, broadcast, watch},
     time::{Instant, MissedTickBehavior},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     db::{DaemonDb, WorkspaceDb, now_unix_ms},
-    error::DaemonError,
+    error::{DaemonError, Spec002ApiError},
     event_store::WorkspaceEventStore,
     folder_probe::inspect_folder,
+    projects_db::ProjectsDbError,
+    projects_routes::{
+        apply_harness_catalog_with, build_project_from_parts, default_workspace_record,
+        refresh_project_folders_live,
+    },
     routes::ProviderCache,
     workspace_stores::{
         WorkspaceLookup, WorkspaceStore, WorkspaceStores, is_blank_or_relative_path,
-        validate_workspace_dir,
+        validate_workspace_dir, workspace_open_error,
     },
 };
 
@@ -608,24 +622,90 @@ impl Drop for DoneGuard {
     }
 }
 
-/// Thin [`HarnessAdapter`] wrapper that redirects `req.workdir` into a Project's deliverable
-/// directory (`root_path` or `asset_output_subdir`) while keeping `req.scratch_dir` and
-/// `req.log_file` under `<workspace>/.prometheon/`.
-struct ProjectWorkdirHarnessAdapter {
-    inner: Arc<dyn HarnessAdapter>,
-    target_workdir: PathBuf,
+/// Unified input accepted by [`RunManager::start_run`] across both `POST /api/flows/{id}/runs`
+/// and `POST /api/projects/{id}/flows/{flow}/runs`.
+pub enum RunLaunch {
+    Graph {
+        flow: FlowGraph,
+        workspace_root: Option<PathBuf>,
+    },
+    Config {
+        config: FlowConfigFile,
+        workspace_root: PathBuf,
+        brief: String,
+    },
 }
 
-#[async_trait]
-impl HarnessAdapter for ProjectWorkdirHarnessAdapter {
-    async fn execute(
-        &self,
-        mut req: HarnessRequest,
-        log_tx: mpsc::Sender<RawLogChunk>,
-        cancel: CancellationToken,
-    ) -> ContractResult<HarnessOutcome> {
-        req.workdir = self.target_workdir.clone();
-        self.inner.execute(req, log_tx, cancel).await
+/// Error returned by [`RunManager::start_run`], converting into [`DaemonError`] or [`Spec002ApiError`].
+#[derive(Debug)]
+pub enum StartRunError {
+    Daemon(DaemonError),
+    Spec002(Spec002ApiError),
+    WorkspaceOpen(PathBuf, DaemonError),
+}
+
+impl From<DaemonError> for StartRunError {
+    fn from(err: DaemonError) -> Self {
+        Self::Daemon(err)
+    }
+}
+
+impl From<ProjectsDbError> for StartRunError {
+    fn from(err: ProjectsDbError) -> Self {
+        Self::Daemon(DaemonError::Database(err.to_string()))
+    }
+}
+
+impl From<StartRunError> for DaemonError {
+    fn from(err: StartRunError) -> Self {
+        match err {
+            StartRunError::Daemon(d) | StartRunError::WorkspaceOpen(_, d) => d,
+            StartRunError::Spec002(api) => Self::Unprocessable(api.0.detail),
+        }
+    }
+}
+
+impl From<StartRunError> for Spec002ApiError {
+    fn from(err: StartRunError) -> Self {
+        match err {
+            StartRunError::Spec002(api) => api,
+            StartRunError::WorkspaceOpen(root, source) => workspace_open_error(&root, source),
+            StartRunError::Daemon(d) => Self::from(d),
+        }
+    }
+}
+
+fn apply_project_slot_assignments(
+    flow: &mut FlowGraph,
+    binding: &ProjectFlowBinding,
+    agents: &BTreeMap<AgentId, AgentProfile>,
+) {
+    for node in &mut flow.nodes {
+        let NodeKind::Agent {
+            agent_id,
+            output_globs,
+            ..
+        } = &mut node.kind
+        else {
+            continue;
+        };
+        let Some(assigned_id) = binding.slot_assignments.get(node.id.as_str()) else {
+            continue;
+        };
+        *agent_id = Some(assigned_id.clone());
+        if let Some(profile) = agents.get(assigned_id) {
+            node.label.clone_from(&profile.name);
+            if output_globs.is_empty()
+                && let OutputContract::Text { expected_files } = &profile.output_contract
+            {
+                *output_globs = expected_files
+                    .iter()
+                    .map(|s| s.trim())
+                    .filter(|s| is_safe_relative_path(s))
+                    .map(str::to_owned)
+                    .collect();
+            }
+        }
     }
 }
 
@@ -738,168 +818,271 @@ impl RunManager {
         store.db().get_run_details(run_id).await
     }
 
-    /// Validates `flow` and its explicit workspace folder, persists a `Queued` snapshot, spawns
-    /// [`FlowCoordinator`], and immediately returns [`StartRunResponse`].
-    pub async fn start_run(&self, flow: FlowGraph) -> Result<StartRunResponse, DaemonError> {
-        self.start_run_in_workspace(flow, None).await
+    async fn resolve_workspace_project(
+        &self,
+        workspace_root: &Path,
+    ) -> Result<(Vec<AgentProfile>, Option<(Project, Vec<ProjectFlowBinding>)>), StartRunError> {
+        let mut agents = self.daemon_db.list_agents().await?;
+        let mut matched_entry = None;
+        for entry in self.daemon_db.list_workspaces().await? {
+            let matches = entry.root_path == workspace_root
+                || tokio::fs::canonicalize(&entry.root_path)
+                    .await
+                    .is_ok_and(|c| c == workspace_root);
+            if matches {
+                matched_entry = Some(entry);
+                break;
+            }
+        }
+        let Some(mut entry) = matched_entry else {
+            return Ok((agents, None));
+        };
+        entry.root_path = workspace_root.to_path_buf();
+
+        let store_opt = match self.workspaces.lookup(workspace_root).await? {
+            WorkspaceLookup::Open(store) => Some(store),
+            WorkspaceLookup::Unavailable(u) => return Err(StartRunError::Spec002(u.into_api_error())),
+            WorkspaceLookup::Uninitialized(_) => None,
+        };
+        let (record, bindings) = match &store_opt {
+            Some(store) => (
+                {
+                    agents.extend(store.db().list_project_agents(&entry.id).await?);
+                    store.db().get_workspace_project().await?
+                },
+                store.db().get_project_flow_bindings(&entry.id).await?,
+            ),
+            None => (None, Vec::new()),
+        };
+        let record = record.unwrap_or_else(|| {
+            default_workspace_record(&entry.root_path, entry.updated_at_utc_ms, &entry.id)
+        });
+        let mut project = build_project_from_parts(entry, record, store_opt.is_some());
+        refresh_project_folders_live(&mut project).await;
+        Ok((agents, Some((project, bindings))))
     }
 
-    /// Validates `flow` and its explicit workspace folder (either `workspace_root` from the
-    /// request or `Workspace` inputs on `flow`), persists a `Queued` snapshot, spawns
-    /// [`FlowCoordinator`], and immediately returns [`StartRunResponse`].
-    pub async fn start_run_in_workspace(
-        &self,
-        mut flow: FlowGraph,
-        workspace_root: Option<PathBuf>,
-    ) -> Result<StartRunResponse, DaemonError> {
-        validate_authored_flow(&flow).map_err(DaemonError::Validation)?;
-
+    /// Single entry point starting any flow run: validates the workspace, validates the flow,
+    /// resolves any project belonging to that workspace root, binds agent nodes once using cached
+    /// CLI provider binaries, and then opens the workspace store and spawns [`FlowCoordinator`].
+    pub async fn start_run(&self, launch: RunLaunch) -> Result<StartRunResponse, StartRunError> {
+        const MULTI_WS_MSG: &str = "flow declares multiple distinct workspace folders; launch through a project to select the workspace root";
+        const MISSING_WS_MSG: &str = "run requires an explicit workspace folder; none was provided";
         let data_dir = self.workspaces.data_dir();
-        let workspace = if let Some(raw_root) = workspace_root {
-            let ws = validate_run_workspace(&raw_root, data_dir).await?;
-            for node in &mut flow.nodes {
-                if let NodeKind::Input {
-                    value: FlowValue::Workspace(snap),
-                } = &mut node.kind
-                {
-                    if is_blank_or_relative_path(&snap.repo_root) {
-                        snap.repo_root = ws.workspace_root.clone();
-                    } else {
-                        let input_canonical = tokio::fs::canonicalize(&snap.repo_root)
-                            .await
-                            .unwrap_or_else(|_| snap.repo_root.clone());
-                        if input_canonical != ws.workspace_root {
-                            return Err(DaemonError::Unprocessable(
-                                "flow declares multiple distinct workspace folders; launch through a project to select the workspace root".to_owned(),
-                            ));
+        let workspace = match &launch {
+            RunLaunch::Config { workspace_root, .. } => {
+                validate_run_workspace(workspace_root, data_dir).await?
+            }
+            RunLaunch::Graph {
+                flow,
+                workspace_root,
+            } => {
+                let ws_inputs: BTreeSet<&Path> = flow
+                    .nodes
+                    .iter()
+                    .filter_map(|node| {
+                        if let NodeKind::Input {
+                            value: FlowValue::Workspace(snap),
+                        } = &node.kind
+                        {
+                            Some(snap.repo_root.as_path())
+                        } else {
+                            None
                         }
-                        snap.repo_root = ws.workspace_root.clone();
+                    })
+                    .collect();
+                if let Some(raw_root) = workspace_root {
+                    let ws = validate_run_workspace(raw_root, data_dir).await?;
+                    for candidate in ws_inputs {
+                        if !is_blank_or_relative_path(candidate)
+                            && tokio::fs::canonicalize(candidate)
+                                .await
+                                .unwrap_or_else(|_| candidate.to_path_buf())
+                                != ws.workspace_root
+                        {
+                            return Err(DaemonError::Unprocessable(MULTI_WS_MSG.to_owned()).into());
+                        }
                     }
+                    ws
+                } else {
+                    let mut resolved: Option<WorkspacePaths> = None;
+                    for candidate in ws_inputs {
+                        let ws = validate_run_workspace(candidate, data_dir).await?;
+                        if resolved
+                            .as_ref()
+                            .is_some_and(|prev| prev.workspace_root != ws.workspace_root)
+                        {
+                            return Err(DaemonError::Unprocessable(MULTI_WS_MSG.to_owned()).into());
+                        }
+                        resolved = Some(ws);
+                    }
+                    resolved.ok_or_else(|| DaemonError::Unprocessable(MISSING_WS_MSG.to_owned()))?
                 }
             }
-            ws
-        } else {
-            let mut raw_candidates = BTreeSet::new();
-            for node in &flow.nodes {
-                if let NodeKind::Input {
-                    value: FlowValue::Workspace(snap),
-                } = &node.kind
-                {
-                    raw_candidates.insert(snap.repo_root.as_path());
-                }
-            }
-            if raw_candidates.is_empty() {
-                return Err(DaemonError::Unprocessable(
-                    "run requires an explicit workspace folder; none was provided".to_owned(),
-                ));
-            }
-            let mut resolved: Option<WorkspacePaths> = None;
-            for candidate in raw_candidates {
-                let ws = validate_run_workspace(candidate, data_dir).await?;
-                if let Some(prev) = &resolved
-                    && prev.workspace_root != ws.workspace_root
-                {
-                    return Err(DaemonError::Unprocessable(
-                        "flow declares multiple distinct workspace folders; launch through a project to select the workspace root".to_owned(),
-                    ));
-                }
-                resolved = Some(ws);
-            }
-            let Some(ws) = resolved else {
-                return Err(DaemonError::Unprocessable(
-                    "run requires an explicit workspace folder; none was provided".to_owned(),
-                ));
-            };
-            ws
         };
 
-        if flow
-            .nodes
+        let is_git_workspace = probe_git_workspace(&workspace.workspace_root).await.is_some();
+        let (agents_list, project_ctx) = self
+            .resolve_workspace_project(&workspace.workspace_root)
+            .await?;
+        let agents_btree: BTreeMap<AgentId, AgentProfile> = agents_list
             .iter()
-            .any(|node| matches!(node.kind, NodeKind::Agent { .. }))
-        {
-            let agents: BTreeMap<AgentId, AgentProfile> = self
-                .daemon_db
-                .list_agents()
-                .await
-                .map_err(|err| DaemonError::Database(err.to_string()))?
-                .into_iter()
-                .map(|profile| (profile.id.clone(), profile))
-                .collect();
-            let binaries: BTreeMap<HarnessId, PathBuf> = self
-                .provider_cache
-                .get()
-                .await
-                .into_iter()
-                .filter(|p| p.installed)
-                .filter_map(|p| Some((p.id, p.resolved_path?)))
-                .collect();
-            let mut static_vars = BTreeMap::from([(
-                "project.root_path".to_owned(),
-                workspace.workspace_root.to_string_lossy().into_owned(),
-            )]);
-            if let Some(name) = workspace
-                .workspace_root
-                .file_name()
-                .and_then(|s| s.to_str())
-                .filter(|n| !n.is_empty())
-            {
-                static_vars.insert("project.name".to_owned(), name.to_owned());
+            .map(|p| (p.id.clone(), p.clone()))
+            .collect();
+        let detected_providers = apply_harness_catalog_with(
+            self.harness_registry.as_ref(),
+            self.provider_cache.get().await,
+        );
+
+        let mut flow = match launch {
+            RunLaunch::Config {
+                config,
+                workspace_root: _,
+                brief,
+            } => {
+                let Some((project, bindings)) = &project_ctx else {
+                    return Err(DaemonError::NotFound(format!(
+                        "project for workspace '{}' not found",
+                        workspace.workspace_root.display()
+                    ))
+                    .into());
+                };
+                let template_id = FlowTemplateId::new(config.flow_id.as_str());
+                let binding = bindings
+                    .iter()
+                    .find(|b| b.flow_template_id == template_id)
+                    .cloned()
+                    .unwrap_or_else(|| ProjectFlowBinding {
+                        project_id: project.id.clone(),
+                        flow_template_id: template_id,
+                        slot_assignments: HashMap::new(),
+                        updated_at_utc_ms: project.updated_at_utc_ms,
+                    });
+                let agents_hash: HashMap<AgentId, AgentProfile> =
+                    agents_list.iter().map(|a| (a.id.clone(), a.clone())).collect();
+                let mut bound = bind_flow_config(
+                    &config,
+                    &binding,
+                    &agents_hash,
+                    &detected_providers,
+                    self.harness_registry.as_ref(),
+                    project,
+                    &brief,
+                )
+                .map_err(|fields| {
+                    StartRunError::Spec002(Spec002ApiError::unprocessable(
+                        format!("Flow '{}' is not ready to run", config.name),
+                        fields,
+                    ))
+                })?;
+                bound.id = FlowId::from(format!("{}_{}", config.flow_id, project.id));
+                bound
             }
-            let mut text_inputs = flow.nodes.iter().filter_map(|node| {
-                if let NodeKind::Input {
-                    value: FlowValue::Text(text),
-                } = &node.kind
-                {
-                    Some(text.as_str())
-                } else {
-                    None
+            RunLaunch::Graph {
+                mut flow,
+                workspace_root: _,
+            } => {
+                validate_authored_flow(&flow).map_err(DaemonError::Validation)?;
+                for node in &mut flow.nodes {
+                    if let NodeKind::Input {
+                        value: FlowValue::Workspace(snap),
+                    } = &mut node.kind
+                    {
+                        snap.repo_root.clone_from(&workspace.workspace_root);
+                    }
                 }
-            });
-            if let (Some(brief), None) = (text_inputs.next(), text_inputs.next()) {
-                static_vars.insert("brief".to_owned(), brief.to_owned());
-                static_vars.insert("requirement".to_owned(), brief.to_owned());
+                if let Some((_, bindings)) = &project_ctx
+                    && let Some(binding) = bindings
+                        .iter()
+                        .find(|b| b.flow_template_id.as_str() == flow.id.as_str())
+                {
+                    apply_project_slot_assignments(&mut flow, binding, &agents_btree);
+                }
+
+                let binaries: BTreeMap<HarnessId, PathBuf> = detected_providers
+                    .iter()
+                    .filter(|p| p.installed)
+                    .filter_map(|p| Some((p.id.clone(), p.resolved_path.clone()?)))
+                    .collect();
+                let mut static_vars = BTreeMap::from([(
+                    "project.root_path".to_owned(),
+                    workspace.workspace_root.to_string_lossy().into_owned(),
+                )]);
+                if let Some((project, _)) = &project_ctx {
+                    static_vars.insert("project.name".to_owned(), project.name.clone());
+                } else if let Some(name) = workspace
+                    .workspace_root
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .filter(|n| !n.is_empty())
+                {
+                    static_vars.insert("project.name".to_owned(), name.to_owned());
+                }
+                let mut text_inputs = flow.nodes.iter().filter_map(|node| {
+                    if let NodeKind::Input {
+                        value: FlowValue::Text(text),
+                    } = &node.kind
+                    {
+                        Some(text.as_str())
+                    } else {
+                        None
+                    }
+                });
+                if let (Some(brief), None) = (text_inputs.next(), text_inputs.next()) {
+                    static_vars.insert("brief".to_owned(), brief.to_owned());
+                    static_vars.insert("requirement".to_owned(), brief.to_owned());
+                }
+                let project_sys = project_ctx
+                    .as_ref()
+                    .map(|(project, _)| compose_system_prompt("", project).rendered);
+                bind_agent_nodes(
+                    &flow,
+                    &agents_btree,
+                    self.harness_registry.as_ref(),
+                    &binaries,
+                    project_sys.as_deref(),
+                    &static_vars,
+                )
+                .map_err(DaemonError::Validation)?
             }
-            flow = bind_agent_nodes(
-                &flow,
-                &agents,
-                self.harness_registry.as_ref(),
-                &binaries,
-                None,
-                &static_vars,
-            )
-            .map_err(DaemonError::Validation)?;
+        };
+
+        let mode_val = if is_git_workspace {
+            WORKSPACE_MODE_GIT
+        } else {
+            WORKSPACE_MODE_FOLDER
+        };
+        let asset_subdir = project_ctx
+            .as_ref()
+            .map(|(project, _)| project.asset_output_subdir.trim())
+            .filter(|sub| is_safe_relative_path(sub));
+        for node in &mut flow.nodes {
+            if let NodeKind::Harness {
+                agent_id,
+                static_vars,
+                ..
+            } = &mut node.kind
+            {
+                let vars = static_vars.get_or_insert_with(BTreeMap::new);
+                vars.insert(WORKSPACE_MODE_STATIC_VAR.to_owned(), mode_val.to_owned());
+                if let Some(sub) = asset_subdir
+                    && agent_id
+                        .as_ref()
+                        .and_then(|id| agents_btree.get(id))
+                        .is_some_and(|p| p.output_contract.kind() == OutputKind::Asset)
+                {
+                    vars.insert(WORKDIR_SUBDIR_STATIC_VAR.to_owned(), sub.to_owned());
+                }
+            }
         }
 
-        self.start_run_with_options(flow, workspace, Arc::clone(&self.harness_adapter))
+        validate_flow(&flow).map_err(DaemonError::Validation)?;
+
+        let store = self
+            .workspaces
+            .open(&workspace.workspace_root)
             .await
-    }
-
-    /// Starts a [`FlowGraph`] in `workspace_root` (validating the workspace once and storing run
-    /// scratch, logs, and worktrees under `<workspace_root>/.prometheon/`) while redirecting
-    /// harness `workdir` into `target_workdir` (e.g., `root_path` or `asset_output_subdir`).
-    pub async fn start_run_with_workdir(
-        &self,
-        flow: FlowGraph,
-        workspace_root: PathBuf,
-        target_workdir: PathBuf,
-    ) -> Result<StartRunResponse, DaemonError> {
-        let workspace =
-            validate_workspace_dir(&workspace_root, self.workspaces.data_dir()).await?;
-        let adapter: Arc<dyn HarnessAdapter> = Arc::new(ProjectWorkdirHarnessAdapter {
-            inner: Arc::clone(&self.harness_adapter),
-            target_workdir,
-        });
-        self.start_run_with_options(flow, workspace, adapter).await
-    }
-
-    async fn start_run_with_options(
-        &self,
-        flow: FlowGraph,
-        workspace: WorkspacePaths,
-        harness_adapter: Arc<dyn HarnessAdapter>,
-    ) -> Result<StartRunResponse, DaemonError> {
-        let store = self.workspaces.open(&workspace.workspace_root).await?;
+            .map_err(|err| StartRunError::WorkspaceOpen(workspace.workspace_root.clone(), err))?;
         let db = store.db().clone();
         let asset_store = Arc::clone(store.asset_store());
         let worktree_driver = Arc::clone(store.worktree_driver());
@@ -920,25 +1103,31 @@ impl RunManager {
 
         let coordinator = FlowCoordinator::new(
             CoordinatorConfig {
-                max_concurrency: self.max_concurrency,
+                max_concurrency: if is_git_workspace {
+                    self.max_concurrency
+                } else {
+                    1
+                },
             },
             CoordinatorServices {
                 worktree_driver: Arc::clone(&worktree_driver),
                 asset_store: asset_store as Arc<dyn AssetStore>,
-                harness_adapter,
+                harness_adapter: Arc::clone(&self.harness_adapter),
                 event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
             },
         );
 
         match coordinator.validate_graph(&flow) {
             Ok(()) => {}
-            Err(EngineError::Validation(errors)) => return Err(DaemonError::Validation(errors)),
+            Err(EngineError::Validation(errors)) => {
+                return Err(DaemonError::Validation(errors).into());
+            }
             Err(
                 err @ (EngineError::Contract(_)
                 | EngineError::Cancelled
                 | EngineError::Execution(_)),
             ) => {
-                return Err(DaemonError::Unprocessable(err.to_string()));
+                return Err(DaemonError::Unprocessable(err.to_string()).into());
             }
         }
 

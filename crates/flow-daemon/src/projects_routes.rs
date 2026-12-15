@@ -20,16 +20,16 @@ use axum::{
 use flow_contracts::{
     AgentId, AgentProfile, AgentRuntimeConfig, CopySpecToProjectRequest, CopySpecToProjectResponse,
     CreateAgentProfileRequest, CreateProjectRequest, CreateProjectSpecRequest,
-    DEFAULT_CORE_INSTRUCTION, DetectedProvider, FieldValidationError, FlowConfigFile, FlowId,
-    FlowTemplate, FlowTemplateId, FolderAccessMode, LinkedFolder, NodeKind, OutputKind, Project,
-    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecSummary, ProjectSpecVersion, RunProjectFlowRequest, SpecId, StartRunResponse,
-    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
-    UpdateProjectSpecRequest, generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
+    DEFAULT_CORE_INSTRUCTION, DetectedProvider, FieldValidationError, FlowConfigFile, FlowTemplate,
+    FlowTemplateId, FolderAccessMode, LinkedFolder, Project, ProjectFlowBinding, ProjectFlowView,
+    ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion,
+    RunProjectFlowRequest, SpecId, StartRunResponse, UpdateAgentProfileRequest,
+    UpdateFlowBindingRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
+    generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
 };
 use flow_engine::{
-    bind_flow_config, evaluate_flow_binding, flow_template_from_config,
-    validate_agent_profile_fields, validate_asset_output_subdir, validate_flow,
+    evaluate_flow_binding, flow_template_from_config, validate_agent_profile_fields,
+    validate_asset_output_subdir,
 };
 use serde::Deserialize;
 
@@ -44,6 +44,7 @@ use crate::{
     },
     projects_db::{WorkspaceListEntry, WorkspaceProjectRecord},
     routes::AppState,
+    run_manager::RunLaunch,
     workspace_stores::{
         WorkspaceLookup, WorkspaceSearch, WorkspaceStore, validate_workspace_dir,
         workspace_open_error,
@@ -109,7 +110,11 @@ fn default_root_folder(project_id: &ProjectId, root_path: &Path) -> LinkedFolder
     }
 }
 
-fn default_workspace_record(root_path: &Path, updated_at_utc_ms: i64, id: &ProjectId) -> WorkspaceProjectRecord {
+pub(crate) fn default_workspace_record(
+    root_path: &Path,
+    updated_at_utc_ms: i64,
+    id: &ProjectId,
+) -> WorkspaceProjectRecord {
     WorkspaceProjectRecord {
         description: String::new(),
         asset_output_subdir: ".".to_owned(),
@@ -119,7 +124,7 @@ fn default_workspace_record(root_path: &Path, updated_at_utc_ms: i64, id: &Proje
     }
 }
 
-fn build_project_from_parts(
+pub(crate) fn build_project_from_parts(
     entry: WorkspaceListEntry,
     record: WorkspaceProjectRecord,
     available: bool,
@@ -184,7 +189,7 @@ async fn hydrate_project_readonly(
     }
 }
 
-async fn refresh_project_folders_live(project: &mut Project) {
+pub(crate) async fn refresh_project_folders_live(project: &mut Project) {
     for folder in &mut project.linked_folders {
         let (is_writable_on_disk, git_branch) = probe_existing_folder_status(&folder.path).await;
         folder.is_writable_on_disk = is_writable_on_disk;
@@ -294,12 +299,12 @@ async fn find_spec_across_workspaces(
 
 // ─── PROVIDERS ──────────────────────────────────────────────────────────────
 
-fn apply_harness_catalog(
-    state: &AppState,
+pub(crate) fn apply_harness_catalog_with(
+    registry: &dyn flow_contracts::HarnessRegistry,
     mut detected: Vec<DetectedProvider>,
 ) -> Vec<DetectedProvider> {
     for provider in &mut detected {
-        if let Some(desc) = state.harness_registry.descriptor(&provider.id) {
+        if let Some(desc) = registry.descriptor(&provider.id) {
             provider.catalog_models = desc
                 .models
                 .iter()
@@ -308,6 +313,13 @@ fn apply_harness_catalog(
         }
     }
     detected
+}
+
+fn apply_harness_catalog(
+    state: &AppState,
+    detected: Vec<DetectedProvider>,
+) -> Vec<DetectedProvider> {
+    apply_harness_catalog_with(state.harness_registry.as_ref(), detected)
 }
 
 async fn get_providers(State(state): State<AppState>) -> Json<Vec<DetectedProvider>> {
@@ -1057,149 +1069,14 @@ async fn run_project_flow(
         )));
     };
 
-    let store_opt = match state.workspaces.lookup(&entry.root_path).await? {
-        WorkspaceLookup::Open(store) => Some(store),
-        WorkspaceLookup::Unavailable(_) | WorkspaceLookup::Uninitialized(_) => None,
-    };
-    let record = match &store_opt {
-        Some(store) => store.db().get_workspace_project().await?,
-        None => None,
-    }
-    .unwrap_or_else(|| default_workspace_record(&entry.root_path, entry.updated_at_utc_ms, &entry.id));
-
-    let mut project = build_project_from_parts(entry, record, store_opt.is_some());
-    refresh_project_folders_live(&mut project).await;
     let effective_brief = resolve_effective_brief(&state, &project_id, &req).await?;
-    let template_id = FlowTemplateId::new(config.flow_id.as_str());
-
-    let binding = match &store_opt {
-        Some(store) => {
-            store
-                .db()
-                .get_project_flow_bindings(&project_id)
-                .await?
-                .into_iter()
-                .find(|b| b.flow_template_id == template_id)
-        }
-        None => None,
-    }
-    .unwrap_or_else(|| ProjectFlowBinding {
-        project_id: project_id.clone(),
-        flow_template_id: template_id,
-        slot_assignments: HashMap::new(),
-        updated_at_utc_ms: project.updated_at_utc_ms,
-    });
-
-    let agents_map: HashMap<AgentId, AgentProfile> =
-        list_agents_for_scope(&state, Some(&project_id))
-            .await?
-            .into_iter()
-            .map(|agent| (agent.id.clone(), agent))
-            .collect();
-
-    let detected_providers =
-        apply_harness_catalog(&state, resolve_providers_for_mutation(&state).await);
-    let mut flow_graph = bind_flow_config(
-        &config,
-        &binding,
-        &agents_map,
-        &detected_providers,
-        state.harness_registry.as_ref(),
-        &project,
-        &effective_brief,
-    )
-    .map_err(|fields| {
-        Spec002ApiError::unprocessable(
-            format!("Flow '{}' is not ready to run", config.name),
-            fields,
-        )
-    })?;
-    flow_graph.id = FlowId::from(format!("{}_{}", config.flow_id, project.id));
-    validate_flow(&flow_graph).map_err(DaemonError::Validation)?;
-
-    let harness_nodes: Vec<_> = flow_graph
-        .nodes
-        .iter()
-        .filter(|node| matches!(node.kind, NodeKind::Harness { .. }))
-        .collect();
-    let effective_output_kind = if !harness_nodes.is_empty()
-        && harness_nodes.iter().all(|node| match &node.kind {
-            NodeKind::Harness { agent_id, .. } | NodeKind::Agent { agent_id, .. } => agent_id
-                .as_ref()
-                .and_then(|id| agents_map.get(id))
-                .is_some_and(|profile| profile.output_contract.kind() == OutputKind::Asset),
-            NodeKind::Start {}
-            | NodeKind::End {}
-            | NodeKind::Input { .. }
-            | NodeKind::LoopController { .. } => false,
-        })
-    {
-        OutputKind::Asset
-    } else {
-        OutputKind::Any
-    };
-    if project.root_path.as_os_str().is_empty() || !project.root_path.is_absolute() {
-        return Err(Spec002ApiError::unprocessable(
-            "Project workspace folder must be an explicit absolute path",
-            vec![FieldValidationError {
-                field: "root_path".to_owned(),
-                code: "invalid_directory".to_owned(),
-                message: format!(
-                    "Project workspace directory '{}' must be an explicit absolute path",
-                    project.root_path.display()
-                ),
-            }],
-        ));
-    }
-    let inspected_root = inspect_folder(&project.root_path).await.map_err(|err| {
-        Spec002ApiError::unprocessable("Project workspace folder is unavailable", vec![err])
-    })?;
-    if !inspected_root.is_writable_on_disk {
-        return Err(Spec002ApiError::unprocessable(
-            "Project workspace folder is not writable",
-            vec![FieldValidationError {
-                field: "root_path".to_owned(),
-                code: "folder_not_writable".to_owned(),
-                message: format!(
-                    "Project workspace directory '{}' is not writable on disk",
-                    inspected_root.canonical_path.display()
-                ),
-            }],
-        ));
-    }
-
-    let target_workdir = resolve_target_workdir(&project, effective_output_kind).await?;
-    let inspected_workdir = if target_workdir == project.root_path {
-        inspected_root.clone()
-    } else {
-        let inspected = inspect_folder(&target_workdir).await.map_err(|err| {
-            Spec002ApiError::unprocessable("Project output folder is unavailable", vec![err])
-        })?;
-        if !inspected.is_writable_on_disk {
-            return Err(Spec002ApiError::unprocessable(
-                "Project output folder is not writable",
-                vec![FieldValidationError {
-                    field: "root_path".to_owned(),
-                    code: "folder_not_writable".to_owned(),
-                    message: format!(
-                        "Target workspace directory '{}' is not writable on disk",
-                        inspected.canonical_path.display()
-                    ),
-                }],
-            ));
-        }
-        inspected
-    };
-
-    let workspace_root = inspected_root.canonical_path;
-    let _ = open_project_store_for_write(&state, &workspace_root).await?;
     let response = state
         .run_manager
-        .start_run_with_workdir(
-            flow_graph,
-            workspace_root,
-            inspected_workdir.canonical_path,
-        )
+        .start_run(RunLaunch::Config {
+            config,
+            workspace_root: entry.root_path,
+            brief: effective_brief,
+        })
         .await?;
 
     Ok((StatusCode::ACCEPTED, Json(response)))
@@ -1283,49 +1160,6 @@ async fn resolve_effective_brief(
             "{trimmed_brief}\n\n## Specification: {} (v{})\n\n{spec_markdown}",
             detail.spec.title, detail.spec.current_version
         ))
-    }
-}
-
-async fn resolve_target_workdir(
-    project: &Project,
-    output_kind: OutputKind,
-) -> Result<PathBuf, Spec002ApiError> {
-    match output_kind {
-        OutputKind::Asset => {
-            let subdir = project.asset_output_subdir.trim();
-            if subdir.is_empty() || subdir == "." {
-                Ok(project.root_path.clone())
-            } else {
-                let target = project.root_path.join(subdir);
-                tokio::fs::create_dir_all(&target).await.map_err(|err| {
-                    if err.kind() == std::io::ErrorKind::PermissionDenied {
-                        Spec002ApiError::unprocessable(
-                            "Asset output subdirectory is not writable",
-                            vec![FieldValidationError {
-                                field: "root_path".to_owned(),
-                                code: "folder_not_writable".to_owned(),
-                                message: format!(
-                                    "Cannot create asset output directory '{}': {err}",
-                                    target.display()
-                                ),
-                            }],
-                        )
-                    } else {
-                        Spec002ApiError::internal(format!(
-                            "Failed to prepare asset output directory '{}': {err}",
-                            target.display()
-                        ))
-                    }
-                })?;
-                Ok(target)
-            }
-        }
-        OutputKind::Any
-        | OutputKind::Code
-        | OutputKind::Text
-        | OutputKind::Data
-        | OutputKind::Verdict
-        | OutputKind::Cards => Ok(project.root_path.clone()),
     }
 }
 

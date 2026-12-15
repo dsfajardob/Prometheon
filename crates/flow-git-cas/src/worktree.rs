@@ -222,53 +222,168 @@ where
     Ok(text.trim().to_owned())
 }
 
-async fn resolve_repo_root(worktree: &Path) -> ContractResult<PathBuf> {
-    let raw_common = run_git_stdout_trimmed(worktree, ["rev-parse", "--git-common-dir"]).await?;
-    let common_path = PathBuf::from(&raw_common);
-    let abs_common = if common_path.is_absolute() {
-        common_path
-    } else {
-        worktree.join(common_path)
-    };
+/// Resolved Git working-tree metadata for a directory inside a Git checkout or linked worktree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitWorkspaceInfo {
+    /// Canonical path to `--git-common-dir` (shared across main checkout, subfolders, and worktrees).
+    pub common_dir: PathBuf,
+    /// Canonical path to `--show-toplevel` of this checkout or worktree.
+    pub toplevel: PathBuf,
+    /// Relative subfolder prefix (`--show-prefix`) inside `toplevel` (empty at checkout root).
+    pub prefix: PathBuf,
+}
 
-    let canonical_common = tokio::fs::canonicalize(&abs_common).await.map_err(|err| {
+fn parse_git_prefix(raw_prefix: &str) -> PathBuf {
+    let mut prefix = PathBuf::new();
+    for segment in raw_prefix.trim_matches('/').split('/') {
+        if !segment.is_empty() {
+            prefix.push(segment);
+        }
+    }
+    prefix
+}
+
+async fn parse_git_workspace_output(cwd: &Path, stdout: &[u8]) -> ContractResult<Option<GitWorkspaceInfo>> {
+    let text = String::from_utf8_lossy(stdout);
+    let mut lines = text.lines();
+    if lines.next().map(str::trim) != Some("true") {
+        return Ok(None);
+    }
+    let Some(raw_prefix) = lines.next() else {
+        return Ok(None);
+    };
+    let Some(raw_common) = lines.next().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(raw_toplevel) = lines.next().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if lines.next().map(str::trim).is_none_or(str::is_empty) {
+        return Ok(None);
+    }
+
+    let common_rel = Path::new(raw_common);
+    let abs_common = if common_rel.is_absolute() {
+        common_rel.to_path_buf()
+    } else {
+        cwd.join(common_rel)
+    };
+    let common_dir = tokio::fs::canonicalize(&abs_common).await.map_err(|err| {
         ContractError::Git(format!(
             "failed to canonicalize git common dir '{}': {err}",
             abs_common.display()
         ))
     })?;
 
-    if canonical_common.file_name().is_some_and(|name| name == ".git") {
-        canonical_common
+    let top_rel = Path::new(raw_toplevel);
+    let abs_top = if top_rel.is_absolute() {
+        top_rel.to_path_buf()
+    } else {
+        cwd.join(top_rel)
+    };
+    let toplevel = tokio::fs::canonicalize(&abs_top).await.map_err(|err| {
+        ContractError::Git(format!(
+            "failed to canonicalize git toplevel '{}': {err}",
+            abs_top.display()
+        ))
+    })?;
+
+    Ok(Some(GitWorkspaceInfo {
+        common_dir,
+        toplevel,
+        prefix: parse_git_prefix(raw_prefix.trim_end_matches('\r')),
+    }))
+}
+
+const REV_PARSE_WORKSPACE_ARGS: [&str; 6] = [
+    "rev-parse",
+    "--is-inside-work-tree",
+    "--show-prefix",
+    "--git-common-dir",
+    "--show-toplevel",
+    "HEAD",
+];
+
+async fn join_worktree_prefix(worktree_path: PathBuf, prefix: &Path) -> ContractResult<PathBuf> {
+    if prefix.as_os_str().is_empty() {
+        Ok(worktree_path)
+    } else {
+        let subdir = worktree_path.join(prefix);
+        tokio::fs::create_dir_all(&subdir).await?;
+        Ok(subdir)
+    }
+}
+
+/// Probes whether `dir` lies inside a Git working tree with a valid `HEAD` commit, returning its
+/// canonical Git common directory, checkout top-level, and relative subfolder prefix.
+pub async fn probe_git_workspace(dir: &Path) -> Option<GitWorkspaceInfo> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(dir)
+        .args(REV_PARSE_WORKSPACE_ARGS)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    for key in ISOLATED_GIT_ENV_KEYS {
+        cmd.env_remove(key);
+    }
+
+    let output = match tokio::time::timeout(GIT_PROBE_TIMEOUT, cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => out,
+        Ok(Ok(_)) | Ok(Err(_)) | Err(_) => return None,
+    };
+    parse_git_workspace_output(dir, &output.stdout)
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn resolve_git_workspace(dir: &Path) -> ContractResult<GitWorkspaceInfo> {
+    let out = run_git(dir, REV_PARSE_WORKSPACE_ARGS).await?;
+    parse_git_workspace_output(dir, &out.stdout)
+        .await?
+        .ok_or_else(|| {
+            ContractError::Git(format!(
+                "path '{}' is not inside a Git working tree",
+                dir.display()
+            ))
+        })
+}
+
+fn main_repo_root_from_common_dir(common_dir: &Path) -> ContractResult<PathBuf> {
+    if common_dir.file_name().is_some_and(|name| name == ".git") {
+        common_dir
             .parent()
             .map(Path::to_path_buf)
             .ok_or_else(|| {
                 ContractError::Git(format!(
                     "git common dir '{}' has no parent directory",
-                    canonical_common.display()
+                    common_dir.display()
                 ))
             })
     } else {
-        Ok(canonical_common)
+        Ok(common_dir.to_path_buf())
     }
 }
 
-async fn is_valid_worktree_for_repo(worktree_path: &Path, expected_repo_root: &Path) -> bool {
+async fn resolve_lock_key(stored_repo_path: &Path) -> PathBuf {
+    if let Some(info) = probe_git_workspace(stored_repo_path).await {
+        return info.common_dir;
+    }
+    tokio::fs::canonicalize(stored_repo_path)
+        .await
+        .unwrap_or_else(|_| stored_repo_path.to_path_buf())
+}
+
+async fn is_valid_worktree_for_common_dir(worktree_path: &Path, expected_common_dir: &Path) -> bool {
     if !tokio::fs::try_exists(worktree_path).await.unwrap_or(false) {
         return false;
     }
-
-    let Ok(inside) = run_git_stdout_trimmed(worktree_path, ["rev-parse", "--is-inside-work-tree"]).await else {
-        return false;
-    };
-    if inside != "true" {
-        return false;
-    }
-
-    match resolve_repo_root(worktree_path).await {
-        Ok(resolved_root) => resolved_root == expected_repo_root,
-        Err(_) => false,
-    }
+    probe_git_workspace(worktree_path)
+        .await
+        .is_some_and(|info| info.common_dir == expected_common_dir)
 }
 
 /// Pure helper returning the updated `info/exclude` contents with `WORKSPACE_GIT_EXCLUDE_LINE`
@@ -500,7 +615,7 @@ impl WorktreeDriver for GitWorktreeDriver {
                 dest.display()
             )));
         }
-        let repo_root = tokio::fs::canonicalize(&base.repo_root)
+        let workspace_path = tokio::fs::canonicalize(&base.repo_root)
             .await
             .map_err(|err| {
                 ContractError::Git(format!(
@@ -508,18 +623,21 @@ impl WorktreeDriver for GitWorktreeDriver {
                     base.repo_root.display()
                 ))
             })?;
+        let git_info = resolve_git_workspace(&workspace_path).await?;
         let base_ref = resolve_base_ref(&base.commit_sha)?;
         let worktree_path = dest.to_path_buf();
 
-        let repo_lock = self.repo_lock(&repo_root).await;
+        let repo_lock = self.repo_lock(&git_info.common_dir).await;
         let _guard = repo_lock.lock().await;
 
-        ensure_workspace_git_exclude(&repo_root).await?;
+        ensure_workspace_git_exclude(&workspace_path).await?;
 
         let now_ms = now_unix_ms();
         let expires_at_ms = now_ms.saturating_add(self.ttl_ms_i64());
 
-        if exclusive_handoff && is_valid_worktree_for_repo(&worktree_path, &repo_root).await {
+        if exclusive_handoff
+            && is_valid_worktree_for_common_dir(&worktree_path, &git_info.common_dir).await
+        {
             let existing = get_lease(&self.pool, run_id, node_id).await?;
             let (id, created_at_ms) = match existing {
                 Some(prev) => (prev.id, prev.created_at_ms),
@@ -529,7 +647,7 @@ impl WorktreeDriver for GitWorktreeDriver {
                 id,
                 run_id: run_id.clone(),
                 node_id: node_id.clone(),
-                repo_root,
+                repo_root: git_info.common_dir,
                 worktree_path: worktree_path.clone(),
                 pid: i64::from(std::process::id()),
                 created_at_ms,
@@ -542,7 +660,7 @@ impl WorktreeDriver for GitWorktreeDriver {
                 worktree = %worktree_path.display(),
                 "reused existing worktree via exclusive handoff"
             );
-            return Ok(worktree_path);
+            return join_worktree_prefix(worktree_path, &git_info.prefix).await;
         }
 
         if let Some(parent) = worktree_path.parent() {
@@ -554,7 +672,7 @@ impl WorktreeDriver for GitWorktreeDriver {
             id: lease_id_for(run_id, node_id),
             run_id: run_id.clone(),
             node_id: node_id.clone(),
-            repo_root: repo_root.clone(),
+            repo_root: git_info.common_dir.clone(),
             worktree_path: worktree_path.clone(),
             pid: i64::from(std::process::id()),
             created_at_ms: now_ms,
@@ -563,10 +681,11 @@ impl WorktreeDriver for GitWorktreeDriver {
         upsert_lease(&self.pool, &lease).await?;
 
         if tokio::fs::try_exists(&worktree_path).await.unwrap_or(false) {
-            Self::force_remove_worktree_locked(Some(&repo_root), &worktree_path, false).await;
-        } else if let Err(err) = run_git(&repo_root, ["worktree", "prune"]).await {
+            Self::force_remove_worktree_locked(Some(&git_info.common_dir), &worktree_path, false)
+                .await;
+        } else if let Err(err) = run_git(&git_info.common_dir, ["worktree", "prune"]).await {
             debug!(
-                repo_root = %repo_root.display(),
+                common_dir = %git_info.common_dir.display(),
                 error = %err,
                 "pre-acquire git worktree prune returned non-zero"
             );
@@ -582,7 +701,7 @@ impl WorktreeDriver for GitWorktreeDriver {
             OsString::from(base_ref),
         ];
 
-        if let Err(err) = run_git(&repo_root, &add_args).await {
+        if let Err(err) = run_git(&workspace_path, &add_args).await {
             let _ = delete_lease(&self.pool, run_id, node_id).await;
             if tokio::fs::try_exists(&worktree_path).await.unwrap_or(false) {
                 let _ = tokio::fs::remove_dir_all(&worktree_path).await;
@@ -593,22 +712,29 @@ impl WorktreeDriver for GitWorktreeDriver {
         debug!(
             run_id = %run_id,
             node_id = %node_id,
-            repo_root = %repo_root.display(),
+            common_dir = %git_info.common_dir.display(),
             worktree = %worktree_path.display(),
             base_ref,
             "acquired isolated detached worktree"
         );
-        Ok(worktree_path)
+        join_worktree_prefix(worktree_path, &git_info.prefix).await
     }
 
     async fn checkpoint(&self, worktree: &Path, hidden_ref: &str) -> ContractResult<GitSnapshot> {
         validate_hidden_ref(hidden_ref)?;
-        let repo_root = resolve_repo_root(worktree).await?;
+        let git_info = resolve_git_workspace(worktree).await?;
+        let main_root = main_repo_root_from_common_dir(&git_info.common_dir)?;
+        let repo_root = if git_info.prefix.as_os_str().is_empty() {
+            main_root
+        } else {
+            main_root.join(&git_info.prefix)
+        };
+        let toplevel = &git_info.toplevel;
 
-        run_git(worktree, ["add", "-A"]).await?;
+        run_git(toplevel, ["add", "-A"]).await?;
 
-        let stat_out = run_git(worktree, ["diff", "--cached", "--stat"]).await?;
-        let patch_out = run_git(worktree, ["diff", "--cached"]).await?;
+        let stat_out = run_git(toplevel, ["diff", "--cached", "--stat"]).await?;
+        let patch_out = run_git(toplevel, ["diff", "--cached"]).await?;
 
         let diff_asset = if let Some(combined) =
             combine_diff_output(&stat_out.stdout, &patch_out.stdout)
@@ -631,7 +757,7 @@ impl WorktreeDriver for GitWorktreeDriver {
 
         let commit_msg = format!("flow checkpoint {hidden_ref}");
         run_git(
-            worktree,
+            toplevel,
             [
                 "-c",
                 "user.name=Prometheon",
@@ -648,12 +774,12 @@ impl WorktreeDriver for GitWorktreeDriver {
         )
         .await?;
 
-        let commit_sha = run_git_stdout_trimmed(worktree, ["rev-parse", "HEAD"]).await?;
+        let commit_sha = run_git_stdout_trimmed(toplevel, ["rev-parse", "HEAD"]).await?;
 
         {
-            let repo_lock = self.repo_lock(&repo_root).await;
+            let repo_lock = self.repo_lock(&git_info.common_dir).await;
             let _guard = repo_lock.lock().await;
-            run_git(worktree, ["update-ref", hidden_ref, &commit_sha]).await?;
+            run_git(toplevel, ["update-ref", hidden_ref, &commit_sha]).await?;
         }
 
         debug!(
@@ -675,8 +801,12 @@ impl WorktreeDriver for GitWorktreeDriver {
 
     async fn rollback(&self, worktree: &Path, hidden_ref: &str) -> ContractResult<()> {
         validate_hidden_ref(hidden_ref)?;
-        run_git(worktree, ["reset", "--hard", hidden_ref]).await?;
-        run_git(worktree, ["clean", "-fd"]).await?;
+        let git_info = resolve_git_workspace(worktree).await?;
+        run_git(&git_info.toplevel, ["reset", "--hard", hidden_ref]).await?;
+        run_git(&git_info.toplevel, ["clean", "-fd"]).await?;
+        if !git_info.prefix.as_os_str().is_empty() {
+            tokio::fs::create_dir_all(git_info.toplevel.join(&git_info.prefix)).await?;
+        }
         debug!(
             worktree = %worktree.display(),
             hidden_ref,
@@ -689,9 +819,7 @@ impl WorktreeDriver for GitWorktreeDriver {
         let Some(lease) = get_lease(&self.pool, run_id, node_id).await? else {
             return Ok(());
         };
-        let lock_key = tokio::fs::canonicalize(&lease.repo_root)
-            .await
-            .unwrap_or_else(|_| lease.repo_root.clone());
+        let lock_key = resolve_lock_key(&lease.repo_root).await;
         let repo_lock = self.repo_lock(&lock_key).await;
         let _guard = repo_lock.lock().await;
         Self::force_remove_worktree_locked(Some(&lock_key), &lease.worktree_path, true).await;
@@ -719,9 +847,7 @@ impl WorktreeDriver for GitWorktreeDriver {
         }
 
         for lease in to_prune.into_values() {
-            let lock_key = tokio::fs::canonicalize(&lease.repo_root)
-                .await
-                .unwrap_or_else(|_| lease.repo_root.clone());
+            let lock_key = resolve_lock_key(&lease.repo_root).await;
             let repo_lock = self.repo_lock(&lock_key).await;
             let _guard = repo_lock.lock().await;
 
